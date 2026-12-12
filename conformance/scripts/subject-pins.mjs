@@ -15,6 +15,8 @@
 //            after checkout still shows;
 //   built    the build output the Personal Server runs from (packages/core/dist: path and SHA-256 of each file). Account
 //            runs from source under `next dev`, so it has no build output.
+// For the Personal Server, "the committed tree" is only its product paths (PRODUCT_PATHS): the run executes the kit's own
+// commit, and conformance/ there is the kit, not the product, so a kit-only commit leaves the digest where it was.
 // Untracked files (dependencies installed from the lockfile, the generated boot file that holds this run's paths) are not
 // part of the digest: the lockfile is, and the boot file differs by directory without changing the build.
 //
@@ -95,11 +97,19 @@ function filesUnder(root) {
   return found;
 }
 
-/** Digest of a committed tree plus tracked edits, and of an optional build output directory. */
-export async function workloadDigest(dir, { builtDir } = {}) {
+/**
+ * The Personal Server's product inside the tree the run executes: the packages and the root files that `npm ci` and the
+ * core build read. The run executes the kit's own commit, which also holds conformance/ (this kit) and docs; those are
+ * not the product, and a kit commit must not move the product's digest or a signature made for it.
+ */
+export const PRODUCT_PATHS = ["packages", "package.json", "package-lock.json", "tsconfig.base.json", "tsconfig.json"];
+
+/** Digest of a committed tree (or only `paths` of it) plus tracked edits to it, and of an optional build output directory. */
+export async function workloadDigest(dir, { builtDir, paths } = {}) {
+  const pathspec = paths === undefined ? [] : ["--", ...paths];
   const head = git(dir, ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
   const tree = git(dir, ["rev-parse", "HEAD^{tree}"], { encoding: "utf8" }).trim();
-  const listing = git(dir, ["ls-tree", "-r", "-z", "HEAD"]).toString("utf8").split("\0").filter(Boolean);
+  const listing = git(dir, ["ls-tree", "-r", "-z", "HEAD", ...pathspec]).toString("utf8").split("\0").filter(Boolean);
   const entries = listing.map((line) => {
     const tab = line.indexOf("\t");
     const [mode, type, oid] = line.slice(0, tab).split(" ");
@@ -113,7 +123,7 @@ export async function workloadDigest(dir, { builtDir } = {}) {
   const sourceSha256 = sha256(lines.join("\n"));
   // --full-index: without it each "index" line of the diff carries an object id abbreviated to a length that grows with
   // the size of this machine's object store, so one edit on two machines gave two digests.
-  const changes = git(dir, ["diff", "--binary", "--full-index", "HEAD"]);
+  const changes = git(dir, ["diff", "--binary", "--full-index", "HEAD", ...pathspec]);
   const changesSha256 = sha256(changes);
   let builtOutputSha256 = null;
   if (builtDir !== undefined) {
@@ -128,6 +138,7 @@ export async function workloadDigest(dir, { builtDir } = {}) {
     sha256: sha256(JSON.stringify({ source: sourceSha256, changes: changesSha256, built: builtOutputSha256 })),
     commit: head,
     tree,
+    ...(paths === undefined ? {} : { paths }),
     files: entries.length,
     sourceSha256,
     changesSha256,
@@ -148,7 +159,7 @@ export function configDigest(files) {
 
 export async function computePins({ personalServer, account, kit, pics }) {
   const [ps, acct] = await Promise.all([
-    workloadDigest(personalServer, { builtDir: join(personalServer, "packages", "core", "dist") }),
+    workloadDigest(personalServer, { builtDir: join(personalServer, "packages", "core", "dist"), paths: PRODUCT_PATHS }),
     workloadDigest(account),
   ]);
   const config = configDigest({
