@@ -991,12 +991,6 @@ function ownerReview(
   };
 }
 
-/**
- * Account entry: the request each client push left at Account, by the location Account sent the client's browser to
- * (absolute URL). The owner's step for it is on Account's page for that same request_uri, never on the server's JSON
- * owner route: a choice the page cannot make is not run.
- */
-const accountEntries = new Map<string, { readonly requestUri: string; readonly parameters: Json; readonly source: string }>();
 
 /** The source the pushed request's one authorization detail names. */
 function pushedSource(pushed: URLSearchParams): string | undefined {
@@ -1030,7 +1024,7 @@ function ownerReviewOrReturn(
     choice: AuthorizationOwnerChoice | undefined,
     followRefusal: boolean
   ): Promise<AuthorizationReview | Response | null> => {
-    const entry = accountEntries.get(location);
+    const entry = sessions.accountEntries.get(location);
     // Account entry has no JSON owner route to fall back to: the owner's step is Account's page or nothing.
     const json: typeof jsonRoute = entry ? async () => noAccountRoute("the page could not carry it") : jsonRoute;
     const entrySession = entry ? `account:${entry.requestUri}` : sessionOf(new URL(location));
@@ -1402,7 +1396,22 @@ interface SessionRecord {
   readonly parameters: Readonly<Record<string, unknown>>;
   readonly source: string;
 }
-type SessionSources = Map<string, SessionRecord>;
+
+interface AccountEntry {
+  readonly requestUri: string;
+  readonly parameters: Json;
+  readonly source: string;
+}
+
+/** The owner sessions one set of families opened, by session id, and the Account entries its clients pushed. */
+class SessionSources extends Map<string, SessionRecord> {
+  /**
+   * Account entry: the request each client push left at Account, by the location Account sent the client's browser to
+   * (absolute URL). The owner's step for it is on Account's page for that same request_uri, never on the server's JSON
+   * owner route: a choice the page cannot make is not run.
+   */
+  readonly accountEntries = new Map<string, AccountEntry>();
+}
 
 /**
  * Every source this run asked the owner about, in the order the owner's token is tried: the deployment's source, then
@@ -1411,7 +1420,7 @@ type SessionSources = Map<string, SessionRecord>;
  * the token of its own source.
  */
 function runSources(config: VanaFamilyConfig, sessions: SessionSources): readonly string[] {
-  return [...new Set([config.sourceId, ...[...sessions.values(), ...accountEntries.values()].map(({ source }) => source)])];
+  return [...new Set([config.sourceId, ...[...sessions.values(), ...sessions.accountEntries.values()].map(({ source }) => source)])];
 }
 
 /**
@@ -1443,10 +1452,14 @@ function introspector(config: VanaFamilyConfig, http: Fetch, sessions: SessionSo
       return first;
     }
     for (const sourceId of runSources(config, sessions).filter((source) => source !== config.sourceId)) {
-      // biome-ignore lint/performance/noAwaitInLoops: the next source is asked only when this one's token finds the token inactive
-      const answer = await ask(token, sourceId);
-      if (object(answer).active === true) {
-        return answer;
+      try {
+        // biome-ignore lint/performance/noAwaitInLoops: the next source is asked only when this one's token finds the token inactive
+        const answer = await ask(token, sourceId);
+        if (object(answer).active === true) {
+          return answer;
+        }
+      } catch {
+        // A source whose owner token or answer cannot be had is not the token's; the next source is still asked.
       }
     }
     return first;
@@ -1808,8 +1821,8 @@ function authorizationFamily(
     // Account's own answer goes back to the client unchanged; the owner's step for this request_uri is Account's page.
     const parameters: Json = Object.fromEntries(pushed);
     const entry = { requestUri, parameters, source: pushedSource(pushed) ?? config.sourceId };
-    accountEntries.set(location, entry);
-    accountEntries.set(new URL(location, request.url).href, entry);
+    sessions.accountEntries.set(location, entry);
+    sessions.accountEntries.set(new URL(location, request.url).href, entry);
     return direct;
   };
   return {
@@ -2184,7 +2197,7 @@ export function vanaSelectionFixture(
   config: VanaFamilyConfig,
   http: Fetch,
   instance: () => string | undefined,
-  sessions: SessionSources = new Map(),
+  sessions: SessionSources = new SessionSources(),
   declarationFacts?: ReturnType<typeof vanaDeclarationBindings>["selectionFacts"],
   declarationHooks: Pick<SelectionFixture, "publishNextDeclaration" | "declaredSourceKind" | "declarationRevision" | "logoRender" | "renderInert" | "publicEntry"> = {}
 ): () => Promise<SelectionFixture | null> {
@@ -2561,7 +2574,7 @@ export function vanaFamiliesWithSetup(
     instance: undefined as string | undefined,
     declarationRevision: undefined as string | undefined,
   };
-  const sessions: SessionSources = new Map();
+  const sessions = new SessionSources();
   const declarations = vanaDeclarationBindings({
     baseUrl: config.baseUrl,
     http,
