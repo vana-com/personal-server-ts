@@ -209,6 +209,42 @@
         "Source Conformance selection fixture"
       ],
       "reasoning": "The section holds only the request (fields, technical details, source, access) under its own heading. It carries no policy declaration, retention terms or client claims."
+    },
+    {
+      "kind": "declaration-text-beyond-name",
+      "textSha256": "e34486a8254a32899b7277df4ce686ac5d7e21ee2d75a303722cde2d9db972c7",
+      "reading": "more-shown",
+      "reader": "independent reader, separate from the kit (not the kit's author or code): conf-pageread-as34c-1211",
+      "readAt": "2026-12-12T05:40:00Z",
+      "quoted": [
+        "Data requested",
+        "fixture_items"
+      ],
+      "reasoning": "The page shows declaration text beyond the source display name: the stream label `fixture_items` (streams[name=fixture_items].display.label) appears as the 'Data requested' card label, not only as an appended technical identifier. The kit sets that label from the declaration (conformance/src/vana-ps-selection.ts:166-183); the localized declaration changes only source display.name and language (vana-ps-selection-declarations.ts:213-222)."
+    },
+    {
+      "kind": "declaration-text-beyond-name",
+      "textSha256": "93ffcc26c3b5584aa21844e41a31883aa6261c33289aacc989c4b6fc45773fbc",
+      "reading": "more-shown",
+      "reader": "independent reader, separate from the kit (not the kit's author or code): conf-pageread-as34c-1211",
+      "readAt": "2026-12-12T05:40:00Z",
+      "quoted": [
+        "Data requested",
+        "fixture_items"
+      ],
+      "reasoning": "The page shows declaration text beyond the source display name: the stream label `fixture_items` (streams[name=fixture_items].display.label) appears as the 'Data requested' card label, not only as an appended technical identifier. The kit sets that label from the declaration (conformance/src/vana-ps-selection.ts:166-183); the localized declaration changes only source display.name and language (vana-ps-selection-declarations.ts:213-222)."
+    },
+    {
+      "kind": "declaration-text-beyond-name",
+      "textSha256": "b3d80a5400d525685f9b066d1bd6894a91c07fcabebc10c871133021f9bcd7a6",
+      "reading": "more-shown",
+      "reader": "independent reader, separate from the kit (not the kit's author or code): conf-pageread-as34c-1211",
+      "readAt": "2026-12-12T05:40:00Z",
+      "quoted": [
+        "Data requested",
+        "fixture_items"
+      ],
+      "reasoning": "The page shows declaration text beyond the source display name: the stream label `fixture_items` (streams[name=fixture_items].display.label) appears as the 'Data requested' card label, not only as an appended technical identifier. The kit sets that label from the declaration (conformance/src/vana-ps-selection.ts:166-183); the localized declaration changes only source display.name and language (vana-ps-selection-declarations.ts:213-222)."
     }
   ]
 }
