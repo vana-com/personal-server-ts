@@ -22,6 +22,8 @@ export interface OwnerScopeInput {
   /** The connection the in-scope owner holds, and a record id only that connection holds in `stream`. */
   readonly first: string;
   readonly inside: string;
+  /** A record id only the second connection holds in `stream`. */
+  readonly connectionOnly: string;
   readonly subject: string;
 }
 
@@ -30,7 +32,7 @@ export function vanaOwnerQueryScope(config: VanaSeedConfig, http: typeof fetch =
   return async (input: OwnerScopeInput): Promise<OwnerQueryScope | undefined> => {
     const connection = input.blob?.restrictions.find(({ dimension }) => dimension === "connection");
     const source = input.blob?.restrictions.find(({ dimension }) => dimension === "source");
-    if (!(connection?.control && source?.control)) return undefined;
+    if (!(connection && source?.control)) return undefined;
     const response = await http(`${base}/pdpp/v1/owner/token`, {
       method: "POST",
       headers: { authorization: `Bearer ${config.ownerBootstrapToken}`, "content-type": "application/json" },
@@ -46,7 +48,7 @@ export function vanaOwnerQueryScope(config: VanaSeedConfig, http: typeof fetch =
       outside: [
         {
           boundary: "connection",
-          id: connection.control.id,
+          id: input.connectionOnly,
           token: connection.token,
           identity: connection.identity,
         },

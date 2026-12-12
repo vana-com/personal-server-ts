@@ -583,15 +583,16 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
     const idsOf = (instance: string) => new Set(primaryRows.filter(({ instance_id }) => instance_id === instance).map(({ id }) => id));
     const secondIds = idsOf(seeded.cast.instances.second);
     const insideId = [...idsOf(seeded.cast.instances.first)].find((id) => !secondIds.has(id));
-    const outsideId = blobScope?.restrictions.find(({ dimension }) => dimension === "connection")?.control?.id;
+    const outsideId = seeded.cast.records.secondOnly;
     ownerScope =
-      insideId && outsideId && !idsOf(seeded.cast.instances.first).has(outsideId)
+      insideId && secondIds.has(outsideId) && !idsOf(seeded.cast.instances.first).has(outsideId)
         ? await ownerScopes({
             blob: blobScope,
             sourceId,
             stream: seeded.cast.streams.primary,
             first: seeded.cast.instances.first,
             inside: insideId,
+            connectionOnly: outsideId,
             subject,
           })
         : undefined;
