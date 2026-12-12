@@ -2,6 +2,7 @@ import type { PdppTokenContext } from "../ports/pdpp-auth.js";
 import type { ReplicaReader } from "../replication/visibility-policy.js";
 import { Hono, type Context } from "hono";
 import { PdppError } from "../errors/pdpp-catalog.js";
+import { newRequestId as requestId } from "./request-id.js";
 import { PDPP_VERSION } from "../pdpp-version.js";
 import {
   pdppVersionFailure,
@@ -82,10 +83,6 @@ export interface PdppBlobsRouteDeps {
   chainEnforcement?: PdppChainEnforcementPort;
   /** See `PdppRecordsRouteDeps.publicOrigin`. */
   publicOrigin?: PdppPublicOrigin;
-}
-
-function requestId(): string {
-  return `req_${globalThis.crypto.randomUUID()}`;
 }
 
 /** A §4 `blob_ref` value naming `blobId`. */

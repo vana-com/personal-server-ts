@@ -25,6 +25,7 @@ import {
 import {
   PdppBindingError,
   pdppAsMetadataHandler,
+  requestIdHeader,
   pdppAuthRoutes,
   pdppBlobsRoutes,
   pdppIssuerIdentifier,
@@ -188,6 +189,8 @@ export function createLitePdpp(options: LitePdppOptions, host: HostOptions) {
       maxAge: 86400,
     }),
   );
+  // PDPP Core: every response carries Request-Id, the discovery documents included.
+  app.use("/.well-known/*", requestIdHeader);
   const metadata = pdppAsMetadataHandler(origin, "current", true);
   for (const path of [
     AS_METADATA,

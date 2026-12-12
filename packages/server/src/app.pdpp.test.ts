@@ -168,6 +168,23 @@ describe("createApp: PDPP routes are reachable through the real app", () => {
     expect(body.pdpp_core_query_base).toBe("/v1");
   });
 
+  it("every /.well-known response carries Request-Id (PDPP Core: every response includes a Request-Id header)", async () => {
+    const app = makeApp();
+    for (const path of [
+      "/.well-known/oauth-protected-resource",
+      "/.well-known/oauth-authorization-server/pdpp/v1",
+      "/.well-known/oauth-protected-resource/mcp",
+      "/.well-known/oauth-authorization-server",
+      "/.well-known/no-such-document",
+    ]) {
+      const res = await app.request(path);
+      expect(
+        res.headers.get("Request-Id"),
+        `${path} (HTTP ${res.status})`,
+      ).toMatch(/^req_/);
+    }
+  });
+
   describe("behind a TLS-terminating proxy", () => {
     // The listener sees `http://127.0.0.1:8080` while clients use the
     // server's public `https://` origin.

@@ -32,6 +32,7 @@ import {
   type ReplaceStreamResult,
 } from "./record-binding.js";
 import { PdppError } from "../errors/pdpp-catalog.js";
+import { newRequestId as requestId } from "./request-id.js";
 import {
   pdppVersionFailure,
   pdppVersionMiddleware,
@@ -471,10 +472,6 @@ export interface PdppAccessLogPort {
     ipAddress: string;
     userAgent: string;
   }): Promise<void>;
-}
-
-function requestId(): string {
-  return `req_${globalThis.crypto.randomUUID()}`;
 }
 
 /** Maps a thrown store-layer error to the PdppError the spec's Errors table requires. */

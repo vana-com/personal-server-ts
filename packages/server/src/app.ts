@@ -139,6 +139,7 @@ import {
 } from "./routes/pdpp-connections.js";
 import { pdppBlobsRoutes } from "./routes/pdpp-blobs.js";
 import { pdppWellKnownRoutes } from "./routes/pdpp-well-known.js";
+import { requestIdHeader } from "@opendatalabs/personal-server-ts-core/pdpp-http";
 import type { createSqliteRecordStore } from "./storage/pdpp-records-sqlite-store.js";
 import type { PdppAuthorizationService } from "@opendatalabs/personal-server-ts-core/ports/pdpp-auth";
 import type { LegacyScopeViewPort } from "@opendatalabs/personal-server-ts-core/storage/legacy-scope-view";
@@ -522,6 +523,9 @@ export function createApp(deps: AppDeps): Hono {
   };
   const isLoopbackMcp = (c: Context) =>
     isMcpPath(c.req.path) && arrivedOnLoopbackListener(c, listeners);
+  // PDPP Core: every response carries Request-Id. The resource routes set it per reply; the discovery documents under
+  // /.well-known (protected resource, authorization server and MCP metadata) are plain handlers, so it is set here.
+  app.use("/.well-known/*", requestIdHeader);
   app.use("*", async (c, next) => {
     if (isLoopbackMcp(c) && !isSameOriginLoopbackRequest(c)) {
       return c.notFound();

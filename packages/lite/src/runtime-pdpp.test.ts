@@ -740,6 +740,16 @@ describe("PDPP Core on PS Lite", () => {
         resource: PUBLIC,
         authorization_servers: [PUBLIC + AS],
       });
+      // PDPP Core: every response includes a Request-Id header, the discovery documents included.
+      for (const path of [
+        "/.well-known/oauth-protected-resource",
+        "/.well-known/oauth-authorization-server",
+        `/.well-known/oauth-authorization-server${AS}`,
+      ]) {
+        expect((await call(path)).headers.get("Request-Id"), path).toMatch(
+          /^req_/,
+        );
+      }
       const unauthorized = await call(RECORDS);
       expect(unauthorized.status).toBe(401);
       expect(unauthorized.headers.get("WWW-Authenticate")).toContain(
