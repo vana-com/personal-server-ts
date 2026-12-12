@@ -209,7 +209,8 @@ async function exchangeEvidence(method: string, url: string, response: Response)
  * 4.2-2a evidence: a conflict is reported only when that answer marks the entry `append_only_conflict`.
  * For 4.2-2b the owner reads every route that could show the conflict, once before the differing write and once after:
  * the record, the stream's record list, the stream's changes from the beginning, and the owner lifecycle history. The
- * conflict is visible when a read answers 200 and names a conflict or carries the differing write's unique label.
+ * conflict is visible when a read answers 200 and carries the product's own conflict flag (`append_only_conflict`) or
+ * the differing write's unique label; the key and the first write carry neither, so the read before must show none.
  */
 export function vanaAppendOnlyConflict(
   config: VanaOperatorConfig,
@@ -221,7 +222,7 @@ export function vanaAppendOnlyConflict(
     if (!opened) {
       return null;
     }
-    const key = `conflict-${crypto.randomUUID()}`;
+    const key = `k-${crypto.randomUUID()}`;
     const envelope = (label: string, emittedAt: string): Json => ({
       instance: opened.instance,
       key,
@@ -246,12 +247,13 @@ export function vanaAppendOnlyConflict(
         await read(`${stream}/records?${new URLSearchParams({ changes_since: "beginning" })}`, opened.ownerToken),
         await read(`${opened.base}/pdpp/v1/owner/lifecycle/history`, config.ownerBootstrapToken),
       ];
-      const shown = reads.some(
+      const showing = reads.find(
         ({ response, body }) =>
-          response.status === 200 && (/conflict/iu.test(body) || body.includes(differing))
+          response.status === 200 && (body.includes("append_only_conflict") || body.includes(differing))
       );
-      const [record] = reads;
-      return { shown, record: await exchangeEvidence("GET", record!.url, record!.response) };
+      // The evidence is the read that showed the conflict, or the record read when none did.
+      const cited = showing ?? reads[0]!;
+      return { shown: showing !== undefined, record: await exchangeEvidence("GET", cited.url, cited.response) };
     };
     const before = await ownerReads();
     const second = await ingest(opened, envelope(differing, "2026-01-02T00:00:00Z"), http);
