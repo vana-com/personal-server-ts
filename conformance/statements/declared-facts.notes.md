@@ -5,17 +5,21 @@ format v1. It states facts only. It names no record and closes none. The suite d
 own catalogue, only when the signature verifies. Nothing here is signed. Fields marked `FILLED_AT_SIGNING` are set when the file
 is signed. `statement` is generated from the structured fields (canonical JSON), never written by hand.
 
+`deployment.targetVersion` is empty on purpose. The signing step fills it, the same step that computes
+`subjectSha256`, from the assessed run's target version. The launcher builds that value from the kit's own
+commit (`personal-server-ts@<kit commit> <8-char short>`), so a committed file cannot hold it in advance.
+FORMAT.md v1 has no ignored note field, so this note lives here.
+
+Both facts carry an empty `corroboration` list. The basis of a fact is the signed declaration. The check against
+reality is the suite's contradiction check on the judged run itself: that run's boot-role manifests and launcher
+host traces. If they show separate processes, the affected records fail. Digests from an earlier run say nothing
+about the run being judged, so none are attached.
+
 ## as-rs-one-process (Core 90), value `true`
 
 The authorization server and the resource server run co-located in one process: Vana's Personal Server at product commit 0c65c4bfc, booted as one process by scripts/vana-target.sh, serves both /pdpp/v1 (authorization server) and /v1 (resource server), and the resource server checks each bearer token by calling the authorization server's token resolver in that same process, with no introspection call over a network (packages/server/src/pdpp/records-bootstrap.ts:654,804-833; packages/core/src/pdpp-http/pdpp-records.ts:1047).
 
-Unsigned. Product code: packages/server/src/pdpp/records-bootstrap.ts:654 wires coLocatedAuthorizationService as the records router's auth, and :804-833 resolves each bearer token through the authorization server in the same process; :690-697 names the same-origin issuer; packages/core/src/pdpp-http/pdpp-records.ts:1047 awaits that resolver on every read. Corroboration: host trace and role manifest in run relC-12120714 (see corroboration). The separate Account broker is a consent service, not a separated resource server. Core 90: roles may be co-located in a single deployment or separated; the spec defines the interfaces between roles, not the deployment topology.
-
-Corroboration, run relC-12120714:
-
-- `*/boot-role-manifest`: SHA-256 of the boot file captured in that shard. scripts/vana-target.sh boot file: one Personal Server process serves /pdpp/v1 (AS) and /v1 (RS).
-- `*/launcher-trace-assessment.json`: SHA-256 of that shard's run/assessment.json, which carries the host trace.
-  Method: strace -f -e trace=connect on the resource server process, started by the launcher outside the process. Observation: While the server served an unrevoked client grant and refused a revoked one, its process opened no outbound connection (DNS excepted), so it asked no introspection endpoint.
+Unsigned. Product code: packages/server/src/pdpp/records-bootstrap.ts:654 wires coLocatedAuthorizationService as the records router's auth, and :804-833 resolves each bearer token through the authorization server in the same process; :690-697 names the same-origin issuer; packages/core/src/pdpp-http/pdpp-records.ts:1047 awaits that resolver on every read. The separate Account broker is a consent service, not a separated resource server. Core 90: roles may be co-located in a single deployment or separated; the spec defines the interfaces between roles, not the deployment topology.
 
 ## claimed-roles (Core Section 9, line 2506)
 

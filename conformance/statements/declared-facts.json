@@ -2,50 +2,13 @@
   "schemaVersion": 1,
   "deployment": {
     "targetId": "vana-personal-server",
-    "targetVersion": "FILLED_AT_SIGNING: the assessed run's target version, personal-server-ts@<kit commit> <8-char short>"
+    "targetVersion": ""
   },
   "facts": [
     {
       "id": "as-rs-one-process",
       "value": true,
-      "corroboration": [
-        {
-          "artifact": "relC-12120714/s28/boot-role-manifest",
-          "sha256": "9fe5552b16d68227de34f6df156927573eb9e6f72302784bf1a6b17b4c4d37b8"
-        },
-        {
-          "artifact": "relC-12120714/s15/boot-role-manifest",
-          "sha256": "79f63e1994c7f181db6da7512cdded6a875118cb83ac88a84803d4ab6abe4f65"
-        },
-        {
-          "artifact": "relC-12120714/s12/boot-role-manifest",
-          "sha256": "0dac845615976b66eff73e386a4ac45396a7109914c585340efc8efa96f8417e"
-        },
-        {
-          "artifact": "relC-12120714/s9/boot-role-manifest",
-          "sha256": "ec54e041ce43e2723be54ba498c98f755724e4d8b6e5282e8c74ec168b096061"
-        },
-        {
-          "artifact": "relC-12120714/s2/launcher-trace-assessment.json",
-          "sha256": "6d16377eb0bff428bc93bd4ac9c03a2ca9cfd6675ae9d59a946a9b490975b09f"
-        },
-        {
-          "artifact": "relC-12120714/s3/launcher-trace-assessment.json",
-          "sha256": "99caf5aba788338a2dbf1f7e2f632b73e948aeb62e4c3e5c6bd538cd94324572"
-        },
-        {
-          "artifact": "relC-12120714/s7/launcher-trace-assessment.json",
-          "sha256": "87a4aeb7ed0b1e680597cb7597d4f362018e74ba900911a67145566e17c76fdd"
-        },
-        {
-          "artifact": "relC-12120714/s10/launcher-trace-assessment.json",
-          "sha256": "16c4ab9383aae4240a1bade020e9b415ce820c91e0181e7e068904f5c728dbc0"
-        },
-        {
-          "artifact": "relC-12120714/s14/launcher-trace-assessment.json",
-          "sha256": "7e0033a9cb66f882d7b3e3d6967c0d9268e077ef4abac68d4f5d14ceab0622a6"
-        }
-      ]
+      "corroboration": []
     },
     {
       "id": "claimed-roles",
@@ -75,6 +38,6 @@
   "expiresAt": "FILLED_AT_SIGNING",
   "subjectSha256": "FILLED_AT_SIGNING",
   "requirementIds": [],
-  "statement": "{\"deployment\":{\"targetId\":\"vana-personal-server\",\"targetVersion\":\"FILLED_AT_SIGNING: the assessed run's target version, personal-server-ts@<kit commit> <8-char short>\"},\"facts\":[{\"corroboration\":[{\"artifact\":\"relC-12120714/s28/boot-role-manifest\",\"sha256\":\"9fe5552b16d68227de34f6df156927573eb9e6f72302784bf1a6b17b4c4d37b8\"},{\"artifact\":\"relC-12120714/s15/boot-role-manifest\",\"sha256\":\"79f63e1994c7f181db6da7512cdded6a875118cb83ac88a84803d4ab6abe4f65\"},{\"artifact\":\"relC-12120714/s12/boot-role-manifest\",\"sha256\":\"0dac845615976b66eff73e386a4ac45396a7109914c585340efc8efa96f8417e\"},{\"artifact\":\"relC-12120714/s9/boot-role-manifest\",\"sha256\":\"ec54e041ce43e2723be54ba498c98f755724e4d8b6e5282e8c74ec168b096061\"},{\"artifact\":\"relC-12120714/s2/launcher-trace-assessment.json\",\"sha256\":\"6d16377eb0bff428bc93bd4ac9c03a2ca9cfd6675ae9d59a946a9b490975b09f\"},{\"artifact\":\"relC-12120714/s3/launcher-trace-assessment.json\",\"sha256\":\"99caf5aba788338a2dbf1f7e2f632b73e948aeb62e4c3e5c6bd538cd94324572\"},{\"artifact\":\"relC-12120714/s7/launcher-trace-assessment.json\",\"sha256\":\"87a4aeb7ed0b1e680597cb7597d4f362018e74ba900911a67145566e17c76fdd\"},{\"artifact\":\"relC-12120714/s10/launcher-trace-assessment.json\",\"sha256\":\"16c4ab9383aae4240a1bade020e9b415ce820c91e0181e7e068904f5c728dbc0\"},{\"artifact\":\"relC-12120714/s14/launcher-trace-assessment.json\",\"sha256\":\"7e0033a9cb66f882d7b3e3d6967c0d9268e077ef4abac68d4f5d14ceab0622a6\"}],\"id\":\"as-rs-one-process\",\"value\":true},{\"corroboration\":[],\"id\":\"claimed-roles\",\"value\":{\"claimed\":[\"authorization-server\",\"resource-server\"],\"notClaimed\":[\"client\",\"collection-runtime\",\"conformance-report-publisher\",\"data-holder\",\"declaration-publisher\",\"profile-publisher\",\"registry-maintainer\",\"source-declaration\",\"specification-publisher\"]}}],\"schemaVersion\":1,\"type\":\"pdpp.declared-deployment\"}",
+  "statement": "{\"deployment\":{\"targetId\":\"vana-personal-server\",\"targetVersion\":\"\"},\"facts\":[{\"corroboration\":[],\"id\":\"as-rs-one-process\",\"value\":true},{\"corroboration\":[],\"id\":\"claimed-roles\",\"value\":{\"claimed\":[\"authorization-server\",\"resource-server\"],\"notClaimed\":[\"client\",\"collection-runtime\",\"conformance-report-publisher\",\"data-holder\",\"declaration-publisher\",\"profile-publisher\",\"registry-maintainer\",\"source-declaration\",\"specification-publisher\"]}}],\"schemaVersion\":1,\"type\":\"pdpp.declared-deployment\"}",
   "signature": ""
 }
