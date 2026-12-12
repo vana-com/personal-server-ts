@@ -10,12 +10,14 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 // @ts-expect-error The script is plain JavaScript.
 import { citedFiles, citedSpans, judgeRows } from "../scripts/repin-static-rows.mjs";
-import { INAPPLICABILITY_EVIDENCE_PACKAGES_TREE, STATIC_ROW_ABSENCES, vanaInapplicable } from "../src/vana-ps-inapplicable.ts";
+import { INAPPLICABILITY_EVIDENCE_PACKAGES_TREE, STATIC_ROW_ABSENCES, vanaInapplicable, vanaStaticRows } from "../src/vana-ps-inapplicable.ts";
 
 const script = join(dirname(fileURLToPath(import.meta.url)), "../scripts/repin-static-rows.mjs");
 
 test("every declared static row cites a product file, so the pin can be checked", () => {
-  for (const row of vanaInapplicable) {
+  // Every static row the kit declares, slice f32's and packet P3's included, goes through the check.
+  assert.ok(vanaStaticRows.length > vanaInapplicable.length);
+  for (const row of vanaStaticRows) {
     assert.ok(citedFiles(row).length > 0, `${row.recordId} cites no packages/ file`);
   }
   assert.deepEqual(
@@ -23,7 +25,7 @@ test("every declared static row cites a product file, so the pin can be checked"
     ["packages/core/src/a.ts", "packages/b.json"]
   );
   for (const absence of STATIC_ROW_ABSENCES) {
-    for (const id of absence.rows) assert.ok(vanaInapplicable.some((row) => row.recordId === id), `${id} is not a declared row`);
+    for (const id of absence.rows) assert.ok(vanaStaticRows.some((row) => row.recordId === id), `${id} is not a declared row`);
   }
 });
 
@@ -58,7 +60,7 @@ test("citedSpans reads each file's cited line spans, and a citation without line
   ]);
 });
 
-test("judgeRows keeps a row when its file changed only outside the cited span, and holds it when the span changed", () => {
+test("judgeRows keeps a row whose cited lines are unchanged, in place or moved by lines above them, and holds it when they changed", () => {
   const files: Record<string, string[]> = {
     "old:packages/x.ts": ["a", "b", "c", "d"],
     "new:packages/x.ts": ["a", "b", "c", "d", "added below the span"],
@@ -66,11 +68,17 @@ test("judgeRows keeps a row when its file changed only outside the cited span, a
     "new:packages/y.ts": ["a", "B", "c"],
     "old:packages/z.ts": ["a", "b"],
     "new:packages/z.ts": ["inserted above", "a", "b"],
+    "old:packages/w.ts": ["a", "b"],
+    "new:packages/w.ts": ["x", "a", "B"],
+    "old:packages/v.ts": ["p", "q"],
+    "new:packages/v.ts": ["new", "p", "q", "p", "q"],
   };
   const rows = [
     { recordId: "OUTSIDE", evidence: [{ source: "tree packages/x.ts:2-3", observation: "o" }] },
     { recordId: "INSIDE", evidence: [{ source: "tree packages/y.ts:1-3", observation: "o" }] },
     { recordId: "SHIFTED", evidence: [{ source: "tree packages/z.ts:1-2", observation: "o" }] },
+    { recordId: "MOVED-AND-CHANGED", evidence: [{ source: "tree packages/w.ts:1-2", observation: "o" }] },
+    { recordId: "AMBIGUOUS", evidence: [{ source: "tree packages/v.ts:1-2", observation: "o" }] },
     { recordId: "WHOLE", evidence: [{ source: "tree packages/x.ts", observation: "o" }] },
   ];
   const { stale, kept } = judgeRows({
@@ -82,10 +90,18 @@ test("judgeRows keeps a row when its file changed only outside the cited span, a
     lines: (t: string, p: string) => files[`${t}:${p}`] ?? null,
     hits: () => [],
   });
-  assert.deepEqual(kept.map(({ row, why }: { row: string; why: string }) => [row, why.split(" ").slice(0, 2).join(" ")]), [["OUTSIDE", "packages/x.ts:2-3 unchanged"]]);
+  assert.deepEqual(kept.map(({ row, why }: { row: string; why: string }) => [row, why.split(" ").slice(0, 2).join(" ")]), [
+    ["OUTSIDE", "packages/x.ts:2-3 unchanged"],
+    ["SHIFTED", "packages/z.ts:1-2 unchanged"],
+  ]);
+  // A pure line shift (lines added above the cited span) holds on the cited text and names where it now reads.
+  assert.match(kept[1].why, /now at packages\/z\.ts:2-3/);
+  assert.doesNotMatch(kept[0].why, /now at/);
   assert.deepEqual(stale.map(({ row, why }: { row: string; why: string }) => [row, why]), [
     ["INSIDE", "packages/y.ts:1-3 changed"],
-    ["SHIFTED", "packages/z.ts:1-2 changed"],
+    // The cited text is gone, or reads in two places so the citation no longer names one.
+    ["MOVED-AND-CHANGED", "packages/w.ts:1-2 changed"],
+    ["AMBIGUOUS", "packages/v.ts:1-2 changed"],
     ["WHOLE", "packages/x.ts changed"],
   ]);
 });

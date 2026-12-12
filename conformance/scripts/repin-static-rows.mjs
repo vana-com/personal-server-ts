@@ -11,8 +11,10 @@
 //
 //   - every row cites at least one product file (a `packages/...` path in an evidence source), or it cannot be checked;
 //   - each cited file has the same git blob in both trees, or, when it changed, each span the row cites
-//     (`file:start-end[,start-end]`) has the same bytes at the same line numbers (a row citing a file without lines
-//     needs the whole file unchanged); each such span-level read is printed as "static row <id> holds: ... unchanged";
+//     (`file:start-end[,start-end]`) has the same bytes, at the same line numbers or, when lines above it moved it, at
+//     the one place in the new file with exactly those bytes (a row citing a file without lines needs the whole file
+//     unchanged); each such span-level read is printed as "static row <id> holds: ... unchanged", with "now at" when
+//     the span moved;
 //   - each STATIC_ROW_ABSENCES pattern still has no hit in the current tree.
 //
 // The pin moves to the current tree (file edited, nothing committed). A row that fails a check is added to
@@ -67,19 +69,30 @@ export function citedSpans(row) {
  * STATIC_ROW_ABSENCES entry.
  *
  * A row's evidence is the lines it cites. When a cited file changed but every span the row cites (`file:start-end`) has
- * the same bytes at the same line numbers in both trees, the evidence still reads true and the row holds; that read is
- * returned in `kept`. A row that cites a file without lines, or whose span moved or changed, is stale. Without `lines`
+ * the same bytes in both trees, at the same line numbers or at the one place in the new file that holds exactly those
+ * bytes, the evidence still reads true and the row holds; that read is returned in `kept`. A row that cites a file
+ * without lines, or whose span changed, is gone or is no longer unique, is stale. Without `lines`
  * any changed file is stale.
  * Returns `{ stale: [{ row, why }], kept: [{ row, why }] }`; an empty `stale` means every row still holds.
  */
 export function judgeRows({ rows, absences, pinned, current, blob, lines, hits, held = [] }) {
   const stale = [];
   const kept = [];
-  const sameSpan = (file, [a, b]) => {
+  // Where the cited lines read now: the same line numbers when they are unchanged there, else the one place in the
+  // current file with exactly the cited bytes (lines added or removed above them only move them). Null when the text
+  // is gone, or appears more than once, so the citation no longer names one place.
+  const spanNow = (file, [a, b]) => {
     const before = lines(pinned, file);
     const after = lines(current, file);
-    if (before === null || after === null || b > before.length || b > after.length) return false;
-    return before.slice(a - 1, b).join("\n") === after.slice(a - 1, b).join("\n");
+    if (before === null || after === null || b > before.length) return null;
+    const cited = before.slice(a - 1, b);
+    const at = (start) => cited.every((line, i) => after[start + i] === line);
+    if (b <= after.length && at(a - 1)) return [a, b];
+    const found = [];
+    for (let start = 0; start + cited.length <= after.length && found.length < 2; start++) {
+      if (at(start)) found.push([start + 1, start + cited.length]);
+    }
+    return found.length === 1 ? found[0] : null;
   };
   for (const row of rows) {
     if (held.includes(row.recordId)) continue;
@@ -99,10 +112,16 @@ export function judgeRows({ rows, absences, pinned, current, blob, lines, hits, 
           stale.push({ row: row.recordId, why: `${file} changed` });
           continue;
         }
-        const changed = fileSpans.filter((span) => !sameSpan(file, span));
+        const now = fileSpans.map((span) => spanNow(file, span));
+        const changed = fileSpans.filter((_, i) => now[i] === null);
         const label = (list) => `${file}:${list.map(([a, b]) => (a === b ? `${a}` : `${a}-${b}`)).join(",")}`;
-        if (changed.length > 0) stale.push({ row: row.recordId, why: `${label(changed)} changed` });
-        else kept.push({ row: row.recordId, why: `${label(fileSpans)} unchanged between ${pinned} and ${current} (the file changed outside the cited lines)` });
+        if (changed.length > 0) {
+          stale.push({ row: row.recordId, why: `${label(changed)} changed` });
+        } else if (now.some(([a], i) => a !== fileSpans[i][0])) {
+          kept.push({ row: row.recordId, why: `${label(fileSpans)} unchanged between ${pinned} and ${current}, now at ${label(now)} (re-cite it there)` });
+        } else {
+          kept.push({ row: row.recordId, why: `${label(fileSpans)} unchanged between ${pinned} and ${current} (the file changed outside the cited lines)` });
+        }
       }
     }
   }
@@ -152,7 +171,10 @@ export async function main(argv) {
   const source = readFileSync(modulePath, "utf8");
   const pinned = PIN.exec(source)?.[2];
   if (!pinned) throw new Error(`no INAPPLICABILITY_EVIDENCE_PACKAGES_TREE pin in ${modulePath}`);
-  const { vanaInapplicable: rows, STATIC_ROW_ABSENCES: absences } = await import(pathToFileURL(modulePath).href);
+  const rowsModule = await import(pathToFileURL(modulePath).href);
+  // Every static row the kit declares (vanaStaticRows), or this module's own when it lists no others.
+  const rows = rowsModule.vanaStaticRows ?? rowsModule.vanaInapplicable;
+  const absences = rowsModule.STATIC_ROW_ABSENCES;
   const current = opts.tree ?? git(repo, "rev-parse", "HEAD:packages");
 
   const heldBefore = JSON.parse(HELD.exec(source)?.[2] ?? "[]");
