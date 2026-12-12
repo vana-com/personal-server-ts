@@ -112,3 +112,35 @@ test("with an Account origin, its pushed request carries the prompt and its page
     }
   }
 });
+
+/** The stand-in's answers as `fetch` gives them: each carries the URL it answers. */
+function withUrls(http: typeof fetch): typeof fetch {
+  return (async (input: string | URL | Request, init?: RequestInit) => {
+    const response = await http(input, init);
+    Object.defineProperty(response, "url", { value: String(input) });
+    return response;
+  }) as typeof fetch;
+}
+
+test("each probe answer names the request the suite's recorder kept, and each call takes its own answers", async () => {
+  const stand = server({ mcp: true });
+  const take = vanaPromptProbes(config, withUrls(stand.http));
+  const probes = await take();
+  const named = (probes ?? []).flatMap((probe) => [...probe.control, probe.promptNone, probe.promptNoneWithHint]);
+  assert.equal(named.length, 8);
+  assert.deepEqual(
+    named.map((answer) => [answer.recorded?.method, new URL(answer.recorded?.url ?? "x:").pathname]),
+    [
+      ...Array.from({ length: 4 }, () => ["POST", "/pdpp/v1/authorize"]),
+      ...Array.from({ length: 4 }, () => ["GET", "/mcp/oauth/authorize"]),
+    ]
+  );
+  // A second case asks again: the probes are sent again, so they are recorded with that case.
+  await take();
+  assert.equal(stand.authorizeBodies.length, 8);
+});
+
+test("an answer with no URL names no recorded request", async () => {
+  const probes = await vanaPromptProbes(config, server({ mcp: false }).http)();
+  assert.equal(probes?.[0]?.promptNone.recorded, undefined);
+});

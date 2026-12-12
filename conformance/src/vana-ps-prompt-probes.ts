@@ -39,13 +39,18 @@ async function bodyOf(response: Response): Promise<unknown> {
   }
 }
 
-async function transcriptOf(response: Response): Promise<Transcript> {
+/**
+ * The answer as the client saw it, naming the request the suite's recorder kept for it (method and the URL the answer
+ * came from), so the suite reads the recorded exchange and not this account. A response with no URL names none.
+ */
+async function transcriptOf(response: Response, method: "GET" | "POST"): Promise<Transcript> {
   return {
     status: response.status,
     headers: headersOf(response),
     body: await bodyOf(response),
     requestState: STATE,
     transactionStates: [],
+    ...(response.url ? { recorded: { method, url: response.url } } : {}),
   };
 }
 
@@ -67,7 +72,7 @@ async function entry(entryPoint: string, send: (variant: Variant) => Promise<Tra
 function psAuthorize(config: VanaPrivacyConfig, http: Fetch) {
   return entry("Personal Server POST /pdpp/v1/authorize", async (variant) => {
     const opened = await new Flow(config, http).open(SELECTION_FIXTURE.stream, config.redirectUri, parameters(variant));
-    return await transcriptOf(opened.response);
+    return await transcriptOf(opened.response, "POST");
   });
 }
 
@@ -92,7 +97,10 @@ async function mcpAuthorize(config: VanaPrivacyConfig, http: Fetch): Promise<Pro
       code_challenge_method: "S256",
       ...parameters(variant),
     });
-    return await transcriptOf(await http(`${config.baseUrl}/mcp/oauth/authorize?${query.toString()}`, { redirect: "manual" }));
+    return await transcriptOf(
+      await http(`${config.baseUrl}/mcp/oauth/authorize?${query.toString()}`, { redirect: "manual" }),
+      "GET"
+    );
   });
 }
 
@@ -105,14 +113,14 @@ async function accountProbes(config: VanaPrivacyConfig, http: Fetch): Promise<Pr
   const flow = new AccountFlow(new Flow(config, http), config, http, { origin, sessionCookie: "" }, { state: STATE });
   const par = await entry("Account POST /api/pdpp/par", async (variant) => {
     const pushed = await flow.push(SELECTION_FIXTURE.stream, config.redirectUri, parameters(variant));
-    return await transcriptOf(pushed.response);
+    return await transcriptOf(pushed.response, "POST");
   });
   // The page is requested for a request pushed without any prompt member: only the page's query varies.
   const page = await entry("Account GET /pdpp/authorize", async (variant) => {
     const pushed = await flow.push(SELECTION_FIXTURE.stream);
     const requestUri = pushed.body.request_uri;
     return pushed.response.status === 201 && typeof requestUri === "string"
-      ? await transcriptOf(await flow.authorizePage(requestUri, parameters(variant)))
+      ? await transcriptOf(await flow.authorizePage(requestUri, parameters(variant)), "GET")
       : undefined;
   });
   return [par, page].filter((probe): probe is Probe => probe !== undefined);
@@ -120,7 +128,6 @@ async function accountProbes(config: VanaPrivacyConfig, http: Fetch): Promise<Pr
 
 /** The probes the suite reads, or undefined when none could be taken. A failed entry point is left out, never labelled. */
 export function vanaPromptProbes(config: VanaPrivacyConfig, http: Fetch = fetch): () => Promise<Probes | undefined> {
-  let taken: Promise<Probes | undefined> | undefined;
   const take = async (): Promise<Probes | undefined> => {
     const attempt = async (run: () => Promise<Probe | Probe[] | undefined>): Promise<Probe[]> => {
       try {
@@ -137,8 +144,7 @@ export function vanaPromptProbes(config: VanaPrivacyConfig, http: Fetch = fetch)
     ];
     return probes.length > 0 ? probes : undefined;
   };
-  return () => {
-    taken ??= take();
-    return taken;
-  };
+  // Taken again for each case, like the rest of the privacy fixture: the answers a verdict rests on are recorded with the
+  // case that reads them, not with whichever case asked first.
+  return take;
 }
