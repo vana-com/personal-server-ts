@@ -213,3 +213,16 @@ test("a pin that is not in the repository is stale, not moved", () => {
 test("the checked-in pin is a tree object name", () => {
   assert.match(INAPPLICABILITY_EVIDENCE_PACKAGES_TREE, /^[0-9a-f]{40}$/);
 });
+
+test("--holding lists the rows that still read true on the build, and edits nothing", () => {
+  const { repo, module, pinned, run, commit } = fixture();
+  assert.match(run("--holding").stdout, new RegExp(`^HOLDING ${pinned} R1$`, "m"));
+  writeFileSync(join(repo, "packages/core/other.ts"), "export const b = 2;\n");
+  const next = commit("two");
+  assert.match(run("--holding").stdout.trim().split("\n").at(-1) ?? "", new RegExp(`^HOLDING ${next} R1$`));
+  assert.match(readFileSync(module, "utf8"), new RegExp(`PACKAGES_TREE = "${pinned}"`));
+  writeFileSync(join(repo, "packages/core/other.ts"), "forbidden();\n");
+  const third = commit("three");
+  assert.equal(run("--holding").stdout.trim().split("\n").at(-1), `HOLDING ${third}`, "a reappeared absence holds the row back");
+  assert.equal(run("--holding", "--tree", next).stdout.trim().split("\n").at(-1), `HOLDING ${next}`, "the repo must be the build of the tree");
+});

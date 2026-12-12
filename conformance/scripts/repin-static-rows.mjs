@@ -18,9 +18,13 @@
 // The pin moves to the current tree (file edited, nothing committed). A row that fails a check is added to
 // HELD_BACK_ROW_IDS with the file or span that changed and stays out of the run until a person re-reads and clears it.
 //
-//   node conformance/scripts/repin-static-rows.mjs [--repo DIR] [--tree TREE] [--module FILE] [--check]
+//   node conformance/scripts/repin-static-rows.mjs [--repo DIR] [--tree TREE] [--module FILE] [--check | --holding]
 //
-// --tree defaults to `git rev-parse HEAD:packages` in --repo; --check reports without editing the pin.
+// --tree defaults to `git rev-parse HEAD:packages` in --repo; --check reports without editing the pin. --holding edits
+// nothing and prints one last line, `HOLDING <tree> <id,id,...>`: the rows that hold on that tree. The launcher
+// (vana-target.sh env) runs it on the built tree, so a product change that leaves every cited line and absence as it was
+// keeps the rows in force without a hand re-pin. It needs --repo to be the build itself (HEAD:packages is the tree),
+// because the absences are searched in HEAD; otherwise no row holds.
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -126,11 +130,16 @@ function gitOrNull(repo, ...args) {
 }
 
 function options(argv) {
-  const out = { repo: process.cwd(), tree: undefined, module: undefined, check: false };
+  const out = { repo: process.cwd(), tree: undefined, module: undefined, check: false, holding: false };
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i];
     if (flag === "--check") out.check = true;
-    else if (flag === "--repo" || flag === "--tree" || flag === "--module") out[flag.slice(2)] = argv[++i];
+    else if (flag === "--holding") out.holding = true;
+    else if (flag === "--repo" || flag === "--tree" || flag === "--module") {
+      const value = argv[++i];
+      if (value === undefined || value.startsWith("--")) throw new Error(`${flag} needs a value`);
+      out[flag.slice(2)] = value;
+    }
     else throw new Error(`unknown argument ${flag}`);
   }
   return out;
@@ -146,8 +155,25 @@ export async function main(argv) {
   const { vanaInapplicable: rows, STATIC_ROW_ABSENCES: absences } = await import(pathToFileURL(modulePath).href);
   const current = opts.tree ?? git(repo, "rev-parse", "HEAD:packages");
 
+  const heldBefore = JSON.parse(HELD.exec(source)?.[2] ?? "[]");
+  if (opts.holding) {
+    if (pinned === current) {
+      console.log(`HOLDING ${current} ${rows.map((row) => row.recordId).filter((id) => !heldBefore.includes(id)).join(",")}`);
+      return 0;
+    }
+    const head = gitOrNull(repo, "rev-parse", "--verify", "-q", "HEAD:packages");
+    if (head !== current) {
+      console.log(`static rows: ${repo} is not the build of ${current} (HEAD:packages ${head}), so its absences cannot be searched`);
+      console.log(`HOLDING ${current} `);
+      return 0;
+    }
+  }
   if (gitOrNull(repo, "cat-file", "-e", `${pinned}^{tree}`) === null) {
     console.log(`static rows: the pinned tree ${pinned} is not in this repository, so the cited files cannot be compared`);
+    if (opts.holding) {
+      console.log(`HOLDING ${current} `);
+      return 0;
+    }
     console.log(`STATIC ROWS STALE: ${rows.map((row) => row.recordId).join(",")}`);
     return 2;
   }
@@ -168,11 +194,15 @@ export async function main(argv) {
     const out = gitOrNull(repo, "grep", "-n", "-E", pattern, ...ref, "--", ...paths, ":!*.test.ts", ":!*.test.tsx", ...exclude.map((e) => `:!${e}`));
     return out === null || out === "" ? [] : out.split("\n");
   };
-  const heldBefore = JSON.parse(HELD.exec(source)?.[2] ?? "[]");
   const { stale, kept } = judgeRows({ rows, absences: absences ?? [], pinned, current, blob, lines, hits, held: heldBefore });
   const newlyStale = [...new Set(stale.map(({ row }) => row))];
   for (const { row, why } of kept) console.log(`static row ${row} holds: ${why}`);
   for (const { row, why } of stale) console.log(`static row ${row}: ${why}`);
+  if (opts.holding) {
+    const out = new Set([...heldBefore, ...stale.map(({ row }) => row)]);
+    console.log(`HOLDING ${current} ${rows.map((row) => row.recordId).filter((id) => !out.has(id)).join(",")}`);
+    return 0;
+  }
   if (newlyStale.length === 0 && pinned === current) {
     console.log(`static rows: pin already current (${current})`);
     return 0;
