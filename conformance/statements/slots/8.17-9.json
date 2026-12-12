@@ -1,15 +1,15 @@
 {
   "_slot": {
     "recordId": "8.17-9",
-    "status": "blocked",
-    "reason": "Record evidence method is \"exchange\": the suite refuses a statement for it (executable-observation-required, attestation.ts slotRefusal). A case passes and a statement-scoped part stays not-run; no route closes it with a signature today.",
+    "status": "ready",
+    "reason": "Drafted from product code for record 8.17-9; every claim carries a file:line; second read pending. A case observes the part an exchange can show and keeps its pass as an observed pass; this statement covers only the remainder.",
     "evidenceMethod": "exchange",
     "role": "resource-server",
     "level": null,
     "coreLine": 2482,
     "coreText": "It MUST NOT substitute another identifier or retry the operation internally under another contract.",
-    "sourceDraft": null,
-    "reviewState": "none",
+    "sourceDraft": "n-reads2 (claude builder, 12-11 23:3xZ) from product code at kit 6574b0673 / integration e1f97721a (packages tree d27da581b95c)",
+    "reviewState": "draft; second read pending. packages/core/src/pdpp-version.ts:23-26,47-73; packages/core/src/pdpp-http/pdpp-version-negotiation.ts:30-64; packages/core/src/pdpp-http/pdpp-records.ts:1065-1068; packages/core/src/api/pdpp-records-list.ts:782-792; packages/lite/src/pdpp-records.ts:42-47. Observed part: RS-11/alternate-identifiers-are-not-coerced (each alias refused with 400 unsupported_version; 0.1 selected).",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -18,14 +18,15 @@
       "expiresAt": "sign.mts --days after issuedAt",
       "subjectSha256": "sign.mts: subjectSha256({party,artifactSha256,configSha256}) from --party-id, --artifact, --config-sha256",
       "signature": "sign.mts --key: Ed25519 over statementPayload, base64"
-    }
+    },
+    "verdict": "DRAFT"
   },
   "kind": "self-signed",
   "requirementIds": [
     "8.17-9"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": null,
+  "statement": "The Personal Server implements one HTTP contract, 0.1, and the code has no path that serves a request under any other identifier. The identifier is one constant, SUPPORTED_PDPP_VERSIONS holds only it (packages/core/src/pdpp-version.ts:23-26), and negotiatePdppVersion returns the exact value it was given when that value is in the list, selects 0.1 when the field is absent, and otherwise returns invalid_request or unsupported_version; it never maps one value to another (pdpp-version.ts:47-73). The only reader of the PDPP-Version request field in the record routes is the middleware that calls it, which records a failure and lets the route's authentication step answer it with the 400 before any query runs (packages/core/src/pdpp-http/pdpp-records.ts:1065-1068; packages/core/src/pdpp-http/pdpp-version-negotiation.ts:30-64; packages/core/src/api/pdpp-records-list.ts:782-792); as a safety net a request whose negotiation failed cannot leave with a success status (pdpp-version-negotiation.ts:44-61). A search of packages/ for header reads of PDPP-Version finds this middleware and the owner-only lite route (packages/lite/src/pdpp-records.ts:42-47), which uses the same function. With one contract in the list there is no other contract to retry under. The case observes refused and individually selected identifiers on the wire; this statement covers the absence of an internal retry.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",

@@ -2,14 +2,14 @@
   "_slot": {
     "recordId": "4.11-7",
     "status": "ready",
-    "reason": "Drafted from product code for record 4.11-7; every claim carries a file:line; second read pending.",
+    "reason": "Unsigned source note; exact product test for the marker's persistence was not verified.",
     "evidenceMethod": "signed-statement",
     "role": "resource-server",
     "level": null,
     "coreLine": 601,
     "coreText": "The RS MUST record each referring record that the session serves with a reference redacted for this reason.",
     "sourceDraft": "n-statements (claude builder, 12-11 22:4xZ) from product code at kit d78f91e62 / integration e1f97721a (packages tree d27da581b95c)",
-    "reviewState": "draft; second read pending. packages/core/src/storage/pdpp-records/sync-selection.ts:63-67,118-122,129-176,194,211-230; packages/core/src/storage/pdpp-records/cursor.ts:77-88. Observed part: legacy RS-23/redacted-reference-redelivered-after-target-deletion (4.11-4..6, 4.11-8, RS-23c pass).",
+    "reviewState": "Pinned placement: packages/core/src/storage/pdpp-records/sync-selection.ts:118-122,129-176,211-230; cursor.ts:77-88. Observable redelivery and status belong to exchange evidence, not this source note.",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -26,7 +26,7 @@
     "4.11-7"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "A change session of the Personal Server records each referring record it serves with a reference redacted because the target was deleted after the session horizon. The record travels in the session's own sealed tokens: each page cursor carries the set so far, and the final checkpoint carries the whole set (packages/core/src/storage/pdpp-records/sync-selection.ts:129-176, 211-230; payload fields cursor.ts:77-88). The next session under that checkpoint returns each recorded record again, even when its projection is the same at both horizons (sync-selection.ts:63-67, 152-160, 194). A checkpoint carries at most 256 such records; above that it expires with 410 cursor_expired, which Core 601 allows in place of retained history (sync-selection.ts:118-122, 152, 168-172). The case RS-23 observes the redelivery after a target deletion; this statement covers where the redaction is recorded, which that case cannot observe.",
+  "statement": "The change session accumulates identities of referring records served after reference redaction in its page cursor and final checkpoint. When the carried set exceeds the bound, the token fields instead carry the overflow marker. Reading a checkpoint with that marker prevents the next session from starting; the marker does not itself abort the current page (packages/core/src/storage/pdpp-records/sync-selection.ts:118-122,129-176,211-230; packages/core/src/storage/pdpp-records/cursor.ts:77-88). This statement covers where the marker is stored, not an observed redelivery or HTTP response.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",

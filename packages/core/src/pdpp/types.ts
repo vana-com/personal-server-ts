@@ -552,6 +552,8 @@ export type InactiveReason =
   | "grant_revoked"
   | "grant_expired"
   | "unsupported_legacy_shape"
+  /** Core 2010: the grant's `required_fields` floor fails the RS's checks. */
+  | "grant_invalid"
   | "unsupported_version";
 
 /**
@@ -718,9 +720,7 @@ export function persistedGrantShapeProblem(grant: unknown): string | null {
       !isObj(stream) ||
       !isStr(stream.name) ||
       !isStrArray(stream.instance_ids) ||
-      !isStrArray(stream.fields) ||
-      (stream.required_fields !== undefined &&
-        !isStrArray(stream.required_fields))
+      !isStrArray(stream.fields)
     )
       return "a stream grant is malformed";
   }
@@ -743,7 +743,58 @@ export function persistedGrantShapeProblem(grant: unknown): string | null {
     )
       return "omitted_streams is malformed";
   }
+  // Last, so a grant that is also malformed elsewhere keeps its legacy-shape
+  // answer: only a grant whose sole fault is the required-fields floor is
+  // answered with `grant_invalid` (see `isRequiredFieldsFault`).
+  if (!requiredFieldsAreValid(grant)) return REQUIRED_FIELDS_FAULT;
   return null;
+}
+
+/** The `persistedGrantShapeProblem` result for a grant whose only fault is Core 2010's floor. */
+const REQUIRED_FIELDS_FAULT =
+  "a stream grant's required_fields are not a unique list within its fields";
+
+/**
+ * Core 2010-2012: every StreamGrant of a locked grant carries a
+ * `required_fields` array of unique strings, each also in that StreamGrant's
+ * `fields`; an absent member is not an empty set. Two shapes are exempt from the
+ * "carries" half. A 0.1.0 grant where no stream has the member at all is the
+ * pre-lock shape, a legacy grant (AS item 21) that fails as legacy. A 0.2.0
+ * grant is the private v0.2 contract, whose streams carry the member only when
+ * the request had a floor. A member that is present is always checked.
+ */
+function requiredFieldsAreValid(grant: Record<string, unknown>): boolean {
+  const streams = grant.streams as Array<Record<string, unknown>>;
+  const mustCarry =
+    grant.version === PDPP_GRANT_VERSION_CANDIDATE ||
+    (grant.version === PDPP_GRANT_VERSION &&
+      streams.some((s) => s.required_fields !== undefined));
+  return streams.every((s) => {
+    const floor = s.required_fields;
+    if (floor === undefined) return !mustCarry;
+    return (
+      isStrArray(floor) &&
+      new Set(floor).size === floor.length &&
+      floor.every((f) => (s.fields as string[]).includes(f))
+    );
+  });
+}
+
+/**
+ * Whether a persisted grant of a supported version fails only Core 2010's
+ * required-fields checks. The RS answers it 403 `grant_invalid`; every other
+ * unreadable grant stays `unsupported_legacy_shape`.
+ */
+export function isRequiredFieldsFault(grant: unknown): boolean {
+  if (!isObj(grant)) return false;
+  const version = grant.version;
+  const supported =
+    version === PDPP_GRANT_VERSION ||
+    version === PDPP_GRANT_VERSION_CANDIDATE ||
+    version === PDPP_GRANT_VERSION_V02;
+  return (
+    supported && persistedGrantShapeProblem(grant) === REQUIRED_FIELDS_FAULT
+  );
 }
 
 export function isPreLockGrant(

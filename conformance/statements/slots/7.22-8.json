@@ -2,14 +2,14 @@
   "_slot": {
     "recordId": "7.22-8",
     "status": "ready",
-    "reason": "Drafted from product code for record 7.22-8; second read pending.",
+    "reason": "Unsigned draft scoped to Personal Server recovery approval and its stored values.",
     "evidenceMethod": "signed-statement",
     "role": "authorization-server",
     "level": null,
     "coreLine": 1806,
     "coreText": "The approved grant identifier set and client binding MUST be fixed in the approval artifact and retained consent evidence.",
     "sourceDraft": "dalan conf-stmt-slot-recovery-1211 (dot) at kit 1145f20e2",
-    "reviewState": "draft; second read pending. packages/core/src/pdpp/lifecycle.ts:2270-2312,2415-2445",
+    "reviewState": "packages/core/src/pdpp/lifecycle.ts:2307-2326,2439-2456; stored approval assertion packages/core/src/pdpp/wp6-held-data-lifecycle.test.ts:1282-1298.",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -26,7 +26,7 @@
     "7.22-8"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "The grant identifiers and client of a recovery approval are fixed when the owner opens the session. The review digest covers the owner, client, grant identifiers and statement, and approval is refused if the digest differs. The approval is stored with the exact client, owner, grant identifier set and review digest. Test: packages/core/src/pdpp/wp6-held-data-lifecycle.test.ts \"D3 / AS item 47 — recovery after lifecycle compromise\" (line 1236; assertions on pdpp_recovery_approvals at lines 1282-1298).",
+  "statement": "The Personal Server recovery session fixes the approved subject, client and grant-set inputs for the review digest. The approval checks the submitted digest against the stored review digest and records the session's subject, client, grant set and digest (packages/core/src/pdpp/lifecycle.ts:2307-2326,2439-2456). The named product test checks those persisted bindings (packages/core/src/pdpp/wp6-held-data-lifecycle.test.ts:1282-1298); it does not test a mismatched digest. This describes the Personal Server recovery approval path only.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",

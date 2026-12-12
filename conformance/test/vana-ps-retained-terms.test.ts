@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { retainedTermsOf, servedApprovedTerms } from "../src/vana-ps-families.ts";
+import { retainedFromRecord, retainedTermsOf, servedApprovedTerms, vanaReviewTerms, withServedMembers } from "../src/vana-ps-families.ts";
 
 const review = {
   review_digest: "digest-1",
@@ -41,4 +41,88 @@ test("retained terms take the floor and window from the stored record and are ad
   const other = retainedTermsOf({ ...stored, review_digest: "digest-9" }, "digest-1", approved) as { streams: unknown[]; clientId?: string };
   assert.deepEqual(other.streams, []);
   assert.equal(other.clientId, undefined);
+});
+
+test("retained terms carry the claims, requester display and display labels the record itself keeps, and never the review's copy", () => {
+  const withClaims = {
+    ...review,
+    client_claims: { attributed_to: "Review Name", commitments: ["from the review"] },
+    requester: { client_id: "app", display_name: "Review Name", display: { name: "Review Name" } },
+  };
+  const approved = servedApprovedTerms(withClaims, "digest-1");
+  assert.ok(approved);
+  const record = {
+    review_digest: "digest-1",
+    client_claims: { attributed_to: "Stored Name", commitments: ["stored promise"] },
+    recipient_terms: { id: "urn:terms", version: "v1" },
+    displayed: {
+      client: { client_id: "app", display_name: "Stored Name", display: { name: "Stored Name", policy_uri: "https://a.example/p" } },
+      display_values: [
+        { id: "display.name", value: "Bibliotheque", language: "FR" },
+        { id: "streams[notes].display.label", value: "Notes" },
+      ],
+    },
+  };
+  const kept = retainedTermsOf(record, "digest-1", approved) as Record<string, unknown>;
+  assert.deepEqual(kept.clientClaims, ["stored promise"]);
+  assert.equal(kept.claimAttribution, "Stored Name");
+  assert.deepEqual(kept.clientDisplay, { name: "Stored Name", policy_uri: "https://a.example/p" });
+  assert.deepEqual(kept.declarationLabel, { member: "display.name", language: "FR", text: "Bibliotheque" });
+  assert.deepEqual(kept.recipientTerms, { id: "urn:terms", version: "v1" });
+  // A record that keeps no claims and no display leaves them unobserved instead of reusing the review's.
+  const bare = retainedTermsOf({ review_digest: "digest-1" }, "digest-1", approved) as Record<string, unknown>;
+  assert.equal(bare.clientClaims, undefined);
+  assert.equal(bare.clientDisplay, undefined);
+  assert.equal(bare.declarationLabel, undefined);
+});
+
+test("a stream the stored record keeps no floor for states none, never an empty one", () => {
+  const approved = servedApprovedTerms(review, "digest-1");
+  assert.ok(approved);
+  const stored = { review_digest: "digest-1", streams: [{ name: "notes" }, { name: "moments", required_fields: [] }] };
+  const kept = retainedTermsOf(stored, "digest-1", approved) as { streams: Record<string, unknown>[] };
+  assert.equal(Object.hasOwn(kept.streams[0] ?? {}, "required_fields"), false);
+  assert.deepEqual(kept.streams[1]?.required_fields, []);
+});
+
+test("an artifact takes the label and floor the served review states, and leaves out what that review does not state", () => {
+  const fromPage = {
+    accessMode: "continuous",
+    earlierDeclarationLabels: [],
+    declarationLabel: { member: "display.name", language: null, text: "page text" },
+    streams: [{ name: "notes", fields: ["id"], instance_ids: [], required_fields: ["page-floor"] }],
+  } as never;
+  const served = {
+    accessMode: "continuous",
+    earlierDeclarationLabels: [],
+    declarationLabel: { member: "display.name", language: "fr", text: "served text" },
+    streams: [{ name: "notes", fields: ["id"], instance_ids: [], required_fields: ["served-floor"] }],
+  } as never;
+  const artifact = withServedMembers(fromPage, served) as unknown as { declarationLabel?: { language: string | null }; streams: { required_fields?: string[] }[] };
+  assert.equal(artifact.declarationLabel?.language, "fr");
+  assert.deepEqual(artifact.streams[0]?.required_fields, ["served-floor"]);
+  const bare = withServedMembers(fromPage, { ...(served as object), declarationLabel: undefined, streams: [{ name: "notes", fields: ["id"], instance_ids: [] }] } as never) as unknown as typeof artifact;
+  assert.equal(bare.declarationLabel, undefined);
+  assert.equal(Object.hasOwn(bare.streams[0] ?? {}, "required_fields"), false);
+});
+
+test("a served plain-string display name binds which value and the exact string, with no language (Core 858, 1411)", () => {
+  const plain = vanaReviewTerms({ ...review, display_values: [{ id: "display.name", value: "Spotify" }] });
+  assert.deepEqual(plain.declarationLabel, { member: "display.name", language: null, text: "Spotify" });
+  const mapped = vanaReviewTerms({ ...review, display_values: [{ id: "display.name", value: "Bibliotheque", language: "FR" }] });
+  assert.deepEqual(mapped.declarationLabel, { member: "display.name", language: "FR", text: "Bibliotheque" });
+  assert.equal(vanaReviewTerms({ ...review, display_values: [{ id: "display.name", value: "" }] }).declarationLabel, undefined);
+});
+
+test("the retained read is the consent record's alone: no record, or another digest's, is no read", async () => {
+  const record = {
+    review_digest: "digest-1",
+    displayed: { display_values: [{ id: "display.name", language: "fr", value: "Nom stocké" }] },
+    streams: [{ name: "notes" }],
+  };
+  const kept = await retainedFromRecord(() => Promise.resolve(record), review, "digest-1");
+  assert.equal(kept?.declarationLabel?.text, "Nom stocké");
+  assert.equal(Object.hasOwn(kept?.streams[0] ?? {}, "required_fields"), false);
+  assert.equal(await retainedFromRecord(() => Promise.resolve(null), review, "digest-1"), null);
+  assert.equal(await retainedFromRecord(() => Promise.resolve({ ...record, review_digest: "digest-9" }), review, "digest-1"), null);
 });

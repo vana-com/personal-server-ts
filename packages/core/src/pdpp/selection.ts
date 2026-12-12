@@ -1,3 +1,4 @@
+import { parseResourceKey } from "./resource-key.js";
 import {
   compareTime,
   compareLegacyTimeBounds,
@@ -78,28 +79,18 @@ function fail(
  * list is rejected at issuance rather than silently matching nothing at the RS.
  */
 function validateResourceKey(raw: string, primaryKey: string[]): string | null {
+  const key = parseResourceKey(raw);
+  if (key.kind === "invalid") return `resource key ${key.reason}`;
   if (primaryKey.length <= 1) {
-    // A simple key is a plain string. A JSON array here is an arity error.
-    if (raw.startsWith("[")) {
+    // A simple key is a plain string. A compound key here is an arity error.
+    if (key.kind === "compound")
       return "expected a simple key string, got a compound key array";
-    }
     return raw.length > 0 ? null : "resource key must not be empty";
   }
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
+  if (key.kind === "simple")
     return "compound resource key must be a minified JSON array";
-  }
-  if (!Array.isArray(parsed)) {
-    return "compound resource key must be a JSON array";
-  }
-  if (parsed.length !== primaryKey.length) {
-    return `compound resource key has ${parsed.length} parts, declaration primary_key has ${primaryKey.length}`;
-  }
-  if (!parsed.every((part) => typeof part === "string")) {
-    return "compound resource key parts must be strings";
+  if (key.parts.length !== primaryKey.length) {
+    return `compound resource key has ${key.parts.length} parts, declaration primary_key has ${primaryKey.length}`;
   }
   return null;
 }

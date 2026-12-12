@@ -40,6 +40,7 @@ import { type DisposableResources, mintNarrowOwner, WRVA_EQUIVALENT_VIEW } from 
 import { W4_OWNER_VIEW, vanaViewRevision, w4OwnerViews } from "./vana-w4-build-a.ts";
 import { vanaOwnerOrder, vanaOwnerQueryViews } from "./vana-ps-owner-query.ts";
 import { type OwnerBlobScope, vanaOwnerBlobScope } from "./vana-s-rsread.ts";
+import { type OwnerQueryScope, vanaOwnerQueryScope } from "./vana-ps-owner-scope.ts";
 import { type CrossSourceReference, vanaCrossSourceReference } from "./vana-s-secsrc.ts";
 import { vanaOpenFailureProbe } from "./vana-ps-failure-probes.ts";
 import { vanaLocalLifetime } from "./vana-ps-local-lifetime.ts";
@@ -299,6 +300,8 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
   // Owner credentials restricted by connection and by source, for the owner blob scope case; minted again as they near expiry.
   const blobScopes = vanaOwnerBlobScope(config, http);
   let blobScope: OwnerBlobScope | undefined;
+  const ownerScopes = vanaOwnerQueryScope(config, http);
+  let ownerScope: OwnerQueryScope | undefined;
   // A target in the seed source, the second independently identified source, for the cross-source reference case.
   const crossSources = vanaCrossSourceReference(config, http);
   let crossSource: CrossSourceReference | undefined;
@@ -574,6 +577,25 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
           subject,
         })
       : undefined;
+    // A record only the first connection holds in the primary stream is the in-scope witness; the second connection's
+    // control record (above) must be absent from it, or the exclusion could not be told from a shared id.
+    const primaryRows = seeded.initialRecords().filter(({ stream }) => stream === seeded.cast.streams.primary);
+    const idsOf = (instance: string) => new Set(primaryRows.filter(({ instance_id }) => instance_id === instance).map(({ id }) => id));
+    const secondIds = idsOf(seeded.cast.instances.second);
+    const insideId = [...idsOf(seeded.cast.instances.first)].find((id) => !secondIds.has(id));
+    const outsideId = seeded.cast.records.secondOnly;
+    ownerScope =
+      insideId && secondIds.has(outsideId) && !idsOf(seeded.cast.instances.first).has(outsideId)
+        ? await ownerScopes({
+            blob: blobScope,
+            sourceId,
+            stream: seeded.cast.streams.primary,
+            first: seeded.cast.instances.first,
+            inside: insideId,
+            connectionOnly: outsideId,
+            subject,
+          })
+        : undefined;
     const localTarget = seeded
       .initialRecords()
       .find(({ instance_id, stream }) => instance_id === seeded.cast.instances.first && stream === seeded.cast.streams.related);
@@ -944,6 +966,7 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
       ...(viewRevision ? { changeView: viewRevision.change } : {}),
       ...(order ? { order } : {}),
       ...(blobScope ? { blobScope } : {}),
+      ...(ownerScope ? { scope: ownerScope } : {}),
       ...(disposable && narrowOwner
         ? {
             pageCursor: {
@@ -1100,7 +1123,7 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
       return owner;
     }),
     submitRecord,
-    ...(timeRevision ? { publishTimeRevision: timeRevision.publish } : {}),
+    ...(timeRevision ? { publishTimeRevision: timeRevision.publish, declareExpansion: timeRevision.declareExpansion } : {}),
     ...(timeRevision && config.disposable
       ? {
           publishPreset: async (name: string, streams: readonly ResourceStreamSelection[]) => {

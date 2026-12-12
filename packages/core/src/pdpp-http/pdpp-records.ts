@@ -16,6 +16,12 @@ import {
 } from "../api/index.js";
 import { type RecordQuery } from "../localdb/index.js";
 import { parseRecordQuery } from "../api/pdpp-record-query.js";
+import {
+  type ChildRecords,
+  expandedMember,
+  recordQueryChildren,
+  resolveExpansions,
+} from "../api/pdpp-records-expand.js";
 import type { GrantRecordReader } from "../api/pdpp-records-list.js";
 import type { ReplicaReader } from "../replication/visibility-policy.js";
 import { Hono, type Context } from "hono";
@@ -805,10 +811,41 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
   }
 
   /** The unswitched account's list: legacy rows, read through `reads`. */
-  function legacyRecordList(
+  /**
+   * The live children an unswitched account's legacy reader holds, so owner
+   * `expand[]` is served there as on the linked store (spec-core §8).
+   */
+  function legacyChildren(context: PdppTokenContext): ChildRecords {
+    return async (instance, stream) => {
+      const rows: Awaited<ReturnType<ChildRecords>> = [];
+      let cursor: string | undefined;
+      do {
+        const page = reads(context).listRecords(stream, {
+          instanceIds: [instance],
+          limit: 100,
+          order: "asc",
+          cursor,
+          isVisible: (row) => !row.deleted,
+        });
+        for (const row of page.data) {
+          if (row.deleted) continue;
+          rows.push({
+            instance: row.instance,
+            recordKey: row.recordKey,
+            data: row.data,
+            emittedAt: row.emittedAt,
+          });
+        }
+        cursor = page.hasMore ? page.nextCursor : undefined;
+      } while (cursor !== undefined);
+      return rows;
+    };
+  }
+
+  async function legacyRecordList(
     context: PdppTokenContext,
     plan: RecordListPlan,
-  ): Record<string, unknown> {
+  ): Promise<Record<string, unknown>> {
     const { stream, scope, instanceIds, query, sort } = plan;
     const { limit, clamped, order, cursor } = query;
     const fields = scope.fields;
@@ -896,18 +933,33 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
               reportInvalidStoredTime(deps, stream, row.recordKey),
             )),
     });
+    const children =
+      plan.expansions.length > 0 ? legacyChildren(context) : undefined;
     return {
       object: "list",
       has_more: page.hasMore,
       ...(page.nextCursor && { next_cursor: page.nextCursor }),
-      data: page.data.map((row) =>
-        servedRecordJson(
-          stream,
-          asClientRow(context, toServedRow(row, referencesFor(context, row))),
-          fields,
-          tokenKind,
-          plan.blobBase,
-        ),
+      data: await Promise.all(
+        page.data.map(async (row) => {
+          const json = servedRecordJson(
+            stream,
+            asClientRow(context, toServedRow(row, referencesFor(context, row))),
+            fields,
+            tokenKind,
+            plan.blobBase,
+          );
+          return children && !row.deleted
+            ? {
+                ...json,
+                expanded: await expandedMember(
+                  children,
+                  { instance: row.instance, recordKey: row.recordKey },
+                  plan.expansions,
+                  plan.blobBase,
+                ),
+              }
+            : json;
+        }),
       ),
       ...(meta && { meta }),
     };
@@ -1176,8 +1228,10 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
         return binding.sourceId === null || binding.deletedAt !== null;
       })
     ) {
+      // Core 2014: a client handle that names no stored instance is 403
+      // grant_invalid. Owner reads never reach this check.
       throw new PdppError(
-        "instance_unavailable",
+        "grant_invalid",
         "The connection for this grant is unavailable",
       );
     }
@@ -1503,7 +1557,7 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
           declarations: deps.declarations,
           ownerInstances,
           requireRegisteredConnections,
-          legacy: (plan) => Promise.resolve(legacyRecordList(context!, plan)),
+          legacy: (plan) => legacyRecordList(context!, plan),
           cursorSeal,
         },
         {
@@ -1582,6 +1636,20 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
         tokenKind === "owner"
           ? readDeclaration(context!, stream)
           : { ownerInstanceIds: [] };
+      // spec-core §8 "Expansion": a client token never gets here with
+      // `expand[]` (the parser refused it); an owner's relation must be
+      // declared under `query.expand`, else 400 `invalid_expand`.
+      const expansions =
+        tokenKind === "owner"
+          ? resolveExpansions(
+              readDeclaration(context!, stream).declaration,
+              query,
+              (related) =>
+                (ownerInstanceIds[0] !== undefined
+                  ? deps.declarations.forInstance(ownerInstanceIds[0], related)
+                  : undefined) ?? deps.declarations.get(related),
+            )
+          : [];
 
       // AS item 29: a client names its pairwise handle; resolve it to the
       // stored instance (a handle that is not this client's matches none).
@@ -1635,14 +1703,25 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
           ? await linked(({ recordQuery }) => find(recordQuery))
           : localQuery && (await find(localQuery));
         if (!found) throw new PdppError("not_found", "Record not found");
+        const json = localRecordJson(
+          stream,
+          asClientRow(context!, found),
+          scope.fields,
+          tokenKind,
+          blobBaseFor(c, deps.publicOrigin),
+        );
         const response = c.json(
-          localRecordJson(
-            stream,
-            asClientRow(context!, found),
-            scope.fields,
-            tokenKind,
-            blobBaseFor(c, deps.publicOrigin),
-          ),
+          expansions.length > 0 && localQuery && !found.deleted
+            ? {
+                ...json,
+                expanded: await expandedMember(
+                  recordQueryChildren(localQuery),
+                  { instance: found.instance, recordKey: found.recordKey },
+                  expansions,
+                  blobBaseFor(c, deps.publicOrigin),
+                ),
+              }
+            : json,
           200,
           { "Request-Id": reqId, "PDPP-Version": PDPP_VERSION },
         );
@@ -1670,17 +1749,25 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
         throw new PdppError("not_found", "Record not found");
       }
 
+      const served = servedRecordJson(
+        stream,
+        asClientRow(context!, toServedRow(found, referencesFor(context!, found))),
+        scope.fields,
+        tokenKind,
+        blobBaseFor(c, deps.publicOrigin),
+      );
       const response = c.json(
-        servedRecordJson(
-          stream,
-          asClientRow(
-            context!,
-            toServedRow(found, referencesFor(context!, found)),
-          ),
-          scope.fields,
-          tokenKind,
-          blobBaseFor(c, deps.publicOrigin),
-        ),
+        expansions.length > 0 && !found.deleted
+          ? {
+              ...served,
+              expanded: await expandedMember(
+                legacyChildren(context!),
+                { instance: found.instance, recordKey: found.recordKey },
+                expansions,
+                blobBaseFor(c, deps.publicOrigin),
+              ),
+            }
+          : served,
         200,
         { "Request-Id": reqId, "PDPP-Version": PDPP_VERSION },
       );

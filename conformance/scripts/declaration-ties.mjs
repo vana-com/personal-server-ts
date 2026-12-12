@@ -47,7 +47,7 @@ export const FEATURE_ITEMS = {
     "core-1985: An unexpected post-action failure",
   ],
   "provider-native-sources": ["core-936: For a `provider_native` source"],
-  "rate-limit": [],
+  "rate-limit": ["core-2431: Too many requests"],
   "representative-approval": [
     "representative-approval",
     "core-1390: when representatives approved on the subject's behalf",

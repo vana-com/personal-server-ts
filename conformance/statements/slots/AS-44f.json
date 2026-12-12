@@ -2,14 +2,14 @@
   "_slot": {
     "recordId": "AS-44f",
     "status": "ready",
-    "reason": "No reviewed or second-read draft is worded for record AS-44f; drafts exist only for suite cases under other ids.",
+    "reason": "Unsigned source-grounded description of the default durability disclosure.",
     "evidenceMethod": "signed-statement",
     "role": "authorization-server",
     "level": null,
     "coreLine": 2560,
     "coreText": "Describes the durability it actually provides, including the disk and host losses it does not survive, the restore and rollback paths its mechanism does not detect, and what such a path can revive.",
     "sourceDraft": "dalan conf-stmt-draft-1210a (dot) at kit 0cb1c44de",
-    "reviewState": "second read conf-stmt-second-read-1210a (muse): AGREE; Durability doc literally states disk/host loss, flush dependence, detected DB-only rollback and undetected joint rollback reviving grants/tokens/codes. docs/pdpp-durability-statement.md:93-101,189-201,203-234; packages/core/src/pdpp/held-data-statements.ts:160-166",
+    "reviewState": "packages/core/src/pdpp/held-data-statements.ts:160-166; packages/core/src/pdpp/wp6-held-data-lifecycle.test.ts:2544-2570 (disclosure and delete-review return).",
     "candidateDrafts": [
       {
         "source": "lead/statements-v2.md",
@@ -34,7 +34,7 @@
     "AS-44f"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "Our default durability does not survive loss of the disk or host holding the database and anchor, and depends on the storage honoring flushes. Restoring older database state with an intact current anchor can be detected, but restoring both together can go undetected and revive old grants, tokens or redeemed codes.",
+  "statement": "The default Personal Server durability disclosure explains the external anchor, the one-disk/host loss limit, and that a joint rollback is not detected and can leave authorization history missing previously acknowledged events (packages/core/src/pdpp/held-data-statements.ts:160-166). The named product test checks the disclosure text and its inclusion in delete review (packages/core/src/pdpp/wp6-held-data-lifecycle.test.ts:2544-2570). It does not establish the results of a real disk loss, restore or rollback or any extra flush guarantees.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",

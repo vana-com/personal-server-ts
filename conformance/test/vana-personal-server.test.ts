@@ -174,7 +174,10 @@ test("the token family gets a callback through the server's owner review for tha
   );
   assert.equal(tokens.legacyGrantIdForSetup?.({ grant_id: "issued-id" }), "issued-id");
   assert.equal(tokens.legacyGrantIdForSetup?.({ grant_id: 7 }), undefined);
-  assert.equal(calls.filter(({ url }) => !url.endsWith("/owner/token")).length, 3);
+  // The review's own three requests. The two owner grants listings around the approval are how the kit finds the grant
+  // the approval wrote, to read its consent record; they are not part of the review.
+  const review = calls.filter(({ url }) => !url.endsWith("/owner/token") && new URL(url).pathname !== "/pdpp/v1/grants");
+  assert.equal(review.length, 3);
 });
 
 test("declaration admission posts the operator credential and maps the server's decision", async () => {
