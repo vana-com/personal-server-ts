@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -60,5 +60,12 @@ it("reads nothing it cannot name: no table, no state directory, no owner marker"
   const dir = stateDir();
   assert.equal(launcherStateDir({ PDPP_VANA_DECLARATION_PATH: join(dir, "declarations", "spotify.json") }), dir);
   assert.equal(launcherStateDir({}), undefined);
+  // A store whose directory the launcher did not mark as its own is never opened.
+  const unmarked = stateDir();
+  rmSync(join(unmarked, ".pdpp-state-owner"));
+  assert.equal(launcherStateDir({ PDPP_VANA_DECLARATION_PATH: join(unmarked, "declarations", "spotify.json") }), undefined);
+  const refused = vanaStoreCompleteness("inst-1", launcherStateDir({ PDPP_VANA_DECLARATION_PATH: join(unmarked, "declarations", "spotify.json") }));
+  assert.equal(await refused.readStreamCompleteness("events"), null);
+  assert.match(refused.streamCompletenessReads()[0] ?? "", /no launcher-owned state directory, nothing read$/);
   assert.equal(launcherStateDir({ PDPP_VANA_DECLARATION_PATH: join(tmpdir(), "no-such", "declarations", "x.json") }), undefined);
 });
