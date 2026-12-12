@@ -353,9 +353,10 @@ const LOGO_ORIGIN = "https://logo-recorder.invalid";
 
 /**
  * Publish a revision of the fixture source's declaration through the product's own admission route (the same route the
- * declaration controls use), then read what that revision made the page show. `restore` republishes the boot document.
+ * declaration controls use), then read what that revision made the page show. `restore` republishes the boot content
+ * under a fresh version, so it is current again.
  */
-function declarationPublisher(deps: RenderDeps) {
+export function declarationPublisher(deps: Pick<RenderDeps, "baseUrl" | "http" | "operatorToken">) {
   let counter = 0;
   const post = async (document: Json): Promise<boolean> => {
     if (!deps.operatorToken) {
@@ -380,7 +381,14 @@ function declarationPublisher(deps: RenderDeps) {
       const boot = vanaSelectionDeclaration() as Json;
       return post({ ...change(boot), declaration_version: `selection-render-${counter}-${randomBytes(3).toString("hex")}` });
     },
-    restore: () => post(vanaSelectionDeclaration() as Json),
+    // The route answers 200 for the boot version again but keeps the last revision current: it never re-points to an
+    // earlier revision (only boot configuration does). So the boot document goes out under a fresh version, as
+    // vana-ps-decl-ops.ts restores, or a later case reads this hook's last revision (its default language, its labels).
+    restore: () => {
+      counter += 1;
+      const boot = vanaSelectionDeclaration() as Json;
+      return post({ ...boot, declaration_version: `${String(boot.declaration_version)}-restored-${counter}-${randomBytes(3).toString("hex")}` });
+    },
   };
 }
 
