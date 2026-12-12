@@ -2,14 +2,14 @@
   "_slot": {
     "recordId": "7.23-15",
     "status": "ready",
-    "reason": "Drafted from product code for record 7.23-15; every claim carries a file:line; second read pending.",
+    "reason": "Unsigned source-only note for the outer anchored transaction; exact acknowledgment test evidence not established here.",
     "evidenceMethod": "signed-statement",
     "role": "authorization-server",
     "level": null,
     "coreLine": 1823,
     "coreText": "Before acknowledging a terminal event, the AS MUST durably advance whatever evidence its mechanism uses.",
     "sourceDraft": "n-statements (claude builder, 12-11 22:4xZ) from product code at kit d78f91e62 / integration e1f97721a (packages tree d27da581b95c)",
-    "reviewState": "draft; second read pending; narrowed after second read conf-disp-readA-1211. packages/core/src/pdpp/auth-state.ts:807-824; packages/core/src/pdpp/history.ts:315-345; packages/core/src/pdpp/lifecycle.ts:750-825,1319-1364,1428-1491; packages/core/src/pdpp-http/pdpp-auth.ts:2633-2655,3047-3059,3074-3128.",
+    "reviewState": "packages/core/src/pdpp/auth-state.ts:807-824; packages/core/src/pdpp/history.ts:7-22,318-345. packages/core/src/pdpp/wp6-held-data-lifecycle.test.ts:1695-1732 checks sampled failure responses, not every event acknowledgment.",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -26,7 +26,7 @@
     "7.23-15"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "The store commits its transaction, marks the history committed, and calls evidence advance before returning to the caller (packages/core/src/pdpp/auth-state.ts:807-824). With a configured anchor, an owed advance must complete its durable write; a failed write throws. Without an anchor path, advance returns without a file write (packages/core/src/pdpp/history.ts:315-345). On the cited owner single-grant erasure and multi-grant ending routes, the lifecycle code does not treat an interrupted commit as a recorded per-grant action; the HTTP mapper distinguishes a complete acknowledgment, a pending result, and an unavailable result (packages/core/src/pdpp/lifecycle.ts:1319-1364,1428-1491; packages/core/src/pdpp-http/pdpp-auth.ts:2633-2655,3047-3059,3074-3128). The cited client-erasure/write handler returns temporarily unavailable when its transaction fails (packages/core/src/pdpp/lifecycle.ts:750-825). This does not claim that every route returns the same HTTP status or that unconfigured anchor durability was demonstrated.",
+  "statement": "On an anchored Personal Server store, an outer auth-state commit commits the database operation, then calls the history advance before returning. A nested call joins the outer transaction. Advance returns early when no anchor is configured or no advance is owed, and the write failure is raised instead of treating the anchor as current (packages/core/src/pdpp/auth-state.ts:807-824; packages/core/src/pdpp/history.ts:7-22,318-345). This is source ordering, not a claim that every endpoint was observed to withhold acknowledgment; the failure-response case at packages/core/src/pdpp/wp6-held-data-lifecycle.test.ts:1695-1732 does not settle that broader duty.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",
