@@ -29,6 +29,7 @@ import { vanaOwnerHistory as vanaProgrammaticEndingHistory } from "./vana-ps-own
 import { existsSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { FAKETIME_LIBRARY, launchVanaClockProcess, type VanaClockProcess } from "./vana-ps-clock-process.ts";
+import { restoreSystemClock, systemClockControl } from "./vana-ps-system-clock.ts";
 import { classifyLifecycleRequest } from "./vana-ps-lifecycle-hold.ts";
 import { recoveryProse } from "./vana-ps-recovery-prose.ts";
 import { LIFECYCLE_EXPIRY_CLIENT_ID, vanaClientRoster, vanaLifecycleReads } from "./vana-ps-lifecycle-reads.ts";
@@ -304,6 +305,7 @@ function fixtureFor(
    */
   otherOwner?: () => Promise<OwnerLifecycleFixture>,
 ): OwnerLifecycleFixture {
+  const systemClock = systemClockControl(process.baseUrl);
   // A server started with a short access-token lifetime is waited on for that lifetime and the minute the case keeps
   // past it, plus two minutes of slack for the reads on either side; every other fixture keeps the ordinary cap.
   const maxWaitMs = lifetimes?.accessTokenSeconds === undefined
@@ -667,6 +669,9 @@ function fixtureFor(
     // the launcher), so the case sees a real clock discontinuity in the product's own time. The offer exists only
     // where the shim is installed.
     ...(existsSync(FAKETIME_LIBRARY) && { rsClock: wallClockControl(process) }),
+    // The machine's own system clock, set back from outside the product, only on a throwaway machine the operator marked
+    // (vana-ps-system-clock.ts). The fixture's close puts it forward again.
+    ...(systemClock && { systemClock }),
     // One stored grant given a record this build does not support while the server is stopped (vana-ps-persisted-reader.ts).
     openPersistedAuthorization: persistedReaderMember(process),
     // The case's own lifecycle request goes through the proxy the server's published origin names; the proxy
@@ -1120,8 +1125,12 @@ export function vanaClockFixtures(
           try {
             await (await second?.catch(() => undefined))?.close();
           } finally {
-            await process.close();
-            active.delete(starting);
+            try {
+              await process.close();
+            } finally {
+              active.delete(starting);
+              await restoreSystemClock();
+            }
           }
         },
       };
