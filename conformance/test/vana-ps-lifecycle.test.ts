@@ -7,14 +7,9 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { VanaPsAdapter } from "../src/vana-ps-adapter.ts";
 import type { ClockBootConfig } from "../src/vana-ps-clock-process.ts";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import {
-  CRASH_AND_RETRY_CASE,
   openVanaOwnerLifecycle,
   PARTIAL_MULTI_GRANT_CASE,
-  pinnedPersonalServerDigest,
   vanaClockFixtures,
   vanaLifecycleDeployment,
 } from "../src/vana-ps-lifecycle.ts";
@@ -39,29 +34,6 @@ test("only the partial-action case, whose fault the operator makes from outside,
   assert.deepEqual(partial.operationSurfaces, deployment.operationSurfaces);
   const other = observationFor("AS-44/P1a-partial-package-delete-preserves-recorded-clocks");
   assert.deepEqual(other.failureDomains, deployment.failureDomains);
-});
-
-test("only the crash-and-retry case names the pinned Personal Server build, and only when a disposable boot answers it", () => {
-  const dir = mkdtempSync(join(tmpdir(), "pins-"));
-  try {
-    const digest = "1c".repeat(32);
-    const pins = join(dir, "subject-pins.json");
-    writeFileSync(pins, JSON.stringify({ components: { personalServer: { sha256: digest } } }));
-    assert.equal(pinnedPersonalServerDigest(pins), `sha256:${digest}`);
-    writeFileSync(join(dir, "bad.json"), JSON.stringify({ components: { personalServer: { sha256: "not-a-digest" } } }));
-    assert.equal(pinnedPersonalServerDigest(join(dir, "bad.json")), undefined);
-    assert.equal(pinnedPersonalServerDigest(join(dir, "missing.json")), undefined);
-    assert.equal(pinnedPersonalServerDigest(undefined), undefined);
-    const open = (() => Promise.resolve(undefined)) as unknown as Parameters<typeof vanaLifecycleDeployment>[0];
-    const booted = vanaLifecycleDeployment(open, `sha256:${digest}`).observationFor;
-    assert.ok(booted);
-    assert.equal(booted(CRASH_AND_RETRY_CASE).configurationDigest, `sha256:${digest}`);
-    assert.equal(booted(PARTIAL_MULTI_GRANT_CASE).configurationDigest, undefined);
-    // Without a disposable boot nothing answered, so no build is named.
-    assert.equal(vanaLifecycleDeployment(undefined, `sha256:${digest}`).observationFor?.(CRASH_AND_RETRY_CASE).configurationDigest, undefined);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
 });
 
 test("the owner lifecycle fixture names the owner history the server does not serve", () => {

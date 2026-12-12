@@ -34,7 +34,7 @@ import { vanaF35IssueGrant, vanaF35PrivacyFixture, vanaF35StageApproval } from "
 import { vanaAuthorizationPrivacyFixture, vanaRedirectValidation, vanaResultDelivery } from "./vana-ps-privacy.ts";
 import { withPrivacyArchive } from "./vana-ps-privacy-archive.ts";
 import { namedOwnerLifecycleLaunch } from "./vana-fan-f05.ts";
-import { pinnedPersonalServerDigest, vanaClockFixtures, vanaLifecycleDeployment } from "./vana-ps-lifecycle.ts";
+import { vanaClockFixtures, vanaLifecycleDeployment } from "./vana-ps-lifecycle.ts";
 import { vanaRecordOperatorFixture } from "./vana-ps-operator.ts";
 import { withOperatorWholeStore, withReferenceWholeStore } from "./vana-ps-whole-store.ts";
 import { OwnerPage, vanaEnvelopeConsentFixture } from "./vana-ps-page.ts";
@@ -425,7 +425,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
       }
     },
     families: withPublishedDeclaration(clockedFamilies, env),
-    lifecycleDeployment: vanaLifecycleDeployment(clocks?.open, pinnedPersonalServerDigest(env.PDPP_VANA_SUBJECT_PINS)),
+    lifecycleDeployment: vanaLifecycleDeployment(clocks?.open),
     // Cases that publish a declaration run on a separate disposable server, restarted after the publish.
     ...(clocks && clockBoot && config.operatorToken
       ? {
