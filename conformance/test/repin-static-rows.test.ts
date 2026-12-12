@@ -9,7 +9,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 // @ts-expect-error The script is plain JavaScript.
-import { citedFiles, judgeRows } from "../scripts/repin-static-rows.mjs";
+import { citedFiles, citedSpans, judgeRows } from "../scripts/repin-static-rows.mjs";
 import { INAPPLICABILITY_EVIDENCE_PACKAGES_TREE, STATIC_ROW_ABSENCES, vanaInapplicable } from "../src/vana-ps-inapplicable.ts";
 
 const script = join(dirname(fileURLToPath(import.meta.url)), "../scripts/repin-static-rows.mjs");
@@ -40,6 +40,53 @@ test("judgeRows names each row whose cited file changed or is gone, and a row th
     ["B", "packages/y.ts changed"],
     ["C", "cites no"],
     ["D", "packages/z.ts is"],
+  ]);
+});
+
+test("citedSpans reads each file's cited line spans, and a citation without lines means the whole file", () => {
+  const spans = citedSpans({
+    evidence: [
+      { source: "tree packages/a.ts:23-26,65-68", observation: "o" },
+      { source: "tree packages/b.ts:7; packages/c.ts", observation: "o" },
+      { source: "tree packages/c.ts:3-4", observation: "o" },
+    ],
+  });
+  assert.deepEqual([...spans], [
+    ["packages/a.ts", [[23, 26], [65, 68]]],
+    ["packages/b.ts", [[7, 7]]],
+    ["packages/c.ts", null],
+  ]);
+});
+
+test("judgeRows keeps a row when its file changed only outside the cited span, and holds it when the span changed", () => {
+  const files: Record<string, string[]> = {
+    "old:packages/x.ts": ["a", "b", "c", "d"],
+    "new:packages/x.ts": ["a", "b", "c", "d", "added below the span"],
+    "old:packages/y.ts": ["a", "b", "c"],
+    "new:packages/y.ts": ["a", "B", "c"],
+    "old:packages/z.ts": ["a", "b"],
+    "new:packages/z.ts": ["inserted above", "a", "b"],
+  };
+  const rows = [
+    { recordId: "OUTSIDE", evidence: [{ source: "tree packages/x.ts:2-3", observation: "o" }] },
+    { recordId: "INSIDE", evidence: [{ source: "tree packages/y.ts:1-3", observation: "o" }] },
+    { recordId: "SHIFTED", evidence: [{ source: "tree packages/z.ts:1-2", observation: "o" }] },
+    { recordId: "WHOLE", evidence: [{ source: "tree packages/x.ts", observation: "o" }] },
+  ];
+  const { stale, kept } = judgeRows({
+    rows,
+    absences: [],
+    pinned: "old",
+    current: "new",
+    blob: (t: string, p: string) => (files[`${t}:${p}`] ? `${t}-${p}` : null),
+    lines: (t: string, p: string) => files[`${t}:${p}`] ?? null,
+    hits: () => [],
+  });
+  assert.deepEqual(kept.map(({ row, why }: { row: string; why: string }) => [row, why.split(" ").slice(0, 2).join(" ")]), [["OUTSIDE", "packages/x.ts:2-3 unchanged"]]);
+  assert.deepEqual(stale.map(({ row, why }: { row: string; why: string }) => [row, why]), [
+    ["INSIDE", "packages/y.ts:1-3 changed"],
+    ["SHIFTED", "packages/z.ts:1-2 changed"],
+    ["WHOLE", "packages/x.ts changed"],
   ]);
 });
 
@@ -105,7 +152,7 @@ test("a row whose cited file changed is held back and the pin still moves for th
   const next = commit("two");
   const result = run();
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.match(result.stdout, /static row R1: packages\/core\/cited\.ts changed/);
+  assert.match(result.stdout, /static row R1: packages\/core\/cited\.ts:1 changed/);
   assert.match(result.stdout, /STATIC ROWS HELD BACK: R1/);
   const written = readFileSync(module, "utf8");
   assert.match(written, new RegExp(`PACKAGES_TREE = "${next}"`));
@@ -113,6 +160,24 @@ test("a row whose cited file changed is held back and the pin still moves for th
   assert.match(written, /HELD_BACK_ROW_IDS = \["R1"\]/);
   // A held-back row is not judged again, and the rows that hold stay quiet.
   assert.match(run().stdout, /pin already current/);
+});
+
+test("the script keeps a row whose cited lines are unchanged when its file changed elsewhere, and holds one whose lines changed", () => {
+  const { repo, module, pinned, run, commit } = fixture();
+  writeFileSync(join(repo, "packages/core/cited.ts"), "export const a = 1;\nexport const kept = 1;\n");
+  writeFileSync(module, readFileSync(module, "utf8").replace("packages/core/cited.ts:1", "packages/core/cited.ts:1-1"));
+  const next = commit("outside the span");
+  const outside = run();
+  assert.equal(outside.status, 0, outside.stdout + outside.stderr);
+  assert.match(outside.stdout, new RegExp(`static row R1 holds: packages/core/cited\\.ts:1 unchanged between ${pinned} and ${next}`));
+  assert.doesNotMatch(outside.stdout, /HELD BACK/);
+  assert.match(readFileSync(module, "utf8"), /HELD_BACK_ROW_IDS = \[\]/);
+  writeFileSync(join(repo, "packages/core/cited.ts"), "export const a = 2;\nexport const kept = 1;\n");
+  commit("inside the span");
+  const inside = run();
+  assert.equal(inside.status, 0, inside.stdout + inside.stderr);
+  assert.match(inside.stdout, /static row R1: packages\/core\/cited\.ts:1 changed/);
+  assert.match(readFileSync(module, "utf8"), /HELD_BACK_ROW_IDS = \["R1"\]/);
 });
 
 test("code the evidence says is absent holds the row back, and under --check edits nothing", () => {
