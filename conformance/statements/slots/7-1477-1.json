@@ -2,14 +2,14 @@
   "_slot": {
     "recordId": "7-1477-1",
     "status": "ready",
-    "reason": "Drafted from product code for record 7-1477-1; second read pending.",
+    "reason": "Unsigned revision limited to the actual stored-state checks and placeholder.",
     "evidenceMethod": "signed-statement",
     "role": "authorization-server",
     "level": null,
     "coreLine": 1477,
     "coreText": "The reader MUST NOT reconstruct missing authorization or binding facts from current configuration.",
     "sourceDraft": "dalan conf-stmt-slot-persist-1211 (dot) at kit 1145f20e2",
-    "reviewState": "draft; second read pending. packages/core/src/pdpp/auth-state.ts:289-324 (placeholder from row identity only), 1094-1123 (persistedBindingsReadable returns false, never re-derives); packages/core/src/pdpp/types.ts:692+ (shape problem on missing member)",
+    "reviewState": "packages/core/src/pdpp/auth-state.ts:289-324,1094-1123; packages/core/src/pdpp/persisted-reader-fail-closed.test.ts:315-361,548ff.",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -26,7 +26,7 @@
     "7-1477-1"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "When a stored grant is missing a fact we need, such as its client, subject, requested selection, consent evidence or pairwise instance handles, we refuse the grant. We do not fill the missing fact in from current configuration or registration. An unreadable grant document is shown to the owner by its stored row identity only. Tests: packages/core/src/pdpp/persisted-reader-fail-closed.test.ts (\"refuses a 0.2.0 grant without its requested selection\", \"refuses consent evidence that is not an object\", \"refuses pairwise consent evidence whose handle rows are gone\") and packages/core/src/pdpp/auth-state-integrity.test.ts (unreadable-grant placeholder carries no document fields).",
+  "statement": "The named stored-grant reader rejects unsupported stored facts, including malformed existing consent evidence and missing referenced pairwise handles; the cited evidence-shape check does not by itself reject a null consent-evidence column (packages/core/src/pdpp/auth-state.ts:1094-1123; packages/core/src/pdpp/persisted-reader-fail-closed.test.ts:315-361). An unreadable document is represented by a placeholder from stored row fields, not reconstructed from current configuration (packages/core/src/pdpp/auth-state.ts:289-324; packages/core/src/pdpp/persisted-reader-fail-closed.test.ts:548ff). This is limited to the cited readers.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",
