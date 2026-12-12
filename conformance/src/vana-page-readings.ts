@@ -18,7 +18,6 @@ import type { AuthorizationReview } from "@pdpp/conformance-suite";
 // is keyed by the whole page's visible text, masked the same way. Each kind names the one question its reader answers:
 //   decommission-delete-warning  Core 2562 (AS-46b): the decommission page warns about each `delete` no client received.
 //   relative-time-label          Core 2544 (AS-28b): every relative time label the review shows is one verified for its bounds.
-//   pending-revocation           Core 2689 (D4-4): the owner's revocation is shown as pending while the history is unavailable.
 //   history-unavailable-notice   Core 1826 (7.23-24): the owner is shown that the action is recorded and pending, and that no
 //                                tokens, processing authority or positive assessments are issued for the affected grants meanwhile.
 //   declaration-text-beyond-name Core 2550 (AS-34c): the final review shows declaration-authored text other than the
@@ -29,7 +28,6 @@ export type PageReadingKind =
   | "policy-register"
   | "decommission-delete-warning"
   | "relative-time-label"
-  | "pending-revocation"
   | "history-unavailable-notice"
   | "declaration-text-beyond-name";
 
@@ -39,7 +37,6 @@ const VALUES = {
   "policy-register": ["separate", "enforcement"],
   "decommission-delete-warning": ["warned", "missing"],
   "relative-time-label": ["verified-only", "unverified"],
-  "pending-revocation": ["shown", "missing"],
   "history-unavailable-notice": ["complete", "incomplete"],
   "declaration-text-beyond-name": ["name-only", "more-shown"],
 } as const satisfies Readonly<Record<PageReadingKind, readonly string[]>>;
@@ -64,7 +61,6 @@ const SECTION_OF: Readonly<Record<PageReadingKind, string | null>> = {
   "policy-register": "policy",
   "decommission-delete-warning": null,
   "relative-time-label": null,
-  "pending-revocation": null,
   "history-unavailable-notice": null,
   "declaration-text-beyond-name": null,
 };

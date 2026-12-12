@@ -61,7 +61,7 @@ test("a whole-page kind reads the page's masked visible text, and a changed page
   const readings = [entry("decommission-delete-warning", subject, "warned")];
   assert.equal(pageReadingOf("decommission-delete-warning", page, null, readings), "warned");
   assert.equal(pageReadingOf("decommission-delete-warning", html("grt_0a1b", "2026-12-11T05:00:00.000Z", ""), null, readings), null);
-  assert.equal(pageReadingOf("pending-revocation", page, null, readings), null);
+  assert.equal(pageReadingOf("history-unavailable-notice", page, null, readings), null);
   const named = [entry("declaration-text-beyond-name", readingSubject("declaration-text-beyond-name", page) as string, "name-only")];
   assert.equal(pageReadingOf("declaration-text-beyond-name", page, null, named), "name-only");
   assert.equal(pageReadingOf("history-unavailable-notice", "<main> </main>", null, readings), null);
@@ -76,6 +76,6 @@ test("a recorded reading with a value outside its kind is ignored", async () => 
   const { pathToFileURL } = await import("node:url");
   const file = join(mkdtempSync(join(tmpdir(), "page-readings-")), "readings.json");
   const row = (kind: string, reading: string) => ({ kind, textSha256: "x", reading, reader: "r", readAt: "t", quoted: [], reasoning: "" });
-  writeFileSync(file, JSON.stringify({ entries: [row("pending-revocation", "shown"), row("pending-revocation", "separate"), row("unknown-kind", "shown")] }));
-  assert.deepEqual(readPageReadings(pathToFileURL(file)).map((found) => `${found.kind}:${found.reading}`), ["pending-revocation:shown"]);
+  writeFileSync(file, JSON.stringify({ entries: [row("history-unavailable-notice", "complete"), row("history-unavailable-notice", "separate"), row("unknown-kind", "shown")] }));
+  assert.deepEqual(readPageReadings(pathToFileURL(file)).map((found) => `${found.kind}:${found.reading}`), ["history-unavailable-notice:complete"]);
 });
