@@ -771,6 +771,41 @@ export class OwnerPage {
           : {}),
       };
     }
+    return this.#openAt(parameters, pushed.body, requestUri, choice, returnToApp, lockedIsOutcome, routeWhenNotOffered);
+  }
+
+  /** The Personal Server this page's Account resolves for the owner (the origin the page reaches). */
+  get personalServerOrigin(): string {
+    return new URL(this.#config.personalServerOrigin).origin;
+  }
+
+  /**
+   * Open the owner's page for a request the client already pushed to Account (its `request_uri`), without pushing again.
+   * `parameters` needs only the request's client_id and redirect_uri.
+   */
+  openPushed(
+    requestUri: string,
+    parameters: Json,
+    choice?: AuthorizationOwnerChoice,
+    returnToApp = false,
+    lockedIsOutcome = false
+  ): Promise<PageOutcome> {
+    const { client_id: clientId, redirect_uri: redirectUri } = parameters;
+    if (typeof clientId !== "string" || typeof redirectUri !== "string") {
+      return Promise.resolve({ kind: "unreachable", reason: "the pushed request names no client_id and redirect_uri" });
+    }
+    return this.#openAt(parameters, { client_id: clientId, redirect_uri: redirectUri }, requestUri, choice, returnToApp, lockedIsOutcome, false);
+  }
+
+  async #openAt(
+    parameters: Json,
+    request: Json,
+    requestUri: string,
+    choice: AuthorizationOwnerChoice | undefined,
+    returnToApp: boolean,
+    lockedIsOutcome: boolean,
+    routeWhenNotOffered: boolean
+  ): Promise<PageOutcome> {
     try {
       this.#browser ??= this.#start();
       const { browser, account } = await this.#browser;
@@ -783,7 +818,7 @@ export class OwnerPage {
       const outcome = await this.#read(
         context,
         account,
-        pushed.body,
+        request,
         requestUri,
         choice,
         returnToApp,
