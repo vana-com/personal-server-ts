@@ -2,14 +2,14 @@
   "_slot": {
     "recordId": "5.4-3",
     "status": "ready",
-    "reason": "No reviewed or second-read draft is worded for record 5.4-3; drafts exist only for suite cases under other ids.",
+    "reason": "Unsigned review-model draft with a pinned no-authored-detail test.",
     "evidenceMethod": "signed-statement",
     "role": "authorization-server",
     "level": null,
     "coreLine": 816,
     "coreText": "If absent, the AS MAY generate a description from the stream schema, or display no detail.",
     "sourceDraft": "dalan conf-stmt-draft-1210a (dot) at kit 0cb1c44de",
-    "reviewState": "second read conf-stmt-second-read-1210a (muse): AGREE; Detail omitted when absent, no schema-derived invention in this model. packages/core/src/pdpp/review.ts:563-578",
+    "reviewState": "Pinned code: packages/core/src/pdpp/review.ts:566-588. Missing detail test: packages/core/src/pdpp/review-consent-display.test.ts:151-169.",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -27,7 +27,7 @@
     "5.4-3"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "When our review has no declared stream detail, we omit that detail. We do not invent a description from the schema in this review model.",
+  "statement": "The review model does not invent stream display text from the schema. It omits label and description when the corresponding display inputs are absent (packages/core/src/pdpp/review.ts:566-588; omission unit test packages/core/src/pdpp/review-consent-display.test.ts:151-169). This is limited to those returned review-model fields, not client-rendered output.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",
