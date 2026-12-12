@@ -1,10 +1,11 @@
 // Copyright The PDP-Connect Contributors
 // SPDX-License-Identifier: Apache-2.0
 
+import { isDeepStrictEqual } from "node:util";
 import type { AuthorizationControls, SelectionFixture } from "@pdpp/conformance-suite";
 import { SELECTION_FIXTURE as FIXTURE, stop } from "@pdpp/conformance-suite";
 import { freshVersion } from "./vana-ps-decl-ops.ts";
-import { rememberPublished } from "./vana-ps-published-declarations.ts";
+import { currentRevision, publishedDeclaration, rememberBoot, rememberPublished } from "./vana-ps-published-declarations.ts";
 import { vanaSelectionDeclaration } from "./vana-ps-selection.ts";
 
 type Json = Record<string, unknown>;
@@ -51,7 +52,7 @@ function object(value: unknown): Json | undefined {
 export function vanaSelectionDeclarationHooks(config: SelectionDeclarationConfig): {
   readonly hooks: Hooks;
   readonly controls: Controls;
-  /** Republish the boot content under a fresh version when a control changed it; a no-op otherwise. */
+  /** Republish the boot content under a fresh version when the current declaration is not it; a no-op otherwise. */
   readonly restore: () => Promise<void>;
   /** The declaration this source holds for one private selection variant (see `PRIVATE_VARIANT_DECLARATIONS`). */
   readonly arrangeVariant: (value: DeclarationState) => Promise<void>;
@@ -61,8 +62,18 @@ export function vanaSelectionDeclarationHooks(config: SelectionDeclarationConfig
    */
   readonly restoredRevision: () => string | undefined;
 } {
-  let current: Json = vanaSelectionDeclaration();
-  let restoredRevision: string | undefined;
+  // The server holds the boot declaration from its configuration, so publishing that version again moves nothing.
+  rememberBoot(config.baseUrl, vanaSelectionDeclaration());
+  // The source's current declaration is read from the shared record every publisher of this source writes to (the
+  // page render hooks publish and restore it too), never kept here: a copy kept here missed their publishes.
+  const latest = (): Json | undefined => {
+    const version = currentRevision(config.baseUrl, FIXTURE.source);
+    return version === undefined ? undefined : publishedDeclaration(config.baseUrl, FIXTURE.source, version);
+  };
+  const isBootContent = (document: Json): boolean =>
+    isDeepStrictEqual({ ...document, declaration_version: null }, { ...vanaSelectionDeclaration(), declaration_version: null });
+  /** The document later revisions build on: the current one, or the boot one while it is current. */
+  const current = (): Json => latest() ?? vanaSelectionDeclaration();
 
   const post = async (document: Json): Promise<Json | undefined> => {
     if (!config.operatorToken) return undefined;
@@ -75,7 +86,7 @@ export function vanaSelectionDeclarationHooks(config: SelectionDeclarationConfig
       });
       if (response.status !== 200) return undefined;
       const answer = object(await response.json());
-      if (answer?.version === document.declaration_version) rememberPublished(document);
+      if (answer?.version === document.declaration_version) rememberPublished(config.baseUrl, document);
       return answer;
     } catch {
       return undefined;
@@ -104,7 +115,7 @@ export function vanaSelectionDeclarationHooks(config: SelectionDeclarationConfig
     };
   };
 
-  /** Publish `next` as a new revision and keep it as the base of later ones only if the product accepted it. */
+  /** Publish `next` as a new revision; the shared record keeps it as the base of later ones once the product accepts it. */
   const publish = async (next: Json): Promise<Json | undefined> => {
     const accepted = await post(next);
     const streams = next.streams as unknown[];
@@ -115,8 +126,6 @@ export function vanaSelectionDeclarationHooks(config: SelectionDeclarationConfig
       typeof accepted.digest === "string" &&
       Array.isArray(echoed) && names.every((name) => echoed.includes(name))
     ) {
-      current = next;
-      restoredRevision = undefined;
       return accepted;
     }
     return undefined;
@@ -124,12 +133,14 @@ export function vanaSelectionDeclarationHooks(config: SelectionDeclarationConfig
 
   const nextVersion = freshVersion;
 
-  // The route cannot re-point a source to an earlier revision, so a control's change would otherwise stay for every
-  // later case (a floor that already holds the added field, a label already set). Each control marks the source
-  // changed; the family restores it before the next case by publishing the boot content under a fresh version.
-  let changed = false;
+  // The route cannot re-point a source to an earlier revision, so a change would otherwise stay for every later case
+  // (a floor that already holds the added field, a label already set). Whoever published it, the family restores the
+  // source before the next case by publishing the boot content under a fresh version.
   const restore = async (): Promise<void> => {
-    if (!changed) return;
+    const now = latest();
+    if (now === undefined || isBootContent(now)) {
+      return;
+    }
     const next = { ...vanaSelectionDeclaration(), declaration_version: nextVersion("selection-base") };
     if (!(await publish(next))) {
       throw stop.control(
@@ -137,8 +148,6 @@ export function vanaSelectionDeclarationHooks(config: SelectionDeclarationConfig
         "An operator-token POST /pdpp/declarations that restores the boot content between cases"
       );
     }
-    restoredRevision = next.declaration_version;
-    changed = false;
   };
 
   /**
@@ -175,7 +184,6 @@ export function vanaSelectionDeclarationHooks(config: SelectionDeclarationConfig
         `An operator-token POST /pdpp/declarations on the disposable server that the product answers 200 for a declaration without ${PRIVATE_VARIANT_DECLARATIONS[state]}`
       );
     }
-    changed = true;
   };
 
   return {
@@ -183,12 +191,11 @@ export function vanaSelectionDeclarationHooks(config: SelectionDeclarationConfig
     hooks: {
       publishNextDeclaration: async () => {
         const required = [FIXTURE.floor, FIXTURE.removable];
-        const next = mainStream({ ...current, declaration_version: "selection-v2" }, (stream) =>
+        const next = mainStream({ ...current(), declaration_version: "selection-v2" }, (stream) =>
           withRequired(stream, required));
         const accepted = await publish(next);
         if (!accepted) return null;
-        changed = true;
-        return { version: "selection-v2", required };
+            return { version: "selection-v2", required };
       },
       declaredSourceKind: async () => {
         // Same document, same version: the registry answers with the retained revision's class.
@@ -199,7 +206,7 @@ export function vanaSelectionDeclarationHooks(config: SelectionDeclarationConfig
     controls: {
       publishNextDeclaration: async () => {
         const version = nextVersion("selection-next");
-        const next = mainStream({ ...current, declaration_version: version }, (stream) =>
+        const next = mainStream({ ...current(), declaration_version: version }, (stream) =>
           withRequired(stream, [NEXT_FIELD], { type: "string" }));
         if (!(await publish(next))) {
           throw stop.control(
@@ -207,35 +214,35 @@ export function vanaSelectionDeclarationHooks(config: SelectionDeclarationConfig
             "An operator-token POST /pdpp/declarations that the product answers 200 with the new version and a digest"
           );
         }
-        changed = true;
-        return { version, addedField: NEXT_FIELD };
+            return { version, addedField: NEXT_FIELD };
       },
       setLocalizedDeclarationName: async (names, defaultLanguage) => {
         const version = nextVersion("selection-names");
-        const display = { ...(object(current.display) ?? {}), name: { ...names }, default_language: defaultLanguage };
-        if (!(await publish({ ...current, declaration_version: version, display }))) {
+        const display = { ...(object(current().display) ?? {}), name: { ...names }, default_language: defaultLanguage };
+        if (!(await publish({ ...current(), declaration_version: version, display }))) {
           throw stop.control(
             "controls.setLocalizedDeclarationName",
             "An operator-token POST /pdpp/declarations that the product answers 200 for a revision whose display.name is a language map"
           );
         }
-        changed = true;
-      },
+          },
       setDeclarationLabel: async (text) => {
         const version = nextVersion("selection-label");
         // A language-tagged name: the owner's page marks only a tagged declaration name with its language, and
         // the label the case reads back is the one the page marks.
-        const display = { ...(object(current.display) ?? {}), name: { en: text }, default_language: "en" };
-        if (!(await publish({ ...current, declaration_version: version, display }))) {
+        const display = { ...(object(current().display) ?? {}), name: { en: text }, default_language: "en" };
+        if (!(await publish({ ...current(), declaration_version: version, display }))) {
           throw stop.control(
             "controls.setDeclarationLabel",
             "An operator-token POST /pdpp/declarations that the product answers 200 for a revision with this label"
           );
         }
-        changed = true;
-      },
+          },
     },
     restore,
-    restoredRevision: () => restoredRevision,
+    restoredRevision: () => {
+      const now = latest();
+      return now !== undefined && isBootContent(now) ? String(now.declaration_version) : undefined;
+    },
   };
 }

@@ -31,6 +31,7 @@ import { openSharedDocumentHost } from "./vana-ps-doc-host.ts";
 import { hostOf, publishHostedClients, type DocumentHost } from "./vana-ps-hosted-identity.ts";
 import { editStoredGrant, withVersion } from "./vana-ps-stored-grant.ts";
 import { registerDisposable, unregisterDisposable } from "./vana-ps-operator-log.ts";
+import { forgetServer } from "./vana-ps-published-declarations.ts";
 import { VANA_RESOURCES_SOURCE_ID } from "./vana-ps-resources.ts";
 import { requireOwnerToken } from "./vana-ps-owner.ts";
 import { WRVA_EQUIVALENT_VIEW } from "./vana-wrva.ts";
@@ -696,6 +697,8 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
         if (closed) return;
         closed = true;
         unregisterDisposable(proc.baseUrl);
+        // The kit's record of this server's declarations ends with it: a later disposable server can get the same port.
+        forgetServer(proc.baseUrl);
         globalThis.fetch = outerFetch;
         try {
           if (origins) await unlistOrigin(origins, proc.baseUrl);

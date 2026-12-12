@@ -17,7 +17,7 @@ import { SELECTION_FIXTURE } from "@pdpp/conformance-suite";
 import type { LogoHostRecorder } from "./vana-creg3-logo.ts";
 import type { PageReview } from "./vana-ps-page.ts";
 import { vanaSelectionDeclaration } from "./vana-ps-selection.ts";
-import { rememberPublished } from "./vana-ps-published-declarations.ts";
+import { rememberBoot, rememberPublished } from "./vana-ps-published-declarations.ts";
 
 type Json = Record<string, unknown>;
 type RenderedField = NonNullable<Awaited<ReturnType<NonNullable<SelectionFixture["renderInert"]>>>>[number];
@@ -359,6 +359,8 @@ const LOGO_ORIGIN = "https://logo-recorder.invalid";
  */
 export function declarationPublisher(deps: Pick<RenderDeps, "baseUrl" | "http" | "operatorToken">) {
   let counter = 0;
+  // The server holds the boot declaration from its configuration, so publishing that version again moves nothing.
+  rememberBoot(deps.baseUrl, vanaSelectionDeclaration() as Json);
   const post = async (document: Json): Promise<boolean> => {
     if (!deps.operatorToken) {
       return false;
@@ -372,7 +374,7 @@ export function declarationPublisher(deps: Pick<RenderDeps, "baseUrl" | "http" |
       });
       const answer = (await response.json().catch(() => undefined)) as Json | undefined;
       const accepted = response.status === 200 && answer !== undefined && answer.version === document.declaration_version && typeof answer.digest === "string";
-      if (accepted) rememberPublished(document);
+      if (accepted) rememberPublished(deps.baseUrl, document);
       return accepted;
     } catch {
       return false;

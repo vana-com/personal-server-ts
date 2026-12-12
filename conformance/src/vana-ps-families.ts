@@ -1651,7 +1651,7 @@ function authorizationFamily(
       const own = declaration.source as { id?: unknown };
       if (source === own.id && revision === declaration.declaration_version) return declaration;
       // A later revision the kit published for the source (a restore, a control's change): its own copy.
-      return publishedDeclaration(source, revision) ?? null;
+      return publishedDeclaration(config.baseUrl, source, revision) ?? null;
     },
   };
   const authorizationEndpoint = `${config.baseUrl}/pdpp/v1/authorize`;
