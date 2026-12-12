@@ -9,7 +9,7 @@
     "coreLine": 1192,
     "coreText": "The AS MUST resolve each retained stream's schema-required field set from the retained declaration snapshot before final owner review.",
     "sourceDraft": "n-consent2 draft 12-11 from product code at the packages tree of kit lane head (integration/pdpp-conformance-fixes)",
-    "reviewState": "draft; second read pending; narrowed after second read conf-disp-readC-1211. packages/core/src/pdpp-http/pdpp-auth.ts:1338-1345,1367-1370; packages/server/src/pdpp/declaration-registry.ts:247-256; packages/core/src/pdpp/approval.ts:502-515,730-776; packages/server/src/pdpp/records-bootstrap.ts:461-475; packages/lite/src/pdpp.ts:450-454.",
+    "reviewState": "Source-backed review against ff62d4414 lines: packages/core/src/pdpp-http/pdpp-auth.ts:1338-1345,1367-1372; packages/server/src/pdpp/declaration-registry.ts:247-256; packages/core/src/pdpp/approval.ts:549-554,602-616,767-783; packages/core/src/pdpp/resolve.ts:532-542; packages/core/src/pdpp/review.ts:526-536,582-592.",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -27,7 +27,7 @@
     "6.11-6"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "When it opens an authorization session, the authorize route selects a declaration snapshot and stores it with that session (packages/core/src/pdpp-http/pdpp-auth.ts:1338-1345,1367-1370). The full server's registry parses its selected stored declaration (packages/server/src/pdpp/declaration-registry.ts:247-256). Review and issuance use the session snapshot (packages/core/src/pdpp/approval.ts:502-515,730-776). This describes that authorization path only. Other metadata or read paths also call resolveDeclaration; the lite resolver can return an already held object (packages/server/src/pdpp/records-bootstrap.ts:461-475; packages/lite/src/pdpp.ts:450-454).",
+  "statement": "The AS selects a source declaration and retains its snapshot in the authorization session (packages/core/src/pdpp-http/pdpp-auth.ts:1338-1345,1367-1372); the full server's registry retrieves and parses the stored snapshot (packages/server/src/pdpp/declaration-registry.ts:247-256). Before constructing final owner review, approval resolves the retained request against session.snapshot (packages/core/src/pdpp/approval.ts:549-554). Successful locked-rule stream resolution places the retained declaration's required fields that are in the resolved fields into required_fields (packages/core/src/pdpp/resolve.ts:532-542). The approval handler supplies the resolved stream rows and retained snapshot to buildConsentReview (packages/core/src/pdpp/approval.ts:602-616); the review puts the resolved required_fields into the owner model and binds those resolved streams into the review digest (packages/core/src/pdpp/review.ts:526-536,582-592). Issuance uses the session snapshot again (packages/core/src/pdpp/approval.ts:767-783). This describes the successful locked-rule authorization path, not other metadata lookup paths.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",
