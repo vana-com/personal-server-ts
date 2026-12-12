@@ -514,11 +514,12 @@ export function retainedTermsOf(evidence: Json, approvedDigest: string, approved
   const streams = rows(approved.streams).map(object).map((row) => {
     const kept = stored.find((entry) => entry.name === row.name);
     const window = object(kept?.time_window);
-    const { time_constraint, ...rest } = row;
+    const { time_constraint, required_fields: _approvedFloor, ...rest } = row;
     const reviewed = object(time_constraint);
     return {
       ...rest,
-      required_fields: rows(kept?.required_fields).map(String),
+      // The floor the record itself stored; one it did not store is absent, never an empty list.
+      ...(Array.isArray(kept?.required_fields) ? { required_fields: rows(kept?.required_fields).map(String) } : {}),
       ...(Object.keys(reviewed).length > 0 && (window.since !== undefined || window.until !== undefined)
         ? {
             time_constraint: {
@@ -532,6 +533,26 @@ export function retainedTermsOf(evidence: Json, approvedDigest: string, approved
     };
   });
   return { ...digestBound, ...own, streams };
+}
+
+/**
+ * The terms the owner's consent-record route returns for one approval, apart from every other read of the review:
+ * admitted only for the digest the approval carried, with the members the record itself keeps. A record the route does not
+ * answer, or one bound to another digest, is no retained read (null), never a copy of the review.
+ */
+export async function retainedFromRecord(
+  evidenceFor: () => Promise<Json | null | undefined>,
+  served: Json,
+  digest: string
+): Promise<AuthorizationReviewTerms | null> {
+  const evidence = await evidenceFor();
+  const approved = servedApprovedTerms(served, digest);
+  if (!evidence || !approved || evidence.review_digest !== digest) return null;
+  return {
+    accessMode: vanaReviewTerms(served).accessMode,
+    earlierDeclarationLabels: [],
+    ...retainedTermsOf(evidence, digest, approved),
+  } as unknown as AuthorizationReviewTerms;
 }
 
 /**
@@ -605,7 +626,8 @@ export function vanaReviewTerms(review: Json): AuthorizationReviewTerms {
         name,
         fields: rows(stream.fields).map(String),
         instance_ids: rows(stream.instance_ids).map(String),
-        required_fields: rows(stream.required_fields).map(String),
+        // A floor the served review does not state is absent, never an empty list.
+        ...(Array.isArray(stream.required_fields) ? { required_fields: rows(stream.required_fields).map(String) } : {}),
         ...(Array.isArray(stream.resources) ? { resources: stream.resources.map(String) } : {}),
         ...(text(stream.sort_field) ? { sort_field: String(stream.sort_field) } : {}),
         ...(field && type
@@ -619,7 +641,7 @@ export function vanaReviewTerms(review: Json): AuthorizationReviewTerms {
             }
           : {}),
       };
-    }),
+    }) as unknown as AuthorizationReviewTerms["streams"],
     ...chosenDeclarationLabel(review),
     ...(text(requester.client_id) ? { clientId: String(requester.client_id) } : {}),
     // The requester metadata the AS resolved and the claims it bound, as the review model carries them.
@@ -820,7 +842,8 @@ function jsonOwnerReview(config: VanaFamilyConfig, http: Fetch, sessions: Sessio
       artifact: shown,
       shown,
       revision: digest,
-      retained: () => Promise.resolve(null),
+      // The owner's consent-record route for the grant this approval created (found through the owner's grant listing).
+      retained: () => retainedFromRecord(() => (record ? record.evidence([digest]) : Promise.resolve(null)), review, digest),
       finish: (decision, revision) =>
         decision === "approve"
           ? (() => {
@@ -850,6 +873,23 @@ export function assetTraceOf(review: Json, assets: ReviewAssets | undefined): Pi
   return { assetTrace: { complete: assets.complete, logoPolicy, requestedUrls: assets.requestedUrls, visibleIconUrl: assets.visibleIconUrl } };
 }
 
+/**
+ * An artifact whose declaration label and per-stream floor are the ones the server's review states (the review whose
+ * digest the approval carried), not the page's reading of them: a member the review does not state is left out, never
+ * filled from the page.
+ */
+export function withServedMembers(artifact: AuthorizationReviewTerms, served: AuthorizationReviewTerms): AuthorizationReviewTerms {
+  const { declarationLabel: _page, ...withoutLabel } = artifact;
+  return {
+    ...withoutLabel,
+    ...(served.declarationLabel ? { declarationLabel: served.declarationLabel } : {}),
+    streams: artifact.streams.map(({ required_fields: _own, ...row }) => {
+      const floor = served.streams.find((entry) => entry.name === row.name)?.required_fields;
+      return (floor === undefined ? row : { ...row, required_fields: floor }) as AuthorizationReviewTerms["streams"][number];
+    }),
+  };
+}
+
 /** The members of the server's review model that the page must show the same way; the model is what the page is read against. */
 function modelFacts(terms: AuthorizationReviewTerms): Json {
   return {
@@ -859,7 +899,7 @@ function modelFacts(terms: AuthorizationReviewTerms): Json {
       name,
       fields: [...fields].sort(),
       instance_ids: [...instance_ids].sort(),
-      required_fields: [...required_fields].sort(),
+      required_fields: required_fields === undefined ? undefined : [...required_fields].sort(),
     })),
   };
 }
@@ -1038,7 +1078,12 @@ function ownerReviewOrReturn(
     const pageRecord = pageClient === undefined ? undefined : consentRecordOf(config, http, { clientId: pageClient, sourceId: opened.source });
     const recipientReading = recordedRecipientReading(associatedRecipientText(terms.disclosureStatements));
     const pageReviewResult: AuthorizationReview = {
-      artifact: { ...terms, ...bound },
+      // The review the server served for the approved digest (the one the owner approved, else the one the page showed)
+      // states the label and floors the artifact binds; the page's own reading of them is the shown side.
+      get artifact() {
+        const approved = approvedPageReviews.get(pageReviewResult)?.();
+        return withServedMembers({ ...terms, ...bound }, vanaReviewTerms(approved?.served ?? pageReview));
+      },
       shown: { ...terms, ...fromPage },
       revision: digest,
       renderedHtml: shownByPage.html,
@@ -1050,13 +1095,24 @@ function ownerReviewOrReturn(
       ...((reading) => (reading ? { semanticReview: reading } : {}))(semanticReviewOf(shownByPage.html, terms.requesterLabel)),
       // The mode is the page's own words; the page's prose is not tagged with a language beyond the document's.
       displayedAccessMode: { language: null, mode: accessModeOf(shownByPage.observed.accessMode) },
-      retained: () => Promise.resolve(null),
+      // The owner's consent-record route for this approval's grant: by the grant the callback named, else the one the owner's
+      // grant listing gained at the approval. Nothing here reads the artifact or the shown terms.
+      retained: () => {
+        const approved = approvedPageReviews.get(pageReviewResult)?.();
+        const approvedDigest = approved?.digest ?? digest;
+        const grantId = shownByPage.completedGrantId;
+        return retainedFromRecord(
+          () => (grantId !== undefined ? readRetainedEvidence(config, http, { grantId, sourceId: opened.source }) : (pageRecord?.evidence([digest, approvedDigest]) ?? Promise.resolve(null))),
+          approved?.served ?? pageReview,
+          approvedDigest
+        );
+      },
       // The earlier step is the page as it stood before the owner's choice; its wording counts when the page's text is a
       // display value the server's review bound. The record is read back through the owner's own route.
       ...(shownByPage.preview
         ? {
             earlierSteps: earlierDeclarationLabels(shownByPage.preview.streams, object(shownByPage.preview.review.review ?? shownByPage.preview.review.recovery)).map(
-              (label) => ({ label, affectedChoice: choice !== undefined })
+              (label) => ({ label, affectedChoice: choice !== undefined, ...(shownByPage.preview?.html ? { page: shownByPage.preview.html } : {}) })
             ),
             retainedDisplay: async () => {
               const grantId = shownByPage.completedGrantId;
@@ -1784,8 +1840,8 @@ const sameFields = (wanted: readonly string[], shown: readonly string[]) =>
  * the locked ones ticked: the owner cannot remove them and the case did not ask for them. `keepsRequired` is false for a
  * case that decides what a locked control means (`chooseOrLocked`), which must still be told about the lock.
  */
-function wantedWithFloor(wanted: readonly string[], required: readonly string[], keepsRequired: boolean): readonly string[] {
-  return keepsRequired ? [...new Set([...wanted, ...required])] : wanted;
+function wantedWithFloor(wanted: readonly string[], required: readonly string[] | undefined, keepsRequired: boolean): readonly string[] {
+  return keepsRequired ? [...new Set([...wanted, ...(required ?? [])])] : wanted;
 }
 
 function choiceIsReview(choice: OwnerSelection, shown: AuthorizationReviewTerms, keepsRequired = false): boolean {
@@ -2187,6 +2243,14 @@ export function vanaSelectionFixture(
                   const issuedGrantId = (tokenBody as { authorization_details?: { grant?: { grant_id?: unknown } }[] } | undefined)?.authorization_details?.[0]?.grant?.grant_id;
                   const approvedDigest = approvedByPage?.digest ?? review.revision;
                   const approvedTerms = tokenOutcome.status === 200 ? servedApprovedTerms(approvedByPage?.served ?? servedReviews.get(review) ?? {}, approvedDigest) : undefined;
+                  // On a page review the artifact members the page also shows (the declaration name's label and each stream's
+                  // floor) are taken from the review the server served for the approved digest, not from what the page
+                  // showed, so the shown and bound surfaces stay two independent reads.
+                  const servedApproved = approvedTerms ? (approvedByPage?.served ?? servedReviews.get(review)) : undefined;
+                  const boundArtifact = (out as { artifact?: AuthorizationReviewTerms }).artifact;
+                  if (servedApproved && boundArtifact) {
+                    Object.assign(out, { artifact: withServedMembers(boundArtifact, vanaReviewTerms(servedApproved)) });
+                  }
                   if (approvedTerms) {
                     if (!("artifact" in out)) Object.assign(out, { artifact: approvedTerms });
                     if (!("revision" in out)) Object.assign(out, { revision: approvedTerms });
