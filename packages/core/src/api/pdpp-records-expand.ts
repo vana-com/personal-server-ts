@@ -1,7 +1,11 @@
 import { PdppError } from "../errors/pdpp-catalog.js";
 import type { RecordQuery } from "../localdb/query.js";
 import type { StreamDeclaration } from "../storage/pdpp-records/stream-declaration.js";
-import { localRecord, localRecordJson } from "./pdpp-records-list.js";
+import {
+  type LocalRecord,
+  localRecord,
+  localRecordJson,
+} from "./pdpp-records-list.js";
 
 /**
  * Owner-token `expand[]` (spec-core §8 "List records", "Get a single record").
@@ -179,18 +183,43 @@ const compareCodePoints = (a: string, b: string) => {
   return x.length - y.length;
 };
 
+/**
+ * Every live record of `stream` in one instance. Each reader the account can
+ * be on supplies one, so expansion means the same on all of them.
+ */
+export type ChildRecords = (
+  instance: string,
+  stream: string,
+) => Promise<LocalRecord[]>;
+
+/** The children a switched account's linked record query holds. */
+export function recordQueryChildren(recordQuery: RecordQuery): ChildRecords {
+  return async (instance, stream) => {
+    const rows: LocalRecord[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await recordQuery.listRecords({
+        connectionId: instance,
+        stream,
+        cursor,
+        limit: 100,
+      });
+      for (const stored of page.records) rows.push(localRecord(instance, stored));
+      cursor = page.nextCursor ?? undefined;
+    } while (cursor !== undefined);
+    return rows;
+  };
+}
+
 /** Cursor-field value first (absent last), then the record key. */
 function childOrder(cursorField: string | undefined) {
-  const cursor = (row: ReturnType<typeof localRecord>) => {
+  const cursor = (row: LocalRecord) => {
     const value = cursorField ? row.data[cursorField] : undefined;
     return typeof value === "string" || typeof value === "number"
       ? String(value)
       : undefined;
   };
-  return (
-    a: ReturnType<typeof localRecord>,
-    b: ReturnType<typeof localRecord>,
-  ) => {
+  return (a: LocalRecord, b: LocalRecord) => {
     const x = cursor(a);
     const y = cursor(b);
     if (x !== y) {
@@ -204,34 +233,22 @@ function childOrder(cursorField: string | undefined) {
 
 /** The related records of one parent, as the `expanded` member. */
 export async function expandedMember(
-  recordQuery: RecordQuery,
+  children: ChildRecords,
   parent: { readonly instance: string; readonly recordKey: string },
   expansions: readonly ResolvedExpansion[],
   blobBase: string | undefined,
 ): Promise<Record<string, unknown>> {
   const member: Record<string, unknown> = {};
   for (const relation of expansions) {
-    const matches: ReturnType<typeof localRecord>[] = [];
-    let cursor: string | undefined;
-    do {
-      const page = await recordQuery.listRecords({
-        connectionId: parent.instance,
-        stream: relation.stream,
-        cursor,
-        limit: 100,
-      });
-      for (const stored of page.records) {
-        const row = localRecord(parent.instance, stored);
+    const matches = (await children(parent.instance, relation.stream)).filter(
+      (row) => {
         const link = row.data[relation.foreignKey];
-        if (
+        return (
           (typeof link === "string" || typeof link === "number") &&
           String(link) === parent.recordKey
-        ) {
-          matches.push(row);
-        }
-      }
-      cursor = page.nextCursor ?? undefined;
-    } while (cursor !== undefined);
+        );
+      },
+    );
     matches.sort(childOrder(relation.cursorField));
     const serve = (row: (typeof matches)[number]) =>
       localRecordJson(relation.stream, row, undefined, "owner", blobBase);

@@ -238,3 +238,109 @@ describe("owner expand[]", () => {
     expect((await res.json()).error.code).toBe("invalid_request");
   });
 });
+
+// An unswitched account reads through the legacy reader. The stream metadata
+// lists `query.expand` there too, so the legacy reader serves the same
+// expansion as the linked store; it never answers a declared relation with a
+// retryable STREAM_READ_UNAVAILABLE.
+function legacyApp() {
+  const store = createMemoryRecordStore();
+  const seed = (instance: string, stream: string, data: Record<string, unknown>) => ({
+    instance,
+    stream,
+    key: String(data.id),
+    data,
+    emitted_at: "2026-01-02T00:00:00Z",
+    op: "upsert" as const,
+  });
+  store.ingestBatch(
+    [
+      ...Object.entries(rows).flatMap(([stream, list]) =>
+        list.map((data) => seed("inst_1", stream, data)),
+      ),
+      // Another instance's child never joins an inst_1 parent.
+      seed("inst_2", "messages", { id: "m9", conversation_id: "c1" }),
+    ],
+    (stream) => (stream === "messages" ? "append_only" : "mutable_state"),
+    () => ["id"],
+  );
+  return pdppRecordsRoutes({
+    store,
+    auth: createFixtureAuthorizationService({
+      owner: {
+        active: true,
+        tokenKind: "owner",
+        subjectId: "sub_1",
+        instanceIds: ["inst_1"],
+      },
+    }),
+    declarations,
+    ownerSubjectId: "sub_1",
+    accountStorageMode: { owner: "sub_1", read: () => "unswitched" },
+    instancesForSubject: () => ["inst_1"],
+  });
+}
+
+const getLegacy = (path: string) =>
+  legacyApp().request(path, { headers: { Authorization: "Bearer owner" } });
+
+describe("owner expand[] on the legacy reader", () => {
+  it("still lists the declared relations in stream metadata", async () => {
+    const res = await getLegacy("/streams/conversations");
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(
+      body.query.expand.map((e: { name: string }) => e.name),
+    ).toEqual(["messages", "owner"]);
+  });
+
+  it("serves a declared has_many on a list, in the same shape and order", async () => {
+    const res = await getLegacy("/streams/conversations/records?expand[]=messages");
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    const c1 = body.data.find((r: { id: string }) => r.id === "c1");
+    expect(c1.expanded.messages.object).toBe("list");
+    expect(c1.expanded.messages.has_more).toBe(true);
+    expect(c1.expanded.messages.data.map((r: { id: string }) => r.id)).toEqual([
+      "m4",
+      "m1",
+    ]);
+    expect(c1.expanded.messages.data[0].object).toBe("record");
+    expect(c1.expanded.messages.data[0].stream).toBe("messages");
+    const c2 = body.data.find((r: { id: string }) => r.id === "c2");
+    expect(c2.expanded.messages).toEqual({
+      object: "list",
+      data: [expect.objectContaining({ id: "mx" })],
+      has_more: false,
+    });
+  });
+
+  it("serves a single-record read with expand_limit, without other instances' children", async () => {
+    const res = await getLegacy(
+      "/streams/conversations/records/c1?expand[]=messages&expand_limit[messages]=3",
+    );
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.expanded.messages.data.map((r: { id: string }) => r.id)).toEqual(
+      ["m4", "m1", "m2"],
+    );
+    expect(body.expanded.messages.has_more).toBe(true);
+  });
+
+  it("serves has_one as one record, or null when none matches", async () => {
+    const one = await (
+      await getLegacy("/streams/conversations/records/c1?expand[]=owner")
+    ).json();
+    expect(one.expanded.owner.id).toBe("p1");
+    const none = await (
+      await getLegacy("/streams/conversations/records/c2?expand[]=owner")
+    ).json();
+    expect(none.expanded.owner).toBeNull();
+  });
+
+  it("still refuses an undeclared relation as invalid_expand", async () => {
+    const res = await getLegacy("/streams/conversations/records?expand[]=nope");
+    expect(res.status).toBe(400);
+    expect((await res.json()).error.code).toBe("invalid_expand");
+  });
+});
