@@ -5,8 +5,7 @@
   "evidence": "`packages/core/src/api/pdpp-records-list.ts:140-171,649-657` serializes the measured read envelopes without separate evidence items. A record reference is not a proof deployment.",
   "core": "416,459-466: evidence is optional; an RS implementing no type delivers none.",
   "tests": [
-    "legacy:4.7-3/proof-covers-refs",
-    "legacy:4.7-8/mapping-proof-authenticates-referenced-item-and-identifier"
+    "legacy:4.7-3/proof-covers-refs"
   ],
   "evidenceMethod": "declaration",
   "status": "ready"

@@ -16,6 +16,7 @@
 // source's state is changed to make it.
 
 import { createHash, randomBytes } from "node:crypto";
+import { createServer } from "node:http";
 import type { SelectionFixture, SelectionOutcome, TargetAdapter } from "@pdpp/conformance-suite";
 import { adapterStep, decidingRun, SELECTION_FIXTURE } from "@pdpp/conformance-suite";
 import { AccountFlow, accountEntry } from "./vana-ltrp1.ts";
@@ -73,6 +74,8 @@ export interface Opened {
   readonly body: Json;
   readonly sessionId?: string | undefined;
   readonly ownerSide?: { readonly response: Response; readonly body: Json };
+  /** The request the client sent, as the suite's recorder keeps it: the client's answer is that exchange's response. */
+  readonly recorded?: { readonly method: string; readonly url: string };
 }
 
 /** One authorization session of the synthetic client, opened and then reviewed by the owner on the server's routes. */
@@ -131,7 +134,12 @@ export class Flow {
       () => true
     );
     const body = object(await json(response));
-    return { response, body, sessionId: text(body.session_id) };
+    return {
+      response,
+      body,
+      sessionId: text(body.session_id),
+      recorded: { method: "POST", url: `${this.config.baseUrl}/pdpp/v1/authorize` },
+    };
   }
 
   /** The owner's review, answered as the server answers it: a refusal is data here, the private ineligibility. */
@@ -180,8 +188,41 @@ export class Flow {
   }
 }
 
-/** What the client sees when the owner session ends in refusal: the callback the server sent, with the client's state. */
-function denialTranscript(callback: string): Transcript {
+/**
+ * The user agent's delivery of the server's callback to the client: a GET of the callback's path and query on a loopback
+ * listener that stands in for the client's registered callback host (a reserved name no resolver answers). The request is
+ * made through the process's fetch, so the suite's recorder keeps it; the listener only answers 204. Returns the URL
+ * requested, or undefined when the delivery did not complete.
+ */
+export async function deliverCallback(callback: string, http: Fetch): Promise<string | undefined> {
+  const parsed = URL.parse(callback);
+  if (!parsed) {
+    return;
+  }
+  const server = createServer((request, response) => {
+    request.resume();
+    response.writeHead(204).end();
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const address = server.address();
+    if (!address || typeof address === "string") {
+      return;
+    }
+    const url = `http://127.0.0.1:${address.port}${parsed.pathname}${parsed.search}`;
+    const delivered = await http(url, { redirect: "manual" });
+    await delivered.arrayBuffer().catch(() => undefined);
+    return delivered.status === 204 ? url : undefined;
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+}
+
+/**
+ * What the client sees when the owner session ends in refusal: the callback the server sent, with the client's state, and,
+ * when it was delivered, the recorded request that carried it to the client's callback.
+ */
+function denialTranscript(callback: string, delivered?: string): Transcript {
   const url = new URL(callback);
   return {
     status: 302,
@@ -190,6 +231,7 @@ function denialTranscript(callback: string): Transcript {
     callback: Object.fromEntries(url.searchParams),
     requestState: PRIVACY_STATE,
     transactionStates: [],
+    ...(delivered ? { recorded: { method: "GET", url: delivered } } : {}),
   };
 }
 
@@ -201,13 +243,14 @@ function newFlow(config: VanaPrivacyConfig, http: Fetch): Flow | AccountFlow {
 }
 
 /** What the client's request got back, exactly as the server answered it: no value is labelled by the kit. */
-function openedTranscript(opened: { response: Response; body: Json }): Transcript {
+function openedTranscript(opened: Pick<Opened, "response" | "body" | "recorded">): Transcript {
   return {
     status: opened.response.status,
     headers: headersOf(opened.response),
     body: opened.body,
     requestState: PRIVACY_STATE,
     transactionStates: [],
+    ...(opened.recorded ? { recorded: opened.recorded } : {}),
   };
 }
 
@@ -253,10 +296,11 @@ async function refusedFlow(config: VanaPrivacyConfig, http: Fetch, stream: strin
     return;
   }
   const callback = await flow.deny(opened.sessionId);
-  if (!callback) {
+  const delivered = callback ? await deliverCallback(callback, http) : undefined;
+  if (!(callback && delivered)) {
     return;
   }
-  const denial = denialTranscript(callback);
+  const denial = denialTranscript(callback, delivered);
   events.push({ kind: "owner-interaction-completed" }, { kind: "client", transcript: denial });
   return { denial, events };
 }
@@ -286,11 +330,20 @@ async function approvedFlow(config: VanaPrivacyConfig, http: Fetch) {
 
 /**
  * The client's pushed request for an eligible and for an ineligible selection, before any owner has authenticated. Only
- * Account takes a pushed request (the server publishes no such route), so these captures exist in Account entry only.
+ * Account takes a pushed request (the server publishes no such route). In Personal Server entry the run's Account is
+ * still a supported entry point, so its pushed-request route is captured the way the prompt probes reach it: the
+ * client's own push, with no owner session. A run with no Account has no pushed captures.
  */
 async function pushedPair(config: VanaPrivacyConfig, http: Fetch): Promise<PrivacyFixture["pushed"] | undefined> {
-  const flow = newFlow(config, http);
-  if (!(flow instanceof AccountFlow)) {
+  const entered = newFlow(config, http);
+  const origin = process.env.PDPP_VANA_ACCOUNT_URL;
+  const flow =
+    entered instanceof AccountFlow
+      ? entered
+      : origin
+        ? new AccountFlow(entered, config, http, { origin, sessionCookie: "" }, { state: PRIVACY_STATE })
+        : undefined;
+  if (!flow) {
     return;
   }
   // The receipts are what the owner-independence verdict rests on: kept as exchanges the verdict rests on.
@@ -308,7 +361,6 @@ export function vanaAuthorizationPrivacyFixture(
   config: VanaPrivacyConfig,
   http: Fetch = fetch
 ): () => Promise<PrivacyFixture | null> {
-  let captured: Promise<PrivacyFixture | null> | undefined;
   const probePrompts = vanaPromptProbes(config, http);
   const capture = async (): Promise<PrivacyFixture | null> => {
     // Sequential: each flow is one owner's interaction, and the pair must not interleave.
@@ -346,15 +398,9 @@ export function vanaAuthorizationPrivacyFixture(
     };
     return Object.keys(result).length > 0 ? result : null;
   };
-  return () => {
-    // Account entry captures again for each case: the requests a verdict rests on are recorded with the case that
-    // reads them, not with whichever case asked first.
-    if (accountEntry()) {
-      return capture();
-    }
-    captured ??= capture();
-    return captured;
-  };
+  // Captured again for each case: the requests a verdict rests on are recorded with the case that reads them, not with
+  // whichever case asked first.
+  return () => capture();
 }
 
 function redirectResponse(response: Response, body: unknown): RedirectResponse {

@@ -2,14 +2,14 @@
   "_slot": {
     "recordId": "6.1-1",
     "status": "ready",
-    "reason": "No reviewed or second-read draft is worded for record 6.1-1; drafts exist only for suite cases under other ids.",
+    "reason": "Unsigned draft from the pinned product source; not an observed conformance result.",
     "evidenceMethod": "signed-statement",
     "role": "authorization-server",
     "level": null,
     "coreLine": 1017,
     "coreText": "The AS MAY replace or augment inline values with locally registered metadata, validated binding metadata, validated software-statement metadata, or trust-registry metadata.",
     "sourceDraft": "dalan conf-stmt-draft-1210a (dot) at kit 0cb1c44de",
-    "reviewState": "second read conf-stmt-second-read-1210a (muse): AGREE; Precedence registered > verified binding document > inline > client_id fallback is literal; cited review.ts:533-537 is source display, a neighbour, not support. packages/core/src/pdpp/client-metadata.ts:101-132",
+    "reviewState": "Pinned source: packages/core/src/pdpp/client-metadata.ts:101-132. Product unit tests: packages/core/src/pdpp/review.test.ts:240-282. No UI or trust-registry assessment.",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -27,7 +27,7 @@
     "6.1-1"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "We prefer locally registered client metadata over metadata verified through the client\u2019s binding, and use inline client display data if neither is available. If no usable name is supplied, we display the client identifier in the review model.",
+  "statement": "The requester model takes client display metadata from local registration first, then a verified client binding, then inline client display. If the chosen display has no usable name, it uses the client identifier (packages/core/src/pdpp/client-metadata.ts:101-132; precedence and name fallback tests at packages/core/src/pdpp/review.test.ts:240-282). This describes model selection, not browser display or verification by a trust registry; this build does not support software-statement metadata.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",

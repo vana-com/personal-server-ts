@@ -6,6 +6,7 @@ import { test } from "node:test";
 import {
   ownerNoticeTextDigest,
   readOwnerNoticeReviews,
+  recordedOwnerNoticeReading,
   recordedOwnerNoticeVerdict,
   type OwnerNoticeReview,
   vanaOwnerNoticeReview,
@@ -50,4 +51,10 @@ test("the shipped record holds a passing review for each delete wording the Vana
     assert.equal(review.verdict, true);
     assert.ok(Object.keys(review.itemsQuoted).length >= 6);
   }
+});
+
+test("the kit answers with a reading that names its reader and the digest, never a bare verdict", async () => {
+  const reading = recordedOwnerNoticeReading(text, [entry(text, true, "independent review agent")]);
+  assert.deepEqual(reading, { verdict: true, textSha256: ownerNoticeTextDigest(text), reviewer: "independent review agent" });
+  assert.equal(recordedOwnerNoticeReading(`${text} `, [entry(text, true)]), null);
 });

@@ -387,3 +387,11 @@ it("reads a kept stream's fields from the review's statement when the page shows
   const repeated = row("pdpp-stream-row-items", [{ id: "pdpp-stream-fields-items", text: "Fields: id, id" }]);
   assert.equal(readOwnerScope({ querySelectorAll: () => [repeated] }), null);
 });
+
+it("the shown declaration label's language is the page's own lang, never the review model's", () => {
+  const withModel = model({ declarationLabel: { member: "display.name", language: "FR", text: "Bibliothèque de test" } });
+  const bare = termsFromPage(withModel, observed({ sourceName: { direction: "auto", language: null, text: "Bibliothèque de test" } }));
+  assert.equal(bare.terms.declarationLabel?.language, null);
+  const tagged = termsFromPage(withModel, observed({ sourceName: { direction: "auto", language: "fr", text: "Bibliothèque de test" } }));
+  assert.equal(tagged.terms.declarationLabel?.language, "fr");
+});

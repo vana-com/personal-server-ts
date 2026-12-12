@@ -53,9 +53,15 @@ export function vanaSelectionDeclarationHooks(config: SelectionDeclarationConfig
   readonly restore: () => Promise<void>;
   /** The declaration this source holds for one private selection variant (see `PRIVATE_VARIANT_DECLARATIONS`). */
   readonly arrangeVariant: (value: DeclarationState) => Promise<void>;
+  /**
+   * The version of the source's current declaration when it holds the boot content under a version other than the boot
+   * one (after a restore); undefined while the boot revision is current or another revision is.
+   */
+  readonly restoredRevision: () => string | undefined;
 } {
   let current: Json = vanaSelectionDeclaration();
   let counter = 0;
+  let restoredRevision: string | undefined;
 
   const post = async (document: Json): Promise<Json | undefined> => {
     if (!config.operatorToken) return undefined;
@@ -107,6 +113,7 @@ export function vanaSelectionDeclarationHooks(config: SelectionDeclarationConfig
       Array.isArray(echoed) && names.every((name) => echoed.includes(name))
     ) {
       current = next;
+      restoredRevision = undefined;
       return accepted;
     }
     return undefined;
@@ -127,6 +134,7 @@ export function vanaSelectionDeclarationHooks(config: SelectionDeclarationConfig
         "An operator-token POST /pdpp/declarations that restores the boot content between cases"
       );
     }
+    restoredRevision = next.declaration_version;
     changed = false;
   };
 
@@ -225,5 +233,6 @@ export function vanaSelectionDeclarationHooks(config: SelectionDeclarationConfig
       },
     },
     restore,
+    restoredRevision: () => restoredRevision,
   };
 }
