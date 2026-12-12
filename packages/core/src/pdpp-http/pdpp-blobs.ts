@@ -273,8 +273,10 @@ export function pdppBlobsRoutes(deps: PdppBlobsRouteDeps): Hono {
           (instance) => deps.isConnectionAvailable?.(instance) === false,
         )
       ) {
+        // Core 2014: a client handle naming no stored instance is 403
+        // grant_invalid.
         const err = new PdppError(
-          "instance_unavailable",
+          "grant_invalid",
           "The connection for this grant is unavailable",
         );
         return { error: jsonError(c, err, reqId) };

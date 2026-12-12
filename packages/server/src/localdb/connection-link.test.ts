@@ -483,13 +483,14 @@ describe("grant reads through database HTTP ports", () => {
         ).status,
       ).toBe(404);
       deleted.add("handle-a");
-      expect(
-        (
-          await app.request(`/${blobId}?instance_id=handle-a`, {
-            headers: { Authorization: "Bearer token" },
-          })
-        ).status,
-      ).toBe(404);
+      // Core 2014: a handle naming no stored instance is 403 grant_invalid.
+      const ended = await app.request(`/${blobId}?instance_id=handle-a`, {
+        headers: { Authorization: "Bearer token" },
+      });
+      expect(ended.status).toBe(403);
+      expect(await ended.json()).toMatchObject({
+        error: { code: "grant_invalid" },
+      });
     } finally {
       store.close();
     }

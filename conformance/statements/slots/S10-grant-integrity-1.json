@@ -9,7 +9,7 @@
     "coreLine": 2749,
     "coreText": "Implementations MUST treat grants as tamper-sensitive.",
     "sourceDraft": "dalan conf-stmt-draft-1210a (dot) at kit 0cb1c44de",
-    "reviewState": "packages/core/src/pdpp/issuance.ts:223-248,292-315; packages/core/src/pdpp/auth-state.ts:288-303; packages/core/src/pdpp/tokens.ts:111-123; packages/core/src/pdpp/types.ts:667-676; packages/core/src/pdpp/persisted-reader-fail-closed.test.ts:305-325.",
+    "reviewState": "packages/core/src/pdpp/issuance.ts:223-248,292-320; packages/core/src/pdpp/auth-state.ts:288-303; packages/core/src/pdpp/tokens.ts:111-123; packages/core/src/pdpp/types.ts:667-679; packages/core/src/pdpp/persisted-reader-fail-closed.test.ts:305-332.",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -27,7 +27,7 @@
     "S10-grant-integrity-1"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "The Personal Server resolves a grant from the retained review inputs before constructing it and checks the approved review digest (packages/core/src/pdpp/issuance.ts:223-248,292-315). Stored grants that cannot be read as JSON objects get an unreadable placeholder, and the token path checks for a supported persisted grant (packages/core/src/pdpp/auth-state.ts:288-303; packages/core/src/pdpp/tokens.ts:111-123; packages/core/src/pdpp/types.ts:667-676). The ignored/unsupported document examples are covered at packages/core/src/pdpp/persisted-reader-fail-closed.test.ts:305-325. This describes those defensive checks, not tamper-proof storage or all access paths.",
+  "statement": "The Personal Server resolves the selection, builds the consent review from the resolved streams and checks its digest against the approved digest before constructing the grant (packages/core/src/pdpp/issuance.ts:223-248,292-320). Stored grants that cannot be read as JSON objects get an unreadable placeholder, and the token path checks for a supported persisted grant (packages/core/src/pdpp/auth-state.ts:288-303; packages/core/src/pdpp/tokens.ts:111-123; packages/core/src/pdpp/types.ts:667-679). The unreadable and unsupported document examples are covered at packages/core/src/pdpp/persisted-reader-fail-closed.test.ts:305-332. This describes those defensive checks, not tamper-proof storage or all access paths.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",

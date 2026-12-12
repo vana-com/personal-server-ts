@@ -9,7 +9,7 @@
     "coreLine": 1819,
     "coreText": "A delayed response, restore, replay, or clock discontinuity MUST NOT restart it.",
     "sourceDraft": "eg-slotsB (sonnet) at kit lane/conf-kitbatch-1211 40d1d3c55",
-    "reviewState": "packages/core/src/pdpp/tokens.ts:458-468; packages/server/src/pdpp/replica-authorization.ts:180-183,239-260; packages/server/src/pdpp/replica-authorization.test.ts:277ff.",
+    "reviewState": "packages/core/src/pdpp/tokens.ts:458-468; packages/server/src/pdpp/replica-authorization.ts:180-186,239-260; packages/server/src/pdpp/replica-authorization.test.ts:277-288.",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -26,7 +26,7 @@
     "7.23-8"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "The in-process Personal Server token read uses current store lookup and the opt-in replica uses issuer introspection on reads without a positive cache (packages/core/src/pdpp/tokens.ts:458-468; packages/server/src/pdpp/replica-authorization.ts:180-183,239-260). The cited replica test covers the sampled refusal across disconnect and reconnect (packages/server/src/pdpp/replica-authorization.test.ts:277ff). This does not measure delayed replies, restored state, replay or clock behavior.",
+  "statement": "The in-process Personal Server token read uses current store lookup and the opt-in replica uses issuer introspection on reads without a positive cache (packages/core/src/pdpp/tokens.ts:458-468; packages/server/src/pdpp/replica-authorization.ts:180-186,239-260). The cited replica test covers the sampled refusal across disconnect and reconnect (packages/server/src/pdpp/replica-authorization.test.ts:277-288). This does not measure delayed replies, restored state, replay or clock behavior.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",
