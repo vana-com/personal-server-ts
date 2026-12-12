@@ -42,6 +42,21 @@ export async function listedConnectionIds(
 }
 
 /**
+ * The product's answer to the owner connection list for a source, as it sent it: request URL, HTTP status and body
+ * text. The suite decodes the list from this answer itself, so the kit passes it on unread.
+ */
+export async function ownerConnectionList(
+  base: string,
+  bearer: string,
+  sourceId: string,
+  http: Fetch
+): Promise<{ readonly url: string; readonly status: number; readonly body: string }> {
+  const url = `${base}/pdpp/connections?${new URLSearchParams({ source_id: sourceId })}`;
+  const response = await http(url, { headers: { authorization: `Bearer ${bearer}` } });
+  return { url, status: response.status, body: await response.text() };
+}
+
+/**
  * The inventory for the streams the kit declared and seeded. A stream's instances are the handles the kit seeded it
  * under that the server's connection list also shows. No connection list, or none of the seeded handles in it: no
  * inventory, so the suite reports the missing input and the kit asserts nothing.
