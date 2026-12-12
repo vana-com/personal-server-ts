@@ -1100,7 +1100,7 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
       return owner;
     }),
     submitRecord,
-    ...(timeRevision ? { publishTimeRevision: timeRevision.publish } : {}),
+    ...(timeRevision ? { publishTimeRevision: timeRevision.publish, declareExpansion: timeRevision.declareExpansion } : {}),
     ...(timeRevision && config.disposable
       ? {
           publishPreset: async (name: string, streams: readonly ResourceStreamSelection[]) => {
