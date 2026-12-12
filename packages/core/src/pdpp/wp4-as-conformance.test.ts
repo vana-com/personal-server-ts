@@ -742,6 +742,34 @@ describe("AS items 25, 44 — RFC 7009 client revocation", () => {
     ]);
   });
 
+  it("ends the grant but records no disposition for a refresh token whose family lost its bearer linkage", () => {
+    const { grant, issued } = seed("continuous");
+    // As a pre-link build left it: no access token of the grant names the
+    // family, so refresh is refused and the client needs fresh consent.
+    (
+      store as unknown as {
+        db: { prepare(s: string): { run(...a: unknown[]): void } };
+      }
+    ).db
+      .prepare("UPDATE pdpp_access_tokens SET family_id = NULL WHERE grant_id = ?")
+      .run(grant.grant_id);
+    expect(tokens.refresh({ refreshToken: issued.refresh_token! }).ok).toBe(
+      false,
+    );
+    const result = tokens.revokeClientToken({
+      token: issued.refresh_token!,
+      clientId: "c",
+      disposition: "delete",
+    });
+    expect(result).toEqual({
+      ok: true,
+      endedGrants: [grant.grant_id],
+      dispositionRecorded: false,
+    });
+    expect(store.getGrant(grant.grant_id)?.revokedAt).not.toBeNull();
+    expect(store.listDispositions(grant.grant_id)).toEqual([]);
+  });
+
   it("ends the grant but records no disposition for a superseded refresh token (P4 variant)", () => {
     const { grant, issued } = seed("continuous");
     const rotated = tokens.refresh({ refreshToken: issued.refresh_token! });
