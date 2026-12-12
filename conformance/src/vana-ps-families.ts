@@ -73,6 +73,8 @@ import { createDeclarationPointerProbe } from "./vana-ps-declaration-pointer-pro
 import { vanaRenderHooks } from "./vana-ps-render.ts";
 import { associatedRecipientText, recordedRecipientReading } from "./vana-recipient-review.ts";
 
+import { vanaStoreCompleteness } from "./vana-ps-store-completeness.ts";
+
 export interface VanaFamilyConfig {
   /**
    * The owner consent surface in front of this server: Vana Account's PDPP consent routes. When set,
@@ -2092,6 +2094,8 @@ export function vanaSelectionFixture(
         countRecords: vanaCountRecords({ ...config, sourceId: FIXTURE.source, http }),
         http,
       }),
+      // Isolated control (vana-ps-store-completeness.ts): the stream's completeness, read-only from the run's own store.
+      ...vanaStoreCompleteness(instanceId),
       instanceId,
       // A connection of its own that the owner ends through the owner route, so the request names an ineligible instance.
       otherSourceInstanceId: async () =>
