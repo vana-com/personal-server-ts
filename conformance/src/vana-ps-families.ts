@@ -1132,6 +1132,26 @@ function ownerReviewOrReturn(
           approvedDigest
         );
       },
+      // A separate owner read of the consent record the approval wrote (the owner's consent route for the grant the callback
+      // named): the approved revision, and the required-field floor the record kept for the fixture stream. Nothing here reads
+      // the page, the artifact or the grant. The record keeps no purpose or retention of its own, so no terms are claimed.
+      retainedBinding: async () => {
+        const grantId = shownByPage.completedGrantId;
+        if (grantId === undefined) return null;
+        const evidence = await readRetainedEvidence(config, http, { grantId, sourceId: opened.source });
+        const revision = text(evidence?.review_digest);
+        if (!evidence || revision === undefined) return null;
+        const kept = rows(evidence.streams).map(object).find((stream) => stream.name === FIXTURE.stream);
+        const required = kept?.required_fields;
+        return {
+          provenance: "independent-owner-readback" as const,
+          grantId,
+          subjectAlias: "vana-owner",
+          revision,
+          floor: kept !== undefined && Array.isArray(required) ? { stream: FIXTURE.stream, requiredFields: required.map(String) } : null,
+          terms: null,
+        };
+      },
       // The earlier step is the page as it stood before the owner's choice; its wording counts when the page's text is a
       // display value the server's review bound. The record is read back through the owner's own route.
       ...(shownByPage.preview
