@@ -1135,6 +1135,27 @@ function ownerReviewOrReturn(
     // server's owner route is the way to a pick only where there is no Account page.
     if (!(page && opened) || retentionOf(choice) !== undefined || conditionOf(choice) !== undefined || (!entry && instancePicksOf(choice) !== undefined)) {
       if (entry) {
+        if (page && (retentionOf(choice) !== undefined || conditionOf(choice) !== undefined)) {
+          // The page has no control for a retention the owner proposes or a condition. The page still opens the review for the
+          // pushed request (the app's entry), and the owner's choice is made on Account's own consent route for that session, as
+          // for any control the page lacks; the report says so (ACCOUNT_ENDPOINT_NOTE).
+          const shown =
+            entry.requestUri === undefined
+              ? await page.open(entry.parameters, undefined, false, lockedIsOutcome, routeWhenNotOffered)
+              : await page.openPushed(entry.requestUri, entry.parameters, undefined, false, lockedIsOutcome, routeWhenNotOffered);
+          if (entry.requestUri === undefined) completion = completionOf(shown.requested?.requestUri);
+          if (shown.kind === "review") {
+            const accountReview = accountReviewOf(shown.review.session);
+            if (accountReview !== undefined) {
+              page.note({ path: "account-route", entrySession, pageSession: shown.review.session, reason: "the page has no control for a proposed retention or a condition" });
+              sessions.madeOnAccountEndpoint.add(location);
+              return followRefusal
+                ? await accountRoute(accountReview, choice).catch((error: unknown) => denyRefused(error, accountReview))
+                : await accountRoute(accountReview, choice);
+            }
+          }
+          noAccountRoute(shown.kind === "unreachable" ? shown.reason : "no Account consent route for the page's session");
+        }
         noAccountRoute(page ? "the page has no control for a proposed retention or a condition" : "no Account page is configured for this run");
       }
       if (!followRefusal) {
@@ -2919,7 +2940,18 @@ export function vanaFamiliesWithSetup(
         baseUrl: config.baseUrl,
         clientId: config.clientId,
         http,
-        open: (parameters) => openSession(config, http, sessions, parameters),
+        open: async (parameters) => {
+          if (config.account && config.page) {
+            // Account entry: the page opens the session for the request it pushes; the run opens none with the owner's token.
+            const sessionId = `account-pending-${sessions.accountEntries.size}`;
+            sessions.accountEntries.set(reviewLocation(config, sessionId), { parameters, source: requestedSource(parameters) ?? config.sourceId });
+            sessions.set(sessionId, { parameters, source: requestedSource(parameters) ?? config.sourceId });
+            return { sessionId };
+          }
+          const opened = await openSession(config, http, sessions, parameters);
+          const body = (await opened.clone().json().catch(() => undefined)) as { session_id?: unknown } | undefined;
+          return opened.status === 201 && typeof body?.session_id === "string" ? { sessionId: body.session_id } : undefined;
+        },
         ...(config.operatorToken ? { operatorToken: config.operatorToken } : {}),
         page: config.page,
         ...(config.logoHost ? { logoHost: config.logoHost } : {}),

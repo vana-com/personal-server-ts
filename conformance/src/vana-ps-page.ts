@@ -469,8 +469,8 @@ function bare(url: string): string {
 
 /**
  * The pushed authorization request Account accepts, built from the parameters the client sent. An app cannot push a
- * parameter Account's PAR does not carry, so a request shaped differently (several details, no PKCE challenge, no
- * redirect target) is not one the page can show: the caller reads its reason and takes the JSON route.
+ * parameter Account's PAR does not carry, so a request shaped differently (no PKCE challenge, no redirect target, no
+ * detail naming a source) is not one the page can show: the caller reads its reason. Several details are pushed as sent.
  */
 export function pushedRequestFrom(parameters: Json): { ok: true; body: Json } | { ok: false; reason: string } {
   const { client_id: clientId, redirect_uri: redirectUri, code_challenge: challenge } = parameters;
@@ -478,14 +478,17 @@ export function pushedRequestFrom(parameters: Json): { ok: true; body: Json } | 
     return { ok: false, reason: "the request carries no client_id, redirect_uri and PKCE challenge Account's PAR needs" };
   }
   const details = parameters.authorization_details;
-  if (!Array.isArray(details) || details.length !== 1) {
-    return { ok: false, reason: "Account's PAR takes exactly one authorization detail per source" };
+  if (!Array.isArray(details) || details.length === 0) {
+    return { ok: false, reason: "the request carries no authorization detail Account's PAR could take" };
   }
+  // An app may push several details in one entry (a request with a second or an unsupported detail): Account's own answer to it
+  // is the product's, so every detail goes with the request and none is dropped here.
   const [detail] = details as unknown[];
-  const source = (detail as Json | undefined)?.source as Json | undefined;
+  const named = (details as Json[]).map((entry) => (entry?.source as Json | undefined)?.id).find((id) => typeof id === "string");
+  const source = { id: named };
   // A lifecycle recovery request (Core 1804) names no source: Account keys its one entry by the detail type.
   const recovery = (detail as Json | undefined)?.type === "https://pdpp.dev/grant-lifecycle";
-  if (!recovery && typeof source?.id !== "string") {
+  if (!recovery && typeof source.id !== "string") {
     return { ok: false, reason: "the authorization detail names no source" };
   }
   const display = parameters.client_display;
@@ -501,10 +504,10 @@ export function pushedRequestFrom(parameters: Json): { ok: true; body: Json } | 
         : {}),
       requests: [
         {
-          source_id: recovery ? "https://pdpp.dev/grant-lifecycle" : (source?.id as string),
+          source_id: recovery ? "https://pdpp.dev/grant-lifecycle" : (source.id as string),
           code_challenge: challenge,
           code_challenge_method: "S256",
-          authorization_details: [detail],
+          authorization_details: details,
         },
       ],
     },

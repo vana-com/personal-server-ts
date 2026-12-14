@@ -182,10 +182,7 @@ it("names why a request cannot be pushed to Account, so it takes the JSON route"
   };
   assert.match(refusal({ ...request, code_challenge: undefined }), /PKCE challenge/u);
   assert.match(refusal({ ...request, redirect_uri: undefined }), /redirect_uri/u);
-  assert.match(
-    refusal({ ...request, authorization_details: [...request.authorization_details, ...request.authorization_details] }),
-    /exactly one authorization detail/u
-  );
+  assert.match(refusal({ ...request, authorization_details: [] }), /no authorization detail/u);
   assert.match(refusal({ ...request, authorization_details: [{ type: "x" }] }), /names no source/u);
 });
 
@@ -418,4 +415,14 @@ it("a datetime-local value is given in the shortest form the control keeps, and 
   // The page states its bounds in the long form; the shorter spelling of the same instant is inside them.
   assert.equal(boundInstant("2026-01-01T00:00:00.000"), boundInstant("2026-01-01T00:00"));
   assert.ok(boundInstant("2026-01-01T00:00:00.001") > boundInstant("2026-01-01T00:00:00.000"));
+});
+
+it("pushes a request with several details as sent, for Account's own answer to decide", () => {
+  const second = { type: "https://pdpp-conformance.invalid/types/unsupported" };
+  const pushed = pushedRequestFrom({ ...request, authorization_details: [...request.authorization_details, second] });
+  assert.ok(pushed.ok);
+  const [entry] = (pushed.body as { requests: { authorization_details: unknown[]; source_id: string }[] }).requests;
+  assert.equal(entry?.authorization_details.length, 2);
+  assert.equal(entry?.authorization_details[1], second);
+  assert.equal(entry?.source_id, "https://source.example");
 });

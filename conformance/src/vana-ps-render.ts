@@ -283,8 +283,11 @@ export interface RenderDeps {
   readonly baseUrl: string;
   readonly clientId: string;
   readonly http: typeof fetch;
-  /** Opens the server session for these parameters with the owner's token; the response is the server's own. */
-  readonly open: (parameters: Json) => Promise<Response>;
+  /**
+   * Opens the owner's session for these parameters and names it: with the owner's token on the server's own route, or, in
+   * Account entry, as the page opens it for the pushed request. Undefined when the server did not open one.
+   */
+  readonly open: (parameters: Json) => Promise<{ readonly sessionId: string } | undefined>;
   readonly operatorToken?: string;
   readonly page: { reviewFor: (parameters: Json) => PageReview | undefined };
   readonly purposeCode: string;
@@ -308,14 +311,13 @@ interface OpenedReview {
 
 async function renderedOpen(deps: RenderDeps, parameters: Json): Promise<OpenedReview | undefined> {
   const opened = await deps.open(parameters);
-  const body = (await opened.clone().json().catch(() => undefined)) as { session_id?: unknown } | undefined;
-  if (opened.status !== 201 || typeof body?.session_id !== "string") {
+  if (opened === undefined) {
     return undefined;
   }
-  const decider = await deps.review(deps.reviewLocation(body.session_id));
-  const sent = deps.sessions.get(body.session_id)?.parameters;
+  const decider = await deps.review(deps.reviewLocation(opened.sessionId));
+  const sent = deps.sessions.get(opened.sessionId)?.parameters;
   const page = sent === undefined ? undefined : deps.page.reviewFor(sent);
-  return page === undefined ? undefined : { decider, page, sessionId: body.session_id };
+  return page === undefined ? undefined : { decider, page, sessionId: opened.sessionId };
 }
 
 async function rendered(deps: RenderDeps, parameters: Json): Promise<PageReview | undefined> {
