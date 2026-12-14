@@ -19,6 +19,7 @@
 // them.
 
 import { accountEntry } from "./vana-ltrp1.ts";
+import type { OwnerPage, PageReview } from "./vana-ps-page.ts";
 import { ownerHeadersFor } from "./vana-w4-acc-b.ts";
 import { submitDeclarationDocumentTo } from "./vana-s-held6.ts";
 import type {
@@ -497,6 +498,12 @@ export class VanaPsAdapter implements TargetAdapter {
   readonly supportedGrantSchemaVersion?: string;
   private readonly config: VanaPsConfig;
   /**
+   * Account entry only: the owner's page in a headless browser (vana-ps-page.ts). With it, a grant this adapter issues
+   * starts as an app's does: the request is pushed to Account, and Account's own page opens the server session.
+   * Without it (the page is off, or a disposable server has none), the session is opened with the owner's token.
+   */
+  private ownerPage: OwnerPage | undefined;
+  /**
    * Headers from the most recent successful token-endpoint redemption, for
    * clause 10.2-4.
    *
@@ -558,6 +565,11 @@ export class VanaPsAdapter implements TargetAdapter {
     if (config.supportedGrantSchemaVersion) {
       this.supportedGrantSchemaVersion = config.supportedGrantSchemaVersion;
     }
+  }
+
+  /** Hand this adapter the run's owner page for Account entry (see `ownerPage`). */
+  attachOwnerPage(page: OwnerPage): void {
+    this.ownerPage = page;
   }
 
   get ownerReadParams(): Readonly<Record<string, string>> | undefined {
@@ -689,17 +701,31 @@ export class VanaPsAdapter implements TargetAdapter {
     }
     const ownerAuth = { authorization: `Bearer ${owner}` };
 
-    const authorized = await fetch(`${this.config.baseUrl}/pdpp/v1/authorize`, {
-      method: "POST",
-      headers: { ...ownerAuth, "content-type": "application/json" },
-      body: JSON.stringify(await this.authorizeBody(wanted, client)),
-    });
-    if (authorized.status !== 201) {
-      return refused("authorize", `${authorized.status} ${(await authorized.text().catch(() => "")).slice(0, 300)}`);
+    // Account entry with the owner's page: the app's request is pushed to Account and Account's page opens the server
+    // session, as for a real app. The owner's token is not used for that step.
+    let pageReview: PageReview | undefined;
+    let sessionId: string | undefined;
+    if (accountEntry() && this.ownerPage) {
+      const body = await this.authorizeBody(wanted, client);
+      const opened = await this.ownerPage.open({ ...body, state: "vana-adapter-state" });
+      if (opened.kind !== "review") {
+        return refused("account-page", opened.reason);
+      }
+      pageReview = opened.review;
+      sessionId = pageReview.session;
+    } else {
+      const authorized = await fetch(`${this.config.baseUrl}/pdpp/v1/authorize`, {
+        method: "POST",
+        headers: { ...ownerAuth, "content-type": "application/json" },
+        body: JSON.stringify(await this.authorizeBody(wanted, client)),
+      });
+      if (authorized.status !== 201) {
+        return refused("authorize", `${authorized.status} ${(await authorized.text().catch(() => "")).slice(0, 300)}`);
+      }
+      ({ session_id: sessionId } = (await authorized.json()) as { session_id?: string });
     }
-    const { session_id: sessionId } = (await authorized.json()) as { session_id?: string };
     if (!sessionId) {
-      return refused("authorize", "201 without session_id");
+      return refused("authorize", "no session id");
     }
 
     // The owner's narrowing must be attached to the review AND to the approval,
@@ -741,6 +767,7 @@ export class VanaPsAdapter implements TargetAdapter {
     // Retained only inside this closure so no case body can see or reuse the
     // code directly — `replayLastCode` is the sole way to act on it again.
     let lastRedeemedCode: string | null = null;
+    let pageDecided = false;
 
     type ApprovalRefusal = { code: string; request: CapturedRequest; status: number };
     const approve = async (
@@ -755,12 +782,25 @@ export class VanaPsAdapter implements TargetAdapter {
       if (choicesBody) {
         body.owner_choices = choicesBody;
       }
-      const response = await fetch(`${decisionBase}/approve${choices}`, {
-        method: "POST",
-        headers: { ...decisionAuth, "content-type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      if (!response.ok) {
+      // Account entry with the owner's page: a plain approval is the owner's click on Account's page, once. An approval
+      // that carries a digest, a consent flag or a narrowing, or any later one, goes to Account's consent route.
+      let pageApproval: { redirect_uri: string; grant_id: string } | undefined;
+      if (pageReview && !pageDecided && revision === undefined && explicitAiTrainingConsent === undefined && !choicesBody && !seen) {
+        pageDecided = true;
+        const decision = await pageReview.decide("approve");
+        if (decision.kind !== "redirect" || !pageReview.completedGrantId) {
+          return refused("approve", `Account's page did not complete the approval (${decision.kind})`);
+        }
+        pageApproval = { redirect_uri: decision.location, grant_id: pageReview.completedGrantId };
+      }
+      const response = pageApproval
+        ? undefined
+        : await fetch(`${decisionBase}/approve${choices}`, {
+            method: "POST",
+            headers: { ...decisionAuth, "content-type": "application/json" },
+            body: JSON.stringify(body),
+          });
+      if (response && !response.ok) {
         // The approval endpoint's own decoded refusal (`{ error }`), kept for approveWithTokenResponse.
         const answer = await response.text().catch(() => "");
         const decoded: unknown = (() => {
@@ -784,7 +824,7 @@ export class VanaPsAdapter implements TargetAdapter {
         }
         return refused("approve", `${response.status} ${answer.slice(0, 300)}`);
       }
-      const approval = (await response.json()) as {
+      const approval = (pageApproval ?? (await (response as Response).json())) as {
         redirect_uri?: string;
         grant_id?: string;
         grant?: { streams?: { name?: string; fields?: string[] }[] };
@@ -866,7 +906,7 @@ export class VanaPsAdapter implements TargetAdapter {
                   url: `${decisionBase}/approve`,
                   headerNames: account ? ["cookie", "x-pdpp-owner-token", "content-type"] : ["authorization", "content-type"],
                 },
-                status: response.status,
+                status: response?.status ?? 200,
               },
             }),
         ...this.lastTokenExchange(),

@@ -39,6 +39,8 @@ import { vanaClockFixtures, vanaLifecycleDeployment } from "./vana-ps-lifecycle.
 import { vanaRecordOperatorFixture } from "./vana-ps-operator.ts";
 import { withOperatorWholeStore, withReferenceWholeStore } from "./vana-ps-whole-store.ts";
 import { OwnerPage, vanaEnvelopeConsentFixture } from "./vana-ps-page.ts";
+import { recordKitOpenedSessions } from "./vana-kit-session-ledger.ts";
+import { accountEntry } from "./vana-ltrp1.ts";
 import { vanaAbsenceProbes } from "./vana-absence-probes.ts";
 import { vanaPassiveOperatorEvidence } from "./vana-ps-passive.ts";
 import {
@@ -137,6 +139,9 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
         }
       : undefined;
   const adapter = new VanaPsAdapter({ ...config, ...(account ? { account } : {}) });
+  if (account && env.PDPP_VANA_PAGE_DIR && accountEntry(env)) {
+    recordKitOpenedSessions(join(env.PDPP_VANA_PAGE_DIR, "kit-opened-sessions.jsonl"));
+  }
   const resourceObservation = vanaResourceObservation(config.baseUrl);
   const { otherClientId, otherRedirectUri, identityClients } = raw as {
     otherClientId?: unknown;
@@ -165,6 +170,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
           ...(fault === "strip-held-data" ? { fault } : {}),
         })
       : undefined;
+  if (page && accountEntry(env)) adapter.attachOwnerPage(page);
   // The existing launcher environment names a declaration in its synthetic boot directory.
   // The selection file is a fixed sibling the same launcher wrote, never the product-source file.
   const declarationPath = env.PDPP_VANA_DECLARATION_PATH;
