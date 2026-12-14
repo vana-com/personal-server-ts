@@ -45,17 +45,15 @@ test("the apps are documents whose client_id is their own address, with the redi
     assert.deepEqual(document(m.docroot, apps.clientId), {
       client_id: apps.clientId,
       redirect_uris: ["https://app.example.com/callback"],
-      client_name: "Conformance app",
     });
     assert.deepEqual(document(m.docroot, apps.otherClientId).redirect_uris, [
       "https://app.example.com/callback",
       "https://other-app.example.com/callback",
     ]);
     // Nothing in a document asks for a grant lifetime or approval: that is not something an app can ask for.
-    for (const url of [apps.clientId, apps.otherClientId]) {
-      const keys = Object.keys(document(m.docroot, url));
-      assert.deepEqual(keys.sort(), ["client_id", "client_name", "redirect_uris"]);
-    }
+    // The ordinary app's document names no identity, so a request's own client_display is what the review shows.
+    assert.deepEqual(Object.keys(document(m.docroot, apps.clientId)).sort(), ["client_id", "redirect_uris"]);
+    assert.deepEqual(Object.keys(document(m.docroot, apps.otherClientId)).sort(), ["client_id", "client_name", "redirect_uris"]);
   } finally {
     m.done();
   }

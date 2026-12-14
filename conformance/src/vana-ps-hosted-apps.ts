@@ -44,14 +44,17 @@ export function hostedAppsWanted(env: NodeJS.ProcessEnv, account: boolean): bool
   return account && Boolean(env.PDPP_VANA_CLIENT_DOCUMENT_TUNNEL) && env.PDPP_VANA_APPS !== "registered";
 }
 
-const document = (clientId: string, redirectUris: readonly string[], name: string) =>
-  JSON.stringify({ client_id: clientId, redirect_uris: [...redirectUris], client_name: name });
+// The ordinary app's document names no identity (no client_name): a request's own client_display is what the owner's
+// review shows for it, and the identity cases (AS-7, 5.10-8, 6.1-7) ask for "the client whose registry entry names no
+// identity". A document name would be a name from the fetched document and so outrank the request's.
+const document = (clientId: string, redirectUris: readonly string[], name?: string) =>
+  JSON.stringify({ client_id: clientId, redirect_uris: [...redirectUris], ...(name === undefined ? {} : { client_name: name }) });
 
 /** Publish this run's app documents on the shared host and name their addresses. */
 export function publishHostedApps(host: DocumentHost, wanted: HostedAppsWanted): HostedApps {
   const main = host.publish("");
   const mainUrl = `${host.publicOrigin}${main.path}`;
-  main.set(document(mainUrl, [wanted.redirectUri], "Conformance app"));
+  main.set(document(mainUrl, [wanted.redirectUri]));
   let otherUrl: string | undefined;
   if (wanted.otherRedirectUri) {
     const other = host.publish("");
