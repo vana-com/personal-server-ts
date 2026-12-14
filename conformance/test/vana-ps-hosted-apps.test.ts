@@ -67,7 +67,8 @@ test("a run that asks for hosted apps and finds no document host stops, and a ru
       () => openHostedApps({ PDPP_VANA_CLIENT_DOCUMENT_TUNNEL: "cloudflared", PDPP_VANA_CLIENT_DOCUMENT_HOST: m.state }, true, wanted),
       /document host is not answering/u
     );
-    assert.throws(() => openHostedApps({ PDPP_VANA_CLIENT_DOCUMENT_TUNNEL: "cloudflared" }, true, wanted), /document host is not answering/u);
+    // No state file named: a process that runs no case (the admissions check loads the target with a stand-in tunnel).
+    assert.equal(openHostedApps({ PDPP_VANA_CLIENT_DOCUMENT_TUNNEL: "http://127.0.0.1:1" }, true, wanted), undefined);
     assert.equal(openHostedApps({}, true, wanted), undefined);
     assert.equal(openHostedApps({ PDPP_VANA_CLIENT_DOCUMENT_TUNNEL: "cloudflared", PDPP_VANA_CLIENT_DOCUMENT_HOST: m.state }, false, wanted), undefined);
   } finally {

@@ -71,7 +71,11 @@ export function publishHostedApps(host: DocumentHost, wanted: HostedAppsWanted):
 export function openHostedApps(env: NodeJS.ProcessEnv, account: boolean, wanted: HostedAppsWanted): HostedApps | undefined {
   if (!hostedAppsWanted(env, account)) return undefined;
   const stateFile = env.PDPP_VANA_CLIENT_DOCUMENT_HOST;
-  const host = stateFile ? openSharedDocumentHostNow(stateFile) : undefined;
+  // No state file named at all: this process was not launched on a machine with a document host, so it runs no case (a
+  // tool that only reads the target's declared facts, such as the admissions check, loads it so, with a stand-in tunnel
+  // address). A launch that names the state file and finds no host answering still stops below.
+  if (!stateFile) return undefined;
+  const host = openSharedDocumentHostNow(stateFile);
   if (!host) {
     throw new Error(
       "The run asks for apps identified by a hosted client document, and the machine's document host is not answering. Set PDPP_VANA_APPS=registered to use the registered apps."
