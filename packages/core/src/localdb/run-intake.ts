@@ -1005,30 +1005,23 @@ export function createRunIntakeStore(
           let guardMode: Parameters<typeof guardRetainedTypedKey>[4] =
             "incoming";
           if (guarded && current?.hashes.size) {
-            if (current.live.size === 1 && current.live.has(hash)) {
-              guardMode = "exact-live";
-            } else {
-              if (current.hashes.size !== 1) throw invalid("key_type_conflict");
-              guardMode = "retained";
-              if (!current.hashes.has(hash)) {
-                const original = resolveLegacyIntegerKey(
-                  values,
-                  current.hashes,
-                );
-                if (!original) throw invalid("key_type_conflict");
-                values = [...original];
-                hash = hashTypedKey(values);
-                // The saved body and tombstone tuple retain their original types.
-                body = canonicalJson({
-                  ...row.data,
-                  ...Object.fromEntries(
-                    row.primaryKey.map((field, index) => [
-                      field,
-                      values[index],
-                    ]),
-                  ),
-                });
-              }
+            // A live row decides. A removal decides only when no row is live: a
+            // key removed under both types has two, and can be saved again.
+            const live = current.live.size > 0;
+            const stored = live ? current.live : current.hashes;
+            guardMode = live ? "live" : "retained";
+            if (current.live.size > 1 || !stored.has(hash)) {
+              const original = resolveLegacyIntegerKey(values, stored);
+              if (!original) throw invalid("key_type_conflict");
+              values = [...original];
+              hash = hashTypedKey(values);
+              // The saved body and tombstone tuple retain their original types.
+              body = canonicalJson({
+                ...row.data,
+                ...Object.fromEntries(
+                  row.primaryKey.map((field, index) => [field, values[index]]),
+                ),
+              });
             }
           } else if (row.keyOnly) {
             throw invalid("invalid record or primary key");

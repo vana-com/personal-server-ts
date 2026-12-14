@@ -63,13 +63,13 @@ interface TypedKeyWitnesses {
   readonly live: Set<string>;
   readonly hashes: Set<string>;
 }
-type GuardMode = "exact-live" | "retained" | "incoming";
+type GuardMode = "live" | "retained" | "incoming";
 export const typedKeyAddress = (stream: string, key: string): string =>
   JSON.stringify([stream, key]);
 
 // Scope by connection, stream and canonical key using existing indexes. Read
-// no bodies. Keep the witness kind so an exact live row cannot be vetoed
-// by a stale, differently typed historical removal.
+// no bodies. Keep the witness kind so a live row cannot be vetoed by a
+// stale, differently typed historical removal.
 function witnessRows(sameRun: boolean): string {
   return `
   SELECT w.stream, w.record_key, r.pk_hash, 'live' AS kind FROM wanted w
@@ -142,12 +142,12 @@ export function guardRetainedTypedKey(
   const usable =
     mode === "incoming"
       ? "1"
-      : `EXISTS (SELECT 1 FROM (${witnessRows(true)}) WHERE pk_hash=?${mode === "exact-live" ? " AND kind='live'" : ""})`;
+      : `EXISTS (SELECT 1 FROM (${witnessRows(true)}) WHERE pk_hash=?${mode === "live" ? " AND kind='live'" : ""})`;
   return {
     sql: `CASE WHEN (
       WITH wanted(connection_id,stream,record_key,run_id) AS (VALUES (?,?,?,?))
       SELECT ${usable} AND NOT EXISTS (
-        SELECT 1 FROM (${witnessRows(false)}) WHERE pk_hash<>?${mode === "exact-live" ? " AND kind<>'retained'" : ""}
+        SELECT 1 FROM (${witnessRows(false)}) WHERE pk_hash<>?${mode === "incoming" ? "" : " AND kind<>'retained'"}
       )
     ) THEN ? ELSE '' END`,
     params: [
