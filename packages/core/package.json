@@ -289,6 +289,18 @@
       "types": "./dist/pdpp-http/pdpp-well-known.d.ts",
       "import": "./dist/pdpp-http/pdpp-well-known.js"
     },
+    "./pdpp-http/pdpp-lookup-trace": {
+      "types": "./dist/pdpp-http/pdpp-lookup-trace.d.ts",
+      "import": "./dist/pdpp-http/pdpp-lookup-trace.js"
+    },
+    "./pdpp-http/pdpp-lookup-trace-context": {
+      "types": "./dist/pdpp-http/pdpp-lookup-trace-context.d.ts",
+      "import": "./dist/pdpp-http/pdpp-lookup-trace-context.js"
+    },
+    "./pdpp-http/pdpp-lookup-trace-routes": {
+      "types": "./dist/pdpp-http/pdpp-lookup-trace-routes.d.ts",
+      "import": "./dist/pdpp-http/pdpp-lookup-trace-routes.js"
+    },
     "./pdpp-http/pdpp-version-negotiation": {
       "types": "./dist/pdpp-http/pdpp-version-negotiation.d.ts",
       "import": "./dist/pdpp-http/pdpp-version-negotiation.js"

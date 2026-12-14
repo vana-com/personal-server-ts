@@ -61,6 +61,51 @@ describe("PDPP lookup observation buffer", () => {
     }
   });
 
+  it("keeps selected, explicitly no selection, and unobserved contract evidence distinct", () => {
+    const traces = createPdppLookupRecorder(true)!;
+    const selected = traces.start();
+    const refused = traces.start();
+    const missing = traces.start();
+    selected.recordContractAttempt("a".repeat(64));
+    refused.recordNoContractSelected();
+    selected.decide("proceeded", 200);
+    refused.decide("refused", 400);
+    missing.decide("refused", 400);
+    expect(traces.completedReceipt(selected.requestId)).toBeUndefined();
+    for (const row of [selected, refused, missing]) row.complete();
+    expect(
+      traces.completedReceipt(selected.requestId)?.contractAttempts,
+    ).toEqual(["a".repeat(64)]);
+    expect(
+      traces.completedReceipt(refused.requestId)?.contractAttempts,
+    ).toEqual([]);
+    expect(
+      traces.completedReceipt(missing.requestId)?.contractAttempts,
+    ).toBeUndefined();
+    expect(traces.completedReceipt("outside")).toBeUndefined();
+  });
+
+  it("does not report an ambiguous, invalid or late selection as a selected or empty list", () => {
+    const traces = createPdppLookupRecorder(true)!;
+    const ambiguous = traces.start();
+    const invalid = traces.start();
+    const late = traces.start();
+    ambiguous.recordNoContractSelected();
+    ambiguous.recordContractAttempt("a".repeat(64));
+    invalid.recordContractAttempt("not a digest");
+    ambiguous.decide("refused", 400);
+    invalid.decide("refused", 400);
+    late.decide("refused", 400);
+    late.recordNoContractSelected();
+    for (const row of [ambiguous, invalid, late]) {
+      row.complete();
+      expect(traces.completed(row.requestId)).toHaveLength(2);
+      expect(
+        traces.completedReceipt(row.requestId)?.contractAttempts,
+      ).toBeUndefined();
+    }
+  });
+
   it("keeps only the latest 1000 completed observations", () => {
     const traces = createPdppLookupRecorder(true)!;
     const done = () => {

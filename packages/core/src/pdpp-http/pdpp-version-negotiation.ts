@@ -2,6 +2,7 @@ import type { Context, MiddlewareHandler } from "hono";
 import { assertSupportedPdppVersion } from "../api/index.js";
 import { PdppError } from "../errors/pdpp-catalog.js";
 import { PDPP_VERSION } from "../pdpp-version.js";
+import { noteContractSelection } from "./pdpp-lookup-trace-context.js";
 
 /**
  * `PDPP-Version` negotiation shared by the Core RS routers (records, blobs).
@@ -36,10 +37,15 @@ export function pdppVersionMiddleware(
   // sibling routers mounted later under that prefix.
   return async (c, next) => {
     try {
-      assertSupportedPdppVersion(c.req.header("PDPP-Version"));
+      // The selected contract is also what an opt-in lookup trace reports as
+      // the one contract tried; a refused selector selected none.
+      noteContractSelection(
+        assertSupportedPdppVersion(c.req.header("PDPP-Version")),
+      );
     } catch (error) {
       if (!(error instanceof PdppError)) throw error;
       failures.set(c.req.raw, error);
+      noteContractSelection(null);
     }
     await next();
     const failure = failures.get(c.req.raw);

@@ -25,6 +25,8 @@ const MAX_EVENTS = 2_048;
 export interface PdppLookupObservation {
   readonly requestId: string;
   readonly lookup: (kind: PdppLookupKind) => void;
+  readonly recordContractAttempt: (digest: string) => void;
+  readonly recordNoContractSelected: () => void;
   readonly decide: (decision: Decision, status: number) => void;
   readonly complete: () => void;
 }
@@ -36,7 +38,14 @@ export interface PdppLookupObservation {
  */
 export function createPdppLookupRecorder(enabled: boolean) {
   if (!enabled) return undefined;
-  const retained = new Map<string, readonly PdppLookupEvent[]>();
+  const retained = new Map<
+    string,
+    Readonly<{
+      requestId: string;
+      events: readonly PdppLookupEvent[];
+      contractAttempts?: readonly string[];
+    }>
+  >();
 
   function start(): PdppLookupObservation {
     const requestId = randomUUID();
@@ -44,6 +53,23 @@ export function createPdppLookupRecorder(enabled: boolean) {
     let decided = false;
     let complete = false;
     let invalid = false;
+    let seenContract = false;
+    let contractDisputed = false;
+    let contractAttempts: readonly string[] | undefined;
+    function recordContract(digest: string | null) {
+      if (complete || invalid || contractDisputed) return;
+      if (
+        decided ||
+        seenContract ||
+        (digest !== null && !/^[a-f0-9]{64}$/u.test(digest))
+      ) {
+        contractDisputed = true;
+        contractAttempts = undefined;
+        return;
+      }
+      seenContract = true;
+      contractAttempts = Object.freeze(digest === null ? [] : [digest]);
+    }
     return {
       requestId,
       lookup(kind) {
@@ -54,22 +80,42 @@ export function createPdppLookupRecorder(enabled: boolean) {
         }
         events.push(Object.freeze({ sequence: events.length, kind }));
       },
+      recordContractAttempt(digest) {
+        recordContract(digest);
+      },
+      recordNoContractSelected() {
+        recordContract(null);
+      },
       decide(decision, status) {
         if (complete || invalid) return;
-        if (decided || (decision !== "refused" && decision !== "proceeded") ||
-          !Number.isInteger(status) || status < 100 || status > 599) {
+        if (
+          decided ||
+          (decision !== "refused" && decision !== "proceeded") ||
+          !Number.isInteger(status) ||
+          status < 100 ||
+          status > 599
+        ) {
           invalid = true;
           return;
         }
         decided = true;
-        events.push(Object.freeze({ sequence: events.length, decided: decision, status }));
+        events.push(
+          Object.freeze({ sequence: events.length, decided: decision, status }),
+        );
       },
       complete() {
         if (complete) return;
         complete = true;
         if (invalid || !decided) return;
         events.push(Object.freeze({ sequence: events.length, complete: true }));
-        retained.set(requestId, Object.freeze([...events]));
+        retained.set(
+          requestId,
+          Object.freeze({
+            requestId,
+            events: Object.freeze([...events]),
+            ...(contractAttempts !== undefined && { contractAttempts }),
+          }),
+        );
         if (retained.size > MAX_REQUESTS) {
           const oldest = retained.keys().next().value;
           if (oldest !== undefined) retained.delete(oldest);
@@ -82,6 +128,10 @@ export function createPdppLookupRecorder(enabled: boolean) {
     start,
     /** Must be invoked only behind the deployment's operator-only read gate. */
     completed(requestId: string): readonly PdppLookupEvent[] | undefined {
+      return retained.get(requestId)?.events;
+    },
+    /** Empty requires an explicit no-selection observation; missing is not empty. */
+    completedReceipt(requestId: string) {
       return retained.get(requestId);
     },
   };

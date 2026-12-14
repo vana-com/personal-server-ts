@@ -139,6 +139,13 @@ import {
 } from "./routes/pdpp-connections.js";
 import { pdppBlobsRoutes } from "./routes/pdpp-blobs.js";
 import { pdppWellKnownRoutes } from "./routes/pdpp-well-known.js";
+import type { createPdppLookupRecorder } from "@opendatalabs/personal-server-ts-core/pdpp-http/pdpp-lookup-trace";
+import { traceLookups } from "@opendatalabs/personal-server-ts-core/pdpp-http/pdpp-lookup-trace-context";
+import {
+  pdppLookupTraceMiddleware,
+  pdppLookupTraceRoutes,
+} from "@opendatalabs/personal-server-ts-core/pdpp-http/pdpp-lookup-trace-routes";
+import { pdppProtectedResourceMetadata } from "@opendatalabs/personal-server-ts-core/pdpp-http/pdpp-well-known";
 import type { createSqliteRecordStore } from "./storage/pdpp-records-sqlite-store.js";
 import type { PdppAuthorizationService } from "@opendatalabs/personal-server-ts-core/ports/pdpp-auth";
 import type { LegacyScopeViewPort } from "@opendatalabs/personal-server-ts-core/storage/legacy-scope-view";
@@ -307,6 +314,15 @@ export interface AppDeps {
   /** Connection registry routes can run with canonical record routes off. */
   pdppConnections?: PdppConnectionRouteDeps;
   /**
+   * Opt-in order-of-lookups trace for the PDPP resource surface (boot flag
+   * `PDPP_LOOKUP_TRACE=1`). Absent leaves every route and dependency exactly
+   * as they were. The operator credential reads one request's trace back.
+   */
+  pdppLookupTrace?: {
+    recorder: NonNullable<ReturnType<typeof createPdppLookupRecorder>>;
+    operatorToken: string;
+  };
+  /**
    * Operator-authenticated declaration submission. Absent (or with no
    * operator token) leaves the route unmounted and the declaration set
    * exactly as config made it — the pre-existing behavior.
@@ -421,6 +437,26 @@ function streamSyncClosing(): ProtocolError {
 
 export function createApp(deps: AppDeps): Hono {
   const app = new Hono();
+  const lookupTrace = deps.pdppLookupTrace;
+  if (lookupTrace) {
+    // The contract digest a request's version selector resolves to is the one
+    // the well-known document serves for this server's own query base.
+    const contractDigests = new Map(
+      pdppProtectedResourceMetadata({
+        resource: "",
+        coreQueryBase: "/v1",
+      }).pdpp_served_contracts.map(
+        (entry) => [entry.version, entry.digest] as const,
+      ),
+    );
+    app.use(
+      "*",
+      pdppLookupTraceMiddleware(lookupTrace.recorder, (version) =>
+        contractDigests.get(version),
+      ),
+    );
+    app.route("/pdpp", pdppLookupTraceRoutes(lookupTrace));
+  }
   // One mode for every read and legacy write this server serves, derived
   // from the account-mode module and nothing else; with no module, the mode
   // is unknown and legacy writes refuse. Bound to this server's owner once,
@@ -573,6 +609,13 @@ export function createApp(deps: AppDeps): Hono {
   }
 
   if (deps.pdpp) {
+    // With the opt-in lookup trace on, each call into a storage or
+    // authorization-state dependency is one lookup of that kind for the
+    // request being served; off, the dependency is passed through unchanged.
+    const traced = <T>(
+      dependency: T,
+      kind: Parameters<typeof traceLookups>[1],
+    ): T => (lookupTrace ? traceLookups(dependency, kind) : dependency);
     // The absolute URLs the resource surface hands out (401 challenge, blob
     // `fetch_url`) name the public origin, so they stay `https://` behind a
     // TLS-terminating proxy or tunnel where the request URL says `http://`.
@@ -601,17 +644,17 @@ export function createApp(deps: AppDeps): Hono {
     app.route(
       "/v1",
       pdppRecordsRoutes({
-        store: deps.pdpp.store,
+        store: traced(deps.pdpp.store, "record"),
         accountStorageMode,
-        recordQuery,
+        recordQuery: traced(recordQuery, "record"),
         recordHistory:
           localSync && connectionLink
             ? async (stream, options) =>
                 (await localSync()).changesFor(connectionLink)(stream, options)
             : undefined,
-        reads: deps.pdpp.reads,
-        auth: deps.pdpp.auth,
-        declarations: deps.pdpp.declarations,
+        reads: traced(deps.pdpp.reads, "replica"),
+        auth: traced(deps.pdpp.auth, "grant"),
+        declarations: traced(deps.pdpp.declarations, "stream"),
         cursorSealKey: deps.pdpp.cursorSealKey,
         chainEnforcement: deps.pdpp.chainEnforcement,
         // spec-core §8 "Delete a record" on a switched account: a run, so the
@@ -668,7 +711,7 @@ export function createApp(deps: AppDeps): Hono {
     app.route(
       "/v1/blobs",
       pdppBlobsRoutes({
-        store: deps.pdpp.store,
+        store: traced(deps.pdpp.store, "blob"),
         prepareReads: async (context, blobId) => {
           const mode = accountStorageMode.read();
           if (mode === "unknown")

@@ -1,3 +1,4 @@
+import { createPdppLookupRecorder } from "@opendatalabs/personal-server-ts-core/pdpp-http/pdpp-lookup-trace";
 import {
   createLegacyRetireRemote,
   type LegacyRetirePipelinePorts,
@@ -2168,6 +2169,15 @@ async function bootstrapServer(
           operatorToken: accessToken,
         }
       : undefined,
+    // Boot flag, read once here: an order-of-lookups trace for ordinary PDPP
+    // requests, read back only with the operator credential. Off by default.
+    pdppLookupTrace:
+      process.env.PDPP_LOOKUP_TRACE === "1" && pdppAuth && accessToken
+        ? {
+            recorder: createPdppLookupRecorder(true)!,
+            operatorToken: accessToken,
+          }
+        : undefined,
     pdpp: pdppRecords && {
       ...pdppRecords,
       // An owner record delete on a switched account runs under a verified
