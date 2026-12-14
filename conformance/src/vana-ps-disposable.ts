@@ -38,7 +38,7 @@ import { WRVA_EQUIVALENT_VIEW } from "./vana-wrva.ts";
 import { chronologicalViewName } from "./vana-ps-selection.ts";
 import { MINIMUM_COLLECTION_CASE } from "./vana-ps-minimum-selection.ts";
 import { wholeStoreCopies } from "./vana-ps-whole-store.ts";
-import { inAccountEntry } from "./vana-account-routes.ts";
+import { inAccountEntry, unlistOrigin } from "./vana-account-routes.ts";
 
 type Fetch = typeof fetch;
 
@@ -452,14 +452,6 @@ async function publishNoteView(
   if (!document.views?.some((view) => view.id === DISPOSABLE_NOTE_VIEW.name)) {
     throw new Error("The owner stream metadata after the restart does not publish the revised view");
   }
-}
-
-/** Take `origin` out of the Gateway fake's origins file; the other lines stay. */
-async function unlistOrigin(file: string, origin: string): Promise<void> {
-  const lines = (await readFile(file, "utf8").catch(() => ""))
-    .split("\n")
-    .filter((line) => line && line !== origin && line !== `only ${origin}`);
-  await writeFile(file, lines.length ? `${lines.join("\n")}\n` : "");
 }
 
 /**

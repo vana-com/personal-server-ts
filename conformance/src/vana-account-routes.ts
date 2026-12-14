@@ -6,10 +6,12 @@
 // Account's page, the page posts to the Personal Server, and the app redeems the code at the token endpoint
 // (vana-account-grant.ts). A step that has no page for its server stops as "not run" with the reason; it never opens the
 // owner's session with its own POST (vana-kit-session-ledger.ts blocks that call in Account entry).
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { ProductAnswer, stop } from "@pdpp/conformance-suite";
 import { accountGrant } from "./vana-account-grant.ts";
 import { entryMode } from "./vana-ltrp1.ts";
-import type { OwnerPage, PageReview } from "./vana-ps-page.ts";
+import { OwnerPage, type PageReview } from "./vana-ps-page.ts";
 
 type Json = Record<string, unknown>;
 type Fetch = typeof fetch;
@@ -111,4 +113,76 @@ export function grantIdOfToken(response: Json): string {
     if (typeof id === "string" && id) return id;
   }
   return "";
+}
+
+/**
+ * Make `only` the owner's Personal Server at the Gateway fake: the file's `only` lines are replaced by one for it, or
+ * removed (null) so the measured server is the owner's again. Account asks the Gateway for the owner's server each time its
+ * page loads, so the choice is made just before a request is opened.
+ */
+export async function selectGatewayServer(file: string, only: string | null): Promise<void> {
+  const kept = (await readFile(file, "utf8").catch(() => ""))
+    .split("\n")
+    .filter((line) => line && !line.startsWith("only "));
+  const lines = only === null ? kept : [...kept, `only ${only}`];
+  await writeFile(file, lines.length ? `${lines.join("\n")}\n` : "");
+}
+
+/** Take `origin` out of the Gateway fake's origins file; the other lines stay. */
+export async function unlistOrigin(file: string, origin: string): Promise<void> {
+  const lines = (await readFile(file, "utf8").catch(() => ""))
+    .split("\n")
+    .filter((line) => line && line !== origin && line !== `only ${origin}`);
+  await writeFile(file, lines.length ? `${lines.join("\n")}\n` : "");
+}
+
+/**
+ * Account's page in front of a throwaway server the kit started itself (a lifecycle server), as for the measured one: the
+ * Gateway fake lists the server alone for the owner while it runs, and an owner page for it is registered. Undefined when
+ * the run has no Account to put in front of it. `release` takes both away.
+ */
+export async function frontServerWithAccount(
+  baseUrl: string,
+  label: string,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<{ readonly release: () => Promise<void> } | undefined> {
+  const accountOrigin = env.PDPP_VANA_ACCOUNT_URL;
+  const sessionCookie = env.PDPP_VANA_ACCOUNT_SESSION;
+  const ownerKey = env.PDPP_VANA_OWNER_KEY;
+  const checkout = env.PDPP_VANA_ACCOUNT_CHECKOUT;
+  const origins = env.PDPP_VANA_GATEWAY_ORIGINS_FILE;
+  if (!(accountOrigin && sessionCookie && ownerKey && checkout && origins)) return undefined;
+  const page = new OwnerPage({
+    select: () => selectGatewayServer(origins, baseUrl),
+    accountOrigin,
+    checkout,
+    ownerKey,
+    personalServerOrigin: baseUrl,
+    sessionCookie,
+    ...(env.PDPP_VANA_PAGE_DIR ? { artifactDir: join(env.PDPP_VANA_PAGE_DIR, label.replace(/[^A-Za-z0-9.]+/gu, "-")) } : {}),
+  });
+  registerOwnerPage(page);
+  return {
+    release: async () => {
+      unregisterOwnerPage(baseUrl);
+      try {
+        await unlistOrigin(origins, baseUrl);
+      } finally {
+        await page.close();
+      }
+    },
+  };
+}
+
+/**
+ * A step that would open the owner's session with the kit's own POST /pdpp/v1/authorize stops here, before the call, in
+ * Account entry: the case ends as "not run" and names the step. (The ledger blocks the call as well, but a step that wraps
+ * its calls in adapterStep would read the block as a transport failure and report "answered with no response".)
+ */
+export function refuseKitOwnerSession(step: string): void {
+  if (!inAccountEntry()) return;
+  throw stop.control(
+    "account-entry.owner-session",
+    `${step}: this step opens the owner's session with the kit's own POST /pdpp/v1/authorize, and in Account entry the owner's session is opened by Account's page; there is no route through Account for it`
+  );
 }

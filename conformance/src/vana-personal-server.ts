@@ -40,7 +40,7 @@ import { vanaRecordOperatorFixture } from "./vana-ps-operator.ts";
 import { withOperatorWholeStore, withReferenceWholeStore } from "./vana-ps-whole-store.ts";
 import { OwnerPage, vanaEnvelopeConsentFixture } from "./vana-ps-page.ts";
 import { recordKitOpenedSessions } from "./vana-kit-session-ledger.ts";
-import { registerOwnerPage, unregisterOwnerPage } from "./vana-account-routes.ts";
+import { registerOwnerPage, selectGatewayServer, unregisterOwnerPage } from "./vana-account-routes.ts";
 import { accountEntry } from "./vana-ltrp1.ts";
 import { vanaAbsenceProbes } from "./vana-absence-probes.ts";
 import { vanaPassiveOperatorEvidence } from "./vana-ps-passive.ts";
@@ -168,6 +168,16 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
           ownerKey,
           passThroughOrigins: async () => [await logoHost.origin()],
           personalServerOrigin: config.baseUrl,
+          // The Gateway fake lists the measured server unless a disposable server's page says otherwise.
+          ...(env.PDPP_VANA_GATEWAY_ORIGINS_FILE && accountEntry(env)
+            ? {
+                select: () =>
+                  selectGatewayServer(
+                    env.PDPP_VANA_GATEWAY_ORIGINS_FILE as string,
+                    env.PDPP_VANA_DISPOSABLE_INSTANCE ? config.baseUrl : null
+                  ),
+              }
+            : {}),
           sessionCookie: accountSession,
           ...(env.PDPP_VANA_PAGE_DIR ? { artifactDir: env.PDPP_VANA_PAGE_DIR } : {}),
           ...(fault === "strip-held-data" ? { fault } : {}),

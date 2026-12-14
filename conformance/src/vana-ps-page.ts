@@ -60,6 +60,11 @@ export interface PageOwnerConfig {
   readonly ownerKey: string;
   /** The Personal Server the page calls, as the run reaches it. */
   readonly personalServerOrigin: string;
+  /**
+   * Called before each request is opened. Account takes the owner's Personal Server from the Gateway's list for the
+   * owner, so a run with several servers makes this one the owner's server first (selectGatewayServer).
+   */
+  readonly select?: () => Promise<void>;
   /** The Account session cookie value written by scripts/vana-account.sh. */
   readonly sessionCookie: string;
 }
@@ -807,6 +812,7 @@ export class OwnerPage {
     routeWhenNotOffered: boolean
   ): Promise<PageOutcome> {
     try {
+      await this.#config.select?.();
       this.#browser ??= this.#start();
       const { browser, account } = await this.#browser;
       while (this.#open.length >= CONTEXTS_OPEN_AT_MOST) {

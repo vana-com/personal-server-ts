@@ -20,6 +20,7 @@ import { join } from "node:path";
 import type { CapturedRequest, LifecycleFixture } from "@pdpp/conformance-suite";
 import { pdppRequest, ProductAnswer, stop } from "@pdpp/conformance-suite";
 import { copyOrClear, DATABASE_FILES } from "./vana-ltr20.ts";
+import { refuseKitOwnerSession } from "./vana-account-routes.ts";
 
 /**
  * No longer gates anything here. Kept only because src/vana-personal-server.ts (a file this lane may not edit)
@@ -104,6 +105,7 @@ async function approveWithoutExchange(
   deps: StagingDeps,
   accessMode: "continuous" | "single_use",
 ): Promise<{ readonly grantId: string | undefined; readonly exchange: () => Promise<{ status: number; body: unknown; request: CapturedRequest }> } | null> {
+  refuseKitOwnerSession("a grant approved without its code exchanged");
   const owner = await deps.ownerToken();
   if (!owner) return null;
   const opened = await pdppRequest(deps.baseUrl, "/pdpp/v1/authorize", {

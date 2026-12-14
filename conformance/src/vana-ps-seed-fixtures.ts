@@ -25,6 +25,7 @@ import { adapterStep, ProductAnswer } from "@pdpp/conformance-suite";
 import { grantIdOfToken, grantThroughAccount, inAccountEntry } from "./vana-account-routes.ts";
 import { connectorOf, mintOwnerToken, writeQuery } from "./vana-ps-owner.ts";
 import { vanaProjectionMeaningStream } from "./vana-ps-selection-s4.ts";
+import { refuseKitOwnerSession } from "./vana-account-routes.ts";
 
 type Fetch = typeof fetch;
 type Json = Record<string, unknown>;
@@ -721,6 +722,7 @@ function createSeed(config: VanaSeedConfig, http: Fetch) {
       return null;
     }
     const grantsBefore = await ownerGrantListing(owner);
+    refuseKitOwnerSession("the fan-in request");
     const authorizeRequest = { method: "POST", url: `${base}/pdpp/v1/authorize` };
     const submitted = await adapterStep(
       "authorization.submit",

@@ -31,6 +31,7 @@ import { connectorOf, mintOwnerToken, writeQuery } from "./vana-ps-owner.ts";
 import { VANA_OPERATOR_SOURCE_ID } from "./vana-ps-operator.ts";
 import { VANA_SEED_SOURCE_ID, VANA_SEED_STREAM } from "./vana-ps-seed-fixtures.ts";
 import { grantIdOfToken, grantThroughAccount, inAccountEntry } from "./vana-account-routes.ts";
+import { refuseKitOwnerSession } from "./vana-account-routes.ts";
 
 type Fetch = typeof fetch;
 type Json = Record<string, unknown>;
@@ -381,6 +382,7 @@ export function vanaFieldRefusalFixture(config: VanaBlobHttpConfig, http: Fetch 
         return null;
       }
       // Open a session and read its review; nothing is approved. The review resolves fields from the retained snapshot.
+      refuseKitOwnerSession("an owner review read for the fields a declaration resolves");
       const opened = await http(`${base}/pdpp/v1/authorize`, {
         method: "POST",
         headers: { authorization: `Bearer ${owner}`, "content-type": "application/json" },
