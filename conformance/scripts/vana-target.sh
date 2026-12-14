@@ -656,6 +656,9 @@ if (!clockState) process.env.PS_ACCESS_TOKEN = "$OPERATOR_TOKEN";
 // A disposable server has the operator credential only when its launcher hands one over, so that the declaration route is
 // mounted for a case that publishes through it. Every other disposable server stays as before.
 else if (process.env.PDPP_CLOCK_OPERATOR_TOKEN) process.env.PS_ACCESS_TOKEN = process.env.PDPP_CLOCK_OPERATOR_TOKEN;
+// The order-of-lookups trace for ordinary PDPP requests (read back with the operator credential above). The throwaway
+// server this launcher boots keeps the last 1000 request transcripts in memory and records no keys or record contents.
+process.env.PDPP_LOOKUP_TRACE = "1";
 
 const SOURCE_ID = "$SOURCE_ID";
 const CLIENT_ID = "$CLIENT_ID";

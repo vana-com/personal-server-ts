@@ -48,6 +48,7 @@ import { disposableAt } from "./vana-ps-operator-log.ts";
 import { wholeStoreAt } from "./vana-ps-whole-store.ts";
 import { vanaResourceIntrospection } from "./vana-ps-resources-b6.ts";
 import { vanaSubjectIdForGrant } from "./vana-ps-subject-binding.ts";
+import { captureFieldLookupOrder, captureFirstLookupOrder } from "./vana-ps-lookup-capture.ts";
 import { requireOwnerToken, writeQuery } from "./vana-ps-owner.ts";
 import type { OwnerInventory } from "./vana-ps-owner-inventory.ts";
 import { ownerInventory } from "./vana-ps-owner-inventory.ts";
@@ -651,6 +652,55 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
     });
   };
 
+  // Independently captured receipts the suite judges; each is read once, after the fixture is seeded, and a capture
+  // that cannot be completed is left out so the suite keeps that rule Not run.
+  const receipts: Record<string, unknown> = {};
+  const captureReceipts = async (): Promise<void> => {
+    if (!(config.operatorToken && config.disposable && data && owner)) return;
+    const { cast } = data;
+    const primary = cast.streams.primary;
+    try {
+      const health = object(await (await http(`${base}/health`)).json().catch(() => undefined));
+      const commit = object(health.build).commit;
+      if (typeof commit !== "string") return;
+      const single = await grant([{ name: primary, fields: ["id", "title"], instanceIds: [cast.instances.first] }]);
+      const both = await grant([
+        { name: primary, fields: ["id", "title"], instanceIds: [cast.instances.first, cast.instances.second] },
+      ]).catch(() => undefined);
+      const lookupOrder = await captureFirstLookupOrder({
+        base,
+        http,
+        operatorToken: config.operatorToken,
+        ownerToken: owner,
+        clientToken: single.token,
+        ...(both ? { twoInstanceClientToken: both.token } : {}),
+        stream: primary,
+        recordId: cast.records.shared,
+        sharedRecordId: cast.records.shared,
+        clientInstance: single.handles?.[cast.instances.first] ?? cast.instances.first,
+        ownerInstance: cast.instances.first,
+        buildCommit: commit,
+        fixtureAlias: `fixture:${sourceId}`,
+      });
+      if (lookupOrder) receipts.firstLookupOrder = lookupOrder;
+      const fieldOrder = await captureFieldLookupOrder({
+        base,
+        http,
+        operatorToken: config.operatorToken,
+        clientToken: single.token,
+        stream: primary,
+        clientInstance: single.handles?.[cast.instances.first] ?? cast.instances.first,
+        buildCommit: commit,
+        fixtureAlias: `fixture:${sourceId}`,
+        deniedField: "ungranted_field_probe",
+        grantedField: "id",
+      });
+      if (fieldOrder) receipts.fieldLookupOrder = fieldOrder;
+    } catch {
+      // Left out: the receipt is absent, never partial.
+    }
+  };
+
   const prepare = async (): Promise<void> => {
     const bearer = await mintOwner();
     const first = (await listedFirst(bearer)) ?? (await learnInstance(bearer));
@@ -680,6 +730,7 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
     blobs.length = 0;
     await uploadBlob();
     await reseed();
+    await captureReceipts();
   };
 
   /** The selection as the authorize request carries it. */
@@ -1136,6 +1187,9 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
         }
       : {}),
     ...(streamWithdrawal ? { withdrawStream: streamWithdrawal.withdraw } : {}),
+    get reviewReceipts() {
+      return receipts as NonNullable<ResourcesFamily["reviewReceipts"]>;
+    },
     get fixture() {
       const seeded = need(data, "The fixture seeded");
       const ownerExportRecords = vanaOwnerExportRecords(
