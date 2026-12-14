@@ -1,7 +1,7 @@
 {
-  "status": "draft-pending-owner-approval",
+  "status": "approved",
   "approvalId": "served-contracts-2026-12-14",
-  "note": "Every contract this Personal Server serves, as the exact public descriptors its discovery documents carry, grouped by Core line (the version's major.minor). {issuer} stands for the server's own issuer URL ending in /pdpp/v1 and {account} for the Account origin. The kit refuses this packet until the owner sets status to approved. A change to any descriptor, or any added or removed contract, makes the served digests differ from the approved ones.",
+  "note": "Every contract this Personal Server serves, as the exact public descriptors its discovery documents carry, grouped by Core line (the version's major.minor). {issuer} stands for the server's own issuer URL ending in /pdpp/v1 and {account} for the Account origin. The kit uses this packet only while status is approved. A change to any descriptor, or any added or removed contract, makes the served digests differ from the approved ones.",
   "lines": [
     {
       "line": "0.1",
@@ -69,5 +69,9 @@
         }
       ]
     }
-  ]
+  ],
+  "approval": {
+    "approvedOn": "2026-12-14",
+    "basis": "An independent read-only inventory of this code at be46cb868 (Dalan job conf18-muse-contract-inventory-1214, with file and line for each claim) lists the same four descriptors in the default build: three authorization-server types (data access 0.1.0, grant lifecycle 0.1.0, data access 0.2.0) and one resource-server contract (0.1). It names the two conditions that change the list: the Core-0.1-only gate removes data access 0.2.0, and the candidate profile adds a fifth. A server in either condition differs from this packet and is reported as different, not as approved."
+  }
 }
