@@ -38,7 +38,8 @@ const schema = {
   properties: {
     id: { type: "string" },
     title: { type: "string" },
-    count: { type: "integer" },
+    count: { type: ["integer", "null"] },
+    score: { type: "number" },
     created_at: { type: ["string", "null"], format: "date-time" },
     day: { type: ["string", "null"], format: "date" },
   },
@@ -57,7 +58,10 @@ const declarations = createStreamDeclarationRegistry([
       range_filters: {
         created_at: ["gte", "gt", "lt"],
         day: ["gte", "gt", "lte", "lt"],
-        count: ["gte"],
+        count: ["gte", "gt", "lte", "lt"],
+        score: ["gte", "lt"],
+        // Declared, but a plain string has no comparison in the spec: refused.
+        title: ["gte"],
       },
     },
   },
@@ -74,13 +78,33 @@ const declarations = createStreamDeclarationRegistry([
 
 /** What each record holds. `created_at` mixes offsets, nulls and junk. */
 const RECORDS: Record<string, Record<string, unknown>> = {
-  e1: { created_at: "2026-05-05T10:00:00+02:00", day: "2026-03-01" }, // 08:00Z
-  e2: { created_at: "2026-05-05T08:59:59Z", day: "2026-03-02" },
-  e3: { created_at: "2026-05-05T09:00:00Z", day: "2026-03-03" },
-  e4: { created_at: null, day: null },
-  e5: { day: "2026-03-01" }, // created_at absent
-  e6: { created_at: "not a time", day: "2026-3-1" },
-  e7: { created_at: "2026-05-04T23:00:00Z", day: "2026-02-28" },
+  e1: {
+    created_at: "2026-05-05T10:00:00+02:00", // 08:00Z
+    day: "2026-03-01",
+    count: 5,
+    score: 0.5,
+  },
+  e2: {
+    created_at: "2026-05-05T08:59:59Z",
+    day: "2026-03-02",
+    count: 3,
+    score: -1,
+  },
+  e3: {
+    created_at: "2026-05-05T09:00:00Z",
+    day: "2026-03-03",
+    count: 10,
+    score: 2.25,
+  },
+  e4: { created_at: null, day: null, count: null, score: null },
+  e5: { day: "2026-03-01" }, // created_at, count, score absent
+  e6: { created_at: "not a time", day: "2026-3-1", count: "7", score: "high" },
+  e7: {
+    created_at: "2026-05-04T23:00:00Z",
+    day: "2026-02-28",
+    count: 5,
+    score: 1000,
+  },
 };
 
 const OWNER: PdppTokenContext = {
@@ -272,10 +296,35 @@ describe.each([
     expect(new Set(ids(await res.json()))).toEqual(new Set(["e1", "e2", "e5"]));
   });
 
+  it("serves a declared integer or number field by numeric comparison", async () => {
+    const app = await build();
+    // Current cursor_field order (descending) holds among the matches.
+    const between = await list(
+      app,
+      "filter[count][gte]=3&filter[count][lt]=10",
+    );
+    expect(ids(await between.json())).toEqual(["e2", "e1", "e7"]);
+    const gt = await list(app, "filter[count][gt]=5");
+    expect(ids(await gt.json())).toEqual(["e3"]);
+    const lte = await list(app, "filter[count][lte]=3");
+    expect(ids(await lte.json())).toEqual(["e2"]);
+    // A bound need not be an integer; the comparison is numeric, not textual
+    // ("10" sorts before "5" as text).
+    const fractional = await list(app, "filter[count][gte]=4.5");
+    expect(ids(await fractional.json())).toEqual(["e3", "e1", "e7"]);
+    const number = await list(app, "filter[score][gte]=-1&filter[score][lt]=1");
+    expect(ids(await number.json())).toEqual(["e2", "e1"]);
+    const exponent = await list(app, "filter[score][gte]=1e3");
+    expect(ids(await exponent.json())).toEqual(["e7"]);
+    // Null, absent and a string stored in a number field never match.
+    const all = await list(app, "filter[count][gte]=-1e9&limit=100");
+    expect(ids(await all.json())).toEqual(["e3", "e2", "e1", "e7"]);
+  });
+
   it("refuses an undeclared field, an operator the field does not list, and a malformed value", async () => {
     const app = await build();
     for (const query of [
-      "filter[title][gte]=Bravo", // not in range_filters
+      "filter[title][gte]=Bravo", // declared, but a plain string
       "filter[nope][gte]=2026-01-01", // not a field
       "filter[created_at][lte]=2026-05-05T09:00:00Z", // operator not listed
       "filter[created_at][gte]=2026-05-05", // date on a date-time field
@@ -283,7 +332,12 @@ describe.each([
       "filter[day][gte]=2026-02-30", // impossible calendar date
       "filter[created_at][gte]=2016-12-30T23:59:60Z", // not a real leap second
       "filter[created_at][gte]=", // empty
-      "filter[count][gte]=3", // declared, but not a date field
+      "filter[count][gte]=abc", // not a number
+      "filter[count][gte]=", // empty
+      "filter[count][gte]=Infinity",
+      "filter[count][gte]=1e999", // overflows to infinity
+      "filter[count][gte]=0x10",
+      "filter[score][lte]=1", // operator not listed
     ]) {
       const res = await list(app, query);
       expect(res.status, query).toBe(400);
