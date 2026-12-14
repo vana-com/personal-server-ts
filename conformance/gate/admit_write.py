@@ -6,17 +6,19 @@ refusal is returned as the result and nothing is read or written. No statements 
 admit-gate.sh takes it from gate.py itself. A short run laid over a full run is never counted in signed mode."""
 import json, os, subprocess
 import importlib.util as _ilu
-_spec = _ilu.spec_from_file_location('gate', '/home/tnunamak/.tmp/endgame/admit/gate.py')
+HERE = os.path.dirname(os.path.abspath(__file__))
+_spec = _ilu.spec_from_file_location('gate', os.path.join(HERE, 'gate.py'))
 gate = _ilu.module_from_spec(_spec); _spec.loader.exec_module(gate)
-V = gate.OFFICIAL['V'] + '/'
-C = gate.OFFICIAL['CACHE'] + '/'
-OUT = '/home/tnunamak/.local/state/pdpp-conformance/lead/admit.txt'
-RUN = '/home/tnunamak/.tmp/endgame/admit/run.sh'
+LEAD = os.environ.get('PDPP_GATE_LEAD') or os.path.expanduser('~/.local/state/pdpp-conformance/lead')  # operator state folder
+OUT = os.path.join(LEAD, 'admit.txt')
+RUN = os.path.join(HERE, 'run.sh')
 DROP = ('ADMIT_STATEMENTS_DIR', 'PDPP_VANA_SUBJECT', 'PDPP_VANA_SUBJECT_PINS')
 
 
 def write(run, interim=None, force=False):
     try:
+        P = gate.official()
+        V, C = P['V'] + '/', P['CACHE'] + '/'
         g = gate.resolve(run)
         if interim:
             if g['mode'] == 'signed':
@@ -27,7 +29,7 @@ def write(run, interim=None, force=False):
     src = V + (interim + '.interim' if interim else run) + '.page.json.private.json'
     if not os.path.exists(src):
         return f'admit: no private report {src}'
-    sa = gate.OFFICIAL['SIGNED_AT']
+    sa = P['SIGNED_AT']
     stamp = f'# source {os.path.basename(src)} mtime {int(os.path.getmtime(src))}'
     stamp += f'; signed-at {int(os.path.getmtime(sa)) if os.path.exists(sa) else 0}'
     if not force and os.path.exists(OUT) and stamp in open(OUT).read():

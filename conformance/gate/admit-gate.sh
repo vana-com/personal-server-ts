@@ -8,9 +8,13 @@
 #    PS commit, tree, signed dir and pins.
 #  - SR anywhere else (scratch): no statements dir, no shard list (no isolated control admits), static rows from the
 #    shard's product.txt when it has one.
-GATE=/home/tnunamak/.tmp/endgame/admit/gate.py
-OFFICIAL_V=/home/tnunamak/.tmp/vana-lead-1209
-PSR=/home/tnunamak/code/personal-server-ts
+# The folders are parameters (PDPP_GATE_V, PDPP_GATE_CACHE; no default): unset refuses (14).
+GATE_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+GATE=$GATE_DIR/gate.py
+[[ -n ${PDPP_GATE_V:-} && $PDPP_GATE_V == /* && -n ${PDPP_GATE_CACHE:-} && $PDPP_GATE_CACHE == /* ]] || { echo "admit-gate: REFUSED: PDPP_GATE_V and PDPP_GATE_CACHE (absolute) are required" >&2; return 14; }
+OFFICIAL_V=$(realpath -s -m -- "$PDPP_GATE_V")
+CACHE=$PDPP_GATE_CACHE
+PSR=${PDPP_GATE_PSR:-$(cd -- "$GATE_DIR/../.." && pwd)}
 if [[ -n ${ADMIT_STATEMENTS_DIR:-} ]]; then
   echo "admit-gate: REFUSED: an inherited ADMIT_STATEMENTS_DIR; the statements dir comes only from gate.py" >&2
   return 10
@@ -28,11 +32,11 @@ if [[ $SHARD != "$SR" && $(dirname -- "$(realpath -s -m -- "$SHARD")") == "$OFFI
   export ADMIT_SHARDS=$GATE_SHARDS
   [[ -n $GATE_SIGNED_DIR ]] && export ADMIT_STATEMENTS_DIR=$GATE_SIGNED_DIR
   PS_COMMIT=$GATE_PS_COMMIT PS_TREE=$GATE_PS_TREE SIGNED_DIR=$GATE_SIGNED_DIR SUBJECT_PINS=$GATE_SUBJECT_PINS \
-    source /home/tnunamak/.tmp/conf-lead/pipeline/static-rows-env.sh || return 8
+    source "$GATE_DIR/static-rows-env.sh" || return 8
   return 0
 fi
 [[ $SHARD != "$SR" && -f $SHARD/product.txt ]] || return 0
 PROD=$(cat -- "$SHARD/product.txt")
 [[ $PROD =~ PS\ [^\ ]+\ ([0-9a-f]{40})\ \(packages\ tree\ ([0-9a-f]{40})\) ]] || { echo "admit-gate: REFUSED: $SHARD/product.txt names no PS commit and tree" >&2; return 8; }
 PS_COMMIT=${BASH_REMATCH[1]} PS_TREE=${BASH_REMATCH[2]} SIGNED_DIR= SUBJECT_PINS= \
-  source /home/tnunamak/.tmp/conf-lead/pipeline/static-rows-env.sh || return 8
+  source "$GATE_DIR/static-rows-env.sh" || return 8

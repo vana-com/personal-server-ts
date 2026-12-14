@@ -7,25 +7,42 @@ exit non-zero and write nothing). The only exception, by the driver ruling, is s
 "unsigned" and no signed file is read (the cell removes the signed dir, key and unstable list to show it).
 A cell that cannot occur says why (n/a) and is counted apart. Rows H3/H3b/NA run the suite's own unit tests.
 
-Fixtures only, under ~/.tmp/endgame/n-controls2/table-fx (recreated). The real public key, the real signed dir and
-signing-key.pem are never opened. Consumer rows call the real consumers on a run name that cannot exist, so they read and
-write nothing.
+Fixtures only, in a fresh temporary folder (PDPP_GATE_FX, else tempfile.mkdtemp under TMPDIR), removed at the end. The
+real public key, the real signed dir, signing-key.pem and the operator's run folder are never opened: every consumer row
+runs with PDPP_GATE_* pointing at empty fixture folders and calls the real consumers on a run name that cannot exist.
 
-usage: python3 test_gate_table.py [--gate PATH] [--tsv OUT.tsv]
-Prints one line per cell and "cells: P pass, F fail, N n/a"; exit 0 only when no cell fails.
+usage: python3 test_gate_table.py --suite PDPP_WORKTREE [--gate PATH] [--tsv OUT.tsv]
+  --suite (or PDPP_GATE_SUITE): a pdpp checkout with node_modules installed; its packages/conformance-suite and node_modules/tsx
+  are used. Prints one line per cell and "cells: P pass, F fail, N n/a"; exit 0 only when no cell fails or errors, and
+  exit 2 when the harness itself cannot run (no tsx, no suite).
 """
-import importlib.util, json, os, shutil, subprocess, sys, time
+import importlib.util, json, os, shutil, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-FX = os.path.expanduser('~/.tmp/endgame/n-controls2/table-fx')
-SUITE = '/home/tnunamak/code/pdpp/.worktrees/ncontrols2-suite/packages/conformance-suite'
-LOCALTEST = '/home/tnunamak/.tmp/endgame/localtest.sh'
-TSX = os.path.realpath('/home/tnunamak/code/pdpp/.worktrees/conf-suite-fanint-1209/node_modules/tsx')
 COLS = ('right', 'absent', 'empty', 'wrong-subject', 'other-run', 'stale-rerun')
 
 args = sys.argv[1:]
+FX_GIVEN = os.environ.get('PDPP_GATE_FX')
+FX = FX_GIVEN or tempfile.mkdtemp(prefix='gate-table-')
+PDPP = os.path.abspath(args[args.index('--suite') + 1]) if '--suite' in args else os.environ.get('PDPP_GATE_SUITE', '')
+SUITE = os.path.join(PDPP, 'packages', 'conformance-suite')
+TSX = os.path.realpath(os.path.join(PDPP, 'node_modules', 'tsx'))
+if not (PDPP and os.path.isfile(os.path.join(TSX, 'dist', 'esm', 'index.mjs')) and os.path.isdir(SUITE)):
+    print(f'harness: no tsx and conformance-suite under --suite {PDPP!r} (a pdpp checkout with node_modules installed)', file=sys.stderr)
+    sys.exit(2)
 GATE = args[args.index('--gate') + 1] if '--gate' in args else os.path.join(HERE, 'gate.py')
-TSV = args[args.index('--tsv') + 1] if '--tsv' in args else os.path.join(HERE, 'gate-table.tsv')
+TSV = args[args.index('--tsv') + 1] if '--tsv' in args else None
+# the consumers read PDPP_GATE_* ; every one points at an empty fixture folder (never the operator's run folder)
+for _d in ('cv/V', 'cv/PLAN', 'cv/CACHE', 'cv/lead/tally', 'cv/tool', 'cv/final'):
+    os.makedirs(os.path.join(FX, _d), exist_ok=True)
+os.environ.update(PDPP_GATE_V=os.path.join(FX, 'cv/V'), PDPP_GATE_PLAN=os.path.join(FX, 'cv/PLAN'),
+                  PDPP_GATE_CACHE=os.path.join(FX, 'cv/CACHE'), PDPP_GATE_LEAD=os.path.join(FX, 'cv/lead'),
+                  PDPP_GATE_TOOL=os.path.join(FX, 'cv/tool'), PDPP_GATE_FINAL_OUT=os.path.join(FX, 'cv/final'),
+                  PDPP_GATE_SIGNED=os.path.join(FX, 'cv/SIGNED'), PDPP_GATE_PUB=os.path.join(FX, 'cv/pub'),
+                  PDPP_GATE_SIGNED_AT=os.path.join(FX, 'cv/lead/signed-at.txt'), PDPP_GATE_TSX=TSX,
+                  PDPP_GATE_CONTROLS_TSV=os.environ.get('PDPP_GATE_CONTROLS_TSV_FOR_TABLE', ''),
+                  PDPP_GATE_UNSTABLE=os.path.join(FX, 'cv/lead/unstable.tsv'), PDPP_GATE_PDPP=PDPP)
+os.environ.pop('PDPP_GATE_PSR', None)
 _spec = importlib.util.spec_from_file_location('gate_under_test', GATE)
 gate = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(gate)
@@ -355,15 +372,20 @@ def control_cells():
             except Exception:  # noqa: BLE001
                 got, why = 'error', (r.stderr or r.stdout)[-200:]
             cells.append((row, col, 'admitted' if col == 'right' else 'refused', got, why))
-    # the real rows n-lifekit re-recorded (06:50Z) stay admitted under the binding, judged read-only with the counted pins
-    # set to each control's own pins (check 5 is a separate cell above)
-    r = sh('node', '--import', f'file://{TSX}/dist/esm/index.mjs', '/home/tnunamak/.tmp/endgame/n-controls2/judge-real.mts')
-    try:
-        real = [json.loads(l) for l in r.stdout.strip().splitlines()]
-    except Exception:  # noqa: BLE001
-        real = []
-    for v in real or [{'rule': '(none read)', 'admitted': False, 'reason': r.stderr[-160:]}]:
-        cells.append((f'control row as recorded: {v["rule"]}', 'right', 'admitted', 'admitted' if v['admitted'] else 'refused', v['reason']))
+    # the rows an operator re-recorded stay admitted under the binding: judged read-only, with the counted pins set to each
+    # control's own pins, only when PDPP_GATE_CONTROLS_TSV_FOR_TABLE names a controls file (live operator state, not a fixture)
+    if os.environ.get('PDPP_GATE_CONTROLS_TSV_FOR_TABLE'):
+        r = sh('node', '--import', f'file://{TSX}/dist/esm/index.mjs', os.path.join(HERE, 'judge-real.mts'),
+               env=dict(os.environ, PDPP_GATE_CONTROLS_TSV=os.environ['PDPP_GATE_CONTROLS_TSV_FOR_TABLE']))
+        try:
+            real = [json.loads(l) for l in r.stdout.strip().splitlines()]
+        except Exception:  # noqa: BLE001
+            real = []
+        for v in real or [{'rule': '(none read)', 'admitted': False, 'reason': r.stderr[-160:]}]:
+            cells.append((f'control row as recorded: {v["rule"]}', 'right', 'admitted', 'admitted' if v['admitted'] else 'refused', v['reason']))
+    else:
+        cells.append(('control rows as recorded by the operator', 'right', 'n/a', 'n/a',
+                      'live operator state, not a fixture: set PDPP_GATE_CONTROLS_TSV_FOR_TABLE to judge it read-only'))
     # H7a: a counted shard without pins is not dropped
     rm(d)
     make(os.path.join(d, 'c'))
@@ -419,21 +441,22 @@ def consumer_cells():
     """The four consumers on a run gate.py refuses: non-zero, nothing written. The run name cannot exist in V."""
     cells = []
     run = 'nosuchrun-01010000'
-    V = gate.OFFICIAL['V']
+    V = gate.official()['V']
     before = set(os.listdir(V))
-    r = sh('bash', '/home/tnunamak/.tmp/conf-lead/pipeline/pagejoin.sh', run)
+    r = sh('bash', os.path.join(HERE, 'pagejoin.sh'), run, env=dict(os.environ, JOIN=os.path.join(FX, 'no-such-join.mts')))
     cells.append(('consumer: page join (pagejoin.sh)', 'absent', 'non-zero, nothing written',
                   'non-zero, nothing written' if r.returncode != 0 and set(os.listdir(V)) == before else f'exit {r.returncode}', r.stderr[-160:]))
-    r = sh('bash', '/home/tnunamak/.tmp/conf-lead/pipeline/pagejoin.sh', 'pairwf-12120602', '/tmp/statements')
+    r = sh('bash', os.path.join(HERE, 'pagejoin.sh'), 'pairwf-12120602', os.path.join(FX, 'statements'), env=dict(os.environ, JOIN=os.path.join(FX, 'no-such-join.mts')))
     cells.append(('consumer: page join (pagejoin.sh)', 'other-run', 'non-zero, nothing written',
                   'non-zero, nothing written' if r.returncode != 0 and set(os.listdir(V)) == before else f'exit {r.returncode}', 'a second argument (a statements dir) ' + r.stderr[-120:]))
     sr = os.path.join(V, run + '-s0', 'run', 'evidence', 'private', 'results.json')
-    kit = os.path.join(gate.OFFICIAL['CACHE'], 'kit-cc6856f6a355')
-    suite = os.path.join(gate.OFFICIAL['CACHE'], 'suite-46732df0c83e')
+    kit = os.path.join(gate.official()['CACHE'], 'kit-cc6856f6a355')
+    suite = os.path.join(gate.official()['CACHE'], 'suite-46732df0c83e')
+    wt(os.path.join(kit, 'conformance', 'vana-personal-server.target.json'), '{}\n')  # run.sh reaches the gate only inside a kit cache
     r = sh('bash', os.path.join(HERE, 'run.sh'), '/nonexistent/report.json', sr, kit, suite)
     cells.append(('consumer: admit (run.sh via admit-gate.sh)', 'absent', 'non-zero, nothing written',
                   'non-zero, nothing written' if r.returncode != 0 and 'SUMMARY-BEGIN' not in r.stdout else f'exit {r.returncode}', r.stderr[-160:]))
-    env = dict(os.environ, ADMIT_STATEMENTS_DIR='/tmp/throwaway')
+    env = dict(os.environ, ADMIT_STATEMENTS_DIR=os.path.join(FX, 'throwaway'))
     r = sh('bash', os.path.join(HERE, 'run.sh'), '/nonexistent/report.json', sr, kit, suite, env=env)
     cells.append(('consumer: admit (run.sh via admit-gate.sh)', 'other-run', 'non-zero, nothing written',
                   'non-zero, nothing written' if r.returncode != 0 and 'SUMMARY-BEGIN' not in r.stdout else f'exit {r.returncode}', 'inherited ADMIT_STATEMENTS_DIR: ' + r.stderr[-120:]))
@@ -480,12 +503,17 @@ def fake(name, path, *a, **k):
     return s
 importlib.util.spec_from_file_location = fake
 try:
-    runpy.run_path("/home/tnunamak/.tmp/endgame/n-keeper/final-check.py", run_name="__main__")
+    runpy.run_path(FINAL_CHECK, run_name="__main__")
 except SystemExit as e:
     print("EXIT", e.code, "WRITES", len(called)); sys.exit(0)
 print("EXIT none WRITES", len(called))
 '''
-    r = sh('python3', '-c', code)
+    # fixture lead state: one complete run in tally/runs.tsv, so final-check reaches the gate (which the stub refuses)
+    run = 'pairwf-01010000'
+    wt(os.path.join(os.environ['PDPP_GATE_LEAD'], 'tally', 'runs.tsv'), 'header\n' + '\t'.join(['x'] * 17 + [run]) + '\n')
+    wt(os.path.join(os.environ['PDPP_GATE_V'], run + '.page.json'), '{}\n')
+    r = sh('python3', '-c', code.replace('FINAL_CHECK', repr(os.path.join(HERE, 'final-check.py'))))
+    rm(os.path.join(os.environ['PDPP_GATE_V'], run + '.page.json'))
     out = r.stdout.strip().splitlines()
     ok = bool(out) and out[-1] == 'EXIT 1 WRITES 0' and any('WAIT: gate.py refused' in l for l in out)
     return [('consumer: final-check.py', 'absent', 'non-zero, nothing written', 'non-zero, nothing written' if ok else (out[-1] if out else r.stderr[-160:]),
@@ -518,7 +546,7 @@ def static_rows_cells():
         if script is not None:
             wt(os.path.join(kd, 'conformance', 'scripts', 'repin-static-rows.mjs'), script)
         cmd = (f'PS_COMMIT={ps_commit} PS_TREE={tree} KD={kd} PSR={psr} CACHE={d}/cache SIGNED_DIR= SUBJECT_PINS= '
-               f'source /home/tnunamak/.tmp/conf-lead/pipeline/static-rows-env.sh; rc=$?; '
+               f'source {os.path.join(HERE, "static-rows-env.sh")}; rc=$?; '
                f'echo "RC $rc TREE ${{PDPP_VANA_TARGET_PACKAGES_TREE:-none}}"')
         r = sh('bash', '-c', cmd)
         line = (r.stdout.strip().splitlines() or ['RC ?'])[-1]
@@ -661,11 +689,9 @@ def audit_cells(kit, run, other):
 def heads_cell():
     """--heads skips the signed checks by design. Its only caller, pagejoin.sh, uses it to build caches and then joins only
     what `gate.py RUN --env` returns, refusing when the heads differ between the two calls (pagejoin.sh:33, 86-88)."""
-    text = open('/home/tnunamak/.tmp/conf-lead/pipeline/pagejoin.sh').read()
+    text = open(os.path.join(HERE, 'pagejoin.sh')).read()
     callers = []
-    for path in ('/home/tnunamak/.tmp/conf-lead/pipeline/pagejoin.sh', os.path.join(HERE, 'admit-gate.sh'), os.path.join(HERE, 'admit_write.py'),
-                 os.path.join(HERE, 'run.sh'), '/home/tnunamak/.tmp/endgame/n-keeper/final-check.py',
-                 '/home/tnunamak/.tmp/endgame/n-rs24b/status/admit_run.py'):
+    for path in tuple(os.path.join(HERE, n) for n in ('pagejoin.sh', 'admit-gate.sh', 'admit_write.py', 'run.sh', 'final-check.py', 'admit_run.py')):
         if '--heads' in open(path).read():
             callers.append(os.path.basename(path))
     ok = callers == ['pagejoin.sh'] and '"$GATE" "$n" --env' in text and 'the gate\'s heads changed between calls' in text
@@ -677,8 +703,8 @@ def admit_run_cell():
     """admit_run.py (tick.py's status admit) is a wrapper of admit_write.write, which calls gate.resolve first: a run the
     gate refuses gives 'admit: REFUSED' and no lead/admit-runs file."""
     run = 'nosuchrun-01010000'
-    out = '/home/tnunamak/.local/state/pdpp-conformance/lead/admit-runs/' + run + '.txt'
-    r = sh('python3', '/home/tnunamak/.tmp/endgame/n-rs24b/status/admit_run.py', run)
+    out = os.path.join(os.environ['PDPP_GATE_LEAD'], 'admit-runs', run + '.txt')
+    r = sh('python3', os.path.join(HERE, 'admit_run.py'), run)
     got = 'refused, nothing written' if r.stdout.startswith('admit: REFUSED') and not os.path.exists(out) else (r.stdout or r.stderr)[:120]
     return [('consumer: status admit (admit_run.py -> admit_write.write)', 'absent', 'refused, nothing written', got, r.stdout[:160])]
 
@@ -705,7 +731,7 @@ def suite_cells():
             cells.append((row, 'wrong-subject', 'pass', 'no test yet', test))
             continue
         if test not in results:
-            r = subprocess.run(['bash', LOCALTEST, 'node', '--test', '--test-reporter=tap', test], cwd=SUITE,
+            r = subprocess.run(['nice', '-n', '19', 'node', '--import', 'tsx', '--test', '--test-reporter=tap', test], cwd=SUITE,
                                capture_output=True, text=True, timeout=900)
             results[test] = r.stdout
         tap = results[test]
@@ -749,18 +775,30 @@ def main():
         return (sum(1 for c in cs if c[2] != 'n/a' and c[2] == c[3]), sum(1 for c in cs if c[2] != 'n/a' and c[2] != c[3]),
                 sum(1 for c in cs if c[2] == 'n/a'))
     (npass, nfail, nna), (spass, sfail, _) = count(cells), count(suite)
-    with open(TSV, 'w') as f:
-        f.write(f'# gate table test {time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}; gate {GATE}; gate cells: {npass} pass, '
-                f'{nfail} fail, {nna} n/a; suite outcome tests: {spass} pass, {sfail} fail\n')
-        f.write('section\trow\tcolumn\texpected\tobserved\tpass\tdetail\n')
-        for section, cs in (('gate', cells), ('suite', suite)):
-            for row, col, exp, got, why in cs:
-                ok = 'n/a' if exp == 'n/a' else ('PASS' if exp == got else 'FAIL')
-                f.write('\t'.join([section, row, col, exp, got, ok, ' '.join(str(why).split())[:300]]) + '\n')
-                print(f'{ok:4} | {section} | {row} | {col} | expected {exp} | observed {got} | {" ".join(str(why).split())[:140]}')
-    print(f'gate cells: {npass} pass, {nfail} fail, {nna} n/a; suite outcome tests: {spass} pass, {sfail} fail  ->  {TSV}')
-    return 0 if nfail == 0 and sfail == 0 else 1
+    nerr = sum(1 for c in cells + suite if c[3] == 'error' or c[3] == 'no matching test' or c[3] == 'no test yet')
+    lines = []
+    for section, cs in (('gate', cells), ('suite', suite)):
+        for row, col, exp, got, why in cs:
+            ok = 'n/a' if exp == 'n/a' else ('PASS' if exp == got else 'FAIL')
+            lines.append((section, row, col, exp, got, ok, ' '.join(str(why).split())[:300]))
+    summary = (f'gate cells: {npass} pass, {nfail} fail, {nna} n/a; suite outcome tests: {spass} pass, {sfail} fail; '
+               f'error cells (a cell that could not run): {nerr}')
+    for section, row, col, exp, got, ok, why in lines:
+        print(f'{ok:4} | {section} | {row} | {col} | expected {exp} | observed {got} | {why[:140]}')
+    if TSV:
+        with open(TSV, 'w') as f:
+            f.write(f'# gate table test {time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}; gate {GATE}; {summary}\n')
+            f.write('section\trow\tcolumn\texpected\tobserved\tpass\tdetail\n')
+            for line in lines:
+                f.write('\t'.join(line) + '\n')
+    print(summary + (f'  ->  {TSV}' if TSV else ''))
+    return 0 if nfail == 0 and sfail == 0 and nerr == 0 else 1
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    try:
+        rc = main()
+    finally:
+        if not FX_GIVEN:
+            shutil.rmtree(FX, ignore_errors=True)
+    sys.exit(rc)

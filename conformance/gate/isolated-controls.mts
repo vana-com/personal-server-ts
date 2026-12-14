@@ -31,7 +31,9 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
-export const CONTROLS_TSV = "/home/tnunamak/.local/state/pdpp-conformance/lead/isolated-controls.tsv";
+// The control rows file is a parameter: PDPP_GATE_CONTROLS_TSV, default the operator's lead state folder.
+export const CONTROLS_TSV = process.env.PDPP_GATE_CONTROLS_TSV
+  ?? `${process.env.HOME ?? ""}/.local/state/pdpp-conformance/lead/isolated-controls.tsv`;
 
 export interface ControlRow {
   readonly rule: string;

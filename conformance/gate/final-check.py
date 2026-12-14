@@ -20,16 +20,19 @@ lead/admit.txt (when it is for the same run and source), conf-tool/branches.txt,
 Writes n-keeper/final-admit/<run>.txt (its own admissions copy with the id list; ADMIT_MISSIDS=1) and ALARM lines."""
 import calendar, glob, hashlib, importlib.util, os, re, subprocess, sys, time
 
-L = '/home/tnunamak/.local/state/pdpp-conformance/lead/'
-V = '/home/tnunamak/.tmp/vana-lead-1209/'
-T = '/home/tnunamak/.tmp/conf-tool/'
-K = '/home/tnunamak/.tmp/endgame/n-keeper/'
-A = '/home/tnunamak/.tmp/endgame/admit/'
+# Folders are parameters (no default for the run folder): PDPP_GATE_LEAD (lead state, default ~/.local/state/pdpp-conformance/lead),
+# PDPP_GATE_TOOL (the lander's conf-tool folder: branches.txt, bdone.tsv) and PDPP_GATE_FINAL_OUT (this script's own
+# output folder) are required; the run folder V comes from gate.official() (PDPP_GATE_V). PDPP_GATE_PDPP is the suite repo.
+A = os.path.dirname(os.path.abspath(__file__)) + '/'
+L = (os.environ.get('PDPP_GATE_LEAD') or os.path.expanduser('~/.local/state/pdpp-conformance/lead')).rstrip('/') + '/'
+T = os.environ.get('PDPP_GATE_TOOL', '').rstrip('/') + '/'
+K = os.environ.get('PDPP_GATE_FINAL_OUT', '').rstrip('/') + '/'
+V = os.environ.get('PDPP_GATE_V', '').rstrip('/') + '/'
 ALARM = L + 'run-alarm.log'
 CODE = [A + 'admit_write.py', A + 'gate.py', A + 'admit-gate.sh', A + 'run.sh', A + 'admit.mts', A + 'isolated-controls.mts',
-        '/home/tnunamak/.tmp/endgame/n-rs24b/status/admit_run.py']
+        A + 'admit_run.py']
 ONE_HOUR = {'7.21-21b', 'AS-39'}
-REPO = {'kit': '/home/tnunamak/code/personal-server-ts', 'suite': '/home/tnunamak/code/pdpp'}
+REPO = {'kit': os.path.dirname(os.path.dirname(A.rstrip('/'))), 'suite': os.environ.get('PDPP_GATE_PDPP') or os.path.expanduser('~/code/pdpp')}
 LANE = {'kit': 'lane/conf-kitbatch-1211', 'suite': 'lane/conf-suitebatch2-1211'}
 why = []
 errors = []
@@ -69,6 +72,9 @@ def error(text):
 
 
 def main():
+    for name, v in (('PDPP_GATE_V', V), ('PDPP_GATE_TOOL', T), ('PDPP_GATE_FINAL_OUT', K)):
+        if len(v) < 2 or not v.startswith('/'):
+            return error(f'{name} (an absolute folder) is required')
     # (A) newest complete full run, as tick.py picks it
     rows = [l.rstrip('\n').split('\t') for l in open(L + 'tally/runs.tsv')][1:]
     rows = [r for r in rows if len(r) > 17 and re.fullmatch(r'pairwf-\d{8}', r[17]) and os.path.exists(V + r[17] + '.page.json')]

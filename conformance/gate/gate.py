@@ -39,15 +39,18 @@ CLI: gate.py RUN            -> one JSON line on stdout, exit 0; refusal: reason 
 """
 import calendar, hashlib, json, os, re, shlex, subprocess, sys, time
 
-OFFICIAL = {
-    'V': '/home/tnunamak/.tmp/vana-lead-1209',
-    'PLAN': '/home/tnunamak/.tmp/conf-lead/pipeline',
-    'CACHE': '/home/tnunamak/.tmp/pagejoin-cache',
-    'SIGNED': '/home/tnunamak/.config/pdpp-conformance/signed',
-    'PUB': '/home/tnunamak/.config/pdpp-conformance/signing-key.pem.pub',
-    'SIGNED_AT': '/home/tnunamak/.local/state/pdpp-conformance/lead/signed-at.txt',
-    'UNSTABLE': '/home/tnunamak/.local/state/pdpp-conformance/lead/unstable-1212.tsv',
-    'PSR': '/home/tnunamak/code/personal-server-ts',
+GATE_DIR = os.path.dirname(os.path.abspath(__file__))
+# The paths are parameters, not constants. PDPP_GATE_V, PDPP_GATE_PLAN and PDPP_GATE_CACHE have no default: an unset one
+# refuses (a gate that guessed where the runs live could read the wrong folder). The rest default to the operator's
+# standard places, and PSR to the kit checkout this file is in.
+_HOME = os.path.expanduser('~')
+_REQUIRED = {'V': 'PDPP_GATE_V', 'PLAN': 'PDPP_GATE_PLAN', 'CACHE': 'PDPP_GATE_CACHE'}
+_DEFAULTED = {
+    'SIGNED': ('PDPP_GATE_SIGNED', os.path.join(_HOME, '.config', 'pdpp-conformance', 'signed')),
+    'PUB': ('PDPP_GATE_PUB', os.path.join(_HOME, '.config', 'pdpp-conformance', 'signing-key.pem.pub')),
+    'SIGNED_AT': ('PDPP_GATE_SIGNED_AT', os.path.join(_HOME, '.local', 'state', 'pdpp-conformance', 'lead', 'signed-at.txt')),
+    'UNSTABLE': ('PDPP_GATE_UNSTABLE', os.path.join(_HOME, '.local', 'state', 'pdpp-conformance', 'lead', 'unstable-1212.tsv')),
+    'PSR': ('PDPP_GATE_PSR', os.path.dirname(os.path.dirname(GATE_DIR))),
 }
 RUN_NAME = re.compile(r'[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*-(\d{8})')
 HEX = re.compile(r'[0-9a-f]+')
@@ -60,6 +63,23 @@ SLOT = 99
 
 class Refused(Exception):
     pass
+
+
+def official(env=None):
+    """The official path set, from the environment. Refuses when a required one is unset or not absolute."""
+    env = os.environ if env is None else env
+    p = {}
+    for key, name in _REQUIRED.items():
+        v = env.get(name, '')
+        if not v:
+            raise Refused(f'{name} is not set (the {key} folder has no default)')
+        p[key] = v
+    for key, (name, default) in _DEFAULTED.items():
+        p[key] = env.get(name) or default
+    for key, v in p.items():
+        if not os.path.isabs(v):
+            raise Refused(f'gate path {key} is not absolute: {v!r}')
+    return p
 
 
 def _text(path):
@@ -314,12 +334,14 @@ def _git(repo, *args):
     return r.stdout.strip() if r.returncode == 0 else None
 
 
-def heads(run, p=OFFICIAL):
+def heads(run, p=None):
+    p = p or official()
     shards, head = _counted(p, run)
     return head['suite'], head['kit']
 
 
-def resolve(run, p=OFFICIAL, node='node'):
+def resolve(run, p=None, node='node'):
+    p = p or official()
     shards, head = _counted(p, run)
     out = {'run': run, 'mode': 'unsigned', 'shards': [s['dir'] for s in shards], 'suite': head['suite'], 'kit': head['kit'],
            'psCommit': head['product'][0], 'psTree': head['product'][1],

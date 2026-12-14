@@ -7,7 +7,8 @@
 # SIGNED_DIR and SUBJECT_PINS also PDPP_VANA_SUBJECT and PDPP_VANA_SUBJECT_PINS (kit run.sh:149-160 sets them in each shard).
 # Returns non-zero, with all four unset, on any failure: a bad argument, a missing build, or repin-static-rows exiting
 # non-zero or not printing the HOLDING line for PS_TREE.
-CACHE=${CACHE:-/home/tnunamak/.tmp/pagejoin-cache}
+CACHE=${CACHE:-${PDPP_GATE_CACHE:-}}
+[[ $CACHE == /* ]] || { echo "static rows: REFUSED: CACHE or PDPP_GATE_CACHE (absolute) is required" >&2; return 77; }
 unset PDPP_VANA_TARGET_PACKAGES_TREE PDPP_VANA_STATIC_ROWS_HOLD PDPP_VANA_SUBJECT PDPP_VANA_SUBJECT_PINS
 if ! [[ ${PS_COMMIT:-} =~ ^[0-9a-f]{40}$ && ${PS_TREE:-} =~ ^[0-9a-f]{40}$ && ${KD:-} == /* && ${PSR:-} == /* ]]; then
   echo "static rows: REFUSED: PS_COMMIT, PS_TREE (40 hex) and absolute KD and PSR are required" >&2; return 71

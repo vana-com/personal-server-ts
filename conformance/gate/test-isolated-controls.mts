@@ -1,7 +1,8 @@
 // Unit tests of isolated-controls.mts (n-controls2 12-12, lead item 7). Fixtures only; no real run is read.
-// Run: node --test /home/tnunamak/.tmp/endgame/admit/test-isolated-controls.mts
+// Run: node --import tsx --test conformance/gate/test-isolated-controls.mts   (tsx from a pdpp checkout; fixtures go under TMPDIR)
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { countedRunPins, isolatedControls, judgeControl, parseControls } from "./isolated-controls.mts";
@@ -12,7 +13,7 @@ const RULE = "7.14-1";
 const RUN = "20261212T050702-814967-b1b50270";
 
 function fixture(opts: { record?: object; controlPins?: string[]; runId?: string; countedPins?: string[][] } = {}) {
-  const t = mkdtempSync("/home/tnunamak/.tmp/endgame/n-controls2/isotest-");
+  const t = mkdtempSync(join(tmpdir(), "isotest-"));
   const w = (rel: string, body: unknown) => {
     mkdirSync(join(t, rel, ".."), { recursive: true });
     writeFileSync(join(t, rel), typeof body === "string" ? body : JSON.stringify(body));

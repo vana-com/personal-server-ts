@@ -15,20 +15,26 @@ n=${1:?usage: pagejoin.sh <run-name>}
 # output dir both the official V) gate.py is the one entry point: it names the counted shards and the signed dir, and any
 # refusal stops the join (exit 75) before anything is read. A scratch join (V or OUTD elsewhere) reads no signed dir.
 [[ $# -eq 1 ]] || { echo "pagejoin: REFUSED: the page join takes no statements dir; gate.py names it" >&2; exit 74; }
-OFFICIAL_V=/home/tnunamak/.tmp/vana-lead-1209
-GATE=/home/tnunamak/.tmp/endgame/admit/gate.py
+# The folders are parameters. PDPP_GATE_V (the official run folder) and PDPP_GATE_CACHE have no default; unset refuses.
+# JOIN (the join program, join-group-packs.mts of the suite checkout) has none either. PDPP_GATE_PDPP (suite repo) defaults
+# to ~/code/pdpp, PAGEJOIN_DEPS (node_modules of the suite) to the operator's durable clone under ~/.local/state.
+GATE_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+GATE=$GATE_DIR/gate.py
+[[ -n ${PDPP_GATE_V:-} && $PDPP_GATE_V == /* && -n ${PDPP_GATE_CACHE:-} && $PDPP_GATE_CACHE == /* ]] || { echo "pagejoin: REFUSED: PDPP_GATE_V and PDPP_GATE_CACHE (absolute) are required" >&2; exit 74; }
+OFFICIAL_V=$(realpath -m -- "$PDPP_GATE_V")
+OFFICIAL_CACHE=$PDPP_GATE_CACHE
 V=${V:-$OFFICIAL_V}
-PSR=/home/tnunamak/code/personal-server-ts
-PDPP=/home/tnunamak/code/pdpp
-CACHE=${PAGEJOIN_CACHE:-/home/tnunamak/.tmp/pagejoin-cache}
-JOIN=${JOIN:-/home/tnunamak/.tmp/conf-lead/pipeline/join-group-packs.mts}
-DEPS=${PAGEJOIN_DEPS:-/home/tnunamak/.local/state/pdpp-conformance/pagejoin-deps}   # node_modules of the suite (pnpm store); 1213: a durable hardlink clone (see its README.txt), no longer a prunable worktree
-TSX=$(readlink -f $DEPS/node_modules/tsx)
+PSR=${PDPP_GATE_PSR:-$(cd -- "$GATE_DIR/../.." && pwd)}
+PDPP=${PDPP_GATE_PDPP:-$HOME/code/pdpp}
+CACHE=${PAGEJOIN_CACHE:-$OFFICIAL_CACHE}
+JOIN=${JOIN:?pagejoin: REFUSED: JOIN (the join program) is required}
+DEPS=${PAGEJOIN_DEPS:-$HOME/.local/state/pdpp-conformance/pagejoin-deps}   # node_modules of the suite (pnpm store): a durable hardlink clone, not a prunable worktree
+TSX=$(readlink -f "$DEPS/node_modules/tsx")
 OD=${OUTD:-$V}; OUT=$OD/$n.page.json
 STATEMENTS_DIR=
 if [[ $(realpath -m "$V") == "$OFFICIAL_V" || $(realpath -m "$OD") == "$OFFICIAL_V" ]]; then
   # the official V is read only through the gate, and only into the official V
-  [[ $(realpath -m "$V") == "$OFFICIAL_V" && $(realpath -m "$OD") == "$OFFICIAL_V" && $CACHE == /home/tnunamak/.tmp/pagejoin-cache ]] || { echo "pagejoin: REFUSED: the official V is joined only into itself with the official cache" >&2; exit 74; }
+  [[ $(realpath -m "$V") == "$OFFICIAL_V" && $(realpath -m "$OD") == "$OFFICIAL_V" && $CACHE == "$OFFICIAL_CACHE" ]] || { echo "pagejoin: REFUSED: the official V is joined only into itself with the official cache" >&2; exit 74; }
   OFFICIAL=1
   read -r SUITE_SHA KIT_SHA < <(python3 "$GATE" "$n" --heads) && [[ -n ${KIT_SHA:-} ]] || { echo "pagejoin: REFUSED by gate.py (heads)" >&2; exit 75; }
 else
@@ -88,7 +94,7 @@ if [[ -n $OFFICIAL ]]; then
   [[ $GATE_SUITE == "$SUITE_SHA" && $GATE_KIT == "$KIT_SHA" && $GATE_KIT_CONFORMANCE == "$KD/conformance" ]] || { echo "pagejoin: REFUSED: the gate's heads changed between calls" >&2; exit 75; }
   read -r -a dirs <<< "$GATE_SHARDS"
   STATEMENTS_DIR=$GATE_SIGNED_DIR
-  PS_COMMIT=$GATE_PS_COMMIT PS_TREE=$GATE_PS_TREE SIGNED_DIR=$GATE_SIGNED_DIR SUBJECT_PINS=$GATE_SUBJECT_PINS source /home/tnunamak/.tmp/conf-lead/pipeline/static-rows-env.sh || exit $?
+  PS_COMMIT=$GATE_PS_COMMIT PS_TREE=$GATE_PS_TREE SIGNED_DIR=$GATE_SIGNED_DIR SUBJECT_PINS=$GATE_SUBJECT_PINS source "$GATE_DIR/static-rows-env.sh" || exit $?
 else
   read -r PS_COMMIT PS_TREE < <(python3 - "${dirs[@]}" <<'PY'
 import re, sys
@@ -103,7 +109,7 @@ if len(seen) != 1:
 print(*seen.pop())
 PY
 ) || exit 71
-  PS_COMMIT=$PS_COMMIT PS_TREE=$PS_TREE SIGNED_DIR= SUBJECT_PINS= source /home/tnunamak/.tmp/conf-lead/pipeline/static-rows-env.sh || exit $?
+  PS_COMMIT=$PS_COMMIT PS_TREE=$PS_TREE SIGNED_DIR= SUBJECT_PINS= source "$GATE_DIR/static-rows-env.sh" || exit $?
 fi
 SUITE_DIRTY=$(python3 - "${dirs[@]}" <<'PY'
 import json, sys
