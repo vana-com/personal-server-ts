@@ -613,7 +613,7 @@ function observeInPage(): PageObservation {
 /** Whether the page has stopped waiting and says it cannot show a review. */
 function pageRefusedInPage(): boolean {
   const text = (document.body.innerText as string).replace(/\s+/gu, " ");
-  return /cannot be approved|refused it|Sign in to Vana|unavailable|Try again/iu.test(text);
+  return /cannot be approved|refused it|Sign in to Vana|unavailable|Try again|could not be completed/iu.test(text);
 }
 
 /** The page as the owner sees it, as HTML: the document without scripts, styles and the framework's payload. */

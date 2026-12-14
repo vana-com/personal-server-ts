@@ -690,6 +690,7 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
         proc = await launch(options.bootPath, undefined, {
           operatorToken: options.operatorToken,
           ...(ownerKey ? { ownerKey } : {}),
+          ...(ownerKey && inAccountEntry() ? { accountEntry: true } : {}),
           ...(accessTokenSeconds === undefined ? {} : { accessTokenSeconds }),
           ...(confidentialSecret === undefined ? {} : { confidentialClientSecret: confidentialSecret }),
           ...(MEASURED_COLOCATION_CASES.has(caseId) ? { traceConnects: true } : {}),

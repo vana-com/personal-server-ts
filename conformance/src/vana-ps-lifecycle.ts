@@ -1142,7 +1142,7 @@ export function vanaClockFixtures(
     const starting = launch(bootPath, undefined, {
       confidentialClientSecret: confidentialSecret,
       ...(accessTokenSeconds !== undefined && { accessTokenSeconds }),
-      ...(ownerKey ? { ownerKey } : {}),
+      ...(ownerKey ? { ownerKey, accountEntry: true } : {}),
     });
     active.add(starting);
     // The second owner's server, started the first time a case asks for a different owner and stopped with this one.
