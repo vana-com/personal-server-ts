@@ -156,6 +156,69 @@ const seeded = async () => {
   return { family, server };
 };
 
+test("every stream with a consent-time field declares a range filter on it, in the shipped profile shape", () => {
+  const declaration = vanaResourcesDeclaration() as {
+    streams: (DeclaredStream & { name: string; query?: { range_filters?: Record<string, string[]> } })[];
+  };
+  const dated = declaration.streams.filter(({ consent_time_field }) => typeof consent_time_field === "string");
+  assert.deepEqual(dated.map(({ name }) => name).sort(), ["days", "moments", "notes"]);
+  for (const stream of dated) {
+    const field = String(stream.consent_time_field);
+    const operators = stream.query?.range_filters?.[field];
+    assert.ok(operators, `${stream.name} declares range_filters on ${field}`);
+    assert.deepEqual(Object.keys(stream.query?.range_filters ?? {}), [field]);
+    // The primary stream leaves `lte` out so a case can show an operator its field does not list is refused.
+    assert.deepEqual(operators, stream.name === "notes" ? ["gte", "gt", "lt"] : ["gte", "gt", "lte", "lt"]);
+  }
+  for (const stream of declaration.streams.filter(({ consent_time_field }) => consent_time_field === undefined)) {
+    assert.equal(stream.query?.range_filters, undefined, `${stream.name} has no time field to filter on`);
+  }
+});
+
+test("the expansion streams declare each expandable relation under both relationships and query.expand", () => {
+  const declaration = vanaResourcesDeclaration() as {
+    streams: {
+      name: string;
+      query?: { expand?: { name: string }[] };
+      relationships?: { name: string; stream: string; foreign_key: string; cardinality: string }[];
+      schema: { properties: Record<string, unknown> };
+    }[];
+  };
+  const streams = new Map(declaration.streams.map((stream) => [stream.name, stream]));
+  const parent = streams.get("expansion_parents");
+  const child = streams.get("expansion_children");
+  assert.ok(parent && child, "both expansion streams are declared");
+  const expandable = (parent.query?.expand ?? []).map(({ name }) => name);
+  const related = (parent.relationships ?? []).map(({ name }) => name);
+  assert.deepEqual(expandable, ["children", "single"]);
+  assert.deepEqual(related, ["children", "single", "structural"]);
+  for (const relation of parent.relationships ?? []) {
+    assert.ok(streams.has(relation.stream), `${relation.name} targets a declared stream`);
+    assert.ok(relation.foreign_key in (child.schema.properties as object), `${relation.name} names a child field`);
+  }
+  assert.equal(parent.relationships?.find(({ name }) => name === "single")?.cardinality, "has_one");
+  assert.ok(!expandable.includes("structural"), "one relation is listed under relationships only");
+});
+
+test("the seeded expansion rows sit in the first and second connection and join on the parent key", async () => {
+  const { family, server } = await seeded();
+  const expansion = family.fixture.ownerQuery?.expansion;
+  assert.ok(expansion, "the owner-query fixture carries an expansion fixture");
+  assert.equal(expansion.stream, "expansion_parents");
+  const written = [...server.store.keys()]
+    .map((key) => key.split("/") as [string, string, string])
+    .filter(([stream]) => stream.startsWith("expansion_"));
+  for (const id of [...expansion.sameInstance, expansion.otherInstance, expansion.parent]) {
+    assert.ok(written.some(([, , key]) => key === id), `${id} is seeded`);
+  }
+  const other = written.find(([, , key]) => key === expansion.otherInstance);
+  const same = written.find(([, , key]) => key === expansion.sameInstance[0]);
+  assert.notEqual(other?.[1], same?.[1]);
+  for (const id of expansion.sameInstance) {
+    assert.equal(server.store.get(`expansion_children/${same?.[1]}/${id}`)?.parent, expansion.parent);
+  }
+});
+
 test("the declaration declares every stream the cast names, with a scope row each", () => {
   const declaration = vanaResourcesDeclaration() as {
     source: { id: string };
@@ -165,7 +228,7 @@ test("the declaration declares every stream the cast names, with a scope row eac
   const names = declaration.streams.map(({ name }) => name);
   assert.deepEqual(
     names.sort((a, b) => String(a).localeCompare(String(b))),
-    ["days", "folders", "moments", "notes", "tags"]
+    ["days", "expansion_children", "expansion_parents", "folders", "moments", "notes", "tags"]
   );
   const alphabetical = (a: string, b: string) => a.localeCompare(b);
   assert.deepEqual(
