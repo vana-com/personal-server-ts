@@ -4,6 +4,7 @@ import {
   NodeECIESProvider,
   buildDrkDelivery,
   encryptDrkDelivery,
+  drkId,
   generateDrk,
   serializeECIES,
   verifyWeb3Signed,
@@ -152,7 +153,7 @@ async function sealRequest(
   };
 }
 
-async function drkSealRequest(): Promise<SealRequestBody> {
+async function drkSealRequest(drk = generateDrk()): Promise<SealRequestBody> {
   const client = createFakeDstackClient({ appId: FAKE_APP_ID });
   const evidence = await buildEvidence(client, {
     ownerAddress: OWNER.address,
@@ -160,7 +161,7 @@ async function drkSealRequest(): Promise<SealRequestBody> {
     epoch: EPOCH,
   });
   const ciphertext = await encryptDrkDelivery(
-    buildDrkDelivery(evidence, { drk: generateDrk(), streamRoot: "drk" }),
+    buildDrkDelivery(evidence, { drk, streamRoot: "drk" }),
     evidence.publicKey,
     new NodeECIESProvider(),
   );
@@ -995,6 +996,46 @@ describe("agent HTTP server", () => {
       await post(SEAL_PATH, { ...request, boundSigner: INVALID_ADDRESS }),
       400,
       "BAD_REQUEST",
+    );
+  });
+
+  it("rejects a drkId that is not 32 lowercase hex characters", async () => {
+    const request = {
+      ...(await drkSealRequest()),
+      boundSigner: OWNER.address.toLowerCase(),
+    };
+
+    for (const malformed of [
+      "A".repeat(32),
+      "0".repeat(31),
+      "0".repeat(33),
+      `0x${"0".repeat(30)}`,
+      "g".repeat(32),
+      32,
+      null,
+    ]) {
+      await expectError(
+        await post(SEAL_PATH, { ...request, drkId: malformed }),
+        400,
+        "BAD_REQUEST",
+      );
+    }
+  });
+
+  it("passes a valid drkId through to the v2 seal check", async () => {
+    const drk = generateDrk();
+    const request = {
+      ...(await drkSealRequest(drk)),
+      boundSigner: OWNER.address.toLowerCase(),
+    };
+
+    expect(
+      (await post(SEAL_PATH, { ...request, drkId: drkId(drk) })).status,
+    ).toBe(200);
+    await expectError(
+      await post(SEAL_PATH, { ...request, drkId: drkId(generateDrk()) }),
+      400,
+      "DELIVERY_INVALID",
     );
   });
 

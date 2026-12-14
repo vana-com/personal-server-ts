@@ -75,6 +75,8 @@ const BAD_REQUEST_MESSAGE = "request body is invalid";
 const INTERNAL_MESSAGE = "internal server error";
 const UNKNOWN_ERROR = "unknown";
 const BODY_HASH_PATTERN = /^sha256:[0-9a-f]{64}$/;
+/** drkId: 16 bytes as 32 lowercase hex characters, no 0x prefix. */
+const DRK_ID_PATTERN = /^[0-9a-f]{32}$/;
 const RESULT_SIGNING_MESSAGE = "Signed job result upload";
 const ACCESS_RECORDS_MESSAGE = "Signed access records";
 const ACCESS_RECORDS_REFUSED = "access records refused";
@@ -669,6 +671,11 @@ function prewarmRequestBody(value: unknown): PrewarmRequestBody {
   };
 }
 
+/**
+ * Seal route body. `boundSigner` and `drkId` are gateway-set: a v2 seal
+ * requires `boundSigner` and, when `drkId` (32 lowercase hex) is present,
+ * refuses a delivery of another DRK (see `sealDelivery`).
+ */
 export function sealBody(value: unknown): SealRequestBody {
   const body = record(value);
   if (
@@ -680,7 +687,9 @@ export function sealBody(value: unknown): SealRequestBody {
     (body.minEpoch !== undefined && !isPositiveInteger(body.minEpoch)) ||
     (body.envelopeVersion !== undefined &&
       !isSealedSecretVersion(body.envelopeVersion)) ||
-    (body.boundSigner !== undefined && !isAddressValue(body.boundSigner))
+    (body.boundSigner !== undefined && !isAddressValue(body.boundSigner)) ||
+    (body.drkId !== undefined &&
+      (typeof body.drkId !== "string" || !DRK_ID_PATTERN.test(body.drkId)))
   ) {
     throw new BadRequest();
   }
@@ -698,6 +707,7 @@ export function sealBody(value: unknown): SealRequestBody {
     ...(body.boundSigner === undefined
       ? {}
       : { boundSigner: body.boundSigner }),
+    ...(body.drkId === undefined ? {} : { drkId: body.drkId }),
   };
 }
 

@@ -23,6 +23,12 @@ export interface SealRequestBody {
   envelopeVersion?: SealedSecretVersion;
   /** Lowercase Web3Signed signer, present only when the gateway requires owner binding. */
   boundSigner?: Address;
+  /**
+   * 32 lowercase hex characters: the drkId of the owner's signed key_state
+   * record, forwarded by the gateway with a v2 seal. When present it must equal
+   * the decrypted DrkDelivery's drkId; v1 seals ignore it.
+   */
+  drkId?: string;
 }
 
 export interface ResultSigningRequestBody {

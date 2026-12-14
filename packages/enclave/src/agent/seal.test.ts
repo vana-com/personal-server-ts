@@ -27,7 +27,7 @@ import {
 import { privateKeyToAccount } from "viem/accounts";
 import { createFakeDstackClient } from "../dstack/fake.js";
 import { buildEvidence } from "./evidence.js";
-import { userPsId } from "../identity/paths.js";
+import { SEALING_PURPOSE, userPsId } from "../identity/paths.js";
 import { deriveEnclaveIdentity } from "../identity/wallet.js";
 import { unseal } from "../sealing/envelope.js";
 import {
@@ -353,6 +353,53 @@ describe("sealDelivery v2 (DrkDelivery)", () => {
       DeliveryInvalid,
     );
   });
+
+  it("refuses a delivery whose drkId differs from the gateway's forwarded drkId and seals nothing", async () => {
+    // The gateway checked the forwarded drkId against the signed key_state
+    // record; a delivery of another DRK labelled with it must not seal.
+    const { client, request } = await drkFixture();
+    const sealingPurposes: string[] = [];
+    const deriveKey = client.deriveKey.bind(client);
+    client.deriveKey = (path, purpose) => {
+      sealingPurposes.push(purpose);
+      return deriveKey(path, purpose);
+    };
+
+    await expect(
+      sealDelivery(client, { ...request, drkId: drkId(generateDrk()) }),
+    ).rejects.toBeInstanceOf(DeliveryInvalid);
+    expect(sealingPurposes).not.toContain(SEALING_PURPOSE);
+  });
+
+  it("seals a delivery whose drkId equals the forwarded drkId", async () => {
+    const { client, drk, request } = await drkFixture();
+    const result = await sealDelivery(client, {
+      ...request,
+      drkId: drkId(drk),
+    });
+    const secret = JSON.parse(
+      new TextDecoder().decode(
+        await unseal(
+          client,
+          userPsId(CHAIN_ID, request.ownerAddress),
+          EPOCH,
+          result.envelope,
+          DRK_SEALED_ENVELOPE_VERSION,
+        ),
+      ),
+    ) as Record<string, unknown>;
+
+    expect(secret.drkId).toBe(drkId(drk));
+  });
+
+  it("seals a v2 delivery without a forwarded drkId (older gateways)", async () => {
+    const { client, request } = await drkFixture();
+
+    expect(request).not.toHaveProperty("drkId");
+    await expect(sealDelivery(client, request)).resolves.toHaveProperty(
+      "envelope",
+    );
+  });
 });
 
 describe("sealDelivery", () => {
@@ -421,6 +468,25 @@ describe("sealDelivery", () => {
       );
       expect(result.secretHash).toBe(sha256(request.ciphertext));
     }
+  });
+
+  it("ignores a forwarded drkId on a v1 delivery", async () => {
+    const { client, request, signature } = await fixture();
+    const result = await sealDelivery(client, {
+      ...request,
+      drkId: drkId(generateDrk()),
+    });
+
+    expect(
+      toHex(
+        await unseal(
+          client,
+          userPsId(CHAIN_ID, request.ownerAddress),
+          EPOCH,
+          result.envelope,
+        ),
+      ),
+    ).toBe(signature);
   });
 
   it("rejects a retired epoch", async () => {

@@ -144,7 +144,8 @@ export async function sealDelivery(
 
 /**
  * Version 2: verify the DrkDelivery against the request, the bound signer
- * (required), its own drkId (checked by `parseDrkDelivery`) and its capsule
+ * (required), its own drkId (checked by `parseDrkDelivery`), the gateway's
+ * forwarded drkId when present, and its capsule
  * (the owner's master-key signature), then seal the DRK secret (DRK, drkId,
  * owner, streamRoot and capsule) under users/{userPsId}/secrets/drk/v{epoch}.
  */
@@ -191,6 +192,12 @@ async function sealDrkDelivery(
       owner !== getAddress(request.boundSigner)
     ) {
       throw new OwnerMismatch();
+    }
+    // The gateway checked its forwarded drkId against the owner's signed
+    // key_state record; only here can it be compared with the DRK actually
+    // delivered. Absent (older gateways) skips the check.
+    if (request.drkId !== undefined && request.drkId !== delivery.drkId) {
+      throw new DeliveryInvalid();
     }
 
     if (delivery.capsule !== undefined) {
