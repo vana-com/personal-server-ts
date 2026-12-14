@@ -119,6 +119,8 @@ export interface PageDecisionReply {
   readonly status: number;
   readonly body: string;
   readonly contentType?: string;
+  /** The JSON member that names the app's redirect, when it is not `redirect_uri`. */
+  readonly redirectMember?: string;
 }
 
 /** Name the product route that answered an owner-decision request: who served it, the method and the path, with the session left out. */
@@ -1056,6 +1058,19 @@ export class OwnerPage {
           };
         });
         decidedRead = reading;
+      }
+      if (response.request().method() === "POST" && url.origin === accountOrigin && url.pathname === "/api/pdpp/par/complete") {
+        // Account ends a pushed request after the owner's decisions: its answer names the app's final redirect (with the
+        // state and the handoff the app checks), so it is the reply the app's callback rests on.
+        decidedRead = response.text().then((body) => {
+          decidedReply = {
+            source: "Account owner completion (POST /api/pdpp/par/complete)",
+            status: response.status(),
+            body,
+            redirectMember: "redirect_to",
+            ...(response.headers()["content-type"] === undefined ? {} : { contentType: response.headers()["content-type"] as string }),
+          };
+        });
       }
       if (
         response.request().method() === "POST" &&
