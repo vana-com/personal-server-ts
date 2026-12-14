@@ -491,8 +491,9 @@ function bare(url: string): string {
 
 /**
  * The pushed authorization request Account accepts, built from the parameters the client sent. An app cannot push a
- * parameter Account's PAR does not carry, so a request shaped differently (no PKCE challenge, no redirect target, no
- * detail naming a source) is not one the page can show: the caller reads its reason. Several details are pushed as sent.
+ * parameter Account's PAR does not carry, so a request shaped differently (no PKCE challenge, no redirect target, a detail
+ * that names no source) is not one the page can show: the caller reads its reason. One request is pushed per source, carrying
+ * every detail the app sent for it.
  */
 export function pushedRequestFrom(parameters: Json): { ok: true; body: Json } | { ok: false; reason: string } {
   const { client_id: clientId, redirect_uri: redirectUri, code_challenge: challenge } = parameters;
@@ -501,18 +502,31 @@ export function pushedRequestFrom(parameters: Json): { ok: true; body: Json } | 
   }
   const details = parameters.authorization_details;
   if (!Array.isArray(details) || details.length === 0) {
-    return { ok: false, reason: "the request carries no authorization detail Account's PAR could take" };
+    return { ok: false, reason: "the request carries no authorization detail for Account's PAR to take" };
   }
-  // An app may push several details in one entry (a request with a second or an unsupported detail): Account's own answer to it
-  // is the product's, so every detail goes with the request and none is dropped here.
-  const [detail] = details as unknown[];
-  const named = (details as Json[]).map((entry) => (entry?.source as Json | undefined)?.id).find((id) => typeof id === "string");
-  const source = { id: named };
-  // A lifecycle recovery request (Core 1804) names no source: Account keys its one entry by the detail type.
-  const recovery = (detail as Json | undefined)?.type === "https://pdpp.dev/grant-lifecycle";
-  if (!recovery && typeof source.id !== "string") {
-    return { ok: false, reason: "the authorization detail names no source" };
+  // A multi-source request is N requests, one per detail that names a source (Account's PAR), each carrying its own detail; a
+  // source named twice is Account's to refuse. A detail that names no source (an unsupported type) rides with the first request
+  // as sent, so Account's own answer to it is the product's and none is dropped here.
+  const requests: Json[] = [];
+  const unnamed: unknown[] = [];
+  for (const detail of details as unknown[]) {
+    const source = (detail as Json | undefined)?.source as Json | undefined;
+    // A lifecycle recovery request (Core 1804) names no source: Account keys its one entry by the detail type.
+    const recovery = (detail as Json | undefined)?.type === "https://pdpp.dev/grant-lifecycle";
+    if (!recovery && typeof source?.id !== "string") {
+      unnamed.push(detail);
+      continue;
+    }
+    requests.push({
+      source_id: recovery ? "https://pdpp.dev/grant-lifecycle" : (source?.id as string),
+      code_challenge: challenge,
+      code_challenge_method: "S256",
+      authorization_details: [detail],
+    });
   }
+  const [first] = requests;
+  if (!first) return { ok: false, reason: "the authorization detail names no source" };
+  first.authorization_details = [...(first.authorization_details as unknown[]), ...unnamed];
   const display = parameters.client_display;
   return {
     ok: true,
@@ -524,14 +538,7 @@ export function pushedRequestFrom(parameters: Json): { ok: true; body: Json } | 
       ...(typeof parameters.ui_locales === "string" && parameters.ui_locales
         ? { ui_locales: parameters.ui_locales }
         : {}),
-      requests: [
-        {
-          source_id: recovery ? "https://pdpp.dev/grant-lifecycle" : (source.id as string),
-          code_challenge: challenge,
-          code_challenge_method: "S256",
-          authorization_details: details,
-        },
-      ],
+      requests,
     },
   };
 }

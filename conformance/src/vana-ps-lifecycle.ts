@@ -26,7 +26,8 @@ import type {
 import { decidingRun, pdppRequest, ProductAnswer, requestCore, stop } from "@pdpp/conformance-suite";
 import { VanaPsAdapter, type VanaPsConfig } from "./vana-ps-adapter.ts";
 import { vanaOwnerHistory as vanaProgrammaticEndingHistory } from "./vana-ps-owner-history-ending.ts";
-import { existsSync } from "node:fs";
+import { appendFileSync, existsSync } from "node:fs";
+import { join } from "node:path";
 import { rm } from "node:fs/promises";
 import { FAKETIME_LIBRARY, launchVanaClockProcess, type VanaClockProcess } from "./vana-ps-clock-process.ts";
 import { restoreSystemClock, systemClockControl } from "./vana-ps-system-clock.ts";
@@ -223,6 +224,9 @@ function codeOf(body: unknown): string | null {
   return typeof redirect === "string" ? new URL(redirect).searchParams.get("code") : null;
 }
 
+/** The server's answer as the owner's page relayed it: no request of the kit's is behind it, so it carries no exchange. */
+type InProcessResponse = Omit<PdppResponse, "evidence"> & { readonly evidence?: undefined };
+
 function sentRequest(baseUrl: string, path: string, reply: PdppResponse) {
   return {
     method: reply.evidence.request.method,
@@ -418,7 +422,7 @@ function fixtureFor(
   const approvedCode = async (
     details: readonly Readonly<Record<string, unknown>>[],
     clientId: string = process.clientId
-  ): Promise<{ readonly code: string } | { readonly refused: PdppResponse }> => {
+  ): Promise<{ readonly code: string } | { readonly refused: PdppResponse | InProcessResponse }> => {
     if (inAccountEntry()) {
       // Account entry: the app pushes this request to Account and the owner approves on Account's page; the code comes back
       // through the app's callback. A request Account's page cannot take, or a server with no page in front of it, is "not run".
@@ -441,9 +445,47 @@ function fixtureFor(
         }
       );
       if (outcome.kind === "granted") return { code: outcome.code };
+      // The server's refusal of the owner's approval, as Account's approve route relays it, is the answer the app's
+      // grant request ended on (for example 502 while the history is not current). No request of the kit's is behind it.
+      if (outcome.kind === "answered" && outcome.decision.kind === "answered") {
+        const text = outcome.decision.body;
+        const bytes = new TextEncoder().encode(text);
+        return {
+          refused: {
+            status: outcome.decision.status,
+            body: bytes,
+            headers: new Headers(),
+            json: (() => {
+              try {
+                return JSON.parse(text) as unknown;
+              } catch {
+                return undefined;
+              }
+            })(),
+            text,
+          },
+        };
+      }
+      // Account's typed refusal of the pushed request is what the app was told: the request ended there.
+      if (outcome.kind === "unreachable" && outcome.pushRefusal) {
+        const body = JSON.stringify(outcome.pushRefusal.errorCode ? { error: outcome.pushRefusal.errorCode } : {});
+        return {
+          refused: {
+            status: outcome.pushRefusal.status,
+            body: new TextEncoder().encode(body),
+            headers: new Headers(),
+            json: JSON.parse(body) as unknown,
+            text: body,
+          },
+        };
+      }
       throw stop.control(
         "account-entry.grant",
-        outcome.kind === "unreachable" ? outcome.reason : `Account did not give the app a code (${outcome.kind})`
+        outcome.kind === "unreachable"
+          ? outcome.reason
+          : outcome.kind === "answered"
+            ? `Account did not give the app a code: the page's decision ended as ${JSON.stringify(outcome.decision).slice(0, 300)}`
+            : `Account did not give the app a code (${outcome.kind})`
       );
     }
     const owner = await ownerBearer();
@@ -550,6 +592,17 @@ function fixtureFor(
         : [];
     });
 
+  // One line per staged recovery request beside the run's page captures: its shape and where Account's page took it.
+  const noteStaged = (details: readonly Readonly<Record<string, unknown>>[], ended: string) => {
+    const dir = globalThis.process.env.PDPP_VANA_PAGE_DIR;
+    if (!dir) return;
+    try {
+      appendFileSync(join(dir, "recovery-staged.jsonl"), `${JSON.stringify({ details, ended: ended.slice(0, 200) })}\n`);
+    } catch {
+      // A diagnostic line is never worth a request.
+    }
+  };
+
   // Account entry: the app pushes the recovery request to Account and the owner reviews and approves it on Account's page.
   // What the app learns is Account's: its pushed-request answer, the page's review, and the callback the page sends the
   // browser to. A request Account never takes up, or a signed-out owner (Account's page is the owner's sign-in), is "not run".
@@ -586,6 +639,7 @@ function fixtureFor(
       throw stop.control("account-entry.grant", `Account did not take the recovery request up (${visit.reason})`);
     }
     const opened = await page.open(parameters, undefined, true);
+    noteStaged(details, opened.kind === "review" ? "review" : opened.pushRefusal ? `push ${opened.pushRefusal.status}` : opened.returned ? `returned ${opened.returned.replace(/code=[^&]*/u, "code=…")}` : opened.reason);
     if (opened.kind !== "review") {
       if (opened.pushRefusal) {
         const { status, errorCode } = opened.pushRefusal;
@@ -634,7 +688,7 @@ function fixtureFor(
   const authorizeResponse = async (
     details: readonly Readonly<Record<string, unknown>>[],
     clientId: string = process.clientId
-  ): Promise<PdppResponse> => {
+  ): Promise<PdppResponse | InProcessResponse> => {
     const approved = await approvedCode(details, clientId);
     return "code" in approved ? await redeemCode(approved.code, clientId) : approved.refused;
   };
@@ -645,7 +699,7 @@ function fixtureFor(
     readonly request?: CapturedRequest;
   }> => {
     const response = await authorizeResponse(details, clientId);
-    return { status: response.status, body: response.json, request: response.evidence.request };
+    return { status: response.status, body: response.json, ...(response.evidence && { request: response.evidence.request }) };
   };
 
   /** One grant's row of the owner's review, read from the routes the owner's own app reads. */
@@ -752,7 +806,7 @@ function fixtureFor(
       headers: JSON_BODY,
       body: JSON.stringify({ disposition: "keep" }),
     });
-    return { status: reply.status, body: reply.json, request: reply.evidence.request };
+    return { status: reply.status, body: reply.json, request: reply.evidence?.request };
   };
   // The owner's ordinary approval, stopping before the code exchange (vana-ps-store-restore-hook.ts).
   const staging = {
@@ -1065,13 +1119,13 @@ function fixtureFor(
     // names why the history is not current, which ties a fail-closed 503 to the restore (durability statement, "What the AS does on a detected path").
     readRestoreHistory: async () => {
       const reply = await ownerGet("/pdpp/v1/owner/lifecycle/history");
-      return { status: reply.status, body: reply.json, request: reply.evidence.request };
+      return { status: reply.status, body: reply.json, request: reply.evidence?.request };
     },
     reestablishHistory,
     // The owner's ordinary request for a new grant, carried as far as the server takes it; the answer it ended on.
     issueAttempt: async () => {
       const reply = await authorizeResponse([detail]);
-      return { status: reply.status, body: reply.json, request: reply.evidence.request };
+      return { status: reply.status, body: reply.json, request: reply.evidence?.request };
     },
     ownerEnd: async (grants, dispositions) => {
       // An armed child-write fault is attached to the server's process just before this one request is sent.
@@ -1166,7 +1220,9 @@ function fixtureFor(
     // The same recovery, with the token endpoint's own reply to the exchange as the suite recorded it.
     recoverWithCapture: async (clientId, grants) => {
       const holder = recoveryClient("lifecycleDeployment.recover.client", clientId);
-      return await authorizeResponse([{ type: LIFECYCLE_RECOVERY_TYPE, grant_ids: [...grants] }], holder);
+      const reply = await authorizeResponse([{ type: LIFECYCLE_RECOVERY_TYPE, grant_ids: [...grants] }], holder);
+      // A reply the owner's page relayed has no token-route exchange of the kit's to capture.
+      return reply.evidence ? (reply as PdppResponse) : null;
     },
     // The owner's own review screens: the affected set and the grant list, or the decommission list.
     ownerReview: async (action, grantIds) => {
