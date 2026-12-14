@@ -5,6 +5,7 @@
 // where for a co-located local equivalent the lifetime runs from the start of the validation and never past `exp`.
 //
 // On a throwaway server started with a 100 s access-token lifetime (the server's own setting, DISPOSABLE_ACCESS_TOKEN_SECONDS),
+// or, with PDPP_VANA_DEFAULT_TOKEN_LIFETIME=1, with the product's own default of one hour (the wait is then about an hour),
 // the kit does three things and nothing else:
 //   1. issues an ordinary client grant and reads the bearer's `exp` from the server's own introspection route;
 //   2. reads once while the bearer is valid (the in-window control) and records when the request was sent;
@@ -17,8 +18,15 @@ import { pdppRequest, stop } from "@pdpp/conformance-suite";
 
 type Captured = Awaited<ReturnType<NonNullable<ResourcesFamily["capturedLocalTokenValidation"]>>>;
 
-/** The longest the kit waits in real time for the bearer's own expiry. */
-const WAIT_LIMIT_MS = 125_000;
+/**
+ * The longest the kit waits in real time for the bearer's own expiry. 125 s fits the 100 s token of the short-lifetime
+ * boot. The product's default token lifetime is one hour (core `DEFAULT_ACCESS_TOKEN_TTL_SECONDS`), so a run on the
+ * default (PDPP_VANA_DEFAULT_TOKEN_LIFETIME=1, see `waitLimitMs`) allows 3,900,000 ms: the hour and a margin.
+ */
+const SHORT_WAIT_LIMIT_MS = 125_000;
+const DEFAULT_LIFETIME_WAIT_LIMIT_MS = 3_900_000;
+export const waitLimitMs = (env: NodeJS.ProcessEnv = process.env): number =>
+  env.PDPP_VANA_DEFAULT_TOKEN_LIFETIME === "1" ? DEFAULT_LIFETIME_WAIT_LIMIT_MS : SHORT_WAIT_LIMIT_MS;
 /** Past `exp` by this much before the deciding read, so a whole-second `exp` is clearly behind it. */
 const PAST_EXP_MS = 1_500;
 const FORM = { "content-type": "application/x-www-form-urlencoded" } as const;
@@ -54,7 +62,7 @@ export function vanaLocalLifetime(
       return null;
     }
     const expiresAt = exp * 1000;
-    if (expiresAt - Date.now() > WAIT_LIMIT_MS) {
+    if (expiresAt - Date.now() > waitLimitMs()) {
       return null;
     }
     const read = () =>

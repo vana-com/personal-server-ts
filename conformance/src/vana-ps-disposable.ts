@@ -697,7 +697,12 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
       const fronted =
         ACCOUNT_FRONTED_CASES.has(caseId) || DISPOSABLE_HOSTED_ACCOUNT_CASES.has(caseId) || (inAccountEntry() && Boolean(options.env.PDPP_VANA_OWNER_KEY));
       const ownerKey = fronted ? options.env.PDPP_VANA_OWNER_KEY : undefined;
-      const accessTokenSeconds = DISPOSABLE_ACCESS_TOKEN_SECONDS.get(caseId);
+      // PDPP_VANA_DEFAULT_TOKEN_LIFETIME=1 starts the bearer-lifetime case's server with the product's default lifetime
+      // (one hour) instead of 100 s: the same case, with the real wait (vana-ps-local-lifetime.ts).
+      const accessTokenSeconds =
+        options.env.PDPP_VANA_DEFAULT_TOKEN_LIFETIME === "1" && caseId.startsWith("S10-token-security-5/")
+          ? undefined
+          : DISPOSABLE_ACCESS_TOKEN_SECONDS.get(caseId);
       // A secret made for this server alone: it goes to the server's environment and the adapter, never to a report or log.
       const confidentialSecret = CONFIDENTIAL_CLIENT_CASES.has(caseId) ? randomBytes(24).toString("hex") : undefined;
       // The public host of the documents comes first: the server's admission policy names it when it starts.

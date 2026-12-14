@@ -51,6 +51,7 @@ import { wholeStoreAt } from "./vana-ps-whole-store.ts";
 import { vanaResourceIntrospection } from "./vana-ps-resources-b6.ts";
 import { vanaSubjectIdForGrant } from "./vana-ps-subject-binding.ts";
 import { type ClientFanInAnswer, captureFieldLookupOrder, captureFirstLookupOrder } from "./vana-ps-lookup-capture.ts";
+import { recordReplies } from "./vana-ps-lookup-observer.ts";
 import { observeOwnerRemoval } from "./vana-ps-owner-removal-observe.ts";
 import { captureSessionComparison } from "./vana-ps-session-comparison.ts";
 import { captureContractInventory, readListedSelections, withRouting } from "./vana-ps-contract-capture.ts";
@@ -818,6 +819,21 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
         }
         return undefined;
       });
+      // Observer-only comparison (vana-ps-lookup-observer.ts): the same requests, replies written to a file for the
+      // trace-on and trace-off runs. Off unless the launch names a file.
+      if (process.env.PDPP_LOOKUP_REPLIES_OUT) {
+        await recordReplies(
+          {
+            base, http, operatorToken: config.operatorToken, ownerToken: owner, clientToken: single.token,
+            ...(both ? { twoInstanceClientToken: both.token } : {}),
+            stream: primary, recordId: cast.records.shared, sharedRecordId: cast.records.shared,
+            clientInstance: single.handles?.[cast.instances.first] ?? cast.instances.first,
+            ownerInstance: cast.instances.first, buildCommit: commit, fixtureAlias: `fixture:${sourceId}`,
+            deniedField: "ungranted_field_probe", grantedField: "id",
+          },
+          process.env.PDPP_LOOKUP_REPLIES_OUT
+        ).catch(() => undefined);
+      }
       const lookupOrder = await captureFirstLookupOrder({
         base,
         http,
