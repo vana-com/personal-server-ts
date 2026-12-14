@@ -808,6 +808,8 @@ export function boundInstant(value: string): number {
 
 /** What a case reads on one of Account's own screens: elements are found by their `data-testid`; text is the visible text. */
 export interface ScreenPage {
+  /** The value of an attribute of the element with this test id (a machine value the page states, such as data-stage); null when the element or the attribute is absent. */
+  attr(testId: string, name: string): Promise<string | null>;
   bodyText(): Promise<string>;
   checked(testId: string): Promise<boolean | null>;
   click(testId: string): Promise<void>;
@@ -828,6 +830,11 @@ function screenOf(page: Page, url: string): ScreenPage {
   return {
     url,
     bodyText: () => page.evaluate(() => (document.body.innerText ?? "").replace(/[ \t]+/gu, " ").trim(), null),
+    attr: (testId, name) =>
+      page.evaluate(
+        ([id, attribute]: [string, string]) => document.querySelector(`[data-testid="${id}"]`)?.getAttribute(attribute) ?? null,
+        [testId, name] as [string, string]
+      ),
     checked: (testId) =>
       page.evaluate((id: string) => {
         const element = document.querySelector(`[data-testid="${id}"]`);

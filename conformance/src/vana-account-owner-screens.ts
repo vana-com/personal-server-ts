@@ -15,7 +15,7 @@
 
 import { recordProductExchange, stop } from "@pdpp/conformance-suite";
 import { inAccountEntry, ownerPageFor } from "./vana-account-routes.ts";
-import { openGrantsList } from "./vana-account-screens.ts";
+import { daysNamed, openGrantsList } from "./vana-account-screens.ts";
 import type { ScreenPage } from "./vana-ps-page.ts";
 
 type Json = Record<string, unknown>;
@@ -66,15 +66,13 @@ export const SCREEN = {
   } as Readonly<Record<string, string>>,
   /** The word the history statement uses for a request the server has recorded and not yet applied. */
   pending: /\bpending\b/iu,
-  /** The stage a recorded erasure line names, deepest last (ErasureStages in pdpp-grants-screen.tsx). */
+  /** The stage a recorded erasure line names, deepest last (ErasureStages in pdpp-grants-screen.tsx): the words of Account's two designs. */
   stages: [
-    [/^requested\b/iu, "requested"],
+    [/^(?:requested|asked)\b/iu, "requested"],
     [/^sent\b/iu, "sent"],
-    [/^receipt reported\b/iu, "receipt-reported"],
-    [/^completion reported\b/iu, "completion-reported"],
+    [/^(?:receipt reported|app confirmed it got the request)\b/iu, "receipt-reported"],
+    [/^(?:completion reported|app reported it finished)\b/iu, "completion-reported"],
   ] as readonly (readonly [RegExp, string])[],
-  /** A day as the screen states it (YYYY-MM-DD), on a stage line and on the deletion deadline. */
-  day: /\b(\d{4}-\d{2}-\d{2})\b/u,
 } as const;
 
 /** One grant's entry in the end-access choice, as the screen shows it. */
@@ -283,21 +281,25 @@ export async function readErasureScreen(screen: ScreenPage, sourceId: string, gr
   await openGrantsList(screen, sourceId);
   const row = (await screen.count(SCREEN.id.grantRow(grantId))) > 0;
   const lines = (await screen.lines(SCREEN.id.erasureStages(grantId))) ?? [];
-  return parseErasure(row, lines, (await screen.lines(SCREEN.id.erasure(grantId)))?.[0] ?? null);
+  return parseErasure(row, lines, await screen.text(SCREEN.id.erasure(grantId)));
 }
 
-/** The stage lines and the request's own first line, as the screen shows them. */
-export function parseErasure(row: boolean, stageLines: readonly string[], requestLine: string | null): ErasureScreen {
+/**
+ * The stage lines and the whole erasure block, as the screen shows them. A deletion date is a day the block states that
+ * no stage line states: the server's summary names the same days as the stage lines, so any other day is a deadline.
+ */
+export function parseErasure(row: boolean, stageLines: readonly string[], block: string | null): ErasureScreen {
   const stageDays = new Map<string, string>();
   let stage: string | null = null;
   for (const line of stageLines) {
     const named = SCREEN.stages.find(([pattern]) => pattern.test(line));
     if (!named) continue;
     stage = named[1];
-    const day = SCREEN.day.exec(line)?.[1];
+    const day = daysNamed(line)[0];
     if (day) stageDays.set(named[1], day);
   }
-  const deletionDay = requestLine === null ? null : (SCREEN.day.exec(requestLine)?.[1] ?? null);
+  const recorded = new Set(stageDays.values());
+  const deletionDay = block === null ? null : (daysNamed(block).find((day) => !recorded.has(day)) ?? null);
   return { row, stage, stageDays, deletionDay };
 }
 

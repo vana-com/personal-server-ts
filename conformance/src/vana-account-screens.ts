@@ -35,24 +35,36 @@ const squash = (text: string): string => text.replace(/\s+/gu, " ").trim();
 /** One decommission row as the page shows it. */
 export interface DecommissionPageRow {
   readonly chooseOffered: boolean;
+  /** The row's own `data-disposition`: the server's disposition, or null when it has none. */
   readonly disposition: string | null;
-  /** The text of the keep and delete statements the row lists, joined as the page renders them. */
+  /** The text of the row's details, which lists the keep and delete statements the row offers. */
   readonly options: string | null;
+  /** The row's own `data-stage`: the server's stage. */
   readonly stage: string | null;
+  /** The server's warning as the page shows it whole (its verbatim element when it has one), or null. */
   readonly warning: string | null;
+  /** True when the row shows any warning for the grant. */
+  readonly warningShown: boolean;
 }
 
 /** What the decommission review shows. */
 export interface DecommissionPage {
+  /** The text of the review's confirmation line, or null when it has none. */
   readonly confirmed: string | null;
   readonly rows: ReadonlyMap<string, DecommissionPageRow>;
 }
 
-const CHOSEN: Readonly<Record<string, string>> = {
-  keep: "You chose: the app may keep this data.",
-  delete: "You chose: the app must delete this data.",
-};
-const UNDECIDED = "You have not chosen yet whether the app keeps or deletes this data.";
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+
+/** The days a text names, as YYYY-MM-DD: a day written that way, or as "Nov 10, 2026". */
+export function daysNamed(text: string): string[] {
+  const days = [...text.matchAll(/\b(\d{4})-(\d{2})-(\d{2})\b/gu)].map((m) => `${m[1]}-${m[2]}-${m[3]}`);
+  for (const m of text.matchAll(/\b([A-Za-z]{3})[a-z]*\.? (\d{1,2}), (\d{4})\b/gu)) {
+    const month = MONTHS.indexOf((m[1] ?? "").toLowerCase());
+    if (month >= 0) days.push(`${m[3]}-${String(month + 1).padStart(2, "0")}-${String(m[2]).padStart(2, "0")}`);
+  }
+  return days;
+}
 
 /** Where the page differs from what the server holds; empty when it shows all of it. */
 export function compareDecommissionScreen(page: DecommissionPage, served: unknown): string[] {
@@ -62,24 +74,33 @@ export function compareDecommissionScreen(page: DecommissionPage, served: unknow
   const held = new Set(grants.map(({ grant_id }) => String(grant_id)));
   for (const id of held) if (!page.rows.has(id)) differences.push(`the page shows no row for grant ${id}`);
   for (const id of page.rows.keys()) if (!held.has(id)) differences.push(`the page shows grant ${id}, which the server does not hold`);
-  const confirmed = typeof view.confirmed_at === "string" ? `Decommission confirmed ${view.confirmed_at.slice(0, 10)}.` : null;
-  if (page.confirmed !== confirmed) differences.push(`the page says ${JSON.stringify(page.confirmed)} for the confirmation, the server holds ${JSON.stringify(confirmed)}`);
+  const confirmedDay = typeof view.confirmed_at === "string" ? view.confirmed_at.slice(0, 10) : null;
+  if (confirmedDay === null && page.confirmed !== null) differences.push(`the page says ${JSON.stringify(page.confirmed)} for the confirmation, the server holds none`);
+  if (confirmedDay !== null && !(page.confirmed !== null && daysNamed(page.confirmed).includes(confirmedDay))) {
+    differences.push(`the page says ${JSON.stringify(page.confirmed)} for the confirmation, the server holds ${confirmedDay}`);
+  }
   for (const grant of grants) {
     const id = String(grant.grant_id);
     const row = page.rows.get(id);
     if (!row) continue;
-    const stage = typeof grant.stage === "string" ? `Stage: ${grant.stage.replaceAll("_", " ")}` : null;
+    const stage = typeof grant.stage === "string" ? grant.stage : null;
     if (row.stage !== stage) differences.push(`grant ${id}: the page says ${JSON.stringify(row.stage)}, the server holds ${JSON.stringify(stage)} for the stage`);
-    const disposition = typeof grant.disposition === "string" ? (CHOSEN[grant.disposition] ?? null) : UNDECIDED;
+    const disposition = typeof grant.disposition === "string" ? grant.disposition : null;
     if (row.disposition !== disposition) differences.push(`grant ${id}: the page says ${JSON.stringify(row.disposition)} for the choice, the server holds ${JSON.stringify(disposition)}`);
     const warning = typeof grant.warning === "string" ? squash(grant.warning) : null;
-    if (row.warning !== warning) differences.push(`grant ${id}: the page warns ${JSON.stringify(row.warning)}, the server holds ${JSON.stringify(warning)}`);
+    if (warning === null && row.warningShown) differences.push(`grant ${id}: the page warns ${JSON.stringify(row.warning)}, the server holds no warning`);
+    if (warning !== null && !row.warningShown) differences.push(`grant ${id}: the page shows no warning, the server holds ${JSON.stringify(warning)}`);
+    if (warning !== null && row.warningShown && row.warning !== warning) differences.push(`grant ${id}: the page warns ${JSON.stringify(row.warning)}, the server holds ${JSON.stringify(warning)}`);
     if (grant.stage === "offered") {
       const options = object(grant.options);
       const keep = object(options.keep);
       const statements = Array.isArray(object(options.delete).statements) ? (object(options.delete).statements as unknown[]) : [];
-      const expected = squash([keep.surviving_use, keep.retention_limit, ...statements].filter((entry) => typeof entry === "string").join(""));
-      if (row.options !== expected) differences.push(`grant ${id}: the page lists ${JSON.stringify(row.options)} as the choices, the server holds ${JSON.stringify(expected)}`);
+      const listed = squash(row.options ?? "");
+      for (const statement of [keep.surviving_use, keep.retention_limit, ...statements]) {
+        if (typeof statement === "string" && !listed.includes(squash(statement))) {
+          differences.push(`grant ${id}: the page does not list the statement ${JSON.stringify(squash(statement))} among the choices`);
+        }
+      }
       if (!row.chooseOffered) differences.push(`grant ${id}: the page offers no way to choose keep or delete`);
     }
   }
@@ -110,10 +131,13 @@ export async function readDecommissionPage(screen: ScreenPage, sourceId: string)
   const rows = new Map<string, DecommissionPageRow>();
   const ids = (await screen.prefixed(GRANT_PREFIX)).map(({ id }) => id.slice(GRANT_PREFIX.length));
   for (const id of ids) {
+    const full = await screen.text(`pdpp-decommission-warning-full-${id}`);
+    const short = await screen.text(`pdpp-decommission-warning-${id}`);
     rows.set(id, {
-      stage: await screen.text(`pdpp-decommission-stage-${id}`),
-      disposition: await screen.text(`pdpp-decommission-disposition-${id}`),
-      warning: await screen.text(`pdpp-decommission-warning-${id}`),
+      stage: await screen.attr(`${GRANT_PREFIX}${id}`, "data-stage"),
+      disposition: await screen.attr(`${GRANT_PREFIX}${id}`, "data-disposition"),
+      warning: full ?? short,
+      warningShown: full !== null || short !== null,
       options: await screen.text(`pdpp-decommission-options-${id}`),
       chooseOffered: (await screen.count(`pdpp-decommission-choose-${id}`)) > 0,
     });

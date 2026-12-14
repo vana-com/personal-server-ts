@@ -97,8 +97,8 @@ export function vanaNarrowing(routes: OwnerEndingRoutes) {
 }
 
 /**
- * The same review on Account's end-access choice for the app the grant belongs to: which options the owner is shown for
- * the grant and which, if any, is already chosen. A screen that differs from the server's review in anything else (the
+ * Account's end-access choice for the app the grant belongs to: which options the owner is shown for the grant and
+ * which, if any, is already chosen. A screen that differs from the server's review of that ending in anything else (the
  * grants, the effect, the statements' numbers) ends the case as "not run" naming the difference.
  */
 async function narrowingOnScreen(
@@ -114,7 +114,11 @@ async function narrowingOnScreen(
   const dialog = await endDialogOnAccount(routes.baseUrl, answer.source, { clientId, grantId });
   const row2 = dialog.rows.get(grantId);
   if (!dialog.opened || !row2) return { keep: false, delete: false, preselected: null };
-  const found = compareEndDialog(dialog, answer.body, [grantId], false);
+  // Account offers no "narrowing"; its interactive ending is the app's "End access", which the server reviews as
+  // `disconnect_client`. The screen is compared with that review (the narrowing review states one more delete statement).
+  const query = new URLSearchParams({ action: "disconnect_client", client_id: clientId });
+  const served = await ownerRead(routes, `/pdpp/v1/owner/grants/affected?${query.toString()}`, "ownerReview", answer.source);
+  const found = compareEndDialog(dialog, served.body, [grantId], false);
   if (found.length > 0) throw stop.control("account-screen.end-access", `Account's end-access choice differs from the server's review for grant ${grantId}: ${found.join("; ")}`);
   return {
     keep: row2.keepChecked !== null && (row2.keepLines?.length ?? 0) > 0,

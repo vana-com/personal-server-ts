@@ -110,6 +110,7 @@ function fakeScreen(table: Record<string, string | boolean | readonly string[]>,
     clicks,
     url: "https://account.example/apps",
     bodyText: async () => "",
+    attr: async () => null,
     checked: async (id) => (typeof table[id] === "boolean" ? (table[id] as boolean) : null),
     click: async (id) => void clicks.push(id),
     count: async (id) => (id in table ? 1 : 0),
@@ -205,14 +206,21 @@ describe("the notice on the grants screen", () => {
 
 describe("one grant's erasure request on the grants screen", () => {
   it("names the deepest stage, each stage's day and a deletion deadline", () => {
-    const seen = parseErasure(true, ["Requested 2026-12-01", "Sent to the app 2026-12-01", "Receipt reported 2026-12-02"], "Deletion request: receipt reported · must be deleted by 2027-01-01");
+    const seen = parseErasure(true, ["Requested 2026-12-01", "Sent to the app 2026-12-01", "Receipt reported 2026-12-02"], "Deletion request: receipt reported for 2026-12-02 · must be deleted by 2027-01-01");
+    assert.equal(seen.stage, "receipt-reported");
+    assert.equal(seen.stageDays.get("receipt-reported"), "2026-12-02");
+    assert.equal(seen.deletionDay, "2027-01-01");
+  });
+
+  it("reads the other design's words and days", () => {
+    const seen = parseErasure(true, ["Asked Dec 1, 2026", "Sent to the app Dec 1, 2026", "App confirmed it got the request Dec 2, 2026"], "Deletion request: receipt reported for Dec 2, 2026, must be deleted by Jan 1, 2027");
     assert.equal(seen.stage, "receipt-reported");
     assert.equal(seen.stageDays.get("receipt-reported"), "2026-12-02");
     assert.equal(seen.deletionDay, "2027-01-01");
   });
 
   it("shows no receipt and no deadline when the request was only sent", () => {
-    const seen = parseErasure(true, ["Requested 2026-12-01", "Sent to the app 2026-12-01"], "Deletion request: sent");
+    const seen = parseErasure(true, ["Requested 2026-12-01", "Sent to the app 2026-12-01"], "Deletion request: sent on 2026-12-01; no receipt reported");
     assert.equal(seen.stage, "sent");
     assert.equal(seen.stageDays.has("receipt-reported"), false);
     assert.equal(seen.deletionDay, null);
@@ -224,7 +232,7 @@ describe("one grant's erasure request on the grants screen", () => {
       "pdpp-grants-source-ynab": "",
       "pdpp-grant-g1": "",
       "pdpp-grant-erasure-stages-g1": ["Requested 2026-12-01"],
-      "pdpp-grant-erasure-g1": ["Deletion request: recorded"],
+      "pdpp-grant-erasure-g1": "Deletion request: requested on 2026-12-01; not yet sent",
     });
     const seen = await readErasureScreen(screen, "ynab", "g1");
     assert.deepEqual([seen.row, seen.stage, seen.deletionDay], [true, "requested", null]);
@@ -238,6 +246,6 @@ describe("one grant's erasure request on the grants screen", () => {
   });
 
   it("keeps every word it matches in the one table", () => {
-    assert.deepEqual(Object.keys(SCREEN).sort(), ["accessMode", "day", "effect", "id", "pending", "purposeLabels", "stages"]);
+    assert.deepEqual(Object.keys(SCREEN).sort(), ["accessMode", "effect", "id", "pending", "purposeLabels", "stages"]);
   });
 });
