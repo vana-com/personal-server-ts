@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { ProductAnswer, stop } from "@pdpp/conformance-suite";
 import { accountGrant } from "./vana-account-grant.ts";
 import { entryMode } from "./vana-ltrp1.ts";
-import { OwnerPage, type PageReview } from "./vana-ps-page.ts";
+import { OwnerPage, type PageOutcome, type PageReview } from "./vana-ps-page.ts";
 
 type Json = Record<string, unknown>;
 type Fetch = typeof fetch;
@@ -110,8 +110,73 @@ export async function grantThroughAccount(
       throw stop.control("account-entry.approve", `${step}: Account's page gave no decision the app could use (${decision.kind})`);
     }
     case "unreachable":
+      // A refusal the product gave (the server's, as Account's page received it, or Account's own of the pushed request) is
+      // its answer to the app's request, passed on as it was so the case can read it; anything else is a step that could not be made.
+      if (outcome.refusal) {
+        throw new ProductAnswer(outcome.refusal.member, {
+          status: outcome.refusal.status,
+          body: jsonOf(outcome.refusal.body),
+          request: { method: outcome.refusal.method, url: outcome.refusal.url },
+        });
+      }
+      if (outcome.pushRefusal) {
+        throw new ProductAnswer("authorization.submit", {
+          status: outcome.pushRefusal.status,
+          ...(outcome.pushRefusal.body === undefined ? {} : { body: outcome.pushRefusal.body }),
+          request: { method: "POST", url: `${page.accountOrigin}/api/pdpp/par` },
+        });
+      }
       throw stop.control("account-entry.push", `${step}: ${outcome.reason}`);
   }
+}
+
+const jsonOf = (text: string): unknown => {
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * A request pushed to Account and opened on Account's page for the server at `baseUrl`, with what came of it: the review the
+ * page showed, or the answer the product gave instead (`refusal`, `pushRefusal`). Stops the case as "not run" when the run has
+ * no owner page in front of that server.
+ */
+export async function openThroughAccount(baseUrl: string, parameters: Json, step: string): Promise<PageOutcome> {
+  const page = ownerPageFor(baseUrl);
+  if (!page) {
+    throw stop.control(
+      "account-entry.owner-page",
+      `Vana Account's owner page in front of ${originOf(baseUrl)} (${step}); the kit does not open the owner's session itself in Account entry`
+    );
+  }
+  return page.open(parameters);
+}
+
+/**
+ * The Personal Server's own review of a request, as Account's page read it for the page's own session: the app pushes the
+ * request to Account and Account's page opens the session. Nothing is decided; the page stays on the review and the session
+ * expires on its own. Used by a step that needs a fact the owner's review states (the declaration's kind and revision, the
+ * terms in force) and made no grant. Stops the case as "not run" naming why when the page cannot be used; a refusal the
+ * product gave is passed on as its answer.
+ */
+export async function reviewThroughAccount(baseUrl: string, parameters: Json, step: string): Promise<{ readonly review: Json; readonly data: Json }> {
+  const outcome = await openThroughAccount(baseUrl, parameters, step);
+  if (outcome.kind === "review") {
+    const body = outcome.review.envelope;
+    const review = (typeof body.review === "object" && body.review !== null ? body.review : {}) as Json;
+    const data = (typeof review.data === "object" && review.data !== null ? review.data : {}) as Json;
+    return { review, data };
+  }
+  if (outcome.refusal) {
+    throw new ProductAnswer(outcome.refusal.member, {
+      status: outcome.refusal.status,
+      body: jsonOf(outcome.refusal.body),
+      request: { method: outcome.refusal.method, url: outcome.refusal.url },
+    });
+  }
+  throw stop.control("account-entry.push", `${step}: ${outcome.reason}`);
 }
 
 /** The grant a token answer names (authorization_details[].grant.grant_id), or "" when it names none. */
