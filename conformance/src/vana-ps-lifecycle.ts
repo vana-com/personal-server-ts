@@ -26,7 +26,8 @@ import type {
 import { decidingRun, pdppRequest, ProductAnswer, requestCore, stop } from "@pdpp/conformance-suite";
 import { VanaPsAdapter, type VanaPsConfig } from "./vana-ps-adapter.ts";
 import { vanaOwnerHistory as vanaProgrammaticEndingHistory } from "./vana-ps-owner-history-ending.ts";
-import { existsSync } from "node:fs";
+import { appendFileSync, existsSync } from "node:fs";
+import { join } from "node:path";
 import { rm } from "node:fs/promises";
 import { FAKETIME_LIBRARY, launchVanaClockProcess, type VanaClockProcess } from "./vana-ps-clock-process.ts";
 import { restoreSystemClock, systemClockControl } from "./vana-ps-system-clock.ts";
@@ -46,6 +47,7 @@ import { vanaDeclaredControls } from "./vana-ctlchan.ts";
 import { historyStorageMember } from "./vana-ps-history-devices.ts";
 import { vanaErasureEvidence } from "./vana-w3-tail2.ts";
 import { vanaOwnerHistory } from "./vana-w5-hist.ts";
+import { ACCOUNT_DECOMMISSION_PATH, accountDecommissionReply } from "./vana-account-screens.ts";
 import { runProseReadings } from "./vana-ps-readings.ts";
 import { wholeStoreBackup, wholeStoreCopies } from "./vana-ps-whole-store.ts";
 import { inspectStoredCredentials, type StoredCredentialInspection } from "./vana-ps-token-storage.ts";
@@ -221,6 +223,9 @@ function codeOf(body: unknown): string | null {
   const redirect = object(body).redirect_uri;
   return typeof redirect === "string" ? new URL(redirect).searchParams.get("code") : null;
 }
+
+/** The server's answer as the owner's page relayed it: no request of the kit's is behind it, so it carries no exchange. */
+type InProcessResponse = Omit<PdppResponse, "evidence"> & { readonly evidence?: undefined };
 
 function sentRequest(baseUrl: string, path: string, reply: PdppResponse) {
   return {
@@ -417,7 +422,7 @@ function fixtureFor(
   const approvedCode = async (
     details: readonly Readonly<Record<string, unknown>>[],
     clientId: string = process.clientId
-  ): Promise<{ readonly code: string } | { readonly refused: PdppResponse }> => {
+  ): Promise<{ readonly code: string } | { readonly refused: PdppResponse | InProcessResponse }> => {
     if (inAccountEntry()) {
       // Account entry: the app pushes this request to Account and the owner approves on Account's page; the code comes back
       // through the app's callback. A request Account's page cannot take, or a server with no page in front of it, is "not run".
@@ -440,9 +445,47 @@ function fixtureFor(
         }
       );
       if (outcome.kind === "granted") return { code: outcome.code };
+      // The server's refusal of the owner's approval, as Account's approve route relays it, is the answer the app's
+      // grant request ended on (for example 502 while the history is not current). No request of the kit's is behind it.
+      if (outcome.kind === "answered" && outcome.decision.kind === "answered") {
+        const text = outcome.decision.body;
+        const bytes = new TextEncoder().encode(text);
+        return {
+          refused: {
+            status: outcome.decision.status,
+            body: bytes,
+            headers: new Headers(),
+            json: (() => {
+              try {
+                return JSON.parse(text) as unknown;
+              } catch {
+                return undefined;
+              }
+            })(),
+            text,
+          },
+        };
+      }
+      // Account's typed refusal of the pushed request is what the app was told: the request ended there.
+      if (outcome.kind === "unreachable" && outcome.pushRefusal) {
+        const body = JSON.stringify(outcome.pushRefusal.errorCode ? { error: outcome.pushRefusal.errorCode } : {});
+        return {
+          refused: {
+            status: outcome.pushRefusal.status,
+            body: new TextEncoder().encode(body),
+            headers: new Headers(),
+            json: JSON.parse(body) as unknown,
+            text: body,
+          },
+        };
+      }
       throw stop.control(
         "account-entry.grant",
-        outcome.kind === "unreachable" ? outcome.reason : `Account did not give the app a code (${outcome.kind})`
+        outcome.kind === "unreachable"
+          ? outcome.reason
+          : outcome.kind === "answered"
+            ? `Account did not give the app a code: the page's decision ended as ${JSON.stringify(outcome.decision).slice(0, 300)}`
+            : `Account did not give the app a code (${outcome.kind})`
       );
     }
     const owner = await ownerBearer();
@@ -493,10 +536,159 @@ function fixtureFor(
       }).toString(),
     });
 
+  /** What the recovery cases read after an approval: the approving client redeems the code, a second approval is redeemed by another client. */
+  const afterRecoveryApproval = async (
+    code: string,
+    answer: { readonly status: number; readonly body: unknown; readonly request: CapturedRequest },
+    details: readonly Readonly<Record<string, unknown>>[]
+  ) => {
+    // The server keeps one stored row as both the approval artifact and the retained consent evidence: the
+    // approval inserts it (packages/core/src/pdpp/lifecycle.ts, approveRecovery) and its only reader is the code
+    // redemption (packages/core/src/pdpp/lifecycle-store.ts, consumeRecoveryCode). So that row is observed from
+    // outside through the token route, and there is no second, independent retained capture.
+    // (a) The approving client redeems the code; the token response names the stored grant set.
+    const redeemed = await redeemCode(code, process.clientId);
+    const element = list(object(redeemed.json).authorization_details).find(
+      (entry) => entry.type === LIFECYCLE_RECOVERY_TYPE
+    );
+    const grantIds = Array.isArray(element?.grant_ids) && element.grant_ids.every((id) => typeof id === "string")
+      ? (element.grant_ids as string[])
+      : undefined;
+    // (b) A fresh code from a second approval of the same request, redeemed as another registered public client
+    // with the same redirect URI and verifier. A fresh code because a redemption with the wrong client also
+    // uses the code up (consumeRecoveryCode marks it redeemed before it compares the client), so a refusal of
+    // the code the approving client already redeemed would show single use, not the client binding.
+    const second = await approvedCode(details, process.clientId);
+    const foreign = "code" in second ? await redeemCode(second.code, LIFECYCLE_EXPIRY_CLIENT_ID) : undefined;
+    return {
+      ...answer,
+      oneStoredRow: true as const,
+      redemption: { status: redeemed.status, body: redeemed.json, request: sentRequest(process.baseUrl, "/pdpp/v1/token", redeemed) },
+      ...(redeemed.status === 200 && grantIds && { approved: { clientId: process.clientId, grantIds } }),
+      ...(foreign && {
+        foreignRedemption: {
+          clientId: LIFECYCLE_EXPIRY_CLIENT_ID,
+          status: foreign.status,
+          body: foreign.json,
+          request: sentRequest(process.baseUrl, "/pdpp/v1/token", foreign),
+        },
+      }),
+  };
+  };
+
+  // The grants a recovery review lists, as the recovery cases read them.
+  const recoveryRows = (recovery: Readonly<Record<string, unknown>>) =>
+    list(recovery.grants).flatMap((grant) => {
+      const client = object(grant.client).client_id;
+      return typeof grant.grant_id === "string" && typeof client === "string" && typeof grant.source_id === "string" &&
+        typeof grant.issued_at === "string"
+        ? [{
+            grantId: grant.grant_id,
+            clientId: client,
+            sourceId: grant.source_id,
+            purpose: String(grant.purpose_description ?? grant.purpose_code),
+            issuedAt: grant.issued_at,
+          }]
+        : [];
+    });
+
+  // One line per staged recovery request beside the run's page captures: its shape and where Account's page took it.
+  const noteStaged = (details: readonly Readonly<Record<string, unknown>>[], ended: string) => {
+    const dir = globalThis.process.env.PDPP_VANA_PAGE_DIR;
+    if (!dir) return;
+    try {
+      appendFileSync(join(dir, "recovery-staged.jsonl"), `${JSON.stringify({ details, ended: ended.slice(0, 200) })}\n`);
+    } catch {
+      // A diagnostic line is never worth a request.
+    }
+  };
+
+  // Account entry: the app pushes the recovery request to Account and the owner reviews and approves it on Account's page.
+  // What the app learns is Account's: its pushed-request answer, the page's review, and the callback the page sends the
+  // browser to. A request Account never takes up, or a signed-out owner (Account's page is the owner's sign-in), is "not run".
+  const stageAtAccount = async (
+    ownerId: string | null,
+    details: readonly Readonly<Record<string, unknown>>[]
+  ) => {
+    if (ownerId !== null) bindLabel("owner", ownerId);
+    const page = ownerPageFor(process.baseUrl);
+    if (!page) throw stop.control("account-entry.owner-page", `Vana Account's owner page in front of the separate server (${process.baseUrl})`);
+    const accountBase = accountOrigin ?? "";
+    const pushed = { method: "POST", url: `${accountBase}/api/pdpp/par`, headerNames: ["content-type"] } as const;
+    const parameters = {
+      client_id: process.clientId,
+      redirect_uri: process.redirectUri,
+      code_challenge: PKCE_CHALLENGE,
+      code_challenge_method: "S256",
+      client_display: { name: "pdpp-conformance-suite" },
+      authorization_details: details,
+      state: "vana-recovery-state",
+    };
+    if (ownerId === null) {
+      // No owner session: a browser without Account's session cookie opens the pushed request. Account's own answer to that
+      // visit is the staged answer; no review is read and none can be approved.
+      const visit = await page.visitSignedOut(parameters);
+      if (visit.kind === "visited")
+        return {
+          status: visit.status,
+          body: visit.location ? { location: visit.location } : undefined,
+          request: { method: "GET", url: visit.url, headerNames: [] } as const,
+        };
+      if (visit.pushRefusal)
+        return { status: visit.pushRefusal.status, body: visit.pushRefusal.errorCode ? { error: visit.pushRefusal.errorCode } : undefined, request: pushed };
+      throw stop.control("account-entry.grant", `Account did not take the recovery request up (${visit.reason})`);
+    }
+    const opened = await page.open(parameters, undefined, true);
+    noteStaged(details, opened.kind === "review" ? "review" : opened.pushRefusal ? `push ${opened.pushRefusal.status}` : opened.returned ? `returned ${opened.returned.replace(/code=[^&]*/u, "code=…")}` : opened.reason);
+    if (opened.kind !== "review") {
+      if (opened.pushRefusal) {
+        const { status, errorCode } = opened.pushRefusal;
+        return { status, body: errorCode ? { error: errorCode } : undefined, request: pushed };
+      }
+      if (opened.returned) {
+        const error = new URL(opened.returned).searchParams.get("error");
+        return {
+          status: 302,
+          body: error ? { error } : { callback_without_error: true },
+          request: { method: "GET", url: opened.returned, headerNames: [] } as const,
+        };
+      }
+      throw stop.control("account-entry.grant", `Account did not take the recovery request up (${opened.reason})`);
+    }
+    const { review } = opened;
+    const recovery = object(object(review.envelope).recovery);
+    const base = { status: 201, body: undefined, request: pushed };
+    return {
+      ...base,
+      review: {
+        grants: recoveryRows(recovery),
+        exchange: {
+          request: { method: "GET", url: `${accountBase}/api/pdpp-recovery/${encodeURIComponent(review.session)}/review`, headerNames: [] } as const,
+          status: 200,
+          body: review.envelope,
+        },
+        ...recoveryProse(recovery.statement),
+      },
+      approve: async () => {
+        const decision = await review.decide("approve");
+        if (decision.kind !== "redirect")
+          return {
+            status: decision.kind === "answered" ? decision.status : 0,
+            body: decision.kind === "answered" ? decision.body : undefined,
+            request: pushed,
+          };
+        const code = new URL(decision.location).searchParams.get("code");
+        const answer = { status: 200, body: { redirect: decision.location }, request: { method: "GET", url: decision.location, headerNames: [] } as const };
+        if (!code) return { ...answer, status: 302 };
+        return await afterRecoveryApproval(code, answer, details);
+      },
+    };
+  };
+
   const authorizeResponse = async (
     details: readonly Readonly<Record<string, unknown>>[],
     clientId: string = process.clientId
-  ): Promise<PdppResponse> => {
+  ): Promise<PdppResponse | InProcessResponse> => {
     const approved = await approvedCode(details, clientId);
     return "code" in approved ? await redeemCode(approved.code, clientId) : approved.refused;
   };
@@ -507,7 +699,31 @@ function fixtureFor(
     readonly request?: CapturedRequest;
   }> => {
     const response = await authorizeResponse(details, clientId);
-    return { status: response.status, body: response.json, request: response.evidence.request };
+    return { status: response.status, body: response.json, ...(response.evidence && { request: response.evidence.request }) };
+  };
+
+  /** Account entry only: the decommission review through Account's screen and route; undefined in the default setup. */
+  const accountDecommission = (): { url: string; read: () => Promise<PdppResponse> } | undefined => {
+    if (!inAccountEntry()) return undefined;
+    const accountOrigin = (globalThis.process.env.PDPP_VANA_ACCOUNT_URL ?? "").replace(/\/$/u, "");
+    return {
+      url: `${accountOrigin}${ACCOUNT_DECOMMISSION_PATH}`,
+      read: () => {
+        const sessionCookie = globalThis.process.env.PDPP_VANA_ACCOUNT_SESSION;
+        if (!(accountOrigin && sessionCookie)) {
+          throw stop.control("account-entry.owner-page", "Vana Account's origin and the owner's session to read the decommission review");
+        }
+        return accountDecommissionReply({
+          accountOrigin,
+          sessionCookie,
+          page: ownerPageFor(process.baseUrl),
+          sourceId: process.sourceId,
+          personalServerOrigin: new URL(process.baseUrl).origin,
+          served: () => ownerGet("/pdpp/v1/owner/decommission"),
+          ownerToken: ownerBearer,
+        });
+      },
+    };
   };
 
   /** One grant's row of the owner's review, read from the routes the owner's own app reads. */
@@ -588,7 +804,10 @@ function fixtureFor(
 
   /** The decommission review: each grant's disposition stage and the warning for an undelivered deletion. */
   const decommissionRows = async (grantIds: readonly string[]): Promise<LifecycleOwnerView["grants"]> => {
-    const view = answered("ownerReview", await ownerGet("/pdpp/v1/owner/decommission"));
+    // Account entry: the owner reads the review on Account's screen, so the rows are Account's reply, read after the page
+    // was found to show what the server holds (vana-account-screens.ts).
+    const accountView = accountDecommission();
+    const view = answered("ownerReview", accountView ? await accountView.read() : await ownerGet("/pdpp/v1/owner/decommission"));
     return list(object(view.json).grants).flatMap((row) => {
       const grantId = row.grant_id;
       if (typeof grantId !== "string" || !grantIds.includes(grantId)) return [];
@@ -616,7 +835,7 @@ function fixtureFor(
       headers: JSON_BODY,
       body: JSON.stringify({ disposition: "keep" }),
     });
-    return { status: reply.status, body: reply.json, request: reply.evidence.request };
+    return { status: reply.status, body: reply.json, request: reply.evidence?.request };
   };
   // The owner's ordinary approval, stopping before the code exchange (vana-ps-store-restore-hook.ts).
   const staging = {
@@ -872,7 +1091,7 @@ function fixtureFor(
       },
       stage: async (clientId, ownerId, details) => {
         sameClient("lifecycleDeployment.open.recoveryProbe.stage", clientId);
-        refuseKitOwnerSession("a recovery request staged to read its review");
+        if (inAccountEntry()) return await stageAtAccount(ownerId, details);
         if (ownerId !== null) bindLabel("owner", ownerId);
         const owner = ownerId === null ? undefined : await adapter.ownerToken();
         if (ownerId !== null && !owner) throw stop.fixture("disposable-lifecycle-owner", "An owner token for the synthetic source of the separate server");
@@ -898,19 +1117,7 @@ function fixtureFor(
         const reviewed = await decidingRun(() => pdppRequest(process.baseUrl, reviewPath, { token: owner }));
         if (reviewed.status !== 200) return { status: reviewed.status, body: reviewed.json, request: sentRequest(process.baseUrl, reviewPath, reviewed) };
         const recovery = object(object(reviewed.json).recovery);
-        const rows = list(recovery.grants).flatMap((grant) => {
-          const client = object(grant.client).client_id;
-          return typeof grant.grant_id === "string" && typeof client === "string" && typeof grant.source_id === "string" &&
-            typeof grant.issued_at === "string"
-            ? [{
-                grantId: grant.grant_id,
-                clientId: client,
-                sourceId: grant.source_id,
-                purpose: String(grant.purpose_description ?? grant.purpose_code),
-                issuedAt: grant.issued_at,
-              }]
-            : [];
-        });
+        const rows = recoveryRows(recovery);
         return {
           ...base,
           // The review screen states its operations in prose only, so no structured operations are reported. The
@@ -932,38 +1139,7 @@ function fixtureFor(
             const answer = { status: approved.status, body: approved.json, request: sentRequest(process.baseUrl, approvePath, approved) };
             const code = codeOf(approved.json);
             if (approved.status !== 200 || !code) return answer;
-            // The server keeps one stored row as both the approval artifact and the retained consent evidence: the
-            // approval inserts it (packages/core/src/pdpp/lifecycle.ts, approveRecovery) and its only reader is the code
-            // redemption (packages/core/src/pdpp/lifecycle-store.ts, consumeRecoveryCode). So that row is observed from
-            // outside through the token route, and there is no second, independent retained capture.
-            // (a) The approving client redeems the code; the token response names the stored grant set.
-            const redeemed = await redeemCode(code, process.clientId);
-            const element = list(object(redeemed.json).authorization_details).find(
-              (entry) => entry.type === LIFECYCLE_RECOVERY_TYPE
-            );
-            const grantIds = Array.isArray(element?.grant_ids) && element.grant_ids.every((id) => typeof id === "string")
-              ? (element.grant_ids as string[])
-              : undefined;
-            // (b) A fresh code from a second approval of the same request, redeemed as another registered public client
-            // with the same redirect URI and verifier. A fresh code because a redemption with the wrong client also
-            // uses the code up (consumeRecoveryCode marks it redeemed before it compares the client), so a refusal of
-            // the code the approving client already redeemed would show single use, not the client binding.
-            const second = await approvedCode(details, process.clientId);
-            const foreign = "code" in second ? await redeemCode(second.code, LIFECYCLE_EXPIRY_CLIENT_ID) : undefined;
-            return {
-              ...answer,
-              oneStoredRow: true as const,
-              redemption: { status: redeemed.status, body: redeemed.json, request: sentRequest(process.baseUrl, "/pdpp/v1/token", redeemed) },
-              ...(redeemed.status === 200 && grantIds && { approved: { clientId: process.clientId, grantIds } }),
-              ...(foreign && {
-                foreignRedemption: {
-                  clientId: LIFECYCLE_EXPIRY_CLIENT_ID,
-                  status: foreign.status,
-                  body: foreign.json,
-                  request: sentRequest(process.baseUrl, "/pdpp/v1/token", foreign),
-                },
-              }),
-            };
+            return await afterRecoveryApproval(code, answer, details);
           },
         };
       },
@@ -972,13 +1148,13 @@ function fixtureFor(
     // names why the history is not current, which ties a fail-closed 503 to the restore (durability statement, "What the AS does on a detected path").
     readRestoreHistory: async () => {
       const reply = await ownerGet("/pdpp/v1/owner/lifecycle/history");
-      return { status: reply.status, body: reply.json, request: reply.evidence.request };
+      return { status: reply.status, body: reply.json, request: reply.evidence?.request };
     },
     reestablishHistory,
     // The owner's ordinary request for a new grant, carried as far as the server takes it; the answer it ended on.
     issueAttempt: async () => {
       const reply = await authorizeResponse([detail]);
-      return { status: reply.status, body: reply.json, request: reply.evidence.request };
+      return { status: reply.status, body: reply.json, request: reply.evidence?.request };
     },
     ownerEnd: async (grants, dispositions) => {
       // An armed child-write fault is attached to the server's process just before this one request is sent.
@@ -1073,7 +1249,9 @@ function fixtureFor(
     // The same recovery, with the token endpoint's own reply to the exchange as the suite recorded it.
     recoverWithCapture: async (clientId, grants) => {
       const holder = recoveryClient("lifecycleDeployment.recover.client", clientId);
-      return await authorizeResponse([{ type: LIFECYCLE_RECOVERY_TYPE, grant_ids: [...grants] }], holder);
+      const reply = await authorizeResponse([{ type: LIFECYCLE_RECOVERY_TYPE, grant_ids: [...grants] }], holder);
+      // A reply the owner's page relayed has no token-route exchange of the kit's to capture.
+      return reply.evidence ? (reply as PdppResponse) : null;
     },
     // The owner's own review screens: the affected set and the grant list, or the decommission list.
     ownerReview: async (action, grantIds) => {
@@ -1104,6 +1282,7 @@ function fixtureFor(
     introspect: async (token) => await adapter.coLocatedIntrospect(token),
     ownerGet,
     ownerPost,
+    ...(accountDecommission() && { accountDecommission: accountDecommission() as NonNullable<ReturnType<typeof accountDecommission>> }),
   });
   const programmatic = vanaProgrammaticEndingHistory({
     baseUrl: process.baseUrl,

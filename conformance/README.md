@@ -103,6 +103,13 @@ the command offers the same review again. Pass the output directory to `run.sh -
 listed as attested, never as a pass, and changes no measured result. `--dry-run` signs with a throwaway key it deletes. The
 statement texts are in `statements/slots/`.
 
+A judged reading of the product's own words is also a statement. When a case cannot decide a rule from a product reply (for
+example whether the owner's delete notice states the stop-use duty), it reports "statement pending" and keeps the exact words
+it captured with their SHA-256. `sign-statements.sh` reads them from the run's joined report (`--report`), shows each text and
+the question asked of it, and signs one statement per text and question, carrying the digest. The statement closes the record as
+"attested" only for those exact words: if the product serves other words, the digest differs and the statement closes nothing.
+Nothing is read for you: with no joined report there are no reading statements to sign.
+
 The same review covers the "not offered" PICS answers as declaration items (`statements/declarations/`, made from the
 declaration table by `scripts/declaration-slots.mjs --table FILE`). A signed item says "Vana's Personal Server does not offer
 <feature> on this deployment" and lists the tests it closes as does-not-apply; it goes to `DIR/declarations.json`, apart

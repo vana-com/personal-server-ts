@@ -14,9 +14,17 @@ import {
 
 test("static evidence applies only to the packages tree it actually describes", () => {
   assert.ok(vanaInapplicableFor(INAPPLICABILITY_EVIDENCE_PACKAGES_TREE).length > 0);
+  const unheld = vanaStaticRows.filter(({ recordId }) => !HELD_BACK_ROW_IDS.includes(recordId));
+  // With an Account reading that holds, the rows are the module's, with the Account line naming the commit the run executed.
+  const reading = { commit: "a".repeat(40), holds: true };
   assert.deepEqual(
-    vanaInapplicableFor(INAPPLICABILITY_EVIDENCE_PACKAGES_TREE),
-    vanaStaticRows.filter(({ recordId }) => !HELD_BACK_ROW_IDS.includes(recordId))
+    vanaInapplicableFor(INAPPLICABILITY_EVIDENCE_PACKAGES_TREE, undefined, reading).map(({ recordId, evidence }) => [recordId, evidence.length]),
+    unheld.map(({ recordId, evidence }) => [recordId, evidence.length])
+  );
+  // Without one (no Account in front of the server) the same rows apply, minus the line that cites Account.
+  assert.deepEqual(
+    vanaInapplicableFor(INAPPLICABILITY_EVIDENCE_PACKAGES_TREE).map(({ recordId }) => recordId),
+    unheld.map(({ recordId }) => recordId)
   );
   for (const candidate of [undefined, "", INAPPLICABILITY_EVIDENCE_PACKAGES_TREE.slice(0, 9), "0".repeat(40)]) {
     assert.deepEqual(vanaInapplicableFor(candidate), []);
@@ -32,7 +40,8 @@ test("on another built tree only the rows the launcher read again on that exact 
     "held-back rows stay out even when listed"
   );
   assert.match(rows[0]?.evidence.at(-1)?.source ?? "", /packages tree dddddddddddd \(the build under assessment\)/);
-  assert.equal(rows[0]?.evidence.length, (vanaInapplicable.find(({ recordId }) => recordId === "AS-48a")?.evidence.length ?? 0) + 1);
+  // The module's lines, less the Account line (no Account reading was passed), plus the reading of the build.
+  assert.equal(rows[0]?.evidence.length, (vanaInapplicable.find(({ recordId }) => recordId === "AS-48a")?.evidence.length ?? 0));
   assert.deepEqual(vanaInapplicableFor(built, `${"e".repeat(40)} AS-48a`), [], "a reading of another tree does not count");
   assert.deepEqual(vanaInapplicableFor(built, `${built} `), []);
   assert.deepEqual(vanaInapplicableFor(built), []);
