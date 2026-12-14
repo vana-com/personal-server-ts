@@ -751,7 +751,9 @@ describe("AS items 25, 44 — RFC 7009 client revocation", () => {
         db: { prepare(s: string): { run(...a: unknown[]): void } };
       }
     ).db
-      .prepare("UPDATE pdpp_access_tokens SET family_id = NULL WHERE grant_id = ?")
+      .prepare(
+        "UPDATE pdpp_access_tokens SET family_id = NULL WHERE grant_id = ?",
+      )
       .run(grant.grant_id);
     expect(tokens.refresh({ refreshToken: issued.refresh_token! }).ok).toBe(
       false,

@@ -252,281 +252,283 @@ const pdppClientMetadataUrl = z.string().refine((value) => {
   }
 }, "Expected an HTTPS URL without credentials");
 
-export const ServerConfigSchema = z.object({
-  /**
-   * Where clients are served for authorization: the Account app's origin.
-   * Optional; when set, the PDPP authorization-server metadata names Account's
-   * authorize page and pushed-request endpoint. It must be HTTPS unless
-   * `allowLoopbackAccountUrl` is set.
-   */
-  accountUrl: accountOrigin.optional(),
-  /**
-   * Development and test only, off by default: lets `accountUrl` be a plain
-   * `http` origin on a loopback host (127.0.0.1, localhost, [::1]) for an
-   * Account run on the same machine. A production config leaves it unset and
-   * keeps a plain-http Account URL refused.
-   */
-  allowLoopbackAccountUrl: z.boolean().default(false),
-  server: z
-    .object({
-      port: z.number().int().min(1).max(65535).default(DEFAULTS.server.port),
-      origin: z.url().default(DEFAULTS.server.origin),
-    })
-    .default(DEFAULTS.server),
-  logging: z
-    .object({
-      level: z
-        .enum(["fatal", "error", "warn", "info", "debug"])
-        .default(DEFAULTS.logging.level),
-      pretty: z.boolean().default(DEFAULTS.logging.pretty),
-    })
-    .default(DEFAULTS.logging),
-  storage: z
-    .object({
-      backend: StorageBackend.default(DEFAULTS.storage.backend),
-      config: z
-        .object({
-          vana: VanaStorageConfigSchema.optional(),
-          gdrive: GdriveStorageConfigSchema.optional(),
-        })
-        .default({}),
-    })
-    .default(DEFAULTS.storage),
-  gateway: z
-    .object({
-      url: z.url().default(DEFAULTS.gateway.url),
-      chainId: z.number().int().positive().default(DEFAULTS.gateway.chainId),
-      contracts: z
-        .object({
-          dataRegistry: z
-            .string()
-            .startsWith("0x")
-            .default(DEFAULTS.gateway.contracts.dataRegistry),
-          dataPortabilityPermissions: z
-            .string()
-            .startsWith("0x")
-            .default(DEFAULTS.gateway.contracts.dataPortabilityPermissions),
-          dataPortabilityServer: z
-            .string()
-            .startsWith("0x")
-            .default(DEFAULTS.gateway.contracts.dataPortabilityServer),
-          dataPortabilityGrantees: z
-            .string()
-            .startsWith("0x")
-            .default(DEFAULTS.gateway.contracts.dataPortabilityGrantees),
-          dataPortabilityEscrow: z
-            .string()
-            .startsWith("0x")
-            .default(DEFAULTS.gateway.contracts.dataPortabilityEscrow),
-          feeRegistry: z
-            .string()
-            .startsWith("0x")
-            .default(DEFAULTS.gateway.contracts.feeRegistry),
-        })
-        .default(DEFAULTS.gateway.contracts),
-    })
-    .default(DEFAULTS.gateway),
-  devUi: z
-    .object({
-      enabled: z.boolean().default(DEFAULTS.devUi.enabled),
-    })
-    .default(DEFAULTS.devUi),
-  payment: z
-    .object({
-      enabled: z.boolean().default(DEFAULTS.payment.enabled),
-      ownAppAccountUrl: z.url().optional(),
-    })
-    .default(DEFAULTS.payment),
-  sync: z
-    .object({
-      enabled: z.boolean().default(DEFAULTS.sync.enabled),
-      lastProcessedTimestamp: z
-        .string()
-        .datetime()
-        .nullable()
-        .default(DEFAULTS.sync.lastProcessedTimestamp),
-    })
-    .default(DEFAULTS.sync),
-  streamSync: z
-    .object({
-      retireLegacy: z.boolean().default(DEFAULTS.streamSync.retireLegacy),
-      changeProbeMs: z
-        .number()
-        .int()
-        .min(0)
-        .default(DEFAULTS.streamSync.changeProbeMs),
-      changePush: z.boolean().default(DEFAULTS.streamSync.changePush),
-      progressiveFirstLoad: z
-        .boolean()
-        .default(DEFAULTS.streamSync.progressiveFirstLoad),
-    })
-    .default(DEFAULTS.streamSync),
-  replication: z
-    .object({
-      enabled: z.boolean().default(DEFAULTS.replication.enabled),
-    })
-    .default(DEFAULTS.replication),
-  tunnel: z
-    .object({
-      enabled: z.boolean().default(DEFAULTS.tunnel.enabled),
-      serverAddr: z.string().default(DEFAULTS.tunnel.serverAddr),
-      serverPort: z
-        .number()
-        .int()
-        .min(1)
-        .max(65535)
-        .default(DEFAULTS.tunnel.serverPort),
-      /**
-       * A preinstalled frpc executable to run instead of downloading one
-       * into the storage root. A host that ships inside a signed, notarized
-       * bundle (the Desktop app) sets this so the tunnel client carries the
-       * same signature as everything else it runs; an ad-hoc binary fetched
-       * into the user's home directory is what endpoint security flags.
-       * Absent = download and manage the binary as before.
-       */
-      binaryPath: z.string().min(1).optional(),
-    })
-    .default(DEFAULTS.tunnel),
-  inference: z
-    .object({
-      baseUrl: z.url().default(DEFAULTS.inference.baseUrl),
-      model: z.string().min(1).default(DEFAULTS.inference.model),
-      e2ee: z.boolean().default(DEFAULTS.inference.e2ee),
-      maxSourceItems: z
-        .number()
-        .int()
-        .min(1)
-        .max(10_000)
-        .default(DEFAULTS.inference.maxSourceItems),
-      recomputeDebounceMs: z
-        .number()
-        .int()
-        .min(0)
-        .max(3_600_000)
-        .default(DEFAULTS.inference.recomputeDebounceMs),
-    })
-    .default(DEFAULTS.inference),
-  pdpp: z
-    .object({
-      enabled: z.boolean().default(DEFAULTS.pdpp.enabled),
-      protocolProfile: z
-        .enum(["current", "candidate-0.1.0"])
-        .default(DEFAULTS.pdpp.protocolProfile),
-      // No trust-all switch by design. A declaration is trusted because an
-      // operator retained this exact document, not because it was reachable.
-      declarationPaths: z
-        .array(
-          z.union([
-            z.string().min(1),
+export const ServerConfigSchema = z
+  .object({
+    /**
+     * Where clients are served for authorization: the Account app's origin.
+     * Optional; when set, the PDPP authorization-server metadata names Account's
+     * authorize page and pushed-request endpoint. It must be HTTPS unless
+     * `allowLoopbackAccountUrl` is set.
+     */
+    accountUrl: accountOrigin.optional(),
+    /**
+     * Development and test only, off by default: lets `accountUrl` be a plain
+     * `http` origin on a loopback host (127.0.0.1, localhost, [::1]) for an
+     * Account run on the same machine. A production config leaves it unset and
+     * keeps a plain-http Account URL refused.
+     */
+    allowLoopbackAccountUrl: z.boolean().default(false),
+    server: z
+      .object({
+        port: z.number().int().min(1).max(65535).default(DEFAULTS.server.port),
+        origin: z.url().default(DEFAULTS.server.origin),
+      })
+      .default(DEFAULTS.server),
+    logging: z
+      .object({
+        level: z
+          .enum(["fatal", "error", "warn", "info", "debug"])
+          .default(DEFAULTS.logging.level),
+        pretty: z.boolean().default(DEFAULTS.logging.pretty),
+      })
+      .default(DEFAULTS.logging),
+    storage: z
+      .object({
+        backend: StorageBackend.default(DEFAULTS.storage.backend),
+        config: z
+          .object({
+            vana: VanaStorageConfigSchema.optional(),
+            gdrive: GdriveStorageConfigSchema.optional(),
+          })
+          .default({}),
+      })
+      .default(DEFAULTS.storage),
+    gateway: z
+      .object({
+        url: z.url().default(DEFAULTS.gateway.url),
+        chainId: z.number().int().positive().default(DEFAULTS.gateway.chainId),
+        contracts: z
+          .object({
+            dataRegistry: z
+              .string()
+              .startsWith("0x")
+              .default(DEFAULTS.gateway.contracts.dataRegistry),
+            dataPortabilityPermissions: z
+              .string()
+              .startsWith("0x")
+              .default(DEFAULTS.gateway.contracts.dataPortabilityPermissions),
+            dataPortabilityServer: z
+              .string()
+              .startsWith("0x")
+              .default(DEFAULTS.gateway.contracts.dataPortabilityServer),
+            dataPortabilityGrantees: z
+              .string()
+              .startsWith("0x")
+              .default(DEFAULTS.gateway.contracts.dataPortabilityGrantees),
+            dataPortabilityEscrow: z
+              .string()
+              .startsWith("0x")
+              .default(DEFAULTS.gateway.contracts.dataPortabilityEscrow),
+            feeRegistry: z
+              .string()
+              .startsWith("0x")
+              .default(DEFAULTS.gateway.contracts.feeRegistry),
+          })
+          .default(DEFAULTS.gateway.contracts),
+      })
+      .default(DEFAULTS.gateway),
+    devUi: z
+      .object({
+        enabled: z.boolean().default(DEFAULTS.devUi.enabled),
+      })
+      .default(DEFAULTS.devUi),
+    payment: z
+      .object({
+        enabled: z.boolean().default(DEFAULTS.payment.enabled),
+        ownAppAccountUrl: z.url().optional(),
+      })
+      .default(DEFAULTS.payment),
+    sync: z
+      .object({
+        enabled: z.boolean().default(DEFAULTS.sync.enabled),
+        lastProcessedTimestamp: z
+          .string()
+          .datetime()
+          .nullable()
+          .default(DEFAULTS.sync.lastProcessedTimestamp),
+      })
+      .default(DEFAULTS.sync),
+    streamSync: z
+      .object({
+        retireLegacy: z.boolean().default(DEFAULTS.streamSync.retireLegacy),
+        changeProbeMs: z
+          .number()
+          .int()
+          .min(0)
+          .default(DEFAULTS.streamSync.changeProbeMs),
+        changePush: z.boolean().default(DEFAULTS.streamSync.changePush),
+        progressiveFirstLoad: z
+          .boolean()
+          .default(DEFAULTS.streamSync.progressiveFirstLoad),
+      })
+      .default(DEFAULTS.streamSync),
+    replication: z
+      .object({
+        enabled: z.boolean().default(DEFAULTS.replication.enabled),
+      })
+      .default(DEFAULTS.replication),
+    tunnel: z
+      .object({
+        enabled: z.boolean().default(DEFAULTS.tunnel.enabled),
+        serverAddr: z.string().default(DEFAULTS.tunnel.serverAddr),
+        serverPort: z
+          .number()
+          .int()
+          .min(1)
+          .max(65535)
+          .default(DEFAULTS.tunnel.serverPort),
+        /**
+         * A preinstalled frpc executable to run instead of downloading one
+         * into the storage root. A host that ships inside a signed, notarized
+         * bundle (the Desktop app) sets this so the tunnel client carries the
+         * same signature as everything else it runs; an ad-hoc binary fetched
+         * into the user's home directory is what endpoint security flags.
+         * Absent = download and manage the binary as before.
+         */
+        binaryPath: z.string().min(1).optional(),
+      })
+      .default(DEFAULTS.tunnel),
+    inference: z
+      .object({
+        baseUrl: z.url().default(DEFAULTS.inference.baseUrl),
+        model: z.string().min(1).default(DEFAULTS.inference.model),
+        e2ee: z.boolean().default(DEFAULTS.inference.e2ee),
+        maxSourceItems: z
+          .number()
+          .int()
+          .min(1)
+          .max(10_000)
+          .default(DEFAULTS.inference.maxSourceItems),
+        recomputeDebounceMs: z
+          .number()
+          .int()
+          .min(0)
+          .max(3_600_000)
+          .default(DEFAULTS.inference.recomputeDebounceMs),
+      })
+      .default(DEFAULTS.inference),
+    pdpp: z
+      .object({
+        enabled: z.boolean().default(DEFAULTS.pdpp.enabled),
+        protocolProfile: z
+          .enum(["current", "candidate-0.1.0"])
+          .default(DEFAULTS.pdpp.protocolProfile),
+        // No trust-all switch by design. A declaration is trusted because an
+        // operator retained this exact document, not because it was reachable.
+        declarationPaths: z
+          .array(
+            z.union([
+              z.string().min(1),
+              z.object({
+                path: z.string().min(1),
+                sha256: z
+                  .string()
+                  .regex(/^[0-9a-f]{64}$/, "lowercase hex sha256"),
+              }),
+            ]),
+          )
+          .default(DEFAULTS.pdpp.declarationPaths),
+        methods: z
+          .array(
             z.object({
-              path: z.string().min(1),
-              sha256: z
+              method_id: z.string().min(1),
+              declaration_path: z.string().min(1),
+              manifest_path: z.string().min(1).optional(),
+              manifest_sha256: z
                 .string()
-                .regex(/^[0-9a-f]{64}$/, "lowercase hex sha256"),
+                .regex(/^[0-9a-f]{64}$/, "lowercase hex sha256")
+                .optional(),
             }),
-          ]),
-        )
-        .default(DEFAULTS.pdpp.declarationPaths),
-      methods: z
-        .array(
-          z.object({
-            method_id: z.string().min(1),
-            declaration_path: z.string().min(1),
-            manifest_path: z.string().min(1).optional(),
-            manifest_sha256: z
-              .string()
-              .regex(/^[0-9a-f]{64}$/, "lowercase hex sha256")
-              .optional(),
-          }),
-        )
-        .default(DEFAULTS.pdpp.methods),
-      // Methods the host runs only at the owner's explicit opt-in, beside
-      // the source's legacy collector: they do not take a legacy scope over
-      // from the owner's legacy file (see `LegacyScopeView`). A boot policy
-      // of its own: it applies whether or not a listed method is configured
-      // or PDPP is enabled, so rows a method already wrote stay gated.
-      optInMethods: z
-        .array(z.string().min(1))
-        .default(DEFAULTS.pdpp.optInMethods),
-      connectionMethods: z
-        .array(
-          z.object({
-            source_id: z.string().url(),
-            method_id: z.string().min(1),
-          }),
-        )
-        .default(DEFAULTS.pdpp.connectionMethods),
-      requirePkce: z.boolean().default(DEFAULTS.pdpp.requirePkce),
-      // Keep a meaningful minimum and cap a single token at one day.
-      // The issuer separately clamps it to an earlier grant expiry.
-      accessTokenTtlSeconds: z
-        .number()
-        .int("Access token lifetime must be a whole number of seconds")
-        .min(60, "Access token lifetime must be at least 60 seconds")
-        .max(86_400, "Access token lifetime must be at most 86400 seconds")
-        .default(DEFAULTS.pdpp.accessTokenTtlSeconds),
-      clients: z
-        .array(
-          z.object({
-            clientId: z.string().min(1),
-            // Absolute URIs only; the AS additionally enforces https (or
-            // loopback http) and exact matching at request time.
-            redirectUris: z.array(z.string().min(1)).min(1),
-            // RFC 7591 display metadata recorded by the operator, never by a request.
-            client_name: z.string().trim().min(1).optional(),
-            client_uri: pdppClientMetadataUrl.optional(),
-            logo_uri: pdppClientMetadataUrl.optional(),
-            app_approved: z.boolean().optional(),
-            // Bounded well under the Date range limit (~±8.64e15ms, itself
-            // below Number.MAX_SAFE_INTEGER) so
-            // `Date.now() + grantLifetimeSeconds * 1000` can never overflow
-            // into an invalid or wrapped instant. 100 years is generous for
-            // an operator policy and nowhere near that limit.
-            grantLifetimeSeconds: z
-              .number()
-              .int()
-              .positive()
-              .max(100 * 365 * 24 * 60 * 60)
-              .optional(),
-            clientSecret: z.string().min(1).optional(),
-            granteeAddress: z
-              .string()
-              .regex(/^0x[0-9a-fA-F]{40}$/)
-              .optional(),
-          }),
-        )
-        .default(DEFAULTS.pdpp.clients),
-      chainGrants: z
-        .object({
-          enabled: z.boolean().default(false),
-          allowDisableWithRegistrations: z.boolean().default(false),
-        })
-        .default(DEFAULTS.pdpp.chainGrants),
-      // Local admission policy for URL-hosted clients (AS item 50). Empty
-      // (the default) admits any valid client ID metadata document served
-      // over HTTPS from a public address. Non-empty admits only these hosts;
-      // others are denied by policy (`unauthorized_client`) without a fetch.
-      // A static registration in `clients` remains first choice and is always
-      // checked before this path runs.
-      urlHostedClientHosts: z
-        .array(z.string().min(1))
-        .default(DEFAULTS.pdpp.urlHostedClientHosts),
-    })
-    .default(DEFAULTS.pdpp),
-}).superRefine((config, ctx) => {
-  if (
-    config.accountUrl !== undefined &&
-    new URL(config.accountUrl).protocol === "http:" &&
-    !config.allowLoopbackAccountUrl
-  ) {
-    ctx.addIssue({
-      code: "custom",
-      path: ["accountUrl"],
-      message:
-        "must be a bare HTTPS origin (a loopback http origin needs allowLoopbackAccountUrl)",
-    });
-  }
-});
+          )
+          .default(DEFAULTS.pdpp.methods),
+        // Methods the host runs only at the owner's explicit opt-in, beside
+        // the source's legacy collector: they do not take a legacy scope over
+        // from the owner's legacy file (see `LegacyScopeView`). A boot policy
+        // of its own: it applies whether or not a listed method is configured
+        // or PDPP is enabled, so rows a method already wrote stay gated.
+        optInMethods: z
+          .array(z.string().min(1))
+          .default(DEFAULTS.pdpp.optInMethods),
+        connectionMethods: z
+          .array(
+            z.object({
+              source_id: z.string().url(),
+              method_id: z.string().min(1),
+            }),
+          )
+          .default(DEFAULTS.pdpp.connectionMethods),
+        requirePkce: z.boolean().default(DEFAULTS.pdpp.requirePkce),
+        // Keep a meaningful minimum and cap a single token at one day.
+        // The issuer separately clamps it to an earlier grant expiry.
+        accessTokenTtlSeconds: z
+          .number()
+          .int("Access token lifetime must be a whole number of seconds")
+          .min(60, "Access token lifetime must be at least 60 seconds")
+          .max(86_400, "Access token lifetime must be at most 86400 seconds")
+          .default(DEFAULTS.pdpp.accessTokenTtlSeconds),
+        clients: z
+          .array(
+            z.object({
+              clientId: z.string().min(1),
+              // Absolute URIs only; the AS additionally enforces https (or
+              // loopback http) and exact matching at request time.
+              redirectUris: z.array(z.string().min(1)).min(1),
+              // RFC 7591 display metadata recorded by the operator, never by a request.
+              client_name: z.string().trim().min(1).optional(),
+              client_uri: pdppClientMetadataUrl.optional(),
+              logo_uri: pdppClientMetadataUrl.optional(),
+              app_approved: z.boolean().optional(),
+              // Bounded well under the Date range limit (~±8.64e15ms, itself
+              // below Number.MAX_SAFE_INTEGER) so
+              // `Date.now() + grantLifetimeSeconds * 1000` can never overflow
+              // into an invalid or wrapped instant. 100 years is generous for
+              // an operator policy and nowhere near that limit.
+              grantLifetimeSeconds: z
+                .number()
+                .int()
+                .positive()
+                .max(100 * 365 * 24 * 60 * 60)
+                .optional(),
+              clientSecret: z.string().min(1).optional(),
+              granteeAddress: z
+                .string()
+                .regex(/^0x[0-9a-fA-F]{40}$/)
+                .optional(),
+            }),
+          )
+          .default(DEFAULTS.pdpp.clients),
+        chainGrants: z
+          .object({
+            enabled: z.boolean().default(false),
+            allowDisableWithRegistrations: z.boolean().default(false),
+          })
+          .default(DEFAULTS.pdpp.chainGrants),
+        // Local admission policy for URL-hosted clients (AS item 50). Empty
+        // (the default) admits any valid client ID metadata document served
+        // over HTTPS from a public address. Non-empty admits only these hosts;
+        // others are denied by policy (`unauthorized_client`) without a fetch.
+        // A static registration in `clients` remains first choice and is always
+        // checked before this path runs.
+        urlHostedClientHosts: z
+          .array(z.string().min(1))
+          .default(DEFAULTS.pdpp.urlHostedClientHosts),
+      })
+      .default(DEFAULTS.pdpp),
+  })
+  .superRefine((config, ctx) => {
+    if (
+      config.accountUrl !== undefined &&
+      new URL(config.accountUrl).protocol === "http:" &&
+      !config.allowLoopbackAccountUrl
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["accountUrl"],
+        message:
+          "must be a bare HTTPS origin (a loopback http origin needs allowLoopbackAccountUrl)",
+      });
+    }
+  });
 
 export type ServerConfig = z.infer<typeof ServerConfigSchema>;
 export type LoggingConfig = ServerConfig["logging"];

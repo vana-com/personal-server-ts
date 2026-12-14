@@ -107,12 +107,15 @@ describe("a source-level view naming fields only some streams have", () => {
   it.each([
     ["tracks", ["id", "title"]],
     ["notes", ["id", "body"]],
-  ])("owner metadata lists it on %s as that stream's own fields", (stream, want) => {
-    const metadata = toStreamDeclarations(snapshot).find(
-      (s) => s.name === stream,
-    );
-    expect(metadata?.views).toEqual([{ id: "summary", fields: want }]);
-  });
+  ])(
+    "owner metadata lists it on %s as that stream's own fields",
+    (stream, want) => {
+      const metadata = toStreamDeclarations(snapshot).find(
+        (s) => s.name === stream,
+      );
+      expect(metadata?.views).toEqual([{ id: "summary", fields: want }]);
+    },
+  );
 
   it("owner metadata leaves it off a stream that has none of its fields", () => {
     const only = admit([{ id: "narrow", fields: ["title"] }]);
@@ -123,13 +126,16 @@ describe("a source-level view naming fields only some streams have", () => {
   it.each([
     ["tracks", ["id", "title"]],
     ["notes", ["id", "body"]],
-  ])("an owner token reading %s with view=summary gets that stream's fields", (stream, want) => {
-    const metadata = toStreamDeclarations(snapshot).find(
-      (s) => s.name === stream,
-    );
-    const fields = ownerViewFields(metadata, "summary");
-    expect([...(fields ?? [])].sort()).toEqual([...want].sort());
-  });
+  ])(
+    "an owner token reading %s with view=summary gets that stream's fields",
+    (stream, want) => {
+      const metadata = toStreamDeclarations(snapshot).find(
+        (s) => s.name === stream,
+      );
+      const fields = ownerViewFields(metadata, "summary");
+      expect([...(fields ?? [])].sort()).toEqual([...want].sort());
+    },
+  );
 });
 
 describe("a source-level view naming a field no stream declares", () => {
@@ -153,14 +159,19 @@ describe("request validation of a source-level view on one stream", () => {
     ["tracks", ["id", "title"]],
     ["notes", ["id", "body"]],
     ["tags", ["id"]],
-  ])("accepts the shared view on %s and resolves it to that stream's fields", (stream, want) => {
-    const request_ = request(stream);
-    expect(validateSelectionRequest(request_, snapshot)).toEqual({ ok: true });
-    const result = resolveSelection(request_, snapshot, inventory);
-    expect(result.ok).toBe(true);
-    if (!result.ok) return;
-    expect([...result.streams[0].fields].sort()).toEqual([...want].sort());
-  });
+  ])(
+    "accepts the shared view on %s and resolves it to that stream's fields",
+    (stream, want) => {
+      const request_ = request(stream);
+      expect(validateSelectionRequest(request_, snapshot)).toEqual({
+        ok: true,
+      });
+      const result = resolveSelection(request_, snapshot, inventory);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect([...result.streams[0].fields].sort()).toEqual([...want].sort());
+    },
+  );
 
   it("refuses it, as an unknown view, on a stream that has none of its fields", () => {
     // Owner metadata lists no such view for the stream, so the client cannot
@@ -169,7 +180,9 @@ describe("request validation of a source-level view on one stream", () => {
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.failure.code).toBe("unknown_view");
-    expect(result.failure.message).toContain("names no field of stream 'audit'");
+    expect(result.failure.message).toContain(
+      "names no field of stream 'audit'",
+    );
   });
 
   it("still refuses a view name the source does not define", () => {
@@ -198,7 +211,9 @@ describe("request validation of a source-level view on one stream", () => {
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.failure.code).toBe("unknown_field");
-    expect(result.failure.message).toContain("absent from stream 'notes': title");
+    expect(result.failure.message).toContain(
+      "absent from stream 'notes': title",
+    );
   });
 
   it("still refuses a retained source-level view naming a field no stream declares", () => {

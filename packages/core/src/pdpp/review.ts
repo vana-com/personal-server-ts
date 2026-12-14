@@ -606,9 +606,10 @@ export function buildConsentReview(
             s.time_constraint && {
               consent_time_content_may_exceed:
                 declared?.consent_time_content_may_exceed === true,
-              ...(declared && timeFieldAllowsNull(declared) && {
-                consent_time_nullable: true,
-              }),
+              ...(declared &&
+                timeFieldAllowsNull(declared) && {
+                  consent_time_nullable: true,
+                }),
             }),
           ...(s.resources && { resources: s.resources }),
           ...(asked && {

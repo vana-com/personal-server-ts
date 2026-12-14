@@ -204,7 +204,8 @@ export function recordQueryChildren(recordQuery: RecordQuery): ChildRecords {
         cursor,
         limit: 100,
       });
-      for (const stored of page.records) rows.push(localRecord(instance, stored));
+      for (const stored of page.records)
+        rows.push(localRecord(instance, stored));
       cursor = page.nextCursor ?? undefined;
     } while (cursor !== undefined);
     return rows;

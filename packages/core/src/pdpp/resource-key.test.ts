@@ -83,17 +83,11 @@ describe("noncanonical resources refused by both gates", () => {
     expect(result.ok).toBe(false);
   });
   it.each(noncanonical)("%s: selection parser", (_name, raw) => {
-    const result = validateSelectionRequest(
-      selectionRequest(raw),
-      snapshot,
-    );
+    const result = validateSelectionRequest(selectionRequest(raw), snapshot);
     expect(result.ok).toBe(false);
   });
   it("the selection parser still accepts the canonical key", () => {
-    const result = validateSelectionRequest(
-      selectionRequest(CANON),
-      snapshot,
-    );
+    const result = validateSelectionRequest(selectionRequest(CANON), snapshot);
     expect(result.ok).toBe(true);
   });
 });

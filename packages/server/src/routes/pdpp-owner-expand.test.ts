@@ -86,7 +86,10 @@ function recordQuery(): RecordQuery {
   return {
     async listRecords({ connectionId, stream }) {
       return {
-        records: connectionId === "inst_1" ? (rows[stream] ?? []).map((r) => stored(stream, r)) : [],
+        records:
+          connectionId === "inst_1"
+            ? (rows[stream] ?? []).map((r) => stored(stream, r))
+            : [],
         nextCursor: null,
       };
     },
@@ -142,9 +145,9 @@ describe("owner expand[]", () => {
     expect(c1.expanded.messages.data[0].object).toBe("record");
     expect(c1.expanded.messages.data[0].stream).toBe("messages");
     const c2 = body.data.find((r: { id: string }) => r.id === "c2");
-    expect(c2.expanded.messages.data.map((r: { id: string }) => r.id)).toEqual(
-      ["mx"],
-    );
+    expect(c2.expanded.messages.data.map((r: { id: string }) => r.id)).toEqual([
+      "mx",
+    ]);
     expect(c2.expanded.messages.has_more).toBe(false);
   });
 
@@ -154,9 +157,9 @@ describe("owner expand[]", () => {
     );
     expect(res.status).toBe(200);
     const body = await res.json();
-    expect(body.expanded.messages.data.map((r: { id: string }) => r.id)).toEqual(
-      ["m4", "m1", "m2"],
-    );
+    expect(
+      body.expanded.messages.data.map((r: { id: string }) => r.id),
+    ).toEqual(["m4", "m1", "m2"]);
     expect(body.expanded.messages.has_more).toBe(true);
   });
 
@@ -245,7 +248,11 @@ describe("owner expand[]", () => {
 // retryable STREAM_READ_UNAVAILABLE.
 function legacyApp() {
   const store = createMemoryRecordStore();
-  const seed = (instance: string, stream: string, data: Record<string, unknown>) => ({
+  const seed = (
+    instance: string,
+    stream: string,
+    data: Record<string, unknown>,
+  ) => ({
     instance,
     stream,
     key: String(data.id),
@@ -289,13 +296,16 @@ describe("owner expand[] on the legacy reader", () => {
     const res = await getLegacy("/streams/conversations");
     expect(res.status).toBe(200);
     const body = await res.json();
-    expect(
-      body.query.expand.map((e: { name: string }) => e.name),
-    ).toEqual(["messages", "owner"]);
+    expect(body.query.expand.map((e: { name: string }) => e.name)).toEqual([
+      "messages",
+      "owner",
+    ]);
   });
 
   it("serves a declared has_many on a list, in the same shape and order", async () => {
-    const res = await getLegacy("/streams/conversations/records?expand[]=messages");
+    const res = await getLegacy(
+      "/streams/conversations/records?expand[]=messages",
+    );
     expect(res.status).toBe(200);
     const body = await res.json();
     const c1 = body.data.find((r: { id: string }) => r.id === "c1");
@@ -321,9 +331,9 @@ describe("owner expand[] on the legacy reader", () => {
     );
     expect(res.status).toBe(200);
     const body = await res.json();
-    expect(body.expanded.messages.data.map((r: { id: string }) => r.id)).toEqual(
-      ["m4", "m1", "m2"],
-    );
+    expect(
+      body.expanded.messages.data.map((r: { id: string }) => r.id),
+    ).toEqual(["m4", "m1", "m2"]);
     expect(body.expanded.messages.has_more).toBe(true);
   });
 

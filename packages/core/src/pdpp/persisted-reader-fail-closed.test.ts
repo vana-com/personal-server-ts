@@ -481,7 +481,10 @@ describe("legacy:AS-21/upgrade-requires-fresh-consent-for-unlinked-family", () =
     const rotated = tokens.refresh({ refreshToken: first.refreshToken });
     if (!rotated.ok) throw new Error("setup: refresh failed");
     const bearers = [first.accessToken, rotated.issued.access_token];
-    const refreshTokens = [first.refreshToken, rotated.issued.refresh_token as string];
+    const refreshTokens = [
+      first.refreshToken,
+      rotated.issued.refresh_token as string,
+    ];
     // As an older writer left the family: no access token names it.
     directWrite("UPDATE pdpp_access_tokens SET family_id = NULL");
     for (const bearer of bearers) {
@@ -496,7 +499,9 @@ describe("legacy:AS-21/upgrade-requires-fresh-consent-for-unlinked-family", () =
     // A new authorization (fresh consent and code redemption) is the only path to a usable token.
     const fresh = issue();
     expect(tokens.resolveToken(fresh.accessToken).active).toBe(true);
-    expect(tokens.introspect(fresh.accessToken)).toMatchObject({ active: true });
+    expect(tokens.introspect(fresh.accessToken)).toMatchObject({
+      active: true,
+    });
     expect(tokens.refresh({ refreshToken: fresh.refreshToken }).ok).toBe(true);
   });
 

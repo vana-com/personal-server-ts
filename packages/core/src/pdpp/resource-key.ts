@@ -20,7 +20,8 @@ export type ResourceKeyParse =
 const LEADING_JSON_WHITESPACE_THEN_BRACKET = /^[ \t\n\r]*\[/;
 
 export function parseResourceKey(raw: string): ResourceKeyParse {
-  if (!LEADING_JSON_WHITESPACE_THEN_BRACKET.test(raw)) return { kind: "simple" };
+  if (!LEADING_JSON_WHITESPACE_THEN_BRACKET.test(raw))
+    return { kind: "simple" };
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
