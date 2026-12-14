@@ -719,6 +719,11 @@ export function pdppAsMetadataHandler(
         // are public clients, so an intercepted code without a verifier is
         // redeemable by whoever intercepted it.
         code_challenge_methods_supported: ["S256"],
+        // spec-core L1075: an AS that supports `ui_locales` SHOULD publish
+        // the languages of its user interface. The consent surface the owner
+        // reads (Account) is English only; the declaration's own language
+        // maps are chosen by the priority list, not by this list.
+        ui_locales_supported: ["en"],
       },
       200,
       NO_STORE,
