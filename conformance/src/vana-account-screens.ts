@@ -89,15 +89,20 @@ export function compareDecommissionScreen(page: DecommissionPage, served: unknow
 const REVIEW = (source: string) => `pdpp-decommission-review-${source}`;
 const GRANT_PREFIX = "pdpp-decommission-grant-";
 
-/** Read the decommission review on Account's "Apps with access to your data" screen. */
-export async function readDecommissionPage(screen: ScreenPage, sourceId: string): Promise<{ page: DecommissionPage; text: string; differences: string[] }> {
-  const differences: string[] = [];
+/** Open the owner's grants for one source on Account's "Apps with access to your data" screen (adding the source if it is not listed). */
+export async function openGrantsList(screen: ScreenPage, sourceId: string): Promise<void> {
   if (!(await screen.waitFor(`pdpp-grants-source-${sourceId}`, 30_000))) {
     await screen.fill("pdpp-grants-add-source", sourceId);
     await screen.click("pdpp-grants-add-source-submit");
   }
   await screen.click(`pdpp-grants-show-${sourceId}`);
   if (!(await screen.waitFor(`pdpp-grants-list-${sourceId}`, 60_000))) throw stop.control("account-screen.grants", `Account's grants screen for ${sourceId} did not list the owner's grants`);
+}
+
+/** Read the decommission review on Account's "Apps with access to your data" screen. */
+export async function readDecommissionPage(screen: ScreenPage, sourceId: string): Promise<{ page: DecommissionPage; text: string; differences: string[] }> {
+  const differences: string[] = [];
+  await openGrantsList(screen, sourceId);
   await screen.click(`pdpp-decommission-show-${sourceId}`);
   if (!(await screen.waitFor(REVIEW(sourceId), 30_000))) {
     throw stop.control("account-screen.decommission", `Account's decommission review for ${sourceId} did not appear (${(await screen.text(`pdpp-decommission-failed-${sourceId}`)) ?? "no message"})`);

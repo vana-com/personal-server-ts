@@ -90,6 +90,7 @@ function fakeScreen(table: Record<string, string | null>, ids: string[]): Screen
     click: async (id) => void clicks.push(id),
     count: async (id) => (table[id] === undefined ? 0 : 1),
     fill: async () => undefined,
+    lines: async () => null,
     prefixed: async () => ids.map((id) => ({ id: `pdpp-decommission-grant-${id}`, text: "" })),
     text: async (id) => table[id] ?? null,
     waitFor: async (id) => id in table || id === "pdpp-end-grants-list",

@@ -7,8 +7,14 @@
 // and the token family's `observeOwnerErasureConfirmation` (what the owner sees after choosing delete). Both only
 // read what the server answers; the choice itself is the kit's existing owner ending (POST /pdpp/v1/revoke).
 // Nothing here writes the text the owner sees, and a reply the server does not give leaves the member returning null.
+//
+// In the Account entry (the owner reads Account's screens, not the server's JSON) the choice and the receipt view are read
+// on Account's screen (vana-account-owner-screens.ts); the server's reply is read beside it to say which grant, which app
+// and which source the screen is read for, and for the statements the signed readings are bound to.
 
-import { ProductAnswer } from "@pdpp/conformance-suite";
+import { ProductAnswer, stop } from "@pdpp/conformance-suite";
+import { compareEndDialog, endDialogOnAccount, erasureOnAccount, instantOf } from "./vana-account-owner-screens.ts";
+import { inAccountEntry } from "./vana-account-routes.ts";
 
 type Json = Record<string, unknown>;
 const object = (value: unknown): Json =>
@@ -28,9 +34,9 @@ export interface OwnerEndingRoutes {
 }
 
 /** One GET with the owner's token for each source until the server serves the grant (it answers another source's grant 403 or 404). */
-async function ownerRead(routes: OwnerEndingRoutes, path: string, name: string) {
+async function ownerRead(routes: OwnerEndingRoutes, path: string, name: string, only?: string) {
   let last: { status: number; body: unknown } = { status: 0, body: undefined };
-  for (const sourceId of routes.sources()) {
+  for (const sourceId of only === undefined ? routes.sources() : [only]) {
     // biome-ignore lint/performance/noAwaitInLoops: the next source is tried only when this one's token is not served
     const owner = await routes.ownerFor(sourceId);
     const response = await routes.http(`${routes.baseUrl}${path}`, { headers: { authorization: `Bearer ${owner}` } });
@@ -71,18 +77,49 @@ export function vanaNarrowing(routes: OwnerEndingRoutes) {
     if (keep.length === 0 || remove.length === 0) {
       return null;
     }
+    const onScreen = inAccountEntry() ? await narrowingOnScreen(routes, answer, grantId) : undefined;
     return {
-      keep,
-      delete: remove,
+      // On Account's screen, an option the owner is not shown has no statement: the review then does not offer it.
+      keep: onScreen && !onScreen.keep ? "" : keep,
+      delete: onScreen && !onScreen.delete ? "" : remove,
       // The read state this view states for the grant (the server's `read_state`), so the case need not observe it twice.
       readState: typeof entry.read_state === "string" ? entry.read_state : null,
-      preselected: (entry.preselected === "keep" || entry.preselected === "delete" ? entry.preselected : null) as
-        | "keep"
-        | "delete"
-        | null,
+      // What the owner is shown is what is checked on the screen; the server's own `preselected` is not the owner's view.
+      preselected: (onScreen
+        ? onScreen.preselected
+        : entry.preselected === "keep" || entry.preselected === "delete"
+          ? entry.preselected
+          : null) as "keep" | "delete" | null,
       // The ending uses the token of the source whose owner route served this grant's review (a 200 on this read).
       finish: (disposition: "keep" | "delete") => routes.end(grantId, disposition, answer.source),
     };
+  };
+}
+
+/**
+ * The same review on Account's end-access choice for the app the grant belongs to: which options the owner is shown for
+ * the grant and which, if any, is already chosen. A screen that differs from the server's review in anything else (the
+ * grants, the effect, the statements' numbers) ends the case as "not run" naming the difference.
+ */
+async function narrowingOnScreen(
+  routes: OwnerEndingRoutes,
+  answer: { readonly body: unknown; readonly source: string },
+  grantId: string
+): Promise<{ keep: boolean; delete: boolean; preselected: "keep" | "delete" | null }> {
+  // Which app the grant belongs to: the owner's grant list names it. The screen's "End access" is the app's.
+  const listing = await ownerRead(routes, "/pdpp/v1/grants", "ownerReview", answer.source);
+  const row = object((Array.isArray(object(listing.body).grants) ? (object(listing.body).grants as unknown[]) : []).find((grant) => object(grant).grant_id === grantId));
+  const clientId = typeof row.client_id === "string" ? row.client_id : undefined;
+  if (clientId === undefined) throw stop.fixture("owner-narrowing-review", `The owner's grant list names no app for grant ${grantId}, so Account's "End access" for it cannot be opened.`);
+  const dialog = await endDialogOnAccount(routes.baseUrl, answer.source, { clientId, grantId });
+  const row2 = dialog.rows.get(grantId);
+  if (!dialog.opened || !row2) return { keep: false, delete: false, preselected: null };
+  const found = compareEndDialog(dialog, answer.body, [grantId], false);
+  if (found.length > 0) throw stop.control("account-screen.end-access", `Account's end-access choice differs from the server's review for grant ${grantId}: ${found.join("; ")}`);
+  return {
+    keep: row2.keepChecked !== null && (row2.keepLines?.length ?? 0) > 0,
+    delete: row2.deleteChecked !== null && (row2.deleteLines?.length ?? 0) > 0,
+    preselected: row2.keepChecked ? "keep" : row2.deleteChecked ? "delete" : null,
   };
 }
 
@@ -116,6 +153,7 @@ export function vanaErasureConfirmation(routes: OwnerEndingRoutes) {
  */
 export function vanaOwnerReceiptView(routes: OwnerEndingRoutes) {
   return async (grantId: string) => {
+    if (inAccountEntry()) return await receiptOnScreen(routes, grantId);
     const answer = await ownerRead(routes, "/pdpp/v1/grants", "ownerReview");
     const grants = Array.isArray(object(answer.body).grants) ? (object(answer.body).grants as unknown[]) : [];
     const erasure = object(object(object(grants.find((grant) => object(grant).grant_id === grantId)).lifecycle).erasure);
@@ -135,4 +173,40 @@ export function vanaOwnerReceiptView(routes: OwnerEndingRoutes) {
       ...(deletionDate !== undefined && { deletionDate }),
     };
   };
+}
+
+/**
+ * The receipt stage on Account's grants screen: the stage the screen lists deepest for the grant's erasure request, a
+ * receipt time only when the screen lists "receipt reported", a deletion date only when the screen states one. The screen
+ * gives days; a case that compares an instant is given the server's instant when it falls on the day the screen states
+ * (the server's grant list is read for that instant alone, never for whether a receipt or a date is shown).
+ */
+async function receiptOnScreen(routes: OwnerEndingRoutes, grantId: string) {
+  const seen = await erasureOnAccount(routes.baseUrl, routes.sources(), grantId);
+  if (!seen.row || seen.stage === null) return null;
+  const served = await servedInstants(routes, grantId);
+  const receiptDay = seen.stageDays.get("receipt-reported");
+  return {
+    stage: seen.stage,
+    ...(receiptDay !== undefined && { receiptAt: instantOf(receiptDay, served.receiptAt) }),
+    ...(seen.deletionDay !== null && { deletionDate: instantOf(seen.deletionDay, served.deletionDate) }),
+  };
+}
+
+/** The server's instants for a grant's receipt and deletion date, when it states them; used only to refine a day the screen states. */
+async function servedInstants(routes: OwnerEndingRoutes, grantId: string): Promise<{ receiptAt?: number; deletionDate?: number }> {
+  try {
+    const answer = await ownerRead(routes, "/pdpp/v1/grants", "ownerReview");
+    const grants = Array.isArray(object(answer.body).grants) ? (object(answer.body).grants as unknown[]) : [];
+    const erasure = object(object(object(grants.find((grant) => object(grant).grant_id === grantId)).lifecycle).erasure);
+    const time = (value: unknown): number | undefined => {
+      const at = typeof value === "string" ? Date.parse(value) : Number.NaN;
+      return Number.isFinite(at) ? at : undefined;
+    };
+    const receiptAt = time(object(object(erasure.stages).receipt_reported).reported_at);
+    const deletionDate = time(erasure.deletion_due_by);
+    return { ...(receiptAt !== undefined && { receiptAt }), ...(deletionDate !== undefined && { deletionDate }) };
+  } catch {
+    return {};
+  }
 }

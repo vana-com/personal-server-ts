@@ -813,6 +813,8 @@ export interface ScreenPage {
   click(testId: string): Promise<void>;
   count(testId: string): Promise<number>;
   fill(testId: string, value: string): Promise<void>;
+  /** The normalised text of each child element of the element with this test id (a list's items, a callout's paragraphs); null when the element is absent. */
+  lines(testId: string): Promise<readonly string[] | null>;
   /** Every element whose test id starts with `prefix`, in page order, with its test id and normalised text. */
   prefixed(prefix: string): Promise<readonly { id: string; text: string }[]>;
   text(testId: string): Promise<string | null>;
@@ -834,6 +836,13 @@ function screenOf(page: Page, url: string): ScreenPage {
     click: (testId) => page.locator(selector(testId)).first().click({ timeout: 30_000 }),
     count: (testId) => page.locator(selector(testId)).count(),
     fill: (testId, value) => page.locator(selector(testId)).first().fill(value, { timeout: 30_000 }),
+    lines: (testId) =>
+      page.evaluate((id: string) => {
+        const element = document.querySelector(`[data-testid="${id}"]`);
+        return element
+          ? [...element.children].map((child: Element) => (child.textContent ?? "").replace(/\s+/gu, " ").trim())
+          : null;
+      }, testId),
     prefixed: (prefix) =>
       page.evaluate(
         (start: string) =>

@@ -48,6 +48,7 @@ import { historyStorageMember } from "./vana-ps-history-devices.ts";
 import { vanaErasureEvidence } from "./vana-w3-tail2.ts";
 import { vanaOwnerHistory } from "./vana-w5-hist.ts";
 import { ACCOUNT_DECOMMISSION_PATH, accountDecommissionReply } from "./vana-account-screens.ts";
+import { endingReviewThroughAccount, noticeOnAccount, pendingShownOnAccount } from "./vana-account-owner-screens.ts";
 import { runProseReadings } from "./vana-ps-readings.ts";
 import { wholeStoreBackup, wholeStoreCopies } from "./vana-ps-whole-store.ts";
 import { inspectStoredCredentials, type StoredCredentialInspection } from "./vana-ps-token-storage.ts";
@@ -754,6 +755,24 @@ function fixtureFor(
     };
   };
 
+  /**
+   * Account entry: the owner's durability and "pending" notice is what Account's grants screen shows, not the server's JSON.
+   * A screen with no durability statement is declared absent; the case then fails on what the owner is shown.
+   */
+  const ownerNoticeOnAccount = <E extends ReturnType<typeof vanaErasureEvidence>>(evidence: E): E => {
+    if (!inAccountEntry()) return evidence;
+    return {
+      ...evidence,
+      durabilityNotice: async () => {
+        const notice = await noticeOnAccount(process.baseUrl, process.sourceId);
+        const ownerSurfacesRead = [`${(globalThis.process.env.PDPP_VANA_ACCOUNT_URL ?? "").replace(/\/$/u, "")}/apps`] as const;
+        return notice.durability.length > 0
+          ? { ownerSurfacesRead, prose: notice.durability, ...(notice.pending.length > 0 && { pending: notice.pending }) }
+          : { absent: true as const, ownerSurfacesRead };
+      },
+    };
+  };
+
   /** One grant's row of the owner's review, read from the routes the owner's own app reads. */
   const ownerRows = async (
     action: "disconnect" | "narrow" | "erasure" | "ending",
@@ -776,11 +795,27 @@ function fixtureFor(
       list(history.pending_actions).flatMap((entry) => list(entry.grants).map((grant) => grant.grant_id))
     );
     const options = new Map(list(object(affected.json).grants).map((grant) => [grant.grant_id, grant]));
+    // Account entry: a request the server calls pending is pending to the owner only when Account's screen shows it so.
+    // The grants the server calls pending are looked for on the screen; one it does not show is returned with no stage, and
+    // the case's own check says the request was not shown as pending.
+    const serverPending = grantIds.filter((id) => {
+      const row = list(object(listing.json).grants).find((candidate) => candidate.grant_id === id);
+      return pending.has(id) || object(object(row).lifecycle).evidence === "pending";
+    });
+    const shownPending =
+      inAccountEntry() && serverPending.length > 0
+        ? await pendingShownOnAccount(process.baseUrl, process.sourceId, serverPending)
+        : undefined;
+    const pendingStage = (id: string): "pending" | undefined => (shownPending === undefined || shownPending.has(id) ? "pending" : undefined);
     return grantIds.flatMap((grantId) => {
       const grant = list(object(listing.json).grants).find((row) => row.grant_id === grantId);
       // While the history is lost the listing has no grant rows; the owner's accepted action is shown under
       // history.pending_actions, which is where the pending stage of the grant comes from.
-      if (!grant) return pending.has(grantId) ? [{ grantId, choices: [], stage: "pending" as const }] : [];
+      if (!grant) {
+        if (!pending.has(grantId)) return [];
+        const shown = pendingStage(grantId);
+        return [{ grantId, choices: [], ...(shown && { stage: shown }) }];
+      }
       const lifecycle = object(grant.lifecycle);
       const erasure = object(lifecycle.erasure);
       const stages = object(erasure.stages);
@@ -792,7 +827,7 @@ function fixtureFor(
       // Why the grant ended, when it did (OwnerGrantLifecycleView.ending, packages/core/src/pdpp/lifecycle.ts:1525-1565).
       const ending = object(lifecycle.ending);
       const stage = pending.has(grantId) || lifecycle.evidence === "pending"
-        ? "pending"
+        ? pendingStage(grantId)
         : latest ?? (disposition === "keep" ? "recorded" : disposition === "offered" ? "offered" : undefined);
       const entry = options.get(grantId);
       const locked = entry?.disposition_locked;
@@ -1263,9 +1298,11 @@ function fixtureFor(
         query: { limit: "1" },
       })).status;
     },
-    erasureEvidence: vanaErasureEvidence(
-      ownerGet,
-      vanaSourceSentinel({ baseUrl: () => process.baseUrl, ownerBootstrapToken: () => process.ownerBootstrapToken, http: fetch, sourceId: process.sourceId, stream: stream.name }),
+    erasureEvidence: ownerNoticeOnAccount(
+      vanaErasureEvidence(
+        ownerGet,
+        vanaSourceSentinel({ baseUrl: () => process.baseUrl, ownerBootstrapToken: () => process.ownerBootstrapToken, http: fetch, sourceId: process.sourceId, stream: stream.name }),
+      ),
     ),
     // The records read as a recipient and as an observation of the server's decision (see vana-ps-lifecycle-reads.ts).
     ...vanaLifecycleReads({
@@ -1347,7 +1384,15 @@ function fixtureFor(
     // The owner's own read of whether history is current (GET /pdpp/v1/owner/lifecycle/history).
     ...(programmatic.historyCurrency && { historyCurrency: programmatic.historyCurrency }),
     captures: { ...history.captures, endpoints: { ...programmatic.captures?.endpoints, ...history.captures?.endpoints } },
-    endingSurfaces: [...programmatic.endingSurfaces, ...history.endingSurfaces],
+    // Account entry: the interactive review is read on Account's end-access choice (vana-account-owner-screens.ts).
+    endingSurfaces: [
+      ...programmatic.endingSurfaces,
+      ...history.endingSurfaces.map((surface) =>
+        surface.kind === "interactive" && surface.review
+          ? { ...surface, review: endingReviewThroughAccount({ baseUrl: process.baseUrl, sourceId: process.sourceId }, surface.review) }
+          : surface
+      ),
+    ],
   };
   return {
     ...fixture,
