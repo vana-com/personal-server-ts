@@ -46,7 +46,7 @@ import {
   stop,
 } from "@pdpp/conformance-suite";
 import { mintOwnerToken, requireOwnerToken } from "./vana-ps-owner.ts";
-import { decisionRouteLabel, type LockedField, type OwnerPage, type OwnerScope, type PageReview, type ReviewAssets } from "./vana-ps-page.ts";
+import { decisionRouteLabel, type LockedField, type OwnerPage, type OwnerScope, type PageRefusal, type PageReview, type ReviewAssets } from "./vana-ps-page.ts";
 import { semanticReviewOf, withRecipientReading } from "./vana-page-readings.ts";
 import { accessModeOf, earlierDeclarationLabels, otherDisclosureWording, presentationFromPage, termsFromPage, VANA_DISCLOSURE_TEMPLATE } from "./vana-ps-page-read.ts";
 import { type OwnerChoices, ownerChoiceBody, ownerChoiceQuery } from "./vana-ps-adapter.ts";
@@ -70,6 +70,7 @@ import { vanaPublicEntry } from "./vana-ps-public-entry.ts";
 import { vanaRealClientEntry } from "./vana-ps-real-client-entry.ts";
 import { ownerSourceServing } from "./vana-fan-f34.ts";
 import { ownerHeadersFor, serverReviewLocation } from "./vana-w4-acc-b.ts";
+import { throughAccountCompletion } from "./vana-ps-account-completion.ts";
 import { vanaDeclarationReader, vanaTwoStreamFloorReader } from "./vana-s-decl.ts";
 import { vanaSelectionDeclarationHooks, type DeclarationDisplayFixtureControl } from "./vana-ps-selection-declarations.ts";
 import { observedDisplayValues } from "./vana-ps-declaration-display-change.ts";
@@ -1050,6 +1051,27 @@ function pushedSource(pushed: URLSearchParams): string | undefined {
   }
 }
 
+/** What the report says of an owner choice made on Account's own endpoint (see `ownerStepNote`). */
+export const ACCOUNT_ENDPOINT_NOTE =
+  "The owner's choice was sent to Account's own endpoint because Account's page does not offer it.";
+
+/** The product answer an owner's page was given instead of a review, as the page received it. */
+function pageRefusal(refusal: PageRefusal): ProductAnswer {
+  let body: unknown;
+  try {
+    body = JSON.parse(refusal.body);
+  } catch {
+    body = undefined;
+  }
+  const answer = new ProductAnswer(refusal.member, {
+    status: refusal.status,
+    ...(body === undefined ? {} : { body }),
+    request: { method: refusal.method, url: refusal.url },
+  });
+  if (body !== undefined) reviewRefusalBodies.set(answer, body);
+  return answer;
+}
+
 /** Account entry: the owner's step could not be made on Account's page, so the record is not run. */
 function noAccountRoute(reason: string): never {
   throw stop.control("owner-review.account-page", `The owner's step on Account's page for the client's own pushed request (${reason})`);
@@ -1082,12 +1104,24 @@ function ownerReviewOrReturn(
      * to the app" sends /deny for the session, and the deny's redirect is the client's callback. This makes that same
      * call on Account's route, for a caller that follows the refusal; any other answer is the caller's to see.
      */
-    const denyRefused = async (error: unknown): Promise<Response> => {
+    // Account entry: what Account's completion route needs to give the client its redirect for this pushed request.
+    const completion =
+      entry && config.account
+        ? {
+            accountOrigin: config.account.origin,
+            sessionCookie: config.account.sessionCookie,
+            resource: new URL(config.baseUrl).origin,
+            clientId: text(entry.parameters.client_id) ?? config.clientId,
+            requestUri: entry.requestUri,
+            sourceId: entry.source,
+          }
+        : undefined;
+    const denyRefused = async (error: unknown, reviewAt: string = location): Promise<Response> => {
       if (!(error instanceof ProductAnswer && error.member === "authorization.review" && error.status >= 400 && error.status < 500)) {
         throw error;
       }
-      const reviewUrl = new URL(location);
-      const reviewedSource = sessions.get(entrySession)?.source ?? config.sourceId;
+      const reviewUrl = new URL(reviewAt);
+      const reviewedSource = sessions.get(sessionOf(reviewUrl))?.source ?? sessions.get(entrySession)?.source ?? config.sourceId;
       return await http(`${reviewUrl.href.replace(REVIEW_SUFFIX, "")}/deny`, {
         method: "POST",
         headers: {
@@ -1096,14 +1130,41 @@ function ownerReviewOrReturn(
         },
         redirect: "manual",
         body: JSON.stringify({}),
-      }).then((answered) => asRedirect(answered, config.account ? accountDecisionRoute("deny") : undefined));
+      })
+        .then((answered) => asRedirect(answered, config.account ? accountDecisionRoute("deny") : undefined))
+        .then((denied) => (completion && reviewAt !== location ? throughAccountCompletion(http, completion, "deny", denied) : denied));
+    };
+    /**
+     * Account entry: the review of the session the page opened, on Account's own consent route (the one the page's script
+     * calls), for an owner choice the page's controls do not offer. The choice, and what the product answers to it, are
+     * the owner's own; only the page's missing control is stood in for. Undefined outside Account entry.
+     */
+    const accountReviewOf = (session: string): string | undefined => {
+      if (!(entry && config.account)) return undefined;
+      sessions.set(session, { parameters: entry.parameters, source: entry.source });
+      return reviewLocation(config, session);
+    };
+    /**
+     * The owner's review and decision on Account's consent route. Account's route ends only the server's session; the
+     * redirect the client gets is Account's completion of the pushed request, as on the page (vana-ps-account-completion.ts).
+     */
+    const accountRoute = async (reviewAt: string, ownerChoice?: AuthorizationOwnerChoice, choiceOnApprovalOnly = false) => {
+      const reviewed = await jsonRoute(reviewAt, ownerChoice, choiceOnApprovalOnly);
+      if (!(reviewed && completion)) return reviewed;
+      const decide = reviewed.finish;
+      // The review object is keyed by identity in the reviews the kit has noted, so its decision is replaced in place.
+      (reviewed as { finish: typeof decide }).finish = async (decision, revision) =>
+        await throughAccountCompletion(http, completion, decision === "approve" ? "approve" : "deny", await decide(decision, revision));
+      return reviewed;
     };
     const page = config.page;
     // The page has no control for a retention the owner proposes or an instance the owner picks: those choices are made
     // on the server's owner route.
-    if (!(page && opened) || retentionOf(choice) !== undefined || conditionOf(choice) !== undefined || instancePicksOf(choice) !== undefined) {
+    // Account's page has a step for an instance pick (the owner chooses among the source's instances before the review); the
+    // server's owner route is the way to a pick only where there is no Account page.
+    if (!(page && opened) || retentionOf(choice) !== undefined || conditionOf(choice) !== undefined || (!entry && instancePicksOf(choice) !== undefined)) {
       if (entry) {
-        noAccountRoute(page ? "the page has no control for a proposed retention, a condition or an instance pick" : "no Account page is configured for this run");
+        noAccountRoute(page ? "the page has no control for a proposed retention or a condition" : "no Account page is configured for this run");
       }
       if (!followRefusal) {
         return json(location, choice);
@@ -1112,10 +1173,28 @@ function ownerReviewOrReturn(
       return json(location, choice).catch(denyRefused);
     }
     const outcome = entry
-      ? await page.openPushed(entry.requestUri, entry.parameters, choice, followRefusal, lockedIsOutcome)
+      ? await page.openPushed(entry.requestUri, entry.parameters, choice, followRefusal, lockedIsOutcome, routeWhenNotOffered)
       : await page.open(opened.parameters, choice, followRefusal, lockedIsOutcome, routeWhenNotOffered);
     if (outcome.kind === "unreachable") {
+      // The route stands in only for a control the page itself reported missing: a page that offers the control is the owner's step.
+      const accountReview = entry && outcome.session !== undefined && outcome.notOffered !== undefined ? accountReviewOf(outcome.session) : undefined;
+      if (accountReview !== undefined) {
+        // The page showed the review but has no control for this choice (a locked required field, a stream it will not
+        // let the owner decline, a bound it will not accept). The owner's choice is made on Account's consent route for
+        // the same session, and the server's own answer decides it, as the direct setup does on the server's route.
+        page.note({ path: "account-route", entrySession, pageSession: outcome.session, reason: outcome.reason });
+        sessions.madeOnAccountEndpoint.add(location);
+        return followRefusal
+          ? await accountRoute(accountReview, choice).catch((error: unknown) => denyRefused(error, accountReview))
+          : await accountRoute(accountReview, choice);
+      }
       if (entry && outcome.returned === undefined) {
+        if (outcome.refusal && !followRefusal) {
+          // The page was refused the review of the client's own request, or the opening of its session: that answer of the
+          // product, as the page received it, is the owner step's answer. The caller that ends the session by the page's
+          // "Return to the app" does so through `observeReviewEntry`, which follows the refusal.
+          throw pageRefusal(outcome.refusal);
+        }
         noAccountRoute(outcome.reason);
       }
       if (outcome.returned !== undefined) {
@@ -1275,14 +1354,22 @@ function ownerReviewOrReturn(
           }
         : {}),
       finish: async (decision, revision) => {
-        if (revision !== digest) {
-          // The owner's page cannot send a digest it did not show; the exchange is made on the JSON route.
+        // A digest the page did not show (the suite's stale approval). The direct setup makes that exchange on the JSON
+        // route. Through Account there is no such route, so the owner's own click on Account's page is made and the
+        // browser sends that digest in place of the one the page held: the page's Approve, Account's route and the
+        // Personal Server's answer are the product's.
+        const staleOnPage = revision !== digest && !viaJson && entry !== undefined && decision === "approve";
+        if (revision !== digest && !staleOnPage) {
           if (!viaJson) {
             throw stop.control("owner-review.json-digest", "An owner review the JSON route shows, to decide with a digest the page did not show");
           }
           return viaJson.finish(decision, revision);
         }
-        const decided = await (decision === "approve" && pageRecord ? pageRecord.around(() => shownByPage.decide(decision)) : shownByPage.decide(decision));
+        const pageDecide = () => shownByPage.decide(decision, staleOnPage ? { digest: revision } : undefined);
+        if (staleOnPage) {
+          page.note({ path: "page", entrySession, pageSession: shownByPage.session, decision: "approve with a digest the page did not show (stale approval)" });
+        }
+        const decided = await (decision === "approve" && pageRecord ? pageRecord.around(pageDecide) : pageDecide());
         if (decided.kind === "redirect") {
           return handedOn(decided.location, config.account ? decided.reply : undefined);
         }
@@ -1304,10 +1391,13 @@ function ownerReviewOrReturn(
         if ((decided.kind === "blocked" || decided.kind === "owner-page-refused-approval") && choice !== undefined && declinesEveryStream(choice)) {
           // The owner declined every stream. The page disables Approve, so the server is asked on its own approve route
           // first, with the zero-stream selection; whatever it answers (a refusal, or a grant) is the product's answer.
+          const sessionRoute = entry ? accountReviewOf(shownByPage.session) : undefined;
+          const askOwnerRoute = sessionRoute === undefined ? json : (_at: string, c?: AuthorizationOwnerChoice, onApproval?: boolean) => accountRoute(sessionRoute, c, onApproval);
           const asked =
-            (await json(location, choice).catch(() => null)) ?? (await json(location, choice, true).catch(() => null));
+            (await askOwnerRoute(location, choice).catch(() => null)) ?? (await askOwnerRoute(location, choice, true).catch(() => null));
           if (asked) {
-            page.note({ path: "json-approve", entrySession, decision: "approve of zero streams, asked of the server's approve route" });
+            page.note({ path: sessionRoute === undefined ? "json-approve" : "account-route", entrySession, decision: "approve of zero streams, asked of the server's approve route" });
+            if (sessionRoute !== undefined) sessions.madeOnAccountEndpoint.add(location);
             return asked.finish("approve", asked.revision);
           }
           // Only when that route cannot be reached is the owner's decision the page's own deny control, on a fresh page
@@ -1513,6 +1603,8 @@ class SessionSources extends Map<string, SessionRecord> {
    * owner route: a choice the page cannot make is not run.
    */
   readonly accountEntries = new Map<string, AccountEntry>();
+  /** Account entry: the review locations whose owner choice or decision was made on Account's own endpoint, not on its page. */
+  readonly madeOnAccountEndpoint = new Set<string>();
 }
 
 /**
@@ -2034,6 +2126,7 @@ function authorizationFamily(
         "A client-reachable authorization entry in the assessed deployment: the advertised authorization_endpoint serves no client GET, and Vana's production entry, Context Gateway, is outside this deployment",
     },
     review: (location, choice) => review(location, choice),
+    ownerStepNote: (location) => (sessions.madeOnAccountEndpoint.has(location) ? ACCOUNT_ENDPOINT_NOTE : undefined),
     observeReviewEntry: (location) => followedReview(location, undefined, true),
     ...(config.operatorToken
       ? {

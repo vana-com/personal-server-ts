@@ -66,10 +66,10 @@ test("the run reads the build's packages tree, so a kit-only commit keeps the ro
   assert.ok(!declared({ PDPP_VANA_TARGET_PACKAGES_TREE: "e".repeat(40) }).has("8.17-18"));
   assert.ok(!declared({ PDPP_VANA_TARGET_COMMIT: "f".repeat(40) }).has("8.17-18"));
   // Slice f32 and packet P3 rows cite product lines too, so they follow the same tree gate.
-  assert.ok(declared({ PDPP_VANA_TARGET_PACKAGES_TREE: INAPPLICABILITY_EVIDENCE_PACKAGES_TREE }).has("8.12-34"));
-  assert.ok(declared({ PDPP_VANA_TARGET_PACKAGES_TREE: INAPPLICABILITY_EVIDENCE_PACKAGES_TREE }).has("7.15-4"));
-  assert.ok(!declared({ PDPP_VANA_TARGET_PACKAGES_TREE: "e".repeat(40) }).has("8.12-34"));
-  assert.ok(!declared({ PDPP_VANA_TARGET_PACKAGES_TREE: "e".repeat(40) }).has("7.15-4"));
+  assert.ok(declared({ PDPP_VANA_TARGET_PACKAGES_TREE: INAPPLICABILITY_EVIDENCE_PACKAGES_TREE }).has("3.0-1"));
+  assert.ok(declared({ PDPP_VANA_TARGET_PACKAGES_TREE: INAPPLICABILITY_EVIDENCE_PACKAGES_TREE }).has("8.L2000b"));
+  assert.ok(!declared({ PDPP_VANA_TARGET_PACKAGES_TREE: "e".repeat(40) }).has("3.0-1"));
+  assert.ok(!declared({ PDPP_VANA_TARGET_PACKAGES_TREE: "e".repeat(40) }).has("8.L2000b"));
   assert.ok(
     declared({ PDPP_VANA_TARGET_PACKAGES_TREE: "e".repeat(40), PDPP_VANA_STATIC_ROWS_HOLD: `${"e".repeat(40)} 8.17-18` }).has("8.17-18")
   );
@@ -83,4 +83,17 @@ test("a server that retrieves no declaration is declared out of every retrieval 
   assert.equal(rows.get("5.R942-3b")?.condition.condition, "when any check fails");
   assert.equal(rows.get("5.R944-2")?.condition.coreLine, 944);
   assert.equal(rows.get("AS-48a")?.evidence.length, 7);
+});
+
+// Every optional-feature fact a signed declaration settles has no static row: a row would decide the record before the
+// declaration (or before a measurement) could, on the kit's word.
+test("no static row exists for a record a declaration settles or a case must measure", () => {
+  const ids = new Set(vanaStaticRows.map(({ recordId }) => recordId));
+  const SETTLED_OR_MEASURED = [
+    "6.12-2", "7.5-1a", "7.5-1b", "7.5-1c", "7.5-1d", "7.5-1e", "7.5-1f", "7-1390-5", "7-1390-8", "7-1390-9", "7-1390-10", "7-1390-11",
+    "AS-23a", "AS-23b", "AS-23c", "4.7-3", "8.2-4", "8.2-5", "8.2-6", "8.2-7", "8.2-8", "8.2-9", "8.2-10", "8.2-11", "7.23-36b",
+    "RS-25b", "RS-25c", "8.L2373a", "8.L2374a", "8.12-34", "8.L2018c", "8.3-21", "7.15-4", "AS-18a",
+    "7.3-9", "7.3-10", "AS-26", "S10-revocation-7",
+  ];
+  assert.deepEqual(SETTLED_OR_MEASURED.filter((id) => ids.has(id)), []);
 });

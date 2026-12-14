@@ -31,24 +31,6 @@ export const INAPPLICABILITY_EVIDENCE_PACKAGES_TREE = "0c8ec535c3f797477c95c64d7
 
 const PS = `personal-server-ts packages tree ${INAPPLICABILITY_EVIDENCE_PACKAGES_TREE.slice(0, 12)}`;
 
-/** Core 1453: "An AS that does not support representative approval never issues a grant with `grantors`." */
-const REPRESENTATIVE_APPROVAL: Evidence = [
-  {
-    source: "PDPP Core spec-core.md:1453",
-    observation:
-      "An authorization server that does not support representative approval never issues a grant with `grantors`, so the duties of an AS that issues one do not arise.",
-  },
-  {
-    source: `${PS} packages/core/src/pdpp/types.ts:269-294`,
-    observation:
-      "The Grant record the authorization server issues has no `grantors` member; no source under packages/core/src or packages/server/src mentions `grantors`.",
-  },
-  {
-    source: "conformance/vana-personal-server.target.json pics item `representative-approval`",
-    observation: "The worksheet answers `representative-approval` No (source: explicit).",
-  },
-];
-
 /** Core 2482, 2492 and the worksheet: one contract, `0.1`, so there is no other contract to select or reject. */
 const SINGLE_HTTP_CONTRACT: Evidence = [
   {
@@ -133,32 +115,10 @@ const ROW = (recordId: string, coreLine: number, condition: string, evidence: Ev
   evidence,
 });
 
-const GRANTORS = "An authorization server that issues a grant with `grantors`";
 const RETRIEVING = "When retrieving a declaration";
-const REPRESENTATIVES = "when representatives approved on the subject's behalf";
 
 /** The conditions below are the record's own, word for word; the suite refuses a declaration that differs. */
 export const vanaInapplicable: readonly DeclaredInapplicability[] = [
-  ROW("6.12-2", 1216, "For representative approval", REPRESENTATIVE_APPROVAL),
-  ROW("7.5-1a", 1443, GRANTORS, REPRESENTATIVE_APPROVAL),
-  ROW(
-    "7.5-1b",
-    1446,
-    "before showing a prospective grantor any subject-specific information or accepting their approval",
-    REPRESENTATIVE_APPROVAL
-  ),
-  ROW("7.5-1c", 1446, "when verification fails", REPRESENTATIVE_APPROVAL),
-  ROW("7.5-1d", 1443, GRANTORS, REPRESENTATIVE_APPROVAL),
-  ROW("7.5-1e", 1443, GRANTORS, REPRESENTATIVE_APPROVAL),
-  ROW("7.5-1f", 1443, GRANTORS, REPRESENTATIVE_APPROVAL),
-  ROW("7-1390-5", 1390, REPRESENTATIVES, REPRESENTATIVE_APPROVAL),
-  ROW("7-1390-8", 1390, REPRESENTATIVES, REPRESENTATIVE_APPROVAL),
-  ROW("7-1390-9", 1390, REPRESENTATIVES, REPRESENTATIVE_APPROVAL),
-  ROW("7-1390-10", 1390, REPRESENTATIVES, REPRESENTATIVE_APPROVAL),
-  ROW("7-1390-11", 1390, REPRESENTATIVES, REPRESENTATIVE_APPROVAL),
-  ROW("AS-23a", 2539, "Issues a grant with `grantors`", REPRESENTATIVE_APPROVAL),
-  ROW("AS-23b", 2539, "each representative", REPRESENTATIVE_APPROVAL),
-  ROW("AS-23c", 2539, "each identity and capacity", REPRESENTATIVE_APPROVAL),
   ROW(
     "8.17-8",
     2482,
@@ -209,12 +169,6 @@ export interface StaticRowAbsence {
 }
 
 export const STATIC_ROW_ABSENCES: readonly StaticRowAbsence[] = [
-  {
-    rows: ["6.12-2", "7.5-1a", "AS-23a", "7-1390-9"],
-    claim: "no product source mentions `grantors`",
-    pattern: "grantors",
-    paths: ["packages/core/src", "packages/server/src"],
-  },
   {
     rows: ["AS-48a", "AS-48b", "AS-48c", "AS-48d", "5.R942-1", "5.R942-2", "5.R942-3a", "5.R942-3b", "5.R944-1", "5.R944-2"],
     claim: "nothing outside the declaration library calls retrieveDeclaration or createPinnedDeclarationFetcher",

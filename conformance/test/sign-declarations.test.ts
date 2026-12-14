@@ -29,7 +29,7 @@ const IDENTITY = [
 const FEATURES = {
   freshness: ["legacy:RS-25/freshness-capability-is-discoverable", "family:RS-25b/uses-confirmed-successes-in-the-full-grant-scope"],
   "identifier-election": ["family:7.4-4/authorization-family-chosen-identifier-binding", "family:7.4-5/authorization-family-stable-identifier-election"],
-  "blob-range": ["legacy:RS-1/blob-range-support-is-advertised"],
+  "blob-range": ["family:8.L2370a/captured-blob-range-advertisement"],
 };
 
 let root: string;
@@ -100,7 +100,7 @@ describe("review: accept, skip, quit", () => {
     assert.deepEqual(items.map((i: { feature: string }) => i.feature), ["blob-range", "identifier-election"]);
     assert.ok(items.every((i: { signer: string; kind: string }) => i.kind === "declaration" && i.signer === "Jane Doe, Head of Engineering, Vana Foundation"));
     assert.deepEqual(verify(out, run).closed, {
-      "legacy:RS-1/blob-range-support-is-advertised": "blob-range",
+      "family:8.L2370a/captured-blob-range-advertisement": "blob-range",
       "family:7.4-4/authorization-family-chosen-identifier-binding": "identifier-election",
       "family:7.4-5/authorization-family-stable-identifier-election": "identifier-election",
     });
@@ -315,7 +315,7 @@ describe("the generator", () => {
   it("makes slots the signing command reads", async () => {
     const out = mkdtempSync(path.join(root, "gen-"));
     const table = `${TABLE.split("\n").slice(0, 3).join("\n")}
-| 1 | \`blob-range\` | Range. | Not offered | \`a.ts:1-2\` shows it. | 2370: optional. |  1: \`legacy:RS-1/blob-range-support-is-advertised\` |
+| 1 | \`blob-range\` | Range. | Not offered | \`a.ts:1-2\` shows it. | 2370: optional. |  1: \`family:8.L2370a/captured-blob-range-advertisement\` |
 | 2 | \`identifier-election\` | Election. | Not offered | \`e.ts:1\` | 1433: optional. |  1: \`family:7.4-4/authorization-family-chosen-identifier-binding\` |
 `;
     assert.equal(generate(table, out).status, 0);
@@ -323,7 +323,7 @@ describe("the generator", () => {
     const run = await makeRun("v1");
     const done = spawnSync(process.execPath, [SCRIPT, "--run", run, "--suite", SUITE, "--slots", makeStatementSlots(), "--declarations", out, "--config-dir", cfg, "--dry-run"], { encoding: "utf8" });
     assert.equal(done.status, 0, done.stdout + done.stderr);
-    assert.deepEqual(Object.keys(verify(path.join(run, "signing-dry-run"), run).closed).sort(), ["family:7.4-4/authorization-family-chosen-identifier-binding", "legacy:RS-1/blob-range-support-is-advertised"]);
+    assert.deepEqual(Object.keys(verify(path.join(run, "signing-dry-run"), run).closed).sort(), ["family:7.4-4/authorization-family-chosen-identifier-binding", "family:8.L2370a/captured-blob-range-advertisement"]);
   });
 
   it("is what the committed slot files came from", () => {
@@ -333,7 +333,9 @@ describe("the generator", () => {
     for (const name of slots) {
       const slot = JSON.parse(readFileSync(path.join(committed, name), "utf8"));
       assert.equal(name, `${slot.feature}.json`);
-      assert.equal(slot.answer, `Vana's Personal Server does not offer ${slot.feature} on this deployment`);
+      // The sentence the generator writes; a slot may add a qualifying clause after it (a scope the signer must read).
+      const sentence = `Vana's Personal Server does not offer ${slot.feature} on this deployment`;
+      assert.ok(slot.answer === sentence || slot.answer.startsWith(`${sentence}: `), `${name}: answer ${slot.answer}`);
       // A slot is ready to sign, or blocked: kit d78f91e62 sealed packages.json blocked because the run's evidence does
       // not establish the feature's absence (test/packages-declaration-draft.test.ts holds that slot). The signer
       // counts a blocked slot as not ready and signs nothing for it.

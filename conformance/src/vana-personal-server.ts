@@ -9,7 +9,6 @@
 import { declaredBuildFrom } from "./vana-ps-declared-build.ts";
 import { signedDeclarationsFrom } from "./vana-ps-signed-declarations.ts";
 import { subjectFrom } from "./vana-ps-subject.ts";
-import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,7 +18,6 @@ import { startLogoHostRecorder } from "./vana-creg3-logo.ts";
 import type { VanaPsConfig } from "./vana-ps-adapter.ts";
 import { VanaPsAdapter } from "./vana-ps-adapter.ts";
 import { vanaResourceObservation } from "./vana-ps-resource-observation.ts";
-import { VANA_SECURITY_ENDING } from "./vana-ps-security-ending.ts";
 import { vanaB3Authorization, withB3Authorization } from "./vana-ps-b3.ts";
 import { vanaFamiliesWithSetup } from "./vana-ps-families.ts";
 import { vanaFanInGrant } from "./vana-fan-f25.ts";
@@ -60,9 +58,6 @@ import { vanaViewHooks } from "./vana-ps-views.ts";
 import { vanaW5IntroFixture } from "./vana-w5-intro.ts";
 import type { VanaIdentityClients } from "./vana-registry-identity.ts";
 
-const CREATE_SERVER = /\bawait createServer\(/gu;
-const PDPP_ENABLED = /\bpdpp:\s*\{\s*enabled:\s*true/u;
-
 const PLACEHOLDER = /^\$\{(?<name>[A-Z][A-Z0-9_]*)\}$/u;
 
 /** Replace each `${NAME}` string with the environment value. A missing value is an error, not an empty string. */
@@ -85,40 +80,6 @@ export function resolvePlaceholders(value: unknown, env: NodeJS.ProcessEnv = pro
     return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, resolvePlaceholders(item, env)]));
   }
   return value;
-}
-
-/**
- * The deployment's role manifest is the boot file scripts/vana-target.sh generates and runs: one
- * createServer process mounts the authorization server and the resource server together. It is
- * read and hashed, never trusted by name: a file that does not create exactly one server is no evidence.
- */
-export function vanaTopology(manifestPath: string | undefined): ApplicabilityDeclarations | undefined {
-  if (!manifestPath) {
-    return;
-  }
-  let text: string;
-  try {
-    text = readFileSync(manifestPath, "utf8");
-  } catch {
-    return;
-  }
-  const servers = text.match(CREATE_SERVER)?.length ?? 0;
-  if (servers !== 1 || !PDPP_ENABLED.test(text)) {
-    return;
-  }
-  return {
-    topology: {
-      state: "co-located",
-      evidence: [
-        {
-          kind: "role-manifest",
-          source: "scripts/vana-target.sh boot file: one Personal Server process serves /pdpp/v1 (AS) and /v1 (RS)",
-          observedState: "co-located",
-          sha256: createHash("sha256").update(text, "utf8").digest("hex"),
-        },
-      ],
-    },
-  };
 }
 
 export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = process.env): TargetAdapter {
@@ -234,10 +195,10 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
   });
   const setup = adapter.setup.bind(adapter);
   // The resources family seeds its fixture through the server's routes once, before any case runs.
-  const applicability: ApplicabilityDeclarations = {
-    ...vanaTopology(env.PDPP_VANA_ROLE_MANIFEST),
-    securityEnding: VANA_SECURITY_ENDING,
-  };
+  // No applicability declaration: the kit no longer states co-location (the boot file's role manifest) or the absence of a
+  // security ending (a constant) for the suite to accept. Both are facts a person signs (statements/declarations/
+  // separated-topology.json, security-ending.json); a duty they cannot settle is measured or not run.
+  const applicability: ApplicabilityDeclarations = {};
   const teardown = adapter.teardown.bind(adapter);
   const clockBoot = env.PDPP_VANA_CLOCK_BOOT;
   const roleManifest = env.PDPP_VANA_ROLE_MANIFEST;
