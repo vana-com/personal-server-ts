@@ -56,9 +56,9 @@ const NO_PROVIDER_ACTIONS: Evidence = [
       "The action-permission duties arise only for an operation that needs both a PDPP data grant and a provider action permission, or that returns an action receipt or response.",
   },
   {
-    source: `${PS} packages/core/src/pdpp-http/pdpp-auth.ts:638-645`,
+    source: `${PS} packages/core/src/pdpp-http/pdpp-auth.ts:627-661,702-704`,
     observation:
-      "authorization_details_types_supported lists the data-access types and the grant-lifecycle type only; no action permission type is advertised or accepted (an unsupported type is refused: core/src/pdpp/public-validation.ts:405-416).",
+      "authorization_details_types_supported is built from the contracts the metadata handler lists (detailContracts): the data-access types and the grant-lifecycle type only; no action permission type is advertised or accepted (an unsupported type is refused: core/src/pdpp/public-validation.ts:405-416).",
   },
   {
     source: `${PS} packages/core/src and packages/server/src`,
