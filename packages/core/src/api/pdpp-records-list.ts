@@ -36,6 +36,11 @@ import type {
   StreamDeclaration,
   StreamDeclarationRegistry,
 } from "../storage/pdpp-records/stream-declaration.js";
+import {
+  rangeFilterBinding,
+  resolveOwnerRangeFilters,
+  type OwnerRangePredicate,
+} from "./pdpp-owner-range-filter.js";
 import { parseRecordQuery, requestedCountGrade } from "./pdpp-record-query.js";
 import {
   expandedMember,
@@ -224,6 +229,8 @@ export async function localRecordPage(
   withTotal = false,
   /** Client listing order (spec-core §8 "Stable sort"). */
   sort?: ListSort,
+  /** Owner range filters: a record outside them is not in the list. */
+  ownerFilter?: OwnerRangePredicate,
 ): Promise<{
   data: LocalRecord[];
   hasMore: boolean;
@@ -308,6 +315,12 @@ export async function localRecordPage(
             deleted: false,
           }),
       }),
+      // An owner range filter decides on the same raw snapshot rows, so a
+      // record outside it never consumes a page or escapes in a cursor.
+      ...(owner &&
+        ownerFilter && {
+          isVisible: (row: PdppStoredRecord) => ownerFilter(row),
+        }),
     });
     return {
       data: page.data.map(toLocal),
@@ -317,6 +330,13 @@ export async function localRecordPage(
     };
   }
 
+  // The keyset fallback pages by key and cannot filter a page without
+  // shortening it, so a filtered read needs the snapshot history.
+  if (ownerFilter)
+    throw new PdppError(
+      "STREAM_HISTORY_UNAVAILABLE",
+      "Range filters need the stream snapshot history, which is unavailable",
+    );
   const after = localListCursors(input.cursor, stream, instances);
   const records: { index: number; record: StoredRecord }[] = [];
   let more = false;
@@ -423,6 +443,11 @@ export interface RecordListPlan {
   readonly blobBase?: string;
   /** Owner `expand[]` relations; every reader serves them (spec-core §8). */
   readonly expansions: readonly ResolvedExpansion[];
+  /**
+   * Owner range filters (spec-core §8): decides which records the list
+   * contains. Absent when the request carries none.
+   */
+  readonly ownerFilter?: OwnerRangePredicate;
 }
 
 /**
@@ -533,6 +558,14 @@ export async function listPdppRecords(
             : undefined) ?? ports.declarations.get(related),
       )
     : [];
+  // spec-core §8: an owner range filter is served only for what the stream's
+  // current serving metadata declares; anything else is a 400.
+  const ownerFilter = owner
+    ? resolveOwnerRangeFilters(
+        requested.rangeFilters,
+        typeof declaration === "function" ? declaration() : declaration,
+      )
+    : undefined;
   if (!owner) ports.requireRegisteredConnections?.(instanceIds);
   if (owner && instanceIds.length === 0) {
     throw new PdppError(
@@ -565,6 +598,11 @@ export async function listPdppRecords(
     requested.source ?? null,
     // Appended only when expanding, so a plain read binds as it always did.
     ...(expansions.length > 0 ? [expansionBinding(expansions)] : []),
+    // Likewise only when filtering: a cursor serves the filters it was
+    // issued under and no other set (spec-core §8 "List records").
+    ...(requested.rangeFilters.length > 0
+      ? [["filter", rangeFilterBinding(requested.rangeFilters)]]
+      : []),
   ];
   const pageBinding = [...binding, requested.changesSince ?? null];
   const query = {
@@ -655,6 +693,7 @@ export async function listPdppRecords(
         owner ? scope.fields : scope.streamGrant?.fields,
         wantsCount && countable,
         sort,
+        ownerFilter,
       ),
     );
     const count =
@@ -721,6 +760,7 @@ export async function listPdppRecords(
         sort,
         blobBase: input.blobBase,
         expansions,
+        ownerFilter,
       }),
     ),
   };

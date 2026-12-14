@@ -9,7 +9,7 @@ import type { DeclaredInapplicability } from "@pdpp/conformance-suite";
 
 /**
  * No row is left here. 8.L2373a closes by the signed `signed-blob-redirect` declaration; 8.L2374a is decided by its own case
- * (RS-1/get-blob-bytes), which observes the blob read; 8.12-34 is a permission no case measures, and the owner-filter fact is
- * declared only for exact filters (statements/declarations/owner-filter.json).
+ * (RS-1/get-blob-bytes), which observes the blob read; 8.12-34 is a permission no case measures, and the owner-filter facts are
+ * all measured (no declaration closes them).
  */
 export const vanaF32Inapplicable: readonly DeclaredInapplicability[] = [];

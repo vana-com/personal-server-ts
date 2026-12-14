@@ -103,7 +103,7 @@ describe("signed declarations in a run", () => {
 
   it("close only tests the suite ties to the feature", () => {
     const rows = signedDeclarationsFrom(
-      run([declaration({ testIds: [...ELECTION, "legacy:RS-1/blob-range-support-is-advertised"] })]),
+      run([declaration({ testIds: [...ELECTION, "legacy:RS-1/get-blob-bytes"] })]),
       undefined,
       NOW,
     );

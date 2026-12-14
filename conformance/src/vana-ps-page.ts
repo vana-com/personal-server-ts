@@ -13,7 +13,7 @@
 // A control the page does not offer is reported as not offered (stop.control). Nothing here invents a control.
 
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -60,6 +60,11 @@ export interface PageOwnerConfig {
   readonly ownerKey: string;
   /** The Personal Server the page calls, as the run reaches it. */
   readonly personalServerOrigin: string;
+  /**
+   * Called before each request is opened. Account takes the owner's Personal Server from the Gateway's list for the
+   * owner, so a run with several servers makes this one the owner's server first (selectGatewayServer).
+   */
+  readonly select?: () => Promise<void>;
   /** The Account session cookie value written by scripts/vana-account.sh. */
   readonly sessionCookie: string;
 }
@@ -436,6 +441,17 @@ export function approvalBodyWithDigest(raw: string | null | undefined, digest: s
 }
 const CONTEXTS_OPEN_AT_MOST = 24;
 
+/** One line per timed step beside the run's page captures, so a report can say what an opening through the page costs. */
+function noteTiming(step: string, ms: number): void {
+  const dir = process.env.PDPP_VANA_PAGE_DIR;
+  if (!dir) return;
+  try {
+    appendFileSync(join(dir, "page-times.jsonl"), `${JSON.stringify({ at: new Date().toISOString(), step, ms })}\n`);
+  } catch {
+    // A timing line is never worth a request.
+  }
+}
+
 /** Where an app's `redirect_uri` is, without its query, for matching the page's final navigation. */
 function bare(url: string): string {
   const parsed = new URL(url);
@@ -458,7 +474,9 @@ export function pushedRequestFrom(parameters: Json): { ok: true; body: Json } | 
   }
   const [detail] = details as unknown[];
   const source = (detail as Json | undefined)?.source as Json | undefined;
-  if (typeof source?.id !== "string") {
+  // A lifecycle recovery request (Core 1804) names no source: Account keys its one entry by the detail type.
+  const recovery = (detail as Json | undefined)?.type === "https://pdpp.dev/grant-lifecycle";
+  if (!recovery && typeof source?.id !== "string") {
     return { ok: false, reason: "the authorization detail names no source" };
   }
   const display = parameters.client_display;
@@ -474,7 +492,7 @@ export function pushedRequestFrom(parameters: Json): { ok: true; body: Json } | 
         : {}),
       requests: [
         {
-          source_id: source.id,
+          source_id: recovery ? "https://pdpp.dev/grant-lifecycle" : (source?.id as string),
           code_challenge: challenge,
           code_challenge_method: "S256",
           authorization_details: [detail],
@@ -653,7 +671,7 @@ function observeInPage(): PageObservation {
 /** Whether the page has stopped waiting and says it cannot show a review. */
 function pageRefusedInPage(): boolean {
   const text = (document.body.innerText as string).replace(/\s+/gu, " ");
-  return /cannot be approved|refused it|Sign in to Vana|unavailable|Try again/iu.test(text);
+  return /cannot be approved|refused it|Sign in to Vana|unavailable|Try again|could not be completed/iu.test(text);
 }
 
 /** The page as the owner sees it, as HTML: the document without scripts, styles and the framework's payload. */
@@ -863,7 +881,9 @@ export class OwnerPage {
     lockedIsOutcome: boolean,
     routeWhenNotOffered: boolean
   ): Promise<PageOutcome> {
+    const startedAt = Date.now();
     try {
+      await this.#config.select?.();
       this.#browser ??= this.#start();
       const { browser, account } = await this.#browser;
       while (this.#open.length >= CONTEXTS_OPEN_AT_MOST) {
@@ -885,6 +905,7 @@ export class OwnerPage {
       if (outcome.kind === "review") {
         this.#reviews.set(parameters, outcome.review);
       }
+      noteTiming("open", Date.now() - startedAt);
       return outcome;
     } catch (error) {
       if (error instanceof CaseStop) {

@@ -11,6 +11,8 @@
 import { adapterStep, ProductAnswer } from "@pdpp/conformance-suite";
 import { connectorOf } from "./vana-ps-owner.ts";
 import { VANA_SEED_SOURCE_ID, VANA_SEED_STREAM } from "./vana-ps-seed-fixtures.ts";
+import { reviewThroughAccount } from "./vana-account-owner-review.ts";
+import { inAccountEntry } from "./vana-account-routes.ts";
 
 type Fetch = typeof fetch;
 type Json = Record<string, unknown>;
@@ -55,40 +57,25 @@ export async function vanaOtherSourceInstance(input: OtherSourceInstanceInput): 
       { request: { method: "PUT", url: `${base}/pdpp/connections/{connection}` } }
     );
   }
-  const authorizeUrl = `${base}/pdpp/v1/authorize`;
-  const opened = await adapterStep(
-    "other-source.authorize",
-    () =>
-      http(authorizeUrl, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({
-          client_id: input.clientId,
-          redirect_uri: input.redirectUri,
-          code_challenge: PKCE_CHALLENGE,
-          code_challenge_method: "S256",
-          authorization_details: [
-            {
-              type: DATA_ACCESS_TYPE,
-              source: { id: VANA_SEED_SOURCE_ID },
-              purpose_code: input.purposeCode,
-              access_mode: "continuous",
-              streams: [{ name: VANA_SEED_STREAM, fields: ["id"] }],
-            },
-          ],
-        }),
-      }),
-    { request: { method: "POST", url: authorizeUrl } }
-  );
-  const session = object(await opened.json().catch(() => undefined)).session_id;
-  if (!(opened.status === 201 && typeof session === "string")) {
-    throw new ProductAnswer("other-source.authorize", { status: opened.status, request: { method: "POST", url: authorizeUrl } });
-  }
-  const reviewUrl = `${base}/pdpp/v1/authorize/${encodeURIComponent(session)}/review`;
-  const reviewed = await adapterStep("other-source.review", () => http(reviewUrl, { headers }), {
-    request: { method: "GET", url: `${base}/pdpp/v1/authorize/{session}/review` },
-  });
-  const body = object(await reviewed.json().catch(() => undefined));
+  const request = {
+    client_id: input.clientId,
+    redirect_uri: input.redirectUri,
+    code_challenge: PKCE_CHALLENGE,
+    code_challenge_method: "S256",
+    authorization_details: [
+      {
+        type: DATA_ACCESS_TYPE,
+        source: { id: VANA_SEED_SOURCE_ID },
+        purpose_code: input.purposeCode,
+        access_mode: "continuous",
+        streams: [{ name: VANA_SEED_STREAM, fields: ["id"] }],
+      },
+    ],
+  };
+  const body = inAccountEntry()
+    ? // The app pushes the request to Account and Account's page opens the session; the review is the one the page was given.
+      object((await reviewThroughAccount(input.baseUrl, request, "a session for another source")).envelope)
+    : await reviewOnServer(http, base, headers, request);
   // With one eligible instance the review names it (review.data.streams[].instance_ids). With several and none named in
   // the request, the server answers with the owner's choice step instead (`instance_choice_required[].candidates`, the
   // same handles the review would name), because omission is not fan-in (spec-core 6).
@@ -99,4 +86,23 @@ export async function vanaOtherSourceInstance(input: OtherSourceInstanceInput): 
   const [candidate] = Array.isArray(object(choice).candidates) ? (object(choice).candidates as unknown[]) : [];
   const handle = reviewHandle ?? candidate;
   return typeof handle === "string" ? handle : null;
+}
+
+/** The owner's review of a request on the server's own routes (the default setup): open the session, read its review. */
+async function reviewOnServer(http: Fetch, base: string, headers: Record<string, string>, request: Json): Promise<Json> {
+  const authorizeUrl = `${base}/pdpp/v1/authorize`;
+  const opened = await adapterStep(
+    "other-source.authorize",
+    () => http(authorizeUrl, { method: "POST", headers, body: JSON.stringify(request) }),
+    { request: { method: "POST", url: authorizeUrl } }
+  );
+  const session = object(await opened.json().catch(() => undefined)).session_id;
+  if (!(opened.status === 201 && typeof session === "string")) {
+    throw new ProductAnswer("other-source.authorize", { status: opened.status, request: { method: "POST", url: authorizeUrl } });
+  }
+  const reviewUrl = `${base}/pdpp/v1/authorize/${encodeURIComponent(session)}/review`;
+  const reviewed = await adapterStep("other-source.review", () => http(reviewUrl, { headers }), {
+    request: { method: "GET", url: `${base}/pdpp/v1/authorize/{session}/review` },
+  });
+  return object(await reviewed.json().catch(() => undefined));
 }

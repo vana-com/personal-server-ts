@@ -18,6 +18,8 @@ import { VANA_OPERATOR_CONNECTOR, VANA_OPERATOR_SOURCE_ID } from "./vana-ps-oper
 import { mintOwnerToken } from "./vana-ps-owner.ts";
 import type { VanaSeedKit } from "./vana-ps-seed-fixtures.ts";
 import { VANA_SEED_SOURCE_ID, VANA_SEED_STREAM } from "./vana-ps-seed-fixtures.ts";
+import { codeThroughAccount } from "./vana-account-owner-review.ts";
+import { inAccountEntry } from "./vana-account-routes.ts";
 
 type Fetch = typeof fetch;
 type Json = Record<string, unknown>;
@@ -127,66 +129,79 @@ export function vanaW5IntroFixture(config: VanaW5IntroConfig, seed: VanaSeedKit,
    * the stored instance from the connection the owner registered. The handle is the one the client's token response lists.
    */
   const issue = async (target: Target, clientId: string, internalSubject: string | undefined): Promise<Issued> => {
-    const authorizeRequest = { method: "POST", url: `${base}/pdpp/v1/authorize` };
-    const submitted = await adapterStep(
-      "authorization.submit",
-      async () =>
-        http(authorizeRequest.url, {
-          method: "POST",
-          headers: { authorization: `Bearer ${target.owner}`, "content-type": "application/json" },
-          body: JSON.stringify({
-            client_id: clientId,
-            redirect_uri: config.redirectUri,
-            code_challenge: await s256(PKCE_VERIFIER),
-            code_challenge_method: "S256",
-            client_display: { name: "pdpp-conformance-suite" },
-            authorization_details: [
-              {
-                type: DATA_ACCESS_TYPE,
-                source: { id: target.source },
-                purpose_code: config.purposeCode,
-                access_mode: "continuous",
-                streams: [{ name: target.stream, fields: [...target.fields], instance_ids: [target.instance] }],
-              },
-            ],
+    const authorizeBody = {
+      client_id: clientId,
+      redirect_uri: config.redirectUri,
+      code_challenge: await s256(PKCE_VERIFIER),
+      code_challenge_method: "S256",
+      client_display: { name: "pdpp-conformance-suite" },
+      authorization_details: [
+        {
+          type: DATA_ACCESS_TYPE,
+          source: { id: target.source },
+          purpose_code: config.purposeCode,
+          access_mode: "continuous",
+          streams: [{ name: target.stream, fields: [...target.fields], instance_ids: [target.instance] }],
+        },
+      ],
+    };
+    let code: string | null;
+    let revision: unknown;
+    if (inAccountEntry()) {
+      // The app pushes the request to Account, the owner approves on Account's page, and the app redeems the code below.
+      const byAccount = await codeThroughAccount(base, http, authorizeBody, PKCE_VERIFIER, "a client grant for the introspection fixture");
+      code = byAccount.code;
+      const approved = byAccount.review.approvedEnvelope ?? byAccount.review.envelope;
+      revision = object(object(approved.review).data).source_declaration_version;
+      if (typeof revision !== "string") {
+        throw new ProductAnswer("authorization.review", { request: { method: "GET", url: `${base}/pdpp/v1/authorize/{session}/review` } });
+      }
+    } else {
+      const authorizeRequest = { method: "POST", url: `${base}/pdpp/v1/authorize` };
+      const submitted = await adapterStep(
+        "authorization.submit",
+        async () =>
+          http(authorizeRequest.url, {
+            method: "POST",
+            headers: { authorization: `Bearer ${target.owner}`, "content-type": "application/json" },
+            body: JSON.stringify(authorizeBody),
           }),
-        }),
-      { request: authorizeRequest, accept: (status) => status === 201 }
-    );
-    const session = object(await submitted.json().catch(() => undefined)).session_id;
-    if (typeof session !== "string") {
-      throw new ProductAnswer("authorization.submit", { status: submitted.status, request: authorizeRequest });
-    }
-    const reviewRequest = { method: "GET", url: `${base}/pdpp/v1/authorize/{session}/review` };
-    const reviewed = await adapterStep(
-      "authorization.review",
-      () =>
-        http(`${base}/pdpp/v1/authorize/${encodeURIComponent(session)}/review`, {
-          headers: { authorization: `Bearer ${target.owner}` },
-        }),
-      { request: reviewRequest }
-    );
-    const artifact = object(object(await reviewed.json().catch(() => undefined)).review);
-    const revision = object(artifact.data).source_declaration_version;
-    if (typeof revision !== "string") {
-      throw new ProductAnswer("authorization.review", { status: reviewed.status, request: reviewRequest });
-    }
-    const approveRequest = { method: "POST", url: `${base}/pdpp/v1/authorize/{session}/approve` };
-    const approved = await adapterStep(
-      "authorization.approve",
-      () =>
-        http(`${base}/pdpp/v1/authorize/${encodeURIComponent(session)}/approve`, {
-          method: "POST",
-          headers: { authorization: `Bearer ${target.owner}`, "content-type": "application/json" },
-          body: JSON.stringify(typeof artifact.review_digest === "string" ? { review_digest: artifact.review_digest } : {}),
-        }),
-      { request: approveRequest }
-    );
-    const approval = object(await approved.json().catch(() => undefined));
-    const code =
-      typeof approval.redirect_uri === "string" ? new URL(approval.redirect_uri).searchParams.get("code") : null;
-    if (!code) {
-      throw new ProductAnswer("authorization.approve", { status: approved.status, request: approveRequest });
+        { request: authorizeRequest, accept: (status) => status === 201 }
+      );
+      const session = object(await submitted.json().catch(() => undefined)).session_id;
+      if (typeof session !== "string") {
+        throw new ProductAnswer("authorization.submit", { status: submitted.status, request: authorizeRequest });
+      }
+      const reviewRequest = { method: "GET", url: `${base}/pdpp/v1/authorize/{session}/review` };
+      const reviewed = await adapterStep(
+        "authorization.review",
+        () =>
+          http(`${base}/pdpp/v1/authorize/${encodeURIComponent(session)}/review`, {
+            headers: { authorization: `Bearer ${target.owner}` },
+          }),
+        { request: reviewRequest }
+      );
+      const artifact = object(object(await reviewed.json().catch(() => undefined)).review);
+      revision = object(artifact.data).source_declaration_version;
+      if (typeof revision !== "string") {
+        throw new ProductAnswer("authorization.review", { status: reviewed.status, request: reviewRequest });
+      }
+      const approveRequest = { method: "POST", url: `${base}/pdpp/v1/authorize/{session}/approve` };
+      const approved = await adapterStep(
+        "authorization.approve",
+        () =>
+          http(`${base}/pdpp/v1/authorize/${encodeURIComponent(session)}/approve`, {
+            method: "POST",
+            headers: { authorization: `Bearer ${target.owner}`, "content-type": "application/json" },
+            body: JSON.stringify(typeof artifact.review_digest === "string" ? { review_digest: artifact.review_digest } : {}),
+          }),
+        { request: approveRequest }
+      );
+      const approval = object(await approved.json().catch(() => undefined));
+      code = typeof approval.redirect_uri === "string" ? new URL(approval.redirect_uri).searchParams.get("code") : null;
+      if (!code) {
+        throw new ProductAnswer("authorization.approve", { status: approved.status, request: approveRequest });
+      }
     }
     const tokenUrl = `${base}/pdpp/v1/token`;
     // The server's clock, read just before the exchange: the product issues the token no earlier than this second.

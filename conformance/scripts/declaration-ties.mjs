@@ -22,7 +22,16 @@ export const FEATURE_ITEMS = {
   "blob-range": ["core-2370: if range requests are supported"],
   // No "expansions" entry: owner tokens are served declared expansions (packages/core/src/api/pdpp-record-query.ts:57-61,
   // pdpp-records-list.ts:523-535), so no declaration may close the owner-expansion records; they are measured.
-  "evidence-profiles": ["record-evidence"],
+  // The declaration says the resource server delivers no evidence item and defines no evidence-type binding, so each condition
+  // below, which presupposes a delivered or checkable item or a composed binding, does not arise. The two core-457 lines state
+  // the per-record delivery decision; with no item delivered for any record the resource server decides none.
+  "evidence-profiles": [
+    "record-evidence",
+    "core-443: A binding MAY be composed",
+    "core-457: decide per record whether to deliver an item",
+    "core-457: only when that decision is independent of hidden data",
+    "core-466: an item that it cannot check",
+  ],
   "extension-profiles": [],
   freshness: ["freshness", "freshness-metadata", "core-2040: when the resource server attaches `freshness` to a client-token response"],
   "history-compaction": ["core-1829: It MAY compact resolved history to minimal terminal records"],
@@ -33,11 +42,14 @@ export const FEATURE_ITEMS = {
   ],
   "live-passthrough": ["core-231: when the personal server does not hold a copy and reads from the platform to fulfill a downstream request"],
   "multiple-http-contracts": ["multiple-http-contracts"],
-  // The suite gives exact and range owner filters one item, so this entry cannot tell them apart. The declaration may list only
-  // tests about exact filters: the owner's stream metadata advertises `query.range_filters` (pdpp-records.ts:1498) and the owner
-  // parser refuses them (pdpp-record-query.ts:35-67), so 8.L2241a, 8.L2241b and RS-22d are measured, never declared.
-  "owner-filter": ["owner-current-capability-filters"],
   "owner-proposed-terms": [],
+  // One credential covering several grants exists only where a companion binding defines it (Core 1421); ending one of several
+  // grants that share a credential (Core 2777) is the same arrangement.
+  packages: [
+    "multi-grant-credentials",
+    "core-1421: For a credential that a companion binding defines to cover several grants",
+    "core-2777: Ending one grant among several that share a credential",
+  ],
   "processing-permissions": [
     "processing-permission",
     "it-supports-a-processing-permission",
@@ -63,13 +75,19 @@ export const FEATURE_ITEMS = {
     "core-1446: before showing a prospective grantor any subject-specific information or accepting their approval",
     "core-1446: when verification fails",
   ],
-  "security-ending": ["security-ending", "core-1572: The AS ends a grant that the owner did not ask to end"],
+  // Only the security reason ties here. Core 1572 ("The AS ends a grant that the owner did not ask to end") covers any ending
+  // the owner did not ask for, which this server makes (a dropped chain entry, a history re-establishment), so 7.15-4 and
+  // 7.15-4b are not declarable under this feature.
+  "security-ending": ["security-ending"],
   "self-contained-jwt": ["core-2018: Self-contained JWTs (e.g., signed JWTs) are allowed as an optimization"],
   "separated-topology": [
     "core-1991: For separated AS/RS deployments",
     "core-2006: The separated RS MUST enforce only from that response",
     "core-2014: A separated RS",
+    "core-2534: For a separated AS and RS",
+    "core-2581: In a separated deployment",
     "core-2603: In a separated deployment",
+    "core-2730: For separated AS/RS deployments",
     "core-2686: a positive introspection response computed before revocation reaches the RS more than 60 seconds after the RS sent the request",
   ],
   "signed-blob-redirect": ["signed-url-blob-delivery"],

@@ -1,0 +1,150 @@
+# The signing gate: what it guarantees and what it does not
+
+Repo: vana-com/personal-server-ts, branch `conf/signing-gate-1214`, folder `conformance/gate/` (read the code at the head of the branch).
+Suite checkout for the table test: pdpp `lane/conf-product-1214`, read-only. Reader's job: try to break the claim below. Run
+nothing that signs. Read the code, not this account of it.
+
+## The procedure (the only one this folder supports)
+
+Run from the kit checkout, for each of the three signed runs (the one-hour pack is linked into the run as `RUN-s99`, with
+`RUN.oneHourSlot`, before step 1). The settings are `PDPP_GATE_V`, `PDPP_GATE_PLAN`, `PDPP_GATE_CACHE` and nothing else (README.md).
+
+1. Resolve the gate and keep its digest: `python3 -I conformance/gate/gate.py RUN > answer.json` (exit 3 and a reason on a refusal; the line `"digest"` is the answer's identity).
+2. Join the page: `bash conformance/gate/pagejoin.sh RUN` (writes `RUN.page.json`, `.private.json`, `.unrun-family.json`, `.page.txt` in the official V).
+3. Write the admissions tally: `python3 -I conformance/gate/admit_run.py RUN /absolute/path/tally-RUN.txt` (exit 0 only when it wrote the file).
+4. Close with a verify: `python3 -I conformance/gate/gate.py RUN --verify DIGEST` (DIGEST from step 1; exit 0 only when nothing the answer covered has changed).
+
+Removed from this folder because the procedure does not need them (each was surface for a hole): `final-check.py` and its inputs
+(`branches.txt`, `bdone.tsv`, `PDPP_GATE_LEAD`, `PDPP_GATE_TOOL`, `PDPP_GATE_FINAL_OUT`); the scratch mode of the page join and of
+the admission (no `V`, `OUTD`, `PAGEJOIN_CACHE`, `PAGEJOIN_CARRIED`, `PAGEJOIN_DEPS`, `PDPP_GATE_TSX`, `JOIN` settings: the deps tree and
+the loader are the gate's); the interim (short run laid over a full run) tally and the "unchanged" shortcut of the tally.
+
+## Threat model (read first)
+
+The gate protects against **accident, staleness, mixing and partial state**: a wrong, missing, stale, voided, foreign, reused or
+half-written input, with an honest operator. It decides whether a run's numbers may be counted and says why not when they may not.
+
+It does **not** defend against an operator who forges files. Anyone who can write the run folder, the signed folder, the
+caches, the deps tree or the operator's own scripts can make the gate agree. Findings that matter only for forgery are under
+"Not defended". The settings that name trust anchors (signed folder, public key, signed-at marker, noise-floor list, kit and
+suite checkouts, deps tree) are fixed paths under the passwd entry's home; moving one, or running with another `$HOME`, needs an
+explicit test flag, and the answer is then a **test run** that no consumer counts.
+
+## What must hold
+
+A run counts only when it is **signed** (an unsigned run is a rehearsal: it can be joined, the tally refuses it), every input is
+present, belongs to this run and these pins, is of the right age, and nothing was voided. Any doubt refuses (`Refused`, CLI exit 3);
+the gate never falls back to another mode. Every consumer reads a run through `gate.resolve`, binds what it reads to the answer's
+digest, and stops on refusal or on a changed answer. The private signing key is never opened (only the public key is read).
+
+### The gate answer and how it binds a consumer
+
+`resolve(RUN)` returns one answer. Its `digest` is the sha256 of a canonical statement of what was checked: run, mode, test-run
+flag, heads (suite, kit, PS commit, PS tree), every shard dir with the sha256 of its `measure.json`, `product.txt`, plan file,
+`subject-pins.json`, `report.json`, `results.json` and `assessment.json`, the carried pack's origin, the signed files (with
+`revocations.json` or its absence), the public key text, the signed-at text and the noise-floor list, the subject-pin digest, the git
+tree ids of the kit and suite caches, a digest of the deps tree (every installed package's `package.json`, the link listings of the two
+`node_modules` folders the join reads, and the tsx loader's entry file) and the sha256 of every script of this folder.
+`verify(RUN, digest)` recomputes it. The answer also says `countable`: signed and no test run.
+
+- The page join marks both pages (`gateAnswer`: `scratch: false`, run, digest, mode); the public page also names the private page's
+  sha256. `page_pair_ok` accepts a pair only when both marks are this answer's (run, digest, mode) and the pair is one join.
+  The join fails when the suite's `registeredCheck` cannot be written. It verifies the answer before the join, merges the shard
+  reports (covered by the digest), and verifies again; a failed join removes what it wrote.
+- `admit_write.write` refuses an uncountable run, checks the page pair, runs `run.sh`, verifies the answer and the pair again,
+  and only then writes the tally. Its header carries the gate line (run, mode, heads, shard-list hash, signed dir, digest), the
+  page's sha256 and the isolated controls' inputs hash (every file the control judge read, with its hash).
+- `admit-gate.sh` (inside `run.sh`) resolves the shard by its physical path, compares the caller's digest, refuses a test run,
+  requires the shard to be one the gate accepted in the official V, the kit and the suite cache to be the gate's, and takes the shard
+  list (JSON), the statements dir and the loader from the gate.
+- Every gate input is a regular file, not a link, and inside the folder it belongs to. Whatever fails to parse, time out or read is a
+  refusal, never an exception.
+
+### Remaining window (stated, not closed)
+
+The gate cannot make a read and its check one step. A write that is made after a consumer read an input and **undone before the
+next verify** is not seen. The window is the time between a consumer's read and its closing `verify` (the join; `run.sh` inside the
+tally; step 4 of the procedure). This needs an operator who writes into the run folder during a read: see "Not defended".
+
+## State table (input -> where it is checked -> rule)
+
+States tested per input: right, absent, empty, wrong-subject, other-run, stale-rerun; every state but `right` refuses. Single
+exception: `signed-at.txt` absent or blank **and** no signed folder at all -> mode "unsigned" (uncountable). `signed-at.txt` absent
+or blank beside any signed path -> refuse.
+
+| Input | Checked in `gate.py` | Rule |
+| --- | --- | --- |
+| path settings, `$HOME` | `official` | V, PLAN, CACHE required, absolute, no whitespace, physical paths; a fixed-path override, or a `$HOME` that is not the passwd entry's, refuses without `PDPP_GATE_TEST_MODE=1` (then `testRun`) |
+| run name `...-MMDDHHMM` | `_counted`, `_run_start` | real calendar date; the year is the one that puts the start minute within 2 h before the first shard's start |
+| `RUN.nshards` | `_shard_ids` | one integer >= 1; exact set s0..sN-1; extra `RUN-sK` dir refuses; s99 only beside `RUN.oneHourSlot`; N > 99 with a slot refuses |
+| shard dirs | `_check_shard` | real dir (s99: a link into V to a real pack dir); a missing or void shard refuses |
+| `measure.json` | `_check_shard` | `void` is false; product equals `product.txt`, which is one line and a full match of the product format; group equals the plan file (sorted lists); `startedAt` within 2 h and `finishedAt` within 6 h of the run start; parsed UTC stamps only |
+| `results.json`, `assessment.json` | `_bound` | group, kit head, case windows, file mtimes not before the measure start; assessment cases a subset of results cases, and at least one case ran |
+| suite, kit, product, subject across s0..sN-1 | `_counted` | equal |
+| carried pack (s99) | `_check_carried` | same product and subject as the run; not one of the run's shards; measured within 72 h before the run (the **carry window**) and finished before the run's end window; at the run's suite and kit commits, or at ones whose difference touches no file of `CARRY_FROZEN` (the suite's own carry rule for the one-hour case: the list `longtest-carries.sh` reads, copied into `gate.py`); origin recorded in `carried` |
+| `subject-pins.json` | `_artifacts`, `_signed` | identical on all shards; kit `subject-pins.mjs --same-subject` exit 0 |
+| `signed-at.txt` | `_signed_at`, `_signed` | one UTC stamp, before the run start minute; no signed file is newer than it (10 s slack) or at or after the run start |
+| signed files | `_signed` | `statements.json`, `trust-root.json`, `subject.json`, and `revocations.json` when present: regular files, JSON, same age rules; the revocations file's presence or absence is in the digest; the tally applies it exactly as the join does |
+| trust root vs public key | `_signed` | every signer equals the public key text |
+| void marker | `_signed` | a shard's `run/statements-void.txt` refuses |
+| `subjectPinDigest` | `_signed` | same 64-hex on every shard; equals the digest of the signed subject |
+| noise-floor list | `_stable` | first line carries whole hex tokens "kit X", "suite X", "PS X" (8 to 40 hex, each a prefix of the head); lists no rule; its hash is in the digest. Read in signed mode only: an unsigned run never counts |
+| kit and suite caches | `verify_cache`, `_check_node_modules` | git tree ids equal the commit's; extra or missing files refuse; `.ok` alone proves nothing; their `node_modules` are exactly the join's links (suite: the two links into the gate's deps tree; kit: the suite link of this run, and the optional types link) |
+| deps tree and tsx loader | `deps_digest` | named by the gate (`DEPS`), a pnpm `node_modules`; its digest is in the answer |
+| scripts of this folder | `gate_scripts` | every `.py`, `.sh` and `.mts` that is not a test is hashed into the answer |
+| node children | `node-env.sh` | allow-listed environment: PATH, HOME, LANG, TMPDIR, forced dummy values for the target's settings, the four subject variables from `static-rows-env.sh` |
+| PS checkout for static rows | `static-rows-env.sh` | an existing checkout is not a link, is at the PS commit, is clean, and its `packages` tree is the PS tree |
+
+Table test: `conformance/gate/test_gate_table.py`. Command in `README.md`. Last run: gate 291 pass / 0 fail / 5 n/a; suite rows 4 pass /
+0 fail; error cells 0. The 4 suite rows that count n/a in that run are closed on the suite side, on `origin/conf/trust-1214`
+(2e7ecbb194), where their test files are (`na-agree-declaration-1212`, `p7-715-4-not-run-reason-1212`); the table was not run against
+that branch.
+
+## Findings
+
+Round 1 (earlier read): F1 signed folder beside a missing signed-at ran as unsigned (fixed: refuses); F2 New Year date handling
+(parsed stamps); F3 the page join lost the gate's exit status; F4 an inherited statements dir popped too late; F5 a second gate call
+could disagree (now compared in full; the final-check consumer is removed); F6 stale control-judge unit tests (cell requires >= 11 tests).
+
+Round 2 (read at 73a7c52a1): P1-1 page binding, P1-2 carried pack, P1-3 environment, P1-4 caches, P1-5 time window, P1-6
+check-then-read, P2-7 malformed input, P2-8 links, P2-11 whitespace and shard list, P2-12 child environment, P2-13 noise-floor tokens,
+P2-14 PS checkout, P2-16 same-second stamp: fixed, with the cells named `P1-1: ...` to `P2-16: ...` in the table; round 3 closes what
+those left open.
+
+Round 3 (read at 1fb25849c). Cell names are the table's row prefixes.
+
+| ID | Finding | Result | Cells |
+| --- | --- | --- | --- |
+| P1-A | revocations neither gated nor applied by the tally | **fixed**: `revocations.json` is a signed file (same rules, in the digest); `admit.mts` passes it as the join does | "P1-A: ..." (5 gate cells), "P1-6: verify ...: a revocations.json appears / is removed", source audit "the tally (admit.mts) builds its attestation context with the revocations" (a source read, not a run) |
+| P1-B | trust anchors move with `$HOME`; TSX and deps unfixed; lead folders movable | **fixed**: home is the passwd entry's, a different `$HOME` refuses (test mode: test run); deps tree and loader are the gate's (`DEPS`, test-mode override only), no `PDPP_GATE_TSX` or `PAGEJOIN_DEPS`; the lead, tool and final-out settings are removed with `final-check.py` | "P1-B: ..." (5), "P1-3: PDPP_GATE_DEPS overridden ..." (2) |
+| P1-C | code that runs unbound: node_modules, the suite cache handed to run.sh, the folder's own scripts | **fixed**: cache `node_modules` are exactly the expected links; deps digest in the answer; `admit-gate.sh` requires the gate's suite cache; script hashes in the answer | "P1-C: ..." (5), "P1-6: verify ...: a package of the deps tree changed version / the tsx loader was swapped", the "consumer: admit (run.sh via admit-gate.sh)" cells (gate-cache and shard checks) |
+| P1-D | carried pack: no age, foreign heads, self-carry | **fixed**: window 72 h, not a shard of the run, heads equal or carried by `CARRY_FROZEN` | "P1-D: ..." (6) |
+| P1-E | consumers go on ungated; refusal lost as exit 0; crashes | **fixed**: no scratch mode, physical path, `admit_run.py` exits 1 on a refusal, timeouts and I/O errors are refusals | "P1-E: ..." (3), "consumer: status admit (admit_run.py -> admit_write.write)", "consumer: admit (run.sh via admit-gate.sh)" |
+| P1-F | final-check GO on skipped branch rows | **removed** with `final-check.py` | none (the code is gone) |
+| P2-A | digest misses inputs consumers read | **fixed**: plan, pins, `report.json`, deps, scripts in the digest; the controls file and every file the control judge reads are recorded with their hashes in the tally header (links read as absent) | "P1-6: verify ...: a shard report.json appears / the subject pins changed", unit tests "every file the control judge read is recorded ...", "a rows file that is a link counts as absent" |
+| P2-B | page binding is mark-only | **fixed**: mark mode checked; public page names the private page's hash; the join fails without `registeredCheck` | "P2-B: ..." (2 tally cells), "consumer: page join, official page carries the gate answer digest, the public page names the private page", source audit "an official join fails when registeredCheck cannot be written" (a source read) |
+| P2-C | unsigned counts; empty assessment; product.txt search | **fixed**: only a signed, non-test run counts; an assessment with no case that ran refuses; `product.txt` is a full match | "P2-C: ..." (5) |
+
+## Known limits (recorded, not fixed)
+
+- P2-D: case-by-case equality of results and assessment against the plan is not checked by the gate (real packs do not map one to one); join and admissions recompute it downstream.
+- P2-E remainder: the deps digest names the installed packages and the loader, not every file of a 1 GB tree; a changed file inside a package that keeps its `package.json` is not seen. The cache is derived data written before the full answer exists; it is verified before every use.
+- P2-F: whitespace is refused in gate paths only; `PATH`, `HOME` and `TMPDIR` are inherited by the node children; `ADMIT_DEBUG`, `ADMIT_SUMMARY`, `ADMIT_MISSIDS` pass through `run.sh`; a git-ignored file in the static-rows checkout is not seen; the tally stamp is the page's full hash but is not searched or compared by any later reader; `isolated-controls.tsv` is a fixed operator file (its content is hashed into the tally header, not signed).
+- The signed-at stamp has no lower bound: a year-old signing with a matching subject digest resolves.
+- Timestamps are compared in whole seconds (sub-second truncation of case finish times: a case may end under one second outside the measured window).
+- The carry window (72 h) and `CARRY_FROZEN` (a copy of the lead's frozen list, not a read of it) are constants in `gate.py`.
+
+## Not defended
+
+- An operator who writes the run folder, the signed folder, the caches, the deps tree or these scripts and forges every file coherently.
+- A hostile `PATH`, `BASH_ENV` or interpreter startup file.
+- A swap that is undone before the closing `verify` (the remaining window).
+- The suite's statement screening and signing itself.
+
+## Questions for a hostile reader
+
+1. Find a run that counts although its pages were not joined from the gated shards, or although a statement it relies on is revoked.
+2. Find a way to make the answer a non-test run while a trust anchor, the home folder, the deps tree or the loader is moved.
+3. Find code that runs in the join or the admission that the answer does not name (cache, deps, scripts, static rows).
+4. Find a carried pack that counts although it is old, is the run's own shard, or differs from the run by a frozen file.
+5. Find a consumer path that runs without the gate (a spelling of the shard path, a scratch dir, an exit status read as success).

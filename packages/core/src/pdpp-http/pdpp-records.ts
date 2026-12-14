@@ -926,12 +926,13 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
       isVisible: (row) =>
         recordKeyWithinGrantResources(row.recordKey, scope.streamGrant) &&
         (row.deleted
-          ? context.tokenKind === "owner"
+          ? context.tokenKind === "owner" && !plan.ownerFilter
           : recordWithinGrantTimeConstraint(
               row.data,
               scope.streamGrant,
               reportInvalidStoredTime(deps, stream, row.recordKey),
-            )),
+            ) &&
+            (plan.ownerFilter?.(row) ?? true)),
     });
     const children =
       plan.expansions.length > 0 ? legacyChildren(context) : undefined;

@@ -18,7 +18,7 @@ const SCRIPT = fileURLToPath(new URL("../scripts/sign-statements.mjs", import.me
 const SUITE = realpathSync(fileURLToPath(new URL("../node_modules/@pdpp/conformance-suite", import.meta.url)));
 const hex = (seed: string) => createHash("sha256").update(seed).digest("hex");
 
-const BLOB_RANGE = "legacy:RS-1/blob-range-support-is-advertised";
+const BLOB_RANGE = "family:8.L2370a/captured-blob-range-advertisement";
 const ELECTION = ["family:7.4-4/authorization-family-chosen-identifier-binding", "family:7.4-5/authorization-family-stable-identifier-election"];
 const UNCONDITIONAL = "family:8.L2430a/expired-checkpoint-error-envelope";
 
@@ -116,8 +116,27 @@ describe("the committed declarations that name a Core condition", () => {
     const cited = (feature: string) => new Set(declared(feature).flatMap((test) => (records.get(test) ?? []).map(({ id }) => id)));
     for (const id of ["8.2-1", "8.2-2", "8.2-3"]) assert.ok(cited("provider-actions").has(id), id);
     for (const id of ["8.L2431a", "8.L2431b"]) assert.ok(cited("rate-limit").has(id), id);
-    // 7-1390-10 is not asserted: the run's suite pin links no Core record to family:7-1390-10, so the signing tool refused it and it was dropped.
+    // The suite links a Core record to family:7-1390-10 (conditioned on representative approval), so the declaration keeps it.
+    assert.ok(cited("representative-approval").has("7-1390-10"));
     assert.deepEqual(refusals("representative-approval", declared("representative-approval")), []);
+  });
+
+  const slots = () =>
+    readdirSync(fileURLToPath(new URL("../statements/declarations", import.meta.url)))
+      .filter((name) => name.endsWith(".json"))
+      .map((name) => JSON.parse(readFileSync(fileURLToPath(new URL(`../statements/declarations/${name}`, import.meta.url)), "utf8")) as { feature: string; status: string; tests: string[] });
+
+  it("leave no ready declaration with a test the suite does not tie to its feature (no unconditional or unlinked record)", () => {
+    for (const slot of slots().filter(({ status }) => status === "ready")) assert.deepEqual(refusals(slot.feature, slot.tests), [], slot.feature);
+  });
+
+  it("keep security-ending blocked: its tests also cite 7.15-4 and 7.15-4b, which cover any ending the owner did not ask for", () => {
+    const slot = slots().find(({ feature }) => feature === "security-ending");
+    assert.equal(slot?.status, "blocked");
+    const reasons = refusals("security-ending", slot?.tests ?? []).map(({ reason }: { reason: string }) => reason);
+    assert.equal(reasons.length, 2);
+    assert.ok(reasons.every((reason: string) => /7\.15-4b? /u.test(reason)), reasons.join("\n"));
+    assert.equal(slots().some(({ feature }) => feature === "owner-filter"), false, "the exact-filter test is measured, not declared");
   });
 
   it("do not list a test the run measures or the suite makes unconditional", () => {
@@ -198,7 +217,7 @@ describe("the signing step", () => {
   });
 
   it("refuses the step when the run recorded a pass for a listed test, and verification closes nothing for it", () => {
-    const recorded = { required: [{ caseId: "RS-1/blob-range-support-is-advertised@8.L2370a", requirement: { id: "8.L2370a" }, legacy: { caseId: "RS-1/blob-range-support-is-advertised" }, outcome: "pass" }] };
+    const recorded = { required: [{ caseId: "8.L2370a/captured-blob-range-advertisement@8.L2370a", requirement: { id: "8.L2370a" }, outcome: "pass" }] };
     const out = mkdtempSync(path.join(root, "out-"));
     const done = dryRun(makeRun(recorded), makeDeclarations({ "blob-range": [BLOB_RANGE] }), out);
     assert.equal(done.status, 1, done.stdout + done.stderr);
@@ -209,10 +228,10 @@ describe("the signing step", () => {
     const clean = makeRun();
     const signedOut = mkdtempSync(path.join(root, "out-"));
     assert.equal(dryRun(clean, makeDeclarations({ "blob-range": [BLOB_RANGE] }), signedOut).status, 0);
-    const failed = makeRun({ required: [{ caseId: "RS-1/blob-range-support-is-advertised", outcome: "fail", legacy: { caseId: "RS-1/blob-range-support-is-advertised" } }] });
+    const failed = makeRun({ required: [{ caseId: "8.L2370a/captured-blob-range-advertisement@8.L2370a", requirement: { id: "8.L2370a" }, outcome: "fail" }] });
     writeFileSync(path.join(failed, "subject-pins.json"), JSON.stringify(JSON.parse(spawnSync("cat", [path.join(clean, "subject-pins.json")], { encoding: "utf8" }).stdout)));
     const checked = spawnSync(process.execPath, [SCRIPT, "--verify-declarations", signedOut, "--run", failed, "--suite", SUITE], { encoding: "utf8" });
     assert.deepEqual(JSON.parse(checked.stdout), {});
-    assert.match(checked.stderr, /declaration blob-range closes nothing: the row is refused because 1 of its 1 test\(s\) cannot be closed by it: legacy:RS-1\/blob-range-support-is-advertised \(the run recorded a pass or fail/u);
+    assert.match(checked.stderr, /declaration blob-range closes nothing: the row is refused because 1 of its 1 test\(s\) cannot be closed by it: family:8\.L2370a\/captured-blob-range-advertisement \(the run recorded a pass or fail/u);
   });
 });

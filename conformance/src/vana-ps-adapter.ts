@@ -20,6 +20,7 @@
 
 import { accountEntry } from "./vana-ltrp1.ts";
 import type { OwnerPage, PageReview } from "./vana-ps-page.ts";
+import { refuseKitOwnerSession } from "./vana-account-routes.ts";
 import { ownerHeadersFor } from "./vana-w4-acc-b.ts";
 import { submitDeclarationDocumentTo } from "./vana-s-held6.ts";
 import type {
@@ -1121,6 +1122,7 @@ export class VanaPsAdapter implements TargetAdapter {
   private async retainedDeclarationStreams(
     declaration: SourceDeclarationSubmission
   ): Promise<readonly SourceDeclarationStream[] | undefined> {
+    refuseKitOwnerSession("an owner review read for the retained declaration's fields");
     const owner = await this.ownerToken(declaration.source.id);
     if (!owner) {
       return undefined;
@@ -1190,6 +1192,9 @@ export class VanaPsAdapter implements TargetAdapter {
    * refusals a successful grant can never demonstrate.
    */
   async submitSelection(wanted: LegacySelectionRequest, retention?: Readonly<Record<string, unknown>>): Promise<SelectionOutcome | null> {
+    // The answer these cases judge is the server's to the request, which Account entry does not let the app see: Account's
+    // pushed-request route answers the app, and the server's refusal reaches the owner's page.
+    refuseKitOwnerSession("a selection request sent to the server's own authorize route");
     const owner = await this.ownerToken();
     if (!owner) {
       return null;
