@@ -950,6 +950,27 @@ export class OwnerPage {
     /** The product's latest answer to a decision request the page sent, whatever its status, and the read of its body in flight. */
     let decidedReply: PageDecisionReply | undefined;
     let decidedRead: Promise<unknown> = Promise.resolve();
+    /**
+     * The product's last answer to a decision request, once it names the address the browser went to. The browser's
+     * navigation can be seen before Account's last answer is read, so wait, briefly, for the answer that sent it there.
+     */
+    const replyThatSent = async (location: string): Promise<PageDecisionReply | undefined> => {
+      const names = (reply: PageDecisionReply | undefined): boolean => {
+        try {
+          const named = (JSON.parse(reply?.body ?? "") as Record<string, unknown>)[reply?.redirectMember ?? "redirect_uri"];
+          return typeof named === "string" && URL.parse(named)?.href === URL.parse(location)?.href;
+        } catch {
+          return false;
+        }
+      };
+      for (let wait = 0; wait < 12; wait += 1) {
+        // biome-ignore lint/performance/noAwaitInLoops: the page's answer bodies are still being read
+        await Promise.race([decidedRead.catch(() => undefined), page.waitForTimeout(250)]);
+        if (names(decidedReply)) break;
+        await page.waitForTimeout(250);
+      }
+      return decidedReply;
+    };
     const approvalAnswers: unknown[] = [];
     let completedGrantId: string | undefined;
     /** What the Account route answered to the page's last approve or deny, whatever the status. */
@@ -1153,12 +1174,9 @@ export class OwnerPage {
           await back.click().catch(() => undefined);
           returned = await Promise.race([callback, page.waitForTimeout(5000).then(() => undefined)]);
           landedExchange?.decides();
-          if (returned !== undefined) {
-            await Promise.race([decidedRead.catch(() => undefined), page.waitForTimeout(2000)]);
-          }
         }
       }
-      const returnedReply = returned === undefined ? undefined : decidedReply;
+      const returnedReply = returned === undefined ? undefined : await replyThatSent(returned);
       await context.close();
       this.#open.splice(this.#open.indexOf(context), 1);
       return {
@@ -1311,8 +1329,8 @@ export class OwnerPage {
       /** The decision as the page ended it, with the product's own answer to the request the page sent. */
       const withReply = async (decided: PageDecision): Promise<PageDecision> => {
         if (decided.kind !== "redirect") return decided;
-        await Promise.race([decidedRead.catch(() => undefined), page.waitForTimeout(2000)]);
-        return decidedReply === undefined ? decided : { ...decided, reply: decidedReply };
+        const reply = await replyThatSent(decided.location);
+        return reply === undefined ? decided : { ...decided, reply };
       };
       for (let wait = 0; wait < DECISION_MS / 250 && ended === undefined; wait += 1) {
         // biome-ignore lint/performance/noAwaitInLoops: polling the page for the end of the decision
