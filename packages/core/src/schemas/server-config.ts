@@ -204,22 +204,6 @@ export const GdriveStorageConfigSchema = z.object({
   apiBaseUrl: z.url().optional(),
 });
 
-/**
- * A bare HTTPS origin (no credentials, path, query or fragment), the same
- * shape `payment.ownAppAccountUrl` is held to at use.
- */
-const bareHttpsOrigin = z.url().refine((value) => {
-  const u = new URL(value);
-  return (
-    u.protocol === "https:" &&
-    !u.username &&
-    !u.password &&
-    u.pathname === "/" &&
-    !u.search &&
-    !u.hash
-  );
-}, "must be a bare HTTPS origin");
-
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
 
 /**
