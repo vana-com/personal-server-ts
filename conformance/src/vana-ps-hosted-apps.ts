@@ -44,14 +44,17 @@ export function hostedAppsWanted(env: NodeJS.ProcessEnv, account: boolean): bool
   return account && Boolean(env.PDPP_VANA_CLIENT_DOCUMENT_TUNNEL) && env.PDPP_VANA_APPS !== "registered";
 }
 
-const document = (clientId: string, redirectUris: readonly string[], name: string) =>
-  JSON.stringify({ client_id: clientId, redirect_uris: [...redirectUris], client_name: name });
+// The ordinary app's document names no identity (no client_name): a request's own client_display is what the owner's
+// review shows for it, and the identity cases (AS-7, 5.10-8, 6.1-7) ask for "the client whose registry entry names no
+// identity". A document name would be a name from the fetched document and so outrank the request's.
+const document = (clientId: string, redirectUris: readonly string[], name?: string) =>
+  JSON.stringify({ client_id: clientId, redirect_uris: [...redirectUris], ...(name === undefined ? {} : { client_name: name }) });
 
 /** Publish this run's app documents on the shared host and name their addresses. */
 export function publishHostedApps(host: DocumentHost, wanted: HostedAppsWanted): HostedApps {
   const main = host.publish("");
   const mainUrl = `${host.publicOrigin}${main.path}`;
-  main.set(document(mainUrl, [wanted.redirectUri], "Conformance app"));
+  main.set(document(mainUrl, [wanted.redirectUri]));
   let otherUrl: string | undefined;
   if (wanted.otherRedirectUri) {
     const other = host.publish("");
@@ -68,7 +71,11 @@ export function publishHostedApps(host: DocumentHost, wanted: HostedAppsWanted):
 export function openHostedApps(env: NodeJS.ProcessEnv, account: boolean, wanted: HostedAppsWanted): HostedApps | undefined {
   if (!hostedAppsWanted(env, account)) return undefined;
   const stateFile = env.PDPP_VANA_CLIENT_DOCUMENT_HOST;
-  const host = stateFile ? openSharedDocumentHostNow(stateFile) : undefined;
+  // No state file named at all: this process was not launched on a machine with a document host, so it runs no case (a
+  // tool that only reads the target's declared facts, such as the admissions check, loads it so, with a stand-in tunnel
+  // address). A launch that names the state file and finds no host answering still stops below.
+  if (!stateFile) return undefined;
+  const host = openSharedDocumentHostNow(stateFile);
   if (!host) {
     throw new Error(
       "The run asks for apps identified by a hosted client document, and the machine's document host is not answering. Set PDPP_VANA_APPS=registered to use the registered apps."

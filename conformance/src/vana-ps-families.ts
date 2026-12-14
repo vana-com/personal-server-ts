@@ -1868,6 +1868,15 @@ function tokenFamily(config: VanaFamilyConfig, http: Fetch, sessions: SessionSou
   };
 }
 
+/**
+ * The state "a client whose registry entry names no identity and has no trust signal" is a registered app: a client
+ * identified by a hosted document is shown with a verified domain, a positive trust signal, so it is not that state.
+ * Under hosted apps the registered main client (kept for the grant-lifetime configuration) stands for it.
+ */
+function registeredMainOf(config: VanaFamilyConfig): VanaFamilyConfig {
+  return config.lifetimeClientId === undefined ? config : { ...config, clientId: config.lifetimeClientId };
+}
+
 /** The owner's ending routes as the families use them: the same sources and token scoping as the kit's owner ending. */
 function ownerEndingRoutes(config: VanaFamilyConfig, http: Fetch, sessions: SessionSources): OwnerEndingRoutes {
   return {
@@ -2584,7 +2593,7 @@ export function vanaSelectionFixture(
       // no deletion inside the client. The Personal Server has no client field or route that says otherwise.
       clientOffersDeletion: false,
       declarationAcceptance: VANA_DECLARATION_ACCEPTANCE,
-      identityClient: async (state) => vanaIdentityClientFor(config, state),
+      identityClient: async (state) => vanaIdentityClientFor(registeredMainOf(config), state),
       disclosureTemplate: VANA_DISCLOSURE_TEMPLATE,
       // Core 1274: the terms in force for the next request, read from the owner's review before consent.
       recipientAuthority: vanaRecipientAuthority({
@@ -2989,7 +2998,7 @@ export function vanaFamiliesWithSetup(
       }),
     ...(publishing ? published.controls : {}),
     ...published.displayControls(config.disposableOwnerPage === true),
-    identityClient: async (state) => vanaIdentityClientFor(config, state),
+    identityClient: async (state) => vanaIdentityClientFor(registeredMainOf(config), state),
   });
   // A case that revised the selection source's declaration leaves it revised; undo that before the next case runs.
   // A fresh case starts from an eligible owner: a case that ended with the owner's connection removed (the matched

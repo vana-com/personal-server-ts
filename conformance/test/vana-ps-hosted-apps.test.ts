@@ -45,17 +45,15 @@ test("the apps are documents whose client_id is their own address, with the redi
     assert.deepEqual(document(m.docroot, apps.clientId), {
       client_id: apps.clientId,
       redirect_uris: ["https://app.example.com/callback"],
-      client_name: "Conformance app",
     });
     assert.deepEqual(document(m.docroot, apps.otherClientId).redirect_uris, [
       "https://app.example.com/callback",
       "https://other-app.example.com/callback",
     ]);
     // Nothing in a document asks for a grant lifetime or approval: that is not something an app can ask for.
-    for (const url of [apps.clientId, apps.otherClientId]) {
-      const keys = Object.keys(document(m.docroot, url));
-      assert.deepEqual(keys.sort(), ["client_id", "client_name", "redirect_uris"]);
-    }
+    // The ordinary app's document names no identity, so a request's own client_display is what the review shows.
+    assert.deepEqual(Object.keys(document(m.docroot, apps.clientId)).sort(), ["client_id", "redirect_uris"]);
+    assert.deepEqual(Object.keys(document(m.docroot, apps.otherClientId)).sort(), ["client_id", "client_name", "redirect_uris"]);
   } finally {
     m.done();
   }
@@ -69,7 +67,8 @@ test("a run that asks for hosted apps and finds no document host stops, and a ru
       () => openHostedApps({ PDPP_VANA_CLIENT_DOCUMENT_TUNNEL: "cloudflared", PDPP_VANA_CLIENT_DOCUMENT_HOST: m.state }, true, wanted),
       /document host is not answering/u
     );
-    assert.throws(() => openHostedApps({ PDPP_VANA_CLIENT_DOCUMENT_TUNNEL: "cloudflared" }, true, wanted), /document host is not answering/u);
+    // No state file named: a process that runs no case (the admissions check loads the target with a stand-in tunnel).
+    assert.equal(openHostedApps({ PDPP_VANA_CLIENT_DOCUMENT_TUNNEL: "http://127.0.0.1:1" }, true, wanted), undefined);
     assert.equal(openHostedApps({}, true, wanted), undefined);
     assert.equal(openHostedApps({ PDPP_VANA_CLIENT_DOCUMENT_TUNNEL: "cloudflared", PDPP_VANA_CLIENT_DOCUMENT_HOST: m.state }, false, wanted), undefined);
   } finally {
