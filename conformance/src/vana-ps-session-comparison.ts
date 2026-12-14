@@ -137,7 +137,14 @@ async function actorReceipt(c: SessionComparisonContext, actor: keyof SessionCom
     `${c.base}/v1/streams/${encodeURIComponent(c.stream)}/records/${encodeURIComponent(c.sharedId)}?${new URLSearchParams({ instance_id: c.firstInstance })}`,
     { headers: { authorization: `Bearer ${c.fullOwnerToken}` } }
   );
-  const hiddenChangeOutsideScope = detail.status === 200 && object(object(await detail.json().catch(() => undefined)).data).body === body;
+  const firstWritten = detail.status === 200 && object(object(await detail.json().catch(() => undefined)).data).body === body;
+  // The other instance's write is read back the same way, so a write that silently did nothing cannot count as a hidden change.
+  const other = await c.http(
+    `${c.base}/v1/streams/${encodeURIComponent(c.stream)}/records/${encodeURIComponent(c.secondOnlyId)}?${new URLSearchParams({ instance_id: c.secondInstance })}`,
+    { headers: { authorization: `Bearer ${c.fullOwnerToken}` } }
+  );
+  const secondWritten = other.status === 200 && object(object(await other.json().catch(() => undefined)).data).body === body;
+  const hiddenChangeOutsideScope = firstWritten && secondWritten;
   const closing = await read(c, actor, { changes_since: "beginning", limit: "100" }, "next_changes_since");
   const sameVisibleProjection = closing !== undefined && projection(closing.rows) === projectionBefore;
   const empty = await read(c, actor, { changes_since: checkpoint, limit: "100" }, "next_changes_since");
