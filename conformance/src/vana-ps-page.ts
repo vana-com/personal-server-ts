@@ -1138,7 +1138,9 @@ export class OwnerPage {
       await context.close();
       this.#open.splice(this.#open.indexOf(context), 1);
       const refusal = reviewRefusal ?? authorizeRefusalExchange;
-      const replies = failedReplies.length === 0 ? "" : `; replies the page got: ${failedReplies.slice(0, 6).join(" | ")}`;
+      // The calls the page made to the product, in order (repeats once): where it stopped, and what it never got an answer to.
+      const calls = [...new Set(requestedUrls.map((called) => new URL(called)).filter((called) => /^\/(?:api|pdpp|owner)\//u.test(called.pathname)).map((called) => called.pathname))];
+      const replies = `${failedReplies.length === 0 ? "" : `; replies the page got: ${failedReplies.slice(0, 6).join(" | ")}`}${calls.length === 0 ? "" : `; calls it made: ${calls.slice(0, 12).join(", ")}`}`;
       return {
         kind: "unreachable",
         reason: `the page showed no review (${authorizeRefusal ?? seen}${replies})`,
