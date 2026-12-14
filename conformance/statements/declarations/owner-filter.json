@@ -1,13 +1,11 @@
 {
   "feature": "owner-filter",
-  "whatItIs": "The person (owner) can filter their own records by field values when reading them.",
-  "answer": "Vana's Personal Server does not offer owner-filter on this deployment",
-  "evidence": "`packages/core/src/api/pdpp-record-query.ts:6-22,32-65` rejects query keys outside the allowlist except the owner view and owner expand keys; exact/range filters are not accepted by this mounted Core parser. Filtering by source or instance is not arbitrary field filtering.",
+  "whatItIs": "The person (owner) can filter their own records by exact field values when reading them. Range filters are not declared here: they are measured.",
+  "answer": "Vana's Personal Server does not offer owner-filter on this deployment: owner reads accept no exact filter[...] parameter. Range filters are not declared; they are measured",
+  "evidence": "`packages/core/src/api/pdpp-record-query.ts:4-22,35-68` accepts only the allowlisted keys (limit, order, cursor, fields, changes_since, source; instance_id on a single read) plus the owner `view` and `expand[]`/`expand_limit[...]` keys (53-61); any `filter[...]` key, exact or range, is refused 400 `invalid_request` (62-68) for list and single read alike. This declaration closes only the exact-filter tests. It does not close the range cases 8.L2241a, 8.L2241b and RS-22d, because the owner's stream metadata returns the stream's declared `query` as written (`packages/core/src/pdpp-http/pdpp-records.ts:1497`), which for the GitHub stream carries `range_filters` for created_at and updated_at (`packages/core/src/legacy-projection/declarations/github.collection-profile.json:161-164`): metadata advertises a range filter the parser refuses. Those cases are run against the product.",
   "core": "2221,2241,2247,2888: permitted owner filters narrow and bind the query; they do not broaden grant scope.",
   "tests": [
-    "family:8.L2235a/owner-filter-shapes",
-    "family:8.L2241a/owner-declared-range",
-    "family:8.L2241b/owner-typed-range"
+    "family:8.L2235a/owner-filter-shapes"
   ],
   "evidenceMethod": "declaration",
   "status": "ready"
