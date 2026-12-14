@@ -49,6 +49,9 @@ import { vanaOwnerHistory } from "./vana-w5-hist.ts";
 import { runProseReadings } from "./vana-ps-readings.ts";
 import { wholeStoreBackup, wholeStoreCopies } from "./vana-ps-whole-store.ts";
 import { inspectStoredCredentials, type StoredCredentialInspection } from "./vana-ps-token-storage.ts";
+import { accountGrant } from "./vana-account-grant.ts";
+import { frontServerWithAccount, inAccountEntry, ownerPageFor } from "./vana-account-routes.ts";
+import { refuseKitOwnerSession } from "./vana-account-routes.ts";
 
 const MISSING_BOOT = "A separate, launcher-built Personal Server with its own state and IPC. This launch did not supply the disposable boot.";
 const REAL_CLOCK = "The disposable Personal Server runs on the product's real clock; the kit does not move it.";
@@ -328,7 +331,12 @@ function fixtureFor(
     clientId === CONFIDENTIAL_CLIENT_ID && confidentialSecret !== undefined
       ? { authorization: basicFor(clientId, confidentialSecret) }
       : {};
-  const adapterFor = (clientId: string) => new VanaPsAdapter({
+  const accountOrigin = inAccountEntry() ? globalThis.process.env.PDPP_VANA_ACCOUNT_URL : undefined;
+  const accountSession = inAccountEntry() ? globalThis.process.env.PDPP_VANA_ACCOUNT_SESSION : undefined;
+  const adapterFor = (clientId: string) => {
+    const made = new VanaPsAdapter({
+    // In Account entry this server has Account's page in front of it: the adapter opens its grants there.
+    ...(accountOrigin && accountSession ? { account: { origin: accountOrigin, sessionCookie: accountSession, personalServerOrigin: process.baseUrl } } : {}),
     baseUrl: process.baseUrl,
     clientId,
     ...(clientId === CONFIDENTIAL_CLIENT_ID && confidentialSecret !== undefined && { clientSecret: confidentialSecret }),
@@ -343,7 +351,11 @@ function fixtureFor(
     targetId: config.targetId,
     targetVersion: config.targetVersion,
     ...(config.purposeCode && { purposeCode: config.purposeCode }),
-  });
+    });
+    const page = inAccountEntry() ? ownerPageFor(process.baseUrl) : undefined;
+    if (page) made.attachOwnerPage(page);
+    return made;
+  };
   const adapter = adapterFor(process.clientId);
   const childWrites = childWriteFault(process);
   // While a child-write fault is attached, minting a token would fail with it: the token minted before is used.
@@ -406,6 +418,33 @@ function fixtureFor(
     details: readonly Readonly<Record<string, unknown>>[],
     clientId: string = process.clientId
   ): Promise<{ readonly code: string } | { readonly refused: PdppResponse }> => {
+    if (inAccountEntry()) {
+      // Account entry: the app pushes this request to Account and the owner approves on Account's page; the code comes back
+      // through the app's callback. A request Account's page cannot take, or a server with no page in front of it, is "not run".
+      const page = ownerPageFor(process.baseUrl);
+      if (!page) throw stop.control("account-entry.owner-page", `Vana Account's owner page in front of the separate server (${process.baseUrl})`);
+      const outcome = await accountGrant(
+        { page, http: fetch, tokenEndpoint: `${process.baseUrl}/pdpp/v1/token` },
+        {
+          server: process.baseUrl,
+          parameters: {
+            client_id: clientId,
+            redirect_uri: process.redirectUri,
+            code_challenge: PKCE_CHALLENGE,
+            code_challenge_method: "S256",
+            client_display: { name: "pdpp-conformance-suite" },
+            authorization_details: details,
+          },
+          verifier: PKCE_VERIFIER,
+          redeem: false,
+        }
+      );
+      if (outcome.kind === "granted") return { code: outcome.code };
+      throw stop.control(
+        "account-entry.grant",
+        outcome.kind === "unreachable" ? outcome.reason : `Account did not give the app a code (${outcome.kind})`
+      );
+    }
     const owner = await ownerBearer();
     if (!owner) throw stop.fixture("disposable-lifecycle-owner", "An owner token for the synthetic source of the separate server");
     const opened = await pdppRequest(process.baseUrl, "/pdpp/v1/authorize", {
@@ -830,6 +869,7 @@ function fixtureFor(
       },
       stage: async (clientId, ownerId, details) => {
         sameClient("lifecycleDeployment.open.recoveryProbe.stage", clientId);
+        refuseKitOwnerSession("a recovery request staged to read its review");
         if (ownerId !== null) bindLabel("owner", ownerId);
         const owner = ownerId === null ? undefined : await adapter.ownerToken();
         if (ownerId !== null && !owner) throw stop.fixture("disposable-lifecycle-owner", "An owner token for the synthetic source of the separate server");
@@ -1097,9 +1137,12 @@ export function vanaClockFixtures(
     const accessTokenSeconds = lifetimes?.accessTokenSeconds;
     // A fresh secret for this server's confidential client, known to this run and its server alone.
     const confidentialSecret = randomBytes(24).toString("hex");
+    // Account entry: the server takes the run's owner wallet, so Account's page signs for its owner (frontServerWithAccount).
+    const ownerKey = inAccountEntry() ? globalThis.process.env.PDPP_VANA_OWNER_KEY : undefined;
     const starting = launch(bootPath, undefined, {
       confidentialClientSecret: confidentialSecret,
       ...(accessTokenSeconds !== undefined && { accessTokenSeconds }),
+      ...(ownerKey ? { ownerKey, accountEntry: true } : {}),
     });
     active.add(starting);
     // The second owner's server, started the first time a case asks for a different owner and stopped with this one.
@@ -1122,6 +1165,7 @@ export function vanaClockFixtures(
     };
     try {
       const process = await starting;
+      const front = ownerKey ? await frontServerWithAccount(process.baseUrl, "lifecycle") : undefined;
       const fixture = fixtureFor(process, config, accessTokenSeconds === undefined ? undefined : { accessTokenSeconds }, confidentialSecret, otherOwner);
       return {
         ...fixture,
@@ -1130,6 +1174,7 @@ export function vanaClockFixtures(
             await (await second?.catch(() => undefined))?.close();
           } finally {
             try {
+              await front?.release();
               await process.close();
             } finally {
               active.delete(starting);
