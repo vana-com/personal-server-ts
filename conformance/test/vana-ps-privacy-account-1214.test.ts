@@ -120,6 +120,8 @@ test("account entry: the paired refusals end on the page, and the client's answe
     assert.equal(fixture.successful?.approved.instanceId, "inst");
     // The eligible request is declined on the page's own Deny, and the approved one on its Approve.
     assert.deepEqual(decisions.filter((decision) => decision === "decline").length > 0 && decisions.includes("approve"), true);
+    // The prompt probes come first, so their page requests are the first of their target in the case's exchanges.
+    assert.equal(calls[0], "POST /mcp/oauth/register");
     // The kit sends no owner-session request to the server and calls no consent or completion route of Account's.
     assert.equal(calls.some((call) => call === "POST /pdpp/v1/authorize" || /\/api\/pdpp-consent\/|\/par\/complete/u.test(call)), false);
   });
