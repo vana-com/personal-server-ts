@@ -54,6 +54,7 @@ import { type ClientFanInAnswer, captureFieldLookupOrder, captureFirstLookupOrde
 import { observeOwnerRemoval } from "./vana-ps-owner-removal-observe.ts";
 import { captureSessionComparison } from "./vana-ps-session-comparison.ts";
 import { captureContractInventory, readListedSelections, withRouting } from "./vana-ps-contract-capture.ts";
+import { VANA_SEED_EXPANSION_CHILD } from "./vana-ps-seed-fixtures.ts";
 import { requireOwnerToken, writeQuery } from "./vana-ps-owner.ts";
 import type { OwnerInventory } from "./vana-ps-owner-inventory.ts";
 import { ownerInventory } from "./vana-ps-owner-inventory.ts";
@@ -702,6 +703,7 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
             inside: insideId,
             connectionOnly: outsideId,
             subject,
+            expansion: { connection: VANA_EXPANSION.otherInstance, source: VANA_SEED_EXPANSION_CHILD },
           })
         : undefined;
     const localTarget = seeded
@@ -1227,8 +1229,9 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
         undeclared: VANA_EXPANSION.undeclared,
         sameInstance: VANA_EXPANSION.sameInstance,
         otherInstance: VANA_EXPANSION.otherInstance,
-        // A related row in another connection or source is not seeded: the scope leg stays not run (8.L2259c).
-        outsideScope: [],
+        // The related rows in other scopes: the second connection's child (also the other-instance witness) and the
+        // seed source's child. The second subject does not exist: the server mints one owner subject.
+        outsideScope: [VANA_EXPANSION.otherInstance, VANA_SEED_EXPANSION_CHILD],
       },
       ...(disposable && narrowOwner
         ? {

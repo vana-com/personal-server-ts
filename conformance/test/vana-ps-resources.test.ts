@@ -205,6 +205,8 @@ test("the seeded expansion rows sit in the first and second connection and join 
   const expansion = family.fixture.ownerQuery?.expansion;
   assert.ok(expansion, "the owner-query fixture carries an expansion fixture");
   assert.equal(expansion.stream, "expansion_parents");
+  // The scope leg reads related rows held by other scopes: the second connection's child and the seed source's child.
+  assert.deepEqual(expansion.outsideScope, ["child-other-instance", "child-other-source"]);
   const written = [...server.store.keys()]
     .map((key) => key.split("/") as [string, string, string])
     .filter(([stream]) => stream.startsWith("expansion_"));
