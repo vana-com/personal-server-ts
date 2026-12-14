@@ -182,11 +182,17 @@ it("names why a request cannot be pushed to Account, so it takes the JSON route"
   };
   assert.match(refusal({ ...request, code_challenge: undefined }), /PKCE challenge/u);
   assert.match(refusal({ ...request, redirect_uri: undefined }), /redirect_uri/u);
-  assert.match(
-    refusal({ ...request, authorization_details: [...request.authorization_details, ...request.authorization_details] }),
-    /exactly one authorization detail/u
-  );
+  assert.match(refusal({ ...request, authorization_details: [] }), /no authorization detail/u);
   assert.match(refusal({ ...request, authorization_details: [{ type: "x" }] }), /names no source/u);
+});
+
+it("pushes one request per detail, a source named twice included, so Account's own answer decides", () => {
+  const pushed = pushedRequestFrom({
+    ...request,
+    authorization_details: [...request.authorization_details, ...request.authorization_details],
+  });
+  assert.equal(pushed.ok, true);
+  assert.equal(pushed.ok ? (pushed.body.requests as unknown[]).length : 0, 2);
 });
 
 it("sets the page's date and date-time inputs in UTC", () => {
