@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { vanaSelectionDeclarationHooks } from "../src/vana-ps-selection-declarations.ts";
 import test from "node:test";
-import { changeFixtureDisplayValue, observedDisplayValues } from "../src/vana-ps-declaration-display-change.ts";
+import { changeFixtureDisplayValue, observedDisplayValues, withPlainSourceName } from "../src/vana-ps-declaration-display-change.ts";
 
 const source = "fixture:declaration";
 const stream = "events";
@@ -75,4 +75,11 @@ test("changes only the stream's own description, and refuses one that is absent 
   assert.deepEqual(changed, { ...fixture, streams: fixture.streams.map((row) => row.name === stream ? { ...row, description: "Entries kept" } : row) });
   assert.equal(changeFixtureDisplayValue(fixture, source, stream, { kind: "stream-description", text: "Things that happened" }), undefined);
   assert.equal(changeFixtureDisplayValue(fixture, source, "other", { kind: "stream-description", text: "Anything" }), undefined);
+});
+
+test("a plain source name replaces a language map and its default language, and nothing else changes", () => {
+  const localized = { ...fixture, display: { name: { en: "Library", FR: "Bibliothèque" }, default_language: "FR", other: "kept" } };
+  const before = structuredClone(localized);
+  assert.deepEqual(withPlainSourceName(localized, "Fixture library"), { ...fixture, display: { name: "Fixture library", other: "kept" } });
+  assert.deepEqual(localized, before);
 });

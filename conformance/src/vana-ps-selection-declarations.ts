@@ -7,7 +7,7 @@ import { SELECTION_FIXTURE as FIXTURE, stop } from "@pdpp/conformance-suite";
 import { freshVersion } from "./vana-ps-decl-ops.ts";
 import { currentRevision, publishedDeclaration, rememberBoot, rememberPublished } from "./vana-ps-published-declarations.ts";
 import { vanaSelectionDeclaration } from "./vana-ps-selection.ts";
-import { changeFixtureDisplayValue, type DeclarationDisplayValueChange } from "./vana-ps-declaration-display-change.ts";
+import { changeFixtureDisplayValue, withPlainSourceName, type DeclarationDisplayValueChange } from "./vana-ps-declaration-display-change.ts";
 
 type Json = Record<string, unknown>;
 
@@ -216,7 +216,8 @@ export function vanaSelectionDeclarationHooks(config: SelectionDeclarationConfig
     },
     displayControls: (disposableOwnerPage) => disposableOwnerPage && config.operatorToken ? {
       setDeclarationDisplayValue: async (change: DeclarationDisplayValueChange) => {
-        const changed = changeFixtureDisplayValue(current(), FIXTURE.source, FIXTURE.stream, change);
+        // The one-value comparison runs on a declaration with no language tags, so the value it changes has none either.
+        const changed = changeFixtureDisplayValue(withPlainSourceName(current(), "Fixture library"), FIXTURE.source, FIXTURE.stream, change);
         if (!changed) {
           throw stop.control("controls.setDeclarationDisplayValue", "One changed label on the declared selection fixture stream or one of its fields");
         }

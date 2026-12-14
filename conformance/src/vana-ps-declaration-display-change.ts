@@ -62,6 +62,16 @@ export function changeFixtureDisplayValue(
     index === hit.index ? { ...stream, display: nextDisplay } : row) };
 }
 
+/**
+ * The same declaration with the source's name as one plain string and no default language. A one-value comparison must not
+ * carry a language tag on the value it changes (a plain string takes `display.default_language`), so the comparison runs on
+ * a declaration that names no language. The language versions of the name are measured by the localized vectors.
+ */
+export function withPlainSourceName(document: Json, name: string): Json {
+  const { default_language: _language, name: _name, ...display } = object(document.display) ?? {};
+  return { ...document, display: { ...display, name } };
+}
+
 /** Read only this response's exact, unambiguous tuples; absent or malformed is not an empty list. */
 export function observedDisplayValues(value: unknown): readonly ObservedDisplayValue[] | undefined {
   if (!Array.isArray(value) || value.length > 200) return undefined;
