@@ -89,7 +89,7 @@ export async function grantThroughAccount(
             : outcome.kind === "declined"
               ? outcome.callback
               : "";
-      appendFileSync(join(dir, "page-times.jsonl"), `${JSON.stringify({ at: new Date().toISOString(), step: "grant-outcome", kind: outcome.kind, detail: detail.slice(0, 400) })}\n`);
+      appendFileSync(join(dir, "page-times.jsonl"), `${JSON.stringify({ at: new Date().toISOString(), step: "grant-outcome", kind: outcome.kind, detail: detail.slice(0, 1800) })}\n`);
     } catch {
       // A diagnostic line is never worth a request.
     }

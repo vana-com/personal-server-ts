@@ -648,7 +648,7 @@ function fixtureFor(
         const error = new URL(opened.returned).searchParams.get("error");
         return {
           status: 302,
-          body: error ? { error } : undefined,
+          body: error ? { error } : { callback_without_error: true },
           request: { method: "GET", url: opened.returned, headerNames: [] } as const,
         };
       }
