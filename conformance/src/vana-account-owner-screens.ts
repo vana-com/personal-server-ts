@@ -57,7 +57,13 @@ export const SCREEN = {
   /** The access mode named on a grant's line. */
   accessMode: { single_use: /\bone[- ]time\b|\bsingle\b/iu, other: /\bongoing\b|\bcontinuous\b/iu },
   /** An Appendix A purpose in words; any other code is shown as the code (purposeText in pdpp-end-grants-dialog.tsx). */
-  purposeLabels: {} as Readonly<Record<string, string>>,
+  purposeLabels: {
+    "https://pdpp.dev/purpose/personalization": "Tailoring the application experience to the user.",
+    "https://pdpp.dev/purpose/analytics": "Analyzing user data to produce insights for the user.",
+    "https://pdpp.dev/purpose/export": "Exporting data for the user's own use.",
+    "https://pdpp.dev/purpose/agent_context": "Providing context to a personal AI agent.",
+    "https://pdpp.dev/purpose/research": "Academic or market research.",
+  } as Readonly<Record<string, string>>,
   /** The word the history statement uses for a request the server has recorded and not yet applied. */
   pending: /\bpending\b/iu,
   /** The stage a recorded erasure line names, deepest last (ErasureStages in pdpp-grants-screen.tsx). */
