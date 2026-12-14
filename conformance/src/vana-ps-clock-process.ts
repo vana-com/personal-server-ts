@@ -45,6 +45,8 @@ export interface ClockLaunchConfig {
    * for the run's owner (Vana Account's page) signs for the fixture's owner too. Without it the launcher makes a key.
    */
   readonly ownerKey?: string;
+  /** The server's metadata names Vana Account's authorize page and pushed-request endpoint, as the measured server's does. */
+  readonly accountEntry?: boolean;
   /**
    * Requested lifetime in seconds, passed only to this disposable boot. This request is not evidence that the
    * product configuration carries it through: the lifecycle fixture requires observed issuance before reporting it.
@@ -259,6 +261,7 @@ export async function launchVanaClockProcess(
     const env: NodeJS.ProcessEnv = { HOME: state, PATH: process.env.PATH ?? "" };
     if (launchConfig.operatorToken) env.PDPP_CLOCK_OPERATOR_TOKEN = launchConfig.operatorToken;
     if (launchConfig.ownerKey) env.PDPP_CLOCK_OWNER_KEY = launchConfig.ownerKey;
+    if (launchConfig.accountEntry) env.PDPP_CLOCK_ACCOUNT_ENTRY = "1";
     if (launchConfig.accessTokenSeconds !== undefined)
       env.PDPP_CLOCK_ACCESS_TOKEN_SECONDS = String(launchConfig.accessTokenSeconds);
     if (launchConfig.urlHostedClientHosts?.length)

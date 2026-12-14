@@ -11,6 +11,7 @@
 import { adapterStep, ProductAnswer } from "@pdpp/conformance-suite";
 import { connectorOf } from "./vana-ps-owner.ts";
 import { VANA_SEED_SOURCE_ID, VANA_SEED_STREAM } from "./vana-ps-seed-fixtures.ts";
+import { refuseKitOwnerSession } from "./vana-account-routes.ts";
 
 type Fetch = typeof fetch;
 type Json = Record<string, unknown>;
@@ -55,6 +56,7 @@ export async function vanaOtherSourceInstance(input: OtherSourceInstanceInput): 
       { request: { method: "PUT", url: `${base}/pdpp/connections/{connection}` } }
     );
   }
+  refuseKitOwnerSession("a session for another source");
   const authorizeUrl = `${base}/pdpp/v1/authorize`;
   const opened = await adapterStep(
     "other-source.authorize",
