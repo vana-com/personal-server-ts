@@ -884,7 +884,12 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
       bearer,
       sourceId,
       http,
-      data.streamFixtures,
+      [
+        ...data.streamFixtures,
+        // The owner's store also holds the two expansion streams, so its listing names them (Core 2071).
+        { name: VANA_EXPANSION.parentStream, instanceIds: [data.cast.instances.first] },
+        { name: VANA_EXPANSION.childStream, instanceIds: [data.cast.instances.first, data.cast.instances.second] },
+      ],
       [data.cast.instances.first, data.cast.instances.second]
     );
     blobs.length = 0;
@@ -1297,9 +1302,18 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
     const seeded = need(data, "The fixture seeded");
     const whole = wholeStoreAt(base);
     const stored = [seeded.cast.instances.first, seeded.cast.instances.second];
-    const rows = seeded.initialRecords().filter(({ instance_id }) => stored.includes(instance_id));
+    // The owner's store holds the expansion streams too, so the inventory the owner's listing is compared with names them.
+    const rows = [
+      ...seeded.initialRecords().filter(({ instance_id }) => stored.includes(instance_id)),
+      ...expansionRows(seeded.cast.instances, sourceId),
+    ];
+    const ownerStreamNames = [
+      ...seeded.streamFixtures.map(({ name }) => name),
+      VANA_EXPANSION.parentStream,
+      VANA_EXPANSION.childStream,
+    ];
     return {
-      inventory: seeded.streamFixtures.map(({ name: stream }) => {
+      inventory: ownerStreamNames.map((stream) => {
         const own = rows.filter((row) => row.stream === stream);
         // The write control sends a disposable row's data as given, so it needs a seeded row without blob members.
         const template = own.find((row) => !("blob_ref" in row.data) && !("folder" in row.data));
