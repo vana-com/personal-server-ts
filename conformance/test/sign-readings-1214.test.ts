@@ -91,16 +91,17 @@ describe("the slots come from the words the run captured", () => {
     const { slots, refused } = readingSlots(await reportWith(CLAIMS_READING));
     assert.deepEqual(refused, []);
     assert.equal(slots.length, 2);
-    const claims = slots.find((slot: { readings: string[] }) => slot.readings[0] === CLAIMS_READING.sha256);
-    assert.deepEqual(claims.requirementIds, [ONE, TWO]);
-    assert.equal(claims.text, CLAIMS);
-    assert.deepEqual(slots.find((slot: { readings: string[] }) => slot.readings[0] === POLICY_READING.sha256).requirementIds, [TWO]);
+    const claims = slots.find((slot) => slot.readings[0] === CLAIMS_READING.sha256);
+    const policy = slots.find((slot) => slot.readings[0] === POLICY_READING.sha256);
+    assert.deepEqual(claims?.requirementIds, [ONE, TWO]);
+    assert.equal(claims?.text, CLAIMS);
+    assert.deepEqual(policy?.requirementIds, [TWO]);
   });
 
   it("offers no slot for text that does not hash to its digest", async () => {
     const report = await reportWith({ ...CLAIMS_READING, text: `${CLAIMS} (edited)` });
     const { slots, refused } = readingSlots(report);
-    assert.equal(slots.some((slot: { readings: string[] }) => slot.readings[0] === CLAIMS_READING.sha256), false);
+    assert.equal(slots.some((slot: { readings: readonly string[] }) => slot.readings[0] === CLAIMS_READING.sha256), false);
     assert.deepEqual(refused.map(({ requirementId }: { requirementId: string }) => requirementId), [ONE, TWO]);
   });
 });
