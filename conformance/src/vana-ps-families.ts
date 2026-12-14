@@ -76,7 +76,10 @@ import { createDeclarationPointerProbe } from "./vana-ps-declaration-pointer-pro
 import { vanaRenderHooks } from "./vana-ps-render.ts";
 import { associatedRecipientText, recordedRecipientReading } from "./vana-recipient-review.ts";
 
-import { vanaStoreCompleteness } from "./vana-ps-store-completeness.ts";
+import { hasDisposableCompletenessStore, vanaStoreCompleteness } from "./vana-ps-store-completeness.ts";
+import { disposableAt } from "./vana-ps-operator-log.ts";
+import { vanaApprovalLink } from "./vana-ps-approval-link.ts";
+import { vanaSelectionRequests } from "./vana-ps-minimum-selection.ts";
 import { publishedDeclaration } from "./vana-ps-published-declarations.ts";
 
 export interface VanaFamilyConfig {
@@ -2099,6 +2102,17 @@ export function vanaSelectionFixture(
   declarationFacts?: ReturnType<typeof vanaDeclarationBindings>["selectionFacts"],
   declarationHooks: Pick<SelectionFixture, "publishNextDeclaration" | "declaredSourceKind" | "declarationRevision" | "logoRender" | "renderInert" | "publicEntry"> = {}
 ): () => Promise<SelectionFixture | null> {
+  const launch = disposableAt(config.baseUrl);
+  const isCurrent = () => launch !== undefined && disposableAt(config.baseUrl) === launch;
+  const minimumCase = launch?.minimumCollection === true && config.account === undefined;
+  const mayRepeat = () => {
+    const stateDir = launch?.stateDir;
+    return minimumCase && isCurrent() && stateDir !== undefined && hasDisposableCompletenessStore(stateDir);
+  };
+  const makeSelection = vanaSelectionRequests(mayRepeat);
+  const approvalLink = vanaApprovalLink({ baseUrl: config.baseUrl, ownerBearer: () => ownerBearer(config, http, FIXTURE.source) },
+    (request) => http(request));
+
   return async () => {
     const instanceId = instance();
     if (!instanceId) {
@@ -2157,7 +2171,10 @@ export function vanaSelectionFixture(
         http,
       }),
       // Isolated control (vana-ps-store-completeness.ts): the stream's completeness, read-only from the run's own store.
-      ...vanaStoreCompleteness(instanceId),
+      ...(launch || config.disposable
+        ? vanaStoreCompleteness(instanceId, launch?.stateDir ?? null, isCurrent)
+        : vanaStoreCompleteness(instanceId)),
+      ...(minimumCase ? { approvalLink: (grantId: string) => mayRepeat() ? approvalLink(grantId) : Promise.resolve(null) } : {}),
       instanceId,
       // A connection of its own that the owner ends through the owner route, so the request names an ineligible instance.
       otherSourceInstanceId: async () =>
@@ -2171,22 +2188,16 @@ export function vanaSelectionFixture(
           http,
         })),
       submit: async (details, options) => {
-        const verifier = randomBytes(32).toString("base64url");
-        // A case may ask as another registered client (identityClient); every step below is that client's.
+        // A case may ask as another registered client; the body and subsequent code exchange stay bound to that client.
         const askedClientId = options?.clientId ?? config.clientId;
-        // The owner's grant listing before the client's request is sent: a grant the listing gains after this was issued in
-        // this transaction, including one written when the session opens.
+        const repeatKey = options && "repeatKey" in options ? options.repeatKey : undefined;
+        const { verifier, body } = makeSelection({
+          clientId: askedClientId, redirectUri: config.redirectUri, details,
+          ...(options?.clientDisplay ? { clientDisplay: options.clientDisplay } : {}),
+        }, repeatKey);
+        // Read the owner's existing grants before making the request.
         const listedBefore = await ownerGrantListing(config, http, askedClientId, FIXTURE.source).catch(() => null);
-        const opened = await openSession(config, http, sessions, {
-          client_id: askedClientId,
-          redirect_uri: config.redirectUri,
-          response_type: "code",
-          state: "synthetic-selection-state",
-          code_challenge: createHash("sha256").update(verifier).digest("base64url"),
-          code_challenge_method: "S256",
-          authorization_details: details,
-          ...(options?.clientDisplay ? { client_display: options.clientDisplay } : {}),
-        });
+        const opened = await openSession(config, http, sessions, body);
         const outcome = await outcomeOf(opened, {
           method: "POST",
           url: `${config.baseUrl}/pdpp/v1/authorize`,

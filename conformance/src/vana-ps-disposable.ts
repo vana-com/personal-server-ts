@@ -36,6 +36,7 @@ import { VANA_RESOURCES_SOURCE_ID } from "./vana-ps-resources.ts";
 import { requireOwnerToken } from "./vana-ps-owner.ts";
 import { WRVA_EQUIVALENT_VIEW } from "./vana-wrva.ts";
 import { chronologicalViewName } from "./vana-ps-selection.ts";
+import { MINIMUM_COLLECTION_CASE } from "./vana-ps-minimum-selection.ts";
 import { wholeStoreCopies } from "./vana-ps-whole-store.ts";
 
 type Fetch = typeof fetch;
@@ -117,6 +118,7 @@ export const DISPOSABLE_DECLARATION_CASES: ReadonlySet<string> = new Set([
  * and its recording proxy times each request.
  */
 export const DISPOSABLE_OBSERVATION_CASES: ReadonlySet<string> = new Set([
+  MINIMUM_COLLECTION_CASE,
   // Damaged or unsupported stored authorization state, made in the stopped server's own store file (vana-ps-bad-store.ts).
   BAD_STATE_CASE,
   // A grant stored by a writer of another version, made in the stopped server's own store (vana-ps-stored-grant.ts).
@@ -692,6 +694,7 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
       registerDisposable(proc.baseUrl, {
         caseId,
         stateDir: proc.stateDir,
+        ...(caseId === MINIMUM_COLLECTION_CASE ? { minimumCollection: true as const } : {}),
         operatorLog: proc.operatorLog,
         proxy: proc.proxy,
         ...(proc.outbound ? { outbound: proc.outbound } : {}),

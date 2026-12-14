@@ -29,8 +29,8 @@
 // product routes; these reads only establish the before and after states, and each is named on the case row with the
 // raw value it read (SelectionFixture.streamCompletenessReads).
 
-import { existsSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, lstatSync } from "node:fs";
+import { dirname, isAbsolute, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 export const STORE_COMPLETENESS_CONTROL =
@@ -48,6 +48,17 @@ export function launcherStateDir(env: NodeJS.ProcessEnv = process.env): string |
   const stateDir = dirname(dirname(declaration));
   return existsSync(join(stateDir, OWNER_MARKER)) && existsSync(join(stateDir, STORE_FILE)) ? stateDir : undefined;
 }
+
+/** Metadata guard for the exact launcher-owned disposable path; never bless an arbitrary or linked database. */
+export function hasDisposableCompletenessStore(stateDir: string): boolean {
+  if (!isAbsolute(stateDir)) return false;
+  try {
+    return lstatSync(stateDir).isDirectory() && lstatSync(join(stateDir, STORE_FILE)).isFile();
+  } catch {
+    return false;
+  }
+}
+
 
 /** The completion row for one stream of one instance, read-only; undefined when the store has no such table. */
 function completionRow(path: string, instance: string, stream: string): Record<string, unknown> | null | undefined {
@@ -76,7 +87,8 @@ function completionRow(path: string, instance: string, stream: string): Record<s
  */
 export function vanaStoreCompleteness(
   instance: string,
-  stateDir: string | undefined = launcherStateDir()
+  stateDir: string | null | undefined = launcherStateDir(),
+  isCurrentDisposable?: () => boolean,
 ): {
   readonly readStreamCompleteness: (stream: string) => Promise<"complete" | "not-complete" | null>;
   readonly streamCompletenessReads: () => readonly string[];
@@ -84,7 +96,8 @@ export function vanaStoreCompleteness(
   const reads: string[] = [];
   return {
     readStreamCompleteness: async (stream) => {
-      if (stateDir === undefined) {
+      if (stateDir == null || (isCurrentDisposable &&
+          (!isCurrentDisposable() || !hasDisposableCompletenessStore(stateDir)))) {
         reads.push(`${STORE_COMPLETENESS_CONTROL}; no launcher-owned state directory, nothing read`);
         return null;
       }

@@ -52,6 +52,8 @@ export interface DisposableHandle {
   /** The throwaway server's own data directory, which the launcher created; a control may read its files from outside the product. */
   readonly stateDir?: string;
   readonly operatorLog: OperatorLog;
+  /** Repeat requests are available only to the matched minimum-comparison case. */
+  readonly minimumCollection?: true;
   /** Present when the launcher traced the server's outbound connections from outside the process. */
   readonly outbound?: OutboundTrace;
   /** Stop the server, let `whileStopped` change its data directory, start it (the launcher's own restart). */

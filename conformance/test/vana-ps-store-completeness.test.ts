@@ -3,12 +3,12 @@
 
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { it } from "node:test";
-import { launcherStateDir, vanaStoreCompleteness } from "../src/vana-ps-store-completeness.ts";
+import { hasDisposableCompletenessStore, launcherStateDir, vanaStoreCompleteness } from "../src/vana-ps-store-completeness.ts";
 
 /** A launcher-owned state directory with the product's completion table, as pdpp-records-sqlite-store.ts creates it. */
 function stateDir(withTable = true): string {
@@ -52,9 +52,40 @@ it("reads not complete with no completion row and complete once the row exists, 
   assert.match(reads[1] ?? "", /row \{"method":"m","generation":1,"source_collected_at":"2026-12-12T00:00:00Z","live_count":0\} \(complete\)$/);
 });
 
+it("a disposable read uses only its own database, never a linked or closed store", async (t) => {
+  const measured = stateDir();
+  const disposable = stateDir();
+  const linked = mkdtempSync(join(tmpdir(), "store-completeness-linked-"));
+  t.after(() => {
+    for (const path of [measured, disposable, linked]) rmSync(path, { recursive: true, force: true });
+  });
+  // The disposable process's own handle is the provenance, not a manufactured marker.
+  rmSync(join(disposable, ".pdpp-state-owner"));
+  const measuredDb = new DatabaseSync(join(measured, "index.db"));
+  try {
+    measuredDb.prepare("INSERT INTO pdpp_stream_completion VALUES ('inst-1', 'events', 'm', 1, '2026-12-12T00:00:00Z', 7, 0)").run();
+  } finally {
+    measuredDb.close();
+  }
+  symlinkSync(join(measured, "index.db"), join(linked, "index.db"));
+  assert.equal(hasDisposableCompletenessStore(disposable), true);
+  assert.equal(hasDisposableCompletenessStore(linked), false);
+  assert.equal(hasDisposableCompletenessStore("."), false);
+  assert.equal(await vanaStoreCompleteness("inst-1", measured).readStreamCompleteness("events"), "complete");
+  let stillOwned = true;
+  const selected = vanaStoreCompleteness("inst-1", disposable, () => stillOwned);
+  const before = digest(join(disposable, "index.db"));
+  assert.equal(await selected.readStreamCompleteness("events"), "not-complete");
+  assert.equal(digest(join(disposable, "index.db")), before);
+  assert.equal(await vanaStoreCompleteness("inst-1", linked, () => true).readStreamCompleteness("events"), null);
+  assert.equal(await vanaStoreCompleteness("inst-1", null, () => true).readStreamCompleteness("events"), null);
+  stillOwned = false;
+  assert.equal(await selected.readStreamCompleteness("events"), null);
+});
+
 it("reads nothing it cannot name: no table, no state directory, no owner marker", async () => {
   assert.equal(await vanaStoreCompleteness("inst-1", stateDir(false)).readStreamCompleteness("events"), null);
-  const none = vanaStoreCompleteness("inst-1", undefined);
+  const none = vanaStoreCompleteness("inst-1", null);
   assert.equal(await none.readStreamCompleteness("events"), null);
   assert.match(none.streamCompletenessReads()[0] ?? "", /nothing read$/);
   const dir = stateDir();
@@ -64,7 +95,7 @@ it("reads nothing it cannot name: no table, no state directory, no owner marker"
   const unmarked = stateDir();
   rmSync(join(unmarked, ".pdpp-state-owner"));
   assert.equal(launcherStateDir({ PDPP_VANA_DECLARATION_PATH: join(unmarked, "declarations", "spotify.json") }), undefined);
-  const refused = vanaStoreCompleteness("inst-1", launcherStateDir({ PDPP_VANA_DECLARATION_PATH: join(unmarked, "declarations", "spotify.json") }));
+  const refused = vanaStoreCompleteness("inst-1", launcherStateDir({ PDPP_VANA_DECLARATION_PATH: join(unmarked, "declarations", "spotify.json") }) ?? null);
   assert.equal(await refused.readStreamCompleteness("events"), null);
   assert.match(refused.streamCompletenessReads()[0] ?? "", /no launcher-owned state directory, nothing read$/);
   assert.equal(launcherStateDir({ PDPP_VANA_DECLARATION_PATH: join(tmpdir(), "no-such", "declarations", "x.json") }), undefined);
