@@ -14,8 +14,8 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { captureOwnerRemoval, ownerRemovalBinding, type OwnerRemovalCaptureContext } from "./vana-ps-owner-removal.ts";
-import type { DisposableHandle } from "./vana-ps-operator-log.ts";
+import { captureOwnerRemoval, OWNER_REMOVAL_CASE, ownerRemovalBinding, type OwnerRemovalCaptureContext } from "./vana-ps-owner-removal.ts";
+import { disposableAt, type DisposableHandle } from "./vana-ps-operator-log.ts";
 
 type Fetch = typeof fetch;
 type Json = Record<string, unknown>;
@@ -78,7 +78,8 @@ async function pages(http: Fetch, url: URL, token: string): Promise<{ status: nu
 export async function observeOwnerRemoval(c: OwnerRemovalObservation) {
   const { base, http, ownerToken, handle, stream, instance, recordId, controlId } = c;
   const stateDir = handle.stateDir;
-  if (!stateDir) return undefined;
+  // Before any request: only the throwaway server the launcher opened for this case may be deleted from.
+  if (!stateDir || handle.caseId !== OWNER_REMOVAL_CASE || disposableAt(base) !== handle) return undefined;
   const listUrl = (extra: Record<string, string> = {}) => {
     const url = new URL(`${base}/v1/streams/${encodeURIComponent(stream)}/records`);
     url.searchParams.set("limit", "100");
@@ -109,7 +110,10 @@ export async function observeOwnerRemoval(c: OwnerRemovalObservation) {
   const tombstoneStage = { ...stage(), provenance: "ordinary-owner-tombstone-readback" as const, status: resumed.status, rows: resumed.rows };
 
   const metadata = await http(`${base}/v1/streams/${encodeURIComponent(stream)}`, { headers: { authorization: `Bearer ${ownerToken}` } });
-  const ranges = object(object(object(await metadata.json().catch(() => undefined)).query).range_filters);
+  const declared = object(await metadata.json().catch(() => undefined));
+  // The metadata must have decoded as a stream description with a query member; an absent range_filters member says none are declared.
+  if (metadata.status !== 200 || Object.keys(object(declared.query)).length === 0) return undefined;
+  const ranges = object(object(declared.query).range_filters);
   const rangeFilterFields = Object.entries(ranges).filter(([, operators]) => Array.isArray(operators) && operators.length > 0).map(([field]) => field);
   const narrowingStage = { ...stage(), provenance: "owner-stream-metadata-readback" as const, status: metadata.status, rangeFilterFields };
 
