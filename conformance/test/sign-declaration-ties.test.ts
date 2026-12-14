@@ -116,8 +116,27 @@ describe("the committed declarations that name a Core condition", () => {
     const cited = (feature: string) => new Set(declared(feature).flatMap((test) => (records.get(test) ?? []).map(({ id }) => id)));
     for (const id of ["8.2-1", "8.2-2", "8.2-3"]) assert.ok(cited("provider-actions").has(id), id);
     for (const id of ["8.L2431a", "8.L2431b"]) assert.ok(cited("rate-limit").has(id), id);
-    // 7-1390-10 is not asserted: the run's suite pin links no Core record to family:7-1390-10, so the signing tool refused it and it was dropped.
+    // The suite links a Core record to family:7-1390-10 (conditioned on representative approval), so the declaration keeps it.
+    assert.ok(cited("representative-approval").has("7-1390-10"));
     assert.deepEqual(refusals("representative-approval", declared("representative-approval")), []);
+  });
+
+  const slots = () =>
+    readdirSync(fileURLToPath(new URL("../statements/declarations", import.meta.url)))
+      .filter((name) => name.endsWith(".json"))
+      .map((name) => JSON.parse(readFileSync(fileURLToPath(new URL(`../statements/declarations/${name}`, import.meta.url)), "utf8")) as { feature: string; status: string; tests: string[] });
+
+  it("leave no ready declaration with a test the suite does not tie to its feature (no unconditional or unlinked record)", () => {
+    for (const slot of slots().filter(({ status }) => status === "ready")) assert.deepEqual(refusals(slot.feature, slot.tests), [], slot.feature);
+  });
+
+  it("keep security-ending blocked: its tests also cite 7.15-4 and 7.15-4b, which cover any ending the owner did not ask for", () => {
+    const slot = slots().find(({ feature }) => feature === "security-ending");
+    assert.equal(slot?.status, "blocked");
+    const reasons = refusals("security-ending", slot?.tests ?? []).map(({ reason }: { reason: string }) => reason);
+    assert.equal(reasons.length, 2);
+    assert.ok(reasons.every((reason: string) => /7\.15-4b? /u.test(reason)), reasons.join("\n"));
+    assert.equal(slots().some(({ feature }) => feature === "owner-filter"), false, "the exact-filter test is measured, not declared");
   });
 
   it("do not list a test the run measures or the suite makes unconditional", () => {
