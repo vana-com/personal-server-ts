@@ -1350,7 +1350,8 @@ export class VanaPsAdapter implements TargetAdapter {
       true
     );
     if (opened.kind === "review") {
-      return { status: 201, body: undefined, request: sent };
+      // Account's own answer to the push (its request_uri), so a case can tell a request that reached review from one that did not.
+      return { status: 201, body: opened.requested?.status === 201 ? opened.requested.body : undefined, request: sent };
     }
     if (opened.pushRefusal) {
       const { status, errorCode } = opened.pushRefusal;

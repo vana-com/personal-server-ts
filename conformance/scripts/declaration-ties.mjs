@@ -48,6 +48,9 @@ export const FEATURE_ITEMS = {
     "core-1819: A resource server MAY authorize a read using an introspection result cached under Section 8",
     "core-2686: the RS retains a positive introspection result computed before revocation, still within its original cache lifetime and applicable read deadline",
   ],
+  // The declaration says the deployment keeps no replica of the authorization history; the suite cites core-1820 for D1-4 alone,
+  // so it closes only that test. The restore rules (core-1823) stay measured: a restored store is not a replica.
+  "lifecycle-replica": ["core-1820: A replica or restored store may be unable to show that it includes those events"],
   "live-passthrough": ["core-231: when the personal server does not hold a copy and reads from the platform to fulfill a downstream request"],
   "multiple-http-contracts": ["multiple-http-contracts"],
   "owner-proposed-terms": [],
