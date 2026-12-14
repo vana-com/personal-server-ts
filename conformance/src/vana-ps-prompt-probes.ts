@@ -11,6 +11,7 @@
 
 import type { TargetAdapter } from "@pdpp/conformance-suite";
 import { SELECTION_FIXTURE } from "@pdpp/conformance-suite";
+import { inAccountEntry } from "./vana-account-routes.ts";
 import { AccountFlow } from "./vana-ltrp1.ts";
 import { Flow, type PrivacyFixture, type VanaPrivacyConfig } from "./vana-ps-privacy.ts";
 
@@ -70,6 +71,9 @@ async function entry(entryPoint: string, send: (variant: Variant) => Promise<Tra
 }
 
 function psAuthorize(config: VanaPrivacyConfig, http: Fetch) {
+  // In Account entry the server's own POST /pdpp/v1/authorize is the route Account's page uses to open the owner's session,
+  // not an entry point an app uses, and the kit sends no owner-session request of its own there: the probe is left out.
+  if (inAccountEntry()) return Promise.resolve(undefined);
   return entry("Personal Server POST /pdpp/v1/authorize", async (variant) => {
     const opened = await new Flow(config, http).open(SELECTION_FIXTURE.stream, config.redirectUri, parameters(variant));
     return await transcriptOf(opened.response, "POST");
