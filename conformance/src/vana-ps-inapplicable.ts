@@ -31,6 +31,21 @@ export const INAPPLICABILITY_EVIDENCE_PACKAGES_TREE = "8483e537d2b220419a2d5e6c4
 
 const PS = `personal-server-ts packages tree ${INAPPLICABILITY_EVIDENCE_PACKAGES_TREE.slice(0, 12)}`;
 
+/**
+ * The evidence line that cites Vana Account. It names no commit here: `vanaInapplicableFor` writes the commit of the Account
+ * tree the run executed (and `scripts/account-reading.mjs` found the files read unchanged), or leaves the line out when no
+ * Account was part of the run, or drops the rows when the files read changed.
+ */
+export const ACCOUNT_SOURCE = "Vana Account at the commit the run executed";
+
+/** What `scripts/account-reading.mjs` found on the Account tree a run executed. */
+export interface AccountReading {
+  /** The 40-hex commit of that tree. */
+  readonly commit: string;
+  /** Every Account file the evidence was read in is unchanged. */
+  readonly holds: boolean;
+}
+
 /** Core 2482, 2492 and the worksheet: one contract, `0.1`, so there is no other contract to select or reject. */
 const SINGLE_HTTP_CONTRACT: Evidence = [
   {
@@ -103,7 +118,7 @@ const NO_DECLARATION_RETRIEVAL: Evidence = [
     observation: "createPinnedDeclarationFetcher builds the address-pinned fetcher; its only user is declaration-node.ts and tests.",
   },
   {
-    source: "Vana Account at ACCOUNT_COMMIT 72e6ff62246c (conformance/suite.env)",
+    source: ACCOUNT_SOURCE,
     observation:
       "Vana Account makes no declaration retrieval: its only outbound fetch toward a Personal Server is a credential-free HEAD of the AS metadata document (apps/account/src/lib/pdpp-consent/owner-personal-server.ts:296), and no other fetch in apps/account/src or packages names a declaration.",
   },
@@ -201,8 +216,14 @@ export const HELD_BACK_ROW_IDS: readonly string[] = ["RS-18c","RS-18d"];
  */
 export function vanaInapplicableFor(
   builtPackagesTree: string | undefined,
-  holding?: string
+  holding?: string,
+  account?: AccountReading
 ): readonly DeclaredInapplicability[] {
+  return withAccountReading(productRowsFor(builtPackagesTree, holding), account);
+}
+
+/** The rows the packages tree allows, with the Account line as written in the module. */
+function productRowsFor(builtPackagesTree: string | undefined, holding: string | undefined): readonly DeclaredInapplicability[] {
   const unheld = vanaStaticRows.filter(({ recordId }) => !HELD_BACK_ROW_IDS.includes(recordId));
   if (!builtPackagesTree) return [];
   if (builtPackagesTree === INAPPLICABILITY_EVIDENCE_PACKAGES_TREE) return unheld;
@@ -221,4 +242,36 @@ export function vanaInapplicableFor(
         },
       ],
     }));
+}
+
+/**
+ * Settles the Account line of each row. No reading (the run had no Account in front of the Personal Server): the line goes,
+ * because nothing about Account was measured. A reading that does not hold: the rows that cite Account stay out, until a
+ * person reads the changed files again (scripts/account-reading.mjs). A reading that holds: the line cites the commit of
+ * the Account tree the run executed.
+ */
+function withAccountReading(rows: readonly DeclaredInapplicability[], account: AccountReading | undefined): readonly DeclaredInapplicability[] {
+  const cites = (row: DeclaredInapplicability) => row.evidence.some(({ source }) => source === ACCOUNT_SOURCE);
+  if (account?.holds && !/^[0-9a-f]{40}$/.test(account.commit)) throw new Error("An Account reading names a full 40-hex commit.");
+  return rows.flatMap((row) => {
+    if (!cites(row)) return [row];
+    if (account && !account.holds) return [];
+    return [
+      {
+        ...row,
+        evidence: row.evidence.flatMap((line) =>
+          line.source !== ACCOUNT_SOURCE
+            ? [line]
+            : account
+              ? [
+                  {
+                    ...line,
+                    source: `Vana Account at commit ${account.commit.slice(0, 12)} (the Account tree this run executed; every file read for this row is unchanged there)`,
+                  },
+                ]
+              : []
+        ),
+      },
+    ];
+  });
 }
