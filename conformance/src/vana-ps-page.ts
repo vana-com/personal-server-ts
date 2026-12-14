@@ -696,7 +696,8 @@ function observeInPage(): PageObservation {
   return {
     envelope: { byStream: envelopeByStream, statement: text(find("pdpp-envelope-disclosure")) },
     accessMode: text(find("pdpp-access-mode")),
-    accessEnds: text(find("pdpp-expires-at")),
+    // A machine value (a time element's datetime) when the page carries one; its words otherwise.
+    accessEnds: find("pdpp-expires-at")?.getAttribute("datetime") ?? text(find("pdpp-expires-at")),
     firstViewHeldDataLine: firstView ?? null,
     heldDataStatements: [...(find("pdpp-held-data-statements")?.querySelectorAll("li") ?? [])].map(
       (item) => text(item) as string
