@@ -76,6 +76,8 @@ export function vanaOwnerViewDeclarations(baseUrl: string): readonly OwnerViewDe
         facts: {
           grantId: "grant_id",
           readState: "lifecycle.read_state",
+          // Why a grant ended: OwnerGrantLifecycleView.ending (lifecycle.ts:1525-1565), present when read_state is revoked.
+          reason: { path: "lifecycle.ending.reason", optional: true },
           stage: { path: "lifecycle.erasure.latest_stage", optional: true },
           // The instruction's identity and recorded times as the owner sees them (ErasureOwnerView, lifecycle.ts:179-215):
           // acceptance, first return in a lifecycle answer, and each client report's own and recording times (Core 1652).
@@ -190,6 +192,10 @@ export function vanaOwnerHistory(config: VanaOwnerHistoryConfig): OwnerLifecycle
         erasure: `${config.baseUrl}${GRANTS_PATH}`,
         // The owner's decommission display: each grant's disposition and its progress.
         decommission: `${config.baseUrl}${DECOMMISSION_PATH}`,
+        // The grant's own client revoking its credential, then the owner's list and the affected set that offers the disposition.
+        unrequestedEnd: `${config.baseUrl}/pdpp/v1/token/revoke`,
+        unrequested: `${config.baseUrl}${GRANTS_PATH}`,
+        offer: `${config.baseUrl}${AFFECTED_PATH}`,
       },
       ownerLifecycleView: vanaOwnerViewDeclarations(config.baseUrl),
     },
@@ -220,9 +226,12 @@ export function vanaOwnerHistory(config: VanaOwnerHistoryConfig): OwnerLifecycle
         "An owner route that ends a grant for a security reason. The server serves none (owner routes: grants/end revoke|narrowing|disconnect_client, grants/erasure, lifecycle/disable-tokens)."
       );
     },
-    view: async (view) => {
-      // The erasure display is the owner's grant list, whose rows carry each grant's erasure stages and times.
-      if (view === "erasure") return await config.ownerGet(GRANTS_PATH);
+    view: async (view, grantId) => {
+      // The erasure display is the owner's grant list, whose rows carry each grant's erasure stages and times. The same
+      // list shows an ended grant, its ending and why (`unrequested`); the affected set shows what a disposition would record.
+      if (view === "erasure" || view === "unrequested") return await config.ownerGet(GRANTS_PATH);
+      if (view === "offer" && grantId !== undefined)
+        return await config.ownerGet(`${AFFECTED_PATH}?${new URLSearchParams({ action: "revoke", grant_id: grantId }).toString()}`);
       if (view === "decommission") return await config.ownerGet(DECOMMISSION_PATH);
       throw stop.control(
         `tokens.openOwnerLifecycle.ownerHistory.view.${view}`,

@@ -512,7 +512,7 @@ function fixtureFor(
 
   /** One grant's row of the owner's review, read from the routes the owner's own app reads. */
   const ownerRows = async (
-    action: "disconnect" | "narrow" | "erasure",
+    action: "disconnect" | "narrow" | "erasure" | "ending",
     grantIds: readonly string[]
   ): Promise<LifecycleOwnerView["grants"]> => {
     const query = new URLSearchParams({ action: action === "narrow" ? "narrowing" : "revoke" });
@@ -545,6 +545,8 @@ function fixtureFor(
         ? ERASURE_STAGES[erasure.latest_stage as keyof typeof ERASURE_STAGES]
         : undefined;
       const disposition = lifecycle.disposition;
+      // Why the grant ended, when it did (OwnerGrantLifecycleView.ending, packages/core/src/pdpp/lifecycle.ts:1525-1565).
+      const ending = object(lifecycle.ending);
       const stage = pending.has(grantId) || lifecycle.evidence === "pending"
         ? "pending"
         : latest ?? (disposition === "keep" ? "recorded" : disposition === "offered" ? "offered" : undefined);
@@ -574,6 +576,7 @@ function fixtureFor(
         grantId,
         choices,
         ...(effect && { effect }),
+        ...(typeof ending.reason === "string" && ending.reason.trim() !== "" && { reason: ending.reason }),
         ...((disposition === "keep" || disposition === "delete") && { selected: disposition }),
         ...(stage && { stage }),
         ...(receipt !== undefined && { receipt }),
@@ -1107,8 +1110,24 @@ function fixtureFor(
     ownerToken: () => adapter.ownerToken(),
     stream: stream.name,
   });
+  // The grant's own client revokes its credential with no disposition (RFC 7009 on /pdp/v1/token/revoke). Revoking a refresh
+  // token ends the grant (packages/core/src/pdpp/tokens.ts:740-840, endGrantInTx reason client_revocation): an ending the
+  // owner did not ask for. The request is the grant's own client's, so the reply is the product's.
+  const unrequestedEnd = async (grant: { readonly accessToken: string; readonly refreshToken?: string }) => {
+    const token = grant.refreshToken ?? grant.accessToken;
+    const revoking = roster.clientOf(token);
+    const form = new URLSearchParams({
+      token,
+      token_type_hint: grant.refreshToken ? "refresh_token" : "access_token",
+      client_id: revoking,
+    });
+    return await pdppRequest(process.baseUrl, "/pdpp/v1/token/revoke", {
+      method: "POST", headers: { ...FORM, ...authorizationFor(revoking) }, body: form.toString(),
+    });
+  };
   const ownerHistory = {
     ...history,
+    unrequestedEnd,
     databaseOnlyRestore: vanaDatabaseOnlyRestore({ ownerGet, process }),
     // The owner's own read of whether history is current (GET /pdpp/v1/owner/lifecycle/history).
     ...(programmatic.historyCurrency && { historyCurrency: programmatic.historyCurrency }),
