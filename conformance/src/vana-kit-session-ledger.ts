@@ -6,7 +6,11 @@
 // POST /pdpp/v1/authorize that carries the owner's token. This notes each such call (time and the kit file that made it)
 // beside the run's page captures, so a report can list the rules whose grant did not come through Account. It changes no
 // request and no answer, and the browser's calls to the server never pass through here.
-import { appendFileSync } from "node:fs";
+//
+// Which case made the call: the suite appends one line per finished case to PDPP_CASE_TIMES_FILE, and a shard runs its cases
+// one after another, so the case now running is the one after the lines already written. Each ledger line carries that
+// count (`finishedCases`); the shard's case-times file, in the same order, names the case.
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
 
 const MARK = Symbol.for("pdpp.kit-session-ledger");
 
@@ -23,7 +27,9 @@ export function recordKitOpenedSessions(file: string): void {
           .split("\n")
           .map((line) => line.trim())
           .find((line) => line.includes("/conformance/src/") && !line.includes("vana-kit-session-ledger"));
-        appendFileSync(file, `${JSON.stringify({ at: new Date().toISOString(), origin: new URL(href).origin, site: site?.replace(/^.*\/conformance\/src\//, "") ?? null })}\n`);
+        const times = process.env.PDPP_CASE_TIMES_FILE;
+        const finishedCases = times && existsSync(times) ? readFileSync(times, "utf8").split("\n").filter(Boolean).length : null;
+        appendFileSync(file, `${JSON.stringify({ at: new Date().toISOString(), origin: new URL(href).origin, finishedCases, site: site?.replace(/^.*\/conformance\/src\//, "") ?? null })}\n`);
       }
     } catch {
       // A ledger line is never worth a request.
