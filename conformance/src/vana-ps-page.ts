@@ -359,8 +359,15 @@ export interface PageRefusal {
   readonly url: string;
 }
 
+/** Account's own answer to the client's pushed request: the request_uri it gave, the status and the whole body. */
+export interface PushedRequest {
+  readonly body: Json;
+  readonly requestUri: string;
+  readonly status: number;
+}
+
 export type PageOutcome =
-  | { readonly kind: "review"; readonly review: PageReview }
+  | { readonly kind: "review"; readonly review: PageReview; readonly requested?: PushedRequest }
   /**
    * The page could not be used for this request; the JSON route stays the way to reach the owner step. `returned` is the
    * app's callback the owner reached by the page's own "Return to the app" control, set only when the caller asked to follow it.
@@ -382,7 +389,9 @@ export type PageOutcome =
        */
       readonly refusal?: PageRefusal;
       /** Account's pushed-request route refused the client's request: its status and error code. */
-      readonly pushRefusal?: { readonly status: number; readonly errorCode?: string };
+      readonly pushRefusal?: { readonly status: number; readonly errorCode?: string; readonly body?: Json };
+      /** The request Account took for this page (absent when Account refused the push). */
+      readonly requested?: PushedRequest;
     };
 
 const REVIEW_READY_MS = 60_000;
@@ -722,6 +731,25 @@ export function inputValue(instant: string, type: string): string | null {
     : `${date}T${two(parsed.getUTCHours())}:${two(parsed.getUTCMinutes())}:${two(parsed.getUTCSeconds())}.${String(parsed.getUTCMilliseconds()).padStart(3, "0")}`;
 }
 
+/**
+ * The value a native date-time control keeps for `formatted` (an `inputValue` answer). Chrome stores the shortest form of a
+ * datetime-local value (no seconds when they are zero, no fraction when it is zero) and Playwright's fill refuses a value
+ * the control would keep differently ("Malformed value"). The instant is the same.
+ */
+export function nativeInputValue(formatted: string, type: string): string {
+  const parts = type === "datetime-local" ? /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}):(\d{2})\.(\d{3})$/u.exec(formatted) : null;
+  if (!parts) {
+    return formatted;
+  }
+  const [, head, seconds, fraction] = parts;
+  return fraction === "000" ? (seconds === "00" ? `${head}` : `${head}:${seconds}`) : formatted;
+}
+
+/** A bound a page's date-time control states, as the instant it names (the page reads the control as UTC). */
+export function boundInstant(value: string): number {
+  return new Date(/[zZ]|[+-]\d{2}:?\d{2}$/u.test(value) ? value : `${value}Z`).getTime();
+}
+
 export class OwnerPage {
   readonly #config: PageOwnerConfig;
   readonly #pageOrigin: string;
@@ -840,12 +868,21 @@ export class OwnerPage {
               pushRefusal: {
                 status: par.status,
                 ...(typeof par.body.error === "string" ? { errorCode: par.body.error } : {}),
+                body: par.body,
               },
             }
           : {}),
       };
     }
-    return this.#openAt(parameters, pushed.body, requestUri, choice, returnToApp, lockedIsOutcome, routeWhenNotOffered);
+    const outcome = await this.#openAt(parameters, pushed.body, requestUri, choice, returnToApp, lockedIsOutcome, routeWhenNotOffered);
+    // What Account answered to the push stays with the page's outcome: it is the client's entry answer (an accepted request is
+    // Account's 201 with a request_uri), and the request_uri is what Account's completion route needs for this page.
+    return { ...outcome, requested: { body: par.body, requestUri, status: par.status } };
+  }
+
+  /** Account's origin as the run reaches it. */
+  get accountOrigin(): string {
+    return new URL(this.#config.accountOrigin).origin;
   }
 
   /** The Personal Server this page's Account resolves for the owner (the origin the page reaches). */
@@ -1632,10 +1669,11 @@ export class OwnerPage {
         }
         // The page's own bounds: a value outside them is one the page does not offer, so the page would not submit it.
         const bounds = await input.evaluate((element) => ({ min: element.min, max: element.max }));
-        if ((bounds.min && formatted < bounds.min) || (bounds.max && formatted > bounds.max)) {
+        const at = boundInstant(formatted);
+        if ((bounds.min && at < boundInstant(bounds.min)) || (bounds.max && at > boundInstant(bounds.max))) {
           return `An owner time-range value the page does not offer for ${stream} (${bound} ${formatted}; the page allows ${bounds.min || "any"} to ${bounds.max || "any"})`;
         }
-        await input.fill(formatted);
+        await input.fill(nativeInputValue(formatted, type));
       }
     }
     if ((wanted.instanceIds !== undefined && !instancesPicked) || wanted.resources !== undefined) {

@@ -25,7 +25,7 @@ import { adapterStep, ProductAnswer } from "@pdpp/conformance-suite";
 import { grantIdOfToken, grantThroughAccount, inAccountEntry } from "./vana-account-routes.ts";
 import { connectorOf, mintOwnerToken, writeQuery } from "./vana-ps-owner.ts";
 import { vanaProjectionMeaningStream } from "./vana-ps-selection-s4.ts";
-import { refuseKitOwnerSession } from "./vana-account-routes.ts";
+import { isFanInRefusal, openThroughAccount, refuseKitOwnerSession } from "./vana-account-routes.ts";
 
 type Fetch = typeof fetch;
 type Json = Record<string, unknown>;
@@ -428,7 +428,7 @@ function createSeed(config: VanaSeedConfig, http: Fetch) {
     try {
       return { fanIn: await issueClient(owner, instances, fields) };
     } catch (error) {
-      if (!(error instanceof ProductAnswer && error.errorCode === "unsupported_instance_fan_in")) {
+      if (!isFanInRefusal(error)) {
         throw error;
       }
     }
@@ -722,6 +722,43 @@ function createSeed(config: VanaSeedConfig, http: Fetch) {
       return null;
     }
     const grantsBefore = await ownerGrantListing(owner);
+    if (inAccountEntry()) {
+      // Account entry: the app pushes the request to Account and Account's page opens the session and asks the server for its
+      // review. The refusal the page received for that review is the server's answer; no session is opened with the owner's token.
+      const opened = await openThroughAccount(
+        base,
+        {
+          client_id: config.clientId,
+          redirect_uri: config.redirectUri,
+          code_challenge: await s256(PKCE_VERIFIER),
+          code_challenge_method: "S256",
+          client_display: { name: "pdpp-conformance-suite" },
+          authorization_details: [
+            {
+              type: DATA_ACCESS_TYPE,
+              source: { id: VANA_SEED_SOURCE_ID },
+              purpose_code: config.purposeCode,
+              access_mode: "continuous",
+              streams: [{ name: VANA_SEED_STREAM, fields: ["id"], instance_ids: [first.id, second.id] }],
+            },
+          ],
+        },
+        "the fan-in request"
+      );
+      if (opened.kind === "review" || opened.refusal?.member !== "authorization.review") {
+        return null;
+      }
+      const afterByPage = await ownerGrantListing(owner);
+      return grantsBefore && afterByPage
+        ? {
+            grantsAfter: afterByPage,
+            grantsBefore,
+            instanceIds: [first.id, second.id],
+            refusal: exchangeOf("GET", `${base}/pdpp/v1/authorize/{session}/review`, opened.refusal.status),
+            stream: VANA_SEED_STREAM,
+          }
+        : null;
+    }
     refuseKitOwnerSession("the fan-in request");
     const authorizeRequest = { method: "POST", url: `${base}/pdpp/v1/authorize` };
     const submitted = await adapterStep(

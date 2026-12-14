@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { it } from "node:test";
 import type { AuthorizationReviewTerms } from "@pdpp/conformance-suite";
-import { inputValue, pushedRequestFrom, readOwnerScope, readStreamWording, redactedBody, shouldApproveAgain } from "../src/vana-ps-page.ts";
+import { boundInstant, inputValue, nativeInputValue, pushedRequestFrom, readOwnerScope, readStreamWording, redactedBody, shouldApproveAgain } from "../src/vana-ps-page.ts";
 import {
   accessEndsAt,
   accessModeOf,
@@ -407,4 +407,15 @@ it("pushes a lifecycle recovery request keyed by its detail type, as Account's P
   if (!pushed.ok) return;
   const [entry] = (pushed.body as { requests: Record<string, unknown>[] }).requests;
   assert.equal(entry?.source_id, "https://pdpp.dev/grant-lifecycle");
+});
+
+it("a datetime-local value is given in the shortest form the control keeps, and a bound is compared as an instant", () => {
+  // Chrome keeps "2026-01-01T00:00" for midnight; Playwright's fill refuses the longer spelling as a malformed value.
+  assert.equal(nativeInputValue("2026-01-01T00:00:00.000", "datetime-local"), "2026-01-01T00:00");
+  assert.equal(nativeInputValue("2026-01-01T10:20:30.000", "datetime-local"), "2026-01-01T10:20:30");
+  assert.equal(nativeInputValue("2026-01-01T10:20:30.456", "datetime-local"), "2026-01-01T10:20:30.456");
+  assert.equal(nativeInputValue("2026-01-01", "date"), "2026-01-01");
+  // The page states its bounds in the long form; the shorter spelling of the same instant is inside them.
+  assert.equal(boundInstant("2026-01-01T00:00:00.000"), boundInstant("2026-01-01T00:00"));
+  assert.ok(boundInstant("2026-01-01T00:00:00.001") > boundInstant("2026-01-01T00:00:00.000"));
 });

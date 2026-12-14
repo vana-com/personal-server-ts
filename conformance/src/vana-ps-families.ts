@@ -958,8 +958,8 @@ const ownerPageReviews = new WeakMap<AuthorizationReview, PageReview>();
  * The labels the owner's page showed on its choice step before any choice, read from the page's stream rows. Undefined when
  * the review did not come from the page, or the page shows no label; the suite then reads the case as not run.
  */
-function preChoiceLabels(review: AuthorizationReview): NonNullable<SelectionSubmission["streamChoices"]> | undefined {
-  const page = ownerPageReviews.get(review)?.observed;
+function preChoiceLabels(review: AuthorizationReview | PageReview): NonNullable<SelectionSubmission["streamChoices"]> | undefined {
+  const page = ("observed" in review ? review : ownerPageReviews.get(review))?.observed;
   if (!page?.streamNecessity || !page.language) return undefined;
   return {
     language: page.language,
@@ -1063,7 +1063,7 @@ function ownerReviewOrReturn(
     const entry = sessions.accountEntries.get(location);
     // Account entry has no JSON owner route to fall back to: the owner's step is Account's page or nothing.
     const json: typeof jsonRoute = entry ? async () => noAccountRoute("the page could not carry it") : jsonRoute;
-    const entrySession = entry ? `account:${entry.requestUri}` : sessionOf(new URL(location));
+    const entrySession = entry ? `account:${entry.requestUri ?? location}` : sessionOf(new URL(location));
     const opened = entry ? { parameters: entry.parameters, source: entry.source } : sessions.get(entrySession);
     /**
      * A client's browser that the server's refusal stopped on Account's review step has one way on: the page's own "Return
@@ -1071,17 +1071,19 @@ function ownerReviewOrReturn(
      * call on Account's route, for a caller that follows the refusal; any other answer is the caller's to see.
      */
     // Account entry: what Account's completion route needs to give the client its redirect for this pushed request.
-    const completion =
-      entry && config.account
+    const completionOf = (requestUri: string | undefined) =>
+      entry && config.account && requestUri !== undefined
         ? {
             accountOrigin: config.account.origin,
             sessionCookie: config.account.sessionCookie,
             resource: new URL(config.baseUrl).origin,
             clientId: text(entry.parameters.client_id) ?? config.clientId,
-            requestUri: entry.requestUri,
+            requestUri,
             sourceId: entry.source,
           }
         : undefined;
+    // A pushed request names its request_uri up front; one the run pushes when it opens the page learns it from Account's answer.
+    let completion = completionOf(entry?.requestUri);
     const denyRefused = async (error: unknown, reviewAt: string = location): Promise<Response> => {
       if (!(error instanceof ProductAnswer && error.member === "authorization.review" && error.status >= 400 && error.status < 500)) {
         throw error;
@@ -1116,11 +1118,12 @@ function ownerReviewOrReturn(
      */
     const accountRoute = async (reviewAt: string, ownerChoice?: AuthorizationOwnerChoice, choiceOnApprovalOnly = false) => {
       const reviewed = await jsonRoute(reviewAt, ownerChoice, choiceOnApprovalOnly);
-      if (!(reviewed && completion)) return reviewed;
+      const completing = completion;
+      if (!(reviewed && completing)) return reviewed;
       const decide = reviewed.finish;
       // The review object is keyed by identity in the reviews the kit has noted, so its decision is replaced in place.
       (reviewed as { finish: typeof decide }).finish = async (decision, revision) =>
-        await throughAccountCompletion(http, completion, decision === "approve" ? "approve" : "deny", await decide(decision, revision));
+        await throughAccountCompletion(http, completing, decision === "approve" ? "approve" : "deny", await decide(decision, revision));
       return reviewed;
     };
     const page = config.page;
@@ -1139,8 +1142,11 @@ function ownerReviewOrReturn(
       return json(location, choice).catch(denyRefused);
     }
     const outcome = entry
-      ? await page.openPushed(entry.requestUri, entry.parameters, choice, followRefusal, lockedIsOutcome, routeWhenNotOffered)
+      ? entry.requestUri === undefined
+        ? await page.open(entry.parameters, choice, followRefusal, lockedIsOutcome, routeWhenNotOffered)
+        : await page.openPushed(entry.requestUri, entry.parameters, choice, followRefusal, lockedIsOutcome, routeWhenNotOffered)
       : await page.open(opened.parameters, choice, followRefusal, lockedIsOutcome, routeWhenNotOffered);
+    if (entry && entry.requestUri === undefined) completion = completionOf(outcome.requested?.requestUri);
     if (outcome.kind === "unreachable") {
       // The route stands in only for a control the page itself reported missing: a page that offers the control is the owner's step.
       const accountReview = entry && outcome.session !== undefined && outcome.notOffered !== undefined ? accountReviewOf(outcome.session) : undefined;
@@ -1545,13 +1551,18 @@ interface SessionRecord {
 }
 
 interface AccountEntry {
-  readonly requestUri: string;
+  /**
+   * The request_uri Account gave the client's push. Absent when the request is pushed each time the owner's page is opened
+   * for it (a selection request the run makes itself: each page needs its own push, and the review is read before and after
+   * the owner's choice).
+   */
+  readonly requestUri?: string;
   readonly parameters: Json;
   readonly source: string;
 }
 
 /** The owner sessions one set of families opened, by session id, and the Account entries its clients pushed. */
-class SessionSources extends Map<string, SessionRecord> {
+export class SessionSources extends Map<string, SessionRecord> {
   /**
    * Account entry: the request each client push left at Account, by the location Account sent the client's browser to
    * (absolute URL). The owner's step for it is on Account's page for that same request_uri, never on the server's JSON
@@ -2348,6 +2359,76 @@ async function outcomeOf(response: Response, request: SelectionOutcome["request"
 }
 
 /**
+ * Account entry: the entry of a selection request the run makes itself. The request is pushed to Account and Account's page
+ * opens the Personal Server session for it (the owner's page, headless), as for an app; the run opens no session with the
+ * owner's token. The answer to the client's request is what the product answered: Account's own answer to the push (an
+ * accepted request), or the refusal the page received (Account's, or the Personal Server's opening of the session).
+ *
+ * An accepted request is registered as an Account entry the owner's step reads and decides on the page, each time with its
+ * own push (the review is read before the owner's choice and again with it). A request the page cannot carry (Account's PAR
+ * takes one detail per source and a PKCE challenge) ends the case as not run with the reason, never on the server's own
+ * owner-session route.
+ */
+export async function entryThroughAccount(
+  config: VanaFamilyConfig,
+  accountOrigin: string,
+  page: OwnerPage,
+  sessions: SessionSources,
+  parameters: Json
+): Promise<
+  | { readonly refused: true; readonly outcome: SelectionOutcome }
+  | { readonly refused?: false; readonly outcome: SelectionOutcome; readonly pendingId: string; readonly firstReview: PageReview | undefined }
+> {
+  const pushUrl = `${accountOrigin}/api/pdpp/par`;
+  const answered = (status: number, body: unknown, request: { method: string; url: string }): SelectionOutcome => {
+    const error = typeof body === "object" && body !== null ? (body as { error?: unknown }).error : undefined;
+    return {
+      status,
+      ...(body === undefined ? {} : { body }),
+      ...(typeof error === "string" ? { errorCode: error } : {}),
+      request,
+    };
+  };
+  const first = await page.open(parameters);
+  const pushRequest = { method: "POST", url: pushUrl };
+  if (first.requested === undefined) {
+    if (first.kind === "unreachable" && first.pushRefusal) {
+      // Account's refusal of the pushed request is the answer to the client's request.
+      return { refused: true, outcome: answered(first.pushRefusal.status, first.pushRefusal.body, pushRequest) };
+    }
+    throw stop.control(
+      "account-entry.push",
+      `a selection request the run makes, pushed to Account: ${first.kind === "unreachable" ? first.reason : "the page showed a review for no push"}`
+    );
+  }
+  if (first.kind === "unreachable") {
+    const { refusal } = first;
+    if (refusal === undefined) {
+      noAccountRoute(first.reason);
+    }
+    let refusalBody: unknown;
+    try {
+      refusalBody = JSON.parse(refusal.body);
+    } catch {
+      refusalBody = undefined;
+    }
+    if (refusal.member === "authorization.submit") {
+      // The Personal Server refused to open the session for the request: its refusal, as the page received it, is the answer.
+      return { refused: true, outcome: answered(refusal.status, refusalBody, { method: refusal.method, url: refusal.url }) };
+    }
+    // The session was opened and its review refused: the entry accepted the request, and the refusal comes with the review.
+  }
+  const pendingId = `account-pending-${sessions.accountEntries.size}`;
+  const source = requestedSource(parameters) ?? config.sourceId;
+  sessions.accountEntries.set(reviewLocation(config, pendingId), { parameters, source });
+  return {
+    outcome: answered(first.requested.status, first.requested.body, pushRequest),
+    pendingId,
+    firstReview: first.kind === "review" ? first.review : undefined,
+  };
+}
+
+/**
  * The disposable OAuth/RAR selection fixture over this deployment: the client's request opens an owner session
  * (as Context Gateway and the owner's consent surface do), the owner reviews and approves on the same surface the
  * authorization family uses, and the client redeems the code with its PKCE verifier. The only owner choice the
@@ -2456,14 +2537,26 @@ export function vanaSelectionFixture(
         }, repeatKey);
         // Read the owner's existing grants before making the request.
         const listedBefore = await ownerGrantListing(config, http, askedClientId, FIXTURE.source).catch(() => null);
-        const opened = await openSession(config, http, sessions, body);
-        const outcome = await outcomeOf(opened, {
-          method: "POST",
-          url: `${config.baseUrl}/pdpp/v1/authorize`,
-          headerNames: ["authorization", "content-type"],
-        });
-        const sessionId = (outcome.body as { session_id?: unknown } | undefined)?.session_id;
-        if (opened.status !== 201 || typeof sessionId !== "string") {
+        // Account entry: the request is pushed to Account and Account's page opens the session on the Personal Server, as for an
+        // app. The kit opens no session of its own; the answer to the request is Account's, or the Personal Server's refusal
+        // as the page received it.
+        const throughAccount = config.account && config.page ? await entryThroughAccount(config, config.account.origin, config.page, sessions, body) : undefined;
+        if (throughAccount?.refused) {
+          return { outcome: throughAccount.outcome };
+        }
+        const opened = throughAccount ? undefined : await openSession(config, http, sessions, body);
+        const outcome = throughAccount
+          ? throughAccount.outcome
+          : await outcomeOf(opened as Response, {
+              method: "POST",
+              url: `${config.baseUrl}/pdpp/v1/authorize`,
+              headerNames: ["authorization", "content-type"],
+            });
+        const sessionId = throughAccount ? throughAccount.pendingId : (outcome.body as { session_id?: unknown } | undefined)?.session_id;
+        if (!throughAccount && ((opened as Response).status !== 201 || typeof sessionId !== "string")) {
+          return { outcome };
+        }
+        if (typeof sessionId !== "string") {
           return { outcome };
         }
         const grantsBefore = listedBefore?.rows ?? null;
@@ -2706,7 +2799,10 @@ export function vanaSelectionFixture(
             return { review: out };
           };
         // The choice step before the owner chooses, as the page shows it: the labels a case reads for the optional stream.
-        const preChoice = await ownerReview(config, http, sessions)(reviewLocation(config, sessionId)).catch(() => null);
+        // Through Account the page read when the request was made is that choice step.
+        const preChoice = throughAccount
+          ? throughAccount.firstReview
+          : await ownerReview(config, http, sessions)(reviewLocation(config, sessionId)).catch(() => null);
         const streamChoices = preChoice ? preChoiceLabels(preChoice) : undefined;
         return {
           outcome,
