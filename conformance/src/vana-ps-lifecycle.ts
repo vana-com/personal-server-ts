@@ -1016,8 +1016,13 @@ function fixtureFor(
       const streams: unknown[] = Array.isArray(grant.streams) ? grant.streams : [];
       const fields = object(streams.find((entry) => object(entry).name === stream.name)).fields;
       const inspection = object((await adapter.coLocatedIntrospect(issued.accessToken))?.json);
-      const expiresAt = typeof expires === "string" ? Date.parse(expires) : NaN;
-      if (!Number.isFinite(expiresAt) ||
+      // An app identified by a client document (vana-ps-hosted-apps.ts) is given no grant lifetime, as in production, so
+      // its grant carries no `expires_at`: the product's own answer is that this grant has no end. That is observed
+      // (the approved grant has no ending and the token still reports its own), so the grant's end is infinite. A
+      // request that names a grant ending, and the expiry client, still need the product to answer one.
+      const grantHasNoEnd = expires === undefined && !onExpiryClient && requestedExpiresAt === undefined;
+      const expiresAt = typeof expires === "string" ? Date.parse(expires) : grantHasNoEnd ? Number.POSITIVE_INFINITY : NaN;
+      if ((!Number.isFinite(expiresAt) && !grantHasNoEnd) ||
         inspection.active !== true || typeof inspection.exp !== "number" || !Number.isFinite(inspection.exp))
         throw stop.fixture("disposable-lifecycle-expiry", "Independently observed grant and token expiry on the disposable server");
       // A single-use response carries no refresh token (Core AS item 20); the case reads the observed body itself.
