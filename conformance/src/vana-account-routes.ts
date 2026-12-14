@@ -110,6 +110,14 @@ export async function grantThroughAccount(
       throw stop.control("account-entry.approve", `${step}: Account's page gave no decision the app could use (${decision.kind})`);
     }
     case "unreachable":
+      // Account's refusal of the app's pushed request, with its status and typed error, is the answer the app got.
+      if (outcome.pushRefusal) {
+        throw new ProductAnswer("authorization.submit", {
+          status: outcome.pushRefusal.status,
+          ...(outcome.pushRefusal.errorCode ? { body: { error: outcome.pushRefusal.errorCode } } : {}),
+          request: { method: "POST", url: `${process.env.PDPP_VANA_ACCOUNT_URL ?? ""}/api/pdpp/par` },
+        });
+      }
       throw stop.control("account-entry.push", `${step}: ${outcome.reason}`);
   }
 }
