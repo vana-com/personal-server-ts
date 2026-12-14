@@ -556,26 +556,35 @@ function fixtureFor(
     ownerId: string | null,
     details: readonly Readonly<Record<string, unknown>>[]
   ) => {
-    if (ownerId === null)
-      throw stop.control("account-entry.signed-out", "A request staged with no owner session; Account's page is the owner's only session in front of the server");
-    bindLabel("owner", ownerId);
+    if (ownerId !== null) bindLabel("owner", ownerId);
     const page = ownerPageFor(process.baseUrl);
     if (!page) throw stop.control("account-entry.owner-page", `Vana Account's owner page in front of the separate server (${process.baseUrl})`);
     const accountBase = accountOrigin ?? "";
     const pushed = { method: "POST", url: `${accountBase}/api/pdpp/par`, headerNames: ["content-type"] } as const;
-    const opened = await page.open(
-      {
-        client_id: process.clientId,
-        redirect_uri: process.redirectUri,
-        code_challenge: PKCE_CHALLENGE,
-        code_challenge_method: "S256",
-        client_display: { name: "pdpp-conformance-suite" },
-        authorization_details: details,
-        state: "vana-recovery-state",
-      },
-      undefined,
-      true
-    );
+    const parameters = {
+      client_id: process.clientId,
+      redirect_uri: process.redirectUri,
+      code_challenge: PKCE_CHALLENGE,
+      code_challenge_method: "S256",
+      client_display: { name: "pdpp-conformance-suite" },
+      authorization_details: details,
+      state: "vana-recovery-state",
+    };
+    if (ownerId === null) {
+      // No owner session: a browser without Account's session cookie opens the pushed request. Account's own answer to that
+      // visit is the staged answer; no review is read and none can be approved.
+      const visit = await page.visitSignedOut(parameters);
+      if (visit.kind === "visited")
+        return {
+          status: visit.status,
+          body: visit.location ? { location: visit.location } : undefined,
+          request: { method: "GET", url: visit.url, headerNames: [] } as const,
+        };
+      if (visit.pushRefusal)
+        return { status: visit.pushRefusal.status, body: visit.pushRefusal.errorCode ? { error: visit.pushRefusal.errorCode } : undefined, request: pushed };
+      throw stop.control("account-entry.grant", `Account did not take the recovery request up (${visit.reason})`);
+    }
+    const opened = await page.open(parameters, undefined, true);
     if (opened.kind !== "review") {
       if (opened.pushRefusal) {
         const { status, errorCode } = opened.pushRefusal;
