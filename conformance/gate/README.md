@@ -1,10 +1,11 @@
 # Signing gate
 
 The gate decides whether a signed conformance run of the Personal Server counts. `gate.py` is the one entry point: the page
-join (`pagejoin.sh`), the admission check (`run.sh` through `admit-gate.sh`, `admit_write.py`, `admit_run.py`) and the final-run
-trigger (`final-check.py`) read a run only through what `gate.resolve(RUN)` returns, and stop when it raises `Refused`
-(CLI exit 3). A run is "signed" only when every input is present, belongs to this run and these pins, and nothing was voided.
-Any doubt refuses; the gate never falls back to another mode. The full list of checks is the docstring of `gate.py`.
+join (`pagejoin.sh`) and the admissions tally (`admit_run.py`, `admit_write.py`, with `run.sh` and `admit-gate.sh`) read a run only
+through what `gate.resolve(RUN)` returns, and stop when it raises `Refused` (CLI exit 3). A run is "signed" only when every input
+is present, belongs to this run and these pins, and nothing was voided. Any doubt refuses; the gate never falls back to another
+mode, and only a signed run counts. The procedure, with its commands, is at the top of `GUARANTEE.md`; the full list of checks is the
+docstring of `gate.py`.
 
 ## Run the table test
 
@@ -28,14 +29,11 @@ The suite outcome rows run single suite test files (`node --import tsx --test FI
 | `PDPP_GATE_V` | all | none: unset refuses (the official run folder) |
 | `PDPP_GATE_PLAN` | gate.py | none: unset refuses (folder with `cshard-RUN-I.txt`) |
 | `PDPP_GATE_CACHE` | all | none: unset refuses (kit and suite caches) |
-| `PDPP_GATE_SIGNED`, `_PUB`, `_SIGNED_AT`, `_UNSTABLE`, `_PSR`, `_PDPP` | gate.py | fixed defaults (`~/.config/pdpp-conformance/...`, `~/.local/state/pdpp-conformance/lead/...`, the kit checkout this folder is in, `~/code/pdpp`). **Setting any of them needs `PDPP_GATE_TEST_MODE=1`** and makes every answer a test run that no consumer counts; without the flag the gate refuses |
-| `PDPP_GATE_TEST_MODE` | gate.py | unset. `1` allows the six overrides above; the answer is then marked `testRun` |
-| `PDPP_GATE_TSX` | run.sh | none: folder of an installed `tsx` |
-| `PAGEJOIN_DEPS` | pagejoin.sh | `~/.local/state/pdpp-conformance/pagejoin-deps`: a folder whose `node_modules` holds the suite dependencies and `tsx` |
-| `PDPP_GATE_LEAD`, `_TOOL`, `_FINAL_OUT` | admit_write, final-check | lead state folder; the other two have no default in final-check |
+| `PDPP_GATE_SIGNED`, `_PUB`, `_SIGNED_AT`, `_UNSTABLE`, `_PSR`, `_PDPP`, `_DEPS` | gate.py | fixed defaults, under the passwd entry's home (`~/.config/pdpp-conformance/...`, `~/.local/state/pdpp-conformance/lead/...`, the kit checkout this folder is in, `~/code/pdpp`, `~/.local/state/pdpp-conformance/pagejoin-deps`). **Setting any of them, or a `$HOME` other than the passwd entry's, needs `PDPP_GATE_TEST_MODE=1`** and makes every answer a test run that no consumer counts; without the flag the gate refuses |
+| `PDPP_GATE_TEST_MODE` | gate.py | unset. `1` allows the overrides above; the answer is then marked `testRun` |
 | `PDPP_GATE_CONTROLS_TSV` | isolated-controls.mts (judge tests, table) | `~/.local/state/pdpp-conformance/lead/isolated-controls.tsv`. The admission child (`run.sh`) never inherits it: it always reads the default |
 
-All paths must be absolute and hold no whitespace. The join program (`join-group-packs.mts`, `page-observations.mts`) is part of this folder and
+All paths must be absolute and hold no whitespace. The run, plan and cache folders are compared by their physical paths. The join program (`join-group-packs.mts`, `page-observations.mts`) is part of this folder and
 is not a setting. Node children of the gate run under the allow-listed environment of `node-env.sh`.
 
 The threat model, the state table and every finding are in `GUARANTEE.md`.
@@ -44,7 +42,7 @@ The threat model, the state table and every finding are in `GUARANTEE.md`.
 
 `lead/signed-at.txt` non-blank means signed (every check must hold). Absent or blank means unsigned **only when no signed
 folder exists**; a signed folder beside a missing or blank `signed-at.txt` is refused. To run unsigned, move the signed
-folder away first.
+folder away first. An unsigned run can be joined as a rehearsal, but the tally refuses it: only a signed run that is no test run counts.
 
 ## Notes for the suite
 
