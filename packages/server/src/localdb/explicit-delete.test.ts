@@ -1,5 +1,8 @@
 import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 import { afterEach, expect, it, vi } from "vitest";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   createLocalSync,
   openLocalDb,
@@ -14,8 +17,12 @@ import { endRequest } from "../../../core/src/test-utils/run-end.js";
 import { openBetterSqlite3 } from "./better-sqlite3-driver.js";
 
 const drivers: SqlDriver[] = [];
+const temporaryDirs: string[] = [];
 afterEach(async () => {
   for (const db of drivers.splice(0)) await db.close();
+  for (const dir of temporaryDirs.splice(0)) {
+    await rm(dir, { force: true, recursive: true });
+  }
 });
 const owner = `0x${"11".repeat(20)}` as const;
 const connectionId = "pdpp.fixture~";
@@ -23,12 +30,14 @@ async function world(
   coverageStrategy:
     "full_inventory" | "checkpoint_window" | null = "full_inventory",
   semantics: "mutable_state" | "append_only" = "mutable_state",
+  fixture: { aPath?: string; compound?: boolean; admitting?: boolean } = {},
 ) {
   const registry = createMemoryStreamSyncRegistry();
   const blobs = createMemoryStreamSyncBlobs();
   let now = 1000;
   const make = async (deviceId: string) => {
-    const db = await openLocalDb(openBetterSqlite3(":memory:"), {
+    const file = deviceId === "a" ? fixture.aPath : undefined;
+    const db = await openLocalDb(openBetterSqlite3(file ?? ":memory:"), {
       owner,
       network: "test",
       deviceId,
@@ -54,6 +63,7 @@ async function world(
         stampClock,
         now: () => now,
         newOp: () => `${deviceId}-${++op}`,
+        ...(fixture.admitting ? { publishWhileCollecting: true } : {}),
       },
       {
         resolveArtifact: (digest) => ({
@@ -63,7 +73,7 @@ async function world(
             {
               name: "items",
               semantics,
-              primaryKey: ["id"],
+              primaryKey: fixture.compound ? ["id", "ordinal"] : ["id"],
               coverageStrategy: coverageStrategy ?? undefined,
             },
           ],
@@ -75,13 +85,16 @@ async function world(
       sync,
       async run(
         id: string,
-        rows: string[],
+        rows: (
+          string | { data: Record<string, string | number>; key?: string[] }
+        )[],
         options: {
           restricted?: boolean;
           proven?: boolean;
           connector?: string;
           remove?: boolean;
           observedAt?: number;
+          afterBatch?: () => Promise<void>;
         } = {},
       ) {
         now++;
@@ -103,12 +116,13 @@ async function world(
         });
         await sync.intake.batch(id, {
           batch: 0,
-          records: rows.map((key) => ({
+          records: rows.map((entry) => ({
             stream: "items",
             ...(options.remove ? { op: "delete" as const } : {}),
-            data: { id: key },
+            ...(typeof entry === "string" ? { data: { id: entry } } : entry),
           })),
         });
+        await options.afterBatch?.();
         await sync.intake.end(
           id,
           endRequest({
@@ -141,8 +155,84 @@ async function world(
       },
     };
   };
-  return { a: await make("a"), b: await make("b"), registry };
+  return { a: await make("a"), b: await make("b"), registry, make };
 }
+
+it.each([false, true])(
+  "keeps a compound numeric identity across reopen, text update, and key-only delete (early admission: %s)",
+  async (admitting) => {
+    const dir = await mkdtemp(join(tmpdir(), "ps-typed-key-"));
+    temporaryDirs.push(dir);
+    const { a, b, make } = await world("checkpoint_window", "mutable_state", {
+      aPath: join(dir, "records.sqlite"),
+      compound: true,
+      admitting,
+    });
+    const list = async (device: typeof a) =>
+      (
+        await device.sync.query.listRecords({
+          connectionId,
+          stream: "items",
+          limit: 10,
+        })
+      ).records;
+    await a.run("numeric-seed", [
+      { data: { id: "post", ordinal: 5, note: "first" } },
+    ]);
+    const [before] = await list(a);
+    expect(before?.recordKey).toBe('["post","5"]');
+    await a.publish();
+    await b.sync.apply();
+    expect((await list(b)).map((record) => record.pkHash)).toEqual([
+      before!.pkHash,
+    ]);
+
+    await a.db.close();
+    drivers.splice(drivers.indexOf(a.db), 1);
+    const reopened = await make("a");
+    const checkUpdated = async () => {
+      const rows = await list(reopened);
+      expect(rows.map((record) => record.pkHash)).toEqual([before!.pkHash]);
+      expect(JSON.parse(rows[0]!.body)).toEqual({
+        id: "post",
+        ordinal: 5,
+        note: "updated",
+      });
+    };
+    await reopened.run(
+      "text-update",
+      [{ data: { id: "post", ordinal: "5", note: "updated" } }],
+      admitting ? { afterBatch: checkUpdated } : {},
+    );
+    await checkUpdated();
+    await reopened.publish();
+    await b.sync.apply();
+    const seen = await b.sync.query.changesSince({
+      connectionId,
+      stream: "items",
+      cursor: 0,
+    });
+    if (seen === "gone") throw new Error("fixture cursor expired");
+    const cursor = seen.changes.at(-1)!.seq;
+
+    await reopened.run("text-remove", [{ data: {}, key: ["post", "5"] }], {
+      remove: true,
+    });
+    expect(await list(reopened)).toEqual([]);
+    await reopened.publish();
+    await b.sync.apply();
+    expect(await list(b)).toEqual([]);
+    const after = await b.sync.query.changesSince({
+      connectionId,
+      stream: "items",
+      cursor,
+    });
+    if (after === "gone") throw new Error("fixture cursor expired");
+    expect(after.changes.map(({ op, recordKey }) => [op, recordKey])).toEqual([
+      ["remove", '["post","5"]'],
+    ]);
+  },
+);
 
 it("an explicit checkpoint_window delete removes the record and reaches another device as a changes_since tombstone", async () => {
   const { a, b } = await world("checkpoint_window");
