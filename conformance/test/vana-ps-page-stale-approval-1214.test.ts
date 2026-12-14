@@ -9,7 +9,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { VanaFamilyConfig } from "../src/vana-ps-families.ts";
-import { vanaFamilies } from "../src/vana-ps-families.ts";
+import { ACCOUNT_ENDPOINT_NOTE, vanaFamilies } from "../src/vana-ps-families.ts";
 import type { OwnerPage, PageOutcome } from "../src/vana-ps-page.ts";
 import { APPROVE_PATH, approvalBodyWithDigest, shouldApproveAgain } from "../src/vana-ps-page.ts";
 import type { PageObservation } from "../src/vana-ps-page-read.ts";
@@ -106,6 +106,7 @@ const config = (decisions: unknown[], unreachable?: PageOutcome): VanaFamilyConf
   };
 };
 
+const LOCATION = "/login?next=%2Fpdpp%2Fauthorize";
 const opened: unknown[][] = [];
 const completions: Record<string, unknown>[] = [];
 const calls: string[] = [];
@@ -133,8 +134,10 @@ const http = ((input: Parameters<typeof fetch>[0], init?: RequestInit) => {
 }) as typeof fetch;
 
 /** The client's push and its signed-out entry, then the owner's review of that entry. */
+let lastAuthorization: ReturnType<typeof vanaFamilies>["authorization"];
 async function reviewed(decisions: unknown[], unreachable?: PageOutcome, choice?: Parameters<NonNullable<ReturnType<typeof vanaFamilies>["authorization"]>["review"] & {}>[1]) {
   const authorization = vanaFamilies(config(decisions, unreachable), http).authorization;
+  lastAuthorization = authorization;
   assert.ok(authorization?.request && authorization.review);
   await authorization.request(
     new Request("http://account.test/api/pdpp/par", {
@@ -174,13 +177,15 @@ test("through Account, a choice the page has no control for is made on Account's
   calls.length = 0;
   completions.length = 0;
   const decisions: unknown[] = [];
-  const review = await reviewed(decisions, { kind: "unreachable", reason: "the page does not offer this choice", session: "as_1" }, narrowing);
+  const review = await reviewed(decisions, { kind: "unreachable", reason: "the page does not offer this choice", session: "as_1", notOffered: "a control for the field title" }, narrowing);
   assert.ok(review);
   assert.equal(opened.length, 1);
   assert.equal(opened[0]?.[5], true, "the page is told the choice may be made on the route when its control is missing");
   assert.ok(calls.some((call) => call.startsWith("GET http://account.test/api/pdpp-consent/as_1/review") && call.endsWith("vana_account_session=account-session")), "the review is read on Account's route with the owner's session");
   const answer = await review.finish("approve", review.revision);
   assert.equal(answer.status, 302);
+  // The report is told, per review location, that the choice reached the product on Account's own endpoint.
+  assert.equal(lastAuthorization?.ownerStepNote?.(LOCATION), ACCOUNT_ENDPOINT_NOTE);
   assert.deepEqual(decisions, [], "the page made no decision");
   // The route ends only the server's session: the client's redirect is Account's completion of its pushed request.
   assert.equal(answer.headers.get("location"), "https://app.example.com/callback?code=c&state=s&iss=https%3A%2F%2Fps.test");
@@ -192,6 +197,24 @@ test("through Account, a choice the page has no control for is made on Account's
       results: [{ source_id: "https://registry.pdpp.dev/connectors/spotify", code: "x" }],
     },
   ]);
+});
+
+test("through Account, a page that has the control is the owner's step: no Account endpoint is used and no note is made", async () => {
+  calls.length = 0;
+  const decisions: unknown[] = [];
+  const review = await reviewed(decisions, undefined, narrowing);
+  assert.ok(review);
+  await review.finish("approve", review.revision);
+  assert.deepEqual(decisions, [["approve", undefined]], "the page made the decision");
+  assert.equal(calls.some((call) => call.includes("/api/pdpp-consent/")), false, "Account's endpoint was not used");
+  assert.equal(lastAuthorization?.ownerStepNote?.(LOCATION), undefined);
+});
+
+test("through Account, a page that names no missing control cannot send the choice to Account's endpoint", async () => {
+  await assert.rejects(
+    () => reviewed([], { kind: "unreachable", reason: "the page could not be read", session: "as_1" }, narrowing),
+    /owner's step on Account's page/u
+  );
 });
 
 test("through Account, a page that showed no review and gave no session leaves the choice not run", async () => {

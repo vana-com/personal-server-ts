@@ -1009,6 +1009,10 @@ function pushedSource(pushed: URLSearchParams): string | undefined {
   }
 }
 
+/** What the report says of an owner choice made on Account's own endpoint (see `ownerStepNote`). */
+export const ACCOUNT_ENDPOINT_NOTE =
+  "The owner's choice was sent to Account's own endpoint because Account's page does not offer it.";
+
 /** Account entry: the owner's step could not be made on Account's page, so the record is not run. */
 function noAccountRoute(reason: string): never {
   throw stop.control("owner-review.account-page", `The owner's step on Account's page for the client's own pushed request (${reason})`);
@@ -1111,12 +1115,14 @@ function ownerReviewOrReturn(
       ? await page.openPushed(entry.requestUri, entry.parameters, choice, followRefusal, lockedIsOutcome, routeWhenNotOffered)
       : await page.open(opened.parameters, choice, followRefusal, lockedIsOutcome, routeWhenNotOffered);
     if (outcome.kind === "unreachable") {
-      const accountReview = entry && outcome.session !== undefined ? accountReviewOf(outcome.session) : undefined;
+      // The route stands in only for a control the page itself reported missing: a page that offers the control is the owner's step.
+      const accountReview = entry && outcome.session !== undefined && outcome.notOffered !== undefined ? accountReviewOf(outcome.session) : undefined;
       if (accountReview !== undefined) {
         // The page showed the review but has no control for this choice (a locked required field, a stream it will not
         // let the owner decline, a bound it will not accept). The owner's choice is made on Account's consent route for
         // the same session, and the server's own answer decides it, as the direct setup does on the server's route.
         page.note({ path: "account-route", entrySession, pageSession: outcome.session, reason: outcome.reason });
+        sessions.madeOnAccountEndpoint.add(location);
         return followRefusal
           ? await accountRoute(accountReview, choice).catch((error: unknown) => denyRefused(error, accountReview))
           : await accountRoute(accountReview, choice);
@@ -1316,6 +1322,7 @@ function ownerReviewOrReturn(
             (await askOwnerRoute(location, choice).catch(() => null)) ?? (await askOwnerRoute(location, choice, true).catch(() => null));
           if (asked) {
             page.note({ path: sessionRoute === undefined ? "json-approve" : "account-route", entrySession, decision: "approve of zero streams, asked of the server's approve route" });
+            if (sessionRoute !== undefined) sessions.madeOnAccountEndpoint.add(location);
             return asked.finish("approve", asked.revision);
           }
           // Only when that route cannot be reached is the owner's decision the page's own deny control, on a fresh page
@@ -1521,6 +1528,8 @@ class SessionSources extends Map<string, SessionRecord> {
    * owner route: a choice the page cannot make is not run.
    */
   readonly accountEntries = new Map<string, AccountEntry>();
+  /** Account entry: the review locations whose owner choice or decision was made on Account's own endpoint, not on its page. */
+  readonly madeOnAccountEndpoint = new Set<string>();
 }
 
 /**
@@ -2042,6 +2051,7 @@ function authorizationFamily(
         "A client-reachable authorization entry in the assessed deployment: the advertised authorization_endpoint serves no client GET, and Vana's production entry, Context Gateway, is outside this deployment",
     },
     review: (location, choice) => review(location, choice),
+    ownerStepNote: (location) => (sessions.madeOnAccountEndpoint.has(location) ? ACCOUNT_ENDPOINT_NOTE : undefined),
     observeReviewEntry: (location) => followedReview(location, undefined, true),
     ...(config.operatorToken
       ? {

@@ -359,6 +359,8 @@ export type PageOutcome =
        * its controls do not offer (`routeWhenNotOffered`): the same review is then reached on Account's consent route.
        */
       readonly session?: string;
+      /** The control the page lacks for the owner's choice, as the page reported it. Set with `session`, never without it. */
+      readonly notOffered?: string;
       /** Account's pushed-request route refused the client's request: its status and error code. */
       readonly pushRefusal?: { readonly status: number; readonly errorCode?: string };
     };
@@ -1171,7 +1173,7 @@ export class OwnerPage {
         return {
           kind: "unreachable",
           reason: `the page does not offer this choice: ${(unchosen ?? unchosenLock) as string}`,
-          ...(session === undefined ? {} : { session }),
+          ...(session === undefined ? {} : { session, notOffered: (unchosen ?? unchosenLock) as string }),
         };
       }
       throw notOffered((unchosen ?? unchosenLock) as string);
