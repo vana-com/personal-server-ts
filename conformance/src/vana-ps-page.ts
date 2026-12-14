@@ -460,8 +460,8 @@ function bare(url: string): string {
 
 /**
  * The pushed authorization request Account accepts, built from the parameters the client sent. An app cannot push a
- * parameter Account's PAR does not carry, so a request shaped differently (several details, no PKCE challenge, no
- * redirect target) is not one the page can show: the caller reads its reason and takes the JSON route.
+ * parameter Account's PAR does not carry, so a request shaped differently (no PKCE challenge, no redirect target, a detail
+ * that names no source) is not one the page can show: the caller reads its reason and takes the JSON route.
  */
 export function pushedRequestFrom(parameters: Json): { ok: true; body: Json } | { ok: false; reason: string } {
   const { client_id: clientId, redirect_uri: redirectUri, code_challenge: challenge } = parameters;
@@ -469,15 +469,25 @@ export function pushedRequestFrom(parameters: Json): { ok: true; body: Json } | 
     return { ok: false, reason: "the request carries no client_id, redirect_uri and PKCE challenge Account's PAR needs" };
   }
   const details = parameters.authorization_details;
-  if (!Array.isArray(details) || details.length !== 1) {
-    return { ok: false, reason: "Account's PAR takes exactly one authorization detail per source" };
+  if (!Array.isArray(details) || details.length === 0) {
+    return { ok: false, reason: "the request carries no authorization detail for Account's PAR to take" };
   }
-  const [detail] = details as unknown[];
-  const source = (detail as Json | undefined)?.source as Json | undefined;
-  // A lifecycle recovery request (Core 1804) names no source: Account keys its one entry by the detail type.
-  const recovery = (detail as Json | undefined)?.type === "https://pdpp.dev/grant-lifecycle";
-  if (!recovery && typeof source?.id !== "string") {
-    return { ok: false, reason: "the authorization detail names no source" };
+  // A multi-source request is N requests, one per source (Account's PAR), each carrying its own detail. A source named twice
+  // is Account's to refuse: the app pushes what it was given and reads Account's answer.
+  const requests: Json[] = [];
+  for (const detail of details as unknown[]) {
+    const source = (detail as Json | undefined)?.source as Json | undefined;
+    // A lifecycle recovery request (Core 1804) names no source: Account keys its one entry by the detail type.
+    const recovery = (detail as Json | undefined)?.type === "https://pdpp.dev/grant-lifecycle";
+    if (!recovery && typeof source?.id !== "string") {
+      return { ok: false, reason: "the authorization detail names no source" };
+    }
+    requests.push({
+      source_id: recovery ? "https://pdpp.dev/grant-lifecycle" : (source?.id as string),
+      code_challenge: challenge,
+      code_challenge_method: "S256",
+      authorization_details: [detail],
+    });
   }
   const display = parameters.client_display;
   return {
@@ -490,14 +500,7 @@ export function pushedRequestFrom(parameters: Json): { ok: true; body: Json } | 
       ...(typeof parameters.ui_locales === "string" && parameters.ui_locales
         ? { ui_locales: parameters.ui_locales }
         : {}),
-      requests: [
-        {
-          source_id: recovery ? "https://pdpp.dev/grant-lifecycle" : (source?.id as string),
-          code_challenge: challenge,
-          code_challenge_method: "S256",
-          authorization_details: [detail],
-        },
-      ],
+      requests,
     },
   };
 }
@@ -896,6 +899,33 @@ export class OwnerPage {
       };
     }
     return this.#openAt(parameters, pushed.body, requestUri, choice, returnToApp, lockedIsOutcome, routeWhenNotOffered);
+  }
+
+  /**
+   * The app's request pushed to Account, and what Account answers a browser that holds no owner session when it opens the
+   * request's page. That answer is Account's own (no cookie is sent and redirects are not followed); the page is never
+   * driven, so no review is read.
+   */
+  async visitSignedOut(parameters: Json): Promise<
+    | { readonly kind: "visited"; readonly status: number; readonly location: string | null; readonly url: string }
+    | { readonly kind: "unreachable"; readonly reason: string; readonly pushRefusal?: { readonly status: number; readonly errorCode?: string } }
+  > {
+    const pushed = pushedRequestFrom(parameters);
+    if (!pushed.ok) return { kind: "unreachable", reason: pushed.reason };
+    const par = await this.#push(pushed.body);
+    const requestUri = par.body.request_uri;
+    if (par.status !== 201 || typeof requestUri !== "string") {
+      return {
+        kind: "unreachable",
+        reason: `Account's pushed authorization request route answered ${par.status}: ${JSON.stringify(par.body).slice(0, 200)}`,
+        ...(par.status >= 400 && par.status < 500
+          ? { pushRefusal: { status: par.status, ...(typeof par.body.error === "string" ? { errorCode: par.body.error } : {}) } }
+          : {}),
+      };
+    }
+    const url = `${this.#pageOrigin}/pdpp/authorize?client_id=${encodeURIComponent(String(pushed.body.client_id))}&request_uri=${encodeURIComponent(requestUri)}`;
+    const response = await fetch(url, { redirect: "manual" });
+    return { kind: "visited", status: response.status, location: response.headers.get("location"), url };
   }
 
   /** The Personal Server this page's Account resolves for the owner (the origin the page reaches). */
