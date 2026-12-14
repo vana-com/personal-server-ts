@@ -17,7 +17,7 @@ usage: python3 test_gate_table.py --suite PDPP_WORKTREE [--gate PATH] [--tsv OUT
   are used. Prints one line per cell and "cells: P pass, F fail, N n/a"; exit 0 only when no cell fails or errors, and
   exit 2 when the harness itself cannot run (no tsx, no suite).
 """
-import calendar, importlib.util, json, os, shutil, subprocess, sys, tempfile, time
+import calendar, importlib.util, json, os, re, shutil, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 COLS = ('right', 'absent', 'empty', 'wrong-subject', 'other-run', 'stale-rerun')
@@ -821,6 +821,16 @@ def audit_cells(kit, run, other):
     return cells
 
 
+def unit_cells():
+    """test-isolated-controls.mts (the control judge's own unit tests; fixtures under TMPDIR), run from the suite checkout so
+    tsx resolves. It was found stale on 12-14 (written for the pre-binding API: 8 of 8 failed) and is kept green here."""
+    r = subprocess.run(['nice', '-n', '19', 'node', '--import', 'tsx', '--test', '--test-reporter=tap', os.path.join(HERE, 'test-isolated-controls.mts')],
+                       cwd=SUITE, capture_output=True, text=True, timeout=600, env=dict(os.environ, TMPDIR=FX))
+    n = {k: int((re.search(rf'^# {k} (\d+)', r.stdout, re.M) or [0, -1])[1]) for k in ('tests', 'pass', 'fail')}
+    got = 'pass' if r.returncode == 0 and n['fail'] == 0 and n['pass'] == n['tests'] > 0 else f'{n}'
+    return [('isolated-controls unit tests (test-isolated-controls.mts)', 'right', 'pass', got, r.stderr[-120:] or f'{n["pass"]} of {n["tests"]} pass')]
+
+
 def heads_cell():
     """--heads skips the signed checks by design. Its only caller, pagejoin.sh, uses it to build caches and then joins only
     what `gate.py RUN --env` returns, refusing when the heads differ between the two calls (pagejoin.sh:33, 86-88)."""
@@ -907,7 +917,7 @@ def main():
             expect = 'unsigned' if (name, col) in UNSIGNED else ('signed signedDir' if col == 'right' else 'refused')
             got, why = gate_cell(name, col, kit, run, other)
             cells.append((name, col, expect, got, why))
-    cells += single_cells(kit, run, other) + audit_cells(kit, run, other) + heads_cell()
+    cells += single_cells(kit, run, other) + audit_cells(kit, run, other) + heads_cell() + unit_cells()
     cells += control_cells() + consumer_cells() + admit_run_cell() + final_check_cells() + static_rows_cells() + pagejoin_cells(kit)
     # Dot P2: the H3/H3b/NA rows are suite outcome tests, not signing-gate inputs; they are counted apart
     suite = suite_cells()
