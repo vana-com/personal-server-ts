@@ -6,8 +6,17 @@
  *     -> 200 { ok: true, drkId, active, streamRoot, restartRequired }
  *            (restartRequired: the server booted with no owner key, so its
  *            key-dependent services start only after a restart)
- *     -> 400 INVALID_BODY | OWNER_MISMATCH | WRAP_REQUIRED | WRAP_INVALID
- *            | DRK_ID_MISMATCH | STREAM_ROOT_CHANGED | CAPSULE_REQUIRED
+ *     Refusals, in check order (nothing is stored or swapped on any):
+ *     -> 400 INVALID_BODY | OWNER_MISMATCH
+ *            | DRK_ID_MISMATCH (another drkId than the one held)
+ *            | STREAM_ROOT_CHANGED | WRAP_REQUIRED | CAPSULE_REQUIRED
+ *            | ACTIVE_REQUIRED (inactive with no legacy key)
+ *            | WRAP_INVALID | DRK_ID_MISMATCH (wrap or capsule opens wrong)
+ *            | CAPSULE_INVALID (not the owner's signature, or not the held one)
+ *     then, for a first stanza or one with a wrap or capsule the server does
+ *     not hold, `GET {gateway}/v1/key-state/{owner}` verified for the owner:
+ *     -> 503 KEY_STATE_UNAVAILABLE | 409 KEY_STATE_NOT_FOUND
+ *        | 400 KEY_STATE_MISMATCH
  *
  * Owner only (Web3Signed, owner session, dev token or PS_ACCESS_TOKEN), a body
  * of at most 64 KiB (413 above it), 405 for any other method.

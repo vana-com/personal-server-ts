@@ -10,7 +10,12 @@ import { createServer as createHttpServer, type Server } from "node:http";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { deriveMasterKey } from "@opendatalabs/vana-sdk/browser";
-import { bytesToHex, getAddress, type Hex } from "viem";
+import {
+  signKeyState,
+  wrapCapsule,
+  type KeyState,
+} from "@opendatalabs/vana-sdk/node";
+import { bytesToHex, getAddress, hexToBytes, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ServerConfigSchema } from "@opendatalabs/personal-server-ts-core/schemas";
@@ -58,10 +63,51 @@ const OTHER_SIGNATURE = await privateKeyToAccount(
 ).signMessage({ message: "vana-master-key-v1" });
 /** The legacy key the signature-only boot uses today. */
 const LEGACY_KEY = bytesToHex(deriveMasterKey(SIGNATURE));
+/** Key index 1 of the vectors: the owner, who signs the key_state. */
+const OWNER_ACCOUNT = privateKeyToAccount(`0x${"00".repeat(31)}01`);
+/** The owner's key_state for the vector DRK: the server's wrap and the capsule. */
+const KEY_STATE: KeyState = {
+  v: 1,
+  owner: OWNER.toLowerCase() as `0x${string}`,
+  rootVer: 1,
+  drkId: DRK_ID,
+  streamRoot: "legacy-v1",
+  createdAt: "2026-12-01T00:00:00.000Z",
+  wraps: [
+    wraps.delegate.server.wrap as KeyState["wraps"][number],
+    { kind: "legacy-v1", id: "legacy-v1", ...CAPSULE },
+  ],
+};
+const KEY_STATE_BODY = JSON.stringify({
+  success: true,
+  keyState: KEY_STATE,
+  signature: await signKeyState(
+    OWNER_ACCOUNT,
+    (() => {
+      const { chainId, contracts } = ServerConfigSchema.parse({}).gateway;
+      return { chainId, contracts };
+    })(),
+    KEY_STATE,
+  ),
+  rootVer: 1,
+});
+
+/** A capsule under the vector DRK holding `signature65`. */
+async function capsuleHolding(signature65: Uint8Array) {
+  const wrap = await wrapCapsule({
+    owner: OWNER,
+    drkId: DRK_ID,
+    drk: hexToBytes(DRK),
+    signature65,
+  });
+  return { nonce: wrap.nonce, ct: wrap.ct };
+}
 
 let tempDir: string;
 let gateway: Server;
 let gatewayUrl: string;
+/** Whether the test gateway serves the owner's key_state. */
+let serveKeyState: boolean;
 let ctx: ServerContext | undefined;
 
 beforeEach(async () => {
@@ -79,9 +125,19 @@ beforeEach(async () => {
   ]) {
     vi.stubEnv(name, "");
   }
-  gateway = createHttpServer((_request, response) => {
-    response.statusCode = 404;
+  serveKeyState = true;
+  gateway = createHttpServer((request, response) => {
     response.setHeader("Content-Type", "application/json");
+    if (
+      serveKeyState &&
+      request.method === "GET" &&
+      request.url === `/v1/key-state/${OWNER.toLowerCase()}`
+    ) {
+      response.statusCode = 200;
+      response.end(KEY_STATE_BODY);
+      return;
+    }
+    response.statusCode = 404;
     response.end(JSON.stringify({ error: "not found" }));
   });
   await new Promise<void>((resolve) => gateway.listen(0, "127.0.0.1", resolve));
@@ -170,18 +226,65 @@ describe("VANA_DRK", () => {
     });
   });
 
-  it("is not active unless VANA_DRK_ACTIVE is 1", async () => {
+  it("writes under the DRK when it is the only key and VANA_DRK_ACTIVE is unset", async () => {
     vi.stubEnv("VANA_DRK", DRK);
     vi.stubEnv("OWNER_ADDRESS", OWNER);
     const context = await boot();
 
-    expect(flag(syncDeps().upload.drkActive)).toBe(false);
+    expect(flag(syncDeps().upload.drkActive)).toBe(true);
     expect((await health(context)).drk).toEqual({
       drkId: DRK_ID,
-      active: false,
+      active: true,
       streamRoot: "drk",
       restartRequired: false,
     });
+  });
+
+  it("keeps a migrated owner on the legacy key unless VANA_DRK_ACTIVE is 1", async () => {
+    vi.stubEnv("VANA_DRK", DRK);
+    vi.stubEnv("OWNER_ADDRESS", OWNER);
+    vi.stubEnv("VANA_DRK_CAPSULE", JSON.stringify(CAPSULE));
+    const context = await boot();
+
+    expect(flag(syncDeps().upload.drkActive)).toBe(false);
+    expect((await health(context)).drk?.active).toBe(false);
+  });
+
+  it("refuses VANA_DRK_ACTIVE=0 when the DRK is the only key", async () => {
+    vi.stubEnv("VANA_DRK", DRK);
+    vi.stubEnv("OWNER_ADDRESS", OWNER);
+    vi.stubEnv("VANA_DRK_ACTIVE", "0");
+    await expect(boot()).rejects.toMatchObject({ code: "ACTIVE_REQUIRED" });
+  });
+
+  it("refuses a capsule that does not hold the owner's signature", async () => {
+    vi.stubEnv("VANA_DRK", DRK);
+    vi.stubEnv("OWNER_ADDRESS", OWNER);
+    for (const held of [
+      hexToBytes(OTHER_SIGNATURE),
+      new Uint8Array(65).fill(0x42),
+    ]) {
+      vi.stubEnv(
+        "VANA_DRK_CAPSULE",
+        JSON.stringify(await capsuleHolding(held)),
+      );
+      await expect(boot()).rejects.toMatchObject({ code: "CAPSULE_INVALID" });
+    }
+  });
+
+  it("refuses a capsule holding other bytes than VANA_MASTER_KEY_SIGNATURE", async () => {
+    // The owner's signature with v = 0/1: it recovers to the owner, but the
+    // legacy key is the raw bytes, so it would be another key.
+    const reencoded = hexToBytes(SIGNATURE);
+    reencoded[64] = reencoded[64]! - 27;
+    vi.stubEnv("VANA_DRK", DRK);
+    vi.stubEnv("OWNER_ADDRESS", OWNER);
+    vi.stubEnv("VANA_MASTER_KEY_SIGNATURE", SIGNATURE);
+    vi.stubEnv(
+      "VANA_DRK_CAPSULE",
+      JSON.stringify(await capsuleHolding(reencoded)),
+    );
+    await expect(boot()).rejects.toMatchObject({ code: "CAPSULE_INVALID" });
   });
 
   it("refuses a legacy-v1 root with no capsule and no signature", async () => {
@@ -295,6 +398,32 @@ describe("stored stanza", () => {
     );
   });
 
+  it("refuses a stored capsule that does not hold the owner's signature", async () => {
+    await writeServerKey();
+    for (const held of [
+      hexToBytes(OTHER_SIGNATURE),
+      new Uint8Array(65).fill(0x42),
+    ]) {
+      await writeStanza({ capsule: await capsuleHolding(held) });
+      await expect(boot()).rejects.toMatchObject({ code: "CAPSULE_INVALID" });
+    }
+  });
+
+  it("refuses a stored capsule holding other bytes than VANA_MASTER_KEY_SIGNATURE", async () => {
+    const reencoded = hexToBytes(SIGNATURE);
+    reencoded[64] = reencoded[64]! - 27;
+    await writeServerKey();
+    await writeStanza({ capsule: await capsuleHolding(reencoded) });
+    vi.stubEnv("VANA_MASTER_KEY_SIGNATURE", SIGNATURE);
+    await expect(boot()).rejects.toMatchObject({ code: "CAPSULE_INVALID" });
+  });
+
+  it("refuses a stored inactive stanza when the DRK is the only key", async () => {
+    await writeServerKey();
+    await writeStanza({ capsule: undefined, streamRoot: "drk", active: false });
+    await expect(boot()).rejects.toMatchObject({ code: "ACTIVE_REQUIRED" });
+  });
+
   it("wins over the signature", async () => {
     await writeServerKey();
     await writeStanza({ capsule: undefined, streamRoot: "legacy-v1" });
@@ -376,6 +505,38 @@ describe("OWNER_ADDRESS only", () => {
       restartRequired: true,
     });
     expect(vi.mocked(SyncModule.createSyncManager)).not.toHaveBeenCalled();
+  });
+});
+
+describe("the stanza and the gateway's key_state", () => {
+  it("refuses a stanza with 409 while the gateway holds no key_state for the owner", async () => {
+    serveKeyState = false;
+    vi.stubEnv("OWNER_ADDRESS", OWNER);
+    vi.stubEnv("PS_ACCESS_TOKEN", "control-plane");
+    await writeServerKey();
+    const context = await boot();
+
+    const response = await context.app.request("/v1/owner/drk-stanza", {
+      method: "PUT",
+      headers: {
+        "content-type": "application/json",
+        authorization: "Bearer control-plane",
+      },
+      body: JSON.stringify({
+        owner: OWNER,
+        drkId: DRK_ID,
+        streamRoot: "legacy-v1",
+        wrap: SERVER_WRAP,
+        active: true,
+        capsule: CAPSULE,
+      }),
+    });
+    expect(response.status).toBe(409);
+    expect(
+      ((await response.json()) as { error: { errorCode: string } }).error
+        .errorCode,
+    ).toBe("KEY_STATE_NOT_FOUND");
+    expect((await health(context)).drk).toBeNull();
   });
 });
 

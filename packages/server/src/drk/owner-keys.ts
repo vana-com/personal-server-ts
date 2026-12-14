@@ -3,6 +3,11 @@
  * `VANA_DRK` (with `OWNER_ADDRESS`, optional `VANA_DRK_CAPSULE`,
  * `VANA_STREAM_ROOT`, `VANA_DRK_ACTIVE`), then the stored stanza, then
  * `VANA_MASTER_KEY_SIGNATURE` exactly as before.
+ *
+ * A capsule (env or stored) must hold the owner's own master-key signature,
+ * byte-equal to `VANA_MASTER_KEY_SIGNATURE` when that is set; a DRK with no
+ * legacy key writes under the DRK (`VANA_DRK_ACTIVE` unset means active, `0`
+ * is refused). Both refusals throw `OwnerKeyError` with its code.
  */
 
 import { getAddress, hexToBytes, isAddress, type Hex } from "viem";
@@ -17,9 +22,11 @@ import {
   recoverOwnerAddress,
 } from "@opendatalabs/personal-server-ts-core/keys";
 import {
+  assertCapsuleSignature,
   openCapsule,
   openStanza,
   readStoredStanza,
+  resolveWriterFlag,
   stanzaKeyring,
   type OpenDelegateWrap,
   type StanzaCapsule,
@@ -32,6 +39,7 @@ export interface OwnerDrkInput {
   ownerAddress: `0x${string}`;
   capsule?: StanzaCapsule;
   streamRoot?: StreamRoot;
+  /** Unset: active when the DRK is the only key, else inactive. */
   active?: boolean;
 }
 
@@ -110,7 +118,7 @@ export function readDrkEnv(env: NodeJS.ProcessEnv): OwnerDrkInput | undefined {
   ) {
     throw new Error('VANA_DRK_ACTIVE must be "1" or "0"');
   }
-  input.active = active === "1";
+  if (active === "1" || active === "0") input.active = active === "1";
   return input;
 }
 
@@ -158,6 +166,9 @@ export async function resolveOwnerKeys(
     // The owner check runs whenever a signature is present (it also goes
     // to the dev UI), even when the capsule supplies the legacy key.
     const signatureLegacy = await legacyFor(owner, signatureOrUndefined);
+    if (capsuleSignature) {
+      await assertCapsuleSignature(capsuleSignature, owner, signatureLegacy);
+    }
     const legacy = capsuleSignature ?? signatureLegacy;
     if (drkInput.streamRoot === "legacy-v1" && !legacy) {
       throw new Error(
@@ -173,7 +184,7 @@ export async function resolveOwnerKeys(
       source: "drk-env",
       owner,
       keyring,
-      drkActive: drkInput.active ?? false,
+      drkActive: resolveWriterFlag(keyring, drkInput.active),
       ...(signatureOrUndefined ? { signature: signatureOrUndefined } : {}),
     };
   }
@@ -203,6 +214,13 @@ export async function resolveOwnerKeys(
       );
     });
     const signatureLegacy = await legacyFor(owner, signatureOrUndefined);
+    if (opened.capsuleSignature) {
+      await assertCapsuleSignature(
+        opened.capsuleSignature,
+        owner,
+        signatureLegacy,
+      );
+    }
     const fallback = opened.capsuleSignature ? undefined : signatureLegacy;
     if (
       stored.streamRoot === "legacy-v1" &&
@@ -213,11 +231,12 @@ export async function resolveOwnerKeys(
         "The stored DRK stanza has stream root legacy-v1 but no capsule, and VANA_MASTER_KEY_SIGNATURE of its owner is not set",
       );
     }
+    const keyring = stanzaKeyring(opened, stored.streamRoot, fallback);
     return {
       source: "stanza",
       owner,
-      keyring: stanzaKeyring(opened, stored.streamRoot, fallback),
-      drkActive: stored.active,
+      keyring,
+      drkActive: resolveWriterFlag(keyring, stored.active),
       ...(signatureOrUndefined ? { signature: signatureOrUndefined } : {}),
     };
   }

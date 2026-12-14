@@ -23,6 +23,17 @@ export class OwnerMismatch extends AgentError {
   }
 }
 
+/** A v2 capsule that does not open, or does not hold the owner's master-key signature. */
+export class CapsuleInvalid extends AgentError {
+  constructor() {
+    super(
+      "Capsule does not hold the owner's master-key signature",
+      BAD_REQUEST,
+      "CAPSULE_INVALID",
+    );
+  }
+}
+
 export class EpochRetired extends AgentError {
   constructor() {
     super("Requested epoch is retired", CONFLICT, "EPOCH_RETIRED");

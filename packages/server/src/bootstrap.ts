@@ -158,6 +158,7 @@ import {
   createDrkStanzaService,
   type OpenDelegateWrap,
 } from "./drk/stanza.js";
+import { createGatewayKeyStateFetch } from "./drk/key-state-source.js";
 import type { ServerAccount } from "@opendatalabs/personal-server-ts-core/keys";
 import {
   createRequestSigner,
@@ -2354,6 +2355,13 @@ async function bootstrapServer(
             writeFile: writeFileDurably,
             openWrap: openStanzaWrap,
             live: liveOwnerKeys,
+            keyState: {
+              fetch: createGatewayKeyStateFetch(config.gateway.url),
+              config: {
+                chainId: config.gateway.chainId,
+                contracts: config.gateway.contracts,
+              },
+            },
             logger,
           })
         : undefined,

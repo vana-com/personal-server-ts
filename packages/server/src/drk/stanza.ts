@@ -3,27 +3,39 @@
  *
  * A device pushes `{ owner, drkId, streamRoot, wrap?, active, capsule? }`.
  * The server opens the delegate wrap with its key.json key, checks the owner
- * and drkId, opens the capsule with the DRK when one is sent (which proves the
- * DRK is the right one), and stores everything except the plaintext DRK in
- * `<root>/drk-stanza.json`. The DRK lives in process memory only.
+ * and drkId, opens the capsule with the DRK when one is sent and requires it
+ * to hold the owner's own master-key signature, binds the stanza to the
+ * owner's wallet-signed key_state at the gateway, and stores everything
+ * except the plaintext DRK in `<root>/drk-stanza.json`. The DRK lives in
+ * process memory only, and once held it never changes (the DRK cannot rotate
+ * in this version).
  */
 
 import { readFile } from "node:fs/promises";
-import { isAddress } from "viem";
+import { hexToBytes, isAddress, type Hex } from "viem";
 import {
   DelegateWrapSchema,
   LegacyV1WrapSchema,
   WrapError,
+  ctHash,
   drkId as computeDrkId,
   isDrkId,
+  parseKeyState,
   unwrapCapsule,
+  verifyKeyStateRecord,
+  type DataPortabilityGatewayConfig,
   type DelegateWrap,
+  type KeyState,
   type Keyring,
   type StreamRoot,
 } from "@opendatalabs/vana-sdk/node";
-import { createOwnerKeyring } from "@opendatalabs/personal-server-ts-core/keys";
+import {
+  createOwnerKeyring,
+  isOwnerMasterKeySignature,
+} from "@opendatalabs/personal-server-ts-core/keys";
 import { ProtocolError } from "@opendatalabs/personal-server-ts-core/errors";
 import type { DrkStatus, LiveOwnerKeys } from "./live-owner-keys.js";
+import { KeyStateUnavailable, type FetchKeyState } from "./key-state-source.js";
 
 export const DRK_STANZA_FILE = "drk-stanza.json";
 
@@ -221,6 +233,73 @@ export class DrkIdMismatch extends Error {
   override readonly name = "DrkIdMismatch";
 }
 
+/**
+ * Owner keys this server refuses to run with. `CAPSULE_INVALID`: a capsule
+ * that does not hold the owner's master-key signature, or holds other bytes
+ * than the signature the server already has. `ACTIVE_REQUIRED`: a DRK with no
+ * legacy key, left inactive, so the server could write nothing.
+ */
+export class OwnerKeyError extends Error {
+  override readonly name = "OwnerKeyError";
+  constructor(
+    readonly code: "CAPSULE_INVALID" | "ACTIVE_REQUIRED",
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+/**
+ * The capsule's 65 bytes must recover to `owner` over the master-key message
+ * and, when the server already holds the owner's signature (`held`, the raw
+ * legacy key), be those same bytes: one signature has several valid
+ * encodings, and each encoding is another legacy key.
+ */
+export async function assertCapsuleSignature(
+  signature: Uint8Array,
+  owner: string,
+  held?: Uint8Array,
+): Promise<void> {
+  if (!(await isOwnerMasterKeySignature(signature, owner))) {
+    throw new OwnerKeyError(
+      "CAPSULE_INVALID",
+      "The capsule does not hold the owner's master-key signature",
+    );
+  }
+  if (held && !sameBytes(signature, held)) {
+    throw new OwnerKeyError(
+      "CAPSULE_INVALID",
+      "The capsule holds another signature than the one this server has",
+    );
+  }
+}
+
+function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+  return a.length === b.length && a.every((byte, i) => byte === b[i]);
+}
+
+/**
+ * The writer flag for a keyring: a keyring with a DRK and no legacy key
+ * writes under the DRK whatever was asked (unset means active), since it has
+ * no other key; `false` for it is refused. Otherwise the flag as given, false
+ * when unset. Same rule as PS-Lite's `resolvePsLiteKeyring`.
+ */
+export function resolveWriterFlag(
+  keyring: Keyring,
+  active: boolean | undefined,
+): boolean {
+  const drkOnly =
+    keyring.drk !== undefined && keyring.legacyMasterSig === undefined;
+  if (!drkOnly) return active ?? false;
+  if (active === false) {
+    throw new OwnerKeyError(
+      "ACTIVE_REQUIRED",
+      "A server holding only the DRK must write under it (active)",
+    );
+  }
+  return true;
+}
+
 /** Builds the keyring a stanza gives, keeping `fallbackSignature` without a capsule. */
 export function stanzaKeyring(
   opened: OpenedStanza,
@@ -249,12 +328,128 @@ export interface DrkStanzaServiceDeps {
   writeFile(path: string, content: string): Promise<void>;
   openWrap: OpenDelegateWrap;
   live: LiveOwnerKeys;
+  /** The owner's wallet-signed key_state at the gateway, and its domain. */
+  keyState: {
+    fetch: FetchKeyState;
+    config: DataPortabilityGatewayConfig;
+  };
   logger?: { warn(obj: object, message: string): void };
   now?: () => Date;
 }
 
-function stanzaError(code: string, message: string): ProtocolError {
-  return new ProtocolError(400, code, message);
+function stanzaError(
+  code: string,
+  message: string,
+  status = 400,
+): ProtocolError {
+  return new ProtocolError(status, code, message);
+}
+
+function sameWrap(a: StanzaWrap, b: StanzaWrap | undefined): boolean {
+  return (
+    b !== undefined &&
+    a.id === b.id &&
+    a.role === b.role &&
+    a.label === b.label &&
+    a.pub.toLowerCase() === b.pub.toLowerCase() &&
+    a.ctHash === b.ctHash &&
+    a.ct.toLowerCase() === b.ct.toLowerCase()
+  );
+}
+
+function sameCapsule(a: StanzaCapsule, b: StanzaCapsule | undefined): boolean {
+  return (
+    b !== undefined &&
+    a.nonce.toLowerCase() === b.nonce.toLowerCase() &&
+    a.ct.toLowerCase() === b.ct.toLowerCase()
+  );
+}
+
+/**
+ * Binds a stanza to what the owner's wallet signed: the record verifies for
+ * this owner, names the stanza's drkId and stream root, commits to this
+ * server's wrap ciphertext, and holds the delivered capsule.
+ */
+async function assertKeyStateBinding(
+  deps: DrkStanzaServiceDeps["keyState"],
+  owner: `0x${string}`,
+  stanza: {
+    drkId: string;
+    streamRoot: StreamRoot;
+    wrap: StanzaWrap;
+    capsule?: StanzaCapsule;
+  },
+): Promise<void> {
+  let fetched: Awaited<ReturnType<FetchKeyState>>;
+  try {
+    fetched = await deps.fetch(owner);
+  } catch (error) {
+    if (error instanceof KeyStateUnavailable) {
+      throw stanzaError(
+        "KEY_STATE_UNAVAILABLE",
+        "The owner's key_state could not be read from the gateway",
+        503,
+      );
+    }
+    throw error;
+  }
+  if (!fetched) {
+    throw stanzaError(
+      "KEY_STATE_NOT_FOUND",
+      "The owner has no key_state at the gateway: store it before the stanza",
+      409,
+    );
+  }
+  const mismatch = (message: string) =>
+    stanzaError("KEY_STATE_MISMATCH", message);
+  let record: KeyState;
+  try {
+    record = parseKeyState(fetched.keyState);
+  } catch {
+    throw mismatch("The gateway's key_state is not a valid record");
+  }
+  const verified =
+    typeof fetched.signature === "string" &&
+    (await verifyKeyStateRecord(
+      deps.config,
+      owner,
+      record,
+      fetched.signature as Hex,
+    ).catch(() => false));
+  if (!verified) {
+    throw mismatch("The key_state is not signed by this server's owner");
+  }
+  if (record.drkId !== stanza.drkId) {
+    throw mismatch("The key_state names another drkId");
+  }
+  if (record.streamRoot !== stanza.streamRoot) {
+    throw mismatch("The key_state names another stream root");
+  }
+  const wrapHash = ctHash(hexToBytes(`0x${stanza.wrap.ct}`));
+  const pub = stanza.wrap.pub.toLowerCase();
+  if (
+    !record.wraps.some(
+      (w) =>
+        w.kind === "delegate" &&
+        w.pub.toLowerCase() === pub &&
+        w.ctHash === wrapHash,
+    )
+  ) {
+    throw mismatch(
+      "The key_state holds no wrap with this ciphertext for this server",
+    );
+  }
+  const capsule = stanza.capsule;
+  if (
+    capsule &&
+    !record.wraps.some(
+      (w) =>
+        w.kind === "legacy-v1" &&
+        sameCapsule(capsule, { nonce: w.nonce, ct: w.ct }),
+    )
+  ) {
+    throw mismatch("The key_state holds another capsule");
+  }
 }
 
 export function createDrkStanzaService(
@@ -273,6 +468,18 @@ export function createDrkStanzaService(
       );
     }
     const stored = await readStoredStanza(deps.path);
+    // The DRK cannot rotate: once held (a stored stanza or VANA_DRK), a
+    // stanza for another drkId is refused, wrap or not.
+    const heldDrkId = deps.live.keyring.drkId ?? stored?.drkId;
+    if (
+      (heldDrkId !== undefined && heldDrkId !== body.drkId) ||
+      (stored !== undefined && stored.drkId !== body.drkId)
+    ) {
+      throw stanzaError(
+        "DRK_ID_MISMATCH",
+        "This server already holds another DRK",
+      );
+    }
     if (stored && stored.streamRoot !== body.streamRoot) {
       throw stanzaError(
         "STREAM_ROOT_CHANGED",
@@ -299,23 +506,20 @@ export function createDrkStanzaService(
           "The first stanza for this server must carry its wrap",
         );
       }
-      if (stored.drkId !== body.drkId) {
-        throw stanzaError(
-          "DRK_ID_MISMATCH",
-          "The stored wrap is for another drkId",
-        );
-      }
       wrap = stored.wrap;
     }
     const capsule = body.capsule ?? stored?.capsule;
-    if (
-      body.streamRoot === "legacy-v1" &&
-      !capsule &&
-      !deps.live.keyring.legacyMasterSig
-    ) {
+    const heldSignature = deps.live.keyring.legacyMasterSig;
+    if (body.streamRoot === "legacy-v1" && !capsule && !heldSignature) {
       throw stanzaError(
         "CAPSULE_REQUIRED",
         "A legacy-v1 stream root needs the capsule on a server without the signature",
+      );
+    }
+    if (!body.active && !capsule && !heldSignature) {
+      throw stanzaError(
+        "ACTIVE_REQUIRED",
+        "A server holding only the DRK must write under it (active)",
       );
     }
     let opened: OpenedStanza;
@@ -332,6 +536,36 @@ export function createDrkStanzaService(
         throw stanzaError("WRAP_INVALID", "The wrap does not open");
       }
       throw error;
+    }
+    if (opened.capsuleSignature) {
+      try {
+        await assertCapsuleSignature(
+          opened.capsuleSignature,
+          body.owner,
+          heldSignature,
+        );
+      } catch (error) {
+        if (error instanceof OwnerKeyError) {
+          throw stanzaError(error.code, error.message);
+        }
+        throw error;
+      }
+    }
+    // A first stanza, or one bringing a wrap or capsule the server does not
+    // hold yet, must match the owner's signed record. A re-send that changes
+    // only `active` needs no read.
+    const bringsNewKeys =
+      !stored ||
+      !sameWrap(wrap, stored.wrap) ||
+      (body.capsule !== undefined &&
+        !sameCapsule(body.capsule, stored.capsule));
+    if (bringsNewKeys) {
+      await assertKeyStateBinding(deps.keyState, body.owner, {
+        drkId: body.drkId,
+        streamRoot: body.streamRoot,
+        wrap,
+        ...(capsule ? { capsule } : {}),
+      });
     }
     const keyring = stanzaKeyring(
       opened,

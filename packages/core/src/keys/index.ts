@@ -8,6 +8,7 @@ export {
   type PublicOnlyAccountInput,
 } from "./public-only-account.js";
 export {
+  isOwnerMasterKeySignature,
   legacyMasterKey,
   OWNER_MASTER_KEY_MESSAGE,
   type OwnerMessageSigner,

@@ -7,6 +7,7 @@ import {
   encryptDrkDelivery,
   generateDrk,
   recoverServerOwner,
+  wrapCapsule,
   serializeECIES,
   type DrkDelivery,
 } from "@opendatalabs/vana-sdk/node";
@@ -30,6 +31,7 @@ import { userPsId } from "../identity/paths.js";
 import { deriveEnclaveIdentity } from "../identity/wallet.js";
 import { unseal } from "../sealing/envelope.js";
 import {
+  CapsuleInvalid,
   DeliveryInvalid,
   EnclaveAddressMismatch,
   EnvelopeVersionMismatch,
@@ -96,17 +98,29 @@ async function fixture(
   };
 }
 
-const CAPSULE = {
-  nonce: "a1a2a3a4a5a6a7a8a9aaabac",
-  ct: "ab".repeat(81),
-};
+/** The capsule of `drk`: the 65 bytes of `signature65` sealed under it. */
+async function capsuleOf(
+  ownerAddress: Address,
+  drk: Uint8Array,
+  signature65: Uint8Array,
+): Promise<{ nonce: string; ct: string }> {
+  const wrap = await wrapCapsule({
+    owner: ownerAddress,
+    drkId: drkId(drk),
+    drk,
+    signature65,
+  });
+  return { nonce: wrap.nonce, ct: wrap.ct };
+}
 
 async function drkFixture(
   label = "owner",
   overrides: Partial<DrkDelivery> = {},
+  options: { capsuleSignature?: Uint8Array } = {},
 ): Promise<{
   client: ReturnType<typeof createFakeDstackClient>;
   drk: Uint8Array;
+  capsule: { nonce: string; ct: string };
   request: SealRequestBody;
 }> {
   const client = createFakeDstackClient({ appId: FAKE_APP_ID });
@@ -117,8 +131,17 @@ async function drkFixture(
     epoch: EPOCH,
   });
   const drk = generateDrk();
+  // By default the capsule holds the owner's own master-key signature.
+  const capsule = await capsuleOf(
+    ownerAccount.address,
+    drk,
+    options.capsuleSignature ??
+      hexToBytes(
+        await ownerAccount.signMessage({ message: SDK_MASTER_KEY_MESSAGE }),
+      ),
+  );
   const delivery = {
-    ...buildDrkDelivery(evidence, { drk, streamRoot: "drk", capsule: CAPSULE }),
+    ...buildDrkDelivery(evidence, { drk, streamRoot: "drk", capsule }),
     ...overrides,
   };
   const ciphertext = await encryptDrkDelivery(
@@ -130,6 +153,7 @@ async function drkFixture(
   return {
     client,
     drk,
+    capsule,
     request: {
       ownerAddress: ownerAccount.address,
       chainId: CHAIN_ID,
@@ -137,19 +161,18 @@ async function drkFixture(
       enclaveAddress: evidence.address,
       ciphertext,
       envelopeVersion: DRK_SEALED_ENVELOPE_VERSION,
+      // The gateway always binds a v2 delivery to its signer.
+      boundSigner: ownerAccount.address.toLowerCase() as Address,
     },
   };
 }
 
 describe("sealDelivery v2 (DrkDelivery)", () => {
   it("seals the DRK secret under the drk path and hashes the raw ciphertext", async () => {
-    const { client, drk, request } = await drkFixture();
+    const { client, drk, capsule, request } = await drkFixture();
     const id = userPsId(CHAIN_ID, request.ownerAddress);
 
-    const result = await sealDelivery(client, {
-      ...request,
-      boundSigner: request.ownerAddress.toLowerCase() as Address,
-    });
+    const result = await sealDelivery(client, request);
     const secret = await unseal(
       client,
       id,
@@ -163,14 +186,14 @@ describe("sealDelivery v2 (DrkDelivery)", () => {
       drkId: drkId(drk),
       ownerAddress: request.ownerAddress,
       streamRoot: "drk",
-      capsule: CAPSULE,
+      capsule,
     });
     expect(result.envelope.v).toBe(1);
     expect(result.secretHash).toBe(sha256(request.ciphertext));
     await expect(unseal(client, id, EPOCH, result.envelope)).rejects.toThrow();
   });
 
-  it("seals a delivery without a capsule and without a bound signer", async () => {
+  it("seals a delivery without a capsule", async () => {
     const { client, request } = await drkFixture("owner", {
       capsule: undefined,
     });
@@ -188,6 +211,53 @@ describe("sealDelivery v2 (DrkDelivery)", () => {
     ) as Record<string, unknown>;
 
     expect(secret).not.toHaveProperty("capsule");
+  });
+
+  it("rejects a v2 delivery without a bound signer", async () => {
+    // A v2 delivery carries no owner proof in-band, unlike a v1 signature.
+    const { client, request } = await drkFixture();
+    const { boundSigner: _omitted, ...unbound } = request;
+
+    await expect(sealDelivery(client, unbound)).rejects.toBeInstanceOf(
+      OwnerMismatch,
+    );
+  });
+
+  it("rejects a capsule holding another wallet's master-key signature", async () => {
+    const other = await owner("capsule-other").signMessage({
+      message: SDK_MASTER_KEY_MESSAGE,
+    });
+    const { client, request } = await drkFixture(
+      "owner",
+      {},
+      { capsuleSignature: hexToBytes(other) },
+    );
+
+    await expect(sealDelivery(client, request)).rejects.toBeInstanceOf(
+      CapsuleInvalid,
+    );
+  });
+
+  it("rejects a capsule holding 65 random bytes", async () => {
+    const { client, request } = await drkFixture(
+      "owner",
+      {},
+      { capsuleSignature: new Uint8Array(65).fill(0x42) },
+    );
+
+    await expect(sealDelivery(client, request)).rejects.toBeInstanceOf(
+      CapsuleInvalid,
+    );
+  });
+
+  it("rejects a capsule that does not open under the delivered DRK", async () => {
+    const { client, request } = await drkFixture("owner", {
+      capsule: { nonce: "a1a2a3a4a5a6a7a8a9aaabac", ct: "ab".repeat(81) },
+    });
+
+    await expect(sealDelivery(client, request)).rejects.toBeInstanceOf(
+      CapsuleInvalid,
+    );
   });
 
   it("rejects a legacy-v1 stream root delivered without a capsule", async () => {

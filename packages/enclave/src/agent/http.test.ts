@@ -959,6 +959,12 @@ describe("agent HTTP server", () => {
     });
   });
 
+  it("maps a v2 delivery without a bound signer to 422", async () => {
+    const response = await post(SEAL_PATH, await drkSealRequest());
+
+    await expectError(response, 422, "OWNER_MISMATCH");
+  });
+
   it("maps a bound signer that is not the delivery owner to 422", async () => {
     const response = await post(SEAL_PATH, {
       ...(await drkSealRequest()),

@@ -4,7 +4,7 @@
  * and wraps come from the SDK wrap vectors (`../drk/__fixtures__`).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { privateKeyToAccount } from "viem/accounts";
@@ -14,10 +14,13 @@ import {
   NodeECIESProvider,
   createKeyring,
   deriveMasterKey,
+  signKeyState,
   wrapCapsule,
   wrapToDelegate,
   type GatewayClient,
+  type KeyState,
 } from "@opendatalabs/vana-sdk/node";
+import { ServerConfigSchema } from "@opendatalabs/personal-server-ts-core/schemas";
 import {
   buildWeb3SignedHeader,
   createTestWallet,
@@ -31,6 +34,10 @@ import {
 } from "../storage/index-manager.js";
 import { openDelegateWrapWithKeyFile } from "../keys/server-account.js";
 import { createDrkStanzaService } from "../drk/stanza.js";
+import {
+  KeyStateUnavailable,
+  type FetchedKeyState,
+} from "../drk/key-state-source.js";
 import {
   createLiveOwnerKeys,
   type LiveOwnerKeys,
@@ -49,12 +56,51 @@ const DRK_ID = wraps.drkId.value;
 const SIGNATURE = wraps.capsule.signature as Hex;
 const CAPSULE = { nonce: wraps.capsule.wrap.nonce, ct: wraps.capsule.wrap.ct };
 const WRAP = { ...wraps.delegate.server.wrap, ct: wraps.delegate.server.ct };
+const GATEWAY = (() => {
+  const { chainId, contracts } = ServerConfigSchema.parse({}).gateway;
+  return { chainId, contracts };
+})();
+
+/** The owner's key_state for the vector DRK: this server's wrap and the capsule. */
+function record(extra: Partial<KeyState> = {}): KeyState {
+  return {
+    v: 1,
+    owner: owner.address.toLowerCase() as `0x${string}`,
+    rootVer: 1,
+    drkId: DRK_ID,
+    streamRoot: "legacy-v1",
+    createdAt: "2026-12-01T00:00:00.000Z",
+    wraps: [
+      wraps.delegate.server.wrap as KeyState["wraps"][number],
+      { kind: "legacy-v1", id: "legacy-v1", ...CAPSULE },
+    ],
+    ...extra,
+  };
+}
+
+/** `record` signed by `signer` (the owner by default), as the gateway serves it. */
+async function signed(
+  keyState: KeyState = record(),
+  signer = owner,
+): Promise<FetchedKeyState> {
+  return {
+    keyState,
+    signature: await signKeyState(
+      privateKeyToAccount(signer.privateKey),
+      GATEWAY,
+      keyState,
+    ),
+  };
+}
 
 describe("PUT /v1/owner/drk-stanza", () => {
   let dir: string;
   let index: IndexManager;
   let live: LiveOwnerKeys;
   let app: ReturnType<typeof createApp>;
+  /** What the gateway answers to the key_state read; a function may throw. */
+  let gatewayKeyState: () => Promise<FetchedKeyState | null>;
+  let keyStateReads: number;
   const statePath = () => join(dir, "drk-stanza.json");
 
   beforeEach(async () => {
@@ -72,6 +118,9 @@ describe("PUT /v1/owner/drk-stanza", () => {
       }),
     );
     index = createIndexManager(initializeDatabase(":memory:"));
+    const served = await signed();
+    gatewayKeyState = async () => served;
+    keyStateReads = 0;
     // The server runs on the owner's signature until the stanza arrives.
     mount(
       createLiveOwnerKeys(
@@ -103,6 +152,14 @@ describe("PUT /v1/owner/drk-stanza", () => {
         openWrap: (wrap, ct, expected) =>
           openDelegateWrapWithKeyFile(keyPath, wrap, ct, expected),
         live: keys,
+        keyState: {
+          fetch: async (who) => {
+            keyStateReads += 1;
+            expect(who.toLowerCase()).toBe(owner.address.toLowerCase());
+            return gatewayKeyState();
+          },
+          config: GATEWAY,
+        },
         ...(logger ? { logger } : {}),
       }),
     });
@@ -331,6 +388,286 @@ describe("PUT /v1/owner/drk-stanza", () => {
     expect((await put(resend)).status).toBe(200);
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn.mock.calls[0]![1]).toContain("restart");
+  });
+
+  /** A wrap to this server of another DRK, under that DRK's own drkId. */
+  async function otherDrkStanza(extra: Record<string, unknown> = {}) {
+    const otherDrk = new Uint8Array(32).fill(7);
+    const otherId = createKeyring({ drk: otherDrk }).drkId!;
+    const other = await wrapToDelegate(new NodeECIESProvider(), {
+      owner: owner.address,
+      drkId: otherId,
+      drk: otherDrk,
+      pub: hexToBytes(privateKeyToAccount(SERVER_PRIVATE_KEY).publicKey),
+      role: "server",
+      label: "Test server",
+    });
+    return stanza({
+      drkId: otherId,
+      wrap: { ...other.wrap, ct: other.ct },
+      capsule: undefined,
+      ...extra,
+    });
+  }
+
+  /** A capsule under the vector DRK holding `signature65`. */
+  async function capsuleHolding(signature65: Uint8Array) {
+    const capsule = await wrapCapsule({
+      owner: owner.address,
+      drkId: DRK_ID,
+      drk: DRK,
+      signature65,
+    });
+    return { nonce: capsule.nonce, ct: capsule.ct };
+  }
+
+  async function stateFileExists(): Promise<boolean> {
+    return stat(statePath()).then(
+      () => true,
+      () => false,
+    );
+  }
+
+  describe("the DRK cannot change", () => {
+    it("refuses another drkId once a stanza is stored, with or without a wrap", async () => {
+      // No capsule stored, so nothing but the drkId rule stands in the way.
+      expect((await put(stanza({ capsule: undefined }))).status).toBe(200);
+      const before = await readFile(statePath(), "utf8");
+
+      const withWrap = await put(await otherDrkStanza());
+      expect(withWrap.status).toBe(400);
+      expect(await errorCode(withWrap)).toBe("DRK_ID_MISMATCH");
+      const { wrap: _wrap, ...withoutWrap } = await otherDrkStanza();
+      const bare = await put(withoutWrap);
+      expect(bare.status).toBe(400);
+      expect(await errorCode(bare)).toBe("DRK_ID_MISMATCH");
+
+      expect(await readFile(statePath(), "utf8")).toBe(before);
+      expect(live.keyring.drkId).toBe(DRK_ID);
+    });
+
+    it("refuses another drkId on a server booted with a DRK and no stanza", async () => {
+      mount(
+        createLiveOwnerKeys(
+          createOwnerKeyring({ drk: DRK, legacySignature: SIGNATURE }),
+          false,
+        ),
+      );
+      const response = await put(await otherDrkStanza());
+      expect(response.status).toBe(400);
+      expect(await errorCode(response)).toBe("DRK_ID_MISMATCH");
+      expect(await stateFileExists()).toBe(false);
+      expect(live.keyring.drkId).toBe(DRK_ID);
+      expect(keyStateReads).toBe(0);
+    });
+  });
+
+  describe("the capsule must hold the owner's signature", () => {
+    it("refuses a capsule holding another wallet's signature", async () => {
+      mount(createLiveOwnerKeys(createKeyring({}), false));
+      const other = await privateKeyToAccount(stranger.privateKey).signMessage({
+        message: "vana-master-key-v1",
+      });
+      const response = await put(
+        stanza({ capsule: await capsuleHolding(hexToBytes(other)) }),
+      );
+      expect(response.status).toBe(400);
+      expect(await errorCode(response)).toBe("CAPSULE_INVALID");
+      expect(await stateFileExists()).toBe(false);
+      expect(live.status()).toBeNull();
+    });
+
+    it("refuses a capsule holding 65 random bytes", async () => {
+      const response = await put(
+        stanza({
+          capsule: await capsuleHolding(new Uint8Array(65).fill(0x42)),
+        }),
+      );
+      expect(response.status).toBe(400);
+      expect(await errorCode(response)).toBe("CAPSULE_INVALID");
+      expect(await stateFileExists()).toBe(false);
+      expect(bytesToHex(live.keyring.legacyMasterSig!)).toBe(
+        bytesToHex(deriveMasterKey(SIGNATURE)),
+      );
+    });
+
+    it("refuses the owner's signature in another encoding than the one held", async () => {
+      // Same r and s, v = 0/1 instead of 27/28: it recovers to the owner, but
+      // the legacy key is the raw bytes, so it would be another key.
+      const bytes = hexToBytes(SIGNATURE);
+      bytes[64] = bytes[64]! - 27;
+      const response = await put(
+        stanza({ capsule: await capsuleHolding(bytes) }),
+      );
+      expect(response.status).toBe(400);
+      expect(await errorCode(response)).toBe("CAPSULE_INVALID");
+      expect(await stateFileExists()).toBe(false);
+    });
+  });
+
+  describe("bound to the owner's signed key_state", () => {
+    it("answers 409 KEY_STATE_NOT_FOUND when the owner has no record yet", async () => {
+      gatewayKeyState = async () => null;
+      const response = await put(stanza());
+      expect(response.status).toBe(409);
+      expect(await errorCode(response)).toBe("KEY_STATE_NOT_FOUND");
+      expect(await stateFileExists()).toBe(false);
+      expect(live.status()).toBeNull();
+    });
+
+    it("answers 503 KEY_STATE_UNAVAILABLE when the gateway cannot be read", async () => {
+      gatewayKeyState = async () => {
+        throw new KeyStateUnavailable("down");
+      };
+      const response = await put(stanza());
+      expect(response.status).toBe(503);
+      expect(await errorCode(response)).toBe("KEY_STATE_UNAVAILABLE");
+      expect(await stateFileExists()).toBe(false);
+      expect(live.status()).toBeNull();
+    });
+
+    it("refuses a stanza the record does not match with 400 KEY_STATE_MISMATCH", async () => {
+      const base = record();
+      const [serverWrap, legacyWrap] = base.wraps as [
+        KeyState["wraps"][number],
+        KeyState["wraps"][number],
+      ];
+      const cases: Array<[string, () => Promise<FetchedKeyState | null>]> = [
+        ["another drkId", () => signed(record({ drkId: "ab".repeat(16) }))],
+        ["another stream root", () => signed(record({ streamRoot: "drk" }))],
+        [
+          "no wrap for this server",
+          () => signed(record({ wraps: [legacyWrap] })),
+        ],
+        [
+          "another ciphertext for this server",
+          () =>
+            signed(
+              record({
+                wraps: [{ ...serverWrap, ctHash: "00".repeat(32) }, legacyWrap],
+              }),
+            ),
+        ],
+        [
+          "another capsule",
+          () =>
+            signed(
+              record({
+                wraps: [
+                  serverWrap,
+                  {
+                    kind: "legacy-v1",
+                    id: "legacy-v1",
+                    nonce: "00".repeat(12),
+                    ct: CAPSULE.ct,
+                  },
+                ],
+              }),
+            ),
+        ],
+        ["a signature by another wallet", () => signed(record(), stranger)],
+        [
+          "a record of another owner",
+          () =>
+            signed(
+              record({
+                owner: stranger.address.toLowerCase() as `0x${string}`,
+              }),
+              stranger,
+            ),
+        ],
+        [
+          "a malformed record",
+          async () => ({
+            keyState: { v: 1 },
+            signature: (await signed()).signature,
+          }),
+        ],
+      ];
+      for (const [name, answer] of cases) {
+        gatewayKeyState = answer;
+        const response = await put(stanza());
+        expect(response.status, name).toBe(400);
+        expect(await errorCode(response), name).toBe("KEY_STATE_MISMATCH");
+        expect(await stateFileExists(), name).toBe(false);
+        expect(live.status(), name).toBeNull();
+      }
+    });
+
+    it("reads the record only when a wrap or capsule is new to the server", async () => {
+      const { capsule: _capsule, ...noCapsule } = stanza();
+      expect((await put(noCapsule)).status).toBe(200);
+      expect(keyStateReads).toBe(1);
+
+      // The same wrap again, or no wrap, changing only active: no read.
+      expect((await put({ ...noCapsule, active: true })).status).toBe(200);
+      const { wrap: _wrap, ...bare } = noCapsule;
+      expect((await put({ ...bare, active: false })).status).toBe(200);
+      expect(keyStateReads).toBe(1);
+
+      // A capsule the server does not hold yet is checked against the record.
+      gatewayKeyState = async () => null;
+      const response = await put(stanza());
+      expect(response.status).toBe(409);
+      expect(await errorCode(response)).toBe("KEY_STATE_NOT_FOUND");
+      expect(keyStateReads).toBe(2);
+      expect(
+        JSON.parse(await readFile(statePath(), "utf8")),
+      ).not.toHaveProperty("capsule");
+    });
+
+    it("checks a new wrap for the same DRK against the record", async () => {
+      expect((await put(stanza())).status).toBe(200);
+      const rewrapped = await wrapToDelegate(new NodeECIESProvider(), {
+        owner: owner.address,
+        drkId: DRK_ID,
+        drk: DRK,
+        pub: hexToBytes(privateKeyToAccount(SERVER_PRIVATE_KEY).publicKey),
+        role: "server",
+        label: "Test server",
+      });
+      // The record still commits to the first ciphertext.
+      const response = await put(
+        stanza({ wrap: { ...rewrapped.wrap, ct: rewrapped.ct } }),
+      );
+      expect(response.status).toBe(400);
+      expect(await errorCode(response)).toBe("KEY_STATE_MISMATCH");
+      expect(JSON.parse(await readFile(statePath(), "utf8"))).toMatchObject({
+        wrap: WRAP,
+      });
+    });
+  });
+
+  describe("a server holding only the DRK must write under it", () => {
+    beforeEach(async () => {
+      mount(createLiveOwnerKeys(createKeyring({}), false));
+      const drkRoot = await signed(record({ streamRoot: "drk" }));
+      gatewayKeyState = async () => drkRoot;
+    });
+
+    it("refuses active false with no capsule and no signature", async () => {
+      const response = await put(
+        stanza({ streamRoot: "drk", capsule: undefined, active: false }),
+      );
+      expect(response.status).toBe(400);
+      expect(await errorCode(response)).toBe("ACTIVE_REQUIRED");
+      expect(await stateFileExists()).toBe(false);
+      expect(live.status()).toBeNull();
+    });
+
+    it("takes active true, then refuses a flip back to false", async () => {
+      const first = stanza({
+        streamRoot: "drk",
+        capsule: undefined,
+        active: true,
+      });
+      expect((await put(first)).status).toBe(200);
+      expect(live.drkActive).toBe(true);
+      const response = await put({ ...first, active: false });
+      expect(response.status).toBe(400);
+      expect(await errorCode(response)).toBe("ACTIVE_REQUIRED");
+      expect(live.drkActive).toBe(true);
+    });
   });
 
   it("refuses a malformed body", async () => {

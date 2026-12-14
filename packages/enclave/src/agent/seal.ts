@@ -9,10 +9,14 @@ import {
   DRK_DELIVERY_VERSION,
   drkId,
   parseDrkDelivery,
+  unwrapCapsule,
   type DrkDelivery,
 } from "@opendatalabs/vana-sdk/node";
 import { getAddress, hexToBytes, toHex, type Hex } from "viem";
-import { recoverOwnerAddress } from "@opendatalabs/personal-server-ts-core/keys";
+import {
+  isOwnerMasterKeySignature,
+  recoverOwnerAddress,
+} from "@opendatalabs/personal-server-ts-core/keys";
 import type { DstackClient } from "../dstack/client.js";
 import {
   DRK_SECRET_VERSION,
@@ -25,6 +29,7 @@ import { seal } from "../sealing/envelope.js";
 import { encodeDrkSecret } from "../sealing/owner-secret.js";
 import { decryptEcies } from "./ecies.js";
 import {
+  CapsuleInvalid,
   DeliveryInvalid,
   EnclaveAddressMismatch,
   EnvelopeVersionMismatch,
@@ -139,8 +144,9 @@ export async function sealDelivery(
 }
 
 /**
- * Version 2: verify the DrkDelivery against the request, the bound signer and
- * its own drkId, then seal the DRK secret (DRK, drkId, owner, streamRoot and
+ * Version 2: verify the DrkDelivery against the request, the bound signer
+ * (required), its own drkId and its capsule (the owner's master-key
+ * signature), then seal the DRK secret (DRK, drkId, owner, streamRoot and
  * capsule) under users/{userPsId}/secrets/drk/v{epoch}.
  */
 async function sealDrkDelivery(
@@ -169,24 +175,30 @@ async function sealDrkDelivery(
   const drk = hexToBytes(delivery.drk);
   try {
     if (drkId(drk) !== delivery.drkId) throw new DeliveryInvalid();
+
+    const now = Math.floor(Date.now() / 1000);
+    if (Math.abs(now - delivery.issuedAt) > DRK_DELIVERY_MAX_AGE_SECONDS) {
+      throw new StaleDelivery();
+    }
+
+    const owner = getAddress(delivery.ownerAddress);
+    if (owner !== getAddress(request.ownerAddress)) {
+      throw new OwnerMismatch();
+    }
+    // Unlike v1, a v2 delivery proves no owner in-band: the gateway's bound
+    // signer is the only owner check, so it is required.
+    if (
+      request.boundSigner === undefined ||
+      owner !== getAddress(request.boundSigner)
+    ) {
+      throw new OwnerMismatch();
+    }
+
+    if (delivery.capsule !== undefined) {
+      await assertOwnerCapsule(delivery.capsule, drk, owner, delivery.drkId);
+    }
   } finally {
     drk.fill(0);
-  }
-
-  const now = Math.floor(Date.now() / 1000);
-  if (Math.abs(now - delivery.issuedAt) > DRK_DELIVERY_MAX_AGE_SECONDS) {
-    throw new StaleDelivery();
-  }
-
-  const owner = getAddress(delivery.ownerAddress);
-  if (owner !== getAddress(request.ownerAddress)) {
-    throw new OwnerMismatch();
-  }
-  if (
-    request.boundSigner !== undefined &&
-    owner !== getAddress(request.boundSigner)
-  ) {
-    throw new OwnerMismatch();
   }
 
   const secret = encodeDrkSecret(delivery);
@@ -202,6 +214,36 @@ async function sealDrkDelivery(
     return { envelope, secretHash: secretHash(request.ciphertext) };
   } finally {
     secret.fill(0);
+  }
+}
+
+/**
+ * The capsule must open under the delivered DRK and hold the owner's own
+ * master-key signature; otherwise the sandbox would read and write legacy data
+ * under a key no other holder has.
+ */
+async function assertOwnerCapsule(
+  capsule: { nonce: string; ct: string },
+  drk: Uint8Array,
+  owner: `0x${string}`,
+  id: string,
+): Promise<void> {
+  let signature: Uint8Array;
+  try {
+    signature = await unwrapCapsule(
+      { kind: "legacy-v1", id: "legacy-v1", ...capsule },
+      drk,
+      { owner, drkId: id },
+    );
+  } catch {
+    throw new CapsuleInvalid();
+  }
+  try {
+    if (!(await isOwnerMasterKeySignature(signature, owner))) {
+      throw new CapsuleInvalid();
+    }
+  } finally {
+    signature.fill(0);
   }
 }
 
