@@ -25,6 +25,8 @@ export interface OwnerScopeInput {
   /** A record id only the second connection holds in `stream`. */
   readonly connectionOnly: string;
   readonly subject: string;
+  /** A related row of the expansion fixture held only by the second connection, and one held only by the other source. */
+  readonly expansion?: { readonly connection: string; readonly source: string };
 }
 
 export function vanaOwnerQueryScope(config: VanaSeedConfig, http: typeof fetch = fetch) {
@@ -51,6 +53,7 @@ export function vanaOwnerQueryScope(config: VanaSeedConfig, http: typeof fetch =
           id: input.connectionOnly,
           token: connection.token,
           identity: connection.identity,
+          ...(input.expansion ? { expansionId: input.expansion.connection } : {}),
         },
         {
           boundary: "source",
@@ -58,6 +61,7 @@ export function vanaOwnerQueryScope(config: VanaSeedConfig, http: typeof fetch =
           token: source.token,
           stream: source.control.stream,
           identity: source.identity,
+          ...(input.expansion ? { expansionId: input.expansion.source } : {}),
         },
       ],
     };

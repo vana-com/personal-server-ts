@@ -208,6 +208,20 @@ export function semanticReviewOf(
 }
 
 /**
+ * What the kit hands the suite from the recorded page readings: the declaration-text reading only. The four section
+ * kinds (claim register, data container, policy register, identity/policy/claims) are a person's reading of the page, so
+ * the kit supplies none and the run waits for a statement bound to the digest of the page's exact words.
+ */
+export function suppliedReviewOf(
+  html: string,
+  requesterLabel: string | null | undefined,
+  readings: readonly PageReading[] = readPageReadings()
+): NonNullable<AuthorizationReview["semanticReview"]> | undefined {
+  const declarationText = pageReadingOf("declaration-text-beyond-name", html, requesterLabel, readings) ?? undefined;
+  return declarationText === undefined ? undefined : { declarationText };
+}
+
+/**
  * The recorded reading of one captured owner page for one kind; null when the page has nothing for that kind to read or no
  * reading of its exact text is recorded. A case that binds to a kind treats null as Not run, never as a pass.
  */
@@ -219,15 +233,4 @@ export function pageReadingOf<K extends PageReadingKind>(
 ): (typeof VALUES)[K][number] | null {
   const subject = readingSubject(kind, html, requesterLabel);
   return subject === undefined ? null : (recordedReading(kind, subject, readings) as (typeof VALUES)[K][number] | null);
-}
-
-type SemanticReview = NonNullable<AuthorizationReview["semanticReview"]>;
-
-/** The page's section readings and AS-56c's recipient reading in one semanticReview; neither replaces the other. */
-export function withRecipientReading(
-  page: SemanticReview | undefined,
-  recipient: SemanticReview["independentRecipient"] | undefined
-): SemanticReview | undefined {
-  if (!recipient) return page;
-  return { ...page, independentRecipient: recipient };
 }

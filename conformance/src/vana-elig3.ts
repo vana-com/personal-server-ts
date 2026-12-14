@@ -20,6 +20,7 @@ type Json = Record<string, unknown>;
 const DATA_ACCESS_TYPE = "https://pdpp.dev/data-access";
 const PKCE_CHALLENGE = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
 
+const text = (value: unknown): string | undefined => (typeof value === "string" && value ? value : undefined);
 const object = (value: unknown): Json =>
   typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Json) : {};
 
@@ -43,9 +44,12 @@ export async function vanaOtherSourceInstance(input: OtherSourceInstanceInput): 
     request: { method: "GET", url: `${base}/pdpp/connections` },
   });
   const held = object(await listed.json().catch(() => undefined)).connections;
+  // The connection the owner picks on Account's page when the source holds several (its choice step lists them by id).
+  let picked: string | undefined = Array.isArray(held) ? text(object(held[0]).connection_id) : undefined;
   if (!(Array.isArray(held) && held.length > 0)) {
     // The owner holds no instance of the seed source yet: register one through the ordinary owner route.
     const id = `conn_${crypto.randomUUID()}`;
+    picked = id;
     await adapterStep(
       "other-source.register",
       () =>
@@ -74,7 +78,16 @@ export async function vanaOtherSourceInstance(input: OtherSourceInstanceInput): 
   };
   const body = inAccountEntry()
     ? // The app pushes the request to Account and Account's page opens the session; the review is the one the page was given.
-      object((await reviewThroughAccount(input.baseUrl, request, "a session for another source")).envelope)
+      object(
+        (
+          await reviewThroughAccount(
+            input.baseUrl,
+            request,
+            "a session for another source",
+            picked ? { streams: { [VANA_SEED_STREAM]: { instanceIds: [picked] } } } : undefined
+          )
+        ).envelope
+      )
     : await reviewOnServer(http, base, headers, request);
   // With one eligible instance the review names it (review.data.streams[].instance_ids). With several and none named in
   // the request, the server answers with the owner's choice step instead (`instance_choice_required[].candidates`, the

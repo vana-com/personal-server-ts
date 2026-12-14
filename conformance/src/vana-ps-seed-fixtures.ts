@@ -25,7 +25,7 @@ import { adapterStep, ProductAnswer } from "@pdpp/conformance-suite";
 import { grantIdOfToken, grantThroughAccount, inAccountEntry } from "./vana-account-routes.ts";
 import { connectorOf, mintOwnerToken, writeQuery } from "./vana-ps-owner.ts";
 import { vanaProjectionMeaningStream } from "./vana-ps-selection-s4.ts";
-import { refuseKitOwnerSession } from "./vana-account-routes.ts";
+import { isFanInRefusal, openThroughAccount, refuseKitOwnerSession } from "./vana-account-routes.ts";
 
 type Fetch = typeof fetch;
 type Json = Record<string, unknown>;
@@ -43,6 +43,13 @@ export const VANA_SEED_CONNECTOR = connectorOf(VANA_SEED_SOURCE_ID);
 export const VANA_SEED_STREAM = "seed_records";
 /** The second stream of the seed source: what a `seed_records` `ref` field points at. */
 export const VANA_SEED_TARGET_STREAM = "seed_ref_targets";
+/**
+ * The third stream of the seed source: it shares its name and shape with the resources source's `expansion_children`, so
+ * an owner credential for this source reads a related row that source's expansion must never join (Core 2259: expansion
+ * never widens the owner's read scope). `VANA_SEED_EXPANSION_CHILD` is the row the owner-read fixture writes into it.
+ */
+export const VANA_SEED_EXPANSION_STREAM = "expansion_children";
+export const VANA_SEED_EXPANSION_CHILD = "child-other-source";
 
 /** The Core SourceDeclaration of the seed source. The boot script writes it beside the others. */
 export function vanaSeedDeclaration(): Json {
@@ -85,6 +92,21 @@ export function vanaSeedDeclaration(): Json {
       },
       vanaProjectionMeaningStream(),
       {
+        name: VANA_SEED_EXPANSION_STREAM,
+        description: "Children in another source: the resources source's expansion of the same parent key must not join them.",
+        display: { label: VANA_SEED_EXPANSION_STREAM },
+        semantics: "mutable_state",
+        schema: {
+          $schema: SCHEMA_DIALECT,
+          type: "object",
+          properties: { id: { type: "string" }, parent: { type: "string" }, single_parent: { type: "string" } },
+          required: ["id"],
+          additionalProperties: false,
+        },
+        primary_key: ["id"],
+        selection: { fields: true, resources: false },
+      },
+      {
         name: VANA_SEED_TARGET_STREAM,
         description: "Records the seed stream's `ref` field points at, in another stream of the same source.",
         display: { label: VANA_SEED_TARGET_STREAM },
@@ -108,7 +130,7 @@ export function vanaSeedDeclaration(): Json {
 
 /** The scope rows the server needs to serve the seed source: one per stream, `<connector>.<stream>`. */
 export function vanaSeedScopes(): string[] {
-  return [`${VANA_SEED_CONNECTOR}.${VANA_SEED_STREAM}`, `${VANA_SEED_CONNECTOR}.${VANA_SEED_TARGET_STREAM}`];
+  return [VANA_SEED_STREAM, VANA_SEED_TARGET_STREAM, VANA_SEED_EXPANSION_STREAM].map((name) => `${VANA_SEED_CONNECTOR}.${name}`);
 }
 
 export interface VanaSeedConfig {
@@ -297,7 +319,10 @@ function createSeed(config: VanaSeedConfig, http: Fetch) {
     let response: Json;
     if (inAccountEntry()) {
       // Account entry: the app pushes this request to Account, the owner approves on its page, the app redeems the code.
-      const byAccount = await grantThroughAccount(base, http, authorizeBody, PKCE_VERIFIER, "seed fixture grant");
+      const byAccount = await grantThroughAccount(base, http, authorizeBody, PKCE_VERIFIER, "seed fixture grant", {
+        // The fan-in case reads the server's refusal of this grant as its answer (isFanInRefusal below); any other refusal is read the same way.
+        onRefusal: async () => undefined,
+      });
       response = byAccount.response;
       approval = { grant_id: byAccount.grantId ?? grantIdOfToken(response) };
     } else {
@@ -428,7 +453,7 @@ function createSeed(config: VanaSeedConfig, http: Fetch) {
     try {
       return { fanIn: await issueClient(owner, instances, fields) };
     } catch (error) {
-      if (!(error instanceof ProductAnswer && error.errorCode === "unsupported_instance_fan_in")) {
+      if (!isFanInRefusal(error)) {
         throw error;
       }
     }
@@ -526,6 +551,11 @@ function createSeed(config: VanaSeedConfig, http: Fetch) {
     const owner = await sourceOwner();
     const instance = owner ? await openInstance(owner, "Owner single-instance fixture") : null;
     if (!(owner && instance && (await ingest(owner, instance.id, [{ id: "owner-single-1", data }])))) {
+      return null;
+    }
+    // A related row in this source, whose parent key equals the resources source's expansion parent ("parent").
+    const child: Row = { id: VANA_SEED_EXPANSION_CHILD, data: { id: VANA_SEED_EXPANSION_CHILD, parent: "parent", single_parent: "parent" } };
+    if (!(await ingest(owner, instance.id, [child], VANA_SEED_EXPANSION_STREAM))) {
       return null;
     }
     return { expectedData: data, id: "owner-single-1", instanceId: instance.id, stream: VANA_SEED_STREAM, token: instance.scoped };
@@ -722,6 +752,43 @@ function createSeed(config: VanaSeedConfig, http: Fetch) {
       return null;
     }
     const grantsBefore = await ownerGrantListing(owner);
+    if (inAccountEntry()) {
+      // Account entry: the app pushes the request to Account and Account's page opens the session and asks the server for its
+      // review. The refusal the page received for that review is the server's answer; no session is opened with the owner's token.
+      const opened = await openThroughAccount(
+        base,
+        {
+          client_id: config.clientId,
+          redirect_uri: config.redirectUri,
+          code_challenge: await s256(PKCE_VERIFIER),
+          code_challenge_method: "S256",
+          client_display: { name: "pdpp-conformance-suite" },
+          authorization_details: [
+            {
+              type: DATA_ACCESS_TYPE,
+              source: { id: VANA_SEED_SOURCE_ID },
+              purpose_code: config.purposeCode,
+              access_mode: "continuous",
+              streams: [{ name: VANA_SEED_STREAM, fields: ["id"], instance_ids: [first.id, second.id] }],
+            },
+          ],
+        },
+        "the fan-in request"
+      );
+      if (opened.kind === "review" || opened.refusal?.member !== "authorization.review") {
+        return null;
+      }
+      const afterByPage = await ownerGrantListing(owner);
+      return grantsBefore && afterByPage
+        ? {
+            grantsAfter: afterByPage,
+            grantsBefore,
+            instanceIds: [first.id, second.id],
+            refusal: exchangeOf("GET", `${base}/pdpp/v1/authorize/{session}/review`, opened.refusal.status),
+            stream: VANA_SEED_STREAM,
+          }
+        : null;
+    }
     refuseKitOwnerSession("the fan-in request");
     const authorizeRequest = { method: "POST", url: `${base}/pdpp/v1/authorize` };
     const submitted = await adapterStep(

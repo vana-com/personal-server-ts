@@ -23,7 +23,8 @@ import { vanaFamiliesWithSetup } from "./vana-ps-families.ts";
 import { vanaFanInGrant } from "./vana-fan-f25.ts";
 import { vanaDeclareControl } from "./vana-ctlchan-declare.ts";
 import { withPublishedDeclaration } from "./vana-fan-f17.ts";
-import { vanaInapplicableFor } from "./vana-ps-inapplicable.ts";
+import { parseReadingToken, readAccount } from "../scripts/account-reading.mjs";
+import { type AccountReading, vanaInapplicableFor } from "./vana-ps-inapplicable.ts";
 import { vanaFieldRefusalFixture, withExcludedBlobs, withProjectionCaptures, withTimeBoundGrant } from "./vana-ps-blobhttp.ts";
 import { vanaOperatorHttpFixture } from "./vana-ps-http.ts";
 import { vanaFanF03Members, withBoundsSentenceWording } from "./vana-fan-f03.ts";
@@ -381,7 +382,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     applicability,
     declarations: {
       inapplicable: [
-        ...vanaInapplicableFor(env.PDPP_VANA_TARGET_PACKAGES_TREE, env.PDPP_VANA_STATIC_ROWS_HOLD),
+        ...vanaInapplicableFor(env.PDPP_VANA_TARGET_PACKAGES_TREE, env.PDPP_VANA_STATIC_ROWS_HOLD, accountReadingFrom(env)),
         // Signed "not offered" declarations, as the tally verifies them; only when run.sh matched the signed subject.
         ...signedDeclarationsFrom(env),
       ],
@@ -459,6 +460,24 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
 }
 
 /** The committed target configuration, beside this directory's src/. */
+/**
+ * What the run knows about the Account tree it executed: read from the checkout in front of the Personal Server, or, for a
+ * join that has no checkout, from `PDPP_VANA_ACCOUNT_READING` ("<commit> holds|stale", scripts/account-reading.mjs). None
+ * when the run had no Account in front of the Personal Server.
+ */
+function accountReadingFrom(env: NodeJS.ProcessEnv): AccountReading | undefined {
+  const checkout = env.PDPP_VANA_ACCOUNT_CHECKOUT;
+  if (checkout && accountEntry(env)) {
+    try {
+      const { commit, holds } = readAccount(checkout);
+      return { commit, holds };
+    } catch {
+      return { commit: "unreadable", holds: false };
+    }
+  }
+  return parseReadingToken(env.PDPP_VANA_ACCOUNT_READING) ?? undefined;
+}
+
 export const VANA_TARGET_CONFIG = fileURLToPath(new URL("../vana-personal-server.target.json", import.meta.url));
 
 export default function vanaPersonalServer(): TargetAdapter {

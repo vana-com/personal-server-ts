@@ -70,28 +70,72 @@ function declaredOperators(
   return Array.isArray(operators) ? operators : undefined;
 }
 
+/** What a declared field compares as: a time of one type, or a number. */
+type FieldKind = TimeType | "number";
+
 /**
- * The time type of a declared field: `date` or `date-time` when the stream's
- * schema gives the field that format on a string (or nullable string), else
- * `undefined`. §8 defines range semantics for those two types only.
+ * How a declared field compares, from the stream's schema: `date` or
+ * `date-time` for a (nullable) string with that format (spec-core §8, Time
+ * constraint semantics), `number` for a (nullable) integer or number, else
+ * `undefined`. A plain string, a boolean or a composite has no comparison
+ * the spec defines, so it is not served.
  */
-function fieldTimeType(
+function fieldKind(
   declaration: StreamDeclaration,
   field: string,
-): TimeType | undefined {
+): FieldKind | undefined {
   const properties = declaration.schema?.properties;
   const property = isRecord(properties) ? properties[field] : undefined;
   if (!isRecord(property)) return undefined;
-  const type = property.type;
-  const stringy =
-    type === "string" ||
-    (Array.isArray(type) &&
-      type.includes("string") &&
-      type.every((t) => t === "string" || t === "null"));
-  if (!stringy) return undefined;
+  const types = (
+    typeof property.type === "string" ? [property.type] : property.type
+  ) as unknown;
+  if (!Array.isArray(types)) return undefined;
+  const present = types.filter((t) => t !== "null");
+  if (present.length !== 1) return undefined;
+  if (present[0] === "integer" || present[0] === "number") return "number";
+  if (present[0] !== "string") return undefined;
   return property.format === "date" || property.format === "date-time"
     ? property.format
     : undefined;
+}
+
+const NUMBER = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/;
+
+/** A filter bound as a finite number, or `null`. */
+function parseNumber(value: string): number | null {
+  if (!NUMBER.test(value)) return null;
+  const number = Number(value);
+  return Number.isFinite(number) ? number : null;
+}
+
+/** How a stored value orders against a bound: -1, 0, 1, or null when it cannot. */
+type Compare = (stored: unknown) => -1 | 0 | 1 | null;
+
+/**
+ * The comparison of one condition, with the bound parsed once (the predicate
+ * runs on every record a page examines), or `null` when the bound is not a
+ * valid value of the field's kind.
+ */
+function comparisonFor(kind: FieldKind, value: string): Compare | null {
+  if (kind === "number") {
+    const bound = parseNumber(value);
+    if (bound === null) return null;
+    return (stored) =>
+      typeof stored === "number" && Number.isFinite(stored)
+        ? stored < bound
+          ? -1
+          : stored > bound
+            ? 1
+            : 0
+        : null;
+  }
+  const bound = parseTime(value, kind);
+  if (bound === null) return null;
+  return (stored) => {
+    const parsed = parseTime(stored, kind);
+    return parsed === null ? null : compareParsed(parsed, bound);
+  };
 }
 
 /**
@@ -100,22 +144,18 @@ function fieldTimeType(
  * `undefined` when no filter was requested. Every refusal is the spec's 400:
  * `unknown_field` for a field the stream does not have, `invalid_request` for
  * a field or operator the metadata does not offer and for a value that is not
- * a valid time of the field's type. Conditions combine with AND.
+ * valid for the field's kind. Conditions combine with AND.
  *
- * A stored value that is absent, null or not a valid time of the field's type
- * never matches (it stays in the unfiltered list).
+ * A stored value that is absent, null or not valid for the field's kind never
+ * matches (it stays in the unfiltered list).
  */
 export function resolveOwnerRangeFilters(
   requested: readonly RangeFilterRequest[],
   declaration: StreamDeclaration | undefined,
 ): OwnerRangePredicate | undefined {
   if (requested.length === 0) return undefined;
-  const conditions: {
-    field: string;
-    op: RangeOperator;
-    bound: ParsedTime;
-    type: TimeType;
-  }[] = [];
+  const conditions: { field: string; op: RangeOperator; compare: Compare }[] =
+    [];
   for (const { field, op, value } of requested) {
     if (!declaration) {
       throw invalid("Stream declares no range filters", field, op);
@@ -143,30 +183,28 @@ export function resolveOwnerRangeFilters(
         op,
       );
     }
-    const type = fieldTimeType(declaration, field);
-    if (type === undefined) {
+    const kind = fieldKind(declaration, field);
+    if (kind === undefined) {
       throw invalid(
-        `Field '${field}' is not a date or date-time field, so no range comparison is defined for it`,
+        `Field '${field}' is not a date, date-time, integer or number field, so no range comparison is defined for it`,
         field,
         op,
       );
     }
-    // Parsed once: the predicate runs on every record a page examines.
-    const bound = parseTime(value, type);
-    if (bound === null) {
+    const compare = comparisonFor(kind, value);
+    if (compare === null) {
       throw invalid(
-        `filter[${field}][${op}] must be a valid RFC 3339 ${type === "date" ? "full-date" : "date-time with an offset"}`,
+        `filter[${field}][${op}] must be ${kind === "number" ? "a finite number" : kind === "date" ? "a valid RFC 3339 full-date" : "a valid RFC 3339 date-time with an offset"}`,
         field,
         op,
       );
     }
-    conditions.push({ field, op, bound, type });
+    conditions.push({ field, op, compare });
   }
   return (row) =>
-    conditions.every(({ field, op, bound, type }) => {
-      const stored = parseTime(row.data[field], type);
-      if (stored === null) return false;
-      const order = compareParsed(stored, bound);
+    conditions.every(({ field, op, compare }) => {
+      const order = compare(row.data[field]);
+      if (order === null) return false;
       switch (op) {
         case "gte":
           return order >= 0;

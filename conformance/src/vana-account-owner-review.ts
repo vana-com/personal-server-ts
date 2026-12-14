@@ -6,7 +6,7 @@
 // an approved request whose code the step redeems itself. Both are the app-pushes, Account's-page-opens-the-session route:
 // the kit's own POST /pdpp/v1/authorize is never sent (vana-kit-session-ledger.ts blocks it in Account entry), and the
 // answer a step reads is the one Account's page was given by the Personal Server.
-import { ProductAnswer, stop } from "@pdpp/conformance-suite";
+import { type AuthorizationOwnerChoice, ProductAnswer, stop } from "@pdpp/conformance-suite";
 import { accountGrant } from "./vana-account-grant.ts";
 import { ownerPageFor } from "./vana-account-routes.ts";
 import type { OwnerPage, PageReview } from "./vana-ps-page.ts";
@@ -31,11 +31,17 @@ export function requireOwnerPage(baseUrl: string, step: string): OwnerPage {
 /**
  * The review Account's page shows the owner for the client's request, left undecided: nothing is granted. The request is
  * pushed to Account, the page opens the server's session for it, and the review is the one the page received. Stops the
- * case as "not run" when the page shows no review, with what the page showed instead.
+ * case as "not run" when the page shows no review, with what the page showed instead. `choice` is the owner's pick on the
+ * page's own controls (for example the instance among several the source holds).
  */
-export async function reviewThroughAccount(baseUrl: string, parameters: Json, step: string): Promise<PageReview> {
+export async function reviewThroughAccount(
+  baseUrl: string,
+  parameters: Json,
+  step: string,
+  choice?: AuthorizationOwnerChoice
+): Promise<PageReview> {
   const page = requireOwnerPage(baseUrl, step);
-  const opened = await page.open(parameters);
+  const opened = await page.open(parameters, choice);
   if (opened.kind !== "review") {
     throw stop.control("account-entry.owner-review", `${step}: ${opened.reason}`);
   }

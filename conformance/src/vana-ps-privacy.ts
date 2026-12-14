@@ -24,6 +24,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import type { SelectionFixture, SelectionOutcome, TargetAdapter } from "@pdpp/conformance-suite";
 import { adapterStep, decidingRun, SELECTION_FIXTURE } from "@pdpp/conformance-suite";
+import { inAccountEntry } from "./vana-account-routes.ts";
 import { AccountFlow, accountEntry } from "./vana-ltrp1.ts";
 import { requireOwnerToken } from "./vana-ps-owner.ts";
 import { vanaPromptProbes } from "./vana-ps-prompt-probes.ts";
@@ -377,6 +378,10 @@ export function vanaAuthorizationPrivacyFixture(
 ): () => Promise<PrivacyFixture | null> {
   const probePrompts = vanaPromptProbes(config, http);
   const capture = async (): Promise<PrivacyFixture | null> => {
+    // The suite names each client answer by the next recorded exchange with its method and target. Through Account the owner's
+    // page requests the same page target (a second, browser-made request), so the prompt probes, whose answers are matched in
+    // order from the start of the case's exchanges, are taken before the owner flows put equal targets ahead of them.
+    const earlyProbes = inAccountEntry() ? await probePrompts() : undefined;
     // Sequential: each flow is one owner's interaction, and the pair must not interleave.
     const declined = await refusedFlow(config, http, SELECTION_FIXTURE.stream);
     const ineligible = await refusedFlow(config, http, UNDECLARED_STREAM);
@@ -384,7 +389,7 @@ export function vanaAuthorizationPrivacyFixture(
     const approved = await approvedFlow(config, http);
     const granted = approved && (await approved.flow.redeem(approved.code, true));
     const pushed = await pushedPair(config, http);
-    const promptProbes = await probePrompts();
+    const promptProbes = inAccountEntry() ? earlyProbes : await probePrompts();
     const result: PrivacyFixture = {
       ...(pushed ? { pushed } : {}),
       ...(promptProbes ? { promptProbes } : {}),

@@ -22,9 +22,9 @@
 
 import { createHash } from "node:crypto";
 import type { TargetAdapter } from "@pdpp/conformance-suite";
-import { pdppRequest } from "@pdpp/conformance-suite";
+import { pdppRequest, stop } from "@pdpp/conformance-suite";
 import { openSharedDocumentHost, sharedDocumentOrigin } from "./vana-ps-doc-host.ts";
-import { refuseKitOwnerSession } from "./vana-account-routes.ts";
+import { inAccountEntry, ownerPageFor, refuseKitOwnerSession } from "./vana-account-routes.ts";
 
 type Offer = Parameters<NonNullable<TargetAdapter["offerUrlHostedClientIdentity"]>>[0];
 type Outcome = NonNullable<Awaited<ReturnType<NonNullable<TargetAdapter["offerUrlHostedClientIdentity"]>>>>;
@@ -78,13 +78,74 @@ export function vanaHostedClientIdentity(options: HostedIdentityOptions): {
     return await opening;
   };
 
+  /**
+   * Account entry: the app pushes the request naming the hosted identity to Account, Account's page opens the owner's
+   * session at the Personal Server (which fetches the document), and the page shows the review of that session. The
+   * server's own reply to the review of the session the page opened is the identity decision's evidence: a session the
+   * server serves a review for was admitted, and the review names the client. The owner then declines, so no grant is
+   * issued. When the page shows no review, the server's reply to the opening is not visible to the app or to this kit,
+   * so the case is not run rather than read as a refusal.
+   */
+  const offerThroughAccount = async (request: Offer, owner: string, document: DocumentHost): Promise<Outcome | null> => {
+    const page = ownerPageFor(options.baseUrl);
+    if (!page) {
+      throw stop.control(
+        "account-entry.owner-page",
+        `Vana Account's owner page in front of ${new URL(options.baseUrl).origin} (an offer of a hosted client identity)`
+      );
+    }
+    const path = new URL(request.documentUrl).pathname;
+    const before = document.fetches(path);
+    const opened = await page.open({
+      client_id: request.documentUrl,
+      redirect_uri: request.redirectUri,
+      code_challenge: PKCE_CHALLENGE,
+      code_challenge_method: "S256",
+      authorization_details: [
+        {
+          type: "https://pdpp.dev/data-access",
+          source: { id: options.sourceId },
+          purpose_code: options.purposeCode,
+          access_mode: "continuous",
+          streams: [{ name: options.stream.name, fields: [...options.stream.fields] }],
+        },
+      ],
+    });
+    if (opened.kind !== "review") {
+      throw stop.control(
+        "account-entry.hosted-identity",
+        `the app's request naming the hosted identity did not reach a review on Account's page: ${opened.reason}`
+      );
+    }
+    try {
+      const reply = await pdppRequest(options.baseUrl, `/pdpp/v1/authorize/${encodeURIComponent(opened.review.session)}/review`, {
+        method: "GET",
+        token: owner,
+      });
+      const errorCode = errorCodeOf(reply.json);
+      return {
+        accepted: reply.status === 200 && errorCode === undefined,
+        body: reply.json,
+        documentFetched: document.fetches(path) > before,
+        ...(errorCode && { errorCode }),
+        request: reply.evidence.request,
+        status: reply.status,
+      };
+    } finally {
+      await opened.review.decide("decline").catch(() => undefined);
+    }
+  };
+
   const offer = async (request: Offer): Promise<Outcome | null> => {
-    refuseKitOwnerSession("an offer of a hosted client identity");
     const owner = await options.ownerToken();
     if (!owner) return null;
     // No document host answering: the identity cannot be offered, which the suite reports as the missing hook.
     const document = await host();
     if (!document) return null;
+    if (inAccountEntry()) {
+      return await offerThroughAccount(request, owner, document);
+    }
+    refuseKitOwnerSession("an offer of a hosted client identity");
     const path = new URL(request.documentUrl).pathname;
     const before = document.fetches(path);
     const reply = await pdppRequest(options.baseUrl, "/pdpp/v1/authorize", {

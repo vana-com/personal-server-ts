@@ -49,6 +49,12 @@ export interface VanaOwnerHistoryConfig {
   /** The owner's own requests to the server, sent through the suite's recording request with the owner bearer. */
   readonly ownerGet: (path: string) => Promise<PdppResponse>;
   readonly ownerPost: (path: string, body: Readonly<Record<string, unknown>>) => Promise<PdppResponse>;
+  /**
+   * Account entry: the decommission review is what the owner reads on Account's screen, so it is read through Account
+   * (vana-account-screens.ts). `url` is Account's route for it, which the suite binds the reply to; `read` returns
+   * Account's own reply after the screen was read and found to show what the server holds.
+   */
+  readonly accountDecommission?: { readonly url: string; readonly read: () => Promise<PdppResponse> };
 }
 
 type OwnerViewDeclaration = NonNullable<
@@ -67,7 +73,10 @@ const DECOMMISSION_PATH = "/pdpp/v1/owner/decommission";
  * GET /grants (pdpp-auth.ts:2089), GET /owner/grants/affected (:2242) and POST /owner/grants/end (:2307, replying
  * `{ result: OwnerActionResult }` through ownerActionResponse, :2776).
  */
-export function vanaOwnerViewDeclarations(baseUrl: string): readonly OwnerViewDeclaration[] {
+export function vanaOwnerViewDeclarations(
+  baseUrl: string,
+  decommissionUrl: string = `${baseUrl}${DECOMMISSION_PATH}`
+): readonly OwnerViewDeclaration[] {
   return [
     {
       url: `${baseUrl}${GRANTS_PATH}`,
@@ -118,7 +127,7 @@ export function vanaOwnerViewDeclarations(baseUrl: string): readonly OwnerViewDe
     {
       // GET /owner/decommission (pdpp-auth.ts:2440): every grant whose held data may remain, with its disposition stage
       // (offered, recorded, sent, receipt_reported; GrantLifecycleService.decommissionView, lifecycle.ts:1451).
-      url: `${baseUrl}${DECOMMISSION_PATH}`,
+      url: decommissionUrl,
       grants: {
         path: "grants",
         facts: {
@@ -189,9 +198,9 @@ export function vanaOwnerHistory(config: VanaOwnerHistoryConfig): OwnerLifecycle
         // The owner's grant list, which carries each grant's erasure stages (the erasure display).
         erasure: `${config.baseUrl}${GRANTS_PATH}`,
         // The owner's decommission display: each grant's disposition and its progress.
-        decommission: `${config.baseUrl}${DECOMMISSION_PATH}`,
+        decommission: config.accountDecommission?.url ?? `${config.baseUrl}${DECOMMISSION_PATH}`,
       },
-      ownerLifecycleView: vanaOwnerViewDeclarations(config.baseUrl),
+      ownerLifecycleView: vanaOwnerViewDeclarations(config.baseUrl, config.accountDecommission?.url),
     },
     // Two registered clients, only when the launcher registered a second one on this server.
     ...(config.otherClientId !== undefined && config.otherClientId !== config.clientId && {
@@ -223,7 +232,9 @@ export function vanaOwnerHistory(config: VanaOwnerHistoryConfig): OwnerLifecycle
     view: async (view) => {
       // The erasure display is the owner's grant list, whose rows carry each grant's erasure stages and times.
       if (view === "erasure") return await config.ownerGet(GRANTS_PATH);
-      if (view === "decommission") return await config.ownerGet(DECOMMISSION_PATH);
+      if (view === "decommission") {
+        return config.accountDecommission ? await config.accountDecommission.read() : await config.ownerGet(DECOMMISSION_PATH);
+      }
       throw stop.control(
         `tokens.openOwnerLifecycle.ownerHistory.view.${view}`,
         `The owner's ${view} display from one configured route with a declared decoder. ${ROUTES}`

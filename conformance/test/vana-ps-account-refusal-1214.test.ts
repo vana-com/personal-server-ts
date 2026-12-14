@@ -143,12 +143,13 @@ test("an owner's pick of instances is made on the page's own step, not reported 
   assert.deepEqual(opened.map((call) => call.choice), [choice], "the page was asked to make the pick");
 });
 
-test("a proposed retention still has no control on Account's page", async () => {
+test("a proposed retention has no control on Account's page; the page's refusal of the request still stops the choice", async () => {
   const { families, opened } = deployment(() => refusedReview);
   const location = await enter(families);
   await assert.rejects(
     () => families.authorization?.review?.(location, { retention: { max_duration: "P1D", on_expiry: "delete" } } as never) ?? Promise.resolve(),
     stoppedWith("control:owner-review.account-page")
   );
-  assert.equal(opened.length, 0);
+  // The page is opened without the choice (it has no control for it) to find the session the choice would be made on.
+  assert.deepEqual(opened.map((call) => call.choice), [undefined]);
 });

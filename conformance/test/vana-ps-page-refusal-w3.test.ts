@@ -46,6 +46,8 @@ const config = (decision: PageDecision, notes: unknown[]): VanaFamilyConfig => {
     open: (): Promise<PageOutcome> =>
       Promise.resolve({
         kind: "review",
+        // Account's answer to the pushed request, which the page keeps with its outcome.
+        requested: { body: { request_uri: "urn:request:1" }, requestUri: "urn:request:1", status: 201 },
         review: {
           decide: () => Promise.resolve(decision),
           envelope: { review: REVIEW },
@@ -106,6 +108,6 @@ test("a page that disables Approve and shows its reason is reported as the page'
 });
 
 test("a block with no reason from the page is not reported as the page's refusal", async () => {
-  const decision = await approveOn({ kind: "blocked", reason: "the page's approve button was absent" });
-  assert.equal(decision?.outcome.ownerPageRefusal, undefined);
+  // Through Account there is no JSON owner route to take the decision instead, so the case is not run; it never reads as a refusal.
+  await assert.rejects(approveOn({ kind: "blocked", reason: "the page's approve button was absent" }), /An owner decision the page carried to the app/u);
 });
