@@ -64,7 +64,7 @@ import json, sys
 print('true' if any(json.load(open(d + '/measure.json'))['suite'].get('patchSha256') is not None for d in sys.argv[1:]) else 'false')
 PY
 ) || exit 66
-env -i "${NODE_ENV[@]}" "JOIN_SUITE_DIRTY=$SUITE_DIRTY" node --import "file://$GATE_TSX/dist/esm/index.mjs" "$JOIN" "$SD/packages/conformance-suite/src" "$KD/conformance/src/vana-personal-server.ts" "$OUT" "${dirs[@]}" 2> "$OD/$n.page.err" || { echo "pagejoin: join failed, see $OD/$n.page.err" >&2; exit 70; }
+timeout 900 env -i "${NODE_ENV[@]}" "JOIN_SUITE_DIRTY=$SUITE_DIRTY" node --import "file://$GATE_TSX/dist/esm/index.mjs" "$JOIN" "$SD/packages/conformance-suite/src" "$KD/conformance/src/vana-personal-server.ts" "$OUT" "${dirs[@]}" 2> "$OD/$n.page.err" || { echo "pagejoin: join failed, see $OD/$n.page.err" >&2; exit 70; }
 # n-fullrun 12-12 (lead 03:00Z): each shard report carries answeringBuild (which build answered, suite b6d04d331); the
 # joined page keeps it: the shards' comparison when every shard says "equal" with the same declared and answered build,
 # else kind "differs" with each shard's own comparison. A carried one-hour-slot pack ($CARRIED) is listed apart. The gate's

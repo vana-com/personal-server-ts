@@ -63,11 +63,12 @@ CLI: gate.py RUN            -> one JSON line on stdout, exit 0; refusal: reason 
      gate.py RUN --env      -> the same as shell assignments GATE_* (shlex-quoted; the shard list as JSON), exit 0; refusal exit 3.
      gate.py RUN --verify DIGEST        -> exit 0 only when the answer's digest is DIGEST now.
      gate.py --verify-cache KIND SHA    -> exit 0 only when the kit or suite cache of SHA matches its commit.
-     gate.py RUN --heads    -> the shard checks only (no statements read): "SUITE KIT" on stdout, for building caches.
+     gate.py RUN --heads    -> the shard checks only (no statements read): "SUITE KIT PDPP PSR CACHE DEPS TEST" on stdout, for building caches.
+     gate.py --carries kit|suite THEN NOW -> exit 0 only when a result measured at THEN still counts at NOW under the carry rule.
 """
 import calendar, hashlib, json, os, pwd, re, shlex, stat, subprocess, sys, time
 
-GATE_DIR = os.path.dirname(os.path.abspath(__file__))
+GATE_DIR = os.path.dirname(os.path.realpath(__file__))   # the real folder: a link to the gate must not move PSR
 # Paths. PDPP_GATE_V, PDPP_GATE_PLAN and PDPP_GATE_CACHE are required (an unset one refuses). The other five come from fixed
 # defaults; overriding any of them needs PDPP_GATE_TEST_MODE=1 and makes the answer a test run that no consumer counts.
 _HOME = pwd.getpwuid(os.getuid()).pw_dir   # the passwd entry, never $HOME: a moved $HOME must not move a trust anchor
@@ -101,7 +102,7 @@ HEX = re.compile(r'[0-9a-f]+')
 HEX40 = re.compile(r'[0-9a-f]{40}')
 HEX64 = re.compile(r'[0-9a-f]{64}')
 TS = re.compile(r'(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(\.\d+)?Z')
-PRODUCT = re.compile(r'product: PS (?:\S+ )?([0-9a-f]{40}) \(packages tree ([0-9a-f]{40})\)(?:; kit [0-9a-f]{40})?(?:; suite [0-9a-f]{40})?')
+PRODUCT = re.compile(r'product: PS (?:\S+ )?([0-9a-f]{40}) \(packages tree ([0-9a-f]{40})\)(?:; kit ([0-9a-f]{40}))?(?:; suite ([0-9a-f]{40}))?')
 SIGNED_FILES = ('statements.json', 'trust-root.json', 'subject.json')
 OPTIONAL_SIGNED = ('revocations.json',)   # read by the join and the admission when present: same rules, bound in the digest
 SUITE_PATHS = ('packages/conformance-suite', 'packages/reference-contract', 'packages/list-envelope', 'package.json', 'pnpm-lock.yaml')
@@ -119,14 +120,26 @@ def _clean_path(name, v):
         raise Refused(f'gate path {name} is not absolute or holds whitespace: {v!r}')
 
 
-def official(env=None):
+def carries(p, kind, then, now):
+    """True when a result measured at head THEN still counts at head NOW under the suite's carry rule: the same head, or no frozen
+    file changed between them. Anything else (an unknown head, git cannot compare them) is False."""
+    if kind not in CARRY_FROZEN or not (HEX40.fullmatch(then or '') and HEX40.fullmatch(now or '')):
+        return False
+    if then == now:
+        return True
+    return carry_touched(p['PDPP'] if kind == 'suite' else p['PSR'], kind, then, now) == []
+
+
+def official(env=None, required=True):
     """The official path set. Refuses when a required one is unset, a path is relative or holds whitespace, or a fixed one
     is overridden outside PDPP_GATE_TEST_MODE=1 (then p['TEST'] is True)."""
     env = os.environ if env is None else env
     p = {}
     for key, name in _REQUIRED.items():
         if not env.get(name):
-            raise Refused(f'{name} is not set (the {key} folder has no default)')
+            if required:
+                raise Refused(f'{name} is not set (the {key} folder has no default)')
+            continue
         p[key] = env[name]
     overridden = [name for name, _ in _FIXED.values() if env.get(name)]
     if env.get('HOME') and os.path.realpath(env['HOME']) != os.path.realpath(_HOME):
@@ -137,11 +150,15 @@ def official(env=None):
     for key, (name, default) in _FIXED.items():
         p[key] = env.get(name) or default
     p['TEST'] = test
+    for key in _FIXED:   # a link in the path of a trust anchor, repo or deps tree would move it unseen: refused, test mode or not
+        if os.path.realpath(p[key]) != os.path.normpath(p[key]):
+            raise Refused(f'{key} {p[key]} has a link in its path (it resolves to {os.path.realpath(p[key])})')
     for key, v in p.items():
         if key != 'TEST':
             _clean_path(key, v)
     for key in _REQUIRED:   # the run, plan and cache folders are compared by their physical paths everywhere
-        p[key] = os.path.realpath(p[key])
+        if key in p:
+            p[key] = os.path.realpath(p[key])
     return p
 
 
@@ -222,7 +239,7 @@ def _shard_ids(p, run):
     ids = list(range(n)) + ([SLOT] if slot else [])
     prefix = run + '-s'
     for name in os.listdir(p['V']):
-        if name.startswith(prefix) and name[len(prefix):].isdigit() and int(name[len(prefix):]) not in ids:
+        if name.startswith(prefix) and name[len(prefix):].isdigit() and (name != f'{prefix}{int(name[len(prefix):])}' or int(name[len(prefix):]) not in ids):
             raise Refused(f'{name} is not in the counted set s0..s{n - 1}{" + s99" if slot else ""}')
     return ids, slot
 
@@ -276,6 +293,8 @@ def _check_shard(p, run, i, start, carried):
     tree = PRODUCT.fullmatch(product)
     if not (isinstance(suite, str) and HEX40.fullmatch(suite) and isinstance(kit, str) and HEX40.fullmatch(kit) and tree):
         raise Refused(f'{d}: no 40-hex suite ref, kit head or built packages tree')
+    if (tree.group(3) not in (None, kit)) or (tree.group(4) not in (None, suite)):
+        raise Refused(f'{d}: product.txt names another kit or suite than measure.json ({kit[:12]}, {suite[:12]})')
     _bound(d, m, results, assessment, kit, started, finished, rpath, apath)
     subject = assessment.get('subject') if isinstance(assessment, dict) else None
     # subject.version differs by the shard's role set; subject.id names the tested product and must be the same
@@ -284,7 +303,7 @@ def _check_shard(p, run, i, start, carried):
         raise Refused(f'{d}/run/assessment.json names no subject id')
     # every file a consumer reads for this shard is in the answer: the plan file, the pins, the report the join merges from
     optional = {n: _sha(os.path.join(d, 'run', n), d) if os.path.lexists(os.path.join(d, 'run', n)) else None for n in ('subject-pins.json', 'report.json')}
-    return {'dir': d, 'suite': suite, 'kit': kit, 'product': tree.groups(), 'started': started, 'finished': finished, 'subject': subject,
+    return {'dir': d, 'suite': suite, 'kit': kit, 'product': tree.groups()[:2], 'started': started, 'finished': finished, 'subject': subject,
             'carried': carried, 'startedAt': m['startedAt'],
             'files': {'measure': _sha(os.path.join(d, 'measure.json'), d), 'product': _sha(os.path.join(d, 'product.txt'), d),
                       'results': _sha(rpath, d), 'assessment': _sha(apath, d), 'plan': _sha(plan, os.path.dirname(plan)),
@@ -308,7 +327,7 @@ def _bound(d, m, results, assessment, kit, started, finished, rpath, apath):
     for r in runs:
         a = _ts(r.get('startedAt') if isinstance(r, dict) else None, f'{d} case run startedAt')
         b = _ts(r.get('finishedAt'), f'{d} case run finishedAt')
-        if not (a >= started and int(b) <= int(finished)):
+        if not (a >= started and b >= a and int(b) <= int(finished)):
             raise Refused(f'{d}: results.json has a case run outside the measured window (an earlier try\'s report)')
     for f in (rpath, apath):
         if os.path.getmtime(f) < started:
@@ -352,6 +371,12 @@ def _frozen(kind, name):
     return any(name == f or (f.endswith('/') and name.startswith(f)) for f in CARRY_FROZEN[kind])
 
 
+def carry_touched(repo, kind, then, now):
+    """The frozen files that changed between two heads (a rename counts under both names), or None when git cannot compare them."""
+    names = _git(repo, 'diff', '--no-renames', '--name-only', then, now, *(['--', 'conformance/'] if kind == 'kit' else []))
+    return None if names is None else [n for n in names.splitlines() if _frozen(kind, n)]
+
+
 def _check_carried(p, run, s, main, began):
     """The one-hour pack carried into this run (V/RUN-s99, measured in another slot): of this product and subject, not one of the
     run's own shards, measured within CARRY_WINDOW before the run, and at the run's heads or at heads the suite's carry rule
@@ -363,16 +388,14 @@ def _check_carried(p, run, s, main, began):
     pack = os.path.basename(real)
     if real in {os.path.realpath(m['dir']) for m in main} or re.fullmatch(re.escape(run) + r'-s\d+', pack):
         raise Refused(f'the carried one-hour pack {pack} is a shard of this run: it would be counted twice')
-    if s['started'] < began - CARRY_WINDOW or s['finished'] > began + FINISH_WINDOW:
+    if s['started'] < began - CARRY_WINDOW or s['started'] > began or s['finished'] > began + FINISH_WINDOW:
         raise Refused(f'the carried one-hour pack {pack} was not measured within {CARRY_WINDOW // 3600} h before the run started ({s["startedAt"]})')
     for kind, repo, then, now in (('suite', p['PDPP'], s['suite'], main[0]['suite']), ('kit', p['PSR'], s['kit'], main[0]['kit'])):
         if then == now:
             continue
-        cmd = ['diff', '--name-only', then, now] + (['--', 'conformance/'] if kind == 'kit' else [])
-        names = _git(repo, *cmd)
-        if names is None:
+        touched = carry_touched(repo, kind, then, now)
+        if touched is None:
             raise Refused(f'the carried one-hour pack is at {kind} {then[:12]}, the run at {now[:12]}: the two cannot be compared in {repo}')
-        touched = [n for n in names.splitlines() if _frozen(kind, n)]
         if touched:
             raise Refused(f'the carried one-hour pack is at {kind} {then[:12]}, the run at {now[:12]}: a file the one-hour case loads changed ({touched[0]})')
     s['origin'] = {'pack': pack, 'suite': s['suite'], 'kit': s['kit'], 'startedAt': s['startedAt']}
@@ -488,10 +511,22 @@ def _links_to(path, want):
     return os.path.islink(path) and os.path.realpath(path) == os.path.realpath(want)
 
 
+def _no_outer_node_modules(p):
+    """Node looks for a package in every node_modules above the importing file: none may sit in the cache folder or above it."""
+    d = os.path.realpath(p['CACHE'])
+    while True:
+        if os.path.lexists(os.path.join(d, 'node_modules')):
+            raise Refused(f'{os.path.join(d, "node_modules")} sits above the caches: node would resolve packages from it')
+        if os.path.dirname(d) == d:
+            return
+        d = os.path.dirname(d)
+
+
 def _check_node_modules(p, kind, root, suite):
     """The only code in a cache that is not in its commit is the dependency links the page join makes: they point at the
     gate's deps tree (the suite caches) or at this run's suite cache (the kit cache), and nowhere else."""
     deps = os.path.join(p['DEPS'], 'node_modules')
+    _no_outer_node_modules(p)
     if kind == 'suite':
         want = {'node_modules': deps, os.path.join('packages', 'conformance-suite', 'node_modules'):
                 os.path.join(p['DEPS'], 'packages', 'conformance-suite', 'node_modules')}
@@ -513,9 +548,24 @@ def _check_node_modules(p, kind, root, suite):
         raise Refused(f'{nm}/@types is not a link into the deps tree')
 
 
+def _links(d):
+    """Every link of a node_modules folder with its target, one level into @scope folders: which version a name resolves to."""
+    def one(f):
+        return os.readlink(f) if os.path.islink(f) else None
+    out = []
+    for n in sorted(os.listdir(d)):
+        f = os.path.join(d, n)
+        if n.startswith('@') and os.path.isdir(f) and not os.path.islink(f):
+            out.append([n, [[m, one(os.path.join(f, m))] for m in sorted(os.listdir(f))]])
+        else:
+            out.append([n, one(f)])
+    return out
+
+
 def deps_digest(p):
-    """What the deps tree is: the package.json of every installed package, the link listings of the two node_modules folders
-    the join reads, and the tsx loader's entry file. (Not every file of a 1 GB tree: the packages and versions, and the loader.)"""
+    """What the deps tree is: the package.json of every installed package (a package folder without one refuses), the link
+    targets of the two node_modules folders the join reads and of the hoisted .pnpm/node_modules (scoped names included: which
+    version each name resolves to), and the tsx loader's entry file. (Not every file of a 1 GB tree.)"""
     root = os.path.join(p['DEPS'], 'node_modules')
     pnpm = os.path.join(root, '.pnpm')
     if not os.path.isdir(pnpm) or os.path.islink(root):
@@ -530,11 +580,13 @@ def deps_digest(p):
                 pj = os.path.join(nm, x, 'package.json')
                 if os.path.isfile(pj):
                     entries.append([f'{d}/{x}', _sha(pj)])
-    for rel in ('node_modules', os.path.join('packages', 'conformance-suite', 'node_modules')):
+                elif not n.startswith('.'):
+                    raise Refused(f'{pj}: an installed package without package.json')
+    for rel in ('node_modules', os.path.join('packages', 'conformance-suite', 'node_modules'), os.path.join('node_modules', '.pnpm', 'node_modules')):
         d = os.path.join(p['DEPS'], rel)
         if not os.path.isdir(d):
             raise Refused(f'{d}: missing')
-        entries.append([rel, [[n, os.readlink(os.path.join(d, n)) if os.path.islink(os.path.join(d, n)) else None] for n in sorted(os.listdir(d))]])
+        entries.append([rel, _links(d)])
     tsx = os.path.realpath(os.path.join(root, 'tsx'))
     entry = os.path.join(tsx, 'dist', 'esm', 'index.mjs')
     entries.append(['tsx', _sha(entry)])
@@ -639,7 +691,8 @@ def _resolve(run, p, node):
            'suite': head['suite'], 'kit': head['kit'], 'psCommit': head['product'][0], 'psTree': head['product'][1],
            'kitConformance': os.path.join(p['CACHE'], 'kit-' + head['kit'][:12], 'conformance'),
            'signedDir': None, 'subjectPins': None, 'subjectPinDigest': None, 'signedMaterial': None,
-           'artifactSha256': _artifacts(shards), 'carried': [s['origin'] for s in shards if s.get('origin')]}
+           'artifactSha256': _artifacts(shards), 'carried': [s['origin'] for s in shards if s.get('origin')],
+           'began': _run_start(start, min(s['started'] for s in shards if not s['carried'])), 'carryWindow': CARRY_WINDOW}
     caches = [verify_cache(p, 'kit', head['kit'], head['suite']), verify_cache(p, 'suite', head['suite'])]
     deps, tsx = deps_digest(p)
     out.update(deps=p['DEPS'], tsx=tsx, depsDigest=deps, scripts=gate_scripts(), pdpp=p['PDPP'], psr=p['PSR'], cache=p['CACHE'], v=p['V'])
@@ -678,7 +731,7 @@ def heads(run, p=None):
     def go():
         q = p or official()
         shards, head, _ = _counted(q, run)
-        return head['suite'], head['kit'], q['PDPP'], q['PSR'], q['CACHE'], '1' if q['TEST'] else '0'
+        return head['suite'], head['kit'], q['PDPP'], q['PSR'], q['CACHE'], q['DEPS'], '1' if q['TEST'] else '0'
     return _guard(go)
 
 
@@ -719,8 +772,10 @@ def page_pair_ok(public, g):
 
 
 def main(argv):
-    usage = 'usage: gate.py RUN [--env|--heads|--verify DIGEST] | gate.py --verify-cache kit|suite SHA'
+    usage = 'usage: gate.py RUN [--env|--heads|--verify DIGEST] | gate.py --verify-cache kit|suite SHA | gate.py --carries kit|suite THEN NOW'
     try:
+        if len(argv) == 4 and argv[0] == '--carries':
+            return 0 if carries(official(required=False), argv[1], argv[2], argv[3]) else 3
         if len(argv) in (3, 4) and argv[0] == '--verify-cache' and argv[1] in ('kit', 'suite'):
             verify_cache(official(), argv[1], argv[2], argv[3] if len(argv) == 4 else None)
             return 0
@@ -748,6 +803,7 @@ def main(argv):
                      ('PS_COMMIT', g['psCommit']), ('PS_TREE', g['psTree']), ('KIT_CONFORMANCE', g['kitConformance']),
                      ('SIGNED_DIR', g['signedDir'] or ''), ('SUBJECT_PINS', g['subjectPins'] or ''), ('DIGEST', g['digest']),
                      ('V', g['v']), ('CACHE', g['cache']), ('PDPP', g['pdpp']), ('PSR', g['psr']), ('DEPS', g['deps']), ('TSX', g['tsx']),
+                     ('BEGAN', str(int(g['began']))), ('CARRY_WINDOW', str(g['carryWindow'])),
                      ('COUNTABLE', '1' if g['countable'] else ''), ('TEST', '1' if g['testRun'] else '')):
             print(f'GATE_{k}={shlex.quote(v)}')
     elif len(argv) == 1:

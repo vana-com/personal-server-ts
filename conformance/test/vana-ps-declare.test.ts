@@ -109,7 +109,11 @@ function ownerMetadata(name: string): StreamMetadata {
 
 function bindings(
   respond: (name: string) => Response = (name) => Response.json(ownerMetadata(name)),
-  boot?: { readonly readBootDeclaration: () => unknown; readonly observedRevision: () => string | undefined },
+  boot?: {
+    readonly readBootDeclaration: () => unknown;
+    readonly observedRevision?: () => string | undefined;
+    readonly holdsBootContent?: () => boolean;
+  },
 ) {
   const calls: { readonly name: string; readonly method: string }[] = [];
   const offered = vanaDeclarationBindings({
@@ -262,4 +266,28 @@ test("a positively observed statement stream can use the exact boot meaning and 
     observedRevision: () => FIXTURE.revision,
   });
   assert.equal(Object.hasOwn(await untranslated.selectionFacts(), "untaggedLabel"), false);
+});
+
+test("with no review to name the revision (Account entry), boot content the product acknowledged supplies the boot-only facts", async () => {
+  const projected = (name: string) => {
+    const { display: _display, consent_time_content_may_exceed: _flag, ...rest } = ownerMetadata(name);
+    return Response.json(name === SEEDS.period.stream ? rest : ownerMetadata(name));
+  };
+  const held = await bindings(projected, {
+    readBootDeclaration: vanaSelectionDeclaration,
+    observedRevision: () => undefined,
+    holdsBootContent: () => true,
+  }).selectionFacts();
+  assert.deepEqual(held.statementDeclaration, { ...SEEDS.period, format: "date", contentMayExceed: true });
+  assert.deepEqual(held.untaggedLabel, { member: "display.name", text: "Conformance selection fixture" });
+
+  for (const holds of [false, undefined]) {
+    const unheld = await bindings(projected, {
+      readBootDeclaration: vanaSelectionDeclaration,
+      observedRevision: () => undefined,
+      ...(holds === undefined ? {} : { holdsBootContent: () => holds }),
+    }).selectionFacts();
+    assert.equal(Object.hasOwn(unheld, "statementDeclaration"), false);
+    assert.equal(Object.hasOwn(unheld, "untaggedLabel"), false);
+  }
 });
