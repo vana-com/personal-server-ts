@@ -32,8 +32,10 @@ async function server(status: number, replyFor?: (url: string | undefined, metho
   return { baseUrl, seen, close: () => new Promise<void>((resolve) => http.close(() => resolve())) };
 }
 
+const AFFECTED = (url: string | undefined) => (url?.startsWith("/pdpp/v1/owner/grants/affected") ? { grants: [] } : undefined);
+
 test("the ending surface sends the choices unchanged and returns the server's refusal", async () => {
-  const fake = await server(400);
+  const fake = await server(400, AFFECTED);
   try {
     const history = vanaOwnerHistory({ baseUrl: fake.baseUrl, stream: "s", ownerToken: async () => "owner-1" });
     const surface = history.endingSurfaces.find(({ id }) => id === "ps-owner-grants-end");
@@ -43,7 +45,7 @@ test("the ending surface sends the choices unchanged and returns the server's re
     const reply = await surface!.submit({ clientId: "c1" }, choices);
     assert.equal(reply.status, 400);
     await surface!.submit({ grantId: "g1" }, {});
-    const [first, second] = fake.seen;
+    const [first, second] = fake.seen.filter(({ method }) => method === "POST");
     assert.equal(first?.method, "POST");
     assert.equal(first?.url, "/pdpp/v1/owner/grants/end");
     assert.equal(first?.auth, "Bearer owner-1");
@@ -181,19 +183,19 @@ test("the decommission confirm decides other clients' grants as kept and sends t
 });
 
 test("Account's own ending route is a surface only in the Account entry, and carries the session and the owner's token", async () => {
-  const fake = await server(400);
+  const fake = await server(400, AFFECTED);
   try {
     const plain = vanaOwnerHistory({ baseUrl: fake.baseUrl, stream: "s", ownerToken: async () => "owner-1" });
     assert.equal(plain.endingSurfaces.some(({ id }) => id === "account-end-grants"), false);
     const history = vanaOwnerHistory({
-      baseUrl: "http://127.0.0.1:1",
+      baseUrl: fake.baseUrl,
       stream: "s",
       ownerToken: async () => "owner-1",
       account: { origin: fake.baseUrl, sessionCookie: "sess", personalServerOrigin: "http://ps.example" },
     });
     const surface = history.endingSurfaces.find(({ id }) => id === "account-end-grants")!;
     await surface.submit({ clientId: "c1" }, { g1: "keep" });
-    const [sent] = fake.seen;
+    const sent = fake.seen.find(({ method }) => method === "POST");
     assert.equal(sent?.url, "/api/pdpp-grants/end");
     const body = JSON.parse(sent!.body);
     assert.equal(body.action, "disconnect_client");
@@ -267,5 +269,26 @@ test("every route in the server that can end grants is listed or classified as s
   const served = new Set(calls.map((call) => `${call[1]!.toUpperCase()} /pdpp/v1${call[2]}`));
   for (const route of [...listed, "POST /pdpp/v1/owner/lifecycle/disable-tokens", "GET /pdpp/v1/owner/grants/affected"]) {
     assert.ok(served.has(route), `${route} is served`);
+  }
+});
+
+test("a client-wide ending also carries keep for grants that already ended, and never for the case's own grants", async () => {
+  const grants = [
+    { grant_id: "g1", effect: "end" },
+    { grant_id: "g2", effect: "end" },
+    { grant_id: "old", effect: "record" },
+  ];
+  const fake = await server(400, (url) => (url?.startsWith("/pdpp/v1/owner/grants/affected") ? { grants } : undefined));
+  try {
+    const history = vanaOwnerHistory({ baseUrl: fake.baseUrl, stream: "s", ownerToken: async () => "owner-1" });
+    const end = history.endingSurfaces.find(({ id }) => id === "ps-owner-grants-end")!;
+    await end.submit({ clientId: "c1" }, {});
+    await end.submit({ clientId: "c1" }, { g1: "keep", old: "delete" });
+    await end.submit({ grantId: "g1" }, {});
+    const posts = fake.seen.filter(({ method }) => method === "POST").map(({ body }) => JSON.parse(body).dispositions);
+    // The case's missing choices stay missing; the earlier-ended grant is kept unless the case names it.
+    assert.deepEqual(posts, [{ old: "keep" }, { old: "delete", g1: "keep" }, {}]);
+  } finally {
+    await fake.close();
   }
 });

@@ -25,7 +25,12 @@ import type {
 } from "@pdpp/conformance-suite";
 import { decidingRun, pdppRequest, ProductAnswer, requestCore, stop } from "@pdpp/conformance-suite";
 import { VanaPsAdapter, type VanaPsConfig } from "./vana-ps-adapter.ts";
-import { PS_OWNER_REVIEW_ID, vanaOwnerHistory as vanaProgrammaticEndingHistory } from "./vana-ps-owner-history-ending.ts";
+import {
+  endedGrantsInScope,
+  keepEndedGrantsOf,
+  PS_OWNER_REVIEW_ID,
+  vanaOwnerHistory as vanaProgrammaticEndingHistory,
+} from "./vana-ps-owner-history-ending.ts";
 import { appendFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { rm } from "node:fs/promises";
@@ -1409,6 +1414,8 @@ function fixtureFor(
           ? {
               ...surface,
               id: PS_OWNER_REVIEW_ID,
+              // A client-wide ending also names grants that already ended (see keepEndedGrantsOf).
+              submit: keepEndedGrantsOf(endedGrantsInScope(process.baseUrl, () => adapter.ownerToken()))(surface.submit),
               ...(surface.review && {
                 review: endingReviewThroughAccount({ baseUrl: process.baseUrl, sourceId: process.sourceId }, surface.review),
               }),

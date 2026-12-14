@@ -132,6 +132,49 @@ interface EndingEntry {
   readonly surface: OwnerEndingSurface;
 }
 
+/**
+ * An ending of a whole client names every grant of that client whose held data may remain, including ones that already
+ * ended: the server lists them in the owner's review (effect "record") and asks for a choice on each again (affectedEntry
+ * sets disposition_required for them). The case ends its own two grants on a client other surfaces' grants were already
+ * ended on, so the submission carries "keep" for those earlier-ended grants, the choice the case already gave them. The
+ * case's own grants (effect "end") are sent exactly as given, so a missing, partial or invalid choice for them still
+ * reaches the product; choices the case names win over the added ones.
+ */
+export function keepEndedGrantsOf(
+  endedInScope: (scope: OwnerEndingScope) => Promise<readonly string[]>
+): (submit: OwnerEndingSurface["submit"]) => OwnerEndingSurface["submit"] {
+  return (submit) => async (scope, choices) => {
+    const ended = "clientId" in scope ? await endedInScope(scope) : [];
+    return await submit(scope, { ...Object.fromEntries(ended.map((id) => [id, "keep" as const])), ...choices });
+  };
+}
+
+/** The grants of a client scope that already ended, as the owner's review lists them (GET .../owner/grants/affected, effect "record"). */
+export function endedGrantsInScope(
+  baseUrl: string,
+  ownerToken: () => Promise<string | null>
+): (scope: OwnerEndingScope) => Promise<readonly string[]> {
+  return async (scope) => {
+    const token = await ownerToken();
+    if (!token) {
+      throw stop.fixture("disposable-lifecycle-owner", "An owner token for the synthetic source of the separate server");
+    }
+    if (!("clientId" in scope)) {
+      return [];
+    }
+    const reply = await pdppRequest(baseUrl, AFFECTED_PATH, {
+      token,
+      query: { action: "disconnect_client", client_id: scope.clientId },
+    });
+    if (reply.status !== 200) {
+      throw stop.fixture("owner-ending-scope", `The owner's own read of ${AFFECTED_PATH}: the grants the ending acts on`);
+    }
+    return list(object(reply.json).grants)
+      .filter((grant) => grant.effect === "record")
+      .map((grant) => String(grant.grant_id));
+  };
+}
+
 export function vanaOwnerHistory(options: OwnerHistoryEndingOptions): OwnerLifecycleHistory {
   const { baseUrl, stream } = options;
   const recordsPath = `/v1/streams/${encodeURIComponent(stream)}/records`;
@@ -151,20 +194,21 @@ export function vanaOwnerHistory(options: OwnerHistoryEndingOptions): OwnerLifec
     }
     return reply;
   };
-  /** The grants an ending of this scope acts on, as the owner's own review lists them. */
-  const grantsOf = async (scope: OwnerEndingScope): Promise<string[]> =>
+  /** The grants an ending of this scope acts on, as the owner's own review lists them (`effect`: end, or record for one that already ended). */
+  const grantsOf = async (scope: OwnerEndingScope): Promise<{ id: string; effect: unknown }[]> =>
     "grantId" in scope
-      ? [scope.grantId]
+      ? [{ id: scope.grantId, effect: "end" }]
       : list(object((await ownerJson(AFFECTED_PATH, { action: "disconnect_client", client_id: scope.clientId })).json).grants).map(
-          (grant) => String(grant.grant_id)
+          (grant) => ({ id: String(grant.grant_id), effect: grant.effect })
         );
+  const keepEnded = keepEndedGrantsOf(endedGrantsInScope(baseUrl, options.ownerToken));
 
   /** POST /pdpp/v1/owner/grants/end: one grant, or every grant of one client; the choices are sent exactly as given. */
   const ownerGrantsEnd: OwnerEndingSurface = {
     kind: "programmatic",
     id: "ps-owner-grants-end",
     endpoint: `${baseUrl}${ENDING_PATH}`,
-    submit: async (scope, choices): Promise<PdppResponse> => {
+    submit: keepEnded(async (scope, choices): Promise<PdppResponse> => {
       const token = await owner();
       const body =
         "grantId" in scope
@@ -176,7 +220,7 @@ export function vanaOwnerHistory(options: OwnerHistoryEndingOptions): OwnerLifec
         headers: { "content-type": "application/json" },
         body: JSON.stringify(body),
       });
-    },
+    }),
   };
 
   /**
@@ -192,7 +236,8 @@ export function vanaOwnerHistory(options: OwnerHistoryEndingOptions): OwnerLifec
     endpoint: `${baseUrl}${REVOKE_PATH}`,
     submit: async (scope, choices): Promise<PdppResponse> => {
       const token = await owner();
-      const grantIds = await grantsOf(scope);
+      // A grant that already ended (effect record) is not ended again by this route; only the grants it would end are in scope.
+      const grantIds = (await grantsOf(scope)).filter(({ effect }) => effect !== "record").map(({ id }) => id);
       if (grantIds.length === 0) {
         throw stop.fixture("owner-ending-scope", "At least one grant the owner's review lists for the ending's scope");
       }
@@ -252,7 +297,7 @@ export function vanaOwnerHistory(options: OwnerHistoryEndingOptions): OwnerLifec
     kind: "programmatic",
     id: "account-end-grants",
     endpoint: `${account.origin}${ACCOUNT_END_PATH}`,
-    submit: async (scope, choices): Promise<PdppResponse> => {
+    submit: keepEnded(async (scope, choices): Promise<PdppResponse> => {
       const token = await owner();
       const body =
         "grantId" in scope
@@ -268,7 +313,7 @@ export function vanaOwnerHistory(options: OwnerHistoryEndingOptions): OwnerLifec
         },
         body: JSON.stringify(body),
       });
-    },
+    }),
   };
 
   const entries: readonly EndingEntry[] = [
