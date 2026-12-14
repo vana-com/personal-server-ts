@@ -7,7 +7,6 @@ import {
   createViewChanges,
   inventoryVersionLister,
   legacyHeadFrom,
-  localDatabaseName,
   modeFrom,
   openLocalDb,
   pendingBlobsFrom,
@@ -18,15 +17,20 @@ import {
   type LogErasurePorts,
   type SqlDriver,
 } from "@opendatalabs/personal-server-ts-core/localdb";
-import { ProtocolError } from "@opendatalabs/personal-server-ts-core/errors";
+import {
+  ProtocolError,
+  ServerSigningUnavailableError,
+} from "@opendatalabs/personal-server-ts-core/errors";
 import {
   accountStorageModeFor,
   deleteCanonicalSource,
   type CanonicalSourceDeleteDeps,
 } from "@opendatalabs/personal-server-ts-core/api";
 import { sourceDeleteJournal } from "./storage/source-delete-journal.js";
+import { fsyncDirectory, writeFileDurably } from "./storage/fsync.js";
 import { accountStorageModeOf } from "@opendatalabs/personal-server-ts-core/sync/account-mode";
 import { createServerLocalSync } from "./localdb/sync.js";
+import { localDatabaseFile as localDatabaseFileAt } from "./localdb/database-file.js";
 import { createSwitchedSourceDeleteHold } from "./localdb/switched-source-delete.js";
 import { createKeepAliveFetch } from "./outbound-fetch.js";
 import {
@@ -48,12 +52,10 @@ import type { RequestSigner } from "@opendatalabs/personal-server-ts-core/signin
 import {
   access,
   mkdir,
-  open,
   readFile,
   readdir,
   realpath,
   rm,
-  writeFile,
 } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { createHash, randomUUID } from "node:crypto";
@@ -186,6 +188,7 @@ import {
   createSyncStorageAdapter,
   resolveVanaStorageEndpoint,
   type StorageCredentialProvider,
+  type StorageReadAuthorizer,
 } from "@opendatalabs/personal-server-ts-core/storage/adapters";
 import { createFilePendingBlobDeletionStore } from "./pending-blob-deletions.js";
 import { createFileUploadAttemptStore } from "./upload-attempts.js";
@@ -197,6 +200,18 @@ import {
 } from "./routes/chunked-scope-import.js";
 import { createPdppAuthDeps } from "./pdpp/bootstrap.js";
 import { createStreamSyncHeldSources } from "./pdpp/stream-sync-held-sources.js";
+import {
+  LEGACY_SCOPE_BINDINGS,
+  legacySourceId,
+} from "@opendatalabs/personal-server-ts-core/legacy-projection";
+import {
+  createDesign2ChainGrants,
+  type PermissionsV2Reader,
+} from "./pdpp/chain-grants.js";
+import {
+  logScope as streamSyncLogScope,
+  streamScope as streamSyncStreamScope,
+} from "@opendatalabs/personal-server-ts-stream-sync";
 import {
   createPdppRecordsDeps,
   legacyScopeRecords,
@@ -238,6 +253,7 @@ import {
   withRegistryObservations,
   createRegistryStampClock,
   manifestArtifactResolver,
+  manifestDigestFinder,
   createStorageStreamSyncBlobs,
   createStreamSyncKeyPorts,
   streamSyncNetwork,
@@ -427,6 +443,11 @@ export interface CreateServerOptions {
    */
   outboundFetch?: typeof fetch;
   /**
+   * Design 2: how the PS reads PermissionsV2 at the finalized block. Default:
+   * the deployment's public RPC. A test passes its own.
+   */
+  pdppChainReader?: PermissionsV2Reader;
+  /**
    * The stream-sync blob store. Default: the storage service at `gateway.url`.
    * A test with no storage service passes its own (for example
    * `createMemoryStreamSyncBlobs()`).
@@ -468,6 +489,11 @@ export interface CreateServerOptions {
    * backends (e.g. Google Drive). Refresh tokens remain in the host boundary.
    */
   storageCredentials?: StorageCredentialProvider;
+  /**
+   * Enclave profile only: signs the sandbox's storage reads (GET and HEAD) on
+   * its behalf, as the sandbox holds no key. Absent, enclave reads are refused.
+   */
+  storageReadAuthorizer?: StorageReadAuthorizer;
 }
 
 const DEFAULT_LOCAL_APPROVAL_PORT = 34127;
@@ -508,6 +534,22 @@ async function bootstrapServer(
   const logger = createLogger(config.logging);
   const startedAt = new Date();
   const isEnclave = options?.profile === "enclave";
+  // How this host's storage adapters sign reads. The enclave sandbox holds no
+  // key: the agent signs its reads, and a read the agent cannot sign goes
+  // unsigned (see `readClaims`). Elsewhere the server account is a key this
+  // host holds, so it also signs HEAD probes and bounded GETs.
+  const storageReads = isEnclave
+    ? {
+        readOnly: {
+          authorizeRead:
+            options?.storageReadAuthorizer ??
+            (async () => {
+              throw new ServerSigningUnavailableError();
+            }),
+        },
+        logger,
+      }
+    : { serverAccountKind: "server-key" as const, logger };
   // The host's own pool, closed at cleanup. An injected fetch belongs to its
   // caller.
   const keepAlive =
@@ -546,6 +588,18 @@ async function bootstrapServer(
   };
   const hadIndex = await pathExists(indexPath);
   const hadMetadataSentinel = await pathExists(metadataSentinelPath);
+  const hadStateFile = await pathExists(join(storageRoot, "state.json"));
+  const hadSyncCursor = await pathExists(syncCursorPath);
+  const hadKeyFile = await pathExists(join(storageRoot, "key.json"));
+  let hadRevisionJournalEntries = false;
+  try {
+    hadRevisionJournalEntries = (await readdir(revisionJournalDir)).length > 0;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  const metadataSentinelContent = hadMetadataSentinel
+    ? await readFile(metadataSentinelPath, "utf8")
+    : null;
   let hadLocalData = false;
   try {
     hadLocalData = (await readdir(dataDir)).length > 0;
@@ -553,14 +607,6 @@ async function bootstrapServer(
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
 
-  const fsyncDirectory = async (path: string): Promise<void> => {
-    const handle = await open(path, "r");
-    try {
-      await handle.sync();
-    } finally {
-      await handle.close();
-    }
-  };
   const newDirectoryParents = new Set<string>();
   for (const requested of [storageRoot, dataDir]) {
     let current = requested;
@@ -650,43 +696,40 @@ async function bootstrapServer(
   const hasReindexInProgress = async (): Promise<boolean> => {
     return pathExists(reindexInProgressPath);
   };
-  const writeDurableRootFile = async (
-    path: string,
-    content: string,
-  ): Promise<void> => {
-    await writeFile(path, content);
-    const handle = await open(path, "r");
-    try {
-      await handle.sync();
-    } finally {
-      await handle.close();
-    }
-    await fsyncDirectory(storageRoot);
-  };
   const markHistoryUnknown = async (): Promise<void> => {
-    await writeDurableRootFile(historyUnknownPath, "unknown\n");
-    await writeDurableRootFile(metadataSentinelPath, "unknown\n");
+    await writeFileDurably(historyUnknownPath, "unknown\n");
+    await writeFileDurably(metadataSentinelPath, "unknown\n");
   };
-  if ((hadMetadataSentinel || hadLocalData) && !hadIndex) {
+  const recoverIncompleteWindowsFirstBoot =
+    process.platform === "win32" &&
+    !hadIndex &&
+    !hadLocalData &&
+    !hadRevisionJournalEntries &&
+    !hadStateFile &&
+    !hadSyncCursor &&
+    !hadKeyFile &&
+    metadataSentinelContent === "initialized\n";
+  if (recoverIncompleteWindowsFirstBoot) {
+    // Earlier Windows builds (1.57–1.97) failed on read-only fsync right after
+    // writing `cas-metadata-initialized` (and wrote `cas-history-unknown` on retry)
+    // before `index.db` or owner state existed. Clear that poison before booting.
+    await rm(historyUnknownPath, { force: true });
+    await fsyncDirectory(storageRoot);
+  } else if ((hadMetadataSentinel || hadLocalData) && !hadIndex) {
     await markHistoryUnknown();
   } else if (
-    (hadMetadataSentinel &&
-      (await readFile(metadataSentinelPath, "utf8")) !== "initialized\n") ||
+    (hadMetadataSentinel && metadataSentinelContent !== "initialized\n") ||
     (await pathExists(historyUnknownPath))
   ) {
     await markHistoryUnknown();
   } else if (!hadMetadataSentinel) {
-    await writeDurableRootFile(metadataSentinelPath, "initialized\n");
+    await writeFileDurably(metadataSentinelPath, "initialized\n");
   }
   const markReindexInProgress = async (): Promise<void> => {
-    await writeFile(reindexInProgressPath, `${new Date().toISOString()}\n`);
-    const marker = await open(reindexInProgressPath, "r");
-    try {
-      await marker.sync();
-    } finally {
-      await marker.close();
-    }
-    await fsyncDirectory(storageRoot);
+    await writeFileDurably(
+      reindexInProgressPath,
+      `${new Date().toISOString()}\n`,
+    );
   };
   const clearReindexInProgress = async (): Promise<void> => {
     await rm(reindexInProgressPath, { force: true });
@@ -755,7 +798,12 @@ async function bootstrapServer(
     // Existing databases predate open proofs. Later boots treat a missing
     // proof as an interrupted close or metadata loss, never as open.
     allowOpenMarkerMigration:
-      hadIndex && !hadMetadataSentinel && !openMarkerProtocolInitialized,
+      hadIndex &&
+      !openMarkerProtocolInitialized &&
+      (!hadMetadataSentinel ||
+        (process.platform === "win32" &&
+          metadataSentinelContent === "initialized\n" &&
+          !hadRevisionJournalEntries)),
   });
   db.exec(
     "CREATE TABLE IF NOT EXISTS cas_open_marker_protocol (id INTEGER PRIMARY KEY)",
@@ -1090,12 +1138,10 @@ async function bootstrapServer(
   let legacyRetirePorts: LegacyRetirePipelinePorts | undefined;
   /** The stream-sync database of this owner; it exists once a sync opened it. */
   const localDatabaseFile = () =>
-    join(
+    localDatabaseFileAt(
       storageRoot,
-      "localdb",
-      encodeURIComponent(
-        localDatabaseName(serverOwner!, streamSyncNetwork(config.gateway)),
-      ) + ".sqlite",
+      serverOwner!,
+      streamSyncNetwork(config.gateway),
     );
   async function getLocalSync(): Promise<LocalSync> {
     requireStreamMode();
@@ -1120,7 +1166,7 @@ async function bootstrapServer(
           config,
           serverOwner: serverOwner!,
           serverAccount: serverAccount!,
-          reads: "signed",
+          ...storageReads,
           fetch: outboundFetch,
           storageCredentials: options?.storageCredentials,
           fallbackReadToVana: config.storage.backend === "gdrive",
@@ -1401,7 +1447,7 @@ async function bootstrapServer(
           config,
           serverOwner,
           serverAccount,
-          reads: isEnclave ? "public" : "signed",
+          ...storageReads,
           fetch: outboundFetch,
           storageCredentials: options?.storageCredentials,
           fallbackReadToVana: config.storage.backend === "gdrive",
@@ -1429,7 +1475,7 @@ async function bootstrapServer(
       config,
       serverOwner,
       serverAccount,
-      reads: isEnclave ? "public" : "signed",
+      ...storageReads,
       fetch: outboundFetch,
       storageCredentials: options?.storageCredentials,
       fallbackReadToVana: config.storage.backend === "gdrive",
@@ -1813,7 +1859,7 @@ async function bootstrapServer(
                   config,
                   serverOwner,
                   serverAccount,
-                  reads: "signed",
+                  ...storageReads,
                   fetch: outboundFetch,
                   storageCredentials: options?.storageCredentials,
                   fallbackReadToVana: config.storage.backend === "gdrive",
@@ -1859,7 +1905,9 @@ async function bootstrapServer(
     declarations: pdppAuth?.retainedDeclarations ?? [],
     db,
     serverOwner,
-    resource: effectiveOrigin,
+    // A getter, like `serverOrigin`: the tunnel replaces the local origin
+    // after boot, and the protected-resource metadata must follow it.
+    resource: () => effectiveOrigin,
     logger,
     configuredMethods: pdppAuth?.configuredMethods,
     replication: replication.enabled,
@@ -1872,6 +1920,115 @@ async function bootstrapServer(
       reads: replicaHost.reads,
     },
   });
+
+  // GET /pdpp/v1/owner/sources: sources holding the owner's connected data.
+  // `instancesForSource` already answers nothing for any other subject.
+  if (pdppAuth && pdppRecords?.instancesForSource) {
+    const instancesForSource = pdppRecords.instancesForSource;
+    pdppAuth.ownerDataSources = (subject) =>
+      [
+        ...new Set([
+          ...pdppAuth.retainedDeclarations.map((d) => d.source_id),
+          ...pdppAuth.connectionMethods.keys(),
+        ]),
+      ].filter((sourceId) => instancesForSource(subject, sourceId).length > 0);
+  }
+
+  // Design 2 (Vana-6.1 / 6.2): chain-enforced PDPP grants, opt-in. Issued
+  // grants are registered as salted entries in the owner's PermissionsV2 slot
+  // for the app, signed by this server as the owner's registered server, and
+  // client reads require the entry live on chain (pdpp/chain-grants.ts).
+  // NEW-3 (L2): turning chain grants off stops every on-chain removal, so an
+  // entry still bound or ending would stay on chain (and payable at the
+  // gateway) for good. The server still boots, but PDPP chain grants run in
+  // their fail-closed mode (approvals refused, client reads denied, with the
+  // reason below) unless the operator sets the override.
+  let chainOffWithRegistrations: string | undefined;
+  if (pdppAuth && !config.pdpp.chainGrants.enabled) {
+    const live = pdppAuth.store.listChainRegistrations(["bound", "ending"]);
+    if (
+      live.length > 0 &&
+      !config.pdpp.chainGrants.allowDisableWithRegistrations
+    ) {
+      chainOffWithRegistrations =
+        `pdpp.chainGrants is off but ${live.length} PDPP grant(s) are still registered on chain. ` +
+        "Turn it back on so their entries can be removed when the grants end, or end those grants first; " +
+        "set pdpp.chainGrants.allowDisableWithRegistrations to serve PDPP without chain grants (the entries then stay on chain).";
+      logger.error(
+        { registrations: live.length },
+        "PDPP chain grants are off with grants still on chain: PDPP approvals and client reads are refused",
+      );
+    } else if (live.length > 0)
+      logger.warn(
+        { registrations: live.length },
+        "PDPP chain grants are off with grants still registered on chain; their entries stay there",
+      );
+  }
+  let chainRegistrar:
+    ReturnType<typeof createDesign2ChainGrants>["registrar"] | undefined;
+  if (pdppAuth && chainOffWithRegistrations) {
+    const chain = createDesign2ChainGrants({
+      store: pdppAuth.store,
+      logger,
+      ready: null,
+      unavailableReason: chainOffWithRegistrations,
+    });
+    pdppAuth.chainRegistrar = chain.registrar;
+    if (pdppRecords) pdppRecords.chainEnforcement = chain.gate;
+  }
+  if (pdppAuth && config.pdpp.chainGrants.enabled) {
+    const chain = createDesign2ChainGrants({
+      store: pdppAuth.store,
+      logger,
+      ready:
+        pdppRecords && serverOwner && serverAccount && serverSigner
+          ? {
+              gatewayUrl: config.gateway.url,
+              ...(outboundFetch && { fetch: outboundFetch }),
+              ...(options?.pdppChainReader && {
+                chain: options.pdppChainReader,
+              }),
+              owner: serverOwner,
+              deployment: {
+                chainId: config.gateway.chainId,
+                contractAddress: config.gateway.contracts
+                  .dataPortabilityPermissions as `0x${string}`,
+              },
+              signMessage: (message) => serverAccount!.signMessage(message),
+              signGrantRegistration: (msg) =>
+                serverSigner!.signGrantRegistration(msg),
+              clients: config.pdpp.clients,
+              link: pdppRecords.connectionLink,
+              declaredStreams: (sourceId) =>
+                pdppAuth.retainedDeclarations
+                  .find((d) => d.source_id === sourceId)
+                  ?.streams.map((st) => st.name) ?? [],
+              legacyScopes: (sourceId) =>
+                [...LEGACY_SCOPE_BINDINGS.values()]
+                  .filter(
+                    (b) =>
+                      b.pdppSource === sourceId ||
+                      legacySourceId(b.pdppSource) === sourceId,
+                  )
+                  .map((b) => ({ scope: b.scope, streams: b.pdppStreams })),
+              logScope: streamSyncLogScope,
+              streamScope: streamSyncStreamScope,
+            }
+          : null,
+    });
+    pdppAuth.chainRegistrar = chain.registrar;
+    chainRegistrar = chain.registrar;
+    // Grants issued while chain grants were off get a pending registration
+    // now, so their reads answer "retry" until they are on chain rather
+    // than `grant_revoked`.
+    const backfilled = chain.registrar.backfill();
+    if (backfilled > 0)
+      logger.info(
+        { backfilled },
+        "PDPP chain grants: existing grants queued for chain registration",
+      );
+    if (pdppRecords) pdppRecords.chainEnforcement = chain.gate;
+  }
 
   const pdppConnections = pdppAuth
     ? {
@@ -2091,7 +2248,16 @@ async function bootstrapServer(
           operatorToken: accessToken,
         }
       : undefined,
-    pdpp: pdppRecords,
+    pdpp: pdppRecords && {
+      ...pdppRecords,
+      // An owner record delete on a switched account runs under a verified
+      // connector artifact this server holds (localdb/owner-delete.ts).
+      artifactDigestFor: (connector: string, version: string | null) =>
+        manifestDigestFinder(pdppAuth?.retainedManifests ?? [])(
+          connector,
+          version,
+        ),
+    },
     pdppConnections,
     // The SAME stable delegate the download worker was given above, not a
     // second importer: both arrival routes must resolve to one importer over
@@ -2185,7 +2351,7 @@ async function bootstrapServer(
         ? createDrkStanzaService({
             owner: serverOwner,
             path: stanzaPath,
-            writeFile: writeDurableRootFile,
+            writeFile: writeFileDurably,
             openWrap: openStanzaWrap,
             live: liveOwnerKeys,
             logger,
@@ -2266,6 +2432,7 @@ async function bootstrapServer(
         logger.warn("Replication step did not settle before shutdown");
     });
     await attempt(() => derivativeScheduler.stop());
+    await attempt(() => chainRegistrar?.stop());
     await attempt(() => tunnelManager?.stop());
     await attempt(() => syncManager?.stop());
     // A request may have started an MCP state write it did not await.
@@ -2332,6 +2499,8 @@ async function bootstrapServer(
       if (!isEnclave) {
         derivativeScheduler.start();
       }
+      // Design 2: reconcile chain registrations now and every minute.
+      if (!backgroundClosed) chainRegistrar?.start();
 
       // --- Gateway registration check (slow: HTTP call) ---
       if (serverAccount && identity) {

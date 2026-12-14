@@ -1368,3 +1368,75 @@ describe("the legacy stage of a connection delete after the switch", () => {
     });
   });
 });
+
+describe("a delete's status while an erasure run holds it", () => {
+  it("does not stick at pending when the verdict write fails after every part was judged done", async () => {
+    const { a } = await collected();
+    const db = a.deps.db as any;
+    const realBatch = db.batch.bind(db);
+    let refused = 0;
+    db.batch = async (statements: { sql: string }[]) => {
+      if (statements.some((s) => /SET done_at/.test(s.sql))) {
+        refused++;
+        throw new Error("disk went away");
+      }
+      return realBatch(statements);
+    };
+    await a.sync.deleter.requestConnectionDelete(GH);
+    await vi.waitFor(() => expect(refused).toBeGreaterThan(0), {
+      timeout: 10_000,
+    });
+    await vi.waitFor(
+      async () => expect(allDone(await statusOf(a))).toBe(true),
+      {
+        timeout: 10_000,
+      },
+    );
+    expect(allDone(await a.sync.deleter.deleteStatusSnapshot(GH))).toBe(true);
+    const rows = await a.db.query<{ done_at: number | null }>(
+      "SELECT done_at FROM delete_tombstones WHERE connector = ?",
+      [GH],
+    );
+    expect(rows.every((r) => r.done_at === null)).toBe(true);
+  });
+
+  it("keeps a delete whose verdict is recorded reading done while a restart's sweep runs an erasure over it", async () => {
+    const { a, legacy } = await collected();
+    await a.sync.deleter.requestConnectionDelete(GH);
+    await vi.waitFor(async () => expect(allDone(await statusOf(a))).toBe(true));
+    const recorded = await a.db.query<{ done_at: number | null }>(
+      "SELECT done_at FROM delete_tombstones WHERE connector = ?",
+      [GH],
+    );
+    expect(recorded.length).toBeGreaterThan(0);
+    expect(recorded.every((r) => r.done_at !== null)).toBe(true);
+
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let lists = 0;
+    const real = a.deps.registry;
+    const fresh = createConnectionDeleter(
+      {
+        ...a.deps,
+        registry: {
+          ...real,
+          listControlRows: async (...args: any[]) => {
+            lists++;
+            if (lists >= 2) await gate;
+            return (real.listControlRows as any)(...args);
+          },
+        },
+      } as any,
+      { legacy: () => legacy.ports },
+    );
+    expect(allDone(await fresh.deleteStatusSnapshot(GH))).toBe(true);
+    const resumed = fresh.resumeErasures();
+    await vi.waitFor(() => expect(lists).toBeGreaterThanOrEqual(2));
+    const during = await fresh.deleteStatusSnapshot(GH);
+    release();
+    await resumed;
+    expect(during).toEqual({ fence: DONE, legacy: DONE, storage: DONE });
+    expect(allDone(await fresh.deleteStatusSnapshot(GH))).toBe(true);
+    await fresh.close();
+  });
+});

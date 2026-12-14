@@ -618,6 +618,7 @@ export function createMcpDataReadClient(
     return handlePersonalServerDataRequest(request, options.dataApiDeps, {
       basePath,
       inProcess: params.inProcess,
+      includeIncomplete: true,
     });
   }
 
@@ -826,7 +827,7 @@ export function createMcpDataReadClient(
       const response = await handlePersonalServerDataRequest(
         request,
         options.dataApiDeps,
-        { basePath },
+        { basePath, includeIncomplete: true },
       );
 
       const body = await parseJsonOrText(response);
@@ -874,6 +875,8 @@ export function createMcpDataReadClient(
         // index entry. A record count is not a byte size or block readiness.
         const listed = await options.dataApiDeps.streamSyncRead.listScopes?.({
           canRead: (candidate) => candidate === scope,
+          // As MCP reads do: a live installed incomplete head is readable.
+          includeIncomplete: true,
         });
         const entry = listed?.find((candidate) => candidate.scope === scope);
         return {
@@ -1243,6 +1246,7 @@ export function createMcpDataReadClient(
         options.dataApiDeps,
         {
           basePath,
+          includeIncomplete: true,
           inProcess: {
             onServed: () => {},
             onRawSelected: (file) => {

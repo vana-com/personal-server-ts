@@ -996,6 +996,10 @@ export function createSyncManager(
         // chain finality, a download in backoff, an upload cap) and no
         // registry position announces that, so the timer keeps running.
       } while (rerunRequested && isRunning && !paused);
+      // A request after the last dirty check must start a new cycle: there
+      // is no pass left to pick it up, even while this promise is settling.
+      cycleFailures = 0;
+      cycleInFlight = null;
     };
 
     // Set before the pass starts, not by it: the next held request can be sent
@@ -1004,17 +1008,18 @@ export function createSyncManager(
     // A failed cycle ends its exclusive operation at once: callers get its
     // error and queued mutations run. A follow-up it still owes (the dirty
     // flag) waits out a cooldown first: see `scheduleRetry`.
-    cycleInFlight = exclusive(passes);
+    const cycle = exclusive(passes);
+    cycleInFlight = cycle;
     statusMayHaveChanged(); // syncing: true
 
     try {
-      await cycleInFlight;
-      cycleFailures = 0;
+      await cycle;
     } catch (error) {
       cycleFailed();
       throw error;
     } finally {
-      cycleInFlight = null;
+      // The successful cycle may already have handed off to a new one.
+      if (cycleInFlight === cycle) cycleInFlight = null;
       statusMayHaveChanged(); // syncing: false, and whatever the cycle moved
     }
   }

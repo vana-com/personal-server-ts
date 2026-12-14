@@ -1,3 +1,4 @@
+import { setLitePdppRelayOrigin } from "./runtime.js";
 import type { PersonalServerReadFulfillmentReporter } from "@opendatalabs/personal-server-ts-core/api";
 import { parseDataScopeContract } from "@opendatalabs/personal-server-ts-core/contracts";
 import {
@@ -371,6 +372,11 @@ export function startPsLiteRelayClient(
   const streams = new Map<number, StreamState>();
   const pendingStreamData = new Map<number, Uint8Array[]>();
   const origin = options.origin ?? DEFAULT_ORIGIN;
+  const publicOrigin = psLiteRelayPublicUrl(
+    options.sessionId,
+    options.publicSuffix,
+  );
+  const pdppRelay = {};
   // On-schedule timers detect a half-open socket within 14s and start the
   // first reconnect within 15s, below the consumer's 20s request budget.
   // Throttled timers retain the evidence-based grace window below.
@@ -404,7 +410,14 @@ export function startPsLiteRelayClient(
   const emitStatus = (
     status: PsLiteRelayStatus,
     detail?: PsLiteRelayStatusDetail,
-  ) => options.onStatus?.(status, { ...detail, connTag });
+  ) => {
+    setLitePdppRelayOrigin(
+      options.runtime,
+      pdppRelay,
+      status === "connected" ? publicOrigin : undefined,
+    );
+    options.onStatus?.(status, { ...detail, connTag });
+  };
 
   const logHookError = (error: unknown) =>
     log(
@@ -1043,6 +1056,7 @@ export function startPsLiteRelayClient(
     },
     close(reason = "closed") {
       if (closed) return;
+      setLitePdppRelayOrigin(options.runtime, pdppRelay);
       closed = true;
       stopHeartbeat();
       stopVisibilityListener();

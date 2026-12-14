@@ -19,6 +19,7 @@ import {
   readPublicationStatus,
 } from "./run-receipts.js";
 import { createGrantHistory } from "./query.js";
+import { sourceRecordReader } from "./source-record-reader.js";
 import {
   createLinkedRecordQuery,
   type ConnectionLink,
@@ -92,6 +93,10 @@ import {
   type SaveWorkAdmission,
 } from "./save-work-admission.js";
 import { createRunIntakeStore } from "./run-intake.js";
+import {
+  createOwnerRecordDelete,
+  type OwnerRecordDeleteDeps,
+} from "./owner-delete.js";
 
 /**
  * The one facade a host holds for a switched owner's stream sync on the
@@ -112,6 +117,17 @@ export interface LocalSync {
   readonly query: RecordQuery;
   recordsFor(link: ConnectionLink): RecordQuery;
   changesFor(link: ConnectionLink): ReturnType<typeof createGrantHistory>;
+  recordsForSource(
+    input: Parameters<typeof sourceRecordReader>[2],
+  ): ReturnType<typeof sourceRecordReader>;
+  /**
+   * The owner's §8 record delete on this switched account, written as a run
+   * so it reaches every device (owner-delete.ts).
+   */
+  ownerRecordDelete(
+    link: ConnectionLink,
+    artifactDigestFor: OwnerRecordDeleteDeps["artifactDigestFor"],
+  ): ReturnType<typeof createOwnerRecordDelete>;
   readonly history: LocalHistory;
   /** What connections here declare: the one source both hosts read it from. */
   readonly declarations: {
@@ -738,6 +754,20 @@ export function createLocalSync(
     query,
     recordsFor: (link) => createLinkedRecordQuery(readerOf(deps.db), link),
     changesFor: (link) => createGrantHistory(readerOf(deps.db), link),
+    recordsForSource: (input) =>
+      sourceRecordReader(deps, currentStreamScopes, input),
+    ownerRecordDelete: (link, artifactDigestFor) =>
+      createOwnerRecordDelete(
+        {
+          db: readerOf(deps.db),
+          intake: runIntake,
+          ownerAddress: deps.ownerAddress,
+          newRunId: deps.newOp,
+          now: deps.now,
+          artifactDigestFor,
+        },
+        link,
+      ),
     history: createLocalHistory(deps, {
       streamScopes: currentStreamScopes,
       aliasScopes: options.aliasScopes,

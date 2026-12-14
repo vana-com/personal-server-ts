@@ -1,0 +1,59 @@
+import { Hono } from "hono";
+import { PDPP_VERSION } from "../pdpp-version.js";
+
+export interface PdppWellKnownRouteDeps {
+  /** This resource server's own identifier (RFC 9728 §2 `resource`). */
+  resource: string;
+  /** Base path §8 record endpoints extend from, e.g. "/v1". */
+  coreQueryBase: string;
+  /** Omit when the authorization-server set is not enumerable (RFC 9728 §2). */
+  authorizationServers?: string[];
+  resourceName?: string;
+  selfExportSupported?: boolean;
+}
+
+export function pdppProtectedResourceMetadata(deps: PdppWellKnownRouteDeps) {
+  return {
+    resource: deps.resource,
+    ...(deps.authorizationServers && {
+      authorization_servers: deps.authorizationServers,
+    }),
+    ...(deps.resourceName && { resource_name: deps.resourceName }),
+    pdpp_core_query_base: deps.coreQueryBase,
+    pdpp_token_kinds_supported: ["owner", "client"],
+    pdpp_self_export_supported: deps.selfExportSupported ?? true,
+    pdpp_provider_connect_version: PDPP_VERSION,
+  };
+}
+
+/**
+ * Route deps whose origin-bound members may be resolved per request. A
+ * Personal Server learns its public (tunnel) origin after boot, so a value
+ * captured at mount time would keep naming the local origin and fail a
+ * client's RFC 9728 §3.3 check that `resource` equals the URL it fetched.
+ */
+export interface PdppWellKnownRouteSources extends Omit<
+  PdppWellKnownRouteDeps,
+  "resource" | "authorizationServers"
+> {
+  resource: string | (() => string);
+  authorizationServers?: string[] | (() => string[]);
+}
+
+export function pdppWellKnownRoutes(deps: PdppWellKnownRouteSources): Hono {
+  const app = new Hono();
+  app.get("/oauth-protected-resource", (c) => {
+    const { resource, authorizationServers, ...rest } = deps;
+    return c.json(
+      pdppProtectedResourceMetadata({
+        ...rest,
+        resource: typeof resource === "function" ? resource() : resource,
+        authorizationServers:
+          typeof authorizationServers === "function"
+            ? authorizationServers()
+            : authorizationServers,
+      }),
+    );
+  });
+  return app;
+}

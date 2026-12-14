@@ -40,6 +40,42 @@ const begin = {
   },
 };
 describe("normalizeRawEnd", () => {
+  it("keeps absent and empty finished distinct and validates stream names", () => {
+    expect(normalizeRawEnd(raw(), begin, {})).not.toHaveProperty("finished");
+    expect(normalizeRawEnd(raw({ finished: [] }), begin, {})).toHaveProperty(
+      "finished",
+      [],
+    );
+    for (const finished of [null, "A", ["A", "A"], ["C"], [""]]) {
+      expect(() => normalizeRawEnd({ ...raw(), finished }, begin, {})).toThrow(
+        /duplicate, empty or unselected stream/,
+      );
+    }
+  });
+
+  it("never treats finished as evidence for whole replacement", () => {
+    const wholeStreamEvidence = [
+      { stream: "A", report: { considered: 1, covered: 1 } },
+    ];
+    expect(
+      normalizeRawEnd(
+        raw({ covered: [], finished: ["A"], wholeStreamEvidence }),
+        begin,
+        { A: live },
+      ).provenFullStreams,
+    ).toEqual([]);
+    expect(
+      normalizeRawEnd(raw({ finished: ["A"] }), begin, { A: live })
+        .provenFullStreams,
+    ).toEqual([]);
+    expect(
+      normalizeRawEnd(
+        raw({ covered: ["A"], finished: [], wholeStreamEvidence }),
+        begin,
+        { A: live },
+      ).provenFullStreams,
+    ).toEqual(["A"]);
+  });
   it("keeps completion separate from whole proof and folds delete history", () => {
     const evidence = { ...live, everDeleted: true, deleteEvents: 1 };
     const end = normalizeRawEnd(raw({ covered: ["A"] }), begin, {

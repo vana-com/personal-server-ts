@@ -369,11 +369,13 @@ describe("local resolve", () => {
         dataStatus: "incomplete",
       },
     ]);
+    // The caller decides who reads an installed incomplete head: without the
+    // flag a grantee is served complete heads only; with it (the MCP grant
+    // read path) the same installed records.
+    expect(verdict(await f.resolver.resolve(input(undefined)))).toBe("no_data");
     expect(
-      verdict(
-        await f.resolver.resolve(input(undefined, { includeIncomplete: true })),
-      ),
-    ).toBe("no_data");
+      await f.resolver.resolve(input(undefined, { includeIncomplete: true })),
+    ).toMatchObject({ kind: "view", complete: false });
     const read = await f.resolver.resolve(
       input(undefined, { isOwnerView: true, includeIncomplete: true }),
     );

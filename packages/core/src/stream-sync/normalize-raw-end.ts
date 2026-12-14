@@ -251,6 +251,7 @@ export function normalizeRawEnd(
     streams,
     checkpoints: raw.checkpoints,
     lastBatch: raw.lastBatch,
+    ...(raw.finished === undefined ? {} : { finished: raw.finished }),
     provenFullStreams: proven.sort(),
   };
 }

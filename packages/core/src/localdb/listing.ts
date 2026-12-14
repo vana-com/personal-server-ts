@@ -92,7 +92,7 @@ export interface LocalListing {
      * that serves progressive loads lists them; a grantee's listing never does.
      */
     readonly includeLoading?: boolean;
-    /** Owner inspection of installed incomplete logical streams; never grant listings. */
+    /** Installed incomplete logical streams: owner inspection and MCP grant listings. */
     readonly includeIncomplete?: boolean;
   }): Promise<readonly ListedScope[]>;
   /**

@@ -62,6 +62,7 @@ it("publishes only upserts from an unfinished stream next to a finished inventor
     result: "queued",
     outcome: "partial",
     coveredStreams: ["s0"],
+    keptStreams: ["s1"],
     streamStatus: { s0: "succeeded", s1: "held" },
   });
   await writer.cycle();
@@ -156,7 +157,8 @@ it.each([false, true])(
         result: "queued",
         outcome: "retry_pending",
         coveredStreams: [],
-        unconfirmed: true,
+        keptStreams: ["s0"],
+        unconfirmed: false,
         streamStatus: { s0: "held" },
       });
     }
@@ -212,4 +214,81 @@ it("keeps a newer deletion when an older unfinished run ends", async () => {
     wholeStreamEvidence: [],
   });
   expect(await writer.records()).toEqual(['s0/keep={"id":"keep"}']);
+});
+
+it("names no kept stream when the held stream sent no upserts", async () => {
+  const w = await world({ streams: 2 });
+  const writer = await w.device("writer");
+  await writer.sync.intake.begin("quiet", {
+    connector: CONNECTOR,
+    artifactDigest: CONNECTOR,
+    owner: { address: OWNER, leaseId: null },
+    selectedStreams: streams,
+    join: true,
+  });
+  await writer.sync.intake.batch("quiet", {
+    batch: 0,
+    records: [{ stream: "s0", data: { id: "finished" } }],
+  });
+  const reply = await writer.sync.intake.end("quiet", {
+    wireDialect: "connector-end-evidence/1",
+    lastBatch: 0,
+    selectedStreams: streams,
+    covered: ["s0"],
+    done: { status: "succeeded" },
+    errors: [],
+    checkpoints: {},
+    preflightExcludedStreams: [],
+    detailCoverage: {},
+    invalidDetailCoverageStreams: [],
+    wholeStreamEvidence: [],
+  });
+  expect(reply).toMatchObject({
+    coveredStreams: ["s0"],
+    streamStatus: { s0: "succeeded", s1: "held" },
+  });
+  expect(reply).not.toHaveProperty("keptStreams");
+});
+
+it("names no kept stream when a newer deletion dropped every held row", async () => {
+  const w = await world({ streams: 1 });
+  const writer = await w.device("writer");
+  const deleter = await w.device("deleter");
+  await writer.run("initial", [{ stream: "s0", id: "deleted" }]);
+  await writer.cycle();
+  await deleter.cycle();
+  await writer.sync.intake.begin("held", {
+    connector: CONNECTOR,
+    artifactDigest: CONNECTOR,
+    owner: { address: OWNER, leaseId: null },
+    selectedStreams: ["s0"],
+    join: true,
+  });
+  await writer.sync.intake.batch("held", {
+    batch: 0,
+    records: [{ stream: "s0", data: { id: "deleted" } }],
+  });
+  await deleter.run("delete", [{ stream: "s0", id: "deleted", remove: true }], {
+    full: false,
+    observedAt: 3000,
+  });
+  await deleter.cycle();
+  await writer.cycle();
+  const reply = await writer.sync.intake.end("held", {
+    wireDialect: "connector-end-evidence/1",
+    lastBatch: 0,
+    selectedStreams: ["s0"],
+    covered: [],
+    done: { status: "succeeded" },
+    errors: [],
+    checkpoints: {},
+    preflightExcludedStreams: [],
+    detailCoverage: {},
+    invalidDetailCoverageStreams: [],
+    wholeStreamEvidence: [],
+  });
+  // Nothing of the run was saved, so it is not a partial run.
+  expect(reply).toMatchObject({ outcome: "failed", unconfirmed: true });
+  expect(reply).not.toHaveProperty("keptStreams");
+  expect(await writer.records()).toEqual([]);
 });

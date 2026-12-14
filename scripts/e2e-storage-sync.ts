@@ -255,6 +255,7 @@ async function makeServerSide(
     config,
     serverOwner,
     serverAccount,
+    serverAccountKind: "server-key",
   });
   const signer = createServerSigner(serverAccount, signerGatewayConfig);
   return {

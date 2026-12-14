@@ -1,3 +1,4 @@
+import type { LitePdppOptions } from "../pdpp.js";
 /**
  * A switched owner's store on the Lite runtime, built from a remote registry
  * fixture: what a device holds after it synced another device's connection.
@@ -44,6 +45,9 @@ export type RemoteFixture = Awaited<ReturnType<typeof remoteFixture>>;
  */
 export async function syncedStore(
   setup: (remote: RemoteFixture) => Promise<void>,
+  streamScopeDeclarations?: Parameters<
+    typeof createServerLocalSync
+  >[1]["streamScopeDeclarations"],
 ): Promise<{ local: LocalSync; remote: RemoteFixture; db: SqlDriver }> {
   const keys = {
     namespaceHmac: async () => new Uint8Array(32),
@@ -75,13 +79,14 @@ export async function syncedStore(
     },
     {
       resolveArtifact: () => null,
+      streamScopeDeclarations,
     },
   );
   await local.apply();
   return { local, remote, db };
 }
 
-export async function liteRuntime(local: LocalSync) {
+export async function liteRuntime(local: LocalSync, pdpp?: LitePdppOptions) {
   const authority = createModeAuthority({
     store: createMemoryModeRecordStore(),
   });
@@ -96,6 +101,8 @@ export async function liteRuntime(local: LocalSync) {
   return createPsLiteRuntime({
     accountModeAuthority: authority,
     active: true,
+    pdpp,
+    serverOrigin: ORIGIN,
     storage: createMemoryPsLiteStorage(),
     accessLogReader: accessLogSink,
     accessLogWriter: accessLogSink,

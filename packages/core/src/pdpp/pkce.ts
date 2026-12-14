@@ -21,7 +21,7 @@ import { encodeBase64Url } from "../encoding/base64url.js";
  * mode, so this AS declines `plain` explicitly rather than silently.
  */
 
-import { createHash, timingSafeEqual } from "node:crypto";
+import { sha256 } from "@noble/hashes/sha256";
 
 /** The only challenge method this AS accepts. */
 export const PKCE_METHOD_S256 = "S256";
@@ -34,9 +34,7 @@ const VERIFIER_RE = /^[A-Za-z0-9\-._~]{43,128}$/;
  * `-_` and padding stripped. The shared codec applies these transformations.
  */
 export function computeS256Challenge(verifier: string): string {
-  return encodeBase64Url(
-    createHash("sha256").update(verifier, "ascii").digest(),
-  );
+  return encodeBase64Url(sha256(verifier));
 }
 
 export type PkceFailureCode =
@@ -131,9 +129,11 @@ export function verifyCodeVerifier(
   }
 
   const computed = computeS256Challenge(verifier);
-  const a = Buffer.from(computed, "utf8");
-  const b = Buffer.from(storedChallenge, "utf8");
-  if (a.length !== b.length || !timingSafeEqual(a, b)) {
+  let mismatch = computed.length ^ storedChallenge.length;
+  for (let i = 0; i < computed.length; i++) {
+    mismatch |= computed.charCodeAt(i) ^ storedChallenge.charCodeAt(i);
+  }
+  if (mismatch !== 0) {
     return {
       code: "invalid_verifier",
       message: "code_verifier does not match the code_challenge",

@@ -117,6 +117,12 @@ const dropInterruptedPublicationSchema = [
   { sql: "ALTER TABLE run_streams DROP COLUMN publication_attempt_outcome" },
   { sql: "ALTER TABLE run_streams DROP COLUMN publication_attempt" },
 ];
+// The blob names each staged row holds, written by run intake.
+const dropRunBlobNamesSchema = [
+  { sql: "DROP TRIGGER IF EXISTS run_rows_blob_names_ad" },
+  { sql: "DROP TABLE IF EXISTS run_blob_names_unindexed" },
+  { sql: "DROP TABLE IF EXISTS run_blob_names" },
+];
 const drivers: SqlDriver[] = [];
 afterEach(async () => {
   for (const db of drivers.splice(0)) await db.close();
@@ -1047,6 +1053,7 @@ describe("view changes", () => {
       { sql: "ALTER TABLE record_changes DROP COLUMN publish_blocked_reason" },
       { sql: "ALTER TABLE run_streams DROP COLUMN publish_blocked_reason" },
       ...dropInterruptedPublicationSchema,
+      ...dropRunBlobNamesSchema,
       ...dropRawEndSchema,
       ...dropJoinSchema,
       { sql: `PRAGMA user_version = ${viewMigration}` },
@@ -1105,6 +1112,7 @@ describe("view changes", () => {
     await raw.batch([
       ...dropLogApplyJournal,
       ...dropInterruptedPublicationSchema,
+      ...dropRunBlobNamesSchema,
       ...dropRawEndSchema,
       ...dropJoinSchema,
       ...dropBootstrapSchema,
@@ -1228,6 +1236,7 @@ describe("view changes", () => {
     await raw.batch([
       ...dropLogApplyJournal,
       ...dropInterruptedPublicationSchema,
+      ...dropRunBlobNamesSchema,
       ...dropRawEndSchema,
       ...dropJoinSchema,
       ...dropBootstrapSchema,

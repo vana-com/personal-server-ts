@@ -900,7 +900,8 @@ interface NotSharedScopeEntry {
   scope: string;
   source: string;
   collectedAt: string | undefined;
-  dataStatus: "ready";
+  /** `incomplete`: readable, but its last import did not prove the source complete. */
+  dataStatus: "ready" | "incomplete";
 }
 
 /**
@@ -936,16 +937,21 @@ async function listNotSharedScopes(
         // Only what bounded read can serve after approval. "ready" is the
         // listing's own readiness: legacy `storage.hasScopeBlocks`, or, for a
         // switched account, a scope the stream listing selected (the
-        // resolver's rule). An "indexing" scope has no block sidecars and
-        // `read_scope` answers 503 for it.
-        summary.dataStatus === "ready",
+        // resolver's rule). "incomplete" is a switched account's live
+        // installed head whose import did not prove the source complete; MCP
+        // reads serve it. An "indexing" scope (legacy without block sidecars,
+        // or a first load still running) is not served, so not offered.
+        (summary.dataStatus === "ready" || summary.dataStatus === "incomplete"),
     )
     .sort((a, b) => (a.scope < b.scope ? -1 : a.scope > b.scope ? 1 : 0))
     .map((summary) => ({
       scope: summary.scope,
       source: summary.scope.split(".")[0],
       collectedAt: summary.latestCollectedAt,
-      dataStatus: "ready" as const,
+      dataStatus:
+        summary.dataStatus === "incomplete"
+          ? ("incomplete" as const)
+          : ("ready" as const),
     }));
 }
 
