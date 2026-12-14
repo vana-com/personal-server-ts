@@ -658,7 +658,7 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
   // that cannot be completed is left out so the suite keeps that rule Not run.
   const receipts: Record<string, unknown> = {};
   const captureReceipts = async (): Promise<void> => {
-    if (!(config.operatorToken && config.disposable && data && owner)) return;
+    if (!(config.operatorToken && data && owner)) return;
     const { cast } = data;
     const primary = cast.streams.primary;
     try {
@@ -698,6 +698,10 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
         grantedField: "id",
       });
       if (fieldOrder) receipts.fieldLookupOrder = fieldOrder;
+      // The lookup-order cases are receipt-only, so the runner hands them the measured server's family and never opens a
+      // disposable one: their receipts are captured here on either server. The inventory below names this server's own
+      // source, which only the disposable server seeds, so its case runs there (DISPOSABLE_OBSERVATION_CASES).
+      if (!config.disposable) return;
       // The owner's packet of approved descriptors; until the owner marks it approved the receipt is left out.
       const packet: unknown = JSON.parse(readFileSync(new URL("../expected/contract-inventory.json", import.meta.url), "utf8"));
       const inventory = await captureContractInventory({ base, http, packet });

@@ -129,6 +129,8 @@ export const DISPOSABLE_OBSERVATION_CASES: ReadonlySet<string> = new Set([
   ...GRANT_INTEGRITY_CASES,
   // The stopped server's record store damaged from outside, then read with the same bearer (vana-ps-record-store-fault.ts).
   "8.L2432a/instrumented-internal-read-fault",
+  // The release's contract inventory (Core 8.L2498c, 8.17-9) is captured only where the server's seeded source is its own.
+  "RS-11a/version-selection-and-rejection",
   // A stored value the product reports to the operator when a time-bounded read leaves its record out (Core 1512).
   "7.10-3/invalid-stored-time-operator-diagnostic",
   // The resource server re-resolves a bearer on each request. A token that expires in 100 s lets one real wait
