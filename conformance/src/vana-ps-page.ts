@@ -983,13 +983,14 @@ export class OwnerPage {
     // the page gives when it shows no review.
     const failedReplies: string[] = [];
     page.on("response", (response) => {
-      if (response.status() < 400) {
+      const path = new URL(response.url()).pathname;
+      // A review the page was answered with is kept too: a page that shows none may have been sent one it cannot read.
+      if (response.status() < 400 && !/^\/api\/pdpp-(?:consent|recovery)\/[^/]+\/review$/u.test(path)) {
         return;
       }
-      const path = new URL(response.url()).pathname;
       keeping.push(
         response.text().then(
-          (text) => void failedReplies.push(`${response.request().method()} ${path} ${response.status()} ${text.replace(/\s+/gu, " ").slice(0, 160)}`),
+          (text) => void failedReplies.push(`${response.request().method()} ${path} ${response.status()} ${text.replace(/\s+/gu, " ").slice(0, 320)}`),
           () => void failedReplies.push(`${response.request().method()} ${path} ${response.status()}`),
         ),
       );
@@ -1140,7 +1141,7 @@ export class OwnerPage {
       const refusal = reviewRefusal ?? authorizeRefusalExchange;
       // The calls the page made to the product, in order (repeats once): where it stopped, and what it never got an answer to.
       const calls = [...new Set(requestedUrls.map((called) => new URL(called)).filter((called) => /^\/(?:api|pdpp|owner)\//u.test(called.pathname)).map((called) => called.pathname))];
-      const replies = `${failedReplies.length === 0 ? "" : `; replies the page got: ${failedReplies.slice(0, 6).join(" | ")}`}${calls.length === 0 ? "" : `; calls it made: ${calls.slice(0, 12).join(", ")}`}`;
+      const replies = `${failedReplies.length === 0 ? "" : `; replies the page was sent: ${failedReplies.slice(0, 6).join(" | ")}`}${calls.length === 0 ? "" : `; calls it made: ${calls.slice(0, 12).join(", ")}`}`;
       return {
         kind: "unreachable",
         reason: `the page showed no review (${authorizeRefusal ?? seen}${replies})`,
