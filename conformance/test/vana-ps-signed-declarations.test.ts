@@ -14,6 +14,7 @@ import path from "node:path";
 import { after, describe, it } from "node:test";
 import { assessPlan, buildAssessmentPlan, CORE_RECORDS } from "@pdpp/conformance-suite";
 import { declarationPayload, subjectDigest } from "../scripts/sign-statements.mjs";
+import { vanaStaticRows } from "../src/vana-ps-inapplicable.ts";
 import { signedDeclarationsFrom } from "../src/vana-ps-signed-declarations.ts";
 
 const hex = (seed: string) => createHash("sha256").update(seed).digest("hex");
@@ -34,7 +35,7 @@ after(() => {
   for (const root of roots) rmSync(root, { recursive: true, force: true });
 });
 
-function declaration(overrides: Record<string, unknown> = {}, signWith = key) {
+function declaration(overrides: Record<string, unknown> = {}, signWith = key, signedFields: Record<string, unknown> = {}) {
   const fields = {
     kind: "declaration",
     feature: "identifier-election",
@@ -46,6 +47,7 @@ function declaration(overrides: Record<string, unknown> = {}, signWith = key) {
     issuedAt: "2026-12-12T04:00:00Z",
     expiresAt: "2027-03-12T04:00:00Z",
     subjectSha256: subjectDigest(SUBJECT),
+    ...signedFields,
   };
   const signature = sign(null, Buffer.from(declarationPayload(fields)), signWith.privateKey).toString("base64");
   return { ...fields, signature, ...overrides };
@@ -78,6 +80,25 @@ describe("signed declarations in a run", () => {
       assert.deepEqual(row.condition, { coreLine: record.trigger.coreLine, condition: record.trigger.condition });
       assert.match(row.evidence[0]?.source ?? "", /signed declaration "identifier-election" by Jane Doe/u);
     }
+  });
+
+  it("close all ten declaration-retrieval duties through the one case that cites them, and replace the kit's static rows", () => {
+    const retrieval = declaration({}, key, {
+      feature: "declaration-retrieval",
+      core: "934, 942, 944",
+      testIds: ["family:AS-48a/authorization-family-retrieval-policy-audit"],
+    });
+    const rows = signedDeclarationsFrom(run([retrieval]), undefined, NOW);
+    assert.deepEqual(ids(rows), ["5.R942-1", "5.R942-2", "5.R942-3a", "5.R942-3b", "5.R944-1", "5.R944-2", "AS-48a", "AS-48b", "AS-48c", "AS-48d"]);
+    for (const row of rows) {
+      const record = CORE_RECORDS.find(({ id }) => id === row.recordId);
+      assert.ok(record && record.trigger.kind !== "unconditional");
+      assert.deepEqual(row.condition, { coreLine: record.trigger.coreLine, condition: record.trigger.condition });
+      assert.match(row.evidence[0]?.source ?? "", /^signed declaration "declaration-retrieval" by Jane Doe/u);
+    }
+    // No unsigned kit row speaks for any of them.
+    const staticIds = new Set(vanaStaticRows.map(({ recordId }) => recordId));
+    assert.deepEqual(ids(rows).filter((id) => staticIds.has(id)), []);
   });
 
   it("are not read when the run has no signed subject (no statements dir, or the same-subject check failed)", () => {

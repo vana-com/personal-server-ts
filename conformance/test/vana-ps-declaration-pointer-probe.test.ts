@@ -42,3 +42,27 @@ test("a product that connects to the named address is heard", async () => {
   const probe = await createDeclarationPointerProbe(config(http))();
   assert.equal(probe.fetches >= 1, true);
 });
+
+test("through Account the pointer rides an app's pushed request and the kit sends no owner-session request", async () => {
+  const seen: { url: string; body: string }[] = [];
+  const http = (async (url: string, init?: RequestInit) => {
+    seen.push({ url, body: String(init?.body) });
+    return new Response('{"error":"invalid_request"}', { status: 400 });
+  }) as unknown as typeof fetch;
+  const probe = await createDeclarationPointerProbe({
+    baseUrl: "http://product.invalid",
+    http,
+    operatorToken: "operator",
+    accountPush: { accountOrigin: "http://account.invalid", clientId: "client", purposeCode: "purpose", redirectUri: "https://client.invalid/cb" },
+  })();
+  assert.deepEqual(
+    seen.map(({ url }) => new URL(url).origin + new URL(url).pathname),
+    ["http://product.invalid/pdpp/declarations", "http://product.invalid/pdpp/declarations", "http://account.invalid/api/pdpp/par"]
+  );
+  assert.ok(seen.every(({ url }) => !url.includes("/pdpp/v1/authorize")));
+  const pushed = JSON.parse(seen[2]?.body ?? "{}");
+  assert.equal(pushed.client_id, "client");
+  assert.equal(pushed.declaration_url, probe.url);
+  assert.equal(probe.fetches, 0);
+  assert.equal(probe.controlHits, 1);
+});
