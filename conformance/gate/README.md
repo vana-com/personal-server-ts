@@ -28,14 +28,17 @@ The suite outcome rows run single suite test files (`node --import tsx --test FI
 | `PDPP_GATE_V` | all | none: unset refuses (the official run folder) |
 | `PDPP_GATE_PLAN` | gate.py | none: unset refuses (folder with `cshard-RUN-I.txt`) |
 | `PDPP_GATE_CACHE` | all | none: unset refuses (kit and suite caches) |
-| `PDPP_GATE_SIGNED`, `_PUB`, `_SIGNED_AT`, `_UNSTABLE` | gate.py | `~/.config/pdpp-conformance/...`, `~/.local/state/pdpp-conformance/lead/...` |
-| `PDPP_GATE_PSR` | gate.py, scripts | the kit checkout this folder is in |
+| `PDPP_GATE_SIGNED`, `_PUB`, `_SIGNED_AT`, `_UNSTABLE`, `_PSR`, `_PDPP` | gate.py | fixed defaults (`~/.config/pdpp-conformance/...`, `~/.local/state/pdpp-conformance/lead/...`, the kit checkout this folder is in, `~/code/pdpp`). **Setting any of them needs `PDPP_GATE_TEST_MODE=1`** and makes every answer a test run that no consumer counts; without the flag the gate refuses |
+| `PDPP_GATE_TEST_MODE` | gate.py | unset. `1` allows the six overrides above; the answer is then marked `testRun` |
 | `PDPP_GATE_TSX` | run.sh | none: folder of an installed `tsx` |
-| `JOIN` | pagejoin.sh | none: the suite's `join-group-packs.mts` |
-| `PDPP_GATE_LEAD`, `_TOOL`, `_FINAL_OUT`, `_PDPP` | admit_write, final-check | lead state folder; the other three have no default in final-check |
-| `PDPP_GATE_CONTROLS_TSV` | isolated-controls.mts | `~/.local/state/pdpp-conformance/lead/isolated-controls.tsv` |
+| `PAGEJOIN_DEPS` | pagejoin.sh | `~/.local/state/pdpp-conformance/pagejoin-deps`: a folder whose `node_modules` holds the suite dependencies and `tsx` |
+| `PDPP_GATE_LEAD`, `_TOOL`, `_FINAL_OUT` | admit_write, final-check | lead state folder; the other two have no default in final-check |
+| `PDPP_GATE_CONTROLS_TSV` | isolated-controls.mts (judge tests, table) | `~/.local/state/pdpp-conformance/lead/isolated-controls.tsv`. The admission child (`run.sh`) never inherits it: it always reads the default |
 
-All paths must be absolute.
+All paths must be absolute and hold no whitespace. The join program (`join-group-packs.mts`, `page-observations.mts`) is part of this folder and
+is not a setting. Node children of the gate run under the allow-listed environment of `node-env.sh`.
+
+The threat model, the state table and every finding are in `GUARANTEE.md`.
 
 ## Mode
 
