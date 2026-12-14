@@ -77,6 +77,6 @@ test("a served digest that does not match its descriptor gives no receipt", asyn
 });
 
 test("the packet is refused until the owner approves it, and when a document cannot be read", async () => {
-  assert.equal(await captureContractInventory({ base: BASE, http: server(), packet }), undefined);
+  assert.equal(await captureContractInventory({ base: BASE, http: server(), packet: { ...packet, status: "draft-pending-owner-approval" } }), undefined);
   assert.equal(await captureContractInventory({ base: BASE, http: async () => new Response("{}", { status: 404 }), packet: approvedPacket }), undefined);
 });
