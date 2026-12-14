@@ -385,11 +385,14 @@ export async function launchVanaClockProcess(
           if (!(child && childClosed)) throw new Error("The disposable clock server is not running");
           restarting = true;
           try {
-            // Nothing the dying process says, and no request it was sent, is credited to the next one.
+            // Nothing the dying process says, and no request it was sent, is credited to the next one. The kill comes
+            // first: cutting the proxy's connections before it would close a request the server may not have read yet,
+            // which is a client abort, not the process fault.
             serverUrl = "";
-            proxy!.cutOver();
             child.kill("SIGKILL");
-            if (!(await within(childClosed, 5000))) throw new Error("The disposable clock server did not die after SIGKILL");
+            const died = await within(childClosed, 5000);
+            proxy!.cutOver();
+            if (!died) throw new Error("The disposable clock server did not die after SIGKILL");
             child = undefined;
             childClosed = undefined;
           } catch (error) {
