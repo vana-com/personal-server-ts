@@ -483,7 +483,9 @@ export function pushedRequestFrom(parameters: Json): { ok: true; body: Json } | 
   }
   const [detail] = details as unknown[];
   const source = (detail as Json | undefined)?.source as Json | undefined;
-  if (typeof source?.id !== "string") {
+  // A lifecycle recovery request (Core 1804) names no source: Account keys its one entry by the detail type.
+  const recovery = (detail as Json | undefined)?.type === "https://pdpp.dev/grant-lifecycle";
+  if (!recovery && typeof source?.id !== "string") {
     return { ok: false, reason: "the authorization detail names no source" };
   }
   const display = parameters.client_display;
@@ -499,7 +501,7 @@ export function pushedRequestFrom(parameters: Json): { ok: true; body: Json } | 
         : {}),
       requests: [
         {
-          source_id: source.id,
+          source_id: recovery ? "https://pdpp.dev/grant-lifecycle" : (source?.id as string),
           code_challenge: challenge,
           code_challenge_method: "S256",
           authorization_details: [detail],
