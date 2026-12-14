@@ -68,6 +68,20 @@ export async function openSharedDocumentHost(stateFile: string, http: typeof fet
     if (Date.now() > deadline) return undefined;
     await new Promise((done) => setTimeout(done, 1_000));
   }
+  return hostFor(state);
+}
+
+/**
+ * The same host without the reachability probe, for a caller that must answer at once (the target factory is
+ * synchronous). The machine refreshes the state it is read from every 30 s while its tunnel answers, and a state older
+ * than STALE_MS is no host, so a returned host was answering within the last three minutes.
+ */
+export function openSharedDocumentHostNow(stateFile: string): DocumentHost | undefined {
+  const state = readState(stateFile, Date.now());
+  return state ? hostFor(state) : undefined;
+}
+
+function hostFor(state: HostState): DocumentHost {
   const id = randomUUID();
   const directory = join(state.docroot, "r", id);
   mkdirSync(directory, { recursive: true });

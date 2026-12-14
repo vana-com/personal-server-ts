@@ -381,6 +381,8 @@ function fixtureFor(
     });
   };
 
+  // The token the fixture's revokeToken is sending now; the in-request kill holds only that request.
+  let revokingToken: string | undefined;
   const ownerGet = async (path: string) => {
     const owner = await ownerBearer();
     if (!owner) throw stop.fixture("disposable-lifecycle-owner", "An owner token for the synthetic source of the separate server");
@@ -660,9 +662,25 @@ function fixtureFor(
     const { review } = opened;
     const recovery = object(object(review.envelope).recovery);
     const base = { status: 201, body: undefined, request: pushed };
+    // What the page tells the owner, and the server's own record of each source's name (read with the server's boot
+    // credential, as its owner route accepts it), so the case compares the words on the page with what the server holds.
+    const recorded = await pdppRequest(process.baseUrl, "/pdpp/v1/owner/sources", { token: process.ownerBootstrapToken });
+    const reading = review.recoveryLines
+      ? {
+          page: {
+            screen: {
+              status: 200,
+              body: { lines: review.recoveryLines },
+              request: { method: "GET", url: `${accountBase}/pdpp/authorize`, headerNames: [] } as const,
+            },
+            sources: { status: recorded.status, body: recorded.json, request: sentRequest(process.baseUrl, "/pdpp/v1/owner/sources", recorded) },
+          },
+        }
+      : {};
     return {
       ...base,
       review: {
+        ...reading,
         grants: recoveryRows(recovery),
         exchange: {
           request: { method: "GET", url: `${accountBase}/api/pdpp-recovery/${encodeURIComponent(review.session)}/review`, headerNames: [] } as const,
@@ -730,7 +748,7 @@ function fixtureFor(
 
   /** One grant's row of the owner's review, read from the routes the owner's own app reads. */
   const ownerRows = async (
-    action: "disconnect" | "narrow" | "erasure",
+    action: "disconnect" | "narrow" | "erasure" | "ending",
     grantIds: readonly string[]
   ): Promise<LifecycleOwnerView["grants"]> => {
     const query = new URLSearchParams({ action: action === "narrow" ? "narrowing" : "revoke" });
@@ -763,6 +781,8 @@ function fixtureFor(
         ? ERASURE_STAGES[erasure.latest_stage as keyof typeof ERASURE_STAGES]
         : undefined;
       const disposition = lifecycle.disposition;
+      // Why the grant ended, when it did (OwnerGrantLifecycleView.ending, packages/core/src/pdpp/lifecycle.ts:1525-1565).
+      const ending = object(lifecycle.ending);
       const stage = pending.has(grantId) || lifecycle.evidence === "pending"
         ? "pending"
         : latest ?? (disposition === "keep" ? "recorded" : disposition === "offered" ? "offered" : undefined);
@@ -792,6 +812,7 @@ function fixtureFor(
         grantId,
         choices,
         ...(effect && { effect }),
+        ...(typeof ending.reason === "string" && ending.reason.trim() !== "" && { reason: ending.reason }),
         ...((disposition === "keep" || disposition === "delete") && { selected: disposition }),
         ...(stage && { stage }),
         ...(receipt !== undefined && { receipt }),
@@ -1192,12 +1213,15 @@ function fixtureFor(
       const form = new URLSearchParams({ token, token_type_hint: hint, client_id: roster.clientOf(token) });
       if (options?.disposition !== undefined) form.set("pdpp_disposition", options.disposition);
       if (options?.reportedAt !== undefined) form.set("reported_at", new Date(options.reportedAt).toISOString());
+      revokingToken = token;
       try {
         return (await pdppRequest(process.baseUrl, "/pdpp/v1/token/revoke", {
           method: "POST", headers: { ...FORM, ...authorizationFor(revoking) }, body: form.toString(),
         })).status;
       } catch {
         return null; // no response arrived
+      } finally {
+        revokingToken = undefined;
       }
     },
     revocationUrl: `${process.baseUrl}/pdpp/v1/token/revoke`,
@@ -1260,7 +1284,7 @@ function fixtureFor(
     },
     // Operator controls: stop, put back the database copy taken while stopped, start (vana-ps-store-restore-hook.ts).
     ...storeSnapshotMembers(process),
-    ...crashAfterRevocationMembers(process),
+    ...crashAfterRevocationMembers(process, () => revokingToken),
     ...crashRestartMember(process),
     ...historyLossMembers(process, reestablishHistory),
     ...evidenceWriteFaultMember(process),
@@ -1288,8 +1312,24 @@ function fixtureFor(
     ownerToken: () => adapter.ownerToken(),
     stream: stream.name,
   });
+  // The grant's own client revokes its credential with no disposition (RFC 7009 on /pdp/v1/token/revoke). Revoking a refresh
+  // token ends the grant (packages/core/src/pdpp/tokens.ts:740-840, endGrantInTx reason client_revocation): an ending the
+  // owner did not ask for. The request is the grant's own client's, so the reply is the product's.
+  const unrequestedEnd = async (grant: { readonly accessToken: string; readonly refreshToken?: string }) => {
+    const token = grant.refreshToken ?? grant.accessToken;
+    const revoking = roster.clientOf(token);
+    const form = new URLSearchParams({
+      token,
+      token_type_hint: grant.refreshToken ? "refresh_token" : "access_token",
+      client_id: revoking,
+    });
+    return await pdppRequest(process.baseUrl, "/pdpp/v1/token/revoke", {
+      method: "POST", headers: { ...FORM, ...authorizationFor(revoking) }, body: form.toString(),
+    });
+  };
   const ownerHistory = {
     ...history,
+    unrequestedEnd,
     databaseOnlyRestore: vanaDatabaseOnlyRestore({ ownerGet, process }),
     // The owner's own read of whether history is current (GET /pdpp/v1/owner/lifecycle/history).
     ...(programmatic.historyCurrency && { historyCurrency: programmatic.historyCurrency }),

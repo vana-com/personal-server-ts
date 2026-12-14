@@ -293,6 +293,8 @@ export interface PageReview {
   readonly envelope: Json;
   /** The rendered page the owner sees, as HTML (scripts and styles removed). */
   readonly html: string;
+  /** A recovery review's text as the owner reads it, one entry per line; absent on any other page. */
+  readonly recoveryLines?: readonly string[] | undefined;
   /**
    * What the browser asked for while it loaded this review, and the remote image the owner could see on it. Read from
    * the browser's own request events (a request the kit then refused still shows), not from the page's HTML.
@@ -504,10 +506,12 @@ export function pushedRequestFrom(parameters: Json): { ok: true; body: Json } | 
   if (!Array.isArray(details) || details.length === 0) {
     return { ok: false, reason: "the request carries no authorization detail for Account's PAR to take" };
   }
-  // A multi-source request is N requests, one per detail that names a source (Account's PAR), each carrying its own detail; a
-  // source named twice is Account's to refuse. A detail that names no source (an unsupported type) rides with the first request
-  // as sent, so Account's own answer to it is the product's and none is dropped here.
+  // A multi-source request is N requests, one per source (Account's PAR), each carrying its details. A source named twice is a
+  // package for one source, not a second source: its details ride in one entry so Account's own one-detail rule answers it
+  // (invalid_authorization_details). A detail that names no source (an unsupported type) rides with the first request as sent,
+  // so Account's own answer to it is the product's and none is dropped here.
   const requests: Json[] = [];
+  const bySource = new Map<string, Json>();
   const unnamed: unknown[] = [];
   for (const detail of details as unknown[]) {
     const source = (detail as Json | undefined)?.source as Json | undefined;
@@ -517,12 +521,20 @@ export function pushedRequestFrom(parameters: Json): { ok: true; body: Json } | 
       unnamed.push(detail);
       continue;
     }
-    requests.push({
-      source_id: recovery ? "https://pdpp.dev/grant-lifecycle" : (source?.id as string),
+    const sourceId = recovery ? "https://pdpp.dev/grant-lifecycle" : (source?.id as string);
+    const held = bySource.get(sourceId);
+    if (held) {
+      (held.authorization_details as unknown[]).push(detail);
+      continue;
+    }
+    const entry: Json = {
+      source_id: sourceId,
       code_challenge: challenge,
       code_challenge_method: "S256",
       authorization_details: [detail],
-    });
+    };
+    bySource.set(sourceId, entry);
+    requests.push(entry);
   }
   const [first] = requests;
   if (!first) return { ok: false, reason: "the authorization detail names no source" };
@@ -723,6 +735,17 @@ function visibleHtmlInPage(): string {
     element.remove();
   }
   return `<!doctype html>${clone.outerHTML}`;
+}
+
+/** The text of a recovery review as the owner reads it, one entry per line; undefined when the page is not one. */
+function recoveryLinesInPage(): readonly string[] | undefined {
+  const root = document.querySelector('[data-testid="pdpp-recovery"]');
+  return root
+    ? ((root as HTMLElement).innerText as string)
+        .split("\n")
+        .map((line: string) => line.trim())
+        .filter(Boolean)
+    : undefined;
 }
 
 /** The seeded wrong page: what the page said about held data and onward disclosure is removed after it rendered. */
@@ -1572,6 +1595,7 @@ export class OwnerPage {
     const observed = await page.evaluate(observeInPage, undefined);
     const render = await page.evaluate(renderInPage, undefined);
     const html = await page.evaluate(visibleHtmlInPage, undefined);
+    const recoveryLines = await page.evaluate(recoveryLinesInPage, undefined).catch(() => undefined);
     // Let the page's own requests finish so the list covers the whole review; a request still open after the wait stays open.
     for (let wait = 0; wait < 12 && inFlight > 0; wait += 1) {
       // biome-ignore lint/performance/noAwaitInLoops: waiting for the page's own requests to settle
@@ -1789,6 +1813,7 @@ export class OwnerPage {
         },
         envelope,
         html,
+        ...(recoveryLines ? { recoveryLines } : {}),
         assets,
         observed,
         ...(previewStreams && previewReview ? { preview: { review: previewReview, streams: previewStreams, ...(previewHtml ? { html: previewHtml } : {}) } } : {}),

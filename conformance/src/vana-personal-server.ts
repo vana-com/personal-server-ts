@@ -40,7 +40,8 @@ import { withOperatorWholeStore, withReferenceWholeStore } from "./vana-ps-whole
 import { OwnerPage, vanaEnvelopeConsentFixture } from "./vana-ps-page.ts";
 import { recordKitOpenedSessions } from "./vana-kit-session-ledger.ts";
 import { registerOwnerPage, selectGatewayServer, unregisterOwnerPage } from "./vana-account-routes.ts";
-import { accountEntry } from "./vana-ltrp1.ts";
+import { accountEntry, entryMode } from "./vana-ltrp1.ts";
+import { openHostedApps } from "./vana-ps-hosted-apps.ts";
 import { vanaAbsenceProbes } from "./vana-absence-probes.ts";
 import { vanaPassiveOperatorEvidence } from "./vana-ps-passive.ts";
 import {
@@ -86,7 +87,16 @@ export function resolvePlaceholders(value: unknown, env: NodeJS.ProcessEnv = pro
 export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = process.env): TargetAdapter {
   const raw = JSON.parse(readFileSync(configPath, "utf8")) as Record<string, unknown>;
   const { _comment: _ignored, pics: _worksheet, ...rest } = raw;
-  const config = resolvePlaceholders(rest, env) as unknown as VanaPsConfig;
+  const registered = resolvePlaceholders(rest, env) as unknown as VanaPsConfig;
+  // Under Account entry the cases' apps are client documents on the machine's document host, as real apps are
+  // (vana-ps-hosted-apps.ts). Such an app has no operator-configured grant lifetime. The expiry fixture is kept: it
+  // names the dedicated client registered with a short lifetime, for the cases whose subject is a grant's expiry.
+  const { otherRedirectUri: wantedOtherRedirect } = rest as { otherRedirectUri?: unknown };
+  const apps = openHostedApps(env, entryMode(env) === "account", {
+    redirectUri: registered.redirectUri,
+    ...(typeof wantedOtherRedirect === "string" && wantedOtherRedirect ? { otherRedirectUri: wantedOtherRedirect } : {}),
+  });
+  const config: VanaPsConfig = apps ? { ...registered, clientId: apps.clientId } : registered;
   const [stream] = config.streams;
   if (!stream) {
     throw new Error("The target configuration declares no stream.");
@@ -108,11 +118,12 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
     recordKitOpenedSessions(join(env.PDPP_VANA_PAGE_DIR, "kit-opened-sessions.jsonl"), { block: true });
   }
   const resourceObservation = vanaResourceObservation(config.baseUrl);
-  const { otherClientId, otherRedirectUri, identityClients } = raw as {
+  const { otherClientId: registeredOtherClientId, otherRedirectUri, identityClients } = raw as {
     otherClientId?: unknown;
     otherRedirectUri?: unknown;
     identityClients?: VanaIdentityClients;
   };
+  const otherClientId = apps ? apps.otherClientId : registeredOtherClientId;
   // Vana Account as the owner consent surface. Optional: without it the owner steps use the server's own routes.
   const accountOrigin = env.PDPP_VANA_ACCOUNT_URL;
   const accountSession = env.PDPP_VANA_ACCOUNT_SESSION;
@@ -185,6 +196,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
         }
       : {}),
     ...(hostedClients ? { hostedClients } : {}),
+    ...(apps ? { lifetimeClientId: registered.clientId } : {}),
     ...(readSelectionDeclaration ? { readSelectionDeclaration } : {}),
     ...(typeof otherClientId === "string" && otherClientId ? { otherClientId } : {}),
     ...(typeof otherRedirectUri === "string" && otherRedirectUri ? { otherRedirectUri } : {}),
@@ -399,6 +411,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
         await clocks?.close();
       } finally {
         try {
+          await apps?.close();
           await hosted.close();
         } finally {
           try {

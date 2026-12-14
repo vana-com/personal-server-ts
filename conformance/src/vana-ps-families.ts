@@ -112,6 +112,12 @@ export interface VanaFamilyConfig {
   readonly disposable?: DisposableResources;
   /** A second pre-registered client for the same owner and instance, with the same redirect URI. */
   readonly otherClientId?: string;
+  /**
+   * A pre-registered client the operator gave a grant lifetime, set only when `clientId` is a client document with none
+   * (vana-ps-hosted-apps.ts). Vana as shipped gives no app a lifetime; the cases whose subject is the expiry the AS
+   * assigns repeat as this client when the ordinary client's grant shows none (suite `lifetimeClient`/`withGrantLifetime`).
+   */
+  readonly lifetimeClientId?: string;
   /** A callback of the second client on another host than `redirectUri`, so the two clients sit in different pairwise sectors. */
   readonly otherRedirectUri?: string;
   /** Clients the server was booted with in each requester identity state (see vana-registry-identity.ts). */
@@ -2081,6 +2087,9 @@ function authorizationFamily(
     // push there as a client would. Without it the metadata names no pushed-request endpoint and nothing is pushed.
     ...vanaW4Deployment(config.baseUrl),
     client: { id: config.clientId, redirectUri: config.redirectUri },
+    ...(config.lifetimeClientId
+      ? { lifetimeClient: { id: config.lifetimeClientId, redirectUri: config.redirectUri } }
+      : {}),
     ...(config.hostedClients
       ? {
           hostedClients: {
@@ -2180,7 +2189,17 @@ function authorizationFamily(
                   baseUrl: config.baseUrl,
                   http,
                   operatorToken: config.operatorToken as string,
-                  ownerBearer: () => ownerBearer(config, http),
+                  // Through Account the pointer rides an app's own pushed request; the kit opens no owner session.
+                  ...(config.account
+                    ? {
+                        accountPush: {
+                          accountOrigin: config.account.origin,
+                          clientId: config.clientId,
+                          purposeCode: config.purposeCode,
+                          redirectUri: config.redirectUri,
+                        },
+                      }
+                    : { ownerBearer: () => ownerBearer(config, http) }),
                 })
               ),
             // The resource identifier the server publishes for itself (RFC 9728 metadata), as the product states it.
@@ -3059,22 +3078,32 @@ export function vanaFamiliesWithSetup(
       // The product cannot re-point the source to the boot revision, so a case after a restore names the revision that
       // holds the boot content now.
       const declarationRevision = publishing ? published.restoredRevision() : undefined;
-      return await vanaSelectionFixture(config, http, () => selection.instance, sessions, declarations.selectionFacts,
-        {
+      const fixtureFor = (clientConfig: VanaFamilyConfig) =>
+        vanaSelectionFixture(clientConfig, http, () => selection.instance, sessions, declarations.selectionFacts, {
           ...(publishing ? published.hooks : {}),
           ...(declarationRevision ? { declarationRevision } : {}),
           ...render?.selection,
           ...(config.account
             ? {
                 publicEntry: vanaPublicEntry(
-                  { ...config, accountOrigin: config.account.origin },
+                  { ...clientConfig, accountOrigin: config.account.origin },
                   http,
                   eligibility.controls.setEligibility,
-                  (sourceId) => ownerBearer(config, http, sourceId)
+                  (sourceId) => ownerBearer(clientConfig, http, sourceId)
                 ),
               }
             : {}),
         })();
+      const ordinary = await fixtureFor(config);
+      const { lifetimeClientId } = config;
+      // Added to the same object: a copy would read the fixture's lazy members (getters) before the cases set them.
+      if (ordinary && lifetimeClientId) {
+        Object.defineProperty(ordinary, "withGrantLifetime", {
+          enumerable: true,
+          value: async () => (await fixtureFor({ ...config, clientId: lifetimeClientId })) ?? undefined,
+        });
+      }
+      return ordinary;
     },
   };
 }

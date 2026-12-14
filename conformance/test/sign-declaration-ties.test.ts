@@ -20,6 +20,7 @@ const hex = (seed: string) => createHash("sha256").update(seed).digest("hex");
 
 const BLOB_RANGE = "family:8.L2370a/captured-blob-range-advertisement";
 const ELECTION = ["family:7.4-4/authorization-family-chosen-identifier-binding", "family:7.4-5/authorization-family-stable-identifier-election"];
+const RETRIEVAL = "family:AS-48a/authorization-family-retrieval-policy-audit";
 const UNCONDITIONAL = "family:8.L2430a/expired-checkpoint-error-envelope";
 
 let root: string;
@@ -66,6 +67,11 @@ describe("a test tied to the feature", () => {
   it("is not refused", () => {
     assert.deepEqual(refusals("blob-range", [BLOB_RANGE]), []);
     assert.deepEqual(refusals("identifier-election", ELECTION), []);
+    // The one case that cites AS-48a..d, 5.R942-1..3b and 5.R944-1..2 cites no other record, so the declaration closes all ten.
+    assert.deepEqual(refusals("declaration-retrieval", [RETRIEVAL]), []);
+    assert.equal(records.get(RETRIEVAL)?.length, 10);
+    assert.deepEqual(refusals("declaration-retrieval", [ELECTION[0] as string]).map(({ test }: { test: string }) => test), [ELECTION[0]]);
+    assert.deepEqual(refusals("declaration-retrieval", [UNCONDITIONAL]).map(({ test }: { test: string }) => test), [UNCONDITIONAL]);
     assert.deepEqual(refusals("freshness", ["family:RS-25c/client-freshness-opens-only-at-the-declared-boundary"]), []);
   });
 });

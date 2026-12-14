@@ -144,6 +144,18 @@ export const DISPOSABLE_OBSERVATION_CASES: ReadonlySet<string> = new Set([
   // grant document of another writer (vana-ps-resources-b6.ts, `answer`). The lifetime case waits out a bearer's own exp.
   "S10-token-security-5/separated-delayed-answers-expire-before-use",
   "8.L2006b/rs-enforces-the-grant-context-from-the-answer",
+  // The grant-context duties every resource server owes (8.3-12 to 8.3-15, 8.L2014b, 8.L2426a, RS-30a, RS-30b): a stored
+  // required_fields member that is malformed, outside the grant or absent, and a binding to an instance the owner removed,
+  // each read back through the ordinary routes of this throwaway server.
+  "8.L2014b/rs-refuses-an-invalid-grant-context",
+  // The local-equivalent duties for a co-located server (Core 1957, 2581): a revoked grant refused and an unrevoked one
+  // served by the server's own state, after its outbound connections were measured (MEASURED_COLOCATION_CASES).
+  "RS-3b/co-located-reads-use-a-local-equivalent",
+  "8.L1957a/rs-resolves-the-bearer-through-introspection-or-a-local-equivalent",
+  // The time-window duties a separated-named case states unconditionally (7.10-1, 7.10-2): the same grants and lists on this
+  // server, once its connections were measured (suite separated-introspection.ts, measuredLocalRoute).
+  "RS-22/separated-date-window-uses-introspected-constraint",
+  "RS-22/separated-date-time-window-uses-introspected-constraint",
   // A stored 0.1.0 grant with no required_fields on any stream, the pre-lock shape: the persisted-state reader's refusal
   // (Core 1477), made in the stopped throwaway server's store (vana-ps-resources-b6.ts, `floor-absent`).
   "8.L2419a/co-located-reader-refuses-a-pre-lock-grant",
@@ -179,6 +191,12 @@ export const DISPOSABLE_OBSERVATION_CASES: ReadonlySet<string> = new Set([
 export const MEASURED_COLOCATION_CASES: ReadonlySet<string> = new Set([
   "8.L2006b/rs-enforces-the-grant-context-from-the-answer",
   "8.3-17a/separated-reads-need-introspected-bindings",
+  "RS-3b/co-located-reads-use-a-local-equivalent",
+  "8.L1957a/rs-resolves-the-bearer-through-introspection-or-a-local-equivalent",
+  "RS-22/separated-date-window-uses-introspected-constraint",
+  "RS-22/separated-date-time-window-uses-introspected-constraint",
+  "RS-11/separated-grant-major-is-independent-of-request-contract",
+  "RS-30/separated-sparse-read-follows-frozen-introspected-floor",
   // RS-24a and RS-24b (separated-only) are closed in this case by the same measurement (suite resource-family-separated.ts).
   "RS-24a/separated-resources-route-and-enforce-instance-bindings",
   "7-1391-5/unknown-extension-does-not-change-core-read",

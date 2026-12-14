@@ -53,6 +53,9 @@ const DECLARATION = JSON.stringify({
       // declared date or date-time string property.
       schema: {
         properties: {
+          id: { type: "string" },
+          name: { type: "string" },
+          genres: { type: "array", items: { type: "string" } },
           source_updated_at: { type: "string", format: "date-time" },
         },
       },
