@@ -9,7 +9,7 @@
     "coreLine": 1220,
     "coreText": "The AS MUST perform that step within the authenticated owner's review interaction.",
     "sourceDraft": "n-consent2 draft 12-11 from product code at the packages tree of kit lane head (integration/pdpp-conformance-fixes)",
-    "reviewState": "draft; second read pending; narrowed after second read conf-disp-readC-1211. packages/core/src/pdpp-http/pdpp-auth.ts:1320-1328,1338-1389,1449-1483,1605-1651,1813-1891,3188-3203.",
+    "reviewState": "draft; second read pending; narrowed after second read conf-disp-readC-1211. packages/core/src/pdpp-http/pdpp-auth.ts:1320-1328,1338-1389,1449-1483,1605-1651,1813-1891,3188-3203. | 12-14 second read by an independent reader (Claude Sonnet, read-only, against PS 0c65c4bfc, run for the signing agent): AGREE-WITH-EDITS, edits applied. Citations corrected; the deny path's source-scope check is stated as running on eligible sessions only (it is skipped when the session is ineligible, pdpp-auth.ts:1846).",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -27,7 +27,7 @@
     "6.12-6"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "The owner-authenticated POST authorize route computes the four declaration and eligibility checks while opening the session; computation does not wait for the review page (packages/core/src/pdpp-http/pdpp-auth.ts:1320-1328,1338-1389). The authenticated review and approval routes can present the stored eligibility reason and apply their own scope or ceiling checks (packages/core/src/pdpp-http/pdpp-auth.ts:1449-1483,1605-1651,3188-3203). The deny path has its own credential and source-scope checks, but does not return the stored reason or run the review/approve instance-ceiling refusal; a completed denial returns the client access_denied outcome (packages/core/src/pdpp-http/pdpp-auth.ts:1813-1891).",
+  "statement": "The owner-authenticated POST authorize route computes the four declaration and eligibility checks while opening the session; computation does not wait for the review page (packages/core/src/pdpp-http/pdpp-auth.ts:1320-1328,1332-1391). The authenticated review and approval routes can present the stored eligibility reason and apply their own scope or ceiling checks (packages/core/src/pdpp-http/pdpp-auth.ts:1442-1485,1598-1653,3190-3205). The deny path has its own credential check, and a source-scope check on eligible sessions, but does not return the stored reason or run the review/approve instance-ceiling refusal; a completed denial returns the client access_denied outcome (packages/core/src/pdpp-http/pdpp-auth.ts:1814-1896).",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",
