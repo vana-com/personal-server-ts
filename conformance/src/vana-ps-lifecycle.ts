@@ -47,7 +47,7 @@ import { vanaDeclaredControls } from "./vana-ctlchan.ts";
 import { historyStorageMember } from "./vana-ps-history-devices.ts";
 import { vanaErasureEvidence } from "./vana-w3-tail2.ts";
 import { vanaOwnerHistory } from "./vana-w5-hist.ts";
-import { requireAccountScreen } from "./vana-account-screens.ts";
+import { ACCOUNT_DECOMMISSION_PATH, accountDecommissionReply } from "./vana-account-screens.ts";
 import { runProseReadings } from "./vana-ps-readings.ts";
 import { wholeStoreBackup, wholeStoreCopies } from "./vana-ps-whole-store.ts";
 import { inspectStoredCredentials, type StoredCredentialInspection } from "./vana-ps-token-storage.ts";
@@ -702,6 +702,30 @@ function fixtureFor(
     return { status: response.status, body: response.json, ...(response.evidence && { request: response.evidence.request }) };
   };
 
+  /** Account entry only: the decommission review through Account's screen and route; undefined in the default setup. */
+  const accountDecommission = (): { url: string; read: () => Promise<PdppResponse> } | undefined => {
+    if (!inAccountEntry()) return undefined;
+    const accountOrigin = (globalThis.process.env.PDPP_VANA_ACCOUNT_URL ?? "").replace(/\/$/u, "");
+    return {
+      url: `${accountOrigin}${ACCOUNT_DECOMMISSION_PATH}`,
+      read: () => {
+        const sessionCookie = globalThis.process.env.PDPP_VANA_ACCOUNT_SESSION;
+        if (!(accountOrigin && sessionCookie)) {
+          throw stop.control("account-entry.owner-page", "Vana Account's origin and the owner's session to read the decommission review");
+        }
+        return accountDecommissionReply({
+          accountOrigin,
+          sessionCookie,
+          page: ownerPageFor(process.baseUrl),
+          sourceId: process.sourceId,
+          personalServerOrigin: new URL(process.baseUrl).origin,
+          served: () => ownerGet("/pdpp/v1/owner/decommission"),
+          ownerToken: ownerBearer,
+        });
+      },
+    };
+  };
+
   /** One grant's row of the owner's review, read from the routes the owner's own app reads. */
   const ownerRows = async (
     action: "disconnect" | "narrow" | "erasure",
@@ -777,8 +801,10 @@ function fixtureFor(
 
   /** The decommission review: each grant's disposition stage and the warning for an undelivered deletion. */
   const decommissionRows = async (grantIds: readonly string[]): Promise<LifecycleOwnerView["grants"]> => {
-    requireAccountScreen("decommission");
-    const view = answered("ownerReview", await ownerGet("/pdpp/v1/owner/decommission"));
+    // Account entry: the owner reads the review on Account's screen, so the rows are Account's reply, read after the page
+    // was found to show what the server holds (vana-account-screens.ts).
+    const accountView = accountDecommission();
+    const view = answered("ownerReview", accountView ? await accountView.read() : await ownerGet("/pdpp/v1/owner/decommission"));
     return list(object(view.json).grants).flatMap((row) => {
       const grantId = row.grant_id;
       if (typeof grantId !== "string" || !grantIds.includes(grantId)) return [];
@@ -1253,6 +1279,7 @@ function fixtureFor(
     introspect: async (token) => await adapter.coLocatedIntrospect(token),
     ownerGet,
     ownerPost,
+    ...(accountDecommission() && { accountDecommission: accountDecommission() as NonNullable<ReturnType<typeof accountDecommission>> }),
   });
   const programmatic = vanaProgrammaticEndingHistory({
     baseUrl: process.baseUrl,
