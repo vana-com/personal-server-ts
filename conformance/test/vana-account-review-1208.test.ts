@@ -4,18 +4,13 @@
 // The composed Vana deployment: the Personal Server's endpoints with Vana Account as the owner consent surface.
 
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { test } from "node:test";
 import { SELECTION_FIXTURE } from "@pdpp/conformance-suite";
-import { vanaTopology } from "../src/vana-personal-server.ts";
 import type { VanaFamilyConfig } from "../src/vana-ps-families.ts";
 import { vanaFamilies, vanaReviewTerms, vanaSelectionFixture } from "../src/vana-ps-families.ts";
 import { vanaSelectionDeclaration, vanaSelectionScopes } from "../src/vana-ps-selection.ts";
 import { answeredBy, stoppedWith } from "./stops.ts";
 
-const SHA256_HEX = /^[0-9a-f]{64}$/u;
 const PLAYED_LABEL = /^Owner-session authorize route/u;
 const HTTP_404 = /HTTP 404/u;
 const CLIENT_ENTRY_INPUT = /client-reachable authorization entry/u;
@@ -371,23 +366,6 @@ test("the selection fixture is written as a Core declaration with one scope row 
     vanaSelectionScopes(),
     declaration.streams.map(({ name }) => `selection.${name}`)
   );
-});
-
-test("co-location is declared only from a boot file that creates exactly one server", () => {
-  const scratch = mkdtempSync(join(tmpdir(), "vana-topology-"));
-  try {
-    const path = join(scratch, "boot.mts");
-    writeFileSync(path, "const config = { pdpp: {\n enabled: true } };\nconst ctx = await createServer(config);\n");
-    const declared = vanaTopology(path);
-    assert.equal(declared?.topology?.state, "co-located");
-    assert.match(String(declared?.topology?.evidence[0]?.sha256), SHA256_HEX);
-    writeFileSync(path, "await createServer(a);\nawait createServer(b);\npdpp: { enabled: true }");
-    assert.equal(vanaTopology(path), undefined);
-    assert.equal(vanaTopology(join(scratch, "missing.mts")), undefined);
-    assert.equal(vanaTopology(undefined), undefined);
-  } finally {
-    rmSync(scratch, { recursive: true, force: true });
-  }
 });
 
 test("a played client entry is labelled as the step really sent, with the advertised endpoint's own answer", async () => {

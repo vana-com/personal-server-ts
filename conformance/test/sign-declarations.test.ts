@@ -333,7 +333,9 @@ describe("the generator", () => {
     for (const name of slots) {
       const slot = JSON.parse(readFileSync(path.join(committed, name), "utf8"));
       assert.equal(name, `${slot.feature}.json`);
-      assert.equal(slot.answer, `Vana's Personal Server does not offer ${slot.feature} on this deployment`);
+      // The sentence the generator writes; a slot may add a qualifying clause after it (a scope the signer must read).
+      const sentence = `Vana's Personal Server does not offer ${slot.feature} on this deployment`;
+      assert.ok(slot.answer === sentence || slot.answer.startsWith(`${sentence}: `), `${name}: answer ${slot.answer}`);
       // A slot is ready to sign, or blocked: kit d78f91e62 sealed packages.json blocked because the run's evidence does
       // not establish the feature's absence (test/packages-declaration-draft.test.ts holds that slot). The signer
       // counts a blocked slot as not ready and signs nothing for it.

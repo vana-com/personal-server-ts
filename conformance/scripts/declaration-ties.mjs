@@ -20,15 +20,22 @@
  */
 export const FEATURE_ITEMS = {
   "blob-range": ["core-2370: if range requests are supported"],
-  expansions: ["owner-current-capability-expansion"],
+  // No "expansions" entry: owner tokens are served declared expansions (packages/core/src/api/pdpp-record-query.ts:57-61,
+  // pdpp-records-list.ts:523-535), so no declaration may close the owner-expansion records; they are measured.
   "evidence-profiles": ["record-evidence"],
   "extension-profiles": [],
   freshness: ["freshness", "freshness-metadata", "core-2040: when the resource server attaches `freshness` to a client-token response"],
   "history-compaction": ["core-1829: It MAY compact resolved history to minimal terminal records"],
   "identifier-election": ["core-1433: only when the owner explicitly chooses to disclose it to that client"],
-  "introspection-cache": ["core-1819: A resource server MAY authorize a read using an introspection result cached under Section 8"],
+  "introspection-cache": [
+    "core-1819: A resource server MAY authorize a read using an introspection result cached under Section 8",
+    "core-2686: the RS retains a positive introspection result computed before revocation, still within its original cache lifetime and applicable read deadline",
+  ],
   "live-passthrough": ["core-231: when the personal server does not hold a copy and reads from the platform to fulfill a downstream request"],
   "multiple-http-contracts": ["multiple-http-contracts"],
+  // The suite gives exact and range owner filters one item, so this entry cannot tell them apart. The declaration may list only
+  // tests about exact filters: the owner's stream metadata advertises `query.range_filters` (pdpp-records.ts:1498) and the owner
+  // parser refuses them (pdpp-record-query.ts:35-67), so 8.L2241a, 8.L2241b and RS-22d are measured, never declared.
   "owner-filter": ["owner-current-capability-filters"],
   "owner-proposed-terms": [],
   "processing-permissions": [
@@ -50,12 +57,21 @@ export const FEATURE_ITEMS = {
   "rate-limit": ["core-2431: Too many requests"],
   "representative-approval": [
     "representative-approval",
+    "core-1216: For representative approval",
     "core-1390: when representatives approved on the subject's behalf",
     "core-1443: An authorization server that issues a grant with `grantors`",
     "core-1446: before showing a prospective grantor any subject-specific information or accepting their approval",
     "core-1446: when verification fails",
   ],
-  "separated-topology": ["core-1991: For separated AS/RS deployments", "core-2014: A separated RS"],
+  "security-ending": ["security-ending", "core-1572: The AS ends a grant that the owner did not ask to end"],
+  "self-contained-jwt": ["core-2018: Self-contained JWTs (e.g., signed JWTs) are allowed as an optimization"],
+  "separated-topology": [
+    "core-1991: For separated AS/RS deployments",
+    "core-2006: The separated RS MUST enforce only from that response",
+    "core-2014: A separated RS",
+    "core-2603: In a separated deployment",
+    "core-2686: a positive introspection response computed before revocation reaches the RS more than 60 seconds after the RS sent the request",
+  ],
   "signed-blob-redirect": ["signed-url-blob-delivery"],
   "standing-recipient-terms": [],
   "sync-checkpoint-retention": [],
