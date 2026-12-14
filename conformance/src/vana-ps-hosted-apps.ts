@@ -16,6 +16,8 @@
 // The one exception is the pair of dedicated expiry clients (`expiryFixture`, `lifecycle_expiry`): they stay registered
 // with a short lifetime, because a case whose subject is a grant's expiry cannot be made with an app that never has
 // one. Those cases say so in the report; they are not a statement about what a hosted app is given.
+// The same holds for the registered `CLIENT_ID` (kept, with its lifetime): it is offered to the cases whose subject is the
+// expiry the product assigns as the second configuration (`lifetimeClientId` in vana-ps-families.ts), and only they use it.
 
 import type { DocumentHost } from "./vana-ps-hosted-identity.ts";
 import { openSharedDocumentHostNow } from "./vana-ps-doc-host.ts";

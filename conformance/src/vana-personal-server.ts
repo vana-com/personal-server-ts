@@ -195,6 +195,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
         }
       : {}),
     ...(hostedClients ? { hostedClients } : {}),
+    ...(apps ? { lifetimeClientId: registered.clientId } : {}),
     ...(readSelectionDeclaration ? { readSelectionDeclaration } : {}),
     ...(typeof otherClientId === "string" && otherClientId ? { otherClientId } : {}),
     ...(typeof otherRedirectUri === "string" && otherRedirectUri ? { otherRedirectUri } : {}),

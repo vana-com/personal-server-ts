@@ -692,11 +692,12 @@ const IDENTITY_REGISTERED_NAME = "$IDENTITY_REGISTERED_NAME";
 const MAIN_GRANT_LIFETIME_SECONDS = $MAIN_GRANT_LIFETIME_SECONDS;
 // Account entry with the machine's document host: the main server's cases act as apps identified by a client document,
 // as real apps are (src/vana-ps-hosted-apps.ts). Production registers no app, so this server then registers none of
-// the kit's ordinary ones: no grant lifetime on the main app, no second app. CLIENT_ID stays registered, without a
-// lifetime, for the seed step below (the owner's own authorize call that reads the instance handle); no case acts as
-// it. The two dedicated expiry clients stay registered: a real app is never given a grant lifetime, so a case whose
-// subject is the grant's expiry has no hosted-app form and keeps its fixture (vana-ps-hosted-apps.ts says which).
-// A disposable server is not changed here. PDPP_VANA_APPS=registered keeps every registered app.
+// the kit's ordinary ones: no grant lifetime on the main app, no second app. Grant lifetime is a product feature that
+// Vana's deployment leaves off, so it is measured in a second configuration: CLIENT_ID stays registered WITH its
+// lifetime and is offered to the cases whose subject is the expiry the product assigns (suite `lifetimeClient`,
+// `withGrantLifetime`), and the two dedicated expiry clients stay registered too. It is also the seed step's client
+// (the owner's own authorize call that reads the instance handle). A disposable server is not changed here.
+// PDPP_VANA_APPS=registered keeps every registered app.
 const HOSTED_APPS = !clockState && ACCOUNT_ENTRY_ORIGIN !== null && Boolean(process.env.PDPP_VANA_CLIENT_DOCUMENT_TUNNEL) && process.env.PDPP_VANA_APPS !== "registered";
 // One scope row per declared stream: declaration trust is derived from what the
 // server actually serves, so a declaration is refused without a matching row.
@@ -1155,7 +1156,7 @@ const config = ServerConfigSchema.parse({
       // client below, for the reason recorded there.
       ...(HOSTED_APPS
         ? [
-            { clientId: CLIENT_ID, redirectUris: [REDIRECT] },
+            { clientId: CLIENT_ID, redirectUris: [REDIRECT], grantLifetimeSeconds: MAIN_GRANT_LIFETIME_SECONDS },
             { clientId: EXPIRY_CLIENT_ID, redirectUris: [REDIRECT], grantLifetimeSeconds: EXPIRY_GRANT_LIFETIME_SECONDS },
             {
               clientId: LIFECYCLE_EXPIRY_CLIENT_ID,
