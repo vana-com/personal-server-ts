@@ -722,6 +722,56 @@ export function inputValue(instant: string, type: string): string | null {
     : `${date}T${two(parsed.getUTCHours())}:${two(parsed.getUTCMinutes())}:${two(parsed.getUTCSeconds())}.${String(parsed.getUTCMilliseconds()).padStart(3, "0")}`;
 }
 
+/** What a case reads on one of Account's own screens: elements are found by their `data-testid`; text is the visible text. */
+export interface ScreenPage {
+  bodyText(): Promise<string>;
+  checked(testId: string): Promise<boolean | null>;
+  click(testId: string): Promise<void>;
+  count(testId: string): Promise<number>;
+  fill(testId: string, value: string): Promise<void>;
+  /** Every element whose test id starts with `prefix`, in page order, with its test id and normalised text. */
+  prefixed(prefix: string): Promise<readonly { id: string; text: string }[]>;
+  text(testId: string): Promise<string | null>;
+  /** True once an element with this test id is on the page, false when `ms` pass first. */
+  waitFor(testId: string, ms: number): Promise<boolean>;
+  readonly url: string;
+}
+
+function screenOf(page: Page, url: string): ScreenPage {
+  const selector = (testId: string) => `[data-testid="${testId}"]`;
+  return {
+    url,
+    bodyText: () => page.evaluate(() => (document.body.innerText ?? "").replace(/[ \t]+/gu, " ").trim(), null),
+    checked: (testId) =>
+      page.evaluate((id: string) => {
+        const element = document.querySelector(`[data-testid="${id}"]`);
+        return element ? Boolean((element as { checked?: boolean }).checked) : null;
+      }, testId),
+    click: (testId) => page.locator(selector(testId)).first().click({ timeout: 30_000 }),
+    count: (testId) => page.locator(selector(testId)).count(),
+    fill: (testId, value) => page.locator(selector(testId)).first().fill(value, { timeout: 30_000 }),
+    prefixed: (prefix) =>
+      page.evaluate(
+        (start: string) =>
+          [...document.querySelectorAll(`[data-testid^="${start}"]`)].map((element: Element) => ({
+            id: element.getAttribute("data-testid") ?? "",
+            text: (element.textContent ?? "").replace(/\s+/gu, " ").trim(),
+          })),
+        prefix
+      ),
+    text: (testId) =>
+      page.evaluate((id: string) => {
+        const element = document.querySelector(`[data-testid="${id}"]`);
+        return element ? (element.textContent ?? "").replace(/\s+/gu, " ").trim() : null;
+      }, testId),
+    waitFor: (testId, ms) =>
+      page.waitForSelector(selector(testId), { timeout: ms }).then(
+        () => true,
+        () => false
+      ),
+  };
+}
+
 export class OwnerPage {
   readonly #config: PageOwnerConfig;
   readonly #pageOrigin: string;
@@ -851,6 +901,54 @@ export class OwnerPage {
   /** The Personal Server this page's Account resolves for the owner (the origin the page reaches). */
   get personalServerOrigin(): string {
     return new URL(this.#config.personalServerOrigin).origin;
+  }
+
+  /** Make this page's server the owner's server at the Gateway fake, as opening a request does. */
+  async select(): Promise<void> {
+    await this.#config.select?.();
+  }
+
+  /**
+   * Open one of Account's own screens (not an authorization request) as the owner, in the same headless browser and
+   * with the same session, wallet signer and network limits as the review pages, and run `read` on it. With an artifact
+   * directory the page's screenshot and visible text are written there under `artifact`, after `read` returns.
+   */
+  async readScreen<T>(path: string, read: (screen: ScreenPage) => Promise<T>, artifact?: string): Promise<T> {
+    await this.select();
+    this.#browser ??= this.#start();
+    const { browser, account } = await this.#browser;
+    const context = await browser.newContext({ viewport: { width: 1000, height: 1800 } });
+    try {
+      const accountOrigin = new URL(this.#config.accountOrigin).origin;
+      const pageOrigin = new URL(this.#pageOrigin).origin;
+      const psOrigin = new URL(this.#config.personalServerOrigin).origin;
+      const passThrough = new Set((await this.#config.passThroughOrigins?.()) ?? []);
+      await context.addCookies([{ name: "vana_account_session", value: this.#config.sessionCookie, url: this.#pageOrigin }]);
+      await context.addInitScript("window.__name = window.__name || ((target) => target);");
+      await context.addInitScript("Object.defineProperty(Navigator.prototype, 'languages', { configurable: true, get: () => [] });");
+      await context.exposeFunction("__vanaSignOwner", (message: string) => account.signMessage({ message }));
+      await context.addInitScript((address: string) => {
+        const w = window as unknown as { __accountE2eOwnerSigner: unknown; __vanaSignOwner: (m: string) => Promise<string> };
+        w.__accountE2eOwnerSigner = { address, signMessage: (message: string) => w.__vanaSignOwner(message) };
+      }, account.address);
+      await context.route("**/*", (route) => {
+        const origin = new URL(route.request().url()).origin;
+        return [pageOrigin, accountOrigin, psOrigin].includes(origin) || passThrough.has(origin) ? route.continue() : route.abort();
+      });
+      const page = await context.newPage();
+      await page.goto(`${this.#pageOrigin}${path}`, { timeout: 120_000, waitUntil: "domcontentloaded" });
+      const screen = screenOf(page, `${this.#pageOrigin}${path}`);
+      const result = await read(screen);
+      if (artifact && this.#config.artifactDir) {
+        mkdirSync(this.#config.artifactDir, { recursive: true });
+        const base = join(this.#config.artifactDir, artifact.replace(/[^A-Za-z0-9.]+/gu, "-"));
+        writeFileSync(`${base}.txt`, await screen.bodyText());
+        await page.screenshot({ fullPage: true, path: `${base}.png` });
+      }
+      return result;
+    } finally {
+      await context.close().catch(() => undefined);
+    }
   }
 
   /**
