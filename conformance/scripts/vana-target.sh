@@ -690,6 +690,14 @@ const IDENTITY_NAMED_CLIENT_ID = "$IDENTITY_NAMED_CLIENT_ID";
 const IDENTITY_APPROVED_CLIENT_ID = "$IDENTITY_APPROVED_CLIENT_ID";
 const IDENTITY_REGISTERED_NAME = "$IDENTITY_REGISTERED_NAME";
 const MAIN_GRANT_LIFETIME_SECONDS = $MAIN_GRANT_LIFETIME_SECONDS;
+// Account entry with the machine's document host: the main server's cases act as apps identified by a client document,
+// as real apps are (src/vana-ps-hosted-apps.ts). Production registers no app, so this server then registers none of
+// the kit's ordinary ones: no grant lifetime on the main app, no second app. CLIENT_ID stays registered, without a
+// lifetime, for the seed step below (the owner's own authorize call that reads the instance handle); no case acts as
+// it. The two dedicated expiry clients stay registered: a real app is never given a grant lifetime, so a case whose
+// subject is the grant's expiry has no hosted-app form and keeps its fixture (vana-ps-hosted-apps.ts says which).
+// A disposable server is not changed here. PDPP_VANA_APPS=registered keeps every registered app.
+const HOSTED_APPS = !clockState && ACCOUNT_ENTRY_ORIGIN !== null && Boolean(process.env.PDPP_VANA_CLIENT_DOCUMENT_TUNNEL) && process.env.PDPP_VANA_APPS !== "registered";
 // One scope row per declared stream: declaration trust is derived from what the
 // server actually serves, so a declaration is refused without a matching row.
 // The third row is the AS-16 declaration cases' connector. This server derives
@@ -1144,18 +1152,30 @@ const config = ServerConfigSchema.parse({
       // ordinary grant to still work partway through still gets one. The SHORT
       // lifetime that AS-8's expiry oracle needs stays on its own dedicated
       // client below, for the reason recorded there.
-      { clientId: CLIENT_ID, redirectUris: [REDIRECT], grantLifetimeSeconds: MAIN_GRANT_LIFETIME_SECONDS },
-      { clientId: OTHER_CLIENT_ID, redirectUris: [REDIRECT, OTHER_REDIRECT], grantLifetimeSeconds: MAIN_GRANT_LIFETIME_SECONDS },
-      {
-        clientId: EXPIRY_CLIENT_ID,
-        redirectUris: [REDIRECT],
-        grantLifetimeSeconds: EXPIRY_GRANT_LIFETIME_SECONDS,
-      },
-      {
-        clientId: LIFECYCLE_EXPIRY_CLIENT_ID,
-        redirectUris: [REDIRECT],
-        grantLifetimeSeconds: LIFECYCLE_EXPIRY_GRANT_LIFETIME_SECONDS,
-      },
+      ...(HOSTED_APPS
+        ? [
+            { clientId: CLIENT_ID, redirectUris: [REDIRECT] },
+            { clientId: EXPIRY_CLIENT_ID, redirectUris: [REDIRECT], grantLifetimeSeconds: EXPIRY_GRANT_LIFETIME_SECONDS },
+            {
+              clientId: LIFECYCLE_EXPIRY_CLIENT_ID,
+              redirectUris: [REDIRECT],
+              grantLifetimeSeconds: LIFECYCLE_EXPIRY_GRANT_LIFETIME_SECONDS,
+            },
+          ]
+        : [
+            { clientId: CLIENT_ID, redirectUris: [REDIRECT], grantLifetimeSeconds: MAIN_GRANT_LIFETIME_SECONDS },
+            { clientId: OTHER_CLIENT_ID, redirectUris: [REDIRECT, OTHER_REDIRECT], grantLifetimeSeconds: MAIN_GRANT_LIFETIME_SECONDS },
+            {
+              clientId: EXPIRY_CLIENT_ID,
+              redirectUris: [REDIRECT],
+              grantLifetimeSeconds: EXPIRY_GRANT_LIFETIME_SECONDS,
+            },
+            {
+              clientId: LIFECYCLE_EXPIRY_CLIENT_ID,
+              redirectUris: [REDIRECT],
+              grantLifetimeSeconds: LIFECYCLE_EXPIRY_GRANT_LIFETIME_SECONDS,
+            },
+          ]),
       // The requester-identity states (see IDENTITY_NAMED_CLIENT_ID above). Same lifetime as the main client.
       { clientId: IDENTITY_NAMED_CLIENT_ID, redirectUris: [REDIRECT], client_name: IDENTITY_REGISTERED_NAME, grantLifetimeSeconds: MAIN_GRANT_LIFETIME_SECONDS },
       { clientId: IDENTITY_APPROVED_CLIENT_ID, redirectUris: [REDIRECT], client_name: IDENTITY_REGISTERED_NAME, app_approved: true, grantLifetimeSeconds: MAIN_GRANT_LIFETIME_SECONDS },
