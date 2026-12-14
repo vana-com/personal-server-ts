@@ -36,6 +36,7 @@ import {
   stop,
 } from "@pdpp/conformance-suite";
 import { submitDeclarationDocumentTo } from "./vana-s-held6.ts";
+import { grantThroughAccount, inAccountEntry } from "./vana-account-routes.ts";
 import { vanaStreamWithdrawal, vanaTimeRevision } from "./vana-ps-decl-ops.ts";
 import { type DisposableResources, mintNarrowOwner, WRVA_EQUIVALENT_VIEW } from "./vana-wrva.ts";
 import { W4_OWNER_VIEW, vanaViewRevision, w4OwnerViews } from "./vana-w4-build-a.ts";
@@ -460,6 +461,15 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
 
   /** The one instance handle the server's review publishes for the source. */
   const learnInstance = async (bearer: string): Promise<string> => {
+    if (inAccountEntry()) {
+      // In Account entry the kit opens no owner session of its own, not even one left undecided to read a handle from: the
+      // owner's connection list names the connection the server registered at boot.
+      const listed = await listedFirst(bearer);
+      if (listed === null) {
+        throw stop.fixture("owner-connection-list", "The owner's connection list naming the source's own connection (Account entry opens no session to read it from)");
+      }
+      return listed;
+    }
     const { primary } = DEFAULT_NAMES.streams;
     const session = await authorize([{ name: primary, fields: ["id"] }], bearer);
     const reviewed = await review(session.sessionId, bearer);
@@ -828,6 +838,48 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
   ): Promise<ResourceGrant> => {
     const bearer = need(owner, "An owner bearer");
     const streams = requestedStreams(selections);
+    if (inAccountEntry()) {
+      // The app pushes this request to Account, the owner approves on Account's page, and the app redeems the code.
+      const issuedByAccount = await grantThroughAccount(
+        base,
+        http,
+        {
+          client_id: config.clientId,
+          redirect_uri: config.redirectUri,
+          code_challenge: await s256(PKCE_VERIFIER),
+          code_challenge_method: "S256",
+          client_display: { name: "pdpp-conformance-suite" },
+          authorization_details: [
+            {
+              type: DATA_ACCESS_TYPE,
+              source: { id: sourceId },
+              purpose_code: config.purposeCode,
+              access_mode: "continuous",
+              ...(selectionPreset === undefined ? { streams } : { selection_preset: selectionPreset }),
+            },
+          ],
+        },
+        PKCE_VERIFIER,
+        "resources grant"
+      );
+      const issued: Issued = { token: issuedByAccount.token, response: issuedByAccount.response, status: issuedByAccount.status };
+      const grantedId =
+        issuedByAccount.grantId ??
+        (Array.isArray(issued.response.authorization_details) ? issued.response.authorization_details.map(object) : [])
+          .map(({ grant }) => object(grant).grant_id)
+          .find((id): id is string => typeof id === "string");
+      if (grantedId === undefined) {
+        throw new ProductAnswer("authorization.exchange", { status: issued.status, request: { method: "POST", url: `${base}/pdpp/v1/token` } });
+      }
+      const handles = await servedHandles(issued.token, issued);
+      const frozen = issuedGrantOf(issued.response, grantedId);
+      return {
+        grantId: grantedId,
+        token: issued.token,
+        ...(frozen === undefined ? {} : { issuedGrant: frozen }),
+        ...(Object.keys(handles).length > 0 ? { handles } : {}),
+      };
+    }
     const session = await authorize(streams, bearer, selectionPreset);
     const reviewResult = await review(session.sessionId, bearer);
     const reviewed = reviewResult.artifact;

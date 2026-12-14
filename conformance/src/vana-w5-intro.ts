@@ -18,6 +18,7 @@ import { VANA_OPERATOR_CONNECTOR, VANA_OPERATOR_SOURCE_ID } from "./vana-ps-oper
 import { mintOwnerToken } from "./vana-ps-owner.ts";
 import type { VanaSeedKit } from "./vana-ps-seed-fixtures.ts";
 import { VANA_SEED_SOURCE_ID, VANA_SEED_STREAM } from "./vana-ps-seed-fixtures.ts";
+import { refuseKitOwnerSession } from "./vana-account-routes.ts";
 
 type Fetch = typeof fetch;
 type Json = Record<string, unknown>;
@@ -127,6 +128,7 @@ export function vanaW5IntroFixture(config: VanaW5IntroConfig, seed: VanaSeedKit,
    * the stored instance from the connection the owner registered. The handle is the one the client's token response lists.
    */
   const issue = async (target: Target, clientId: string, internalSubject: string | undefined): Promise<Issued> => {
+    refuseKitOwnerSession("a client grant read with the declaration version from the owner's review");
     const authorizeRequest = { method: "POST", url: `${base}/pdpp/v1/authorize` };
     const submitted = await adapterStep(
       "authorization.submit",
