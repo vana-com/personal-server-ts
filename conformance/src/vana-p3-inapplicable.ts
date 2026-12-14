@@ -304,7 +304,7 @@ export const vanaP3Inapplicable: readonly DeclaredInapplicability[] = [
   ),
   // history compaction (row 119)
   ROW("7.23-36b", 1829, "It MAY compact resolved history to minimal terminal records", NO_HISTORY_COMPACTION),
-  ROW("7.23-37", 1829, "It MAY compact resolved history to minimal terminal records", NO_HISTORY_COMPACTION),
+  // 7.23-37 is not a static not-applicable row (12-14): the suite case AS-44/terminal-record-omits-deleted-source-value observes a partial pass of it, and a declaration settles only what no case observed (suite bd4beda495). It closes by the signed statement in statements/slots/7.23-37.json.
   ROW("RS-25b", 2604, "When it attaches `freshness`", NO_FRESHNESS_ATTACHED),
   ROW("RS-25c", 2604, "When it attaches `freshness`", NO_FRESHNESS_ATTACHED),
   // security ending by the AS (7.15-4; 7.15-4b is decided by its own case, which observes no security ending; P7-1..3 are unconditional, so the suite refuses a declaration for them)
