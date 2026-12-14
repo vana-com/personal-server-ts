@@ -848,6 +848,33 @@ export class OwnerPage {
     return this.#openAt(parameters, pushed.body, requestUri, choice, returnToApp, lockedIsOutcome, routeWhenNotOffered);
   }
 
+  /**
+   * The app's request pushed to Account, and what Account answers a browser that holds no owner session when it opens the
+   * request's page. That answer is Account's own (no cookie is sent and redirects are not followed); the page is never
+   * driven, so no review is read.
+   */
+  async visitSignedOut(parameters: Json): Promise<
+    | { readonly kind: "visited"; readonly status: number; readonly location: string | null; readonly url: string }
+    | { readonly kind: "unreachable"; readonly reason: string; readonly pushRefusal?: { readonly status: number; readonly errorCode?: string } }
+  > {
+    const pushed = pushedRequestFrom(parameters);
+    if (!pushed.ok) return { kind: "unreachable", reason: pushed.reason };
+    const par = await this.#push(pushed.body);
+    const requestUri = par.body.request_uri;
+    if (par.status !== 201 || typeof requestUri !== "string") {
+      return {
+        kind: "unreachable",
+        reason: `Account's pushed authorization request route answered ${par.status}: ${JSON.stringify(par.body).slice(0, 200)}`,
+        ...(par.status >= 400 && par.status < 500
+          ? { pushRefusal: { status: par.status, ...(typeof par.body.error === "string" ? { errorCode: par.body.error } : {}) } }
+          : {}),
+      };
+    }
+    const url = `${this.#pageOrigin}/pdpp/authorize?client_id=${encodeURIComponent(String(pushed.body.client_id))}&request_uri=${encodeURIComponent(requestUri)}`;
+    const response = await fetch(url, { redirect: "manual" });
+    return { kind: "visited", status: response.status, location: response.headers.get("location"), url };
+  }
+
   /** The Personal Server this page's Account resolves for the owner (the origin the page reaches). */
   get personalServerOrigin(): string {
     return new URL(this.#config.personalServerOrigin).origin;

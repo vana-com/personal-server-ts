@@ -493,6 +493,143 @@ function fixtureFor(
       }).toString(),
     });
 
+  /** What the recovery cases read after an approval: the approving client redeems the code, a second approval is redeemed by another client. */
+  const afterRecoveryApproval = async (
+    code: string,
+    answer: { readonly status: number; readonly body: unknown; readonly request: CapturedRequest },
+    details: readonly Readonly<Record<string, unknown>>[]
+  ) => {
+    // The server keeps one stored row as both the approval artifact and the retained consent evidence: the
+    // approval inserts it (packages/core/src/pdpp/lifecycle.ts, approveRecovery) and its only reader is the code
+    // redemption (packages/core/src/pdpp/lifecycle-store.ts, consumeRecoveryCode). So that row is observed from
+    // outside through the token route, and there is no second, independent retained capture.
+    // (a) The approving client redeems the code; the token response names the stored grant set.
+    const redeemed = await redeemCode(code, process.clientId);
+    const element = list(object(redeemed.json).authorization_details).find(
+      (entry) => entry.type === LIFECYCLE_RECOVERY_TYPE
+    );
+    const grantIds = Array.isArray(element?.grant_ids) && element.grant_ids.every((id) => typeof id === "string")
+      ? (element.grant_ids as string[])
+      : undefined;
+    // (b) A fresh code from a second approval of the same request, redeemed as another registered public client
+    // with the same redirect URI and verifier. A fresh code because a redemption with the wrong client also
+    // uses the code up (consumeRecoveryCode marks it redeemed before it compares the client), so a refusal of
+    // the code the approving client already redeemed would show single use, not the client binding.
+    const second = await approvedCode(details, process.clientId);
+    const foreign = "code" in second ? await redeemCode(second.code, LIFECYCLE_EXPIRY_CLIENT_ID) : undefined;
+    return {
+      ...answer,
+      oneStoredRow: true as const,
+      redemption: { status: redeemed.status, body: redeemed.json, request: sentRequest(process.baseUrl, "/pdpp/v1/token", redeemed) },
+      ...(redeemed.status === 200 && grantIds && { approved: { clientId: process.clientId, grantIds } }),
+      ...(foreign && {
+        foreignRedemption: {
+          clientId: LIFECYCLE_EXPIRY_CLIENT_ID,
+          status: foreign.status,
+          body: foreign.json,
+          request: sentRequest(process.baseUrl, "/pdpp/v1/token", foreign),
+        },
+      }),
+  };
+  };
+
+  // The grants a recovery review lists, as the recovery cases read them.
+  const recoveryRows = (recovery: Readonly<Record<string, unknown>>) =>
+    list(recovery.grants).flatMap((grant) => {
+      const client = object(grant.client).client_id;
+      return typeof grant.grant_id === "string" && typeof client === "string" && typeof grant.source_id === "string" &&
+        typeof grant.issued_at === "string"
+        ? [{
+            grantId: grant.grant_id,
+            clientId: client,
+            sourceId: grant.source_id,
+            purpose: String(grant.purpose_description ?? grant.purpose_code),
+            issuedAt: grant.issued_at,
+          }]
+        : [];
+    });
+
+  // Account entry: the app pushes the recovery request to Account and the owner reviews and approves it on Account's page.
+  // What the app learns is Account's: its pushed-request answer, the page's review, and the callback the page sends the
+  // browser to. A request Account never takes up, or a signed-out owner (Account's page is the owner's sign-in), is "not run".
+  const stageAtAccount = async (
+    ownerId: string | null,
+    details: readonly Readonly<Record<string, unknown>>[]
+  ) => {
+    if (ownerId !== null) bindLabel("owner", ownerId);
+    const page = ownerPageFor(process.baseUrl);
+    if (!page) throw stop.control("account-entry.owner-page", `Vana Account's owner page in front of the separate server (${process.baseUrl})`);
+    const accountBase = accountOrigin ?? "";
+    const pushed = { method: "POST", url: `${accountBase}/api/pdpp/par`, headerNames: ["content-type"] } as const;
+    const parameters = {
+      client_id: process.clientId,
+      redirect_uri: process.redirectUri,
+      code_challenge: PKCE_CHALLENGE,
+      code_challenge_method: "S256",
+      client_display: { name: "pdpp-conformance-suite" },
+      authorization_details: details,
+      state: "vana-recovery-state",
+    };
+    if (ownerId === null) {
+      // No owner session: a browser without Account's session cookie opens the pushed request. Account's own answer to that
+      // visit is the staged answer; no review is read and none can be approved.
+      const visit = await page.visitSignedOut(parameters);
+      if (visit.kind === "visited")
+        return {
+          status: visit.status,
+          body: visit.location ? { location: visit.location } : undefined,
+          request: { method: "GET", url: visit.url, headerNames: [] } as const,
+        };
+      if (visit.pushRefusal)
+        return { status: visit.pushRefusal.status, body: visit.pushRefusal.errorCode ? { error: visit.pushRefusal.errorCode } : undefined, request: pushed };
+      throw stop.control("account-entry.grant", `Account did not take the recovery request up (${visit.reason})`);
+    }
+    const opened = await page.open(parameters, undefined, true);
+    if (opened.kind !== "review") {
+      if (opened.pushRefusal) {
+        const { status, errorCode } = opened.pushRefusal;
+        return { status, body: errorCode ? { error: errorCode } : undefined, request: pushed };
+      }
+      if (opened.returned) {
+        const error = new URL(opened.returned).searchParams.get("error");
+        return {
+          status: 302,
+          body: error ? { error } : undefined,
+          request: { method: "GET", url: opened.returned, headerNames: [] } as const,
+        };
+      }
+      throw stop.control("account-entry.grant", `Account did not take the recovery request up (${opened.reason})`);
+    }
+    const { review } = opened;
+    const recovery = object(object(review.envelope).recovery);
+    const base = { status: 201, body: undefined, request: pushed };
+    return {
+      ...base,
+      review: {
+        grants: recoveryRows(recovery),
+        exchange: {
+          request: { method: "GET", url: `${accountBase}/api/pdpp-recovery/${encodeURIComponent(review.session)}/review`, headerNames: [] } as const,
+          status: 200,
+          body: review.envelope,
+        },
+        ...recoveryProse(recovery.statement),
+      },
+      approve: async () => {
+        const decision = await review.decide("approve");
+        if (decision.kind !== "redirect")
+          return {
+            status: decision.kind === "answered" ? decision.status : 0,
+            body: decision.kind === "answered" ? decision.body : undefined,
+            request: pushed,
+          };
+        const code = new URL(decision.location).searchParams.get("code");
+        const answer = { status: 200, body: { redirect: decision.location }, request: { method: "GET", url: decision.location, headerNames: [] } as const };
+        if (!code) return { ...answer, status: 302 };
+        return await afterRecoveryApproval(code, answer, details);
+      },
+    };
+  };
+
   const authorizeResponse = async (
     details: readonly Readonly<Record<string, unknown>>[],
     clientId: string = process.clientId
@@ -869,7 +1006,7 @@ function fixtureFor(
       },
       stage: async (clientId, ownerId, details) => {
         sameClient("lifecycleDeployment.open.recoveryProbe.stage", clientId);
-        refuseKitOwnerSession("a recovery request staged to read its review");
+        if (inAccountEntry()) return await stageAtAccount(ownerId, details);
         if (ownerId !== null) bindLabel("owner", ownerId);
         const owner = ownerId === null ? undefined : await adapter.ownerToken();
         if (ownerId !== null && !owner) throw stop.fixture("disposable-lifecycle-owner", "An owner token for the synthetic source of the separate server");
@@ -895,19 +1032,7 @@ function fixtureFor(
         const reviewed = await decidingRun(() => pdppRequest(process.baseUrl, reviewPath, { token: owner }));
         if (reviewed.status !== 200) return { status: reviewed.status, body: reviewed.json, request: sentRequest(process.baseUrl, reviewPath, reviewed) };
         const recovery = object(object(reviewed.json).recovery);
-        const rows = list(recovery.grants).flatMap((grant) => {
-          const client = object(grant.client).client_id;
-          return typeof grant.grant_id === "string" && typeof client === "string" && typeof grant.source_id === "string" &&
-            typeof grant.issued_at === "string"
-            ? [{
-                grantId: grant.grant_id,
-                clientId: client,
-                sourceId: grant.source_id,
-                purpose: String(grant.purpose_description ?? grant.purpose_code),
-                issuedAt: grant.issued_at,
-              }]
-            : [];
-        });
+        const rows = recoveryRows(recovery);
         return {
           ...base,
           // The review screen states its operations in prose only, so no structured operations are reported. The
@@ -929,38 +1054,7 @@ function fixtureFor(
             const answer = { status: approved.status, body: approved.json, request: sentRequest(process.baseUrl, approvePath, approved) };
             const code = codeOf(approved.json);
             if (approved.status !== 200 || !code) return answer;
-            // The server keeps one stored row as both the approval artifact and the retained consent evidence: the
-            // approval inserts it (packages/core/src/pdpp/lifecycle.ts, approveRecovery) and its only reader is the code
-            // redemption (packages/core/src/pdpp/lifecycle-store.ts, consumeRecoveryCode). So that row is observed from
-            // outside through the token route, and there is no second, independent retained capture.
-            // (a) The approving client redeems the code; the token response names the stored grant set.
-            const redeemed = await redeemCode(code, process.clientId);
-            const element = list(object(redeemed.json).authorization_details).find(
-              (entry) => entry.type === LIFECYCLE_RECOVERY_TYPE
-            );
-            const grantIds = Array.isArray(element?.grant_ids) && element.grant_ids.every((id) => typeof id === "string")
-              ? (element.grant_ids as string[])
-              : undefined;
-            // (b) A fresh code from a second approval of the same request, redeemed as another registered public client
-            // with the same redirect URI and verifier. A fresh code because a redemption with the wrong client also
-            // uses the code up (consumeRecoveryCode marks it redeemed before it compares the client), so a refusal of
-            // the code the approving client already redeemed would show single use, not the client binding.
-            const second = await approvedCode(details, process.clientId);
-            const foreign = "code" in second ? await redeemCode(second.code, LIFECYCLE_EXPIRY_CLIENT_ID) : undefined;
-            return {
-              ...answer,
-              oneStoredRow: true as const,
-              redemption: { status: redeemed.status, body: redeemed.json, request: sentRequest(process.baseUrl, "/pdpp/v1/token", redeemed) },
-              ...(redeemed.status === 200 && grantIds && { approved: { clientId: process.clientId, grantIds } }),
-              ...(foreign && {
-                foreignRedemption: {
-                  clientId: LIFECYCLE_EXPIRY_CLIENT_ID,
-                  status: foreign.status,
-                  body: foreign.json,
-                  request: sentRequest(process.baseUrl, "/pdpp/v1/token", foreign),
-                },
-              }),
-            };
+            return await afterRecoveryApproval(code, answer, details);
           },
         };
       },
