@@ -112,6 +112,12 @@ export interface VanaFamilyConfig {
   readonly disposable?: DisposableResources;
   /** A second pre-registered client for the same owner and instance, with the same redirect URI. */
   readonly otherClientId?: string;
+  /**
+   * A pre-registered client the operator gave a grant lifetime, set only when `clientId` is a client document with none
+   * (vana-ps-hosted-apps.ts). Vana as shipped gives no app a lifetime; the cases whose subject is the expiry the AS
+   * assigns repeat as this client when the ordinary client's grant shows none (suite `lifetimeClient`/`withGrantLifetime`).
+   */
+  readonly lifetimeClientId?: string;
   /** A callback of the second client on another host than `redirectUri`, so the two clients sit in different pairwise sectors. */
   readonly otherRedirectUri?: string;
   /** Clients the server was booted with in each requester identity state (see vana-registry-identity.ts). */
@@ -1862,6 +1868,15 @@ function tokenFamily(config: VanaFamilyConfig, http: Fetch, sessions: SessionSou
   };
 }
 
+/**
+ * The state "a client whose registry entry names no identity and has no trust signal" is a registered app: a client
+ * identified by a hosted document is shown with a verified domain, a positive trust signal, so it is not that state.
+ * Under hosted apps the registered main client (kept for the grant-lifetime configuration) stands for it.
+ */
+function registeredMainOf(config: VanaFamilyConfig): VanaFamilyConfig {
+  return config.lifetimeClientId === undefined ? config : { ...config, clientId: config.lifetimeClientId };
+}
+
 /** The owner's ending routes as the families use them: the same sources and token scoping as the kit's owner ending. */
 function ownerEndingRoutes(config: VanaFamilyConfig, http: Fetch, sessions: SessionSources): OwnerEndingRoutes {
   return {
@@ -2081,6 +2096,9 @@ function authorizationFamily(
     // push there as a client would. Without it the metadata names no pushed-request endpoint and nothing is pushed.
     ...vanaW4Deployment(config.baseUrl),
     client: { id: config.clientId, redirectUri: config.redirectUri },
+    ...(config.lifetimeClientId
+      ? { lifetimeClient: { id: config.lifetimeClientId, redirectUri: config.redirectUri } }
+      : {}),
     ...(config.hostedClients
       ? {
           hostedClients: {
@@ -2180,7 +2198,17 @@ function authorizationFamily(
                   baseUrl: config.baseUrl,
                   http,
                   operatorToken: config.operatorToken as string,
-                  ownerBearer: () => ownerBearer(config, http),
+                  // Through Account the pointer rides an app's own pushed request; the kit opens no owner session.
+                  ...(config.account
+                    ? {
+                        accountPush: {
+                          accountOrigin: config.account.origin,
+                          clientId: config.clientId,
+                          purposeCode: config.purposeCode,
+                          redirectUri: config.redirectUri,
+                        },
+                      }
+                    : { ownerBearer: () => ownerBearer(config, http) }),
                 })
               ),
             // The resource identifier the server publishes for itself (RFC 9728 metadata), as the product states it.
@@ -2519,7 +2547,7 @@ export function vanaSelectionFixture(
 ): () => Promise<SelectionFixture | null> {
   const launch = disposableAt(config.baseUrl);
   const isCurrent = () => launch !== undefined && disposableAt(config.baseUrl) === launch;
-  const minimumCase = launch?.minimumCollection === true && config.account === undefined;
+  const minimumCase = launch?.minimumCollection === true;
   const mayRepeat = () => {
     const stateDir = launch?.stateDir;
     return minimumCase && isCurrent() && stateDir !== undefined && hasDisposableCompletenessStore(stateDir);
@@ -2565,7 +2593,7 @@ export function vanaSelectionFixture(
       // no deletion inside the client. The Personal Server has no client field or route that says otherwise.
       clientOffersDeletion: false,
       declarationAcceptance: VANA_DECLARATION_ACCEPTANCE,
-      identityClient: async (state) => vanaIdentityClientFor(config, state),
+      identityClient: async (state) => vanaIdentityClientFor(registeredMainOf(config), state),
       disclosureTemplate: VANA_DISCLOSURE_TEMPLATE,
       // Core 1274: the terms in force for the next request, read from the owner's review before consent.
       recipientAuthority: vanaRecipientAuthority({
@@ -2919,6 +2947,8 @@ export function vanaFamiliesWithSetup(
     http,
     ownerBearer: (sourceId) => ownerBearer(config, http, sourceId),
     observedRevision: () => selection.declarationRevision,
+    // After a restore, or once the boot content is held under a revision the product acknowledged (holdBootContent).
+    holdsBootContent: () => publishing && published.restoredRevision() !== undefined,
     ...(config.readSelectionDeclaration ? { readBootDeclaration: config.readSelectionDeclaration } : {}),
   });
   const published = vanaSelectionDeclarationHooks({
@@ -2968,7 +2998,7 @@ export function vanaFamiliesWithSetup(
       }),
     ...(publishing ? published.controls : {}),
     ...published.displayControls(config.disposableOwnerPage === true),
-    identityClient: async (state) => vanaIdentityClientFor(config, state),
+    identityClient: async (state) => vanaIdentityClientFor(registeredMainOf(config), state),
   });
   // A case that revised the selection source's declaration leaves it revised; undo that before the next case runs.
   // A fresh case starts from an eligible owner: a case that ended with the owner's connection removed (the matched
@@ -3048,28 +3078,41 @@ export function vanaFamiliesWithSetup(
     // case that reads this fixture runs the authorization family's beforeCase first.
     selectionFixture: async () => {
       if (publishing) await published.restore();
+      // No review names the revision here (Account entry), so the boot content is made current under a revision the
+      // product acknowledged, and the declaration facts are read against that one.
+      if (publishing && selection.declarationRevision === undefined) await published.holdBootContent();
       if (selection.failure === undefined) {
         await eligibility.restore();
       }
       // The product cannot re-point the source to the boot revision, so a case after a restore names the revision that
       // holds the boot content now.
       const declarationRevision = publishing ? published.restoredRevision() : undefined;
-      return await vanaSelectionFixture(config, http, () => selection.instance, sessions, declarations.selectionFacts,
-        {
+      const fixtureFor = (clientConfig: VanaFamilyConfig) =>
+        vanaSelectionFixture(clientConfig, http, () => selection.instance, sessions, declarations.selectionFacts, {
           ...(publishing ? published.hooks : {}),
           ...(declarationRevision ? { declarationRevision } : {}),
           ...render?.selection,
           ...(config.account
             ? {
                 publicEntry: vanaPublicEntry(
-                  { ...config, accountOrigin: config.account.origin },
+                  { ...clientConfig, accountOrigin: config.account.origin },
                   http,
                   eligibility.controls.setEligibility,
-                  (sourceId) => ownerBearer(config, http, sourceId)
+                  (sourceId) => ownerBearer(clientConfig, http, sourceId)
                 ),
               }
             : {}),
         })();
+      const ordinary = await fixtureFor(config);
+      const { lifetimeClientId } = config;
+      // Added to the same object: a copy would read the fixture's lazy members (getters) before the cases set them.
+      if (ordinary && lifetimeClientId) {
+        Object.defineProperty(ordinary, "withGrantLifetime", {
+          enumerable: true,
+          value: async () => (await fixtureFor({ ...config, clientId: lifetimeClientId })) ?? undefined,
+        });
+      }
+      return ordinary;
     },
   };
 }

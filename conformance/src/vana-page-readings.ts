@@ -88,7 +88,20 @@ function visibleText(html: string): string {
 /** The values that differ between runs of the same page, replaced by a name for what they are. */
 function masked(text: string, requesterLabel: string | null | undefined): string {
   const named = requesterLabel ? text.split(requesterLabel).join("{requester}") : text;
-  return named
+  // An app identified by a client document is shown by that document's address, and the page says the app's domain was
+  // checked ("Verified domain: ...", "Vana checked that this app controls ..."). The domain is the machine's own tunnel
+  // for the run, so it differs on every run and says nothing about what the rule reads. Only the host of an https address
+  // that is itself the requester's label is masked; any other host on the page stays as written.
+  const host = (() => {
+    try {
+      const url = requesterLabel ? new URL(requesterLabel) : undefined;
+      return url?.protocol === "https:" ? url.host : undefined;
+    } catch {
+      return undefined;
+    }
+  })();
+  const hosted = host ? named.split(host).join("{requester-host}") : named;
+  return hosted
     .replace(/0x[0-9a-fA-F]{8,}/gu, "{handle}")
     .replace(/\b\d{4}-\d{2}-\d{2}T[\d:.]+Z/gu, "{time}")
     .replace(/\bgrt_[0-9a-f]+/gu, "{grant}")
@@ -107,6 +120,18 @@ export function equivalentSubjects(subject: string): readonly string[] {
   for (const form of [...forms]) {
     forms.add(form.replace(/^categories: (.*),existing-grants$/mu, "categories: $1"));
     forms.add(form.replace(/^(categories: .*)$/mu, (line) => (line.endsWith(",existing-grants") ? line : `${line},existing-grants`)));
+  }
+  // A whole-page text also gains an "Already shared with this app" block, one entry per earlier approval of the same app in the
+  // run. The block restates those approvals' access, purpose and the stream key and field names as technical identifiers; it
+  // carries no declaration label, description or meaning, so a reading made on the page without it is read for the page with it.
+  for (const form of [...forms]) {
+    forms.add(form.replace(/ Already shared with this app You approved these earlier\. [\s\S]*?(?= Reason for denying \(optional\))/u, ""));
+  }
+  // The page's header shows the signed-in owner's initial ("Vana Account C ..."), which is the synthetic owner of that
+  // run's Account and not part of what any reading answers.
+  for (const form of [...forms]) {
+    if (!/^page: Vana Account [A-Z] /u.test(form)) continue;
+    for (const letter of "ABCDEFGHIJKLMNOPQRSTUVWXYZ") forms.add(form.replace(/^page: Vana Account [A-Z] /u, `page: Vana Account ${letter} `));
   }
   for (const form of [...forms]) {
     forms.add(form.replaceAll("{connection}", "selection:{handle}"));

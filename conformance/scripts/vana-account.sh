@@ -242,6 +242,27 @@ cmd_up() {
     die "the owner, wallet and session rows were not written."
   printf '%s' "$token" >"$STATE_DIR/session-token"
 
+  # A second owner, signed in to the same Account: their own wallet, user row and session, written as a sign-in leaves them.
+  # Account serves many owners, each with a Personal Server of their own; a case that needs a different owner (a grant of
+  # someone else's) starts that owner's server beside the first and opens its grants through Account with this session.
+  log "opening one Account session for a second synthetic owner"
+  local key2 address2 token2 digest2
+  [ -s "$STATE_DIR/owner2-key" ] || printf '0x%s' "$(openssl rand -hex 32)" >"$STATE_DIR/owner2-key"
+  key2="$(cat "$STATE_DIR/owner2-key")"
+  address2="$(owner_address_of "$key2")"
+  [[ "$address2" =~ ^0x[0-9a-f]{40}$ ]] || die "could not derive the second owner's wallet address."
+  token2="as2_$(openssl rand 32 | openssl base64 -A | tr '+/' '-_' | tr -d '=')"
+  digest2="$(printf '%s' "$token2" | openssl dgst -sha256 -hex | awk '{print $NF}')"
+  psql_account \
+    -c "INSERT INTO vana_users (id) VALUES ('${OWNER_ID}-2') ON CONFLICT DO NOTHING" \
+    -c "INSERT INTO vana_linked_wallets (id, vana_user_id, provider, chain_type, address, is_primary, verified_at)
+        VALUES ('vana_wallet_conformance_2', '${OWNER_ID}-2', 'privy', 'evm', '$address2', true, now())
+        ON CONFLICT DO NOTHING" \
+    -c "INSERT INTO vana_account_sessions (vana_user_id, expires_at, family_id, revocation_epoch, token_hash)
+        VALUES ('${OWNER_ID}-2', now() + interval '1 day', gen_random_uuid(), 0, '$digest2')" >/dev/null ||
+    die "the second owner, wallet and session rows were not written."
+  printf '%s' "$token2" >"$STATE_DIR/session-token-2"
+
   log "checking that /pdpp/authorize recognises the owner (first request compiles the page)"
   local probe
   probe="$(authorize_probe "$token")" || die "the /pdpp/authorize check could not run; see $STATE_DIR/account.log"
@@ -253,6 +274,19 @@ cmd_up() {
   log "ready: http://127.0.0.1:$ACCOUNT_PORT"
 }
 
+# The address of a wallet key, from node's own secp256k1 and keccak-256, as vana-target.sh derives the first owner's.
+owner_address_of() {
+  (cd / && PDPP_KEY="$1" node --input-type=module -e '
+    import { createECDH, createHash } from "node:crypto";
+    const key = process.env.PDPP_KEY ?? "";
+    if (!/^0x[0-9a-fA-F]{64}$/.test(key)) process.exit(0);
+    const ecdh = createECDH("secp256k1");
+    ecdh.setPrivateKey(Buffer.from(key.slice(2), "hex"));
+    const publicKey = ecdh.getPublicKey(null, "uncompressed").subarray(1);
+    process.stdout.write("0x" + createHash("keccak-256").update(publicKey).digest("hex").slice(-40));
+  ' 2>/dev/null) || true
+}
+
 cmd_env() {
   [ -s "$STATE_DIR/session-token" ] || die "no Account session; run \`scripts/vana-account.sh up\` first."
   # Account's origin by the name Account gives itself: a dev server started with `-H 127.0.0.1` names itself
@@ -260,6 +294,11 @@ cmd_env() {
   printf 'export PDPP_VANA_ACCOUNT_URL=%q\n' "http://localhost:$ACCOUNT_PORT"
   printf 'export PDPP_VANA_ACCOUNT_SESSION=%q\n' "$(cat "$STATE_DIR/session-token")"
   printf 'export PDPP_VANA_GATEWAY_ORIGINS_FILE=%q\n' "$STATE_DIR/gateway-origins"
+  # The second owner (see cmd_up), when this Account was started with one.
+  if [ -s "$STATE_DIR/session-token-2" ] && [ -s "$STATE_DIR/owner2-key" ]; then
+    printf 'export PDPP_VANA_ACCOUNT_SESSION2=%q\n' "$(cat "$STATE_DIR/session-token-2")"
+    printf 'export PDPP_VANA_OWNER2_KEY=%q\n' "$(cat "$STATE_DIR/owner2-key")"
+  fi
 }
 
 cmd_stop() {
@@ -279,7 +318,7 @@ cmd_stop() {
     rm -rf "${PDPP_VANA_ACCOUNT_NEXT_DIR:?}/pdpp-account-next-$SLOT"
   fi
   docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
-  rm -f "$STATE_DIR/session-token" "$STATE_DIR/gateway-origins"
+  rm -f "$STATE_DIR/session-token" "$STATE_DIR/session-token-2" "$STATE_DIR/owner2-key" "$STATE_DIR/gateway-origins"
   log "stopped"
 }
 

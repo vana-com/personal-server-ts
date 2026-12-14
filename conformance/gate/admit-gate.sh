@@ -15,7 +15,7 @@ if [[ -n ${ADMIT_STATEMENTS_DIR:-} ]]; then
   echo "admit-gate: REFUSED: an inherited ADMIT_STATEMENTS_DIR; the statements dir comes only from gate.py" >&2
   return 10
 fi
-unset PDPP_VANA_SUBJECT PDPP_VANA_SUBJECT_PINS ADMIT_STATEMENTS_DIR ADMIT_SHARDS
+unset PDPP_VANA_SUBJECT PDPP_VANA_SUBJECT_PINS ADMIT_STATEMENTS_DIR ADMIT_SHARDS ADMIT_BEGAN ADMIT_SUITE_HEAD ADMIT_KIT_HEAD ADMIT_CARRY_WINDOW ADMIT_GATE
 [[ $KD == /* && $SD == /* ]] || { echo "admit-gate: REFUSED: KD and SD must be absolute" >&2; return 13; }
 SHARD=${SR%/run/evidence/private/results.json}
 [[ $SHARD != "$SR" ]] || { echo "admit-gate: REFUSED: $SR is not a shard's run/evidence/private/results.json" >&2; return 12; }
@@ -31,6 +31,9 @@ python3 -I -c 'import json,sys; sys.exit(0 if sys.argv[2] in json.loads(sys.argv
 [[ $(realpath -m -- "$KD/conformance") == "$GATE_KIT_CONFORMANCE" ]] || { echo "admit-gate: REFUSED: $KD is not the kit of $RUN ($GATE_KIT_CONFORMANCE)" >&2; return 13; }
 [[ $(realpath -m -- "$SD") == "$GATE_CACHE/suite-${GATE_SUITE:0:12}" ]] || { echo "admit-gate: REFUSED: $SD is not the suite cache of $RUN" >&2; return 13; }
 export ADMIT_SHARDS=$GATE_SHARDS_JSON   # the counted shard list as JSON (paths hold no whitespace: gate.py refuses them)
+# what an isolated control is judged against (isolated-controls.mts): the run's start (epoch s), its heads, the carry window, and
+# gate.py itself for the carry rule
+export ADMIT_BEGAN=$GATE_BEGAN ADMIT_SUITE_HEAD=$GATE_SUITE ADMIT_KIT_HEAD=$GATE_KIT ADMIT_CARRY_WINDOW=$GATE_CARRY_WINDOW ADMIT_GATE=$GATE
 [[ -n $GATE_SIGNED_DIR ]] && export ADMIT_STATEMENTS_DIR=$GATE_SIGNED_DIR
 PS_COMMIT=$GATE_PS_COMMIT PS_TREE=$GATE_PS_TREE SIGNED_DIR=$GATE_SIGNED_DIR SUBJECT_PINS=$GATE_SUBJECT_PINS CACHE=$GATE_CACHE PSR=$GATE_PSR \
   source "$GATE_DIR/static-rows-env.sh" || return 8

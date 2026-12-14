@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type PageReading, readingDigest, readingSubject, recordedReading, semanticReviewOf } from "../src/vana-page-readings.ts";
+import { equivalentSubjects, type PageReading, readingDigest, readingSubject, recordedReading, semanticReviewOf } from "../src/vana-page-readings.ts";
 
 const page = (name: string, handle: string, claim: string) =>
   `<section data-category="requester"><b>${name}</b></section>` +
@@ -126,3 +126,32 @@ test("a reading recorded for one run's page also covers the same page with an ex
   // Another change in the section text still finds no reading.
   assert.equal(recordedReading("data-container", `${withConnection} extra`, readings), null);
 });
+
+test("a requester identified by an https address is masked with its host, and any other host stays as written", () => {
+  const page = (host: string, other: string) =>
+    `<main><p>https://${host}/r/abc/client-metadata-1.json wants to read your data.</p><p>Verified domain: ${host}</p><p>Vana checked that this app controls ${host}.</p><p>Docs at ${other}</p></main>`;
+  const label = (host: string) => `https://${host}/r/abc/client-metadata-1.json`;
+  const first = readingSubject("declaration-text-beyond-name", page("one.trycloudflare.com", "docs.example.org"), label("one.trycloudflare.com"));
+  const second = readingSubject("declaration-text-beyond-name", page("two.trycloudflare.com", "docs.example.org"), label("two.trycloudflare.com"));
+  assert.equal(first, "page: {requester} wants to read your data. Verified domain: {requester-host} Vana checked that this app controls {requester-host}. Docs at docs.example.org");
+  assert.equal(second, first);
+  assert.notEqual(readingSubject("declaration-text-beyond-name", page("one.trycloudflare.com", "other.example.org"), label("one.trycloudflare.com")), first);
+  // A label that is not an https address masks its name only, as before.
+  assert.equal(readingSubject("declaration-text-beyond-name", "<p>Fixture Reader wants your data. Verified domain: a.example.org</p>", "Fixture Reader"), "page: {requester} wants your data. Verified domain: a.example.org");
+});
+
+test("a reading made on a page without earlier approvals also covers the page with its Already-shared block", () => {
+  const bare = "page: Share your data {requester} wants to read your data. Fixture library Fields: title, id The app does not receive this reason. Reason for denying (optional) Deny Approve";
+  const block = " Already shared with this app You approved these earlier. They are not part of this request, and approving it does not grant them again. Shared {time} Access Ongoing access until you revoke it Purpose https://pdpp.dev/purpose/personalization Data fixture_items Fields: title, id Shared {time} Access Ongoing access until you revoke it Data fixture_items Fields: title, id";
+  const withBlock = bare.replace(" Reason for denying", `${block} Reason for denying`);
+  assert.ok(equivalentSubjects(withBlock).includes(bare));
+  assert.ok(!equivalentSubjects(bare.replace("Fixture library", "Other name")).includes(bare));
+  assert.ok(!equivalentSubjects(withBlock.replace("Fixture library", "Other name")).includes(bare));
+});
+
+test("a whole-page reading is read for the same page under another signed-in owner's initial", () => {
+  const page = (letter: string) => `page: Vana Account ${letter} S Share your data {requester} wants to read your data. Fixture library`;
+  assert.ok(equivalentSubjects(page("S")).includes(page("C")));
+  assert.ok(!equivalentSubjects(page("S").replace("Fixture library", "Other name")).includes(page("C")));
+});
+

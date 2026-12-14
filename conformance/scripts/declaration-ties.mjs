@@ -22,6 +22,14 @@ export const FEATURE_ITEMS = {
   "blob-range": ["core-2370: if range requests are supported"],
   // No "expansions" entry: owner tokens are served declared expansions (packages/core/src/api/pdpp-record-query.ts:57-61,
   // pdpp-records-list.ts:523-535), so no declaration may close the owner-expansion records; they are measured.
+  // Core 942 and 944 state each retrieval duty "when retrieving a declaration"; the suite's AS-48a..AS-48d name the capability itself.
+  "declaration-retrieval": [
+    "declaration-retrieval",
+    "core-942: When retrieving a declaration",
+    "core-942: a declaration that requires automatic retrieval of a remote schema",
+    "core-942: when any check fails",
+    "core-944: immediately before each connection attempt, including each redirect hop",
+  ],
   // The declaration says the resource server delivers no evidence item and defines no evidence-type binding, so each condition
   // below, which presupposes a delivered or checkable item or a composed binding, does not arise. The two core-457 lines state
   // the per-record delivery decision; with no item delivered for any record the resource server decides none.
@@ -40,6 +48,9 @@ export const FEATURE_ITEMS = {
     "core-1819: A resource server MAY authorize a read using an introspection result cached under Section 8",
     "core-2686: the RS retains a positive introspection result computed before revocation, still within its original cache lifetime and applicable read deadline",
   ],
+  // The declaration says the deployment keeps no replica of the authorization history; the suite cites core-1820 for D1-4 alone,
+  // so it closes only that test. The restore rules (core-1823) stay measured: a restored store is not a replica.
+  "lifecycle-replica": ["core-1820: A replica or restored store may be unable to show that it includes those events"],
   "live-passthrough": ["core-231: when the personal server does not hold a copy and reads from the platform to fulfill a downstream request"],
   "multiple-http-contracts": ["multiple-http-contracts"],
   "owner-proposed-terms": [],

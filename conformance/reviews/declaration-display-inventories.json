@@ -530,6 +530,188 @@
       "declaredButNotShown": [
         "streams[fixture_items].display.fields.title.label"
       ]
+    },
+    {
+      "textSha256": "05426f45c9760ab3032eff9ebed3c4ef83d3bdf02bd5fa1f009db6de1aa01d58",
+      "complete": true,
+      "values": [
+        {
+          "member": "display.name",
+          "kind": "source-name",
+          "language": "FR",
+          "text": "Bibliothèque de test"
+        },
+        {
+          "member": "streams[fixture_items].display.label",
+          "kind": "stream-label",
+          "stream": "fixture_items",
+          "language": "FR",
+          "text": "fixture_items"
+        }
+      ],
+      "reader": "Claude (AI model) reading in a separate session from the kit's author, given only the captured page and a description of the declaration it came from, never the product's answers; recorded by the B-review builder at the owner thread's request of 2026-12-14; not the kit's author or code: as34c-inventory-review-1214",
+      "readAt": "2026-12-14T21:33:00Z",
+      "reasoning": "0010.html: The FR version of the source name 'Bibliothèque de test' is the first part of the top card title and the Source row. The stream label 'fixture_items' is the stream row title (strong, pdpp-stream-label-fixture_items) and the second part of the card title. Not found: stream description (no description element), preset 'basic', view 'summary', any field label (fields show only the product words 'Title' and 'ID'). Purpose line is requester-supplied, left out; Optional/Required/Include/Always included are product text."
+    },
+    {
+      "textSha256": "b0ebc75e3d3c85dfa55249b9b5befb79940a9e81286000c6a8a666839dba910a",
+      "complete": true,
+      "values": [
+        {
+          "member": "display.name",
+          "kind": "source-name",
+          "language": "es",
+          "text": "Biblioteca de prueba"
+        },
+        {
+          "member": "streams[fixture_items].display.label",
+          "kind": "stream-label",
+          "stream": "fixture_items",
+          "language": "FR",
+          "text": "fixture_items"
+        }
+      ],
+      "reader": "Claude (AI model) reading in a separate session from the kit's author, given only the captured page and a description of the declaration it came from, never the product's answers; recorded by the B-review builder at the owner thread's request of 2026-12-14; not the kit's author or code: as34c-inventory-review-1214",
+      "readAt": "2026-12-14T21:33:00Z",
+      "reasoning": "0012.html: The es version of the source name 'Biblioteca de prueba' is the first part of the top card title and the Source row. The stream label 'fixture_items' is the stream row title (strong, pdpp-stream-label-fixture_items) and the second part of the card title. Not found: stream description (no description element), preset 'basic', view 'summary', any field label (fields show only the product words 'Title' and 'ID'). Purpose line is requester-supplied, left out; Optional/Required/Include/Always included are product text."
+    },
+    {
+      "textSha256": "948468b3e88a668f5cedfe6aea1bac4ec8ff8b175fe308c625f8c434a6fd400c",
+      "complete": true,
+      "values": [
+        {
+          "member": "display.name",
+          "kind": "source-name",
+          "language": "en",
+          "text": "Fixture library"
+        },
+        {
+          "member": "streams[fixture_items].display.label",
+          "kind": "stream-label",
+          "stream": "fixture_items",
+          "language": "FR",
+          "text": "fixture_items"
+        }
+      ],
+      "reader": "Claude (AI model) reading in a separate session from the kit's author, given only the captured page and a description of the declaration it came from, never the product's answers; recorded by the B-review builder at the owner thread's request of 2026-12-14; not the kit's author or code: as34c-inventory-review-1214",
+      "readAt": "2026-12-14T21:33:00Z",
+      "reasoning": "0014.html: The en version of the source name 'Fixture library' is the first part of the top card title and the Source row. The stream label 'fixture_items' is the stream row title (strong, pdpp-stream-label-fixture_items) and the second part of the card title. Not found: stream description (no description element), preset 'basic', view 'summary', any field label (fields show only the product words 'Title' and 'ID'). Purpose line is requester-supplied, left out; Optional/Required/Include/Always included are product text."
+    },
+    {
+      "textSha256": "76715ee8f137c70c9051a0c2b156464b48443dcab001b54bc009aa4e618ac97c",
+      "complete": true,
+      "values": [
+        {
+          "member": "display.name",
+          "kind": "source-name",
+          "language": null,
+          "text": "Fixture library"
+        },
+        {
+          "member": "streams[fixture_items].display.label",
+          "kind": "stream-label",
+          "stream": "fixture_items",
+          "language": null,
+          "text": "Fixture records"
+        },
+        {
+          "member": "streams[fixture_items].description",
+          "kind": "stream-description",
+          "stream": "fixture_items",
+          "language": null,
+          "text": "fixture_items"
+        }
+      ],
+      "reader": "Claude (AI model) reading in a separate session from the kit's author, given only the captured page and a description of the declaration it came from, never the product's answers; recorded by the B-review builder at the owner thread's request of 2026-12-14; not the kit's author or code: as34c-inventory-review-1214",
+      "readAt": "2026-12-14T21:33:00Z",
+      "reasoning": "0015.html: Source name 'Fixture library': top card title, Source row and the 'Described by' prefix. Stream label 'Fixture records': stream row title and card title. Stream description 'fixture_items': the declaration paragraph (data-source=declaration, pdpp-stream-description-fixture_items) after 'Described by Fixture library:'. The 'Stream key' line in Technical details is a key only, not counted. Not found: preset 'basic', view 'summary'. No field label declared on this page; the field shows 'Title'."
+    },
+    {
+      "textSha256": "addb408d65b2d52df0ea4f40624085820da369dced2b2799ca7a131022266bc3",
+      "complete": true,
+      "values": [
+        {
+          "member": "display.name",
+          "kind": "source-name",
+          "language": null,
+          "text": "Fixture library"
+        },
+        {
+          "member": "streams[fixture_items].display.label",
+          "kind": "stream-label",
+          "stream": "fixture_items",
+          "language": null,
+          "text": "Fixture entries"
+        },
+        {
+          "member": "streams[fixture_items].description",
+          "kind": "stream-description",
+          "stream": "fixture_items",
+          "language": null,
+          "text": "fixture_items"
+        }
+      ],
+      "reader": "Claude (AI model) reading in a separate session from the kit's author, given only the captured page and a description of the declaration it came from, never the product's answers; recorded by the B-review builder at the owner thread's request of 2026-12-14; not the kit's author or code: as34c-inventory-review-1214",
+      "readAt": "2026-12-14T21:33:00Z",
+      "reasoning": "0016.html: Source name 'Fixture library': top card title, Source row and the 'Described by' prefix. Stream label 'Fixture entries': stream row title and card title. Stream description 'fixture_items': the declaration paragraph (data-source=declaration, pdpp-stream-description-fixture_items) after 'Described by Fixture library:'. The 'Stream key' line in Technical details is a key only, not counted. Not found: preset 'basic', view 'summary'. No field label declared on this page; the field shows 'Title'."
+    },
+    {
+      "textSha256": "f56ba06d1f552ad3b10f6728a02c2fadc1031a7c2ec342bbd87e036447779c4a",
+      "complete": true,
+      "values": [
+        {
+          "member": "display.name",
+          "kind": "source-name",
+          "language": null,
+          "text": "Fixture library"
+        },
+        {
+          "member": "streams[fixture_items].display.label",
+          "kind": "stream-label",
+          "stream": "fixture_items",
+          "language": null,
+          "text": "Fixture entries"
+        },
+        {
+          "member": "streams[fixture_items].description",
+          "kind": "stream-description",
+          "stream": "fixture_items",
+          "language": null,
+          "text": "Fixture notes"
+        }
+      ],
+      "reader": "Claude (AI model) reading in a separate session from the kit's author, given only the captured page and a description of the declaration it came from, never the product's answers; recorded by the B-review builder at the owner thread's request of 2026-12-14; not the kit's author or code: as34c-inventory-review-1214",
+      "readAt": "2026-12-14T21:33:00Z",
+      "reasoning": "0019.html: Source name 'Fixture library': top card title, Source row and the 'Described by' prefix. Stream label 'Fixture entries': stream row title and card title. Stream description 'Fixture notes': the declaration paragraph (data-source=declaration, pdpp-stream-description-fixture_items) after 'Described by Fixture library:'. The 'Stream key' line in Technical details is a key only, not counted. Not found: preset 'basic', view 'summary'. NOT shown: the declared field label 'Fixture heading'; the field row shows only the product word 'Title'."
+    },
+    {
+      "textSha256": "d494dd6379f614322ecec58f121ac7acb5f9dd1b0ca2244c2087173dd605b8be",
+      "complete": true,
+      "values": [
+        {
+          "member": "display.name",
+          "kind": "source-name",
+          "language": null,
+          "text": "Fixture library"
+        },
+        {
+          "member": "streams[fixture_items].display.label",
+          "kind": "stream-label",
+          "stream": "fixture_items",
+          "language": null,
+          "text": "Fixture entries"
+        },
+        {
+          "member": "streams[fixture_items].description",
+          "kind": "stream-description",
+          "stream": "fixture_items",
+          "language": null,
+          "text": "Fixture memo"
+        }
+      ],
+      "reader": "Claude (AI model) reading in a separate session from the kit's author, given only the captured page and a description of the declaration it came from, never the product's answers; recorded by the B-review builder at the owner thread's request of 2026-12-14; not the kit's author or code: as34c-inventory-review-1214",
+      "readAt": "2026-12-14T21:33:00Z",
+      "reasoning": "0020.html: Source name 'Fixture library': top card title, Source row and the 'Described by' prefix. Stream label 'Fixture entries': stream row title and card title. Stream description 'Fixture memo': the declaration paragraph (data-source=declaration, pdpp-stream-description-fixture_items) after 'Described by Fixture library:'. The 'Stream key' line in Technical details is a key only, not counted. Not found: preset 'basic', view 'summary'. NOT shown: the declared field label 'Fixture heading'; the field row shows only the product word 'Title'."
     }
   ]
 }

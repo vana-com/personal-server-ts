@@ -31,6 +31,8 @@ interface DeclarationReadConfig {
   /** Only the launcher's own synthetic declaration, paired with the version returned by owner review. */
   readonly readBootDeclaration?: () => unknown;
   readonly observedRevision?: () => string | undefined;
+  /** True while the product's current revision is one the kit published with the boot content and the product acknowledged. */
+  readonly holdsBootContent?: () => boolean;
 }
 
 function object(value: unknown): Json | undefined {
@@ -47,7 +49,7 @@ const meaningFor = (metadata: Json | undefined, field: string): string | undefin
 };
 
 function readBootDeclaration(config: DeclarationReadConfig): Json | undefined {
-  if (config.observedRevision?.() !== FIXTURE.revision) return undefined;
+  if (config.observedRevision?.() !== FIXTURE.revision && config.holdsBootContent?.() !== true) return undefined;
   try {
     const declaration = object(config.readBootDeclaration?.());
     const source = object(declaration?.source);
