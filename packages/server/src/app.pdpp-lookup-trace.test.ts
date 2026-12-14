@@ -119,31 +119,57 @@ describe("PDPP lookup trace (boot flag PDPP_LOOKUP_TRACE=1)", () => {
       ["/v1/streams", { Authorization: "Bearer owner-tok" }],
       ["/v1/streams", {}],
       ["/v1/streams", { Authorization: "Bearer not-a-token" }],
-      ["/v1/streams", { Authorization: "Bearer owner-tok", "PDPP-Version": "9.9" }],
-      ["/v1/streams", { Authorization: "Bearer owner-tok", "PDPP-Version": "0.1" }],
+      [
+        "/v1/streams",
+        { Authorization: "Bearer owner-tok", "PDPP-Version": "9.9" },
+      ],
+      [
+        "/v1/streams",
+        { Authorization: "Bearer owner-tok", "PDPP-Version": "0.1" },
+      ],
       ["/v1/streams/playlists/records", { Authorization: "Bearer owner-tok" }],
-      ["/v1/streams/playlists/records?limit=zzz", { Authorization: "Bearer owner-tok" }],
-      ["/v1/streams/playlists/records/pl_1", { Authorization: "Bearer owner-tok" }],
-      ["/v1/streams/playlists/records/missing", { Authorization: "Bearer owner-tok" }],
+      [
+        "/v1/streams/playlists/records?limit=zzz",
+        { Authorization: "Bearer owner-tok" },
+      ],
+      [
+        "/v1/streams/playlists/records/pl_1",
+        { Authorization: "Bearer owner-tok" },
+      ],
+      [
+        "/v1/streams/playlists/records/missing",
+        { Authorization: "Bearer owner-tok" },
+      ],
       ["/v1/streams/nope/records", { Authorization: "Bearer owner-tok" }],
       ["/v1/streams/playlists/records", {}],
       ["/pdpp/operator/lookup-trace", { Authorization: `Bearer ${OPERATOR}` }],
     ];
     // A header a response carries by itself, whatever the server, and one the trace adds.
     const varies = new Set(["date", "request-id", "x-pdpp-request-id"]);
-    const answer = async (app: ReturnType<typeof makeApp>, [path, headers]: [string, Record<string, string>]) => {
+    const answer = async (
+      app: ReturnType<typeof makeApp>,
+      [path, headers]: [string, Record<string, string>],
+    ) => {
       const res = await app.request(path, { headers });
       return {
         status: res.status,
-        body: (await res.text()).replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, "<id>"),
-        headers: [...res.headers.entries()].filter(([name]) => !varies.has(name)).sort(),
+        body: (await res.text()).replace(
+          /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g,
+          "<id>",
+        ),
+        headers: [...res.headers.entries()]
+          .filter(([name]) => !varies.has(name))
+          .sort(),
         traced: res.headers.get("x-pdpp-request-id") !== null,
       };
     };
     const off = makeApp(false);
     const on = makeApp(true);
     for (const request of requests) {
-      const [untraced, traced] = [await answer(off, request), await answer(on, request)];
+      const [untraced, traced] = [
+        await answer(off, request),
+        await answer(on, request),
+      ];
       const route = request[0] === "/pdpp/operator/lookup-trace";
       if (route) {
         // The read route exists only with the trace on; every other path answers the same either way.
@@ -151,7 +177,10 @@ describe("PDPP lookup trace (boot flag PDPP_LOOKUP_TRACE=1)", () => {
         expect(traced.status).toBe(200);
         continue;
       }
-      expect({ ...traced, traced: undefined }, `${request[0]} ${JSON.stringify(request[1])}`).toEqual({
+      expect(
+        { ...traced, traced: undefined },
+        `${request[0]} ${JSON.stringify(request[1])}`,
+      ).toEqual({
         ...untraced,
         traced: undefined,
       });
