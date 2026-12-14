@@ -638,7 +638,7 @@ function fixtureFor(
       throw stop.control("account-entry.grant", `Account did not take the recovery request up (${visit.reason})`);
     }
     const opened = await page.open(parameters, undefined, true);
-    noteStaged(details, opened.kind === "review" ? "review" : opened.pushRefusal ? `push ${opened.pushRefusal.status}` : opened.returned ? "returned" : opened.reason);
+    noteStaged(details, opened.kind === "review" ? "review" : opened.pushRefusal ? `push ${opened.pushRefusal.status}` : opened.returned ? `returned ${opened.returned.replace(/code=[^&]*/u, "code=…")}` : opened.reason);
     if (opened.kind !== "review") {
       if (opened.pushRefusal) {
         const { status, errorCode } = opened.pushRefusal;

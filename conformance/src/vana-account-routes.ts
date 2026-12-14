@@ -79,6 +79,21 @@ export async function grantThroughAccount(
       // A timing line is never worth a request.
     }
   }
+  if (dir) {
+    try {
+      const detail =
+        outcome.kind === "unreachable"
+          ? outcome.reason
+          : outcome.kind === "answered"
+            ? JSON.stringify(outcome.decision)
+            : outcome.kind === "declined"
+              ? outcome.callback
+              : "";
+      appendFileSync(join(dir, "page-times.jsonl"), `${JSON.stringify({ at: new Date().toISOString(), step: "grant-outcome", kind: outcome.kind, detail: detail.slice(0, 400) })}\n`);
+    } catch {
+      // A diagnostic line is never worth a request.
+    }
+  }
   switch (outcome.kind) {
     case "granted": {
       const body = outcome.token?.body ?? {};
