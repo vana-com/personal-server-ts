@@ -19,8 +19,8 @@
 //      equals the one artifactSha256 that EVERY counted shard recorded (H7a: the counted shards are the exact list gate.py
 //      accepted, ADMIT_SHARDS; a shard with no readable run/subject-pins.json refuses, it is never dropped);
 //   6. no case of the rule in the counted report observed a fail or an error.
-//   7. (age and instrument, the carried one-hour pack's rule) the control run started no earlier than the carry window before the
-//      counted run's start and not after it (the run id's stamp, bound by the log digest); and the suite and kit it ran at (the
+//   7. (age and instrument, the carried one-hour pack's rule) the control run started within the carry window of the counted run's
+//      start, before or after it (the run id's stamp, bound by the log digest; a control is recorded after a run as often as before); and the suite and kit it ran at (the
 //      log's "Suite <40 hex>; Personal Server <40 hex>" line, and the assessment's suite.revision, which must agree) are the
 //      counted run's, or the carry rule says no frozen file changed between them (gate.py --carries).
 // What cannot be bound: the control run writes no authenticated receipt, and neither the assessment nor the pins carry the
@@ -216,8 +216,8 @@ export function judgeControl(row: ControlRow, inputs: ControlInputs): ControlVer
   }
   const stamp = /^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)-/u.exec(row.runId);
   const started = stamp ? Date.UTC(+stamp[1]!, +stamp[2]! - 1, +stamp[3]!, +stamp[4]!, +stamp[5]!, +stamp[6]!) / 1000 : Number.NaN;
-  if (!(started >= bound.began - bound.windowSeconds && started <= bound.began)) {
-    return refuse(`the control ${row.runId} did not start within ${Math.round(bound.windowSeconds / 3600)} h before the counted run: record it again`);
+  if (!(Math.abs(started - bound.began) <= bound.windowSeconds)) {
+    return refuse(`the control ${row.runId} did not start within ${Math.round(bound.windowSeconds / 3600)} h of the counted run's start: record it again`);
   }
   const suiteHead = new RegExp(`Suite ([0-9a-f]{40}); Personal Server ${commit};`, "u").exec(log)?.[1];
   const revision = (assessment as { suite?: { revision?: string } }).suite?.revision;
