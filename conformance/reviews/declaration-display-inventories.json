@@ -1,0 +1,4 @@
+{
+  "note": "Complete inventories of the declaration-authored display text on one captured final owner review (AS item 34, AS-34c). Each entry is keyed by textSha256 = sha256(\"declaration-display-inventory\\n\" + the page subject of vana-page-readings.ts readingSubject, masked as there). Written by a reader who was given the page and the declaration it came from and never the product's own answers; never by the kit. A page with no entry here stays Not run.",
+  "entries": []
+}

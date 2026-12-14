@@ -102,7 +102,7 @@ function masked(text: string, requesterLabel: string | null | undefined): string
  * account line shows the connection's own id instead of the selection handle. A reading recorded for one form is read for
  * the other. Anything else in the text still has to match exactly.
  */
-function equivalentSubjects(subject: string): readonly string[] {
+export function equivalentSubjects(subject: string): readonly string[] {
   const forms = new Set<string>([subject]);
   for (const form of [...forms]) {
     forms.add(form.replace(/^categories: (.*),existing-grants$/mu, "categories: $1"));

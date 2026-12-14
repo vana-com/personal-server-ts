@@ -5,7 +5,8 @@ type Json = Record<string, unknown>;
 
 export type DeclarationDisplayValueChange =
   | { readonly kind: "stream-label"; readonly text: string }
-  | { readonly kind: "field-label"; readonly field: string; readonly text: string };
+  | { readonly kind: "field-label"; readonly field: string; readonly text: string }
+  | { readonly kind: "stream-description"; readonly text: string };
 
 export interface ObservedDisplayValue {
   readonly member: string;
@@ -32,6 +33,12 @@ export function changeFixtureDisplayValue(
   const display = object(stream?.display);
   if (!hit || !stream || !display) return undefined;
 
+  if (change.kind === "stream-description") {
+    // The description is the stream's own text, beside its display block, not inside it.
+    if (typeof stream.description !== "string" || stream.description === change.text) return undefined;
+    return { ...document, streams: document.streams.map((row, index) =>
+      index === hit.index ? { ...stream, description: change.text } : row) };
+  }
   let nextDisplay: Json;
   if (change.kind === "stream-label") {
     if (typeof display.label !== "string" || display.label === change.text) return undefined;

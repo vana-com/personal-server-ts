@@ -69,6 +69,7 @@ import { ownerHeadersFor, serverReviewLocation } from "./vana-w4-acc-b.ts";
 import { vanaDeclarationReader, vanaTwoStreamFloorReader } from "./vana-s-decl.ts";
 import { vanaSelectionDeclarationHooks, type DeclarationDisplayFixtureControl } from "./vana-ps-selection-declarations.ts";
 import { observedDisplayValues } from "./vana-ps-declaration-display-change.ts";
+import { finalPageInventoryOf } from "./vana-display-inventory.ts";
 import { vanaRecipientAuthority } from "./vana-ps-recipient-terms.ts";
 import type { LogoHostRecorder } from "./vana-creg3-logo.ts";
 import { createDeclarationPointerProbe } from "./vana-ps-declaration-pointer-probe.ts";
@@ -1174,6 +1175,9 @@ function ownerReviewOrReturn(
               provenance: "independent-owner-readback" as const, revision: retainedRevision,
               values: observedDisplayValues(object(record?.displayed).display_values) ?? null,
             },
+            // A separate reader's complete inventory of the captured page's declaration-authored text, found by the page's
+            // exact text. It is never built from the served or retained values above; none recorded leaves the key out.
+            ...((finalPage) => (finalPage ? { finalPage } : {}))(finalPageInventoryOf(shownByPage.html, terms.requesterLabel, revision)),
           };
         },
       } : {}),

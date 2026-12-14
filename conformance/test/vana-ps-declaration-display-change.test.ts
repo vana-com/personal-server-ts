@@ -15,6 +15,7 @@ const fixture = {
   streams: [
     {
       name: stream,
+      description: "Things that happened",
       display: { label: "Events", detail: "All entries", fields: { happened: { meaning: "Date of the event" } } },
       schema: { properties: { happened: { type: "string" }, topic: { type: "string" } } },
     },
@@ -67,4 +68,11 @@ test("the AS-34c publisher is absent without an existing operator capability", (
   assert.deepEqual(hooks.displayControls(false), {});
   assert.deepEqual(hooks.displayControls(true), {});
   assert.equal(calls, 0);
+});
+
+test("changes only the stream's own description, and refuses one that is absent or unchanged", () => {
+  const changed = changeFixtureDisplayValue(fixture, source, stream, { kind: "stream-description", text: "Entries kept" });
+  assert.deepEqual(changed, { ...fixture, streams: fixture.streams.map((row) => row.name === stream ? { ...row, description: "Entries kept" } : row) });
+  assert.equal(changeFixtureDisplayValue(fixture, source, stream, { kind: "stream-description", text: "Things that happened" }), undefined);
+  assert.equal(changeFixtureDisplayValue(fixture, source, "other", { kind: "stream-description", text: "Anything" }), undefined);
 });
