@@ -49,7 +49,9 @@ import { disposableAt } from "./vana-ps-operator-log.ts";
 import { wholeStoreAt } from "./vana-ps-whole-store.ts";
 import { vanaResourceIntrospection } from "./vana-ps-resources-b6.ts";
 import { vanaSubjectIdForGrant } from "./vana-ps-subject-binding.ts";
-import { captureFieldLookupOrder, captureFirstLookupOrder } from "./vana-ps-lookup-capture.ts";
+import { type ClientFanInAnswer, captureFieldLookupOrder, captureFirstLookupOrder } from "./vana-ps-lookup-capture.ts";
+import { observeOwnerRemoval } from "./vana-ps-owner-removal-observe.ts";
+import { captureSessionComparison } from "./vana-ps-session-comparison.ts";
 import { captureContractInventory, readListedSelections, withRouting } from "./vana-ps-contract-capture.ts";
 import { requireOwnerToken, writeQuery } from "./vana-ps-owner.ts";
 import type { OwnerInventory } from "./vana-ps-owner-inventory.ts";
@@ -657,6 +659,38 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
   // Independently captured receipts the suite judges; each is read once, after the fixture is seeded, and a capture
   // that cannot be completed is left out so the suite keeps that rule Not run.
   const receipts: Record<string, unknown> = {};
+  /**
+   * The captures that change records run only on the throwaway server the launcher opened for the one case that reads them
+   * (vana-ps-disposable.ts registers the case id with the server). A capture that cannot be completed is left out.
+   */
+  const captureDisposableObservation = async (commit: string, clientToken: string, clientHandle: string): Promise<void> => {
+    const handle = disposableAt(base);
+    const seeded = need(data, "The fixture seeded");
+    const { cast } = seeded;
+    const primary = cast.streams.primary;
+    if (!handle) return;
+    try {
+      if (handle.caseId === "RS-20d/captured-owner-removal-reasons") {
+        const removal = await observeOwnerRemoval({
+          base, http, ownerToken: need(owner, "An owner bearer"), handle, buildCommit: commit, sourceId, stream: primary,
+          instance: cast.instances.first, recordId: cast.records.deletable, controlId: cast.records.shared,
+        });
+        if (removal) receipts.ownerRemoval = removal;
+      } else if (handle.caseId === "4.4-2/same-scope-session-comparison-receipts") {
+        const narrow = await mintNarrowOwner(base, config.ownerBootstrapToken, sourceId, cast.instances.first, http);
+        const comparison = await captureSessionComparison({
+          base, http, stream: primary, write: (change) => write(change), fullOwnerToken: need(owner, "An owner bearer"),
+          actors: { "client-grant": { token: clientToken }, "owner-session": { token: narrow, fields: "id,title" } },
+          firstInstance: cast.instances.first, secondInstance: cast.instances.second,
+          sharedId: cast.records.shared, secondOnlyId: cast.records.secondOnly,
+        });
+        void clientHandle;
+        if (comparison) receipts.sessionComparison = comparison;
+      }
+    } catch {
+      // Left out: the receipt is absent, never partial.
+    }
+  };
   const captureReceipts = async (): Promise<void> => {
     if (!(config.operatorToken && data && owner)) return;
     const { cast } = data;
@@ -666,9 +700,16 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
       const commit = object(health.build).commit;
       if (typeof commit !== "string") return;
       const single = await grant([{ name: primary, fields: ["id", "title"], instanceIds: [cast.instances.first] }]);
+      // The product's refusal of a two-instance client selection is kept, typed, for the 8.13-3 client selector leg.
+      let fanInAnswer: ClientFanInAnswer | undefined;
       const both = await grant([
         { name: primary, fields: ["id", "title"], instanceIds: [cast.instances.first, cast.instances.second] },
-      ]).catch(() => undefined);
+      ]).catch((error: unknown) => {
+        if (error instanceof ProductAnswer && error.errorCode !== undefined) {
+          fanInAnswer = { provenance: "typed-product-answer", status: error.status, code: error.errorCode };
+        }
+        return undefined;
+      });
       const lookupOrder = await captureFirstLookupOrder({
         base,
         http,
@@ -676,6 +717,7 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
         ownerToken: owner,
         clientToken: single.token,
         ...(both ? { twoInstanceClientToken: both.token } : {}),
+        ...(fanInAnswer ? { clientFanInAnswer: fanInAnswer } : {}),
         stream: primary,
         recordId: cast.records.shared,
         sharedRecordId: cast.records.shared,
@@ -701,6 +743,7 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
       // disposable one: their receipts are captured here on either server. The inventory below names this server's own
       // source, which only the disposable server seeds, so its case runs there (DISPOSABLE_OBSERVATION_CASES).
       if (!config.disposable) return;
+      await captureDisposableObservation(commit, single.token, single.handles?.[cast.instances.first] ?? cast.instances.first);
       // The owner's packet of approved descriptors; until the owner marks it approved the receipt is left out.
       const packet: unknown = JSON.parse(readFileSync(new URL("../expected/contract-inventory.json", import.meta.url), "utf8"));
       const inventory = await captureContractInventory({ base, http, packet });

@@ -47,6 +47,10 @@ export function createOperatorLog(now: () => number = Date.now): OperatorLog {
 import type { OutboundTrace } from "./vana-ps-clock-process.ts";
 
 export interface DisposableHandle {
+  /** Exact case of a disposable observation, when the launcher independently established it. */
+  readonly caseId?: string;
+  /** The throwaway server's own data directory, which the launcher created; a control may read its files from outside the product. */
+  readonly stateDir?: string;
   readonly operatorLog: OperatorLog;
   /** Present when the launcher traced the server's outbound connections from outside the process. */
   readonly outbound?: OutboundTrace;

@@ -34,6 +34,7 @@ export interface LookupCaptureContext {
   readonly ownerInstance: string;
   readonly buildCommit: string;
   readonly fixtureAlias: string;
+  readonly clientFanInAnswer?: ClientFanInAnswer;
 }
 
 interface Exchange {
@@ -173,7 +174,28 @@ export async function captureFirstLookupOrder(c: LookupCaptureContext): Promise<
       },
     });
   }
-  return legs.length === 0 ? undefined : { provenance: "independent-authorized-capture", buildAlias, fixtureAlias: c.fixtureAlias, legs };
+  if (legs.length === 0) return undefined;
+  const clientFanInRefusal = clientFanInRefusalReceipt(buildAlias, c.twoInstanceClientToken !== undefined, c.clientFanInAnswer);
+  return { provenance: "independent-authorized-capture", buildAlias, fixtureAlias: c.fixtureAlias, legs,
+    ...(clientFanInRefusal === undefined ? {} : { clientFanInRefusal }) };
+}
+
+/** A passive input from the original grant's typed ProductAnswer observer, not a guessed transport failure. */
+export interface ClientFanInAnswer {
+  readonly provenance: "typed-product-answer";
+  readonly status: number;
+  readonly code: string;
+}
+
+export function clientFanInRefusalReceipt(
+  buildAlias: string,
+  hasTwoInstanceGrant: boolean,
+  answer: ClientFanInAnswer | undefined,
+) {
+  if (hasTwoInstanceGrant || answer?.provenance !== "typed-product-answer" ||
+      !/^[a-f0-9]{64}$/u.test(buildAlias) || !Number.isInteger(answer.status) || answer.status < 400 || answer.status >= 500 ||
+      typeof answer.code !== "string" || !/^[a-z][a-z0-9_]{0,63}$/u.test(answer.code)) return undefined;
+  return { buildAlias, requestAlias: sha("client-fan-in-refusal:" + answer.code), status: answer.status, code: answer.code };
 }
 
 export type FieldLookupCapture = NonNullable<NonNullable<ResourcesFamily["reviewReceipts"]>["fieldLookupOrder"]>;
