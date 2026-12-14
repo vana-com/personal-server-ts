@@ -1,5 +1,9 @@
 import { noteFieldStep } from "../pdpp-http/pdpp-field-step-hook.js";
 import { PdppError } from "../errors/pdpp-catalog.js";
+import {
+  rangeFilterKey,
+  type RangeFilterRequest,
+} from "./pdpp-owner-range-filter.js";
 
 const PARAMETERS = {
   listStreams: [],
@@ -59,7 +63,15 @@ export function parseRecordQuery(
     // unsupported-parameter 400, before any declaration is consulted.
     const ownerExpand =
       ownerRead && (key === "expand[]" || EXPAND_LIMIT_KEY.test(key));
-    if (!allowed.includes(key) && !ownerView && !ownerExpand) {
+    // spec-core §8: an owner-token current-capability read MAY accept range
+    // filters `filter[{field}][{op}]`; the declaration decides which (in
+    // `resolveOwnerRangeFilters`). Exact filters stay refused, and a client
+    // token falls through to the unsupported-parameter 400.
+    const ownerRange =
+      endpoint === "listRecords" &&
+      tokenKind === "owner" &&
+      rangeFilterKey(key) !== undefined;
+    if (!allowed.includes(key) && !ownerView && !ownerExpand && !ownerRange) {
       throw new PdppError(
         "invalid_request",
         `Unsupported query parameter '${key}'`,
@@ -101,6 +113,21 @@ export function parseRecordQuery(
       param: "fields",
     });
   }
+  const rangeFilters: RangeFilterRequest[] = [];
+  for (const [key, value] of params) {
+    const filter = rangeFilterKey(key);
+    if (filter) rangeFilters.push({ ...filter, value });
+  }
+  // A `changes_since` token binds the query context it was issued under
+  // (spec-core §8); this read does not bind filters in one, so it refuses the
+  // combination rather than serve a token another filter could reuse.
+  if (rangeFilters.length > 0 && params.has("changes_since")) {
+    throw new PdppError(
+      "invalid_request",
+      "Range filters are not supported on a changes_since request",
+      { param: `filter[${rangeFilters[0]!.field}][${rangeFilters[0]!.op}]` },
+    );
+  }
   const expand = [...new Set(params.getAll("expand[]"))];
   if (expand.some((relation) => relation === "")) {
     throw new PdppError("invalid_request", "expand[] must name a relation", {
@@ -131,6 +158,7 @@ export function parseRecordQuery(
     source: params.get("source") ?? undefined,
     expand,
     expandLimits,
+    rangeFilters,
     instanceId: params.get("instance_id") ?? undefined,
   };
 }
