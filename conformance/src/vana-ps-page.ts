@@ -979,6 +979,21 @@ export class OwnerPage {
     let refusedPage: unknown;
     // Bodies still being read; a decision that ends on the page's own refusal waits for them, so the refusal rests on them.
     const keeping: Promise<unknown>[] = [];
+    // Every 4xx/5xx the page was answered with and every error it logged: what the owner's page ran into, kept for the reason
+    // the page gives when it shows no review.
+    const failedReplies: string[] = [];
+    page.on("response", (response) => {
+      if (response.status() < 400) {
+        return;
+      }
+      const path = new URL(response.url()).pathname;
+      keeping.push(
+        response.text().then(
+          (text) => void failedReplies.push(`${response.request().method()} ${path} ${response.status()} ${text.replace(/\s+/gu, " ").slice(0, 160)}`),
+          () => void failedReplies.push(`${response.request().method()} ${path} ${response.status()}`),
+        ),
+      );
+    });
     page.on("response", (response) => {
       const url = new URL(response.url());
       const clicked = afterClick.find((entry) => entry.request === sentAfterClick.get(response.request()));
@@ -1107,6 +1122,7 @@ export class OwnerPage {
       }
     } catch {
       const seen = await page.evaluate(() => document.body.innerText.replace(/\s+/gu, " ").trim().slice(0, 240), undefined);
+      await Promise.race([Promise.allSettled([...keeping]), page.waitForTimeout(1500)]).catch(() => undefined);
       // A client's browser that the Personal Server's refusal stopped on this page has one way on: the page's own "Return to
       // the app", which ends the session with a deny and sends the browser to the app's callback. A caller that wants the
       // client's final answer follows it; the callback it lands on carries the error.
@@ -1122,9 +1138,10 @@ export class OwnerPage {
       await context.close();
       this.#open.splice(this.#open.indexOf(context), 1);
       const refusal = reviewRefusal ?? authorizeRefusalExchange;
+      const replies = failedReplies.length === 0 ? "" : `; replies the page got: ${failedReplies.slice(0, 6).join(" | ")}`;
       return {
         kind: "unreachable",
-        reason: `the page showed no review (${authorizeRefusal ?? seen})`,
+        reason: `the page showed no review (${authorizeRefusal ?? seen}${replies})`,
         ...(returned === undefined ? {} : { returned }),
         ...(refusal === undefined ? {} : { refusal }),
       };
