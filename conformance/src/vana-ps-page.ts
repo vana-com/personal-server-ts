@@ -981,7 +981,7 @@ export class OwnerPage {
     }, account.address);
     // The page may reach Account, the Personal Server and the app's redirect target, which is answered here and never
     // leaves the machine. Anything else is refused: a run needs no outside network.
-    await context.route("**/*", (route) => {
+    await context.route("**/*", async (route) => {
       const url = route.request().url();
       const origin = new URL(url).origin;
       if (origin === new URL(this.#pageOrigin).origin || origin === accountOrigin || origin === psOrigin || passThrough.has(origin)) {
@@ -996,6 +996,9 @@ export class OwnerPage {
       }
       if (bare(url) === bare(redirectUri)) {
         landed?.(url);
+        // The request to the app's callback follows Account's completion answer, so it is kept after that answer: the answer
+        // body is still being read when the browser follows it, and the suite reads "sent there by an earlier answer".
+        await Promise.race([Promise.allSettled([...keeping]), new Promise((resolve) => setTimeout(resolve, 2000))]);
         // The page's final navigation to the client callback: the request as the browser sent it, with its full query,
         // and the answer the app's redirect target gives. The landed callback is in no other exchange, so this row is
         // where a verdict reads the values the callback carried. The recorder keeps it in the private evidence only.
