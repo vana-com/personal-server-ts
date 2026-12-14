@@ -253,13 +253,10 @@ function productRowsFor(builtPackagesTree: string | undefined, holding: string |
 function withAccountReading(rows: readonly DeclaredInapplicability[], account: AccountReading | undefined): readonly DeclaredInapplicability[] {
   const cites = (row: DeclaredInapplicability) => row.evidence.some(({ source }) => source === ACCOUNT_SOURCE);
   if (account?.holds && !/^[0-9a-f]{40}$/.test(account.commit)) throw new Error("An Account reading names a full 40-hex commit.");
-  return rows.flatMap((row) => {
+  return rows.flatMap((row): DeclaredInapplicability[] => {
     if (!cites(row)) return [row];
     if (account && !account.holds) return [];
-    return [
-      {
-        ...row,
-        evidence: row.evidence.flatMap((line) =>
+    const evidence = row.evidence.flatMap((line) =>
           line.source !== ACCOUNT_SOURCE
             ? [line]
             : account
@@ -270,8 +267,8 @@ function withAccountReading(rows: readonly DeclaredInapplicability[], account: A
                   },
                 ]
               : []
-        ),
-      },
-    ];
+    );
+    const [first, ...rest] = evidence;
+    return first ? [{ ...row, evidence: [first, ...rest] }] : [];
   });
 }
