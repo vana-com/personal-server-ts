@@ -1634,6 +1634,16 @@ export class OwnerPage {
         };
         writeFileSync(join(this.#config.artifactDir, `${label}.decision-${decision}.json`), `${JSON.stringify(record, null, 2)}\n`);
       }
+      if (staleOnPurpose && ended.kind === "answered" && ended.status === 409) {
+        // The server refused a digest the page did not show (stale_review) and left the session pending. The page stays open for
+        // the owner's own decision on the same session, as the JSON route allows: what the refusal answered is kept, and the
+        // state of the click is cleared for the decision that follows.
+        decisionClicked = false;
+        decisionAnswer = undefined;
+        decisionRequest = undefined;
+        afterClick.length = 0;
+        return ended;
+      }
       await context.close().catch(() => undefined);
       const at = this.#open.indexOf(context);
       if (at >= 0) {
