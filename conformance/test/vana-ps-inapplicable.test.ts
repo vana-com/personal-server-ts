@@ -65,11 +65,10 @@ test("the run reads the build's packages tree, so a kit-only commit keeps the ro
   );
   assert.ok(!declared({ PDPP_VANA_TARGET_PACKAGES_TREE: "e".repeat(40) }).has("8.17-18"));
   assert.ok(!declared({ PDPP_VANA_TARGET_COMMIT: "f".repeat(40) }).has("8.17-18"));
-  // Slice f32 and packet P3 rows cite product lines too, so they follow the same tree gate.
-  assert.ok(declared({ PDPP_VANA_TARGET_PACKAGES_TREE: INAPPLICABILITY_EVIDENCE_PACKAGES_TREE }).has("3.0-1"));
-  assert.ok(declared({ PDPP_VANA_TARGET_PACKAGES_TREE: INAPPLICABILITY_EVIDENCE_PACKAGES_TREE }).has("8.L2000b"));
-  assert.ok(!declared({ PDPP_VANA_TARGET_PACKAGES_TREE: "e".repeat(40) }).has("3.0-1"));
-  assert.ok(!declared({ PDPP_VANA_TARGET_PACKAGES_TREE: "e".repeat(40) }).has("8.L2000b"));
+  // Packet P3 and slice f32 keep no static row: 3.0-1 and 8.L2000b are settled by a signed declaration, a recorded reply, or Not run.
+  for (const id of ["3.0-1", "8.L2000b"]) {
+    assert.ok(!declared({ PDPP_VANA_TARGET_PACKAGES_TREE: INAPPLICABILITY_EVIDENCE_PACKAGES_TREE }).has(id), id);
+  }
   assert.ok(
     declared({ PDPP_VANA_TARGET_PACKAGES_TREE: "e".repeat(40), PDPP_VANA_STATIC_ROWS_HOLD: `${"e".repeat(40)} 8.17-18` }).has("8.17-18")
   );
