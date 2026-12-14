@@ -27,7 +27,7 @@
     "6.12-32"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "The authorize route performs public request validation before folding the four session eligibility results into an owner-authenticated session (packages/core/src/pdpp-http/pdpp-auth.ts:1268-1286,1338-1389). Client identity resolution may call a configured resolver during redirect admission (packages/core/src/pdpp-http/pdpp-auth.ts:1147-1159). Pairwise instance lookup reads owner-dependent state before the token's source-scope and subsequent session eligibility checks (packages/core/src/pdpp-http/pdpp-auth.ts:1294-1328). This is the observed order, not a claim that every owner-independent step precedes the first owner-state read.",
+  "statement": "The authorize route performs public request validation before folding the four session eligibility results into an owner-authenticated session (packages/core/src/pdpp-http/pdpp-auth.ts:1329-1347,1409-1473). Client identity resolution may call a configured resolver during redirect admission (packages/core/src/pdpp-http/pdpp-auth.ts:1208-1220). Pairwise instance lookup reads owner-dependent state before the token's source-scope and subsequent session eligibility checks (packages/core/src/pdpp-http/pdpp-auth.ts:1365-1399). This is the observed order, not a claim that every owner-independent step precedes the first owner-state read.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",

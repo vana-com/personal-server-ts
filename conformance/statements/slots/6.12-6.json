@@ -27,7 +27,7 @@
     "6.12-6"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "The owner-authenticated POST authorize route computes the four declaration and eligibility checks while opening the session; computation does not wait for the review page (packages/core/src/pdpp-http/pdpp-auth.ts:1320-1328,1332-1391). The authenticated review and approval routes can present the stored eligibility reason and apply their own scope or ceiling checks (packages/core/src/pdpp-http/pdpp-auth.ts:1442-1485,1598-1653,3190-3205). The deny path has its own credential check, and a source-scope check on eligible sessions, but does not return the stored reason or run the review/approve instance-ceiling refusal; a completed denial returns the client access_denied outcome (packages/core/src/pdpp-http/pdpp-auth.ts:1814-1896).",
+  "statement": "The owner-authenticated POST authorize route computes the four declaration and eligibility checks while opening the session; computation does not wait for the review page (packages/core/src/pdpp-http/pdpp-auth.ts:1391-1399,1403-1475). The authenticated review and approval routes can present the stored eligibility reason and apply their own scope or ceiling checks (packages/core/src/pdpp-http/pdpp-auth.ts:1526-1569,1682-1737,3326-3341). The deny path has its own credential check, and a source-scope check on eligible sessions, but does not return the stored reason or run the review/approve instance-ceiling refusal; a completed denial returns the client access_denied outcome (packages/core/src/pdpp-http/pdpp-auth.ts:1923-2005).",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",
