@@ -2519,7 +2519,7 @@ export function vanaSelectionFixture(
 ): () => Promise<SelectionFixture | null> {
   const launch = disposableAt(config.baseUrl);
   const isCurrent = () => launch !== undefined && disposableAt(config.baseUrl) === launch;
-  const minimumCase = launch?.minimumCollection === true && config.account === undefined;
+  const minimumCase = launch?.minimumCollection === true;
   const mayRepeat = () => {
     const stateDir = launch?.stateDir;
     return minimumCase && isCurrent() && stateDir !== undefined && hasDisposableCompletenessStore(stateDir);
