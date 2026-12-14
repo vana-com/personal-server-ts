@@ -860,7 +860,19 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
           ],
         },
         PKCE_VERIFIER,
-        "resources grant"
+        "resources grant",
+        {
+          // Account's review route names every refusal of the server's with its own few codes (a request listing two
+          // instances of one stream, which the server refuses as `unsupported_instance_fan_in`, reaches the page as
+          // `invalid_request`). The cases tell a refused fan-in from any other refusal by the server's own code, so the
+          // server is asked for the review of the same session: its answer, typed, is what the case judges.
+          onRefusal: async (refusal) => {
+            const sessionId = /\/api\/pdpp-consent\/([^/]+)\/review$/u.exec(new URL(refusal.url).pathname)?.[1];
+            if (refusal.member === "authorization.review" && sessionId !== undefined) {
+              await review(decodeURIComponent(sessionId), bearer);
+            }
+          },
+        }
       );
       const issued: Issued = { token: issuedByAccount.token, response: issuedByAccount.response, status: issuedByAccount.status };
       const grantedId =

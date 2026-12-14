@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { ProductAnswer, stop } from "@pdpp/conformance-suite";
 import { accountGrant } from "./vana-account-grant.ts";
 import { entryMode } from "./vana-ltrp1.ts";
-import { OwnerPage, type PageOutcome, type PageReview } from "./vana-ps-page.ts";
+import { OwnerPage, type PageOutcome, type PageRefusal, type PageReview } from "./vana-ps-page.ts";
 
 type Json = Record<string, unknown>;
 type Fetch = typeof fetch;
@@ -57,7 +57,8 @@ export async function grantThroughAccount(
   http: Fetch,
   parameters: Json,
   verifier: string,
-  step: string
+  step: string,
+  options: { readonly onRefusal?: (refusal: PageRefusal) => Promise<void> } = {}
 ): Promise<AccountIssued> {
   const page = ownerPageFor(baseUrl);
   if (!page) {
@@ -113,6 +114,9 @@ export async function grantThroughAccount(
       // A refusal the product gave (the server's, as Account's page received it, or Account's own of the pushed request) is
       // its answer to the app's request, passed on as it was so the case can read it; anything else is a step that could not be made.
       if (outcome.refusal) {
+        // `onRefusal` may first ask the product itself about the same refusal (and throw what it answers);
+        // when it returns, the page's own answer is thrown.
+        if (options.onRefusal) await options.onRefusal(outcome.refusal);
         const body = jsonOf(outcome.refusal.body);
         const answer = new ProductAnswer(outcome.refusal.member, {
           status: outcome.refusal.status,
