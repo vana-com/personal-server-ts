@@ -13,6 +13,7 @@ import { vanaFamilies } from "../src/vana-ps-families.ts";
 import type { OwnerPage, PageOutcome } from "../src/vana-ps-page.ts";
 import { APPROVE_PATH, approvalBodyWithDigest, shouldApproveAgain } from "../src/vana-ps-page.ts";
 import type { PageObservation } from "../src/vana-ps-page-read.ts";
+import { throughAccountCompletion } from "../src/vana-ps-account-completion.ts";
 
 const REVIEW = {
   requester: { client_id: "music_recommendations", display_name: "Music" },
@@ -106,6 +107,7 @@ const config = (decisions: unknown[], unreachable?: PageOutcome): VanaFamilyConf
 };
 
 const opened: unknown[][] = [];
+const completions: Record<string, unknown>[] = [];
 const calls: string[] = [];
 const http = ((input: Parameters<typeof fetch>[0], init?: RequestInit) => {
   const request = new Request(input, init);
@@ -113,7 +115,13 @@ const http = ((input: Parameters<typeof fetch>[0], init?: RequestInit) => {
   if (request.url.endsWith("/pdpp/v1/owner/token")) return Promise.resolve(Response.json({ access_token: "owner-bearer" }));
   if (request.url.startsWith("http://account.test/api/pdpp-consent/as_1/review")) return Promise.resolve(Response.json({ review: REVIEW }));
   if (request.method === "POST" && request.url === "http://account.test/api/pdpp-consent/as_1/approve") {
-    return request.text().then((body) => Response.json({ redirect_uri: `https://app.example.com/callback?code=c&seen=${encodeURIComponent(body)}` }));
+    return request.text().then((body) => Response.json({ redirect_uri: `https://app.example.com/callback?code=x&owner=${encodeURIComponent(body.length > 0 ? "sent" : "empty")}` }));
+  }
+  if (request.method === "POST" && request.url === "http://localhost/api/pdpp/par/complete") {
+    return request.text().then((body) => {
+      completions.push(JSON.parse(body) as Record<string, unknown>);
+      return Response.json({ redirect_to: "https://app.example.com/callback?code=c&state=s&iss=https%3A%2F%2Fps.test" });
+    });
   }
   if (request.method === "POST" && request.url === "http://account.test/api/pdpp/par") {
     return Promise.resolve(Response.json({ request_uri: "urn:ietf:params:oauth:request_uri:1", expires_in: 60 }, { status: 201 }));
@@ -164,6 +172,7 @@ const narrowing = { streams: { fixture_items: { fields: ["id"] } } };
 test("through Account, a choice the page has no control for is made on Account's consent route for the page's session", async () => {
   opened.length = 0;
   calls.length = 0;
+  completions.length = 0;
   const decisions: unknown[] = [];
   const review = await reviewed(decisions, { kind: "unreachable", reason: "the page does not offer this choice", session: "as_1" }, narrowing);
   assert.ok(review);
@@ -173,9 +182,42 @@ test("through Account, a choice the page has no control for is made on Account's
   const answer = await review.finish("approve", review.revision);
   assert.equal(answer.status, 302);
   assert.deepEqual(decisions, [], "the page made no decision");
-  assert.match(decodeURIComponent(answer.headers.get("location") ?? ""), /"owner_choices"/u);
+  // The route ends only the server's session: the client's redirect is Account's completion of its pushed request.
+  assert.equal(answer.headers.get("location"), "https://app.example.com/callback?code=c&state=s&iss=https%3A%2F%2Fps.test");
+  assert.deepEqual(completions, [
+    {
+      client_id: "music_recommendations",
+      request_uri: "urn:ietf:params:oauth:request_uri:1",
+      resource: "http://ps.test",
+      results: [{ source_id: "https://registry.pdpp.dev/connectors/spotify", code: "x" }],
+    },
+  ]);
 });
 
 test("through Account, a page that showed no review and gave no session leaves the choice not run", async () => {
   await assert.rejects(() => reviewed([], { kind: "unreachable", reason: "the page showed no review" }, narrowing), /owner's step on Account's page/u);
+});
+
+const completionOf = { accountOrigin: "http://127.0.0.1:3184", sessionCookie: "s", resource: "http://ps.test", clientId: "c", requestUri: "urn:r", sourceId: "src" };
+
+test("an owner refusal on Account's route is the client's answer unchanged, with no completion asked", async () => {
+  const asked: string[] = [];
+  const http = ((input: Parameters<typeof fetch>[0]) => (asked.push(String(input)), Promise.resolve(Response.json({})))) as typeof fetch;
+  const refusal = Response.json({ error: "access_denied" }, { status: 400 });
+  assert.equal(await throughAccountCompletion(http, completionOf, "approve", refusal), refusal);
+  assert.deepEqual(asked, []);
+});
+
+test("an owner denial on Account's route is completed as access_denied at the host Account names itself by", async () => {
+  const sent: { url: string; body: unknown; origin: string | null }[] = [];
+  const http = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    sent.push({ url: String(input), body: JSON.parse(String(init?.body)), origin: new Headers(init?.headers).get("origin") });
+    return Response.json({ redirect_to: "https://app.example.com/callback?error=access_denied&state=s" });
+  }) as typeof fetch;
+  const denied = new Response(null, { status: 302, headers: { location: "https://app.example.com/callback?error=access_denied" } });
+  const answer = await throughAccountCompletion(http, completionOf, "deny", denied);
+  assert.equal(answer.headers.get("location"), "https://app.example.com/callback?error=access_denied&state=s");
+  assert.equal(sent[0]?.url, "http://localhost:3184/api/pdpp/par/complete");
+  assert.equal(sent[0]?.origin, "http://localhost:3184");
+  assert.deepEqual((sent[0]?.body as { results: unknown }).results, [{ source_id: "src", error: "access_denied" }]);
 });
