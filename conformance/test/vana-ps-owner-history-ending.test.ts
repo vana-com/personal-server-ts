@@ -159,12 +159,20 @@ test("the decommission confirm decides other clients' grants as kept and sends t
   };
   const fake = await server(400, (url) => (url === "/pdpp/v1/owner/decommission" ? view : undefined));
   try {
-    const history = vanaOwnerHistory({ baseUrl: fake.baseUrl, stream: "s", ownerToken: async () => "owner-1" });
+    const history = vanaOwnerHistory({
+      baseUrl: fake.baseUrl,
+      stream: "s",
+      ownerToken: async () => "owner-1",
+      wholeServerOwnerToken: () => "boot-1",
+    });
     const confirm = history.endingSurfaces.find(({ id }) => id === "ps-decommission-confirm")!;
     await confirm.submit({ clientId: "c1" }, {});
     await confirm.submit({ clientId: "c1" }, { g1: "keep", g2: "delete" });
     const posts = fake.seen.filter(({ method }) => method === "POST");
     assert.equal(posts[0]?.url, "/pdpp/v1/owner/decommission/confirm");
+    // The whole-server route is asked with the server's own credential; the review is read as the owner.
+    assert.equal(posts[0]?.auth, "Bearer boot-1");
+    assert.equal(fake.seen.find(({ url }) => url === "/pdpp/v1/owner/decommission")?.auth, "Bearer owner-1");
     assert.deepEqual(JSON.parse(posts[0]!.body), { dispositions: { x1: "keep" } });
     assert.deepEqual(JSON.parse(posts[1]!.body), { dispositions: { x1: "keep", g1: "keep", g2: "delete" } });
   } finally {

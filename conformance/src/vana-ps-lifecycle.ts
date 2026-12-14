@@ -1361,6 +1361,8 @@ function fixtureFor(
     baseUrl: process.baseUrl,
     ownerToken: () => adapter.ownerToken(),
     stream: stream.name,
+    // Decommission confirm acts on the whole server: the server asks the owner's own proof there, which the boot credential is.
+    wholeServerOwnerToken: () => process.ownerBootstrapToken,
     // Account entry: Account's own ending route is one more interface of the deployment, reached with the owner's session.
     ...(accountOrigin &&
       accountSession && {

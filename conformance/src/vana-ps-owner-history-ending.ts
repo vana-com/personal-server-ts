@@ -84,6 +84,12 @@ export interface OwnerHistoryEndingOptions {
   /** The owner's bearer, read at each use: a restart gives the server a new boot credential. */
   readonly ownerToken: () => Promise<string | null>;
   readonly stream: string;
+  /**
+   * The credential for the routes that act on the whole server (decommission confirm). The server puts those behind the
+   * owner's own proof (a wallet signature), which the boot credential of the disposable server stands for; the owner token
+   * minted from it is refused there (401 "Missing Web3Signed prefix"). Falls back to `ownerToken` when not given.
+   */
+  readonly wholeServerOwnerToken?: () => string | undefined;
   /** Account entry only: Account's own ending route is then one more interface of the deployment. */
   readonly account?: AccountEndingOptions | undefined;
 }
@@ -222,7 +228,7 @@ export function vanaOwnerHistory(options: OwnerHistoryEndingOptions): OwnerLifec
     id: "ps-decommission-confirm",
     endpoint: `${baseUrl}${DECOMMISSION_CONFIRM_PATH}`,
     submit: async (scope, choices): Promise<PdppResponse> => {
-      const token = await owner();
+      const token = options.wholeServerOwnerToken?.() ?? (await owner());
       const view = await ownerJson(DECOMMISSION_PATH);
       const inScope = (grant: Record<string, unknown>) =>
         "grantId" in scope ? grant.grant_id === scope.grantId : grant.client_id === scope.clientId;
