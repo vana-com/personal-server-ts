@@ -1705,8 +1705,7 @@ function authorizationFamily(
     },
   };
   const authorizationEndpoint = `${config.baseUrl}/pdpp/v1/authorize`;
-  const metadataUrl = `${config.baseUrl}${METADATA_PATH}`;
-  const entry = vanaRealClientEntry(config.account?.origin, metadataUrl);
+  const entry = vanaRealClientEntry(config.account?.origin, authorizationEndpoint);
   const review = ownerReview(config, http, sessions, false, true);
   const followedReview = ownerReviewOrReturn(config, http, sessions);
   // The responses of the step this family plays, with the exchange really sent for each.
@@ -1730,7 +1729,9 @@ function authorizationFamily(
     get limits(): readonly string[] {
       return [
         ...VANA_SERVER_LIMITS,
-        VANA_ENTRY_LIMIT,
+        config.account
+          ? "The signed-out client entry uses the run's Account directly, without signing in, following redirects, or establishing the production Gateway path. Other fallback exchanges still use the owner session."
+          : VANA_ENTRY_LIMIT,
         VANA_GRANT_SAMPLE_LIMIT,
         ...(config.page ? pageLimits(config.page) : config.account ? VANA_ACCOUNT_LIMITS : []),
       ];
@@ -1808,6 +1809,7 @@ function authorizationFamily(
           : http(outbound);
       });
     },
+    ...(config.account ? { clientEntry: (request: Request) => entry.clientEntry(request, (outbound) => http(outbound)) } : {}),
     ...{ realClientEntry: (response: Response) => played.has(response) ? Promise.resolve(null) : entry.realClientEntry(response) },
     playedEntry: {
       exchangeOf: (response) => played.get(response),
