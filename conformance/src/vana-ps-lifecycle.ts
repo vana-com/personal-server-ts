@@ -46,6 +46,7 @@ import { vanaDeclaredControls } from "./vana-ctlchan.ts";
 import { historyStorageMember } from "./vana-ps-history-devices.ts";
 import { vanaErasureEvidence } from "./vana-w3-tail2.ts";
 import { vanaOwnerHistory } from "./vana-w5-hist.ts";
+import { requireAccountScreen } from "./vana-account-screens.ts";
 import { runProseReadings } from "./vana-ps-readings.ts";
 import { wholeStoreBackup, wholeStoreCopies } from "./vana-ps-whole-store.ts";
 import { inspectStoredCredentials, type StoredCredentialInspection } from "./vana-ps-token-storage.ts";
@@ -585,6 +586,7 @@ function fixtureFor(
 
   /** The decommission review: each grant's disposition stage and the warning for an undelivered deletion. */
   const decommissionRows = async (grantIds: readonly string[]): Promise<LifecycleOwnerView["grants"]> => {
+    requireAccountScreen("decommission");
     const view = answered("ownerReview", await ownerGet("/pdpp/v1/owner/decommission"));
     return list(object(view.json).grants).flatMap((row) => {
       const grantId = row.grant_id;
