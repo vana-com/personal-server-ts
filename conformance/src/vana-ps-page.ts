@@ -258,7 +258,12 @@ export interface PageReview {
   readonly completedGrantId?: string | undefined;
   /** Rendered immediately before the deciding click, for that same bound review. */
   readonly approvedHtml?: string | undefined;
-  readonly decide: (decision: "approve" | "decline") => Promise<PageDecision>;
+  /**
+   * The owner's decision on this page. `digest` is a review digest the page did not show: the page's own Approve is
+   * clicked and the browser sends that digest in place of the one the page held (a stale approval). Without it the
+   * page's own digest goes out, as before.
+   */
+  readonly decide: (decision: "approve" | "decline", options?: { readonly digest?: string }) => Promise<PageDecision>;
   /** The review the page fetched from the server for its own session, as the page received it. */
   readonly envelope: Json;
   /** The rendered page the owner sees, as HTML (scripts and styles removed). */
@@ -349,6 +354,13 @@ export type PageOutcome =
       readonly kind: "unreachable";
       readonly reason: string;
       readonly returned?: string;
+      /**
+       * The server session the page opened for the request, set when the page showed a review and the owner's choice is one
+       * its controls do not offer (`routeWhenNotOffered`): the same review is then reached on Account's consent route.
+       */
+      readonly session?: string;
+      /** The control the page lacks for the owner's choice, as the page reported it. Set with `session`, never without it. */
+      readonly notOffered?: string;
       /** Account's pushed-request route refused the client's request: its status and error code. */
       readonly pushRefusal?: { readonly status: number; readonly errorCode?: string };
     };
@@ -375,8 +387,37 @@ const DECISION_MS = 30_000;
  * current review and clicks Approve again. This is true only for that case, once: an approval, the page's stale banner,
  * no approve request sent yet, and no earlier retry.
  */
-export function shouldApproveAgain(state: { decision: string; errorCode: string; approveSent: boolean; retried: boolean }): boolean {
-  return state.decision === "approve" && state.errorCode === "stale_review" && !state.approveSent && !state.retried;
+export function shouldApproveAgain(state: {
+  decision: string;
+  errorCode: string;
+  approveSent: boolean;
+  retried: boolean;
+  /** The approval carried a digest the page did not show: the refusal is the answer, not a prompt to approve again. */
+  staleOnPurpose?: boolean;
+}): boolean {
+  return (
+    state.decision === "approve" && state.errorCode === "stale_review" && !state.approveSent && !state.retried && state.staleOnPurpose !== true
+  );
+}
+
+/** The owner's approve request, on Account's consent route or the Personal Server's own. */
+export const APPROVE_PATH = /^\/(?:api\/pdpp-consent|pdpp\/v1\/authorize)\/[^/]+\/approve$/u;
+
+/**
+ * The approve request's body with its `review_digest` replaced, or undefined when the body is not a JSON object that
+ * carries one. Everything else the page sent (choices, consent) is kept as the page sent it.
+ */
+export function approvalBodyWithDigest(raw: string | null | undefined, digest: string): string | undefined {
+  if (!raw) return undefined;
+  try {
+    const body: unknown = JSON.parse(raw);
+    if (typeof body !== "object" || body === null || Array.isArray(body) || typeof (body as Json).review_digest !== "string") {
+      return undefined;
+    }
+    return JSON.stringify({ ...(body as Json), review_digest: digest });
+  } catch {
+    return undefined;
+  }
 }
 const CONTEXTS_OPEN_AT_MOST = 24;
 
@@ -469,7 +510,7 @@ interface PwResponse {
 }
 interface PwRoute {
   abort(): Promise<void>;
-  continue(): Promise<void>;
+  continue(options?: { postData?: string }): Promise<void>;
   fulfill(options: { body: string; status: number }): Promise<void>;
   request(): PwRequest;
 }
@@ -788,13 +829,14 @@ export class OwnerPage {
     parameters: Json,
     choice?: AuthorizationOwnerChoice,
     returnToApp = false,
-    lockedIsOutcome = false
+    lockedIsOutcome = false,
+    routeWhenNotOffered = false
   ): Promise<PageOutcome> {
     const { client_id: clientId, redirect_uri: redirectUri } = parameters;
     if (typeof clientId !== "string" || typeof redirectUri !== "string") {
       return Promise.resolve({ kind: "unreachable", reason: "the pushed request names no client_id and redirect_uri" });
     }
-    return this.#openAt(parameters, { client_id: clientId, redirect_uri: redirectUri }, requestUri, choice, returnToApp, lockedIsOutcome, false);
+    return this.#openAt(parameters, { client_id: clientId, redirect_uri: redirectUri }, requestUri, choice, returnToApp, lockedIsOutcome, routeWhenNotOffered);
   }
 
   async #openAt(
@@ -860,6 +902,8 @@ export class OwnerPage {
     const keepExchange = bindExchangeRecorder();
     /** The kept exchange for the page's final navigation to the client callback, set when the page lands there. */
     let landedExchange: KeptExchange | undefined;
+    /** A digest the page did not show, sent in place of the page's own on the next approve request (see PageReview.decide). */
+    let digestInFlight: string | undefined;
     await context.addCookies([{ name: "vana_account_session", value: this.#config.sessionCookie, url: this.#pageOrigin }]);
     // The page's functions are compiled by tsx, which wraps named functions in a `__name` helper the page lacks.
     await context.addInitScript("window.__name = window.__name || ((target) => target);");
@@ -878,6 +922,13 @@ export class OwnerPage {
       const url = route.request().url();
       const origin = new URL(url).origin;
       if (origin === new URL(this.#pageOrigin).origin || origin === accountOrigin || origin === psOrigin || passThrough.has(origin)) {
+        const sent = route.request();
+        if (digestInFlight !== undefined && sent.method() === "POST" && APPROVE_PATH.test(new URL(url).pathname)) {
+          // The owner's click is the page's own; only the digest it sends is another review's.
+          const postData = approvalBodyWithDigest(sent.postData?.(), digestInFlight);
+          digestInFlight = undefined;
+          if (postData !== undefined) return route.continue({ postData });
+        }
         return route.continue();
       }
       if (bare(url) === bare(redirectUri)) {
@@ -1119,7 +1170,11 @@ export class OwnerPage {
         choice.language === undefined &&
         choice.representativeSessions === undefined;
       if (routeWhenNotOffered && carriedByRoute) {
-        return { kind: "unreachable", reason: `the page does not offer this choice: ${(unchosen ?? unchosenLock) as string}` };
+        return {
+          kind: "unreachable",
+          reason: `the page does not offer this choice: ${(unchosen ?? unchosenLock) as string}`,
+          ...(session === undefined ? {} : { session, notOffered: (unchosen ?? unchosenLock) as string }),
+        };
       }
       throw notOffered((unchosen ?? unchosenLock) as string);
     }
@@ -1182,7 +1237,8 @@ export class OwnerPage {
         ...(reviewDigest !== undefined && { reviewDigest }),
       };
     };
-    const decide = async (decision: "approve" | "decline"): Promise<PageDecision> => {
+    const decide = async (decision: "approve" | "decline", options?: { readonly digest?: string }): Promise<PageDecision> => {
+      const staleOnPurpose = decision === "approve" && options?.digest !== undefined;
       const button = page.locator(`[data-testid="${decision === "approve" ? "pdpp-approve" : "pdpp-deny"}"]`);
       if (decision === "approve") {
         // A request under the legacy ai_training purpose code shows a consent box the owner must tick before Approve is
@@ -1219,6 +1275,7 @@ export class OwnerPage {
       let retried = false;
       if (decision === "approve") await captureApprovalPage();
       decisionClicked = true;
+      if (staleOnPurpose) digestInFlight = options?.digest;
       await button.click();
       // The decision ends one of four ways: the page sends the owner on, the server answers it with an error, the page
       // shows a terminal error of its own, or nothing happens within DECISION_MS.
@@ -1239,7 +1296,7 @@ export class OwnerPage {
           const shownError = await page.evaluate(pageErrorInPage, undefined).catch(() => null);
           if (
             shownError &&
-            shouldApproveAgain({ decision, errorCode: shownError.code, approveSent: decisionRequest !== undefined, retried })
+            shouldApproveAgain({ decision, errorCode: shownError.code, approveSent: decisionRequest !== undefined, retried, staleOnPurpose })
           ) {
             // Click Approve once more on the review the page re-rendered, as an owner would; the requests that follow are
             // recorded in afterClick like the first click's.
