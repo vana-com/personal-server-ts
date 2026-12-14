@@ -36,6 +36,7 @@ import { openDelegateWrapWithKeyFile } from "../keys/server-account.js";
 import { createDrkStanzaService } from "../drk/stanza.js";
 import {
   KeyStateUnavailable,
+  createGatewayKeyStateFetch,
   type FetchedKeyState,
 } from "../drk/key-state-source.js";
 import {
@@ -330,6 +331,23 @@ describe("PUT /v1/owner/drk-stanza", () => {
     expect(await errorCode(response)).toBe("DRK_ID_MISMATCH");
   });
 
+  it("refuses a wrap whose plaintext names another owner", async () => {
+    const forged = await wrapToDelegate(new NodeECIESProvider(), {
+      owner: stranger.address,
+      drkId: DRK_ID,
+      drk: DRK,
+      pub: hexToBytes(privateKeyToAccount(SERVER_PRIVATE_KEY).publicKey),
+      role: "server",
+      label: "Test server",
+    });
+    const response = await put(
+      stanza({ wrap: { ...forged.wrap, ct: forged.ct }, capsule: undefined }),
+    );
+    expect(response.status).toBe(400);
+    expect(await errorCode(response)).toBe("DRK_ID_MISMATCH");
+    expect(live.status()).toBeNull();
+  });
+
   it("refuses a capsule that does not open under the DRK", async () => {
     const otherDrk = new Uint8Array(32).fill(7);
     const capsule = await wrapCapsule({
@@ -524,6 +542,28 @@ describe("PUT /v1/owner/drk-stanza", () => {
       expect(await errorCode(response)).toBe("KEY_STATE_UNAVAILABLE");
       expect(await stateFileExists()).toBe(false);
       expect(live.status()).toBeNull();
+    });
+
+    it("answers 503 KEY_STATE_UNAVAILABLE with the gateway's Retry-After when the read is rate limited", async () => {
+      const limited = (headers: Record<string, string>) =>
+        createGatewayKeyStateFetch(
+          "http://gateway.test",
+          async () =>
+            new Response('{"success":false}', { status: 429, headers }),
+        );
+      gatewayKeyState = () => limited({ "retry-after": "30" })(owner.address);
+      const response = await put(stanza());
+      expect(response.status).toBe(503);
+      expect(await errorCode(response)).toBe("KEY_STATE_UNAVAILABLE");
+      expect(response.headers.get("retry-after")).toBe("30");
+      expect(await stateFileExists()).toBe(false);
+      expect(live.status()).toBeNull();
+
+      gatewayKeyState = () => limited({})(owner.address);
+      const bare = await put(stanza());
+      expect(bare.status).toBe(503);
+      expect(await errorCode(bare)).toBe("KEY_STATE_UNAVAILABLE");
+      expect(bare.headers.get("retry-after")).toBeNull();
     });
 
     it("refuses a stanza the record does not match with 400 KEY_STATE_MISMATCH", async () => {

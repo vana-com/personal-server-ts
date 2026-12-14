@@ -13,7 +13,7 @@ const OWNER = "0x7e5f4552091a69125d5dfcb7b8c2659029395bdf" as const;
 
 let server: Server;
 let url: string;
-let answer: { status: number; body: string };
+let answer: { status: number; body: string; headers?: Record<string, string> };
 let paths: string[];
 
 beforeEach(async () => {
@@ -23,6 +23,9 @@ beforeEach(async () => {
     paths.push(request.url ?? "");
     response.statusCode = answer.status;
     response.setHeader("content-type", "application/json");
+    for (const [name, value] of Object.entries(answer.headers ?? {})) {
+      response.setHeader(name, value);
+    }
     response.end(answer.body);
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -67,6 +70,34 @@ describe("createGatewayKeyStateFetch", () => {
         createGatewayKeyStateFetch(url)(OWNER),
       ).rejects.toBeInstanceOf(KeyStateUnavailable);
     }
+  });
+
+  it("keeps the gateway's Retry-After on a rate limit", async () => {
+    answer = { status: 429, body: "{}", headers: { "retry-after": "30" } };
+    await expect(createGatewayKeyStateFetch(url)(OWNER)).rejects.toMatchObject({
+      name: "KeyStateUnavailable",
+      retryAfter: "30",
+    });
+    const date = "Wed, 21 Oct 2026 07:28:00 GMT";
+    answer = { status: 429, body: "{}", headers: { "retry-after": date } };
+    await expect(createGatewayKeyStateFetch(url)(OWNER)).rejects.toMatchObject({
+      retryAfter: date,
+    });
+    answer = { status: 429, body: "{}" };
+    const error: unknown = await createGatewayKeyStateFetch(url)(OWNER).catch(
+      (thrown: unknown) => thrown,
+    );
+    expect(error).toBeInstanceOf(KeyStateUnavailable);
+    expect((error as KeyStateUnavailable).retryAfter).toBeUndefined();
+  });
+
+  it("drops a Retry-After that is neither seconds nor an HTTP date", async () => {
+    answer = { status: 429, body: "{}", headers: { "retry-after": "soon" } };
+    const error: unknown = await createGatewayKeyStateFetch(url)(OWNER).catch(
+      (thrown: unknown) => thrown,
+    );
+    expect(error).toBeInstanceOf(KeyStateUnavailable);
+    expect((error as KeyStateUnavailable).retryAfter).toBeUndefined();
   });
 
   it("throws KeyStateUnavailable when the gateway is unreachable", async () => {

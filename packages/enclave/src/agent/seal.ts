@@ -7,7 +7,6 @@ import {
 import {
   DRK_DELIVERY_MAX_AGE_SECONDS,
   DRK_DELIVERY_VERSION,
-  drkId,
   parseDrkDelivery,
   unwrapCapsule,
   type DrkDelivery,
@@ -145,9 +144,9 @@ export async function sealDelivery(
 
 /**
  * Version 2: verify the DrkDelivery against the request, the bound signer
- * (required), its own drkId and its capsule (the owner's master-key
- * signature), then seal the DRK secret (DRK, drkId, owner, streamRoot and
- * capsule) under users/{userPsId}/secrets/drk/v{epoch}.
+ * (required), its own drkId (checked by `parseDrkDelivery`) and its capsule
+ * (the owner's master-key signature), then seal the DRK secret (DRK, drkId,
+ * owner, streamRoot and capsule) under users/{userPsId}/secrets/drk/v{epoch}.
  */
 async function sealDrkDelivery(
   client: DstackClient,
@@ -158,6 +157,8 @@ async function sealDrkDelivery(
 ): Promise<SealResult> {
   let delivery: DrkDelivery;
   try {
+    // Strict shape, and drkId(drk) must equal drkId (WrapError
+    // BINDING_MISMATCH otherwise).
     delivery = parseDrkDelivery(parsed);
   } catch {
     throw new DeliveryInvalid();
@@ -174,8 +175,6 @@ async function sealDrkDelivery(
   }
   const drk = hexToBytes(delivery.drk);
   try {
-    if (drkId(drk) !== delivery.drkId) throw new DeliveryInvalid();
-
     const now = Math.floor(Date.now() / 1000);
     if (Math.abs(now - delivery.issuedAt) > DRK_DELIVERY_MAX_AGE_SECONDS) {
       throw new StaleDelivery();

@@ -15,7 +15,9 @@
  *            | CAPSULE_INVALID (not the owner's signature, or not the held one)
  *     then, for a first stanza or one with a wrap or capsule the server does
  *     not hold, `GET {gateway}/v1/key-state/{owner}` verified for the owner:
- *     -> 503 KEY_STATE_UNAVAILABLE | 409 KEY_STATE_NOT_FOUND
+ *     -> 503 KEY_STATE_UNAVAILABLE (retryable; with the gateway's Retry-After
+ *            when the gateway rate limited the read)
+ *        | 409 KEY_STATE_NOT_FOUND
  *        | 400 KEY_STATE_MISMATCH
  *
  * Owner only (Web3Signed, owner session, dev token or PS_ACCESS_TOKEN), a body
@@ -28,7 +30,10 @@ import type { GatewayClient } from "@opendatalabs/vana-sdk/node";
 import type { TokenStore } from "../token-store.js";
 import { createServerApiAuth } from "../api-auth.js";
 import { createBodyLimit } from "../middleware/body-limit.js";
-import type { DrkStanzaService } from "../drk/stanza.js";
+import {
+  KeyStateUnavailableError,
+  type DrkStanzaService,
+} from "../drk/stanza.js";
 
 const MAX_BODY_BYTES = 64 * 1024;
 
@@ -60,7 +65,18 @@ export function drkStanzaRoutes(deps: DrkStanzaRouteDeps): Hono {
     const body: unknown = await c.req.json().catch(() => {
       throw new ProtocolError(400, "INVALID_BODY", "Body must be JSON");
     });
-    const status = await deps.drkStanza.deliver(body);
+    let status: Awaited<ReturnType<DrkStanzaService["deliver"]>>;
+    try {
+      status = await deps.drkStanza.deliver(body);
+    } catch (error) {
+      if (error instanceof KeyStateUnavailableError) {
+        if (error.retryAfter !== undefined) {
+          c.header("Retry-After", error.retryAfter);
+        }
+        return c.json(error.toJSON(), 503);
+      }
+      throw error;
+    }
     return c.json({ ok: true, ...status }, 200);
   });
 

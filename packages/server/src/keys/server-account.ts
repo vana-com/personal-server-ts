@@ -91,7 +91,8 @@ export function loadOrCreateServerAccount(keyPath: string): ServerAccount {
  * never put on a {@link ServerAccount}. A wrap addressed to another public key
  * fails with `WrapError` `INVALID_INPUT` before any decryption.
  *
- * @returns The 32-byte DRK, after the SDK checked the embedded owner and drkId.
+ * @returns The 32-byte DRK, after the SDK checked the embedded owner and drkId
+ * and that the DRK hashes to that drkId (`BINDING_MISMATCH` otherwise).
  */
 export async function openDelegateWrapWithKeyFile(
   keyPath: string,

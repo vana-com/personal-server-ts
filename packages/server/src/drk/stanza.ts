@@ -187,8 +187,10 @@ export interface OpenedStanza {
 
 /**
  * Opens a stanza's wrap and capsule. Throws `WrapError` when the wrap does not
- * open or names another owner or drkId; `DrkIdMismatch` when the DRK is not
- * the claimed one or the capsule does not open under it.
+ * open; `DrkIdMismatch` when it does not bind this owner and drkId
+ * (`BINDING_MISMATCH` from the SDK, which also refuses a DRK that does not
+ * hash to drkId), when the DRK is not the claimed one or when the capsule
+ * does not open under it.
  */
 export async function openStanza(
   stanza: {
@@ -201,7 +203,18 @@ export async function openStanza(
 ): Promise<OpenedStanza> {
   const { ct, ...record } = stanza.wrap;
   const binding = { owner: stanza.owner, drkId: stanza.drkId };
-  const drk = await openWrap(record, ct, binding);
+  let drk: Uint8Array;
+  try {
+    drk = await openWrap(record, ct, binding);
+  } catch (error) {
+    if (error instanceof WrapError && error.code === "BINDING_MISMATCH") {
+      throw new DrkIdMismatch("The wrap does not carry the DRK drkId names", {
+        cause: error,
+      });
+    }
+    throw error;
+  }
+  // The SDK unwrap already refuses this; kept because `openWrap` is injected.
   if (computeDrkId(drk) !== stanza.drkId) {
     throw new DrkIdMismatch("The wrap opens to another DRK than drkId names");
   }
@@ -345,6 +358,23 @@ function stanzaError(
   return new ProtocolError(status, code, message);
 }
 
+/**
+ * 503 `KEY_STATE_UNAVAILABLE`: the gateway's key_state could not be read.
+ * Retryable; `retryAfter` is the gateway's `Retry-After` when it rate limited
+ * the read, for the route to pass on.
+ */
+export class KeyStateUnavailableError extends ProtocolError {
+  readonly retryAfter?: string;
+  constructor(retryAfter?: string) {
+    super(
+      503,
+      "KEY_STATE_UNAVAILABLE",
+      "The owner's key_state could not be read from the gateway",
+    );
+    if (retryAfter !== undefined) this.retryAfter = retryAfter;
+  }
+}
+
 function sameWrap(a: StanzaWrap, b: StanzaWrap | undefined): boolean {
   return (
     b !== undefined &&
@@ -385,11 +415,7 @@ async function assertKeyStateBinding(
     fetched = await deps.fetch(owner);
   } catch (error) {
     if (error instanceof KeyStateUnavailable) {
-      throw stanzaError(
-        "KEY_STATE_UNAVAILABLE",
-        "The owner's key_state could not be read from the gateway",
-        503,
-      );
+      throw new KeyStateUnavailableError(error.retryAfter);
     }
     throw error;
   }

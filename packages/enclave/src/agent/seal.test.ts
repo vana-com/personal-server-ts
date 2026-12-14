@@ -302,6 +302,16 @@ describe("sealDelivery v2 (DrkDelivery)", () => {
     );
   });
 
+  it("rejects a delivery whose DRK does not hash to its drkId", async () => {
+    const { client, request } = await drkFixture("owner", {
+      drk: `0x${"07".repeat(32)}`,
+    });
+
+    await expect(sealDelivery(client, request)).rejects.toBeInstanceOf(
+      DeliveryInvalid,
+    );
+  });
+
   it("rejects a v2 delivery submitted as envelopeVersion 1 or without one", async () => {
     const { client, request } = await drkFixture();
 
