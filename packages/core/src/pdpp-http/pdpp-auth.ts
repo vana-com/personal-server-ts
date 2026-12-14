@@ -110,6 +110,8 @@ import {
   type StoredGrant,
 } from "../pdpp/index.js";
 import { canonicalSourceIdCandidate } from "../pdpp/source-id-compat.js";
+import { PDPP_GRANT_VERSION, PDPP_GRANT_VERSION_CANDIDATE, PDPP_GRANT_VERSION_V02 } from "../pdpp/types.js";
+import { servedContractDescriptor } from "./pdpp-contract-discovery.js";
 
 /** No-store on everything: tokens, codes, and review models are all sensitive. */
 const NO_STORE = {
@@ -607,6 +609,62 @@ export function pdppAsMetadataHandler(
       );
     }
     const base = pdppIssuerIdentifier(issuer);
+    const authorization = accountUrl
+      ? {
+          authorization_endpoint: `${accountUrl.replace(/\/+$/, "")}/pdpp/authorize`,
+          pushed_authorization_request_endpoint: `${accountUrl.replace(/\/+$/, "")}/api/pdpp/par`,
+          require_pushed_authorization_requests: true,
+        }
+      : { authorization_endpoint: `${base}/authorize` };
+    const tokenEndpoint = `${base}/token`;
+    const detailContracts = [
+      {
+        contract: PDPP_DATA_ACCESS_TYPE,
+        version: PDPP_GRANT_VERSION,
+        compatibleWithCore01: true,
+        purpose: "data_access",
+      },
+      {
+        contract: PDPP_GRANT_LIFECYCLE_TYPE,
+        // The unversioned recovery type is defined by locked Core, §7 / AS item 47.
+        version: PDPP_GRANT_VERSION,
+        compatibleWithCore01: true,
+        purpose: "lifecycle_recovery",
+      },
+      ...(!coreV01Only
+        ? [{
+            contract: PDPP_DATA_ACCESS_TYPE_V02,
+            version: PDPP_GRANT_VERSION_V02,
+            compatibleWithCore01: false,
+            purpose: "data_access",
+          }] as const
+        : []),
+      ...(protocolProfile === "candidate-0.1.0"
+        ? [{
+            contract: PDPP_DATA_ACCESS_TYPE_CANDIDATE,
+            version: PDPP_GRANT_VERSION_CANDIDATE,
+            compatibleWithCore01: false,
+            purpose: "data_access",
+          }] as const
+        : []),
+    ] as const;
+    const servedContracts = detailContracts
+      // The legacy advertised type list is unchanged. The actual Core-only
+      // validation gate takes precedence over the candidate profile.
+      .filter(({ contract }) =>
+        !coreV01Only || contract !== PDPP_DATA_ACCESS_TYPE_CANDIDATE,
+      )
+      .map((descriptor) =>
+        servedContractDescriptor({
+          ...descriptor,
+          ...authorization,
+          role: "authorization_server",
+          selector: "authorization_details.type",
+          token_endpoint: tokenEndpoint,
+          unknown_contract_error: "invalid_authorization_details",
+          automatically_selects_alternative: false,
+        }),
+      );
     return c.json(
       {
         // RFC 8414 §2/§3: the issuer whose path-inserted well-known URL is
@@ -619,14 +677,8 @@ export function pdppAsMetadataHandler(
         // another host). Account's authorize page serves only a pushed
         // request (a GET without `request_uri` shows "This link is missing
         // its request"), so the metadata says so (RFC 9126 §5).
-        ...(accountUrl
-          ? {
-              authorization_endpoint: `${accountUrl.replace(/\/+$/, "")}/pdpp/authorize`,
-              pushed_authorization_request_endpoint: `${accountUrl.replace(/\/+$/, "")}/api/pdpp/par`,
-              require_pushed_authorization_requests: true,
-            }
-          : { authorization_endpoint: `${base}/authorize` }),
-        token_endpoint: `${base}/token`,
+        ...authorization,
+        token_endpoint: tokenEndpoint,
         introspection_endpoint: `${base}/introspect`,
         // AS item 25 / spec-core L2781: an AS that supports RFC 7009
         // revocation MUST advertise `revocation_endpoint`. It points at the
@@ -635,14 +687,8 @@ export function pdppAsMetadataHandler(
         // AS item 39 / spec-core L1692: the grant lifecycle operation.
         pdpp_grant_lifecycle_endpoint: `${base}/grant-lifecycle`,
         // AS item 33 / L1802: data access and lifecycle recovery.
-        authorization_details_types_supported: [
-          PDPP_DATA_ACCESS_TYPE,
-          PDPP_GRANT_LIFECYCLE_TYPE,
-          ...(!coreV01Only ? [PDPP_DATA_ACCESS_TYPE_V02] : []),
-          ...(protocolProfile === "candidate-0.1.0"
-            ? [PDPP_DATA_ACCESS_TYPE_CANDIDATE]
-            : []),
-        ],
+        authorization_details_types_supported: detailContracts.map(({ contract }) => contract),
+        pdpp_served_contracts: servedContracts,
         // AS item 14 / spec-core L1126: only permissions whose complete
         // defining contract the AS implements. None (case O7).
         pdpp_processing_permissions_supported: [
