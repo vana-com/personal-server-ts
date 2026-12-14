@@ -2919,6 +2919,8 @@ export function vanaFamiliesWithSetup(
     http,
     ownerBearer: (sourceId) => ownerBearer(config, http, sourceId),
     observedRevision: () => selection.declarationRevision,
+    // After a restore, or once the boot content is held under a revision the product acknowledged (holdBootContent).
+    holdsBootContent: () => publishing && published.restoredRevision() !== undefined,
     ...(config.readSelectionDeclaration ? { readBootDeclaration: config.readSelectionDeclaration } : {}),
   });
   const published = vanaSelectionDeclarationHooks({
@@ -3048,6 +3050,9 @@ export function vanaFamiliesWithSetup(
     // case that reads this fixture runs the authorization family's beforeCase first.
     selectionFixture: async () => {
       if (publishing) await published.restore();
+      // No review names the revision here (Account entry), so the boot content is made current under a revision the
+      // product acknowledged, and the declaration facts are read against that one.
+      if (publishing && selection.declarationRevision === undefined) await published.holdBootContent();
       if (selection.failure === undefined) {
         await eligibility.restore();
       }

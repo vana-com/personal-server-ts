@@ -1384,10 +1384,18 @@ export function vanaClockFixtures(
     storage ??= (async () => {
       if (closed) return undefined;
       const secret = randomBytes(24).toString("hex");
-      const starting = launch(bootPath, undefined, { confidentialClientSecret: secret });
+      // Account entry: the credentials are issued the way an app gets them, through Account's page, so this server has the
+      // run's owner wallet and Account in front of it, as the lifecycle servers of `open` do.
+      const ownerKey = inAccountEntry() ? globalThis.process.env.PDPP_VANA_OWNER_KEY : undefined;
+      const starting = launch(bootPath, undefined, {
+        confidentialClientSecret: secret,
+        ...(ownerKey ? { ownerKey, accountEntry: true } : {}),
+      });
       active.add(starting);
+      let front: Awaited<ReturnType<typeof frontServerWithAccount>>;
       try {
         const process = await starting;
+        front = ownerKey ? await frontServerWithAccount(process.baseUrl, "credential-storage") : undefined;
         const fixture = fixtureFor(process, config, undefined, secret);
         const credentials: string[] = [];
         for (const clientAuthentication of ["public", "confidential"] as const) {
@@ -1407,9 +1415,13 @@ export function vanaClockFixtures(
         return undefined;
       } finally {
         try {
-          await (await starting.catch(() => undefined))?.close();
+          await front?.release();
         } finally {
-          active.delete(starting);
+          try {
+            await (await starting.catch(() => undefined))?.close();
+          } finally {
+            active.delete(starting);
+          }
         }
       }
     })();

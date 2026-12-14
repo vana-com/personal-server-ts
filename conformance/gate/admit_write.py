@@ -56,6 +56,7 @@ def _write(run, out):
     src = os.path.join(P['V'], run + '.page.json')
     gate.page_pair_ok(src, g)   # both pages are the join of this very gate answer, and of each other
     src += '.private.json'
+    page_sha = _sha(src)   # the page the tally will name is the one run.sh is about to read
     kit, suite = g['kit'], g['suite']
     results = g['shards'][0] + '/run/evidence/private/results.json'
     kd, sd = os.path.join(P['CACHE'], 'kit-' + kit[:12]), os.path.join(P['CACHE'], 'suite-' + suite[:12])
@@ -67,7 +68,8 @@ def _write(run, out):
     # the answer and the pages must still hold after the read: a swap while run.sh read the statements and the page is a refusal
     gate.verify(run, g['digest'])
     gate.page_pair_ok(os.path.join(P['V'], run + '.page.json'), g)
-    page_sha = _sha(src)
+    if _sha(src) != page_sha:
+        raise gate.Refused(f'{src} changed while the admissions check read it')
     summary = body.split('SUMMARY-BEGIN\n', 1)[1].split('SUMMARY-END', 1)[0]
     head = f'# full run {run}\n' + gate_line(g) + '\n'
     head += (f'# source {os.path.basename(src)} sha256 {page_sha}; kit {kit[:9]} suite {suite[:10]}; suite assessAdmissions, Registered, '
