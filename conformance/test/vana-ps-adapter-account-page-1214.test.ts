@@ -22,20 +22,24 @@ afterEach(() => {
   }
 });
 
-function adapter() {
-  return new VanaPsAdapter({
+function adapterConfig() {
+  return {
     baseUrl: PS,
     capabilities: { blobs: false, incrementalSync: false, ownerTokens: false, refreshTokens: true, selfExport: false, separatedDeployment: false, singleUseGrants: false, views: false },
     clientId: "client",
     ownerBootstrapToken: "owner-bootstrap",
     redirectUri: "https://client.example/callback",
-    roles: ["authorization-server"],
+    roles: ["authorization-server" as const],
     sourceId: "https://source.example",
     streams: [],
     targetId: "test-vana",
     targetVersion: "1",
     account: { origin: ACCOUNT, sessionCookie: "session" },
-  });
+  };
+}
+
+function adapter() {
+  return new VanaPsAdapter(adapterConfig());
 }
 
 function pageThatOpens(decisions: string[], pushed: Record<string, unknown>[]): OwnerPage {
@@ -79,4 +83,51 @@ it("opens the server session through Account's page and approves on it", async (
   assert.deepEqual(decisions, ["approve"], "the owner approved on Account's page");
   assert.equal(grant?.grantId, "grt_page");
   assert.equal(calls.some((call) => call.includes("/approve")), false, "no approval went to the consent route");
+});
+
+it("reads a declaration's retained fields from the review Account's page took, and posts no authorize of its own", async () => {
+  process.env.PDPP_VANA_ENTRY = "account";
+  process.env.PDPP_VANA_ACCOUNT_URL = ACCOUNT;
+  process.env.PDPP_VANA_ACCOUNT_SESSION = "session";
+  const calls: string[] = [];
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input instanceof Request ? input.url : input);
+    calls.push(`${init?.method ?? "GET"} ${url}`);
+    if (url.endsWith("/pdpp/declarations")) return Response.json({ source_id: "https://source.example", version: "v1" });
+    return Response.json({}, { status: 404 });
+  }) as typeof fetch;
+  const pushed: Record<string, unknown>[] = [];
+  const review = {
+    envelope: { review: { data: { source_declaration_version: "v1", streams: [{ name: "posts", fields: ["id", "title"] }] } } },
+  } as unknown as PageReview;
+  const page = { open: (parameters: Record<string, unknown>) => {
+    pushed.push(parameters);
+    return Promise.resolve({ kind: "review", review });
+  } } as unknown as OwnerPage;
+  const target = new VanaPsAdapter({ ...adapterConfig(), operatorToken: "operator" });
+  target.attachOwnerPage(page);
+  const outcome = await target.submitDeclaration({
+    declarationVersion: "v1",
+    source: { id: "https://source.example" },
+    streams: [{ name: "posts", fields: ["id", "title"] }],
+  } as never);
+  assert.equal(pushed.length, 1, "the app's request went to Account once");
+  assert.equal(calls.some((call) => call === `POST ${PS}/pdpp/v1/authorize`), false, "the kit did not open the owner's session");
+  assert.deepEqual(outcome?.retainedContent, [{ name: "posts", fields: ["id", "title"] }]);
+  // A review of another version is not this declaration's.
+  (review.envelope as { review: { data: { source_declaration_version: string } } }).review.data.source_declaration_version = "v0";
+  const stale = await target.submitDeclaration({ declarationVersion: "v1", source: { id: "https://source.example" }, streams: [{ name: "posts", fields: ["id"] }] } as never);
+  assert.equal(stale?.retainedContent, undefined);
+});
+
+it("stops as not run when Account has no page for the retained-declaration read", async () => {
+  process.env.PDPP_VANA_ENTRY = "account";
+  process.env.PDPP_VANA_ACCOUNT_URL = ACCOUNT;
+  process.env.PDPP_VANA_ACCOUNT_SESSION = "session";
+  globalThis.fetch = (async () => Response.json({ source_id: "x" })) as typeof fetch;
+  const target = new VanaPsAdapter({ ...adapterConfig(), operatorToken: "operator" });
+  await assert.rejects(
+    target.submitDeclaration({ declarationVersion: "v1", source: { id: "https://source.example" }, streams: [{ name: "posts", fields: ["id"] }] } as never),
+    /owner's session/u
+  );
 });

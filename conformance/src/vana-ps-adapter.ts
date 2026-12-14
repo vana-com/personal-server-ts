@@ -1122,7 +1122,12 @@ export class VanaPsAdapter implements TargetAdapter {
   private async retainedDeclarationStreams(
     declaration: SourceDeclarationSubmission
   ): Promise<readonly SourceDeclarationStream[] | undefined> {
-    refuseKitOwnerSession("an owner review read for the retained declaration's fields");
+    if (accountEntry()) {
+      // Account entry: the app's request is pushed to Account and Account's page opens the server session and reads its
+      // review, as for a real app. The review is the page's own read of the server's reply; nothing here is built.
+      if (!this.ownerPage) refuseKitOwnerSession("an owner review read for the retained declaration's fields");
+      return await this.retainedDeclarationStreamsAtAccount(declaration);
+    }
     const owner = await this.ownerToken(declaration.source.id);
     if (!owner) {
       return undefined;
@@ -1180,6 +1185,44 @@ export class VanaPsAdapter implements TargetAdapter {
       return undefined;
     }
     return data.streams.flatMap((stream) =>
+      typeof stream.name === "string" && Array.isArray(stream.fields)
+        ? [{ name: stream.name, fields: stream.fields.map(String) }]
+        : []
+    );
+  }
+
+  /**
+   * `retainedDeclarationStreams` for Account entry. The request names no fields (Core Section 6, "Note on defaults"), so
+   * the field list on the review the owner's page fetched is the server's own copy of the retained declaration. Nothing is
+   * approved: the page is opened and read, and the session expires on its own. A refusal or an unreadable page leaves the
+   * retention half of clause 5.8-4 unmeasured, as the direct route does.
+   */
+  private async retainedDeclarationStreamsAtAccount(
+    declaration: SourceDeclarationSubmission
+  ): Promise<readonly SourceDeclarationStream[] | undefined> {
+    const page = this.ownerPage as OwnerPage;
+    const opened = await page.open({
+      client_id: this.config.clientId,
+      redirect_uri: this.config.redirectUri,
+      code_challenge: await s256Challenge(PKCE_VERIFIER),
+      code_challenge_method: "S256",
+      client_display: { name: "pdpp-conformance-suite" },
+      authorization_details: [
+        {
+          type: detailType("0.1"),
+          source: { id: declaration.source.id },
+          purpose_code: this.config.purposeCode ?? "https://pdpp.dev/purpose/personal_analytics",
+          access_mode: "continuous",
+          streams: declaration.streams.map((stream) => ({ name: stream.name })),
+        },
+      ],
+      state: "vana-adapter-state",
+    });
+    if (opened.kind !== "review") return undefined;
+    const data = (opened.review.envelope as { review?: { data?: { source_declaration_version?: unknown; streams?: unknown } } })
+      .review?.data;
+    if (data?.source_declaration_version !== declaration.declarationVersion || !Array.isArray(data.streams)) return undefined;
+    return (data.streams as { name?: unknown; fields?: unknown }[]).flatMap((stream) =>
       typeof stream.name === "string" && Array.isArray(stream.fields)
         ? [{ name: stream.name, fields: stream.fields.map(String) }]
         : []
