@@ -504,10 +504,12 @@ export function pushedRequestFrom(parameters: Json): { ok: true; body: Json } | 
   if (!Array.isArray(details) || details.length === 0) {
     return { ok: false, reason: "the request carries no authorization detail for Account's PAR to take" };
   }
-  // A multi-source request is N requests, one per detail that names a source (Account's PAR), each carrying its own detail; a
-  // source named twice is Account's to refuse. A detail that names no source (an unsupported type) rides with the first request
-  // as sent, so Account's own answer to it is the product's and none is dropped here.
+  // A multi-source request is N requests, one per source (Account's PAR), each carrying its details. A source named twice is a
+  // package for one source, not a second source: its details ride in one entry so Account's own one-detail rule answers it
+  // (invalid_authorization_details). A detail that names no source (an unsupported type) rides with the first request as sent,
+  // so Account's own answer to it is the product's and none is dropped here.
   const requests: Json[] = [];
+  const bySource = new Map<string, Json>();
   const unnamed: unknown[] = [];
   for (const detail of details as unknown[]) {
     const source = (detail as Json | undefined)?.source as Json | undefined;
@@ -517,12 +519,20 @@ export function pushedRequestFrom(parameters: Json): { ok: true; body: Json } | 
       unnamed.push(detail);
       continue;
     }
-    requests.push({
-      source_id: recovery ? "https://pdpp.dev/grant-lifecycle" : (source?.id as string),
+    const sourceId = recovery ? "https://pdpp.dev/grant-lifecycle" : (source?.id as string);
+    const held = bySource.get(sourceId);
+    if (held) {
+      (held.authorization_details as unknown[]).push(detail);
+      continue;
+    }
+    const entry: Json = {
+      source_id: sourceId,
       code_challenge: challenge,
       code_challenge_method: "S256",
       authorization_details: [detail],
-    });
+    };
+    bySource.set(sourceId, entry);
+    requests.push(entry);
   }
   const [first] = requests;
   if (!first) return { ok: false, reason: "the authorization detail names no source" };
