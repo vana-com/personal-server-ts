@@ -63,6 +63,7 @@ import { vanaDeclarationBindings } from "./vana-ps-declare.ts";
 import { vanaNarrowingReview } from "./vana-narrowing-review.ts";
 import { vanaEligibility } from "./vana-ps-eligibility.ts";
 import { vanaPublicEntry } from "./vana-ps-public-entry.ts";
+import { vanaRealClientEntry } from "./vana-ps-real-client-entry.ts";
 import { ownerSourceServing } from "./vana-fan-f34.ts";
 import { ownerHeadersFor, serverReviewLocation } from "./vana-w4-acc-b.ts";
 import { vanaDeclarationReader, vanaTwoStreamFloorReader } from "./vana-s-decl.ts";
@@ -1675,6 +1676,8 @@ function authorizationFamily(
     },
   };
   const authorizationEndpoint = `${config.baseUrl}/pdpp/v1/authorize`;
+  const metadataUrl = `${config.baseUrl}${METADATA_PATH}`;
+  const entry = vanaRealClientEntry(config.account?.origin, metadataUrl);
   const review = ownerReview(config, http, sessions, false, true);
   const followedReview = ownerReviewOrReturn(config, http, sessions);
   // The responses of the step this family plays, with the exchange really sent for each.
@@ -1769,11 +1772,14 @@ function authorizationFamily(
         // The seeding step's own stop or product answer, as it was: the cases that need the fixture name it.
         throw selection.failure;
       }
-      const url = new URL(request.url);
-      return request.method === "GET" && `${url.origin}${url.pathname}` === authorizationEndpoint
-        ? playEntry(request)
-        : http(request);
+      return entry.request(request, (outbound) => {
+        const url = new URL(outbound.url);
+        return outbound.method === "GET" && `${url.origin}${url.pathname}` === authorizationEndpoint
+          ? playEntry(outbound)
+          : http(outbound);
+      });
     },
+    ...{ realClientEntry: (response: Response) => played.has(response) ? Promise.resolve(null) : entry.realClientEntry(response) },
     playedEntry: {
       exchangeOf: (response) => played.get(response),
       sentParameters: (response) => sentFor.get(response),
