@@ -1,6 +1,6 @@
 """gate.py (n-controls2 12-12, driver gate method 06:01Z): THE one entry point every official consumer calls before it reads
 a run: the page join (pagejoin.sh), the admit and the tally through it (admit/run.sh via admit-gate.sh; admit_write.py,
-admit_run.py), and n-keeper's final-check.py. A consumer reads only what this returns, and stops when it refuses.
+admit_run.py). A consumer reads only what this returns, and stops when it refuses.
 
 Threat model: the gate protects against accident, staleness, mixing and partial state (a wrong, missing, stale, voided, foreign
 or half-written input, with an honest operator). It does not defend against an operator who forges files; see GUARANTEE.md.
@@ -10,7 +10,9 @@ resolve(RUN) checks, in order, and refuses (raises Refused; CLI exit 3) on the f
   shards the counted set is exactly V/RUN-s0 .. V/RUN-s(N-1), each a real dir (not a link), plus V/RUN-s99 when it
          exists and V/RUN.oneHourSlot exists (the one-hour slot pack quota-join.sh links in; N must then be at most 99).
          Any other V/RUN-sK dir is refused. A missing or voided shard voids the run; it is never skipped. The carried pack
-         must carry this run's product and subject, and its source run and heads are recorded in the answer.
+         must carry this run's product and subject, not be one of the run's own shards, have been measured within CARRY_WINDOW
+         (3 days) before the run, and be at the run's suite and kit commits, or at ones that differ by no file of CARRY_FROZEN (the
+         suite's carry rule for the one-hour case); its origin (pack, heads, start) is recorded in the answer.
   files  every counted shard has measure.json (JSON, "void": false), product.txt, run/evidence/private/results.json (JSON)
          and run/assessment.json (JSON).
   run-of every counted shard is this run's: measure.group equals pipeline/cshard-RUN-I.txt (s99: equals RUN.oneHourSlot);
@@ -20,7 +22,8 @@ resolve(RUN) checks, in order, and refuses (raises Refused; CLI exit 3) on the f
   bound  every counted shard's results.json is its measure's: results.group equals measure.group; identity.targetVersion
          names the kit head; every case run's startedAt/finishedAt lies inside [measure.startedAt, measure.finishedAt];
          results.json and assessment.json were written no earlier than measure.startedAt. The assessment's cases that ran
-         (outcome not "not-run") are a subset of results' cases. All counted shards share one assessment subject.id.
+         (outcome not "not-run") are a non-empty subset of results' cases. All counted shards share one assessment subject.id.
+         product.txt is one line, a full match of the product format.
 Inputs: every file the gate reads is a regular file, not a link, and inside the folder it belongs to. Paths hold no
 whitespace. A malformed date, type or file is a clean refusal, never a crash.
 Mode: lead/signed-at.txt non-blank -> "signed", and every check below must hold or the run is refused (no fall back to
@@ -28,7 +31,8 @@ unsigned once signing is confirmed). signed-at.txt absent or blank -> "unsigned"
 only when no signed folder exists at all; a signed folder beside a missing or blank signed-at.txt is a doubt about which
 mode the operator means, so the run is refused (lead ruling 12-12 07:2xZ, Dot P2: no silent downgrade). To run unsigned,
 move the signed folder away first.
-  signed SIGNED is a real dir with statements.json, trust-root.json, subject.json (JSON); none changed after RUN started.
+  signed SIGNED is a real dir with statements.json, trust-root.json, subject.json and, when present, revocations.json (JSON, the
+         same rules; the join and the admission both apply it); none changed after RUN started.
          signed-at.txt is one UTC stamp (YYYY-MM-DDTHH:MM:SSZ) before RUN's start; no signed file is newer than it (10 s slack).
   key    trust-root.json signers is a non-empty object whose every key equals the PUBLIC key file signing-key.pem.pub. The
          private key signing-key.pem is never opened, read, hashed or copied.
@@ -42,12 +46,15 @@ move the signed folder away first.
          CACHE/kit-<head12>/.ok) exits 0 for it and SIGNED/subject.json. That cached script is not a link and its git
          blob equals `git -C PSR rev-parse <kit head>:conformance/scripts/subject-pins.mjs`.
 Caches: the kit cache (CACHE/kit-<head12>/conformance) and the suite cache (CACHE/suite-<ref12>) are checked by git tree
-hash against their commits (node_modules and .ok aside), not by a marker file. (resolve only; --heads runs before they exist.)
-Test mode: PDPP_GATE_TEST_MODE=1 is the only way to override SIGNED, PUB, SIGNED_AT, UNSTABLE, PSR or PDPP; an override
-without it refuses. A test run is answered with "testRun": true, and no consumer counts a test run.
+hash against their commits (.ok aside), not by a marker file; their node_modules are exactly the links the page join makes,
+into the gate's deps tree (DEPS) or this run's suite cache. The deps tree and the tsx loader in it are named by the gate and
+bound by a digest of their package files. (resolve only; --heads runs before the caches exist.)
+Test mode: PDPP_GATE_TEST_MODE=1 is the only way to override SIGNED, PUB, SIGNED_AT, UNSTABLE, PSR, PDPP or DEPS, or to run
+with a $HOME other than the passwd entry's (the fixed anchors are under the passwd home); an override without it refuses. A test run is answered with "testRun": true, and no consumer counts a test run.
 Answer: resolve() returns "digest", the sha256 of one canonical statement of what was checked (run, mode, heads, every shard
-dir with the hashes of its measure, product, results and assessment files, the carried pack's origin, the signed files and
-key text, the noise-floor list, the cache tree hashes). verify(RUN, digest) recomputes it; a page the join writes carries
+dir with the hashes of its measure, product, plan, pins, report, results and assessment files, the carried pack's origin, the
+signed files incl. revocations and key text, the noise-floor list, the cache tree hashes, the deps digest and the hash of every
+script of this folder). Only a signed answer that is no test run is "countable"; an unsigned run is a rehearsal. verify(RUN, digest) recomputes it; a page the join writes carries
 it (page_ok), and every consumer that counts a page or reads statements compares it at the moment it reads.
 The counted product pins (artifactSha256 of run/subject-pins.json, isolated controls) are returned in both modes, or None
 unless every counted shard records the same valid pair.
@@ -58,12 +65,12 @@ CLI: gate.py RUN            -> one JSON line on stdout, exit 0; refusal: reason 
      gate.py --verify-cache KIND SHA    -> exit 0 only when the kit or suite cache of SHA matches its commit.
      gate.py RUN --heads    -> the shard checks only (no statements read): "SUITE KIT" on stdout, for building caches.
 """
-import calendar, hashlib, json, os, re, shlex, stat, subprocess, sys, time
+import calendar, hashlib, json, os, pwd, re, shlex, stat, subprocess, sys, time
 
 GATE_DIR = os.path.dirname(os.path.abspath(__file__))
 # Paths. PDPP_GATE_V, PDPP_GATE_PLAN and PDPP_GATE_CACHE are required (an unset one refuses). The other five come from fixed
 # defaults; overriding any of them needs PDPP_GATE_TEST_MODE=1 and makes the answer a test run that no consumer counts.
-_HOME = os.path.expanduser('~')
+_HOME = pwd.getpwuid(os.getuid()).pw_dir   # the passwd entry, never $HOME: a moved $HOME must not move a trust anchor
 _REQUIRED = {'V': 'PDPP_GATE_V', 'PLAN': 'PDPP_GATE_PLAN', 'CACHE': 'PDPP_GATE_CACHE'}
 _FIXED = {
     'SIGNED': ('PDPP_GATE_SIGNED', os.path.join(_HOME, '.config', 'pdpp-conformance', 'signed')),
@@ -72,20 +79,35 @@ _FIXED = {
     'UNSTABLE': ('PDPP_GATE_UNSTABLE', os.path.join(_HOME, '.local', 'state', 'pdpp-conformance', 'lead', 'unstable-1212.tsv')),
     'PSR': ('PDPP_GATE_PSR', os.path.dirname(os.path.dirname(GATE_DIR))),
     'PDPP': ('PDPP_GATE_PDPP', os.path.join(_HOME, 'code', 'pdpp')),
+    # the suite's node_modules (a pnpm hardlink clone) and the tsx loader inside it: code that runs in the join and the admission
+    'DEPS': ('PDPP_GATE_DEPS', os.path.join(_HOME, '.local', 'state', 'pdpp-conformance', 'pagejoin-deps')),
 }
 START_WINDOW = 2 * 3600    # a shard starts within 2 h of its run's start minute (real runs: at most 25 min)
 FINISH_WINDOW = 6 * 3600   # and finishes within 6 h of it (real runs: at most 40 min)
 SIGNED_AT_SLACK = 10       # seconds: a signed file may be written this long after the marker's second
+CARRY_WINDOW = 3 * 24 * 3600   # a carried one-hour pack was measured at most this long before the run's start minute
+# The suite's own carry rule for the one-hour case (7.21-21b): a pack measured at other heads still carries when the change
+# between its heads and the run's touches none of these files (the frozen list the lead keeps in LONGTEST-FROZEN.txt, which
+# longtest-carries.sh reads). suite = paths in the pdpp repo, kit = paths in the personal-server-ts repo.
+CARRY_FROZEN = {
+    'suite': ('packages/conformance-suite/src/tests/owner-lifecycle-authority.ts', 'packages/conformance-suite/src/harness/',
+              'packages/conformance-suite/src/cli/', 'packages/conformance-suite/src/tests/authorization-family-grants.ts'),
+    'kit': ('conformance/src/vana-ps-lifecycle.ts', 'conformance/src/vana-ps-disposable.ts', 'conformance/src/vana-ps-clock-process.ts',
+            'conformance/src/vana-ps-local-lifetime.ts', 'conformance/run.sh', 'conformance/measure.sh', 'conformance/scripts/vana-target.sh',
+            'conformance/src/vana-personal-server.ts', 'conformance/src/vana-ps-inapplicable.ts'),
+}
 RUN_NAME = re.compile(r'[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*-(\d{8})')
 HEX = re.compile(r'[0-9a-f]+')
 HEX40 = re.compile(r'[0-9a-f]{40}')
 HEX64 = re.compile(r'[0-9a-f]{64}')
 TS = re.compile(r'(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(\.\d+)?Z')
-PRODUCT = re.compile(r' ([0-9a-f]{40}) \(packages tree ([0-9a-f]{40})\)')
+PRODUCT = re.compile(r'product: PS (?:\S+ )?([0-9a-f]{40}) \(packages tree ([0-9a-f]{40})\)(?:; kit [0-9a-f]{40})?(?:; suite [0-9a-f]{40})?')
 SIGNED_FILES = ('statements.json', 'trust-root.json', 'subject.json')
+OPTIONAL_SIGNED = ('revocations.json',)   # read by the join and the admission when present: same rules, bound in the digest
 SUITE_PATHS = ('packages/conformance-suite', 'packages/reference-contract', 'packages/list-envelope', 'package.json', 'pnpm-lock.yaml')
 SLOT = 99
 CLEAN_ENV = {'PATH': os.environ.get('PATH', '/usr/bin:/bin'), 'HOME': _HOME, 'LANG': 'C'}
+GATE_SCRIPTS = sorted(n for n in os.listdir(GATE_DIR) if n.endswith(('.py', '.sh', '.mts')) and not n.startswith('test'))
 
 
 class Refused(Exception):
@@ -107,6 +129,8 @@ def official(env=None):
             raise Refused(f'{name} is not set (the {key} folder has no default)')
         p[key] = env[name]
     overridden = [name for name, _ in _FIXED.values() if env.get(name)]
+    if env.get('HOME') and os.path.realpath(env['HOME']) != os.path.realpath(_HOME):
+        overridden.append(f'HOME={env["HOME"]} (the passwd entry says {_HOME})')
     test = env.get('PDPP_GATE_TEST_MODE') == '1'
     if overridden and not test:
         raise Refused(f'{", ".join(overridden)} override the gate without PDPP_GATE_TEST_MODE=1: not counted, refused')
@@ -116,6 +140,8 @@ def official(env=None):
     for key, v in p.items():
         if key != 'TEST':
             _clean_path(key, v)
+    for key in _REQUIRED:   # the run, plan and cache folders are compared by their physical paths everywhere
+        p[key] = os.path.realpath(p[key])
     return p
 
 
@@ -247,7 +273,7 @@ def _check_shard(p, run, i, start, carried):
         if finished > began + FINISH_WINDOW:
             raise Refused(f'{d}: finished more than {FINISH_WINDOW // 3600} h after the run started (a rerun of an old run)')
     suite, kit = (m.get('suite') or {}).get('ref'), (m.get('kit') or {}).get('head')
-    tree = PRODUCT.search(product)
+    tree = PRODUCT.fullmatch(product)
     if not (isinstance(suite, str) and HEX40.fullmatch(suite) and isinstance(kit, str) and HEX40.fullmatch(kit) and tree):
         raise Refused(f'{d}: no 40-hex suite ref, kit head or built packages tree')
     _bound(d, m, results, assessment, kit, started, finished, rpath, apath)
@@ -256,10 +282,13 @@ def _check_shard(p, run, i, start, carried):
     subject = subject.get('id') if isinstance(subject, dict) else None
     if not (isinstance(subject, str) and subject):
         raise Refused(f'{d}/run/assessment.json names no subject id')
-    return {'dir': d, 'suite': suite, 'kit': kit, 'product': tree.groups(), 'started': started, 'subject': subject,
+    # every file a consumer reads for this shard is in the answer: the plan file, the pins, the report the join merges from
+    optional = {n: _sha(os.path.join(d, 'run', n), d) if os.path.lexists(os.path.join(d, 'run', n)) else None for n in ('subject-pins.json', 'report.json')}
+    return {'dir': d, 'suite': suite, 'kit': kit, 'product': tree.groups(), 'started': started, 'finished': finished, 'subject': subject,
             'carried': carried, 'startedAt': m['startedAt'],
             'files': {'measure': _sha(os.path.join(d, 'measure.json'), d), 'product': _sha(os.path.join(d, 'product.txt'), d),
-                      'results': _sha(rpath, d), 'assessment': _sha(apath, d)}}
+                      'results': _sha(rpath, d), 'assessment': _sha(apath, d), 'plan': _sha(plan, os.path.dirname(plan)),
+                      'pins': optional['subject-pins.json'], 'report': optional['report.json']}}
 
 
 def _bound(d, m, results, assessment, kit, started, finished, rpath, apath):
@@ -297,6 +326,8 @@ def _bound(d, m, results, assessment, kit, started, finished, rpath, apath):
            if isinstance(x, dict) and x.get('outcome') != 'not-run'}
     if ran - cases:
         raise Refused(f'{d}/run/assessment.json reports cases its results.json did not run (e.g. {sorted(ran - cases)[0]})')
+    if not ran:
+        raise Refused(f'{d}/run/assessment.json has no case that ran (empty, or every case not run): nothing to count')
 
 
 def _counted(p, run):
@@ -310,18 +341,41 @@ def _counted(p, run):
     for key in ('suite', 'kit', 'product', 'subject'):
         if len({repr(s[key]) for s in main}) != 1:
             raise Refused(f'the shards of {run} differ in {key}: {sorted({repr(s[key]) for s in main})}')
+    began = _run_start(start, min(s['started'] for s in main))
     for s in shards:
         if s['carried']:
-            # the carried pack is another slot's measure: it must be of this product and subject, and says where it came from
-            for key in ('product', 'subject'):
-                if s[key] != main[0][key]:
-                    raise Refused(f'the carried one-hour pack {s["dir"]} is of another {key} than the run')
-            pack = os.path.basename(os.path.realpath(s['dir']))
-            source = re.sub(r'-s\d+$', '', pack)
-            if not RUN_NAME.fullmatch(source) or source == pack:
-                raise Refused(f'the carried one-hour pack {pack} is not a pack of a named run (RUN-sK)')
-            s['origin'] = {'pack': pack, 'sourceRun': source, 'suite': s['suite'], 'kit': s['kit'], 'startedAt': s['startedAt']}
+            _check_carried(p, run, s, main, began)
     return shards, main[0], start
+
+
+def _frozen(kind, name):
+    return any(name == f or (f.endswith('/') and name.startswith(f)) for f in CARRY_FROZEN[kind])
+
+
+def _check_carried(p, run, s, main, began):
+    """The one-hour pack carried into this run (V/RUN-s99, measured in another slot): of this product and subject, not one of the
+    run's own shards, measured within CARRY_WINDOW before the run, and at the run's heads or at heads the suite's carry rule
+    (CARRY_FROZEN: no frozen file changed between them) lets it carry. Its origin is recorded in the answer."""
+    for key in ('product', 'subject'):
+        if s[key] != main[0][key]:
+            raise Refused(f'the carried one-hour pack {s["dir"]} is of another {key} than the run')
+    real = os.path.realpath(s['dir'])
+    pack = os.path.basename(real)
+    if real in {os.path.realpath(m['dir']) for m in main} or re.fullmatch(re.escape(run) + r'-s\d+', pack):
+        raise Refused(f'the carried one-hour pack {pack} is a shard of this run: it would be counted twice')
+    if s['started'] < began - CARRY_WINDOW or s['finished'] > began + FINISH_WINDOW:
+        raise Refused(f'the carried one-hour pack {pack} was not measured within {CARRY_WINDOW // 3600} h before the run started ({s["startedAt"]})')
+    for kind, repo, then, now in (('suite', p['PDPP'], s['suite'], main[0]['suite']), ('kit', p['PSR'], s['kit'], main[0]['kit'])):
+        if then == now:
+            continue
+        cmd = ['diff', '--name-only', then, now] + (['--', 'conformance/'] if kind == 'kit' else [])
+        names = _git(repo, *cmd)
+        if names is None:
+            raise Refused(f'the carried one-hour pack is at {kind} {then[:12]}, the run at {now[:12]}: the two cannot be compared in {repo}')
+        touched = [n for n in names.splitlines() if _frozen(kind, n)]
+        if touched:
+            raise Refused(f'the carried one-hour pack is at {kind} {then[:12]}, the run at {now[:12]}: a file the one-hour case loads changed ({touched[0]})')
+    s['origin'] = {'pack': pack, 'suite': s['suite'], 'kit': s['kit'], 'startedAt': s['startedAt']}
 
 
 def _pins_text(d):
@@ -419,7 +473,80 @@ def _oid(path):
     return hashlib.sha1(b'tree %d\0' % len(body) + body).hexdigest()
 
 
-def verify_cache(p, kind, sha):
+def _node_modules_dirs(root):
+    """Every node_modules under root, by relative path (not entered)."""
+    found = []
+    for dp, dn, fn in os.walk(root):
+        for n in dn + fn:
+            if n == 'node_modules':
+                found.append(os.path.relpath(os.path.join(dp, n), root))
+        dn[:] = [d for d in dn if d != 'node_modules']
+    return sorted(found)
+
+
+def _links_to(path, want):
+    return os.path.islink(path) and os.path.realpath(path) == os.path.realpath(want)
+
+
+def _check_node_modules(p, kind, root, suite):
+    """The only code in a cache that is not in its commit is the dependency links the page join makes: they point at the
+    gate's deps tree (the suite caches) or at this run's suite cache (the kit cache), and nowhere else."""
+    deps = os.path.join(p['DEPS'], 'node_modules')
+    if kind == 'suite':
+        want = {'node_modules': deps, os.path.join('packages', 'conformance-suite', 'node_modules'):
+                os.path.join(p['DEPS'], 'packages', 'conformance-suite', 'node_modules')}
+        if _node_modules_dirs(root) != sorted(want):
+            raise Refused(f'{root}: its node_modules are not exactly the two links the join makes')
+        for rel, target in want.items():
+            if not _links_to(os.path.join(root, rel), target):
+                raise Refused(f'{root}/{rel} is not a link to the deps tree {p["DEPS"]}')
+        return
+    if _node_modules_dirs(root) != ['conformance/node_modules']:
+        raise Refused(f'{root}: its node_modules are not exactly conformance/node_modules')
+    nm = os.path.join(root, 'conformance', 'node_modules')
+    if os.path.islink(nm) or sorted(os.listdir(nm)) not in (['@pdpp'], ['@pdpp', '@types']):
+        raise Refused(f'{nm} holds more than the suite link (and the types link)')
+    if sorted(os.listdir(os.path.join(nm, '@pdpp'))) != ['conformance-suite'] or not _links_to(
+            os.path.join(nm, '@pdpp', 'conformance-suite'), os.path.join(p['CACHE'], 'suite-' + suite[:12], 'packages', 'conformance-suite')):
+        raise Refused(f'{nm}/@pdpp/conformance-suite is not a link to the suite cache of {suite[:12]}')
+    if os.path.lexists(os.path.join(nm, '@types')) and not _links_to(os.path.join(nm, '@types'), os.path.join(deps, '.pnpm', 'node_modules', '@types')):
+        raise Refused(f'{nm}/@types is not a link into the deps tree')
+
+
+def deps_digest(p):
+    """What the deps tree is: the package.json of every installed package, the link listings of the two node_modules folders
+    the join reads, and the tsx loader's entry file. (Not every file of a 1 GB tree: the packages and versions, and the loader.)"""
+    root = os.path.join(p['DEPS'], 'node_modules')
+    pnpm = os.path.join(root, '.pnpm')
+    if not os.path.isdir(pnpm) or os.path.islink(root):
+        raise Refused(f'{root}: not a pnpm node_modules folder')
+    entries = []
+    for d in sorted(os.listdir(pnpm)):
+        nm = os.path.join(pnpm, d, 'node_modules')
+        if not os.path.isdir(nm):
+            continue
+        for n in sorted(os.listdir(nm)):
+            for x in ([n] if not n.startswith('@') else [f'{n}/{m}' for m in sorted(os.listdir(os.path.join(nm, n)))]):
+                pj = os.path.join(nm, x, 'package.json')
+                if os.path.isfile(pj):
+                    entries.append([f'{d}/{x}', _sha(pj)])
+    for rel in ('node_modules', os.path.join('packages', 'conformance-suite', 'node_modules')):
+        d = os.path.join(p['DEPS'], rel)
+        if not os.path.isdir(d):
+            raise Refused(f'{d}: missing')
+        entries.append([rel, [[n, os.readlink(os.path.join(d, n)) if os.path.islink(os.path.join(d, n)) else None] for n in sorted(os.listdir(d))]])
+    tsx = os.path.realpath(os.path.join(root, 'tsx'))
+    entry = os.path.join(tsx, 'dist', 'esm', 'index.mjs')
+    entries.append(['tsx', _sha(entry)])
+    return hashlib.sha256(_canon(entries).encode()).hexdigest(), tsx
+
+
+def gate_scripts():
+    """The sha256 of every script of this folder (not the tests and notes): which version of the gate gave an answer."""
+    return {n: _sha(os.path.join(GATE_DIR, n)) for n in GATE_SCRIPTS}
+
+
+def verify_cache(p, kind, sha, suite=None):
     """The kit cache (kind 'kit': conformance/ of the kit commit) or suite cache (kind 'suite': the five suite paths of
     the suite commit) on disk equals its commit by git object id. Returns its tree id."""
     if not HEX40.fullmatch(sha or ''):
@@ -433,6 +560,7 @@ def verify_cache(p, kind, sha):
     if have_top != want_top or (kind == 'suite' and set(os.listdir(os.path.join(root, 'packages'))) - {'node_modules'}
                                 != {x.split('/')[1] for x in paths if x.startswith('packages/')}):
         raise Refused(f'{root}: holds files the commit does not (or lacks some it has)')
+    _check_node_modules(p, kind, root, suite or sha)
     out = []
     for rel in paths:
         want = _git(repo, 'rev-parse', f'{sha}:{rel}')
@@ -453,7 +581,7 @@ def _signed(p, run, shards, head, node, start, signed_at):
     if at >= began:
         raise Refused(f'{p["SIGNED_AT"]} ({signed_at}) is not before the run started: the statements were not signed first')
     raw = {}
-    for f in SIGNED_FILES:
+    for f in SIGNED_FILES + tuple(f for f in OPTIONAL_SIGNED if os.path.lexists(os.path.join(s, f))):
         path = os.path.join(s, f)
         raw[f] = _bytes(path, s)
         _json(path, s)
@@ -496,7 +624,8 @@ def _signed(p, run, shards, head, node, start, signed_at):
         raise Refused(f'subject-pins.mjs did not run: {e.__class__.__name__}')
     if r.returncode != 0:
         raise Refused(f'subject-pins.mjs --same-subject exit {r.returncode}: the signed subject is not this run\'s pins')
-    material = hashlib.sha256(b'\0'.join([raw[f] for f in SIGNED_FILES] + [pub.encode(), signed_at.encode(), stable.encode()])).hexdigest()
+    material = hashlib.sha256(b'\0'.join([raw[f] for f in SIGNED_FILES] + [raw.get(f, b'\0absent') for f in OPTIONAL_SIGNED]
+                                          + [pub.encode(), signed_at.encode(), stable.encode()])).hexdigest()
     return {'signedDir': s, 'subjectPins': pins_path, 'subjectPinDigest': digests.pop(), 'signedMaterial': material}
 
 
@@ -511,7 +640,9 @@ def _resolve(run, p, node):
            'kitConformance': os.path.join(p['CACHE'], 'kit-' + head['kit'][:12], 'conformance'),
            'signedDir': None, 'subjectPins': None, 'subjectPinDigest': None, 'signedMaterial': None,
            'artifactSha256': _artifacts(shards), 'carried': [s['origin'] for s in shards if s.get('origin')]}
-    caches = [verify_cache(p, 'kit', head['kit']), verify_cache(p, 'suite', head['suite'])]
+    caches = [verify_cache(p, 'kit', head['kit'], head['suite']), verify_cache(p, 'suite', head['suite'])]
+    deps, tsx = deps_digest(p)
+    out.update(deps=p['DEPS'], tsx=tsx, depsDigest=deps, scripts=gate_scripts(), pdpp=p['PDPP'], psr=p['PSR'], cache=p['CACHE'], v=p['V'])
     signed_at = _signed_at(p)
     if signed_at:
         out.update(_signed(p, run, shards, head, node, start, signed_at), mode='signed')
@@ -525,7 +656,9 @@ def _resolve(run, p, node):
         'heads': [out['suite'], out['kit'], out['psCommit'], out['psTree']],
         'shards': [{'dir': s['dir'], 'carried': s['carried'], 'origin': s.get('origin'), **s['files']} for s in shards],
         'signedDir': out['signedDir'], 'signedMaterial': out['signedMaterial'], 'subjectPinDigest': out['subjectPinDigest'],
-        'caches': caches}).encode()).hexdigest()
+        'caches': caches, 'deps': deps, 'scripts': out['scripts']}).encode()).hexdigest()
+    # only a signed run that is no test run is the published result; an unsigned run is a rehearsal and no consumer counts it
+    out['countable'] = out['mode'] == 'signed' and not out['testRun']
     return out
 
 
@@ -540,10 +673,12 @@ def _guard(fn, *a, **k):
 
 
 def heads(run, p=None):
-    """The shard checks only (no cache, no statements): the heads a consumer builds its caches for."""
+    """The shard checks only (no cache, no statements): the heads a consumer builds its caches for, with the repos and cache
+    folder to build them from (the gate's own, not the caller's) and whether this is a test run."""
     def go():
-        shards, head, _ = _counted(p or official(), run)
-        return head['suite'], head['kit']
+        q = p or official()
+        shards, head, _ = _counted(q, run)
+        return head['suite'], head['kit'], q['PDPP'], q['PSR'], q['CACHE'], '1' if q['TEST'] else '0'
     return _guard(go)
 
 
@@ -561,21 +696,33 @@ def verify(run, digest, p=None, node='node'):
 
 def page_ok(path, g):
     """A page (public or private JSON) counts only when the join wrote it under this very gate answer: unmarked, scratch,
-    test-run or another answer's pages are refused."""
+    test-run or another answer's pages (run, digest or mode) are refused."""
     def go():
         mark = _json(path).get('gateAnswer')
         if not isinstance(mark, dict) or mark.get('scratch') is not False:
             raise Refused(f'{path}: not marked as an official join of this run (unmarked or scratch page)')
-        if mark.get('run') != g['run'] or mark.get('digest') != g['digest']:
+        if mark.get('run') != g['run'] or mark.get('digest') != g['digest'] or mark.get('mode') != g['mode']:
             raise Refused(f'{path}: was joined under another gate answer than the current one ({str(mark.get("digest"))[:12]} vs {g["digest"][:12]})')
+    _guard(go)
+
+
+def page_pair_ok(public, g):
+    """The public page and its private page were written by the same join: both carry this answer's mark, and the public
+    page names the private page's content hash."""
+    def go():
+        private = public + '.private.json'
+        page_ok(public, g)
+        page_ok(private, g)
+        if _json(public)['gateAnswer'].get('privateSha256') != _sha(private):
+            raise Refused(f'{public}: names another private page than {private} (two joins mixed)')
     _guard(go)
 
 
 def main(argv):
     usage = 'usage: gate.py RUN [--env|--heads|--verify DIGEST] | gate.py --verify-cache kit|suite SHA'
     try:
-        if len(argv) == 3 and argv[0] == '--verify-cache' and argv[1] in ('kit', 'suite'):
-            verify_cache(official(), argv[1], argv[2])
+        if len(argv) in (3, 4) and argv[0] == '--verify-cache' and argv[1] in ('kit', 'suite'):
+            verify_cache(official(), argv[1], argv[2], argv[3] if len(argv) == 4 else None)
             return 0
         if not argv or argv[0].startswith('--') or len(argv) > 3 or (len(argv) == 2 and argv[1] not in ('--env', '--heads')) \
                 or (len(argv) == 3 and argv[1] != '--verify'):
@@ -600,7 +747,8 @@ def main(argv):
         for k, v in (('MODE', g['mode']), ('SHARDS_JSON', json.dumps(g['shards'])), ('SUITE', g['suite']), ('KIT', g['kit']),
                      ('PS_COMMIT', g['psCommit']), ('PS_TREE', g['psTree']), ('KIT_CONFORMANCE', g['kitConformance']),
                      ('SIGNED_DIR', g['signedDir'] or ''), ('SUBJECT_PINS', g['subjectPins'] or ''), ('DIGEST', g['digest']),
-                     ('TEST', '1' if g['testRun'] else '')):
+                     ('V', g['v']), ('CACHE', g['cache']), ('PDPP', g['pdpp']), ('PSR', g['psr']), ('DEPS', g['deps']), ('TSX', g['tsx']),
+                     ('COUNTABLE', '1' if g['countable'] else ''), ('TEST', '1' if g['testRun'] else '')):
             print(f'GATE_{k}={shlex.quote(v)}')
     elif len(argv) == 1:
         print(json.dumps(g))

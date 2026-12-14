@@ -1,6 +1,6 @@
 // Local, submit-nothing run of the suite's own admissions check (admissions.ts assessAdmissions) over a joined report.
 // usage: node --import tsx admit.mts SUITE_SRC KIT_TARGET_TS SHARD_RESULTS_JSON REPORT_JSON
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 const [suiteSrc, kitTarget, shardResults, reportPath] = process.argv.slice(2);
 const imp = (p: string) => import(pathToFileURL(p).href);
@@ -24,7 +24,7 @@ const opts: any = { plan };
 if (sd) {
   const rd = (f: string) => JSON.parse(readFileSync(`${sd}/${f}`, "utf8"));
   const subject = rd("subject.json");
-  opts.context = buildAttestationContext({ now: new Date(), subject, trustRoot: rd("trust-root.json") });
+  opts.context = buildAttestationContext({ now: new Date(), subject, trustRoot: rd("trust-root.json"), ...(existsSync(`${sd}/revocations.json`) && { revocations: rd("revocations.json") }) });
   opts.statements = readStatements(rd("statements.json"));
   (intake as any).reportSubjectSha256 = subjectSha256(subject);
   const { screenAttestations } = await imp(`${suiteSrc}/report/attestation.ts`);
@@ -100,7 +100,7 @@ if (process.env.ADMIT_SUMMARY) {
   { const m = new Set(miss); const p = new Set([...pend].filter((x) => !m.has(x))); miss.length = 0; miss.push(...m); pend.length = 0; pend.push(...p); }
   // n-controls2 12-12 (lead item 7): a rule an isolated control passed, on the counted run's product pins and with no
   // observed fail or error here, leaves the missing list (isolated-controls.mts; rows only from lead/isolated-controls.tsv).
-  const { isolatedControls, parseShardList } = await import(new URL("./isolated-controls.mts", import.meta.url).href);
+  const { isolatedControls, parseShardList, controlInputs } = await import(new URL("./isolated-controls.mts", import.meta.url).href);
   // gate method 06:01Z (H7a): the counted shards are exactly the list gate.py accepted (admit-gate.sh exports ADMIT_SHARDS);
   // without it no control is admitted.
   const shardDirs = parseShardList(process.env.ADMIT_SHARDS);
@@ -121,6 +121,7 @@ if (process.env.ADMIT_SUMMARY) {
   const lines = [`required rules: ${required}`, `satisfied: ${required - miss.length - pend.length}`, `missing: ${miss.length + pend.length}`,
     ...Object.entries(split).map(([k, n]) => `${k}: ${n}`), `statement pending: ${pend.length}`];
   if (other.length) lines.push(`# other: ${other.join(" ")}`);
+  { const { createHash } = await import("node:crypto"); lines.push(`# control inputs: ${controlInputs.length} files, sha256 ${createHash("sha256").update(JSON.stringify(controlInputs)).digest("hex")}`); }
   if (isolated.length) lines.push(`# isolated controls admitted: ${isolated.length} (${isolated.join(" ")})`);
   // n-keeper 12-12 (lead 04:4xZ final one-hour trigger): ADMIT_MISSIDS=1 also prints every missing rule id (missing + pending).
   if (process.env.ADMIT_MISSIDS) lines.push(`# missing ids: ${[...miss, ...pend].sort().join(" ")}`);

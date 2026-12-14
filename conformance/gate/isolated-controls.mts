@@ -27,7 +27,7 @@
 //   rule<TAB>assessment path<TAB>run id<TAB>assessment sha256<TAB>remote.log sha256<TAB>subject-pins.json sha256
 // blank and # lines are skipped; a row without the three digests is refused ("unbound").
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
@@ -203,6 +203,9 @@ export function judgeControl(row: ControlRow, inputs: ControlInputs): ControlVer
   };
 }
 
+/** What the last isolatedControls() call read: [path, sha256 or null when absent or not a regular file]. */
+export const controlInputs: [string, string | null][] = [];
+
 /** The counted shard list admit-gate.sh hands over (ADMIT_SHARDS): a JSON array of strings, else no shards (no control is admitted). */
 export function parseShardList(raw: string | undefined): string[] {
   try {
@@ -220,7 +223,18 @@ export function isolatedControls(
   missing: ReadonlySet<string>,
   tsvPath = CONTROLS_TSV
 ): ControlVerdict[] {
-  const readText = (path: string) => (existsSync(path) ? readFileSync(path, "utf8") : undefined);
+  // every file read here is a regular file (a link counts as absent) and is recorded with its hash: the tally names them
+  const readText = (path: string) => {
+    let text: string | undefined;
+    try {
+      text = lstatSync(path).isFile() ? readFileSync(path, "utf8") : undefined;
+    } catch {
+      text = undefined;
+    }
+    controlInputs.push([path, text === undefined ? null : createHash("sha256").update(text).digest("hex")]);
+    return text;
+  };
+  controlInputs.length = 0;
   const tsv = readText(tsvPath);
   if (tsv === undefined) {
     return [];

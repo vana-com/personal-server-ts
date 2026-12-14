@@ -160,7 +160,8 @@ try {
     process.stderr.write(`registeredCheck: the screening accepted ${assessment.signedStatements.length} statements but the admissions check covers ${rc.attested.length} slots (it needs the statements' subject party to equal the report's subject id and the same subject digest)\n`);
   }
 } catch (cause) {
-  process.stderr.write(`registeredCheck: not written (this suite has no usable admissions check): ${cause}\n`);
+  // an official page always carries the suite's own admissions check: a join that cannot write it fails
+  throw new Error(`registeredCheck could not be written: ${cause}`);
 }
 // n-controls2 12-12 (page-builder job): carry what the run recorded for Core 2658/2660 and each case's entry route onto
 // the page (page-observations.mts). Verdicts, counts and registeredCheck are not changed. The held-data reading is the

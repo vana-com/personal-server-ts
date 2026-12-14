@@ -33,14 +33,24 @@ if not (PDPP and os.path.isfile(os.path.join(TSX, 'dist', 'esm', 'index.mjs')) a
     sys.exit(2)
 GATE = args[args.index('--gate') + 1] if '--gate' in args else os.path.join(HERE, 'gate.py')
 TSV = args[args.index('--tsv') + 1] if '--tsv' in args else None
+def build_deps(d):
+    """A fixture deps tree shaped like the real one (a pnpm node_modules, the workspace package's node_modules, the real tsx loader)."""
+    for rel in ('node_modules/.pnpm/foo@1.0.0/node_modules/foo', 'node_modules/.pnpm/node_modules/@types', 'packages/conformance-suite/node_modules'):
+        os.makedirs(os.path.join(d, rel), exist_ok=True)
+    with open(os.path.join(d, 'node_modules/.pnpm/foo@1.0.0/node_modules/foo/package.json'), 'w') as f:
+        f.write('{"name": "foo", "version": "1.0.0"}\n')
+    os.symlink(TSX, os.path.join(d, 'node_modules', 'tsx'))
+    os.symlink(os.path.join(d, 'node_modules/.pnpm/foo@1.0.0/node_modules/foo'), os.path.join(d, 'packages/conformance-suite/node_modules/foo'))
+
+
 # the consumers read PDPP_GATE_* ; every one points at an empty fixture folder (never the operator's run folder)
-for _d in ('cv/V', 'cv/PLAN', 'cv/CACHE', 'cv/lead/tally', 'cv/tool', 'cv/final'):
+for _d in ('cv/V', 'cv/PLAN', 'cv/CACHE', 'cv/lead'):
     os.makedirs(os.path.join(FX, _d), exist_ok=True)
+build_deps(os.path.join(FX, 'cv/deps'))
 os.environ.update(PDPP_GATE_TEST_MODE="1", PDPP_GATE_V=os.path.join(FX, 'cv/V'), PDPP_GATE_PLAN=os.path.join(FX, 'cv/PLAN'),
-                  PDPP_GATE_CACHE=os.path.join(FX, 'cv/CACHE'), PDPP_GATE_LEAD=os.path.join(FX, 'cv/lead'),
-                  PDPP_GATE_TOOL=os.path.join(FX, 'cv/tool'), PDPP_GATE_FINAL_OUT=os.path.join(FX, 'cv/final'),
+                  PDPP_GATE_CACHE=os.path.join(FX, 'cv/CACHE'), PDPP_GATE_DEPS=os.path.join(FX, 'cv/deps'),
                   PDPP_GATE_SIGNED=os.path.join(FX, 'cv/SIGNED'), PDPP_GATE_PUB=os.path.join(FX, 'cv/pub'),
-                  PDPP_GATE_SIGNED_AT=os.path.join(FX, 'cv/lead/signed-at.txt'), PDPP_GATE_TSX=TSX,
+                  PDPP_GATE_SIGNED_AT=os.path.join(FX, 'cv/lead/signed-at.txt'),
                   PDPP_GATE_CONTROLS_TSV=os.environ.get('PDPP_GATE_CONTROLS_TSV_FOR_TABLE', ''),
                   PDPP_GATE_UNSTABLE=os.path.join(FX, 'cv/lead/unstable.tsv'), PDPP_GATE_PDPP=PDPP)
 os.environ.pop('PDPP_GATE_PSR', None)
@@ -100,7 +110,16 @@ def archive(repo, commit, paths, dest):
     os.makedirs(dest, exist_ok=True)
     tarfile.open(fileobj=io.BytesIO(r.stdout)).extractall(dest)
     wt(os.path.join(dest, '.ok'), '')
-    os.makedirs(os.path.join(dest, 'node_modules'), exist_ok=True)
+
+
+def link_caches(cache, kit, suite, deps):
+    """The links the page join makes into the caches (suite: the deps tree; kit: this run's suite cache)."""
+    sd = os.path.join(cache, 'suite-' + suite[:12])
+    os.symlink(os.path.join(deps, 'node_modules'), os.path.join(sd, 'node_modules'))
+    os.symlink(os.path.join(deps, 'packages', 'conformance-suite', 'node_modules'), os.path.join(sd, 'packages', 'conformance-suite', 'node_modules'))
+    nm = os.path.join(cache, 'kit-' + kit[:12], 'conformance', 'node_modules')
+    os.makedirs(os.path.join(nm, '@pdpp'))
+    os.symlink(os.path.join(sd, 'packages', 'conformance-suite'), os.path.join(nm, '@pdpp', 'conformance-suite'))
 
 
 class Fx:
@@ -115,11 +134,14 @@ class Fx:
                       UNSTABLE=os.path.join(root, 'unstable.tsv'), PSR=os.path.join(FX, 'kitrepo'), PDPP=os.path.join(FX, 'pdpprepo'), TEST=False)
         for k in ('V', 'PLAN'):
             os.makedirs(self.p[k])
+        self.p['DEPS'] = os.path.join(root, 'deps')
+        build_deps(self.p['DEPS'])
         # the signed side is copied from a template written a minute before the run started (copy2 keeps its mtime)
         shutil.copytree(os.path.join(FX, 'signed-template'), self.p['SIGNED'], copy_function=shutil.copy2)
         # the caches are what the pagejoin builds: a git archive of the commit (+ the .ok marker and a node_modules link, both ignored)
         archive(os.path.join(FX, 'kitrepo'), kit, ['conformance'], os.path.join(self.p['CACHE'], 'kit-' + kit[:12]))
         archive(os.path.join(FX, 'pdpprepo'), S, list(gate.SUITE_PATHS), os.path.join(self.p['CACHE'], 'suite-' + S[:12]))
+        link_caches(self.p['CACHE'], kit, S, self.p['DEPS'])
         wt(self.p['PUB'], PUBKEY + '\n')
         # signed-at.txt: one UTC stamp, the second the signed files were written (they are copied from the template)
         wt(self.p['SIGNED_AT'], stamp(max(os.path.getmtime(os.path.join(self.p['SIGNED'], f)) for f in gate.SIGNED_FILES)) + '\n')
@@ -492,7 +514,7 @@ def consumer_cells():
     spec.loader.exec_module(aw)
     aw.OUT = os.path.join(FX, 'admit-out.txt')
     rm(aw.OUT)
-    msg = aw.write(run, None, force=True)
+    msg = aw.write(run, aw.OUT)
     cells.append(('consumer: tally (admit_write.write)', 'absent', 'non-zero, nothing written',
                   'non-zero, nothing written' if not msg.startswith('admit: wrote') and not os.path.exists(aw.OUT) else msg, msg[:160]))
     r = sh('python3', '-c', f'''
@@ -507,121 +529,27 @@ sys.exit(g.main(["x-01010000"]))
     return cells
 
 
-FINAL_CHECK_DRIVER = r'''
-import importlib.util, json, os, runpy, sys
-spec = json.loads(sys.argv[1])
-real = importlib.util.spec_from_file_location
-seen = {"env_at_load": {}, "writes": 0}
-class Refused(Exception): pass
-G = {"run": "pairwf-01010000", "mode": spec["gate"], "testRun": bool(spec.get("testRun")), "kit": "k" * 40, "suite": "s" * 40,
-     "psCommit": "p" * 40, "shards": ["a", "b"], "shardsHash": "h" * 64, "signedDir": spec.get("signedDir"), "digest": spec.get("digest", "d" * 64)}
-def resolve(run, p=None, node=None):
-    if spec["gate"] == "refuse": raise Refused("fixture refusal")
-    return dict(G)
-def page_ok(path, g):
-    if spec.get("page") == "bad": raise Refused("fixture: unmarked page")
-def write(run, interim=None, force=False):
-    seen["writes"] += 1
-    if spec.get("edit") is not None:
-        line = spec["line"]
-        EDITS = {"none": line, "nothing": "# nothing",
-                 "unsigned": line.replace(", signed,", ", unsigned,").replace("signed statements: " + str(G["signedDir"]), "signed statements: none"),
-                 "digest": line.rsplit("digest ", 1)[0] + "digest " + "e" * 64, "heads": line.replace("kit " + "k" * 12, "kit " + "z" * 12),
-                 "shards": line.replace("#" + "h" * 12, "#" + "i" * 12)}
-        with open(spec["out"], "w") as f: f.write(EDITS[spec["edit"]] + "\nmissing: 0\n# missing ids: \n")
-    return spec.get("msg", "admit: wrote x")
-def fake(name, path, *a, **k):
-    s = real(name, path, *a, **k)
-    if path.endswith("/gate.py"):
-        def ex(m):
-            seen["env_at_load"]["gate"] = os.environ.get("ADMIT_STATEMENTS_DIR")
-            m.__dict__.update(Refused=Refused, resolve=resolve, page_ok=page_ok)
-        s.loader.exec_module = ex
-    if path.endswith("/admit_write.py"):
-        inner = s.loader.exec_module
-        def ex(m):
-            seen["env_at_load"]["admit_write"] = os.environ.get("ADMIT_STATEMENTS_DIR")
-            inner(m)   # the real module (its gate_line is the one under test), with its write replaced
-            m.__dict__.update(write=write, OUT=None)
-            spec["line"] = m.gate_line(G)
-        s.loader.exec_module = ex
-    return s
-importlib.util.spec_from_file_location = fake
-code = None
-try:
-    runpy.run_path(spec["final_check"], run_name="__main__")
-except SystemExit as e:
-    code = e.code
-print("RESULT " + json.dumps({"exit": code, "writes": seen["writes"], "env": seen["env_at_load"], "line": spec.get("line")}))
-'''
-
-
-def run_final_check(spec, env_extra=None):
-    """final-check.py with gate.py replaced by a stub and admit_write.py's write replaced (its gate_line is the real one). A
-    fixture lead state holds one complete run, so final-check reaches the gate."""
-    run = 'pairwf-01010000'
-    wt(os.path.join(os.environ['PDPP_GATE_LEAD'], 'tally', 'runs.tsv'), 'header\n' + '\t'.join(['x'] * 17 + [run]) + '\n')
-    wt(os.path.join(os.environ['PDPP_GATE_V'], run + '.page.json'), '{}\n')
-    spec = dict(spec, final_check=os.path.join(HERE, 'final-check.py'), out=os.path.join(os.environ['PDPP_GATE_FINAL_OUT'], 'final-admit', run + '.txt'))
-    os.makedirs(os.path.dirname(spec['out']), exist_ok=True)
-    rm(spec['out'])
-    r = sh('python3', '-c', FINAL_CHECK_DRIVER, json.dumps(spec), env=dict(os.environ, **(env_extra or {})))
-    rm(os.path.join(os.environ['PDPP_GATE_V'], run + '.page.json'))
-    lines = r.stdout.strip().splitlines()
-    res = json.loads(lines[-1][len('RESULT '):]) if lines and lines[-1].startswith('RESULT ') else {}
-    return res, [l for l in lines if not l.startswith('RESULT ')], r.stderr[-160:]
-
-
-def final_check_cells():
-    cells = []
-    res, out, err = run_final_check({'gate': 'refuse'})
-    ok = res.get('exit') == 1 and res.get('writes') == 0 and any('WAIT: gate.py refused' in l for l in out)
-    cells.append(('consumer: final-check.py', 'absent', 'non-zero, nothing written',
-                  'non-zero, nothing written' if ok else f'{res} {out[-1:]}', ' | '.join(out[-2:])[:160] or err))
-    # D2-2: an inherited statements dir is gone before any gate or admissions code is loaded
-    res, out, err = run_final_check({'gate': 'unsigned', 'msg': 'admit: REFUSED fixture'}, {'ADMIT_STATEMENTS_DIR': os.path.join(FX, 'throwaway')})
-    seen = res.get('env', {})
-    cells.append(('final-check.py: inherited ADMIT_STATEMENTS_DIR is gone when gate.py and admit_write.py load', 'other-run',
-                  'gate None, admit_write None', f'gate {seen.get("gate", "?")}, admit_write {seen.get("admit_write", "?")}'.replace("'", ''), err))
-    # P1-1, P1-3: a page not joined under this gate answer, and a test run, are never counted (nothing written)
-    for label, spec in (('final-check.py: a page that is not the gated join', {'gate': 'unsigned', 'page': 'bad'}),
-                        ('final-check.py: a test run is never counted', {'gate': 'unsigned', 'testRun': True})):
-        res, out, err = run_final_check(spec)
-        ok = res.get('exit') == 1 and res.get('writes') == 0 and any(l.startswith('WAIT') for l in out)
-        cells.append((label, 'other-run', 'WAIT, exit 1, nothing written', 'WAIT, exit 1, nothing written' if ok else f'{res} {out[-1:]}', ' | '.join(out[-1:])[:160] or err))
-    # D2-3 / P1-6: the writer's own gate line must be the whole line of final-check's answer (run, heads, shards, dir, digest)
-    sdir = os.path.join(FX, 'signed-dir')
-    for label, gate_mode, edit in (
-            ('the writer gated unsigned but final-check saw signed', 'signed', 'unsigned'),
-            ('the writer wrote no gate line', 'unsigned', 'nothing'),
-            ('the writer gated another digest (same mode, shard count and dir)', 'unsigned', 'digest'),
-            ('the writer gated other heads (same mode, shard count and dir)', 'unsigned', 'heads'),
-            ('the writer gated another shard list (same count)', 'unsigned', 'shards')):
-        res, out, err = run_final_check({'gate': gate_mode, 'signedDir': sdir if gate_mode == 'signed' else None, 'edit': edit})
-        ok = res.get('exit') == 1 and any('WAIT: the gate answered differently' in l for l in out)
-        cells.append(('final-check.py: ' + label, 'stale-rerun', 'WAIT, exit 1', 'WAIT, exit 1' if ok else f'{res.get("exit")} {out[-1:]}', ' | '.join(out[-1:])[:160] or err))
-    return cells
-
-
 STUB_GATE = '''import json, os, sys
 mode = os.environ["STUB_MODE"]
 with open(os.environ["STUB_LOG"], "a") as f: f.write(" ".join(sys.argv[1:]) + "\\n")
 if sys.argv[1] == "--verify-cache":
     sys.exit(3 if mode == "cache-bad" else 0)
 SUITE, KIT, C, TREE = (os.environ[k] for k in ("STUB_SUITE", "STUB_KIT", "STUB_PSC", "STUB_TREE"))
+PDPP, PSR, DEPS = (os.environ[k] for k in ("STUB_PDPP", "STUB_PSR", "STUB_DEPS"))
+V, cache = os.environ["PDPP_GATE_V"], os.environ["PDPP_GATE_CACHE"]
 if sys.argv[2] == "--heads":
-    print(SUITE, KIT)
+    print(SUITE, KIT, PDPP, PSR, cache, DEPS, "1" if mode == "heads-test" else "0")
     sys.exit(3 if mode == "heads-print-then-fail" else 0)
 if sys.argv[2] == "--verify":
     n = sum(1 for l in open(os.environ["STUB_LOG"]) if " --verify " in l)
     sys.exit(3 if (mode == "verify-fails-first" and n == 1) or (mode == "verify-fails-late" and n == 2) else 0)
 if mode == "env-refuse":
     sys.exit(3)
-V, cache = os.environ["PDPP_GATE_V"], os.environ["PDPP_GATE_CACHE"]
 kit = ("c" * 40) if mode == "heads-change" else KIT
 for k, v in (("MODE", "unsigned"), ("SHARDS_JSON", json.dumps([V + "/" + sys.argv[1] + "-s0"])), ("SUITE", SUITE), ("KIT", kit), ("PS_COMMIT", C), ("PS_TREE", TREE),
              ("KIT_CONFORMANCE", cache + "/kit-" + KIT[:12] + "/conformance"), ("SIGNED_DIR", ""), ("SUBJECT_PINS", ""), ("DIGEST", "f" * 64),
-             ("TEST", "1" if mode == "test-run" else "")):
+             ("V", V), ("CACHE", cache), ("PDPP", PDPP), ("PSR", PSR), ("DEPS", DEPS), ("TSX", os.path.realpath(DEPS + "/node_modules/tsx")),
+             ("COUNTABLE", ""), ("TEST", "1" if mode == "test-run" else "")):
     print(f"GATE_{k}='{v}'")
 '''
 STUB_JOIN = '''import { appendFileSync, writeFileSync } from "node:fs";
@@ -655,12 +583,17 @@ def pagejoin_world():
         shutil.copy(os.path.join(HERE, n), gd + '/' if os.path.isdir(gd) else (os.makedirs(gd) or gd + '/'))
     wt(os.path.join(gd, 'gate.py'), STUB_GATE)
     wt(os.path.join(gd, 'join-group-packs.mts'), STUB_JOIN)
-    os.makedirs(os.path.join(d, 'deps', 'node_modules'))
-    os.symlink(TSX, os.path.join(d, 'deps', 'node_modules', 'tsx'))
+    build_deps(os.path.join(d, 'deps'))
     return d, repo, commit, tree, gd
 
 
-def pagejoin_cell(world, label, mode, want, scratch=False):
+def pj_env(d, repo, commit, tree, mode, log, V, CACHE, **extra):
+    return dict(os.environ, STUB_MODE=mode, STUB_LOG=log, STUB_SUITE=S, STUB_KIT=commit, STUB_PSC=commit, STUB_TREE=tree,
+                STUB_PDPP=os.path.join(FX, 'pdpprepo'), STUB_PSR=repo, STUB_DEPS=os.path.join(d, 'deps'),
+                PDPP_GATE_V=V, PDPP_GATE_CACHE=CACHE, NODE_OPTIONS='--no-warnings', **extra)
+
+
+def pagejoin_cell(world, label, mode, want):
     d, repo, commit, tree, gd = world
     run = 'pairwf-01010000'
     V, CACHE = os.path.join(d, 'V'), os.path.join(d, 'CACHE')
@@ -671,33 +604,29 @@ def pagejoin_cell(world, label, mode, want, scratch=False):
     wj(os.path.join(shard, 'measure.json'), {'suite': {'ref': S}, 'kit': {'head': commit}})
     wj(os.path.join(shard, 'run', 'evidence', 'private', 'results.json'), {})
     wt(os.path.join(shard, 'product.txt'), f'product: PS fixture {commit} (packages tree {tree})\n')
+    wj(os.path.join(shard, 'run', 'report.json'), {'answeringBuild': {'kind': 'equal'}})
     log = os.path.join(d, 'calls.log')
     rm(log)
-    before = set(os.listdir(V))
-    env = dict(os.environ, STUB_MODE=mode, STUB_LOG=log, STUB_SUITE=S, STUB_KIT=commit, STUB_PSC=commit, STUB_TREE=tree,
-               PDPP_GATE_V=V if not scratch else os.path.join(d, 'officialV'), PDPP_GATE_CACHE=CACHE, PDPP_GATE_PSR=repo,
-               PDPP_GATE_PDPP=os.path.join(FX, 'pdpprepo'), PAGEJOIN_DEPS=os.path.join(d, 'deps'), NODE_OPTIONS='--no-warnings')
-    if scratch:
-        env['V'] = V
-        os.makedirs(env['PDPP_GATE_V'], exist_ok=True)
-    r = sh('bash', os.path.join(gd, 'pagejoin.sh'), run, env=env)
+    r = sh('bash', os.path.join(gd, 'pagejoin.sh'), run, env=pj_env(d, repo, commit, tree, mode, log, V, CACHE))
     page = os.path.join(V, run + '.page.json')
     files = {n: os.path.exists(page + e) for n, e in (('page', ''), ('private', '.private.json'), ('unrun', '.unrun-family.json'))}
     files['txt'] = os.path.exists(os.path.join(V, run + '.page.txt'))
     joined = os.path.exists(page + '.joinmarker')
-    mark = None
+    mark = pair = None
     if files['private']:
         mark = json.load(open(page + '.private.json')).get('gateAnswer')
-    calls = [l.split() for l in open(log).read().splitlines()] if os.path.exists(log) else []
-    got = {'rc': r.returncode, 'joined': joined, 'pages': sorted(k for k, v in files.items() if v), 'mark': mark,
-           'node_options_leaked': joined and open(page + '.joinmarker').read() != 'no NODE_OPTIONS'}
+        import hashlib
+        pair = json.load(open(page)).get('gateAnswer', {}).get('privateSha256') == hashlib.sha256(open(page + '.private.json', 'rb').read()).hexdigest()
+    got = {'rc': r.returncode, 'joined': joined, 'pages': sorted(k for k, v in files.items() if v), 'mark': mark, 'pair_bound': pair,
+           'cache_built': bool(os.listdir(CACHE)), 'node_options_leaked': joined and open(page + '.joinmarker').read() != 'no NODE_OPTIONS'}
     ok = all(got.get(k) == v for k, v in want.items())
     return (label, 'stale-rerun', json.dumps(want, sort_keys=True), json.dumps({k: got[k] for k in want}, sort_keys=True) if not ok else json.dumps(want, sort_keys=True),
             ' '.join(r.stderr.split())[-160:] + (' ' + ' '.join(open(os.path.join(V, run + '.page.err')).read().split())[:300] if os.path.exists(os.path.join(V, run + '.page.err')) else ''))
 
 
 def admit_gate_cells():
-    """admit-gate.sh (sourced by run.sh) on a stub gate: the caller's gate-answer digest is compared at read time; a test run is not counted."""
+    """admit-gate.sh (sourced by run.sh) on a stub gate: the caller's gate-answer digest is compared at read time, a test run is not
+    counted, a shard spelled through a link is judged by its physical path, a scratch shard and another suite cache are refused."""
     cells = []
     d, repo, commit, tree, gd = pagejoin_world()
     run = 'pairwf-01010000'
@@ -706,21 +635,31 @@ def admit_gate_cells():
     kd = os.path.join(CACHE, 'kit-' + commit[:12])
     shutil.copytree(os.path.join(repo, 'conformance'), os.path.join(kd, 'conformance'))
     wt(os.path.join(kd, 'conformance', 'vana-personal-server.target.json'), '{}\n')
-    sr = os.path.join(V, run + '-s0', 'run', 'evidence', 'private', 'results.json')
+    sd = os.path.join(CACHE, 'suite-' + S[:12])
+    os.makedirs(sd)
+    shard = os.path.join(V, run + '-s0')
+    sr = os.path.join(shard, 'run', 'evidence', 'private', 'results.json')
     wj(sr, {})
+    os.symlink(shard, os.path.join(d, 'linkshard'))
+    shutil.copytree(shard, os.path.join(d, 'copy', run + '-s0'))
     log = os.path.join(d, 'calls.log')
-    for label, mode, extra, expect in (
-            ('the caller\'s digest is the gate\'s', 'ok', {'PDPP_GATE_EXPECT_DIGEST': 'f' * 64}, 'rc 0'),
-            ('the gate answers another digest than the caller\'s', 'ok', {'PDPP_GATE_EXPECT_DIGEST': 'a' * 64}, 'rc 15'),
-            ('the gate answers a test run', 'test-run', {}, 'rc 15'),
-            ('an inherited ADMIT_STATEMENTS_DIR', 'ok', {'ADMIT_STATEMENTS_DIR': os.path.join(d, 'throwaway')}, 'rc 10')):
+    cases = (
+        ('the caller\'s digest is the gate\'s', 'ok', {'PDPP_GATE_EXPECT_DIGEST': 'f' * 64}, sr, sd, 'rc 0 gated'),
+        ('the gate answers another digest than the caller\'s', 'ok', {'PDPP_GATE_EXPECT_DIGEST': 'a' * 64}, sr, sd, 'rc 15'),
+        ('the gate answers a test run', 'test-run', {}, sr, sd, 'rc 15'),
+        ('an inherited ADMIT_STATEMENTS_DIR', 'ok', {'ADMIT_STATEMENTS_DIR': os.path.join(d, 'throwaway')}, sr, sd, 'rc 10'),
+        ('the shard is spelled through a link into V (judged by its physical path)', 'ok', {}, os.path.join(d, 'linkshard', 'run', 'evidence', 'private', 'results.json'), sd, 'rc 0 gated'),
+        ('the shard is a copy outside V (no scratch mode)', 'ok', {}, os.path.join(d, 'copy', run + '-s0', 'run', 'evidence', 'private', 'results.json'), sd, 'rc 12'),
+        ('the suite cache is not the run\'s', 'ok', {}, sr, os.path.join(CACHE, 'suite-' + 'e' * 12), 'rc 13'))
+    for label, mode, extra, sr_, sd_, expect in cases:
         rm(log)
-        env = dict(os.environ, STUB_MODE=mode, STUB_LOG=log, STUB_SUITE=S, STUB_KIT=commit, STUB_PSC=commit, STUB_TREE=tree,
-                   PDPP_GATE_V=V, PDPP_GATE_CACHE=CACHE, PDPP_GATE_PSR=repo, **extra)
-        env.pop('ADMIT_STATEMENTS_DIR', None) if 'ADMIT_STATEMENTS_DIR' not in extra else None
-        r = sh('bash', '-c', f'cd {kd}/conformance; SR={sr}; KD={kd}; source {gd}/admit-gate.sh; echo "RC $? SHARDS ${{ADMIT_SHARDS:-none}}"', env=env)
+        env = pj_env(d, repo, commit, tree, mode, log, V, CACHE, **extra)
+        if 'ADMIT_STATEMENTS_DIR' not in extra:
+            env.pop('ADMIT_STATEMENTS_DIR', None)
+        r = sh('bash', '-c', f'cd {kd}/conformance; SR={sr_}; KD={kd}; SD={sd_}; source {gd}/admit-gate.sh; echo "RC $? SHARDS ${{ADMIT_SHARDS:-none}}"', env=env)
         line = (r.stdout.strip().splitlines() or ['RC ?'])[-1]
-        got = 'rc ' + line.split()[1] if len(line.split()) > 1 else line
+        parts = line.split()
+        got = 'rc ' + parts[1] + (' gated' if parts[1] == '0' and parts[3] != 'none' else '') if len(parts) > 3 else line
         cells.append((f'P1-6: admit-gate.sh: {label}', 'round2', expect, got, (line + ' ' + ' '.join(r.stderr.split())[-100:])))
     return cells
 
@@ -728,17 +667,18 @@ def admit_gate_cells():
 def pagejoin_cells(kit):
     world = pagejoin_world()
     OFF = {'scratch': False, 'run': 'pairwf-01010000', 'digest': 'f' * 64, 'mode': 'unsigned'}
+    refused = {'rc': 75, 'joined': False, 'pages': []}
     cells = [
-        pagejoin_cell(world, 'consumer: page join, gate --heads prints heads then exits non-zero', 'heads-print-then-fail', {'rc': 75, 'joined': False, 'pages': []}),
-        pagejoin_cell(world, 'consumer: page join, gate --env refuses after --heads passed', 'env-refuse', {'rc': 75, 'joined': False, 'pages': []}),
-        pagejoin_cell(world, "consumer: page join, the gate's heads change between its two calls", 'heads-change', {'rc': 75, 'joined': False, 'pages': []}),
-        pagejoin_cell(world, 'consumer: page join, the gate answers a test run', 'test-run', {'rc': 75, 'joined': False, 'pages': []}),
+        pagejoin_cell(world, 'consumer: page join, gate --heads prints heads then exits non-zero', 'heads-print-then-fail', refused),
+        pagejoin_cell(world, 'consumer: page join, a test run is refused before any cache is built', 'heads-test', dict(refused, cache_built=False)),
+        pagejoin_cell(world, 'consumer: page join, gate --env refuses after --heads passed', 'env-refuse', refused),
+        pagejoin_cell(world, "consumer: page join, the gate's heads change between its two calls", 'heads-change', refused),
+        pagejoin_cell(world, 'consumer: page join, the gate answers a test run', 'test-run', refused),
         pagejoin_cell(world, 'consumer: page join, a cache that does not match its commit after the build', 'cache-bad', {'rc': 67, 'joined': False, 'pages': []}),
-        pagejoin_cell(world, 'consumer: page join, the answer changed before the join read', 'verify-fails-first', {'rc': 75, 'joined': False, 'pages': []}),
-        pagejoin_cell(world, 'consumer: page join, the answer changed while the join read (page removed)', 'verify-fails-late', {'rc': 75, 'joined': True, 'pages': []}),
-        pagejoin_cell(world, 'consumer: page join, official page carries the gate answer digest; join child has no NODE_OPTIONS', 'ok',
-                      {'rc': 0, 'joined': True, 'mark': OFF, 'node_options_leaked': False}),
-        pagejoin_cell(world, 'consumer: page join, a scratch join marks its page scratch', 'ok', {'rc': 0, 'joined': True, 'mark': {'scratch': True}}, scratch=True)]
+        pagejoin_cell(world, 'consumer: page join, the answer changed before the join read', 'verify-fails-first', refused),
+        pagejoin_cell(world, 'consumer: page join, the answer changed while the join read (page removed)', 'verify-fails-late', dict(refused, joined=True)),
+        pagejoin_cell(world, 'consumer: page join, official page carries the gate answer digest, the public page names the private page; join child has no NODE_OPTIONS', 'ok',
+                      {'rc': 0, 'joined': True, 'mark': OFF, 'pair_bound': True, 'node_options_leaked': False})]
     return cells
 
 
@@ -810,10 +750,11 @@ def static_rows_cells():
     return cells
 
 
-def _slot_pack(fx, pins=PINS, marker=None, link_to=None, ps=PS):
+def _slot_pack(fx, pins=PINS, marker=None, link_to=None, ps=PS, started=None):
     """A one-hour slot pack measured in another slot (a real pack dir directly in V), linked in as RUN-s99 with the
     RUN.oneHourSlot marker naming its group, as quota-join.sh does."""
-    pack = fx.shard('slotpack-' + fx.run.split('-')[-1], 0, pins=PINS, ps=ps)
+    when = dict(zip(('started', 'ran', 'finished'), started)) if started else {}
+    pack = fx.shard('slotpack-' + fx.run.split('-')[-1], 0, pins=PINS, ps=ps, **when)
     if pins != PINS:
         wj(os.path.join(pack, PINSF), {'artifactSha256': list(pins), 'configSha256': CONF})
     group = json.load(open(os.path.join(pack, MEASURE)))['group']
@@ -984,7 +925,7 @@ def unit_cells():
     r = subprocess.run(['nice', '-n', '19', 'node', '--import', 'tsx', '--test', '--test-reporter=tap', os.path.join(HERE, 'test-isolated-controls.mts')],
                        cwd=SUITE, capture_output=True, text=True, timeout=600, env=dict(os.environ, TMPDIR=FX))
     n = {k: int((re.search(rf'^# {k} (\d+)', r.stdout, re.M) or [0, -1])[1]) for k in ('tests', 'pass', 'fail')}
-    got = 'pass' if r.returncode == 0 and n['fail'] == 0 and n['pass'] == n['tests'] >= 9 else f'{n}'
+    got = 'pass' if r.returncode == 0 and n['fail'] == 0 and n['pass'] == n['tests'] >= 11 else f'{n}'
     return [('isolated-controls unit tests (test-isolated-controls.mts)', 'right', 'pass', got, r.stderr[-120:] or f'{n["pass"]} of {n["tests"]} pass')]
 
 
@@ -993,7 +934,7 @@ def heads_cell():
     what `gate.py RUN --env` returns, refusing when the heads differ between the two calls (pagejoin.sh:33, 86-88)."""
     text = open(os.path.join(HERE, 'pagejoin.sh')).read()
     callers = []
-    for path in tuple(os.path.join(HERE, n) for n in ('pagejoin.sh', 'admit-gate.sh', 'admit_write.py', 'run.sh', 'final-check.py', 'admit_run.py')):
+    for path in tuple(os.path.join(HERE, n) for n in ('pagejoin.sh', 'admit-gate.sh', 'admit_write.py', 'run.sh', 'admit_run.py')):
         if '--heads' in open(path).read():
             callers.append(os.path.basename(path))
     ok = callers == ['pagejoin.sh'] and '"$GATE" "$n" --env' in text and 'the gate\'s heads changed between calls' in text
@@ -1002,13 +943,14 @@ def heads_cell():
 
 
 def admit_run_cell():
-    """admit_run.py (tick.py's status admit) is a wrapper of admit_write.write, which calls gate.resolve first: a run the
-    gate refuses gives 'admit: REFUSED' and no lead/admit-runs file."""
+    """admit_run.py is a wrapper of admit_write.write, which calls gate.resolve first: a run the gate refuses gives 'admit: REFUSED',
+    exit status 1 and no tally file."""
     run = 'nosuchrun-01010000'
-    out = os.path.join(os.environ['PDPP_GATE_LEAD'], 'admit-runs', run + '.txt')
-    r = sh('python3', os.path.join(HERE, 'admit_run.py'), run)
-    got = 'refused, nothing written' if r.stdout.startswith('admit: REFUSED') and not os.path.exists(out) else (r.stdout or r.stderr)[:120]
-    return [('consumer: status admit (admit_run.py -> admit_write.write)', 'absent', 'refused, nothing written', got, r.stdout[:160])]
+    out = os.path.join(FX, 'cv', 'tally-admit-run.txt')
+    rm(out)
+    r = sh('python3', '-I', os.path.join(HERE, 'admit_run.py'), run, out)
+    got = 'refused, exit 1, nothing written' if r.stdout.startswith('admit: REFUSED') and r.returncode == 1 and not os.path.exists(out) else f'exit {r.returncode}: {(r.stdout or r.stderr)[:100]}'
+    return [('consumer: status admit (admit_run.py -> admit_write.write)', 'absent', 'refused, exit 1, nothing written', got, r.stdout[:160])]
 
 
 # A row whose test file is not in this suite checkout may carry a reason (4th item): it counts n/a, with that reason, only
@@ -1197,6 +1139,108 @@ ROUND2 = [
 ]
 
 
+# ---- round 3 (second independent read at 1fb25849c) ----
+def _new_commit(repo, rel, text):
+    wt(os.path.join(repo, rel), text)
+    g = ['git', '-C', repo, '-c', 'user.name=fixture', '-c', 'user.email=fixture@invalid', '-c', 'commit.gpgsign=false']
+    assert sh(*g, 'add', '-A').returncode == 0 and sh(*g, 'commit', '-q', '-m', 'fixture change').returncode == 0
+    return sh('git', '-C', repo, 'rev-parse', 'HEAD').stdout.strip()
+
+
+def _carried_heads(kit_repo=None, suite_repo=None, kit_file=None, suite_file=None):
+    """A one-hour pack measured at another kit and/or suite commit (a new commit that changes kit_file / suite_file)."""
+    def fn(fx):
+        _slot_pack(fx)
+        pack = os.path.realpath(fx.s(99))
+        k = _new_commit(os.path.join(FX, 'kitrepo'), kit_file, 'changed\n') if kit_file else None
+        u = _new_commit(os.path.join(FX, 'pdpprepo'), suite_file, 'changed\n') if suite_file else None
+        def m(x):
+            if k: x['kit'] = {'head': k}
+            if u: x['suite'] = {'ref': u}
+        fx.edit(os.path.join(pack, MEASURE), m)
+        if k:
+            fx.edit(os.path.join(pack, RESULTS), lambda r: r['identity'].update(targetVersion='kit@' + k))
+    return fn
+
+
+def _old_pack(fx):
+    old = time.time() - 30 * 86400
+    _slot_pack(fx, started=(stamp(old), stamp(old), stamp(old + 3600)))
+
+
+def _self_carry(fx):
+    group = json.load(open(fx.f(MEASURE)))['group']
+    os.symlink(fx.s(1), fx.s(99))
+    wt(os.path.join(fx.p['V'], fx.run + '.oneHourSlot'), '\n'.join(group) + '\n')
+
+
+def _revocations(fx, text='{"revocations": []}\n', old=True):
+    path = os.path.join(fx.p['SIGNED'], 'revocations.json')
+    wt(path, text)
+    if old:
+        t = max(os.path.getmtime(os.path.join(fx.p['SIGNED'], f)) for f in gate.SIGNED_FILES)
+        os.utime(path, (t, t))
+
+
+def _revocations_newer(fx):
+    _revocations(fx)
+    t = max(os.path.getmtime(os.path.join(fx.p['SIGNED'], f)) for f in gate.SIGNED_FILES + gate.OPTIONAL_SIGNED)
+    for f in gate.SIGNED_FILES:
+        os.utime(os.path.join(fx.p['SIGNED'], f), (t - 60, t - 60))
+    wt(fx.p['SIGNED_AT'], stamp(t - 30) + '\n')
+
+
+def _assessment_all(outcome):
+    def fn(fx):
+        fx.edit(fx.f(ASSESS), lambda a: a.update(required=[{'caseId': c['caseId'], 'outcome': outcome} for c in a['required']] if outcome else []))
+    return fn
+
+
+def _product_text(extra):
+    def fn(fx):
+        text = fx.product() + extra
+        fx.edit(fx.f(MEASURE), lambda m: m.update(product=text.strip()))
+        wt(fx.f('product.txt'), text)
+    return fn
+
+
+def _cache_link(fx, rel, kind):
+    root = os.path.join(fx.p['CACHE'], f'kit-{fx.kit[:12]}' if kind == 'kit' else f'suite-{S[:12]}')
+    path = os.path.join(root, rel)
+    rm(path)
+    os.makedirs(os.path.join(fx.root, 'elsewhere-deps'), exist_ok=True)
+    os.symlink(os.path.join(fx.root, 'elsewhere-deps'), path)
+
+
+ROUND3 = [
+    # P1-A: revocations are a signed file
+    ('P1-A', 'a revocations.json beside the signed files (same age) counts as signed', lambda fx: _revocations(fx), 'signed signedDir', None),
+    ('P1-A', 'revocations.json written after the run started', lambda fx: _revocations(fx, old=False), 'refused', 'at or after the run started'),
+    ('P1-A', 'revocations.json 30 s newer than signed-at.txt (the other signed files are not)', _revocations_newer, 'refused', 'newer than'),
+    ('P1-A', 'revocations.json is not JSON', lambda fx: _revocations(fx, 'not json'), 'refused', 'not JSON'),
+    ('P1-A', 'revocations.json is a link', lambda fx: (_revocations(fx), _link_away(os.path.join(fx.p['SIGNED'], 'revocations.json'))), 'refused', 'not a regular file'),
+    # P1-B: the home folder is the passwd entry's; deps tree; paths
+    ('P1-B', 'the deps tree is missing its tsx loader', lambda fx: rm(os.path.join(fx.p['DEPS'], 'node_modules', 'tsx')), 'refused', None),
+    # P1-C: the code that runs
+    ('P1-C', 'suite cache: node_modules is a link to another folder', lambda fx: _cache_link(fx, 'node_modules', 'suite'), 'refused', 'link to the deps'),
+    ('P1-C', 'suite cache: a second node_modules folder', lambda fx: wt(os.path.join(fx.p['CACHE'], f'suite-{S[:12]}', 'packages', 'list-envelope', 'node_modules', 'x.js'), 'x\n'), 'refused', 'node_modules'),
+    ('P1-C', 'kit cache: the suite link points elsewhere', lambda fx: _cache_link(fx, os.path.join('conformance', 'node_modules', '@pdpp', 'conformance-suite'), 'kit'), 'refused', 'suite cache'),
+    ('P1-C', 'kit cache: an extra package in node_modules', lambda fx: wt(os.path.join(fx.p['CACHE'], f'kit-{fx.kit[:12]}', 'conformance', 'node_modules', 'evil', 'index.js'), 'x\n'), 'refused', 'holds more'),
+    # P1-D: the carried one-hour pack
+    ('P1-D', 'carried pack measured a month ago', _old_pack, 'refused', 'not measured within'),
+    ('P1-D', 'carried pack that is one of the run\'s own shards', _self_carry, 'refused', 'shard of this run'),
+    ('P1-D', 'carried pack at another kit commit, no frozen file changed (carries)', _carried_heads(kit_file='conformance/notes.txt'), 'signed signedDir', None),
+    ('P1-D', 'carried pack at another kit commit, a frozen file changed', _carried_heads(kit_file='conformance/run.sh'), 'refused', 'a file the one-hour case loads'),
+    ('P1-D', 'carried pack at another suite commit, no frozen file changed (carries)', _carried_heads(suite_file='packages/conformance-suite/src/b.ts'), 'signed signedDir', None),
+    ('P1-D', 'carried pack at another suite commit, the harness changed', _carried_heads(suite_file='packages/conformance-suite/src/harness/h.ts'), 'refused', 'a file the one-hour case loads'),
+    # P2-C: what counts
+    ('P2-C', 'a shard whose assessment has no case that ran (every case not run)', _assessment_all('not-run'), 'refused', 'no case that ran'),
+    ('P2-C', 'a shard whose assessment is empty', _assessment_all(None), 'refused', 'no case that ran'),
+    ('P2-C', 'product.txt has a second line', _product_text('\nproduct: another line'), 'refused', 'no 40-hex'),
+    ('P2-C', 'product.txt has text after the product', _product_text(' (extra)'), 'refused', 'no 40-hex'),
+]
+
+
 def _quoted(s):
     import shlex
     parts = shlex.split(s)
@@ -1205,7 +1249,7 @@ def _quoted(s):
 
 def round2_cells(kit, run, other):
     cells = []
-    for finding, label, mut, expect, reason in ROUND2:
+    for finding, label, mut, expect, reason in ROUND2 + ROUND3:
         fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
         mut(fx)
         try:
@@ -1225,19 +1269,36 @@ def round2_cells(kit, run, other):
         _slot_pack(fx)
         g = gate.resolve(fx.run, p=fx.p)
         o = (g.get('carried') or [{}])[0]
-        ok = str(o.get('sourceRun', '')).startswith('slotpack-') and o.get('suite') == S and o.get('kit') == kit
+        ok = str(o.get('pack', '')).startswith('slotpack-') and o.get('suite') == S and o.get('kit') == kit
         cells.append((f'P1-2: the answer records the carried pack\'s source run and heads ({mode})', 'round2', 'recorded',
                       'recorded' if ok else f'missing: {o}', ''))
     # P1-6: what the answer covered is re-read when a consumer verifies it (same size, mtime kept)
+    def _deps_pkg(fx):
+        _same_size_edit_keep_mtime(os.path.join(fx.p['DEPS'], 'node_modules', '.pnpm', 'foo@1.0.0', 'node_modules', 'foo', 'package.json'), '1.0.0', '1.0.1')
+
+    def _tsx_swapped(fx):
+        link = os.path.join(fx.p['DEPS'], 'node_modules', 'tsx')
+        rm(link)
+        wt(os.path.join(link, 'dist', 'esm', 'index.mjs'), 'export {};\n')
+
     swaps = [
-        ('a shard results.json byte changed', lambda fx: _same_size_edit_keep_mtime(fx.f(RESULTS, 0), '"pass"', '"fail"'), 'refused'),
-        ('signed statements.json changed', lambda fx: _same_size_edit_keep_mtime(os.path.join(fx.p['SIGNED'], 'statements.json'), '[]', '{}'), 'refused'),
-        ('the kit cache changed', lambda fx: _append(_cache_file(fx, 'kit'), '\n// changed\n'), 'refused'),
-        ('the unstable list gained a comment line', lambda fx: _append(fx.p['UNSTABLE'], '# edited\n'), 'refused'),
-        ('nothing changed', lambda fx: None, 'valid'),
+        ('a shard results.json byte changed', None, lambda fx: _same_size_edit_keep_mtime(fx.f(RESULTS, 0), '"pass"', '"fail"'), 'refused'),
+        ('signed statements.json changed', None, lambda fx: _same_size_edit_keep_mtime(os.path.join(fx.p['SIGNED'], 'statements.json'), '[]', '{}'), 'refused'),
+        ('a revocations.json appears beside the signed files (P1-A)', None, lambda fx: _revocations(fx), 'refused'),
+        ('the revocations.json of the answer is removed (P1-A)', lambda fx: _revocations(fx), lambda fx: rm(os.path.join(fx.p['SIGNED'], 'revocations.json')), 'refused'),
+        ('the kit cache changed', None, lambda fx: _append(_cache_file(fx, 'kit'), '\n// changed\n'), 'refused'),
+        ('the unstable list gained a comment line', None, lambda fx: _append(fx.p['UNSTABLE'], '# edited\n'), 'refused'),
+        ('a package of the deps tree changed version (P1-C)', None, _deps_pkg, 'refused'),
+        ('the tsx loader was swapped (P1-C)', None, _tsx_swapped, 'refused'),
+        ('a shard report.json appears (P2-A)', None, lambda fx: wj(fx.f('run/report.json', 0), {'answeringBuild': {'kind': 'equal'}}), 'refused'),
+        ('the subject pins of a shard changed, same size (P2-A, unsigned)', _unsigned,
+         lambda fx: _same_size_edit_keep_mtime(fx.f(PINSF, 0), '1' * 64, '5' * 64), 'refused'),
+        ('nothing changed', None, lambda fx: None, 'valid'),
     ]
-    for label, mut, expect in swaps:
+    for label, pre, mut, expect in swaps:
         fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
+        if pre:
+            pre(fx)
         g = gate.resolve(fx.run, p=fx.p)
         mut(fx)
         try:
@@ -1246,9 +1307,23 @@ def round2_cells(kit, run, other):
         except gate.Refused as e:
             got, why = 'refused', str(e)
         cells.append((f'P1-6: verify after a change since the answer: {label}', 'round2', expect, got, why))
+    # P1-C: the gate's own scripts are in the answer (another version of the folder gives another digest)
+    fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
+    copy = os.path.join(FX, 'gatecopy')
+    rm(copy)
+    shutil.copytree(HERE, copy, ignore=shutil.ignore_patterns('__pycache__'))
+    digests = []
+    for i in range(2):
+        sp = importlib.util.spec_from_file_location(f'gate_copy_{i}', os.path.join(copy, 'gate.py'))
+        gm = importlib.util.module_from_spec(sp)
+        sp.loader.exec_module(gm)
+        digests.append(gm.resolve(fx.run, p=fx.p)['digest'])
+        _append(os.path.join(copy, 'admit-gate.sh'), '# another version\n')
+    cells.append(('P1-C: the gate answer changes when one script of the gate folder changes', 'round2', 'differs',
+                  'differs' if digests[0] != digests[1] else 'same digest', ''))
     # P1-3: the environment is not the trust root
     base = {'PDPP_GATE_V': '/x/V', 'PDPP_GATE_PLAN': '/x/PLAN', 'PDPP_GATE_CACHE': '/x/CACHE'}
-    for name in ('SIGNED', 'PUB', 'SIGNED_AT', 'UNSTABLE', 'PSR', 'PDPP'):
+    for name in ('SIGNED', 'PUB', 'SIGNED_AT', 'UNSTABLE', 'PSR', 'PDPP', 'DEPS'):
         try:
             gate.official(dict(base, **{f'PDPP_GATE_{name}': '/elsewhere'}))
             got = 'accepted'
@@ -1258,6 +1333,22 @@ def round2_cells(kit, run, other):
         p = gate.official(dict(base, **{f'PDPP_GATE_{name}': '/elsewhere'}, PDPP_GATE_TEST_MODE='1'))
         cells.append((f'P1-3: PDPP_GATE_{name} overridden in test mode is a test run', 'round2', 'test run',
                       'test run' if p['TEST'] and p[name] == '/elsewhere' else 'not marked', ''))
+    for label, home in (('HOME moved to another folder', '/elsewhere'),):
+        try:
+            gate.official(dict(base, HOME=home))
+            got = 'accepted'
+        except gate.Refused as e:
+            got = 'refused' if 'passwd' in str(e) else f'refused: {e}'
+        cells.append((f'P1-B: {label} (outside test mode)', 'round2', 'refused', got, ''))
+        p = gate.official(dict(base, HOME=home, PDPP_GATE_TEST_MODE='1'))
+        cells.append((f'P1-B: {label} (in test mode) is a test run', 'round2', 'test run', 'test run' if p['TEST'] else 'not marked', ''))
+    import pwd
+    p = gate.official(dict(base, HOME=pwd.getpwuid(os.getuid()).pw_dir))
+    cells.append(('P1-B: HOME equal to the passwd entry is no override', 'round2', 'official', 'official' if not p['TEST'] else 'test run', ''))
+    r = sh('python3', '-I', '-c', f'import importlib.util as u; s = u.spec_from_file_location("g", {GATE!r}); m = u.module_from_spec(s); s.loader.exec_module(m); print(m._HOME)',
+           env=dict(os.environ, HOME='/elsewhere'))
+    cells.append(('P1-B: the home folder of the fixed anchors is the passwd entry\'s, whatever $HOME says', 'round2', 'passwd home',
+                  'passwd home' if r.stdout.strip() == pwd.getpwuid(os.getuid()).pw_dir else r.stdout.strip() or r.stderr[-100:], ''))
     p = gate.official(base)
     cells.append(('P1-3: no override uses the fixed defaults and is no test run', 'round2', 'official',
                   'official' if not p['TEST'] and p['SIGNED'].endswith('/.config/pdpp-conformance/signed') else f'{p}', ''))
@@ -1273,7 +1364,7 @@ def round2_cells(kit, run, other):
     env = {k: v for k, v in os.environ.items() if not k.startswith('PDPP_GATE_')}
     env.update(PDPP_GATE_V=fx.p['V'], PDPP_GATE_PLAN=fx.p['PLAN'], PDPP_GATE_CACHE=fx.p['CACHE'], PDPP_GATE_SIGNED=fx.p['SIGNED'],
                PDPP_GATE_PUB=fx.p['PUB'], PDPP_GATE_SIGNED_AT=fx.p['SIGNED_AT'], PDPP_GATE_UNSTABLE=fx.p['UNSTABLE'],
-               PDPP_GATE_PSR=fx.p['PSR'], PDPP_GATE_PDPP=fx.p['PDPP'])
+               PDPP_GATE_PSR=fx.p['PSR'], PDPP_GATE_PDPP=fx.p['PDPP'], PDPP_GATE_DEPS=fx.p['DEPS'])
     r = sh('python3', '-I', GATE, fx.run, '--env', env=env)
     cells.append(('P1-3: the CLI refuses fixed-path overrides without test mode', 'round2', 'exit 3', f'exit {r.returncode}', r.stderr[-120:]))
     r = sh('python3', '-I', GATE, fx.run, '--env', env=dict(env, PDPP_GATE_TEST_MODE='1'))
@@ -1288,8 +1379,24 @@ def round2_cells(kit, run, other):
     return cells
 
 
+def _put_pages(fx, run, priv_mark, pub_mark, pub_sha=None, priv_body=None):
+    """Write the public and private page the way the join does: marks, and the public page naming the private page's hash."""
+    import hashlib
+    base = os.path.join(fx.p['V'], run + '.page.json')
+    priv = dict(priv_body or {'x': 1})
+    if priv_mark is not None:
+        priv['gateAnswer'] = priv_mark
+    wj(base + '.private.json', priv)
+    pub = {'y': 1}
+    if pub_mark is not None:
+        pub['gateAnswer'] = dict(pub_mark, privateSha256=pub_sha or hashlib.sha256(open(base + '.private.json', 'rb').read()).hexdigest())
+    wj(base, pub)
+
+
 def page_cells(kit, run, other):
-    """P1-1: what admit_write counts is a page the join marked as an official join under the current gate answer."""
+    """P1-1, P2-B, P2-C, P1-E: what admit_write counts is a signed run's pages, marked as one official join of the current gate
+    answer (public and private bound to each other); every failure is a refusal string and nothing is written."""
+    import types
     cells = []
     spec = importlib.util.spec_from_file_location('aw_page', os.path.join(HERE, 'admit_write.py'))
     aw = importlib.util.module_from_spec(spec)
@@ -1297,49 +1404,82 @@ def page_cells(kit, run, other):
     stub = os.path.join(FX, 'stub-run.sh')
     wt(stub, '#!/bin/bash\necho SUMMARY-BEGIN\necho ok\necho SUMMARY-END\n')
     aw.RUN = stub
-    aw.OUT = os.path.join(FX, 'page-out.txt')
+    OUT = os.path.join(FX, 'page-out.txt')
+    M = lambda g, r=run, **over: dict({'scratch': False, 'run': r, 'digest': g['digest'], 'mode': g['mode']}, **over)
     variants = [
-        ('the join marked it, under this answer', lambda g, r: {'gateAnswer': {'scratch': False, 'run': r, 'digest': g['digest'], 'mode': g['mode']}}, 'written', {}),
-        ('an unmarked page', lambda g, r: {}, 'refused', {}),
-        ('a scratch page', lambda g, r: {'gateAnswer': {'scratch': True}}, 'refused', {}),
-        ('a scratch page carrying the right digest', lambda g, r: {'gateAnswer': {'scratch': True, 'run': r, 'digest': g['digest']}}, 'refused', {}),
-        ('a page joined under another digest', lambda g, r: {'gateAnswer': {'scratch': False, 'run': r, 'digest': '0' * 64}}, 'refused', {}),
-        ('a page joined for another run', lambda g, r: {'gateAnswer': {'scratch': False, 'run': other, 'digest': g['digest']}}, 'refused', {}),
-        ('a marked page of a test run', lambda g, r: {'gateAnswer': {'scratch': False, 'run': r, 'digest': g['digest']}}, 'refused', {'TEST': True}),
+        ('P1-1', 'the join marked both pages, under this answer', lambda g: (M(g), M(g)), 'written', {}, None),
+        ('P1-1', 'an unmarked private page', lambda g: (None, M(g)), 'refused', {}, None),
+        ('P1-1', 'an unmarked public page', lambda g: (M(g), None), 'refused', {}, None),
+        ('P1-1', 'a scratch private page', lambda g: ({'scratch': True}, M(g)), 'refused', {}, None),
+        ('P1-1', 'a scratch page carrying the right digest', lambda g: (M(g, scratch=True), M(g)), 'refused', {}, None),
+        ('P1-1', 'a page joined under another digest', lambda g: (M(g, digest='0' * 64), M(g)), 'refused', {}, None),
+        ('P1-1', 'a page joined for another run', lambda g: (M(g, r=other), M(g)), 'refused', {}, None),
+        ('P1-1', 'a marked page of a test run', lambda g: (M(g), M(g)), 'refused', {'TEST': True}, None),
+        ('P2-B', 'a page marked with another mode than the answer\'s', lambda g: (M(g, mode='unsigned'), M(g, mode='unsigned')), 'refused', {}, None),
+        ('P2-B', 'a public page that names another private page (two joins mixed)', lambda g: (M(g), M(g)), 'refused', {}, '0' * 64),
+        ('P2-C', 'a run in unsigned mode (never counted)', lambda g: (M(g), M(g)), 'refused', {}, 'unsigned'),
     ]
-    for label, mark, expect, extra in variants:
+    for finding, label, marks, expect, extra, special in variants:
         fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
+        if special == 'unsigned':
+            _unsigned(fx)
         pp = dict(fx.p, **extra)
         aw.gate.official = lambda env=None, pp=pp: pp
         g = aw.gate.resolve(run)
-        wj(os.path.join(fx.p['V'], run + '.page.json.private.json'), dict({'x': 1}, **mark(g, run)))
-        rm(aw.OUT)
-        msg = aw.write(run, None, force=True)
-        got = 'written' if msg.startswith('admit: wrote') and os.path.exists(aw.OUT) else ('refused' if 'REFUSED' in msg and not os.path.exists(aw.OUT) else msg[:120])
-        cells.append((f'P1-1: tally of {label}', 'round2', expect, got, msg[:140]))
-    # P2-16: the tally is redone when the page changed in content only (same size, same mtime), and left alone when nothing changed
+        priv_mark, pub_mark = marks(g)
+        _put_pages(fx, run, priv_mark, pub_mark, pub_sha=special if special and special != 'unsigned' else None)
+        rm(OUT)
+        msg = aw.write(run, OUT)
+        got = 'written' if msg.startswith('admit: wrote') and os.path.exists(OUT) else ('refused' if msg.startswith('admit: REFUSED') and not os.path.exists(OUT) else msg[:120])
+        cells.append((f'{finding}: tally of {label}', 'round2', expect, got, msg[:140]))
+    # P2-16: the stamp holds the content hash of the page: a page changed in content only (size and mtime kept) is another tally
     fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
     aw.gate.official = lambda env=None, pp=fx.p: pp
     g = aw.gate.resolve(run)
-    page = os.path.join(fx.p['V'], run + '.page.json.private.json')
-    wj(page, {'x': 1, 'gateAnswer': {'scratch': False, 'run': run, 'digest': g['digest'], 'mode': g['mode']}})
-    rm(aw.OUT)
-    first = aw.write(run, None)
-    second = aw.write(run, None)
-    _same_size_edit_keep_mtime(page, '"x": 1', '"x": 2')
-    third = aw.write(run, None)
-    got = ', '.join(m.split(' ')[1] if m.startswith('admit: ') else m[:30] for m in (first, second, third))
-    cells.append(('P2-16: tally of a page changed in content only (size and mtime kept)', 'round2', 'wrote, unchanged, wrote', got, f'{first[:40]} | {second[:40]} | {third[:40]}'))
-    # P2-7: a malformed run is a refusal from the tally, not a crash
+    _put_pages(fx, run, M(g), M(g))
+    rm(OUT)
+    first = aw.write(run, OUT)
+    stamp1 = [l for l in open(OUT).read().splitlines() if l.startswith('# source')]
+    priv = os.path.join(fx.p['V'], run + '.page.json.private.json')
+    keep = os.stat(priv)
+    _same_size_edit_keep_mtime(priv, '"x": 1', '"x": 2')
+    os.utime(priv, (keep.st_atime, keep.st_mtime))
+    import hashlib
+    pub = os.path.join(fx.p['V'], run + '.page.json')
+    pj_ = json.load(open(pub)); pj_['gateAnswer']['privateSha256'] = hashlib.sha256(open(priv, 'rb').read()).hexdigest(); wj(pub, pj_)
+    second = aw.write(run, OUT)
+    stamp2 = [l for l in open(OUT).read().splitlines() if l.startswith('# source')]
+    cells.append(('P2-16: the tally of a page changed in content only (size and mtime kept) is stamped with the new content hash', 'round2', 'wrote twice, stamp changed',
+                  'wrote twice, stamp changed' if first.startswith('admit: wrote') and second.startswith('admit: wrote') and stamp1 != stamp2 and 'sha256' in stamp2[0] else f'{first[:30]} {second[:30]} {stamp1 == stamp2}',
+                  f'{stamp1} {stamp2}'[:200]))
+    # P1-E / P2-7: a timeout, an unwritable tally file and a malformed run are refusals, never an exception
+    fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
+    aw.gate.official = lambda env=None, pp=fx.p: pp
+    g = aw.gate.resolve(run)
+    _put_pages(fx, run, M(g), M(g))
+    real_sub = aw.subprocess
+    aw.subprocess = types.SimpleNamespace(run=lambda *a, **k: (_ for _ in ()).throw(subprocess.TimeoutExpired('run.sh', 900)), TimeoutExpired=subprocess.TimeoutExpired)
+    try:
+        msg = aw.write(run, OUT)
+    except Exception as e:  # noqa: BLE001
+        msg = f'crash {e.__class__.__name__}'
+    aw.subprocess = real_sub
+    cells.append(('P1-E: the admissions check runs out of time', 'round2', 'refused', 'refused' if msg.startswith('admit: REFUSED') else msg[:100], msg[:140]))
+    for label, out in (('the tally file is in a folder that does not exist', os.path.join(FX, 'no', 'such', 'dir', 'out.txt')), ('the tally file is a relative path', 'out.txt')):
+        try:
+            msg = aw.write(run, out)
+        except Exception as e:  # noqa: BLE001
+            msg = f'crash {e.__class__.__name__}'
+        cells.append((f'P1-E: {label}', 'round2', 'refused', 'refused' if msg.startswith('admit: REFUSED') else msg[:100], msg[:140]))
     fx = Fx(os.path.join(FX, 'cell'), kit, 'pairwf-99999999', 'otherrun-99999999')
     aw.gate.official = lambda env=None: fx.p
-    rm(aw.OUT)
+    rm(OUT)
     try:
-        msg = aw.write('pairwf-99999999', None, force=True)
+        msg = aw.write('pairwf-99999999', OUT)
     except Exception as e:  # noqa: BLE001
         msg = f'crash {e.__class__.__name__}'
     cells.append(('P2-7: tally of a run named for month 99', 'round2', 'refused',
-                  'refused' if msg.startswith('admit: REFUSED') and not os.path.exists(aw.OUT) else msg[:100], msg[:140]))
+                  'refused' if msg.startswith('admit: REFUSED') and not os.path.exists(OUT) else msg[:100], msg[:140]))
     # P2-12: the run.sh child inherits no stray settings
     saved = dict(os.environ)
     try:
@@ -1351,6 +1491,19 @@ def page_cells(kit, run, other):
     bad = [k for k in ('NODE_OPTIONS', 'ADMIT_STATEMENTS_DIR', 'SOME_TOKEN', 'PDPP_VANA_SUBJECT', 'ADMIT_MISSIDS') if k in child]
     cells.append(('P2-12: admit_write.write gives its run.sh child no stray setting', 'round2', 'none leaked',
                   'none leaked' if not bad and child.get('PDPP_GATE_EXPECT_DIGEST') == 'a' * 64 else f'leaked {bad}', ''))
+    return cells
+
+
+def source_audit_cells():
+    """Two rules that live in TypeScript the table cannot run against a real suite here: read from the source (weaker than a run)."""
+    join = open(os.path.join(HERE, 'join-group-packs.mts')).read()
+    admit = open(os.path.join(HERE, 'admit.mts')).read()
+    rev = re.compile(r'\.\.\.\(existsSync\(`\$\{(?:statementsDir|sd)\}/revocations\.json`\) && \{ revocations: rd\("revocations\.json"\) \}\)')
+    ok = len(rev.findall(join)) == 2 and len(rev.findall(admit)) == 1
+    cells = [('P1-A: the tally (admit.mts) builds its attestation context with the revocations, exactly as the join does (source audit)', 'audit', 'same call',
+              'same call' if ok else f'join {len(rev.findall(join))}, admit {len(rev.findall(admit))}', '')]
+    ok = 'throw new Error(`registeredCheck could not be written' in join and 'registeredCheck: not written' not in join
+    cells.append(('P2-B: an official join fails when registeredCheck cannot be written (source audit)', 'audit', 'throws', 'throws' if ok else 'writes the page without it', ''))
     return cells
 
 
@@ -1398,8 +1551,8 @@ def main():
             got, why = gate_cell(name, col, kit, run, other)
             cells.append((name, col, expect, got, why))
     cells += single_cells(kit, run, other) + audit_cells(kit, run, other) + heads_cell() + unit_cells()
-    cells += control_cells() + consumer_cells() + admit_run_cell() + final_check_cells() + static_rows_cells() + pagejoin_cells(kit)
-    cells += round2_cells(kit, run, other) + page_cells(kit, run, other) + env_cells() + admit_gate_cells()
+    cells += control_cells() + consumer_cells() + admit_run_cell() + static_rows_cells() + pagejoin_cells(kit)
+    cells += round2_cells(kit, run, other) + page_cells(kit, run, other) + env_cells() + admit_gate_cells() + source_audit_cells()
     # Dot P2: the H3/H3b/NA rows are suite outcome tests, not signing-gate inputs; they are counted apart
     suite = suite_cells()
     rm(os.path.join(FX, 'cell'))

@@ -2,11 +2,11 @@
 // Run: node --import tsx --test conformance/gate/test-isolated-controls.mts   (tsx from a pdpp checkout; fixtures go under TMPDIR)
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { countedRunPins, isolatedControls, judgeControl, parseControls, parseShardList } from "./isolated-controls.mts";
+import { controlInputs, countedRunPins, isolatedControls, judgeControl, parseControls, parseShardList } from "./isolated-controls.mts";
 
 const H = (c: string) => c.repeat(64);
 const PINS = [H("a"), H("b")];
@@ -123,6 +123,24 @@ test("the counted shard list is JSON strings; a space-split or malformed list co
   assert.deepEqual(parseShardList('["/v/run-s0",1]'), []);
   assert.deepEqual(parseShardList('{"a":1}'), []);
   assert.deepEqual(parseShardList(undefined), []);
+});
+
+test("every file the control judge read is recorded with its hash, for the tally's header", () => {
+  const dir = mkdtempSync(join(tmpdir(), "controls-inputs-"));
+  const tsv = join(dir, "controls.tsv");
+  writeFileSync(tsv, "# no rows\n");
+  isolatedControls([], { records: [] } as never, new Set(), tsv);
+  assert.deepEqual(controlInputs, [[tsv, createHash("sha256").update("# no rows\n").digest("hex")]]);
+});
+
+test("a rows file that is a link counts as absent: no control is admitted, and the read is recorded as absent", () => {
+  const dir = mkdtempSync(join(tmpdir(), "controls-link-"));
+  const real = join(dir, "real.tsv");
+  const link = join(dir, "link.tsv");
+  writeFileSync(real, "# no rows\n");
+  symlinkSync(real, link);
+  assert.deepEqual(isolatedControls([], { records: [] } as never, new Set(), link), []);
+  assert.deepEqual(controlInputs, [[link, null]]);
 });
 
 import { readFileSync } from "node:fs";
