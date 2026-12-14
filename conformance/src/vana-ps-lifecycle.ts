@@ -658,9 +658,25 @@ function fixtureFor(
     const { review } = opened;
     const recovery = object(object(review.envelope).recovery);
     const base = { status: 201, body: undefined, request: pushed };
+    // What the page tells the owner, and the server's own record of each source's name (read with the server's boot
+    // credential, as its owner route accepts it), so the case compares the words on the page with what the server holds.
+    const recorded = await pdppRequest(process.baseUrl, "/pdpp/v1/owner/sources", { token: process.ownerBootstrapToken });
+    const reading = review.recoveryLines
+      ? {
+          page: {
+            screen: {
+              status: 200,
+              body: { lines: review.recoveryLines },
+              request: { method: "GET", url: `${accountBase}/pdpp/authorize`, headerNames: [] } as const,
+            },
+            sources: { status: recorded.status, body: recorded.json, request: sentRequest(process.baseUrl, "/pdpp/v1/owner/sources", recorded) },
+          },
+        }
+      : {};
     return {
       ...base,
       review: {
+        ...reading,
         grants: recoveryRows(recovery),
         exchange: {
           request: { method: "GET", url: `${accountBase}/api/pdpp-recovery/${encodeURIComponent(review.session)}/review`, headerNames: [] } as const,
