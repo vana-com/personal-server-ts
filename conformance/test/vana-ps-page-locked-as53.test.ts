@@ -56,6 +56,7 @@ const config = (notes: unknown[]): VanaFamilyConfig => {
       }
       return Promise.resolve({
         kind: "review",
+        requested: { body: { request_uri: "urn:request:1" }, requestUri: "urn:request:1", status: 201 },
         review: {
           decide: () => Promise.resolve({ kind: "blocked", reason: "not used" }),
           envelope: { review: REVIEW },
