@@ -28,6 +28,7 @@ import type {
   PdppResponse,
 } from "@pdpp/conformance-suite";
 import { requestCore, stop } from "@pdpp/conformance-suite";
+import { requireAccountScreen } from "./vana-account-screens.ts";
 
 const ROUTES =
   "The server shows the owner this at GET /pdpp/v1/grants (packages/core/src/pdpp-http/pdpp-auth.ts:2089, ErasureOwnerView in packages/core/src/pdpp/lifecycle.ts:179) in the product's own wire shape (snake_case grant_id, lifecycle.erasure.stages); the suite reads only its own projection from the exact reply of a configured route, and the kit may not rebuild one reply from another.";
@@ -223,7 +224,11 @@ export function vanaOwnerHistory(config: VanaOwnerHistoryConfig): OwnerLifecycle
     view: async (view) => {
       // The erasure display is the owner's grant list, whose rows carry each grant's erasure stages and times.
       if (view === "erasure") return await config.ownerGet(GRANTS_PATH);
-      if (view === "decommission") return await config.ownerGet(DECOMMISSION_PATH);
+      if (view === "decommission") {
+        // In Vana the owner reads Account's screens, and Account has none for this display.
+        requireAccountScreen("decommission");
+        return await config.ownerGet(DECOMMISSION_PATH);
+      }
       throw stop.control(
         `tokens.openOwnerLifecycle.ownerHistory.view.${view}`,
         `The owner's ${view} display from one configured route with a declared decoder. ${ROUTES}`
