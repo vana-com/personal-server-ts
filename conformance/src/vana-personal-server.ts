@@ -38,6 +38,7 @@ import { vanaRecordOperatorFixture } from "./vana-ps-operator.ts";
 import { withOperatorWholeStore, withReferenceWholeStore } from "./vana-ps-whole-store.ts";
 import { OwnerPage, vanaEnvelopeConsentFixture } from "./vana-ps-page.ts";
 import { recordKitOpenedSessions } from "./vana-kit-session-ledger.ts";
+import { registerOwnerPage, selectGatewayServer, unregisterOwnerPage } from "./vana-account-routes.ts";
 import { accountEntry } from "./vana-ltrp1.ts";
 import { vanaAbsenceProbes } from "./vana-absence-probes.ts";
 import { vanaPassiveOperatorEvidence } from "./vana-ps-passive.ts";
@@ -100,8 +101,10 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
         }
       : undefined;
   const adapter = new VanaPsAdapter({ ...config, ...(account ? { account } : {}) });
+  // Account entry: a step that would open the owner's session with the kit's own POST stops as "not run" (the ledger
+  // blocks and notes it); a step that needs a grant takes it through Account's page (vana-account-routes.ts).
   if (account && env.PDPP_VANA_PAGE_DIR && accountEntry(env)) {
-    recordKitOpenedSessions(join(env.PDPP_VANA_PAGE_DIR, "kit-opened-sessions.jsonl"));
+    recordKitOpenedSessions(join(env.PDPP_VANA_PAGE_DIR, "kit-opened-sessions.jsonl"), { block: true });
   }
   const resourceObservation = vanaResourceObservation(config.baseUrl);
   const { otherClientId, otherRedirectUri, identityClients } = raw as {
@@ -126,12 +129,25 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
           ownerKey,
           passThroughOrigins: async () => [await logoHost.origin()],
           personalServerOrigin: config.baseUrl,
+          // The Gateway fake lists the measured server unless a disposable server's page says otherwise.
+          ...(env.PDPP_VANA_GATEWAY_ORIGINS_FILE && accountEntry(env)
+            ? {
+                select: () =>
+                  selectGatewayServer(
+                    env.PDPP_VANA_GATEWAY_ORIGINS_FILE as string,
+                    env.PDPP_VANA_DISPOSABLE_INSTANCE ? config.baseUrl : null
+                  ),
+              }
+            : {}),
           sessionCookie: accountSession,
           ...(env.PDPP_VANA_PAGE_DIR ? { artifactDir: env.PDPP_VANA_PAGE_DIR } : {}),
           ...(fault === "strip-held-data" ? { fault } : {}),
         })
       : undefined;
-  if (page && accountEntry(env)) adapter.attachOwnerPage(page);
+  if (page && accountEntry(env)) {
+    adapter.attachOwnerPage(page);
+    registerOwnerPage(page);
+  }
   // The existing launcher environment names a declaration in its synthetic boot directory.
   // The selection file is a fixed sibling the same launcher wrote, never the product-source file.
   const declarationPath = env.PDPP_VANA_DECLARATION_PATH;
@@ -385,6 +401,7 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
           await hosted.close();
         } finally {
           try {
+            if (page) unregisterOwnerPage(config.baseUrl);
             await page?.close();
           } finally {
             try {

@@ -37,3 +37,25 @@ it("notes each POST /pdpp/v1/authorize with the finished-case count and passes t
   assert.deepEqual(lines.map((line) => line.finishedCases), [2, 3]);
   assert.equal(sent.length, 3, "every call went through");
 });
+
+it("with block set, stops the kit's own POST /pdpp/v1/authorize as 'not run', names the file, and sends nothing", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ledger-block-"));
+  const ledger = join(dir, "ledger.jsonl");
+  const sent: string[] = [];
+  globalThis.fetch = ((input: string | URL | Request, init?: RequestInit) => {
+    sent.push(`${init?.method ?? "GET"} ${String(input)}`);
+    return Promise.resolve(new Response("{}", { status: 201 }));
+  }) as typeof fetch;
+  recordKitOpenedSessions(ledger, { block: true });
+  await assert.rejects(
+    () => fetch("http://ps.test/pdpp/v1/authorize", { method: "POST" }),
+    (error: unknown) => {
+      const stopped = error as { name?: string; outcome?: { outcome?: string; reason?: { text?: string } } };
+      return stopped.name === "CaseStop" && stopped.outcome?.outcome === "not-run" && /Account/u.test(stopped.outcome.reason?.text ?? "");
+    }
+  );
+  await fetch("http://ps.test/pdpp/v1/authorize/s1/review");
+  assert.deepEqual(sent, ["GET http://ps.test/pdpp/v1/authorize/s1/review"], "the POST was not sent; the review read was");
+  const [line] = readFileSync(ledger, "utf8").trim().split("\n").map((l) => JSON.parse(l) as { blocked: boolean });
+  assert.equal(line?.blocked, true);
+});

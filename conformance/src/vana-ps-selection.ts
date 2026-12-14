@@ -19,6 +19,7 @@ import {
   DECLARATION_SELECTION_FIXTURE as SEEDS,
 } from "@pdpp/conformance-suite";
 import { writeQuery } from "./vana-ps-owner.ts";
+import { inAccountEntry } from "./vana-account-routes.ts";
 
 /** The view AS-13a names on a sort stream; unique per stream because Vana's views are source-level. */
 export function chronologicalViewName(stream: string): string {
@@ -249,48 +250,67 @@ export async function seedVanaSelectionFixture(input: {
   const owner = await input.ownerBearer(FIXTURE.source);
   const headers = { authorization: `Bearer ${owner}`, "content-type": "application/json" };
   const authorizeUrl = `${input.baseUrl}/pdpp/v1/authorize`;
-  // Seeding calls are product calls: the server's refusal goes to the suite as it answered (adapterStep).
-  const opened = await adapterStep("selection-fixture.authorize", () => http(authorizeUrl, {
-    method: "POST",
-    headers,
-    body: JSON.stringify({
-      client_id: input.clientId,
-      redirect_uri: input.redirectUri,
-      code_challenge: PKCE_CHALLENGE,
-      code_challenge_method: "S256",
-      authorization_details: [
-        {
-          type: DATA_ACCESS_TYPE,
-          source: { id: FIXTURE.source },
-          purpose_code: input.purposeCode,
-          access_mode: "continuous",
-          streams: [{ name: FIXTURE.stream, fields: [FIXTURE.floor] }],
-        },
-      ],
-    }),
-  }), { request: { method: "POST", url: authorizeUrl } });
-  const session = object(await opened.json().catch(() => undefined)).session_id;
-  if (!(opened.status === 201 && typeof session === "string")) {
-    throw new ProductAnswer("selection-fixture.authorize", {
-      status: opened.status,
-      request: { method: "POST", url: authorizeUrl },
+  let handle: unknown;
+  if (inAccountEntry()) {
+    // Account entry: the kit opens no owner session of its own, not even one left undecided to read a handle from. The
+    // owner's connection list names the fixture source's one connection, the handle a review would show. The declaration
+    // revision a review would identify is not observed here.
+    const listUrl = `${input.baseUrl}/pdpp/connections?${new URLSearchParams({ source_id: FIXTURE.source })}`;
+    const listed = await adapterStep("selection-fixture.connections", () => http(listUrl, { headers }), {
+      request: { method: "GET", url: `${input.baseUrl}/pdpp/connections` },
     });
-  }
-  const reviewUrl = `${input.baseUrl}/pdpp/v1/authorize/${encodeURIComponent(session)}/review`;
-  const reviewed = await adapterStep("selection-fixture.review", () => http(reviewUrl, { headers }), {
-    request: { method: "GET", url: `${input.baseUrl}/pdpp/v1/authorize/{session}/review` },
-  });
-  const data = object(object(object(await reviewed.json().catch(() => undefined)).review).data);
-  const [stream] = (data.streams ?? []) as unknown[];
-  const [handle] = (object(stream).instance_ids ?? []) as unknown[];
-  if (typeof handle !== "string") {
-    throw new ProductAnswer("selection-fixture.review", {
-      status: reviewed.status,
+    const listing = object(await listed.json().catch(() => undefined)).connections;
+    const ids = (Array.isArray(listing) ? listing : [])
+      .map((entry) => object(entry).connection_id)
+      .filter((id): id is string => typeof id === "string");
+    [handle] = ids.length === 1 ? ids : [];
+  } else {
+    // Seeding calls are product calls: the server's refusal goes to the suite as it answered (adapterStep).
+    const opened = await adapterStep("selection-fixture.authorize", () => http(authorizeUrl, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        client_id: input.clientId,
+        redirect_uri: input.redirectUri,
+        code_challenge: PKCE_CHALLENGE,
+        code_challenge_method: "S256",
+        authorization_details: [
+          {
+            type: DATA_ACCESS_TYPE,
+            source: { id: FIXTURE.source },
+            purpose_code: input.purposeCode,
+            access_mode: "continuous",
+            streams: [{ name: FIXTURE.stream, fields: [FIXTURE.floor] }],
+          },
+        ],
+      }),
+    }), { request: { method: "POST", url: authorizeUrl } });
+    const session = object(await opened.json().catch(() => undefined)).session_id;
+    if (!(opened.status === 201 && typeof session === "string")) {
+      throw new ProductAnswer("selection-fixture.authorize", {
+        status: opened.status,
+        request: { method: "POST", url: authorizeUrl },
+      });
+    }
+    const reviewUrl = `${input.baseUrl}/pdpp/v1/authorize/${encodeURIComponent(session)}/review`;
+    const reviewed = await adapterStep("selection-fixture.review", () => http(reviewUrl, { headers }), {
       request: { method: "GET", url: `${input.baseUrl}/pdpp/v1/authorize/{session}/review` },
     });
+    const data = object(object(object(await reviewed.json().catch(() => undefined)).review).data);
+    const [stream] = (data.streams ?? []) as unknown[];
+    [handle] = (object(stream).instance_ids ?? []) as unknown[];
+    if (typeof handle !== "string") {
+      throw new ProductAnswer("selection-fixture.review", {
+        status: reviewed.status,
+        request: { method: "GET", url: `${input.baseUrl}/pdpp/v1/authorize/{session}/review` },
+      });
+    }
+    if (typeof data.source_declaration_version === "string") {
+      input.observedDeclarationRevision?.(data.source_declaration_version);
+    }
   }
-  if (typeof data.source_declaration_version === "string") {
-    input.observedDeclarationRevision?.(data.source_declaration_version);
+  if (typeof handle !== "string") {
+    throw new ProductAnswer("selection-fixture.connections", { status: 0, request: { method: "GET", url: `${input.baseUrl}/pdpp/connections` } });
   }
   // The probe session is left undecided; it expires on its own and grants nothing.
   for (const fixture of VANA_SELECTION_STREAMS) {

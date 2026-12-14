@@ -1096,8 +1096,9 @@ const config = ServerConfigSchema.parse({
   // resolves its origin from config exactly as asked.
   // The clock boot is handed the origin of the proxy in front of it; the main boot is unchanged.
   server: { origin: clockState && process.argv[4] ? process.argv[4] : \`http://127.0.0.1:\${PORT}\` },
-  // Account entry only, and only the main server: Account talks to this one. A disposable server keeps its own entry.
-  ...(!clockState && ACCOUNT_ENTRY_ORIGIN ? { accountUrl: ACCOUNT_ENTRY_ORIGIN, allowLoopbackAccountUrl: true } : {}),
+  // Account entry only. The main server always names Account; a disposable server does so only when its launcher asks
+  // (PDPP_CLOCK_ACCOUNT_ENTRY, set in Account entry), and otherwise keeps its own entry.
+  ...((!clockState || process.env.PDPP_CLOCK_ACCOUNT_ENTRY === "1") && ACCOUNT_ENTRY_ORIGIN ? { accountUrl: ACCOUNT_ENTRY_ORIGIN, allowLoopbackAccountUrl: true } : {}),
   pdpp: {
     enabled: true,
     // A disposable lifecycle server a case asked for with a short access-token lifetime (the launcher passes it only

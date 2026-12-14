@@ -38,6 +38,7 @@ import { WRVA_EQUIVALENT_VIEW } from "./vana-wrva.ts";
 import { chronologicalViewName } from "./vana-ps-selection.ts";
 import { MINIMUM_COLLECTION_CASE } from "./vana-ps-minimum-selection.ts";
 import { wholeStoreCopies } from "./vana-ps-whole-store.ts";
+import { inAccountEntry, unlistOrigin } from "./vana-account-routes.ts";
 
 type Fetch = typeof fetch;
 
@@ -296,6 +297,16 @@ export async function seedSpotifyRecords(
     proc.ownerBootstrapToken
   )) as { access_token: string };
   const verifier = "pdpp-conformance-verifier-0000000000000000000000000000";
+  if (inAccountEntry()) {
+    // Account entry: the kit opens no owner session of its own, not even one left undecided to read a handle from. The
+    // owner's connection list names the connection the server registered at boot, the same handle a review would show.
+    const listed = (await call(`/pdpp/connections?${new URLSearchParams({ source_id: proc.sourceId })}`, {}, owner)) as {
+      connections?: { connection_id?: unknown }[];
+    };
+    const own = (listed.connections ?? []).map((entry) => entry.connection_id).filter((id): id is string => typeof id === "string");
+    if (own.length !== 1) throw new Error(`The disposable server's connection list named ${own.length} connections for the source, not one`);
+    return await ingestSeed(own[0] as string);
+  }
   const { session_id: session } = (await call(
     "/pdpp/v1/authorize",
     {
@@ -324,6 +335,8 @@ export async function seedSpotifyRecords(
   };
   const instance = review.review.data.streams[0]?.instance_ids[0];
   if (!instance) throw new Error("The disposable server's grant review named no instance to seed");
+  return await ingestSeed(instance);
+  async function ingestSeed(instance: string): Promise<string> {
   const rows = (count: number, month: string, make: (i: number, at: string) => { key: unknown; data: unknown }) =>
     Array.from({ length: count }, (_, index) => {
       const at = `2026-${month}-${String(index + 1).padStart(2, "0")}T00:00:00Z`;
@@ -347,6 +360,7 @@ export async function seedSpotifyRecords(
     if (accepted.accepted !== records.length) throw new Error(`The disposable server accepted ${accepted.accepted} of ${records.length} ${stream} records`);
   }
   return instance;
+  }
 }
 
 /** The view the owner-sync eligibility case needs: a strict subset of a disposable stream, with a writable field inside and another outside. */
@@ -438,14 +452,6 @@ async function publishNoteView(
   if (!document.views?.some((view) => view.id === DISPOSABLE_NOTE_VIEW.name)) {
     throw new Error("The owner stream metadata after the restart does not publish the revised view");
   }
-}
-
-/** Take `origin` out of the Gateway fake's origins file; the other lines stay. */
-async function unlistOrigin(file: string, origin: string): Promise<void> {
-  const lines = (await readFile(file, "utf8").catch(() => ""))
-    .split("\n")
-    .filter((line) => line && line !== origin && line !== `only ${origin}`);
-  await writeFile(file, lines.length ? `${lines.join("\n")}\n` : "");
 }
 
 /**
@@ -668,7 +674,10 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
   return {
     matches: (caseId) => cases.has(caseId),
     open: async (caseId) => {
-      const fronted = ACCOUNT_FRONTED_CASES.has(caseId) || DISPOSABLE_HOSTED_ACCOUNT_CASES.has(caseId);
+      // In Account entry every disposable server has Account's page in front of it: the app's request is pushed to Account
+      // and the owner's step is the page, as on the measured server. Otherwise only the cases that read the page do.
+      const fronted =
+        ACCOUNT_FRONTED_CASES.has(caseId) || DISPOSABLE_HOSTED_ACCOUNT_CASES.has(caseId) || (inAccountEntry() && Boolean(options.env.PDPP_VANA_OWNER_KEY));
       const ownerKey = fronted ? options.env.PDPP_VANA_OWNER_KEY : undefined;
       const accessTokenSeconds = DISPOSABLE_ACCESS_TOKEN_SECONDS.get(caseId);
       // A secret made for this server alone: it goes to the server's environment and the adapter, never to a report or log.
@@ -681,6 +690,7 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
         proc = await launch(options.bootPath, undefined, {
           operatorToken: options.operatorToken,
           ...(ownerKey ? { ownerKey } : {}),
+          ...(ownerKey && inAccountEntry() ? { accountEntry: true } : {}),
           ...(accessTokenSeconds === undefined ? {} : { accessTokenSeconds }),
           ...(confidentialSecret === undefined ? {} : { confidentialClientSecret: confidentialSecret }),
           ...(MEASURED_COLOCATION_CASES.has(caseId) ? { traceConnects: true } : {}),
@@ -732,7 +742,7 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
         }
         // Account takes a server origin only if the Gateway lists it for the owner: list this one while the case runs.
         // A case whose page must show this server's review lists it alone (scripts/vana-gateway-fake.mjs).
-        if (origins) await appendFile(origins, `${DISPOSABLE_HOSTED_ACCOUNT_CASES.has(caseId) ? "only " : ""}${proc.baseUrl}\n`);
+        if (origins) await appendFile(origins, `${DISPOSABLE_HOSTED_ACCOUNT_CASES.has(caseId) || inAccountEntry() ? "only " : ""}${proc.baseUrl}\n`);
         const instance = await seedSpotifyRecords(globalThis.fetch, proc);
         const raw = JSON.parse(readFileSync(options.configPath, "utf8")) as Record<
           string,
@@ -768,7 +778,7 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
           PDPP_VANA_DISPOSABLE_SERVER: "1",
           // The measured server's page recorder rewrites pages/index.json when the run ends, so a hosted-identity case that
           // reads the owner's page keeps its captures and its record of which path each review used in a folder of its own.
-          ...(DISPOSABLE_HOSTED_ACCOUNT_CASES.has(caseId) && options.env.PDPP_VANA_PAGE_DIR
+          ...((DISPOSABLE_HOSTED_ACCOUNT_CASES.has(caseId) || (inAccountEntry() && fronted)) && options.env.PDPP_VANA_PAGE_DIR
             ? { PDPP_VANA_PAGE_DIR: join(options.env.PDPP_VANA_PAGE_DIR, caseId.replace(/[^A-Za-z0-9.]+/gu, "-")) }
             : {}),
           ...(hostedClients ? { PDPP_VANA_HOSTED_CLIENTS: JSON.stringify(hostedClients) } : {}),

@@ -12,6 +12,7 @@
 // (vana-ps-selection.ts).
 
 import { SELECTION_FIXTURE as FIXTURE } from "@pdpp/conformance-suite";
+import { refuseKitOwnerSession } from "./vana-account-routes.ts";
 
 type Fetch = typeof fetch;
 type Json = Record<string, unknown>;
@@ -36,6 +37,7 @@ export function vanaRecipientAuthority(input: {
 }): () => Promise<{ readonly id: string; readonly version: string } | null> {
   const http = input.http ?? fetch;
   return async () => {
+    refuseKitOwnerSession("an owner review read for the recipient terms");
     try {
       const owner = await input.ownerBearer(FIXTURE.source);
       const headers = { authorization: `Bearer ${owner}`, "content-type": "application/json" };
