@@ -691,7 +691,6 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
         operatorToken: config.operatorToken,
         clientToken: single.token,
         stream: primary,
-        clientInstance: single.handles?.[cast.instances.first] ?? cast.instances.first,
         buildCommit: commit,
         fixtureAlias: `fixture:${sourceId}`,
         deniedField: "ungranted_field_probe",

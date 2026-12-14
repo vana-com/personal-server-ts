@@ -111,6 +111,14 @@ test("a field denial trace keeps the grant steps in order and no declaration or 
       return Response.json({ requestId: id, events: traces.get(id) });
     }
     assert.equal(new Headers(init?.headers).get("authorization"), "Bearer client");
+    // The list route refuses any name outside its own set, instance_id included, with a 400 and no field steps.
+    const listNames = new Set(["limit", "order", "cursor", "fields", "changes_since", "source"]);
+    const stray = [...url.searchParams.keys()].find((key) => !listNames.has(key));
+    if (stray) {
+      const bad = `field-bad-${++n}`;
+      traces.set(bad, complete([{ decided: "refused", status: 400 }, { complete: true }]));
+      return Response.json({ error: { code: "invalid_request", message: `Unsupported query parameter '${stray}'` } }, { status: 400, headers: { "x-pdpp-request-id": bad } });
+    }
     const id = `field-${++n}`;
     const denied = url.searchParams.get("fields") === "nope";
     traces.set(id, complete(denied
@@ -119,7 +127,7 @@ test("a field denial trace keeps the grant steps in order and no declaration or 
     return Response.json(denied ? { error: { code: "field_not_granted" } } : {}, { status: denied ? 403 : 200, headers: { "x-pdpp-request-id": id } });
   };
   const capture = await captureFieldLookupOrder({
-    base: "http://ps.test", http, operatorToken: "operator", stream: "notes", clientToken: "client", clientInstance: "h1",
+    base: "http://ps.test", http, operatorToken: "operator", stream: "notes", clientToken: "client",
     buildCommit: "b".repeat(40), fixtureAlias: "fixture:test", deniedField: "nope", grantedField: "id",
   });
   assert.ok(capture);

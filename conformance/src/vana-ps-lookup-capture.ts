@@ -189,7 +189,7 @@ function fieldEvents(read: TraceRead): FieldEvent[] {
   return out;
 }
 
-export interface FieldCaptureContext extends Pick<LookupCaptureContext, "base" | "http" | "operatorToken" | "stream" | "clientToken" | "clientInstance" | "buildCommit" | "fixtureAlias"> {
+export interface FieldCaptureContext extends Pick<LookupCaptureContext, "base" | "http" | "operatorToken" | "stream" | "clientToken" | "buildCommit" | "fixtureAlias"> {
   /** A field the grant behind clientToken does not cover. */
   readonly deniedField: string;
   /** A field it does cover. */
@@ -199,8 +199,9 @@ export interface FieldCaptureContext extends Pick<LookupCaptureContext, "base" |
 /** Core 4.7-15: a field denial is decided from the grant before any declaration or record is read; a granted control reads both. */
 export async function captureFieldLookupOrder(c: FieldCaptureContext): Promise<FieldLookupCapture | undefined> {
   const list = `/v1/streams/${c.stream}/records`;
-  const refusal = await send(c, c.clientToken, list, { fields: c.deniedField, instance_id: c.clientInstance }).catch(() => null);
-  const control = await send(c, c.clientToken, list, { fields: c.grantedField, instance_id: c.clientInstance }).catch(() => null);
+  // The list route takes no instance_id from a client (its grant names the instance); sending one is a 400 on both requests.
+  const refusal = await send(c, c.clientToken, list, { fields: c.deniedField }).catch(() => null);
+  const control = await send(c, c.clientToken, list, { fields: c.grantedField }).catch(() => null);
   const refusalTrace = refusal ? await readTrace(c, refusal.requestId, "metadata").catch(() => null) : null;
   const controlTrace = control ? await readTrace(c, control.requestId, "metadata").catch(() => null) : null;
   if (!refusal?.requestId || !refusalTrace || !control?.requestId || !controlTrace) return undefined;
