@@ -970,6 +970,30 @@ export class OwnerPage {
     // default. The kit's browser states no language: an empty list is omitted from ui_locales.
     await context.addInitScript("Object.defineProperty(Navigator.prototype, 'languages', { configurable: true, get: () => [] });");
     await context.exposeFunction("__vanaSignOwner", (message: string) => account.signMessage({ message }));
+    // Account's completion answer names the app's final redirect, and the page navigates there as soon as it has it; the
+    // browser may drop the answer's body before this side reads it. The page's own read of it is kept here, as received.
+    await context.exposeFunction("__vanaKeepCompletion", (status: string, body: string, contentType: string) => {
+      decidedReply = {
+        source: "Account owner completion (POST /api/pdpp/par/complete)",
+        status: Number(status),
+        body,
+        redirectMember: "redirect_to",
+        ...(contentType === "" ? {} : { contentType }),
+      };
+    });
+    await context.addInitScript(`(() => {
+      const original = window.fetch.bind(window);
+      window.fetch = async (...args) => {
+        const response = await original(...args);
+        try {
+          const target = typeof args[0] === "string" ? args[0] : args[0] instanceof Request ? args[0].url : String(args[0]);
+          if (new URL(target, location.href).pathname === "/api/pdpp/par/complete") {
+            response.clone().text().then((body) => window.__vanaKeepCompletion(String(response.status), body, response.headers.get("content-type") || ""), () => undefined);
+          }
+        } catch {}
+        return response;
+      };
+    })();`);
     await context.addInitScript((address: string) => {
       const w = window as unknown as { __accountE2eOwnerSigner: unknown; __vanaSignOwner: (m: string) => Promise<string> };
       w.__accountE2eOwnerSigner = { address, signMessage: (message: string) => w.__vanaSignOwner(message) };
