@@ -61,6 +61,8 @@
 
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { readNamedQueryValues } from "./pdpp-auth-query-keys.js";
+import { canonicalJsonBytes } from "../derivatives/e2ee/jcs.js";
+import { sha256Hex } from "../pdpp/crypto.js";
 import type {
   ClientIdentityResult,
   ClientIdMetadataDocument,
@@ -1147,6 +1149,7 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
       );
     }
 
+    const receivedAt = now();
     const clientDisplayFailure =
       body.client_display === undefined
         ? null
@@ -1344,6 +1347,16 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
       );
     }
 
+    // Commit to the parsed PS ingress parameters, before pairwise handle resolution
+    // or other session normalization. An Account-origin request is a different fact.
+    let requestDigest: string;
+    try {
+      requestDigest = sha256Hex(canonicalJsonBytes(body));
+    } catch {
+      return errorResponse(c, 400, "invalid_request", "request parameters are not canonical JSON");
+    }
+
+
     // AS item 29: a locked-rule client names instances by its own pairwise
     // handles. Resolve each to the stored instance before any eligibility
     // check; a handle that is not this client's resolves to nothing and the
@@ -1413,6 +1426,18 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
       owner.instanceIds,
     );
     const declarationValidation = validateSelectionRequest(request, snapshot);
+    const authorizationAttempt = {
+      attemptId: crypto.randomUUID(),
+      requestDigest,
+      instanceIds: owner.instanceIds ? [...owner.instanceIds] : null,
+    };
+    deps.store.recordAuthorizationAttempt({
+      attempt: authorizationAttempt,
+      subjectId: owner.subjectId,
+      sourceId: request.source.id,
+      receivedAt,
+    });
+
     const ineligibleReason = !retained
       ? "this server holds no accepted declaration for the requested source"
       : outsideCeiling
@@ -1442,6 +1467,7 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
       grantExpiresAt: deps.grantExpiryFor?.(request, body.client_id),
       // AS item 34: unparseable tags are ignored, never rejected (L1073).
       languagePriority: parseUiLocales(body.ui_locales),
+      authorizationAttempt,
       ...(ineligibleReason !== undefined && {
         ineligible: { message: ineligibleReason },
       }),
@@ -1814,12 +1840,33 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
     // fails, the session stays "pending" so the same reviewed approval can
     // be retried rather than being stranded as already-decided with nothing
     // durable behind it.
+    const attempt = session!.authorization_attempt;
+    // Only the digest-verified final review's consent projection supplies values.
+    // Issued stream names are used solely to verify coverage, never to infer a floor.
+    const observed = issued.consentEvidence.streams ?? [];
+    const approvedNames = new Set(issued.grant.streams.map(({ name }) => name));
+    const observedNames = new Set(observed.map(({ name }) => name));
+    const minimum = observed.flatMap((row) =>
+      approvedNames.has(row.name) && row.required_fields !== undefined
+        ? [{ stream: row.name, requiredFields: [...row.required_fields], window: row.time_window ?? null }]
+        : [],
+    );
+    const completeMinimum = approvedNames.size > 0 &&
+      approvedNames.size === issued.grant.streams.length &&
+      observedNames.size === observed.length && minimum.length === observed.length &&
+      minimum.length === approvedNames.size;
+    const authorizationApproval = attempt && {
+      attempt,
+      // Missing or ambiguous reviewed minimum does not erase the separate exact ingress link.
+      approvedMinimum: completeMinimum ? minimum : null,
+    };
     const code = `pdpp_code_${crypto.randomUUID().replace(/-/g, "")}`;
     deps.store.insertGrantWithAuthCode({
       grant: issued.grant,
       subjectId: session!.subject_id,
       reviewDigest: issued.consentEvidence.review_digest,
       consentEvidence: issued.consentEvidence,
+      ...(authorizationApproval && { authorizationApproval }),
       ...(chainRegistration && { chainRegistration }),
       code,
       authCode: {
@@ -2477,7 +2524,7 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
    * as stored and never rebuilt from the current declaration. `evidence` is
    * null when the grant retained none. The record holds no token material.
    *
-   *   ?grant_id=<id>
+   *   ?grant_id=<id> or ?request_digest=<Personal Server SHA-256>
    *
    * Scoped like the owner's other grant reads: a grant of another subject, or
    * outside the owner token's source or instances, answers as not found.
@@ -2485,26 +2532,53 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
   app.get("/owner/grants/consent", (c) => {
     const caller = resolveOwner(c);
     if (!caller.ok) return caller.response;
-    const grantId = new URL(c.req.url).searchParams.get("grant_id");
-    if (!grantId) {
+    const params = new URL(c.req.url).searchParams;
+    const grantId = params.get("grant_id");
+    const requestDigest = params.get("request_digest");
+    if (requestDigest !== null && (grantId !== null || params.getAll("request_digest").length !== 1 ||
+        requestDigest.length !== 64 || !/^[0-9a-f]{64}$/u.test(requestDigest))) {
+      return errorResponse(c, 400, "invalid_request", "supply one grant_id or one request_digest");
+    }
+    if (!grantId && requestDigest === null) {
       return errorResponse(c, 400, "invalid_request", "grant_id is required");
     }
-    const stored = deps.store.getGrant(grantId);
-    if (
-      !stored ||
-      !grantContainedByOwnerScope(
-        caller.subjectId,
-        stored,
-        caller.sourceId,
-        caller.instanceIds,
-      )
-    ) {
-      return errorResponse(c, 404, "not_found", "grant not found");
+    const inScope = (stored: StoredGrant) => grantContainedByOwnerScope(
+      caller.subjectId,
+      stored,
+      caller.sourceId,
+      caller.instanceIds,
+    );
+    type Link = NonNullable<ReturnType<PdppAuthStore["getRequestApprovalLink"]>>;
+    let stored: StoredGrant;
+    let link: Link | null;
+    if (requestDigest !== null) {
+      let match: { grant: StoredGrant; evidence: Link } | undefined;
+      // Apply the subject/source/instance scope before comparing digests or deciding ambiguity.
+      const candidates = deps.store.listGrantsForSubject(caller.subjectId).filter(inScope);
+      for (const candidate of candidates) {
+        const observed = deps.store.getRequestApprovalLink(candidate.grant.grant_id);
+        if (!observed || observed.requestDigest !== requestDigest) continue;
+        if (match) return c.json({ ambiguous: true }, 200, NO_STORE);
+        match = { grant: candidate, evidence: observed };
+      }
+      if (!match) return errorResponse(c, 404, "not_found", "grant not found");
+      stored = match.grant;
+      link = match.evidence;
+    } else {
+      const direct = grantId && deps.store.getGrant(grantId);
+      if (!direct || !inScope(direct)) {
+        return errorResponse(c, 404, "not_found", "grant not found");
+      }
+      stored = direct;
+      link = deps.store.getRequestApprovalLink(stored.grant.grant_id);
     }
-    const evidence = deps.store.getConsentEvidence(grantId);
+    const evidence = deps.store.getConsentEvidence(stored.grant.grant_id);
     return c.json(
       {
-        grant_id: grantId,
+        grant_id: stored.grant.grant_id,
+        requestDigest: link?.requestDigest ?? null,
+        reviewDigest: link?.reviewDigest ?? (/^[0-9a-f]{64}$/u.test(stored.reviewDigest) ? stored.reviewDigest : null),
+        approvedMinimum: link?.approvedMinimum ?? null,
         display_values: retainedDisplayValues(evidence),
         evidence,
       },

@@ -42,7 +42,7 @@ import {
   type InstanceInventory,
   type OwnerChoices,
 } from "./resolve.js";
-import type { PdppAuthStore } from "./auth-state.js";
+import type { AuthorizationAttemptLink, PdppAuthStore } from "./auth-state.js";
 import type { PdppTokenService } from "./tokens.js";
 import { resolveCommitments } from "./commitments.js";
 import {
@@ -64,6 +64,8 @@ export interface AuthorizationSession {
   session_id: string;
   /** The subject this session belongs to. An approval must authenticate as this. */
   subject_id: string;
+  /** Private, immutable Personal Server ingress commitment. Not part of the review envelope. */
+  authorization_attempt?: AuthorizationAttemptLink;
   request: SelectionRequest;
   snapshot: DeclarationSnapshot;
   requester: RequesterIdentity;
@@ -161,6 +163,7 @@ export class AuthorizationSessionStore {
     subjectId: string;
     request: SelectionRequest;
     snapshot: DeclarationSnapshot;
+    authorizationAttempt?: AuthorizationAttemptLink;
     requester: RequesterIdentity;
     redirectUri: string;
     stateParam?: string;
@@ -197,6 +200,9 @@ export class AuthorizationSessionStore {
         input.languagePriority.length > 0 && {
           language_priority: input.languagePriority,
         }),
+      ...(input.authorizationAttempt && {
+        authorization_attempt: input.authorizationAttempt,
+      }),
       ...(input.ineligible && { ineligible: input.ineligible }),
     };
     this.sessions.set(session.session_id, session);

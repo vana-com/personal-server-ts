@@ -187,11 +187,67 @@ describe("GET /pdpp/v1/owner/grants/consent", () => {
     const res = await read("?grant_id=no-text");
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({
+      requestDigest: null,
+      reviewDigest: null,
+      approvedMinimum: null,
       grant_id: "no-text",
       display_values: [],
       evidence: null,
     });
   });
+
+  it("expires an unbound attempt at 24 hours without deleting an approved link", () => {
+    const receivedAt = new Date("2031-02-03T00:00:00.000Z");
+    const scope = { subjectId: SUBJECT, sourceId: CHAT, receivedAt };
+    const unbound = { attemptId: "11111111-1111-4111-8111-111111111111", requestDigest: "a".repeat(64), instanceIds: null };
+    const bound = { attemptId: "22222222-2222-4222-8222-222222222222", requestDigest: "a".repeat(64), instanceIds: null };
+    const next = { attemptId: "33333333-3333-4333-8333-333333333333", requestDigest: "c".repeat(64), instanceIds: null };
+    store.recordAuthorizationAttempt({ ...scope, attempt: unbound });
+    store.recordAuthorizationAttempt({ ...scope, attempt: bound });
+    for (const changed of [
+      { ...scope, attempt: { ...unbound, requestDigest: "e".repeat(64) } },
+      { ...scope, subjectId: "fictional-other-owner", attempt: unbound },
+      { ...scope, attempt: { ...unbound, instanceIds: ["fictional-other-instance"] } },
+    ]) {
+      expect(() => store.recordAuthorizationAttempt(changed)).toThrow(
+        "Authorization attempt does not match its recorded scope and digest",
+      );
+    }
+    const bind = (id: string, attempt: typeof bound) => store.insertGrantWithAuthCode({
+      grant: grant(id, CHAT),
+      subjectId: SUBJECT,
+      reviewDigest: "b".repeat(64),
+      authorizationApproval: {
+        attempt, approvedMinimum: [{ stream: "s", requiredFields: ["id"], window: null }],
+      },
+      code: `fictional-code-for-${id}`,
+      authCode: {
+        grantId: id, clientId: "app", redirectUri: "https://fixture.invalid/callback",
+        codeChallenge: null, codeChallengeMethod: null, expiresAt: "2031-02-05T00:00:00.000Z",
+      },
+    });
+    bind("bound-attempt-test", bound);
+    expect(() => bind("duplicate-bound-id-test", bound)).toThrow();
+    expect(store.getGrant("duplicate-bound-id-test")).toBeNull();
+    store.recordAuthorizationAttempt({
+      ...scope, attempt: unbound, receivedAt: new Date("2031-02-03T01:00:00.000Z"),
+    });
+    store.recordAuthorizationAttempt({
+      ...scope, attempt: next, receivedAt: new Date("2031-02-04T00:00:00.000Z"),
+    });
+    expect(store.getRequestApprovalLink("bound-attempt-test")).toMatchObject({ requestDigest: bound.requestDigest });
+    expect(() => bind("expired-attempt-test", unbound)).toThrow("Authorization approval has no matching ingress and review");
+    expect(store.getGrant("expired-attempt-test")).toBeNull();
+  });
+
+  it("retains an older review digest but never infers a missing request or minimum link", async () => {
+    const reviewDigest = "e".repeat(64);
+    store.insertGrant({ grant: grant("legacy-digest-only", CHAT), subjectId: SUBJECT, reviewDigest });
+    const res = await read("?grant_id=legacy-digest-only");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ requestDigest: null, reviewDigest, approvedMinimum: null });
+  });
+
 
   it("answers not found for an unknown grant and for another subject's grant", async () => {
     expect((await read("?grant_id=missing")).status).toBe(404);
