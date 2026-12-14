@@ -90,7 +90,7 @@ test("the reading holds only while every file read is unchanged and no other fil
   writeFileSync(join(consent, "plain.ts"), "export const x = 1;\n");
   git(dir, "add", "-A");
   git(dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "read");
-  const read = { "apps/account/src/lib/pdpp-consent/owner.ts": git(dir, "rev-parse", "HEAD:apps/account/src/lib/pdpp-consent/owner.ts") };
+  const read = { "apps/account/src/lib/pdpp-consent/owner.ts": [git(dir, "rev-parse", "HEAD:apps/account/src/lib/pdpp-consent/owner.ts")] };
   const first = readAccount(dir, { read });
   assert.deepEqual([first.holds, first.problems], [true, []]);
   assert.equal(first.commit, git(dir, "rev-parse", "HEAD"));
@@ -102,6 +102,10 @@ test("the reading holds only while every file read is unchanged and no other fil
   writeFileSync(join(consent, "owner.ts"), "await fetch(url, { method: 'GET' });\n");
   git(dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qam", "edit");
   assert.match(readAccount(dir, { read }).problems.join(), /owner\.ts changed since it was read/);
+  // ...unless that version was read too.
+  const edited = git(dir, "rev-parse", "HEAD:apps/account/src/lib/pdpp-consent/owner.ts");
+  const bothRead = { "apps/account/src/lib/pdpp-consent/owner.ts": [...(read["apps/account/src/lib/pdpp-consent/owner.ts"] ?? []), edited] };
+  assert.deepEqual(readAccount(dir, { read: bothRead }).problems, []);
   // A new file in the consent code that can fetch.
   writeFileSync(join(consent, "owner.ts"), "await fetch(url, { method: 'HEAD' });\n");
   writeFileSync(join(consent, "new.ts"), "await fetch(other);\n");

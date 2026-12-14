@@ -7,11 +7,11 @@
 //
 // The rows say Account makes no declaration retrieval: its only outbound request toward a Personal Server is a
 // credential-free HEAD of the AS metadata document, and no other fetch in apps/account/src or packages names a declaration
-// (vana-ps-inapplicable.ts, NO_DECLARATION_RETRIEVAL). A person read that in the ten files below. This script decides
+// (vana-ps-inapplicable.ts, NO_DECLARATION_RETRIEVAL). A person read that in the files below. This script decides
 // whether the Account tree under assessment still reads the same, by two tests:
 //   1. The files in Account's consent code that can make an outbound request, and every file of apps/account/src or
-//      packages that has both a fetch call and the word "declaration", are exactly the ten files read, by path.
-//   2. Each of the ten has the same git blob it had when read, and the tree has no uncommitted edit under apps or packages.
+//      packages that has both a fetch call and the word "declaration", are exactly the files read, by path.
+//   2. Each of them has a git blob that was read, and the tree has no uncommitted edit under apps or packages.
 // When both hold the run records the commit it executed; when either fails the rows that cite Account stay out of the run
 // until a person reads the changed file again and updates READ_BLOBS.
 //
@@ -23,18 +23,24 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
-/** git blob of each Account file the evidence was read in; path -> blob id. */
+/**
+ * Every version of each Account file a person has read for this evidence: path -> git blob ids. A file's second blob is a
+ * later version that was read again and changes nothing the evidence says (http-consent-transport.ts exports mapError;
+ * pdpp-authorization-journey.ts parses the Personal Server's refusal of invalid authorization details; recovery-transport.ts
+ * calls the authorize review and decision routes of the session it was given, and names no declaration).
+ */
 export const READ_BLOBS = {
-  "apps/account/src/lib/pdpp-consent/browser-grant-ending.ts": "b5de45910e803a933073caf69b5869cf4599ece7",
-  "apps/account/src/lib/pdpp-consent/cg-flow-context.ts": "62547aef56ac1f333b5fcd7d7ff2b4c4d9ba3514",
-  "apps/account/src/lib/pdpp-consent/consent-http.ts": "3d4af8f7d1145b34119de2dd6fa1877119da24b6",
-  "apps/account/src/lib/pdpp-consent/grant-ending.ts": "7cdd5d8f2d79f723893d3e886842ddc347a093c7",
-  "apps/account/src/lib/pdpp-consent/http-consent-transport.ts": "22545a86b98c0a2656f6d7db9231dfe911bd68ec",
-  "apps/account/src/lib/pdpp-consent/owner-credential.ts": "58ef4f33c6930d32b21cc0104ad0cff610d8a9c7",
-  "apps/account/src/lib/pdpp-consent/owner-personal-server.ts": "c8a090d8056adb15eea3428ceb2e9868d93b771a",
-  "apps/account/src/lib/pdpp-consent/owner-sources.ts": "4faf3a8e088f1ef83210688375b5db91db2fd517",
-  "apps/account/src/lib/pdpp-consent/owner-token-exchange.ts": "5e0f1f869d8751448d59ef5d5a5dd68435702c48",
-  "apps/account/src/lib/pdpp-consent/pdpp-authorization-journey.ts": "1392a5c1b0bd5c78bb7f6ca8724b7a9d73c7291e",
+  "apps/account/src/lib/pdpp-consent/browser-grant-ending.ts": ["b5de45910e803a933073caf69b5869cf4599ece7"],
+  "apps/account/src/lib/pdpp-consent/cg-flow-context.ts": ["62547aef56ac1f333b5fcd7d7ff2b4c4d9ba3514"],
+  "apps/account/src/lib/pdpp-consent/consent-http.ts": ["3d4af8f7d1145b34119de2dd6fa1877119da24b6"],
+  "apps/account/src/lib/pdpp-consent/grant-ending.ts": ["7cdd5d8f2d79f723893d3e886842ddc347a093c7"],
+  "apps/account/src/lib/pdpp-consent/http-consent-transport.ts": ["22545a86b98c0a2656f6d7db9231dfe911bd68ec", "97bf5b3b747bcf294006e9f54d2bfa72f8db4c1c"],
+  "apps/account/src/lib/pdpp-consent/owner-credential.ts": ["58ef4f33c6930d32b21cc0104ad0cff610d8a9c7"],
+  "apps/account/src/lib/pdpp-consent/owner-personal-server.ts": ["c8a090d8056adb15eea3428ceb2e9868d93b771a"],
+  "apps/account/src/lib/pdpp-consent/owner-sources.ts": ["4faf3a8e088f1ef83210688375b5db91db2fd517"],
+  "apps/account/src/lib/pdpp-consent/owner-token-exchange.ts": ["5e0f1f869d8751448d59ef5d5a5dd68435702c48"],
+  "apps/account/src/lib/pdpp-consent/recovery-transport.ts": ["81dec4f4efce5faa9d4190100378f890f346a310"],
+  "apps/account/src/lib/pdpp-consent/pdpp-authorization-journey.ts": ["1392a5c1b0bd5c78bb7f6ca8724b7a9d73c7291e", "98d0f28556fe9c032cc68f7eacbeac6476fd059b"],
 };
 
 const FETCH = "fetchImpl|fetch\\(";
@@ -71,15 +77,15 @@ export function readAccount(dir, { rev = "HEAD", read = READ_BLOBS } = {}) {
   for (const path of [...found].sort()) {
     if (!(path in read)) problems.push(`${path} makes or names a fetch and was not read`);
   }
-  for (const [path, blob] of Object.entries(read)) {
-    let now = null;
+  for (const [path, blobs] of Object.entries(read)) {
+    // A file that is gone makes no request, and a file that moved shows up above as one that fetches and was not read.
+    let now;
     try {
       now = git(dir, ["rev-parse", `${rev}:${path}`]).trim();
     } catch {
-      problems.push(`${path} is gone`);
       continue;
     }
-    if (now !== blob) problems.push(`${path} changed since it was read`);
+    if (!blobs.includes(now)) problems.push(`${path} changed since it was read`);
   }
   return { commit, holds: problems.length === 0, problems };
 }
