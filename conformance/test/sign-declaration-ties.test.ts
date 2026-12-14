@@ -18,7 +18,7 @@ const SCRIPT = fileURLToPath(new URL("../scripts/sign-statements.mjs", import.me
 const SUITE = realpathSync(fileURLToPath(new URL("../node_modules/@pdpp/conformance-suite", import.meta.url)));
 const hex = (seed: string) => createHash("sha256").update(seed).digest("hex");
 
-const BLOB_RANGE = "legacy:RS-1/blob-range-support-is-advertised";
+const BLOB_RANGE = "family:8.L2370a/captured-blob-range-advertisement";
 const ELECTION = ["family:7.4-4/authorization-family-chosen-identifier-binding", "family:7.4-5/authorization-family-stable-identifier-election"];
 const UNCONDITIONAL = "family:8.L2430a/expired-checkpoint-error-envelope";
 
@@ -198,7 +198,7 @@ describe("the signing step", () => {
   });
 
   it("refuses the step when the run recorded a pass for a listed test, and verification closes nothing for it", () => {
-    const recorded = { required: [{ caseId: "RS-1/blob-range-support-is-advertised@8.L2370a", requirement: { id: "8.L2370a" }, legacy: { caseId: "RS-1/blob-range-support-is-advertised" }, outcome: "pass" }] };
+    const recorded = { required: [{ caseId: "8.L2370a/captured-blob-range-advertisement@8.L2370a", requirement: { id: "8.L2370a" }, outcome: "pass" }] };
     const out = mkdtempSync(path.join(root, "out-"));
     const done = dryRun(makeRun(recorded), makeDeclarations({ "blob-range": [BLOB_RANGE] }), out);
     assert.equal(done.status, 1, done.stdout + done.stderr);
@@ -209,10 +209,10 @@ describe("the signing step", () => {
     const clean = makeRun();
     const signedOut = mkdtempSync(path.join(root, "out-"));
     assert.equal(dryRun(clean, makeDeclarations({ "blob-range": [BLOB_RANGE] }), signedOut).status, 0);
-    const failed = makeRun({ required: [{ caseId: "RS-1/blob-range-support-is-advertised", outcome: "fail", legacy: { caseId: "RS-1/blob-range-support-is-advertised" } }] });
+    const failed = makeRun({ required: [{ caseId: "8.L2370a/captured-blob-range-advertisement@8.L2370a", requirement: { id: "8.L2370a" }, outcome: "fail" }] });
     writeFileSync(path.join(failed, "subject-pins.json"), JSON.stringify(JSON.parse(spawnSync("cat", [path.join(clean, "subject-pins.json")], { encoding: "utf8" }).stdout)));
     const checked = spawnSync(process.execPath, [SCRIPT, "--verify-declarations", signedOut, "--run", failed, "--suite", SUITE], { encoding: "utf8" });
     assert.deepEqual(JSON.parse(checked.stdout), {});
-    assert.match(checked.stderr, /declaration blob-range closes nothing: the row is refused because 1 of its 1 test\(s\) cannot be closed by it: legacy:RS-1\/blob-range-support-is-advertised \(the run recorded a pass or fail/u);
+    assert.match(checked.stderr, /declaration blob-range closes nothing: the row is refused because 1 of its 1 test\(s\) cannot be closed by it: family:8\.L2370a\/captured-blob-range-advertisement \(the run recorded a pass or fail/u);
   });
 });
