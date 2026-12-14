@@ -23,6 +23,7 @@ import { promisify } from "node:util";
 import type { LifecycleFixture } from "@pdpp/conformance-suite";
 import { stop } from "@pdpp/conformance-suite";
 import type { VanaClockProcess } from "./vana-ps-clock-process.ts";
+import type { RequestHold } from "./vana-ps-recording-proxy.ts";
 import { DATABASE_FILES } from "./vana-ltr20.ts";
 
 const run = promisify(execFile);
@@ -57,25 +58,80 @@ const pathOf = (target: string): string => URL.parse(target, "http://proxy.inval
  */
 export function crashAfterRevocationMembers(
   process: EventProcess,
-): Pick<LifecycleFixture, "crashAfterRetainingRevocation" | "restartAfterRevocationCrash"> {
+  // The token the fixture's own revocation is sending now, so a hold takes that request and no other.
+  revoking: () => string | undefined = () => undefined,
+): Pick<LifecycleFixture, "crashAfterRetainingRevocation" | "restartAfterRevocationCrash"> & {
+  readonly crashDuringRevocation: (afterMs: number) => Promise<void>;
+} {
   let armed: ReturnType<EventProcess["proxy"]["afterNextAnswer"]> | undefined;
+  // An after-answer crash already under way: arming again waits for it, as it waits for an in-request kill.
+  let answering: Promise<unknown> | undefined;
   let crashed = false;
+  // The in-request kill: settles once the process was killed, or at once when no revocation arrived.
+  let during: Promise<void> | undefined;
+  let held: RequestHold | undefined;
+  // Arming either crash ends the other one first: a hold not yet used is withdrawn (an unheld request then passes), and a
+  // kill already under way finishes before the new one is armed, so one revocation never meets two crashes.
+  const disarmAll = async () => {
+    armed?.disarm();
+    armed = undefined;
+    await answering;
+    answering = undefined;
+    await held?.release();
+    held = undefined;
+    await during;
+    during = undefined;
+  };
   return {
+    /**
+     * `crashDuringRevocation` (S10-revocation-16 and -17): the next client revocation is held at the proxy, forwarded
+     * unchanged, and `afterMs` after its bytes were written to the server's connection the server process is killed with
+     * SIGKILL, whether or not it has answered by then. A request that could not be written is not killed after.
+     * An answer that came first reaches the caller; one that did not is never sent. The kill is the only act: the
+     * request and any answer are the product's own.
+     */
+    crashDuringRevocation: async (afterMs: number) => {
+      await disarmAll();
+      crashed = false;
+      // Only the fixture's own revocation: its token and client id in the form, so a stray revocation passes unheld.
+      const hold = process.proxy.hold((request) => {
+        if (!(request.method === "POST" && pathOf(request.path) === REVOKE_PATH)) return false;
+        const form = new URLSearchParams(request.requestBody.toString("utf8"));
+        const token = revoking();
+        return token !== undefined && form.get("token") === token && Boolean(form.get("client_id"));
+      });
+      held = hold;
+      during = (async () => {
+        if (!(await hold.started)) return;
+        await hold.release();
+        if (!(await hold.written)) return;
+        await new Promise((resume) => setTimeout(resume, afterMs));
+        await process.crash();
+        crashed = true;
+      })();
+    },
     crashAfterRetainingRevocation: async () => {
-      armed?.disarm();
+      await disarmAll();
       crashed = false;
       armed = process.proxy.afterNextAnswer(
         (request) => request.method === "POST" && pathOf(request.path) === REVOKE_PATH,
-        async ({ status }) => {
+        ({ status }) => {
           // A refusal retained nothing: the product did not acknowledge, so there is nothing to crash after.
-          if (status !== 200) return "relay";
-          await process.crash();
-          crashed = true;
-          return "drop";
+          if (status !== 200) return Promise.resolve("relay" as const);
+          const crash = (async () => {
+            await process.crash();
+            crashed = true;
+            return "drop" as const;
+          })();
+          answering = crash.catch(() => undefined);
+          return crash;
         },
       );
     },
     restartAfterRevocationCrash: async () => {
+      await during;
+      during = undefined;
+      held = undefined;
       if (!crashed) {
         armed?.disarm();
         throw new Error("The revocation crash did not happen: no revocation was acknowledged after it was armed");

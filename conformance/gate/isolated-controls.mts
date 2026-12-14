@@ -19,6 +19,10 @@
 //      equals the one artifactSha256 that EVERY counted shard recorded (H7a: the counted shards are the exact list gate.py
 //      accepted, ADMIT_SHARDS; a shard with no readable run/subject-pins.json refuses, it is never dropped);
 //   6. no case of the rule in the counted report observed a fail or an error.
+//   7. (age and instrument, the carried one-hour pack's rule) the control run started no earlier than the carry window before the
+//      counted run's start and not after it (the run id's stamp, bound by the log digest); and the suite and kit it ran at (the
+//      log's "Suite <40 hex>; Personal Server <40 hex>" line, and the assessment's suite.revision, which must agree) are the
+//      counted run's, or the carry rule says no frozen file changed between them (gate.py --carries).
 // What cannot be bound: the control run writes no authenticated receipt, and neither the assessment nor the pins carry the
 // run id. Check 4b binds them to the run's Personal Server commit; two control runs of the same commit are told apart only
 // by the row's digests.
@@ -26,6 +30,7 @@
 // Rows: lead/isolated-controls.tsv, tab-separated
 //   rule<TAB>assessment path<TAB>run id<TAB>assessment sha256<TAB>remote.log sha256<TAB>subject-pins.json sha256
 // blank and # lines are skipped; a row without the three digests is refused ("unbound").
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -60,6 +65,35 @@ export interface ControlInputs {
   /** The one artifactSha256 every counted shard recorded, or undefined when any is absent, unreadable or different. */
   readonly countedPins: readonly string[] | undefined;
   readonly readText: (path: string) => string | undefined;
+  /** The counted run's start and heads, from the gate; without it no control is admitted. */
+  readonly bound?: ControlBound;
+}
+
+export interface ControlBound {
+  /** Epoch seconds of the counted run's start minute. */
+  readonly began: number;
+  readonly windowSeconds: number;
+  readonly suite: string;
+  readonly kit: string;
+  /** The suite's carry rule between two heads (gate.py --carries). */
+  readonly carries: (kind: "suite" | "kit", then: string, now: string) => boolean;
+}
+
+/** What the gate handed over (ADMIT_BEGAN, ADMIT_SUITE_HEAD, ADMIT_KIT_HEAD, ADMIT_CARRY_WINDOW, ADMIT_GATE); undefined when any is missing. */
+export function controlBound(env: NodeJS.ProcessEnv = process.env): ControlBound | undefined {
+  const { ADMIT_BEGAN: began, ADMIT_SUITE_HEAD: suite, ADMIT_KIT_HEAD: kit, ADMIT_CARRY_WINDOW: window, ADMIT_GATE: gate } = env;
+  if (!(began && /^\d+$/u.test(began) && window && /^\d+$/u.test(window) && suite && kit && gate)) {
+    return undefined;
+  }
+  const carries = (kind: "suite" | "kit", then: string, now: string) => {
+    try {
+      execFileSync("python3", ["-I", gate, "--carries", kind, then, now], { env: { PATH: env.PATH ?? "/usr/bin:/bin", HOME: env.HOME ?? "" }, stdio: "ignore", timeout: 60_000 });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  return { began: Number(began), windowSeconds: Number(window), suite, kit, carries };
 }
 
 const HEX64 = /^[0-9a-f]{64}$/u;
@@ -175,6 +209,26 @@ export function judgeControl(row: ControlRow, inputs: ControlInputs): ControlVer
   if (version !== want) {
     return refuse(`${row.assessment} is not an assessment of Personal Server ${commit.slice(0, 12)} (subject.version ${String(version).slice(0, 19)})`);
   }
+  // age and instrument (7): the control is not older than the carry window, and ran at the counted run's heads or heads that carry
+  const { bound } = inputs;
+  if (!bound) {
+    return refuse("the counted run's start and heads are not known: no control is admitted");
+  }
+  const stamp = /^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)-/u.exec(row.runId);
+  const started = stamp ? Date.UTC(+stamp[1]!, +stamp[2]! - 1, +stamp[3]!, +stamp[4]!, +stamp[5]!, +stamp[6]!) / 1000 : Number.NaN;
+  if (!(started >= bound.began - bound.windowSeconds && started <= bound.began)) {
+    return refuse(`the control ${row.runId} did not start within ${Math.round(bound.windowSeconds / 3600)} h before the counted run: record it again`);
+  }
+  const suiteHead = new RegExp(`Suite ([0-9a-f]{40}); Personal Server ${commit};`, "u").exec(log)?.[1];
+  const revision = (assessment as { suite?: { revision?: string } }).suite?.revision;
+  if (!suiteHead || revision !== suiteHead) {
+    return refuse(`${paths[1]} and ${row.assessment} do not name one suite head for the control (${suiteHead?.slice(0, 12) ?? "none"}, ${String(revision).slice(0, 12)})`);
+  }
+  for (const [kind, then, now] of [["suite", suiteHead, bound.suite], ["kit", commit, bound.kit]] as const) {
+    if (then !== now && !bound.carries(kind, then, now)) {
+      return refuse(`the control ran at ${kind} ${then.slice(0, 12)}, the counted run at ${now.slice(0, 12)}: a file the control case loads changed between them (or they cannot be compared)`);
+    }
+  }
   const printed = [...log.matchAll(/subject pins: PS ([0-9a-f]{12}) Account ([0-9a-f]{12})/gu)].map((m) => [m[1], m[2]]);
   if (printed.length !== 1 || !isDeepStrictEqual(printed[0], controlPins.map((p) => p.slice(0, 12)))) {
     return refuse(`${paths[1]} did not print this run's subject pins once (${printed.map((p) => p.join(",")).join("; ") || "none"})`);
@@ -221,7 +275,8 @@ export function isolatedControls(
   shardDirs: readonly string[],
   countedReport: ControlInputs["countedReport"],
   missing: ReadonlySet<string>,
-  tsvPath = CONTROLS_TSV
+  tsvPath = CONTROLS_TSV,
+  bound?: ControlBound
 ): ControlVerdict[] {
   // every file read here is a regular file (a link counts as absent) and is recorded with its hash: the tally names them
   const readText = (path: string) => {
@@ -239,6 +294,6 @@ export function isolatedControls(
   if (tsv === undefined) {
     return [];
   }
-  const inputs = { missing, countedReport, countedPins: countedRunPins(shardDirs, readText), readText };
+  const inputs = { missing, countedReport, countedPins: countedRunPins(shardDirs, readText), readText, bound };
   return parseControls(tsv).map((row) => judgeControl(row, inputs));
 }

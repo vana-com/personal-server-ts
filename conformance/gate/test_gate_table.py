@@ -17,7 +17,7 @@ usage: python3 test_gate_table.py --suite PDPP_WORKTREE [--gate PATH] [--tsv OUT
   are used. Prints one line per cell and "cells: P pass, F fail, N n/a"; exit 0 only when no cell fails or errors, and
   exit 2 when the harness itself cannot run (no tsx, no suite).
 """
-import calendar, importlib.util, io, json, os, re, shutil, subprocess, sys, tarfile, tempfile, time
+import calendar, importlib.util, io, json, os, re, shlex, shutil, subprocess, sys, tarfile, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 COLS = ('right', 'absent', 'empty', 'wrong-subject', 'other-run', 'stale-rerun')
@@ -35,10 +35,15 @@ GATE = args[args.index('--gate') + 1] if '--gate' in args else os.path.join(HERE
 TSV = args[args.index('--tsv') + 1] if '--tsv' in args else None
 def build_deps(d):
     """A fixture deps tree shaped like the real one (a pnpm node_modules, the workspace package's node_modules, the real tsx loader)."""
-    for rel in ('node_modules/.pnpm/foo@1.0.0/node_modules/foo', 'node_modules/.pnpm/node_modules/@types', 'packages/conformance-suite/node_modules'):
+    for rel in ('node_modules/.pnpm/foo@1.0.0/node_modules/foo', 'node_modules/.pnpm/foo@1.0.1/node_modules/foo', 'node_modules/.pnpm/node_modules/@types',
+                'node_modules/@scope', 'packages/conformance-suite/node_modules'):
         os.makedirs(os.path.join(d, rel), exist_ok=True)
-    with open(os.path.join(d, 'node_modules/.pnpm/foo@1.0.0/node_modules/foo/package.json'), 'w') as f:
-        f.write('{"name": "foo", "version": "1.0.0"}\n')
+    for v in ('1.0.0', '1.0.1'):
+        with open(os.path.join(d, f'node_modules/.pnpm/foo@{v}/node_modules/foo/package.json'), 'w') as f:
+            f.write('{"name": "foo", "version": "%s"}\n' % v)
+    # a scoped name and a hoisted @types entry: which installed version each resolves to is part of what the deps tree is
+    os.symlink(os.path.join(d, 'node_modules/.pnpm/foo@1.0.0/node_modules/foo'), os.path.join(d, 'node_modules/@scope/pkg'))
+    os.symlink(os.path.join(d, 'node_modules/.pnpm/foo@1.0.0/node_modules/foo'), os.path.join(d, 'node_modules/.pnpm/node_modules/@types/foo'))
     os.symlink(TSX, os.path.join(d, 'node_modules', 'tsx'))
     os.symlink(os.path.join(d, 'node_modules/.pnpm/foo@1.0.0/node_modules/foo'), os.path.join(d, 'packages/conformance-suite/node_modules/foo'))
 
@@ -330,7 +335,8 @@ UNSIGNED = {('signed-at.txt', 'absent'), ('signed-at.txt', 'empty')}
 def build_suite_repo():
     repo = os.path.join(FX, 'pdpprepo')
     for rel, text in (('packages/conformance-suite/src/a.ts', 'export const a = 1;\n'), ('packages/reference-contract/b.ts', 'export const b = 2;\n'),
-                      ('packages/list-envelope/c.ts', 'export const c = 3;\n'), ('package.json', '{}\n'), ('pnpm-lock.yaml', 'lockfileVersion: 9\n')):
+                      ('packages/list-envelope/c.ts', 'export const c = 3;\n'), ('package.json', '{}\n'), ('pnpm-lock.yaml', 'lockfileVersion: 9\n'),
+                      ('packages/conformance-suite/src/lib/h.ts', ''.join(f'export const h{i} = {i};\n' for i in range(20)))):   # moved into harness/ by the rename cell
         wt(os.path.join(repo, rel), text)
     g = ['git', '-C', repo, '-c', 'user.name=fixture', '-c', 'user.email=fixture@invalid', '-c', 'commit.gpgsign=false']
     for c in (['init', '-q'], ['add', '-A'], ['commit', '-q', '-m', 'fixture suite']):
@@ -342,6 +348,7 @@ def build_suite_repo():
 def build_kit_repo():
     repo = os.path.join(FX, 'kitrepo')
     wt(os.path.join(repo, 'conformance', 'scripts', 'subject-pins.mjs'), SUBJECT_PINS_MJS)
+    wt(os.path.join(repo, 'conformance', 'run2.sh'), '#!/bin/bash\n' + ''.join(f'echo step {i} of the measure\n' for i in range(20)))   # renamed to run.sh by the rename cell
     g = ['git', '-C', repo, '-c', 'user.name=fixture', '-c', 'user.email=fixture@invalid', '-c', 'commit.gpgsign=false']
     for c in (['init', '-q'], ['add', '-A'], ['commit', '-q', '-m', 'fixture kit']):
         r = sh(*g, *c)
@@ -367,6 +374,7 @@ def control_cells():
     import hashlib
     d = os.path.join(FX, 'control')
     rm(d)
+    os.environ['JUDGE_SUITE'] = S   # the counted run's suite head, for judge.mts
     C1, C2 = 'ab' * 20, 'cd' * 20  # Personal Server commits of the control run and of another control run
     runid, otherid = f'20261212T000000-1-{C1[:8]}', f'20261212T000001-2-{C2[:8]}'
 
@@ -374,7 +382,7 @@ def control_cells():
         # as a real control run writes them (n-errs/run-inreq4): the pins name the Personal Server commit, the assessment's
         # subject.version is the published digest of the target version, the log names commit and run dir on one line
         version = 'sha256:' + hashlib.sha256(f'personal-server-ts@{commit} {commit[:8]}'.encode()).hexdigest()
-        wj(os.path.join(root, 'run', 'assessment.json'), {'subject': {'id': 'sha256:fixture', 'version': version}, 'records': [{'record': {'id': 'R-1'}, 'state': 'selected', 'verdict': 'pass', 'evidenceMode': 'observed'}]})
+        wj(os.path.join(root, 'run', 'assessment.json'), {'suite': {'revision': S}, 'subject': {'id': 'sha256:fixture', 'version': version}, 'records': [{'record': {'id': 'R-1'}, 'state': 'selected', 'verdict': 'pass', 'evidenceMode': 'observed'}]})
         wt(os.path.join(root, 'remote.log'), f'subject pins: PS {pins[0][:12]} Account {pins[1][:12]} config {CONF[:12]}\nSuite {S}; Personal Server {commit}; Account {"e" * 40}; reports in /x/runs/{rid}/out/run (exit 0)\n')
         wj(os.path.join(root, 'run', 'subject-pins.json'), {'artifactSha256': list(pins), 'configSha256': CONF, 'components': {'personalServer': {'commit': commit}}})
 
@@ -482,7 +490,9 @@ def control_cells():
 
 JUDGE_MTS = '''import { isolatedControls } from "%s";
 const spec = JSON.parse(process.argv[2]);
-console.log(JSON.stringify(isolatedControls(spec.shards, { required: [] }, new Set(spec.missing), spec.tsv)));
+// the counted run started an hour after the controls' run id stamp, at the control's heads
+const bound = { began: Date.UTC(2026, 11, 12, 1, 0, 0) / 1000, windowSeconds: 72 * 3600, suite: process.env.JUDGE_SUITE ?? "", kit: "ab".repeat(20), carries: () => false };
+console.log(JSON.stringify(isolatedControls(spec.shards, { required: [] }, new Set(spec.missing), spec.tsv, bound)));
 ''' % os.path.join(HERE, 'isolated-controls.mts')
 
 
@@ -549,7 +559,7 @@ kit = ("c" * 40) if mode == "heads-change" else KIT
 for k, v in (("MODE", "unsigned"), ("SHARDS_JSON", json.dumps([V + "/" + sys.argv[1] + "-s0"])), ("SUITE", SUITE), ("KIT", kit), ("PS_COMMIT", C), ("PS_TREE", TREE),
              ("KIT_CONFORMANCE", cache + "/kit-" + KIT[:12] + "/conformance"), ("SIGNED_DIR", ""), ("SUBJECT_PINS", ""), ("DIGEST", "f" * 64),
              ("V", V), ("CACHE", cache), ("PDPP", PDPP), ("PSR", PSR), ("DEPS", DEPS), ("TSX", os.path.realpath(DEPS + "/node_modules/tsx")),
-             ("COUNTABLE", ""), ("TEST", "1" if mode == "test-run" else "")):
+             ("BEGAN", "1234"), ("CARRY_WINDOW", "259200"), ("COUNTABLE", ""), ("TEST", "1" if mode == "test-run" else "")):
     print(f"GATE_{k}='{v}'")
 '''
 STUB_JOIN = '''import { appendFileSync, writeFileSync } from "node:fs";
@@ -656,11 +666,16 @@ def admit_gate_cells():
         env = pj_env(d, repo, commit, tree, mode, log, V, CACHE, **extra)
         if 'ADMIT_STATEMENTS_DIR' not in extra:
             env.pop('ADMIT_STATEMENTS_DIR', None)
-        r = sh('bash', '-c', f'cd {kd}/conformance; SR={sr_}; KD={kd}; SD={sd_}; source {gd}/admit-gate.sh; echo "RC $? SHARDS ${{ADMIT_SHARDS:-none}}"', env=env)
+        r = sh('bash', '-c', f'cd {kd}/conformance; SR={sr_}; KD={kd}; SD={sd_}; source {gd}/admit-gate.sh; echo "RC $? SHARDS ${{ADMIT_SHARDS:-none}} BOUND ${{ADMIT_BEGAN:-none}} ${{ADMIT_SUITE_HEAD:-none}} ${{ADMIT_KIT_HEAD:-none}} ${{ADMIT_CARRY_WINDOW:-none}} ${{ADMIT_GATE:-none}}"', env=env)
         line = (r.stdout.strip().splitlines() or ['RC ?'])[-1]
         parts = line.split()
         got = 'rc ' + parts[1] + (' gated' if parts[1] == '0' and parts[3] != 'none' else '') if len(parts) > 3 else line
         cells.append((f'P1-6: admit-gate.sh: {label}', 'round2', expect, got, (line + ' ' + ' '.join(r.stderr.split())[-100:])))
+        if label.startswith('the caller\'s digest is the gate'):
+            bound = parts[parts.index('BOUND') + 1:] if 'BOUND' in parts else []
+            want = ['1234', S, commit, '259200', os.path.join(gd, 'gate.py')]
+            cells.append(('P1-4: admit-gate.sh hands the control judge the run\'s start, heads, carry window and gate.py', 'round4', 'handed over',
+                          'handed over' if bound == want else f'got {bound}', line[-200:]))
     return cells
 
 
@@ -753,7 +768,8 @@ def static_rows_cells():
 def _slot_pack(fx, pins=PINS, marker=None, link_to=None, ps=PS, started=None):
     """A one-hour slot pack measured in another slot (a real pack dir directly in V), linked in as RUN-s99 with the
     RUN.oneHourSlot marker naming its group, as quota-join.sh does."""
-    when = dict(zip(('started', 'ran', 'finished'), started)) if started else {}
+    t0 = time.time() - 7200   # a real carried pack was measured before the run (P1-D: one measured after it refuses)
+    when = dict(zip(('started', 'ran', 'finished'), started)) if started else dict(started=stamp(t0), ran=stamp(t0), finished=stamp(t0 + 600))
     pack = fx.shard('slotpack-' + fx.run.split('-')[-1], 0, pins=PINS, ps=ps, **when)
     if pins != PINS:
         wj(os.path.join(pack, PINSF), {'artifactSha256': list(pins), 'configSha256': CONF})
@@ -925,8 +941,11 @@ def unit_cells():
     r = subprocess.run(['nice', '-n', '19', 'node', '--import', 'tsx', '--test', '--test-reporter=tap', os.path.join(HERE, 'test-isolated-controls.mts')],
                        cwd=SUITE, capture_output=True, text=True, timeout=600, env=dict(os.environ, TMPDIR=FX))
     n = {k: int((re.search(rf'^# {k} (\d+)', r.stdout, re.M) or [0, -1])[1]) for k in ('tests', 'pass', 'fail')}
-    got = 'pass' if r.returncode == 0 and n['fail'] == 0 and n['pass'] == n['tests'] >= 11 else f'{n}'
-    return [('isolated-controls unit tests (test-isolated-controls.mts)', 'right', 'pass', got, r.stderr[-120:] or f'{n["pass"]} of {n["tests"]} pass')]
+    got = 'pass' if r.returncode == 0 and n['fail'] == 0 and n['pass'] == n['tests'] >= 15 else f'{n}'
+    p14 = re.findall(r'^ok \d+ - (.*\(P1-4 [a-z]+\))', r.stdout, re.M)
+    return [('isolated-controls unit tests (test-isolated-controls.mts)', 'right', 'pass', got, r.stderr[-120:] or f'{n["pass"]} of {n["tests"]} pass'),
+            ('P1-4: an isolated control older than the carry window, or run at heads that do not carry, is not admitted (unit tests)', 'round4', 'age and instrument pass',
+             'age and instrument pass' if len(p14) == 2 and got == 'pass' else f'{p14}', '; '.join(p14))]
 
 
 def heads_cell():
@@ -1147,6 +1166,17 @@ def _new_commit(repo, rel, text):
     return sh('git', '-C', repo, 'rev-parse', 'HEAD').stdout.strip()
 
 
+def _repoint_product(fx, pack, kit=None, suite=None):
+    """The pack's product line names the kit and suite it was measured at (as the kit's own measure writes it)."""
+    text = json.load(open(os.path.join(pack, MEASURE)))['product']
+    if kit:
+        text = re.sub(r'; kit [0-9a-f]{40}', f'; kit {kit}', text)
+    if suite:
+        text = re.sub(r'; suite [0-9a-f]{40}', f'; suite {suite}', text)
+    fx.edit(os.path.join(pack, MEASURE), lambda m: m.update(product=text))
+    wt(os.path.join(pack, 'product.txt'), text + '\n')
+
+
 def _carried_heads(kit_repo=None, suite_repo=None, kit_file=None, suite_file=None):
     """A one-hour pack measured at another kit and/or suite commit (a new commit that changes kit_file / suite_file)."""
     def fn(fx):
@@ -1158,6 +1188,7 @@ def _carried_heads(kit_repo=None, suite_repo=None, kit_file=None, suite_file=Non
             if k: x['kit'] = {'head': k}
             if u: x['suite'] = {'ref': u}
         fx.edit(os.path.join(pack, MEASURE), m)
+        _repoint_product(fx, pack, kit=k, suite=u)
         if k:
             fx.edit(os.path.join(pack, RESULTS), lambda r: r['identity'].update(targetVersion='kit@' + k))
     return fn
@@ -1241,6 +1272,150 @@ ROUND3 = [
 ]
 
 
+# ---- round 4 (third independent read at be0c23152) ----
+def _from_base(repo, base, edit):
+    """A commit on top of BASE (not on the fixture repo's HEAD, which earlier cells moved), fetched into REPO."""
+    clone = os.path.join(FX, 'clone-' + os.path.basename(repo))
+    rm(clone)
+    assert sh('git', 'clone', '-q', '--no-checkout', repo, clone).returncode == 0
+    g = ['git', '-C', clone, '-c', 'user.name=fixture', '-c', 'user.email=fixture@invalid', '-c', 'commit.gpgsign=false']
+    assert sh(*g, 'checkout', '-q', base).returncode == 0
+    edit(clone)
+    assert sh(*g, 'add', '-A').returncode == 0 and sh(*g, 'commit', '-q', '-m', 'fixture rename').returncode == 0
+    assert sh('git', '-C', repo, 'fetch', '-q', clone, 'HEAD').returncode == 0
+    return sh('git', '-C', clone, 'rev-parse', 'HEAD').stdout.strip()
+
+
+def _rename_kit(c):
+    os.rename(os.path.join(c, 'conformance', 'run2.sh'), os.path.join(c, 'conformance', 'run.sh'))
+
+
+def _rename_suite(c):
+    os.makedirs(os.path.join(c, 'packages', 'conformance-suite', 'src', 'harness'))
+    os.rename(os.path.join(c, 'packages', 'conformance-suite', 'src', 'lib', 'h.ts'), os.path.join(c, 'packages', 'conformance-suite', 'src', 'harness', 'h.ts'))
+
+
+def _carried_renamed(kind):
+    """A one-hour pack measured at a commit that moved a frozen file (the run's head has it under another name)."""
+    def fn(fx):
+        _slot_pack(fx)
+        pack = os.path.realpath(fx.s(99))
+        if kind == 'kit':
+            k = _from_base(os.path.join(FX, 'kitrepo'), fx.kit, _rename_kit)
+            fx.edit(os.path.join(pack, MEASURE), lambda m: m.update(kit={'head': k}))
+            _repoint_product(fx, pack, kit=k)
+            fx.edit(os.path.join(pack, RESULTS), lambda r: r['identity'].update(targetVersion='kit@' + k))
+        else:
+            u = _from_base(os.path.join(FX, 'pdpprepo'), S, _rename_suite)
+            fx.edit(os.path.join(pack, MEASURE), lambda m: m.update(suite={'ref': u}))
+            _repoint_product(fx, pack, suite=u)
+    return fn
+
+
+def _future_pack(fx):
+    # a later slot's pack linked in by mistake: it started a few seconds after the run's start minute
+    t = gate._run_start(fx.run.rsplit('-', 1)[1], time.time()) + 5
+    _slot_pack(fx, started=(stamp(t), stamp(t), stamp(t + 30)))
+
+
+def _hoisted_without_json(fx):
+    os.makedirs(os.path.join(fx.p['DEPS'], 'node_modules', '.pnpm', 'bar@1.0.0', 'node_modules', 'bar'))
+
+
+def _outer_node_modules(fx):
+    os.makedirs(os.path.join(fx.root, 'node_modules'))
+
+
+def _product_other_kit(fx):
+    text = f'product: PS fixture {PS} (packages tree {TREE}); kit {"7" * 40}; suite {S}'
+    fx.edit(fx.f(MEASURE), lambda m: m.update(product=text))
+    wt(fx.f('product.txt'), text + '\n')
+
+
+def _case_ends_before_it_starts(fx):
+    t = time.time() + 30
+    fx.edit(fx.f(RESULTS), lambda r: r['runs'].__setitem__(0, {'startedAt': stamp(t), 'finishedAt': stamp(t - 20)}))
+
+
+def _shard_spelled_s01(fx):
+    shutil.copytree(fx.s(1), os.path.join(fx.p['V'], fx.run + '-s01'))
+
+
+ROUND4 = [
+    ('P1-D', 'carried pack at a kit commit that moved a frozen file (a rename)', _carried_renamed('kit'), 'refused', 'a file the one-hour case loads'),
+    ('P1-D', 'carried pack at a suite commit that moved a frozen file into harness/ (a rename)', _carried_renamed('suite'), 'refused', 'a file the one-hour case loads'),
+    ('P1-D', 'carried pack that started after the run did', _future_pack, 'refused', 'not measured within'),
+    ('P1-C', 'an installed package folder without package.json', _hoisted_without_json, 'refused', 'without package.json'),
+    ('P2-A', 'a node_modules folder above the cache folder (node would resolve from it)', _outer_node_modules, 'refused', 'sits above the caches'),
+    ('P2-A', 'product.txt names another kit than measure.json', _product_other_kit, 'refused', 'another kit or suite'),
+    ('P2-A', 'a case run that ends before it starts', _case_ends_before_it_starts, 'refused', 'outside the measured window'),
+    ('P2-A', 'a shard folder spelled RUN-s01 beside RUN-s1', _shard_spelled_s01, 'refused', 'not in the counted set'),
+]
+
+
+def anchor_cells():
+    """P1-3: a link in the path of a trust anchor, and the gate folder reached through a link."""
+    cells = []
+    env = dict(os.environ)
+    real = os.path.join(FX, 'anchors-real')
+    rm(real)
+    os.makedirs(os.path.join(real, 'lead'))
+    link = os.path.join(FX, 'anchors-link')
+    rm(link)
+    os.symlink(real, link)
+    for name, var in (('the signed folder', 'PDPP_GATE_SIGNED'), ('the deps tree', 'PDPP_GATE_DEPS'), ('signed-at.txt', 'PDPP_GATE_SIGNED_AT')):
+        try:
+            gate.official(dict(env, **{var: os.path.join(link, 'lead', 'x')}))
+            got, why = 'accepted', ''
+        except gate.Refused as e:
+            got, why = ('refused' if 'link in its path' in str(e) else 'refused for another reason'), str(e)
+        cells.append((f'P1-3: {name} reached through a link in its path', 'round4', 'refused', got, why))
+    # the gate folder reached through a link: PSR is still the checkout that holds the real folder
+    lg = os.path.join(FX, 'linked-gate')
+    rm(lg)
+    os.symlink(os.path.dirname(os.path.realpath(GATE)), lg)
+    probe = (f'import importlib.util, os\nspec = importlib.util.spec_from_file_location("g", {os.path.join(lg, os.path.basename(GATE))!r})\n'
+             'g = importlib.util.module_from_spec(spec); spec.loader.exec_module(g)\n'
+             'p = g.official({"PDPP_GATE_V": "/v", "PDPP_GATE_PLAN": "/p", "PDPP_GATE_CACHE": "/c"})\nprint(p["PSR"])\n')
+    out = subprocess.run(['python3', '-I', '-c', probe], capture_output=True, text=True, timeout=60)
+    want = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(GATE))))
+    cells.append(('P1-3: gate.py reached through a link to its folder judges against the checkout that holds the real folder', 'round4', want,
+                  out.stdout.strip() or out.stderr.strip()[-120:], out.stderr[-120:]))
+    return cells
+
+
+def carries_cells(kit):
+    """gate.py --carries (the control judge's call to the suite's carry rule), on the fixture repos."""
+    cells = []
+    env = dict(os.environ, PDPP_GATE_TEST_MODE='1', PDPP_GATE_PSR=os.path.join(FX, 'kitrepo'), PDPP_GATE_PDPP=os.path.join(FX, 'pdpprepo'))
+    for k in ('PDPP_GATE_V', 'PDPP_GATE_PLAN', 'PDPP_GATE_CACHE'):
+        env.pop(k, None)   # --carries needs no run folders
+    renamed = _from_base(os.path.join(FX, 'kitrepo'), kit, _rename_kit)
+    cases = (('a kit commit that moved a frozen file', 'kit', renamed, kit, 3), ('the same head', 'kit', kit, kit, 0),
+             ('an unknown head', 'kit', 'e' * 40, kit, 3), ('a head that is not 40 hex', 'kit', 'abc', kit, 3))
+    for label, kind, then, now, rc in cases:
+        r = subprocess.run(['python3', '-I', GATE, '--carries', kind, then, now], capture_output=True, text=True, timeout=60, env=env)
+        cells.append((f'P1-4: gate.py --carries: {label}', 'round4', f'exit {rc}', f'exit {r.returncode}', r.stderr[-120:]))
+    return cells
+
+
+def real_heads_cell(kit, run, other):
+    """pagejoin.sh parses `gate.py RUN --heads` itself: the REAL gate's output, read by pagejoin.sh's own read line."""
+    fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
+    env = dict(os.environ, PDPP_GATE_TEST_MODE='1', PDPP_GATE_V=fx.p['V'], PDPP_GATE_PLAN=fx.p['PLAN'], PDPP_GATE_CACHE=fx.p['CACHE'], PDPP_GATE_DEPS=fx.p['DEPS'],
+               PDPP_GATE_SIGNED=fx.p['SIGNED'], PDPP_GATE_PUB=fx.p['PUB'], PDPP_GATE_SIGNED_AT=fx.p['SIGNED_AT'], PDPP_GATE_UNSTABLE=fx.p['UNSTABLE'],
+               PDPP_GATE_PSR=fx.p['PSR'], PDPP_GATE_PDPP=fx.p['PDPP'])
+    out = subprocess.run(['python3', '-I', GATE, fx.run, '--heads'], capture_output=True, text=True, timeout=120, env=env)
+    line = [l for l in open(os.path.join(HERE, 'pagejoin.sh')).read().splitlines() if l.startswith('read -r SUITE_SHA')]
+    if out.returncode != 0 or len(line) != 1:
+        return [('P2-A: gate.py --heads, read by pagejoin.sh\'s own read line: DEPS and the test flag land in their variables', 'round4', 'DEPS and TEST_FLAG right',
+                 f'rc {out.returncode} {len(line)} read lines', out.stderr[-120:])]
+    r = sh('bash', '-c', f'HEADS={shlex.quote(out.stdout.strip())}\n{line[0]}\necho "DEPS=$DEPS TEST=$TEST_FLAG"')
+    want = f'DEPS={fx.p["DEPS"]} TEST=1'
+    return [('P2-A: gate.py --heads, read by pagejoin.sh\'s own read line: DEPS and the test flag land in their variables', 'round4', want,
+             r.stdout.strip(), r.stderr[-120:])]
+
+
 def _quoted(s):
     import shlex
     parts = shlex.split(s)
@@ -1249,7 +1424,7 @@ def _quoted(s):
 
 def round2_cells(kit, run, other):
     cells = []
-    for finding, label, mut, expect, reason in ROUND2 + ROUND3:
+    for finding, label, mut, expect, reason in ROUND2 + ROUND3 + ROUND4:
         fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
         mut(fx)
         try:
@@ -1281,6 +1456,11 @@ def round2_cells(kit, run, other):
         rm(link)
         wt(os.path.join(link, 'dist', 'esm', 'index.mjs'), 'export {};\n')
 
+    def _relink(fx, rel):
+        link = os.path.join(fx.p['DEPS'], rel)
+        rm(link)
+        os.symlink(os.path.join(fx.p['DEPS'], 'node_modules', '.pnpm', 'foo@1.0.1', 'node_modules', 'foo'), link)
+
     swaps = [
         ('a shard results.json byte changed', None, lambda fx: _same_size_edit_keep_mtime(fx.f(RESULTS, 0), '"pass"', '"fail"'), 'refused'),
         ('signed statements.json changed', None, lambda fx: _same_size_edit_keep_mtime(os.path.join(fx.p['SIGNED'], 'statements.json'), '[]', '{}'), 'refused'),
@@ -1290,6 +1470,8 @@ def round2_cells(kit, run, other):
         ('the unstable list gained a comment line', None, lambda fx: _append(fx.p['UNSTABLE'], '# edited\n'), 'refused'),
         ('a package of the deps tree changed version (P1-C)', None, _deps_pkg, 'refused'),
         ('the tsx loader was swapped (P1-C)', None, _tsx_swapped, 'refused'),
+        ('a scoped link moved to another installed version (P1-2)', None, lambda fx: _relink(fx, os.path.join('node_modules', '@scope', 'pkg')), 'refused'),
+        ('a hoisted @types entry moved to another installed version (P1-2)', None, lambda fx: _relink(fx, os.path.join('node_modules', '.pnpm', 'node_modules', '@types', 'foo')), 'refused'),
         ('a shard report.json appears (P2-A)', None, lambda fx: wj(fx.f('run/report.json', 0), {'answeringBuild': {'kind': 'equal'}}), 'refused'),
         ('the subject pins of a shard changed, same size (P2-A, unsigned)', _unsigned,
          lambda fx: _same_size_edit_keep_mtime(fx.f(PINSF, 0), '1' * 64, '5' * 64), 'refused'),
@@ -1504,6 +1686,11 @@ def source_audit_cells():
               'same call' if ok else f'join {len(rev.findall(join))}, admit {len(rev.findall(admit))}', '')]
     ok = 'throw new Error(`registeredCheck could not be written' in join and 'registeredCheck: not written' not in join
     cells.append(('P2-B: an official join fails when registeredCheck cannot be written (source audit)', 'audit', 'throws', 'throws' if ok else 'writes the page without it', ''))
+    pj = open(os.path.join(HERE, 'pagejoin.sh')).read()
+    cells.append(('P2-A: the page join runs its node child under a timeout (source audit)', 'audit', 'timeout', 'timeout' if 'timeout 900 env -i' in pj else 'no timeout', ''))
+    aw = open(os.path.join(HERE, 'admit_write.py')).read()
+    ok = aw.index('page_sha = _sha(src)') < aw.index("subprocess.run(['nice'") and 'changed while the admissions check read it' in aw
+    cells.append(('P2-A: the tally names the page hashed before the admissions check read it (source audit)', 'audit', 'hashed before', 'hashed before' if ok else 'hashed after', ''))
     return cells
 
 
@@ -1553,6 +1740,7 @@ def main():
     cells += single_cells(kit, run, other) + audit_cells(kit, run, other) + heads_cell() + unit_cells()
     cells += control_cells() + consumer_cells() + admit_run_cell() + static_rows_cells() + pagejoin_cells(kit)
     cells += round2_cells(kit, run, other) + page_cells(kit, run, other) + env_cells() + admit_gate_cells() + source_audit_cells()
+    cells += anchor_cells() + carries_cells(kit) + real_heads_cell(kit, run, other)
     # Dot P2: the H3/H3b/NA rows are suite outcome tests, not signing-gate inputs; they are counted apart
     suite = suite_cells()
     rm(os.path.join(FX, 'cell'))
