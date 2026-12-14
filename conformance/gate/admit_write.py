@@ -15,6 +15,11 @@ RUN = os.path.join(HERE, 'run.sh')
 DROP = ('ADMIT_STATEMENTS_DIR', 'PDPP_VANA_SUBJECT', 'PDPP_VANA_SUBJECT_PINS')
 
 
+def gate_line(g):
+    """The header line that records which gate answer an admissions file was made under (final-check compares it)."""
+    return f'# gate.py: {g["mode"]}, {len(g["shards"])} shards; signed statements: {g["signedDir"] or "none"}'
+
+
 def write(run, interim=None, force=False):
     try:
         P = gate.official()
@@ -47,7 +52,7 @@ def write(run, interim=None, force=False):
         return f'admit: check failed (exit {r.returncode}): ' + (r.stderr or out)[-300:]
     body = out.split('SUMMARY-BEGIN\n', 1)[1].split('SUMMARY-END', 1)[0]
     head = (f'# interim: short run {interim} laid over full run {run}\n' if interim else f'# full run {run}\n')
-    head += f'# gate.py: {g["mode"]}, {len(g["shards"])} shards; signed statements: {g["signedDir"] or "none"}\n'
+    head += gate_line(g) + '\n'
     head += f'{stamp}; kit {kit[:9]} suite {suite[:10]}; suite assessAdmissions, Registered, intake items aside; counts are distinct rules; pair totals in the last comment line\n'
     tmp = OUT + '.new'
     open(tmp, 'w').write(head + body)

@@ -72,6 +72,10 @@ def error(text):
 
 
 def main():
+    # the statements dir comes from gate.py only: nothing inherited sits in the environment while any gate or admissions
+    # code is loaded or run (read 12-12 D2-2: the pop used to come after both modules were loaded)
+    for _k in ('ADMIT_STATEMENTS_DIR', 'PDPP_VANA_SUBJECT', 'PDPP_VANA_SUBJECT_PINS'):
+        os.environ.pop(_k, None)
     for name, v in (('PDPP_GATE_V', V), ('PDPP_GATE_TOOL', T), ('PDPP_GATE_FINAL_OUT', K)):
         if len(v) < 2 or not v.startswith('/'):
             return error(f'{name} (an absolute folder) is required')
@@ -99,14 +103,17 @@ def main():
     os.makedirs(K + 'final-admit', exist_ok=True)
     a.OUT = K + 'final-admit/' + run + '.txt'
     os.environ['ADMIT_MISSIDS'] = '1'
-    for _k in ('ADMIT_STATEMENTS_DIR', 'PDPP_VANA_SUBJECT', 'PDPP_VANA_SUBJECT_PINS'):
-        os.environ.pop(_k, None)  # the statements dir comes from gate.py only
     msg = a.write(run, None, force=True)
     if msg.startswith('admit: REFUSED'):
         print(f'WAIT: admissions of {run} refused by the gate: {msg}')
         return 1
     if not msg.startswith('admit: wrote'):
         return error(f'admissions step for {run} failed to run: {msg}')
+    # (read 12-12 D2-3) the writer gated the run a second time: its answer must be the one this script reported on
+    written = next((l.rstrip('\n') for l in open(a.OUT) if l.startswith('# gate.py:')), None) if os.path.exists(a.OUT) else None
+    if written != a.gate_line(_g):
+        print(f'WAIT: the gate answered differently for the admissions of {run} than for final-check ({written!r} vs {a.gate_line(_g)!r})')
+        return 1
     ids, count = None, None
     if os.path.exists(a.OUT):
         for l in open(a.OUT):

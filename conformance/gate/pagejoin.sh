@@ -36,7 +36,10 @@ if [[ $(realpath -m "$V") == "$OFFICIAL_V" || $(realpath -m "$OD") == "$OFFICIAL
   # the official V is read only through the gate, and only into the official V
   [[ $(realpath -m "$V") == "$OFFICIAL_V" && $(realpath -m "$OD") == "$OFFICIAL_V" && $CACHE == "$OFFICIAL_CACHE" ]] || { echo "pagejoin: REFUSED: the official V is joined only into itself with the official cache" >&2; exit 74; }
   OFFICIAL=1
-  read -r SUITE_SHA KIT_SHA < <(python3 "$GATE" "$n" --heads) && [[ -n ${KIT_SHA:-} ]] || { echo "pagejoin: REFUSED by gate.py (heads)" >&2; exit 75; }
+  # the gate's exit status is read from the command itself, never through a process substitution (whose status is lost)
+  HEADS=$(python3 "$GATE" "$n" --heads) || { echo "pagejoin: REFUSED by gate.py (heads)" >&2; exit 75; }
+  read -r SUITE_SHA KIT_SHA <<< "$HEADS"
+  [[ -n ${KIT_SHA:-} ]] || { echo "pagejoin: REFUSED by gate.py (heads): no heads printed" >&2; exit 75; }
 else
   OFFICIAL=
   dirs=()
