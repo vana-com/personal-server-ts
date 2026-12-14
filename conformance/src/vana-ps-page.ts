@@ -130,7 +130,7 @@ export function decisionRouteLabel(method: string, rawUrl: string): string {
   const who = url.pathname.startsWith("/api/") ? "Account" : "Personal Server";
   const last = url.pathname.split("/").pop() ?? "";
   const what = last === "approve" ? "approval" : last === "deny" ? "denial" : `${last} step`;
-  return `${who} owner ${what} (${method} ${url.pathname.replace(/\/(api\/pdpp-consent|pdpp\/v1\/authorize)\/[^/]+\//u, "/$1/{session}/")})`;
+  return `${who} owner ${what} (${method} ${url.pathname.replace(/\/(api\/pdpp-(?:consent|recovery)|pdpp\/v1\/authorize)\/[^/]+\//u, "/$1/{session}/")})`;
 }
 
 export type PageDecision =
