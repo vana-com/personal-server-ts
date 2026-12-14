@@ -90,13 +90,13 @@ describe("a selection request in Account entry", () => {
           requested: pushed,
           refusal: { ...refusalOf("authorization.review", 400, "invalid_request"), body: JSON.stringify({ error: "invalid_request", error_description: description }) },
         }) as PageOutcome;
-      const fanIn = await grantThroughAccount(SERVER, realFetch, request, "v", "fan-in").catch((error: unknown) => error);
+      const fanIn = await grantThroughAccount(SERVER, realFetch, request, "v", "fan-in", { onRefusal: async () => undefined }).catch((error: unknown) => error);
       assert.ok(fanIn instanceof Error, "no page is registered: the case stops");
       registerOwnerPage(pageAnswering(refused("Select one connection per stream")));
-      assert.equal(isFanInRefusal(await grantThroughAccount(SERVER, realFetch, request, "v", "fan-in").catch((error: unknown) => error)), true);
+      assert.equal(isFanInRefusal(await grantThroughAccount(SERVER, realFetch, request, "v", "fan-in", { onRefusal: async () => undefined }).catch((error: unknown) => error)), true);
       unregisterOwnerPage(SERVER);
       registerOwnerPage(pageAnswering(refused("something else")));
-      assert.equal(isFanInRefusal(await grantThroughAccount(SERVER, realFetch, request, "v", "fan-in").catch((error: unknown) => error)), false);
+      assert.equal(isFanInRefusal(await grantThroughAccount(SERVER, realFetch, request, "v", "fan-in", { onRefusal: async () => undefined }).catch((error: unknown) => error)), false);
     } finally {
       if (entryBefore === undefined) delete process.env.PDPP_VANA_ENTRY;
       else process.env.PDPP_VANA_ENTRY = entryBefore;
@@ -106,7 +106,7 @@ describe("a selection request in Account entry", () => {
     const outcome = { kind: "unreachable", reason: "no review", requested: pushed, refusal: refusalOf("authorization.review", 409, "unsupported_instance_fan_in") } as PageOutcome;
     registerOwnerPage(pageAnswering(outcome));
     await assert.rejects(
-      grantThroughAccount(SERVER, realFetch, request, "verifier", "seed fixture grant"),
+      grantThroughAccount(SERVER, realFetch, request, "verifier", "seed fixture grant", { onRefusal: async () => undefined }),
       (error: unknown) => error instanceof ProductAnswer && error.errorCode === "unsupported_instance_fan_in" && error.status === 409
     );
   });

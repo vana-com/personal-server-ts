@@ -297,7 +297,10 @@ function createSeed(config: VanaSeedConfig, http: Fetch) {
     let response: Json;
     if (inAccountEntry()) {
       // Account entry: the app pushes this request to Account, the owner approves on its page, the app redeems the code.
-      const byAccount = await grantThroughAccount(base, http, authorizeBody, PKCE_VERIFIER, "seed fixture grant");
+      const byAccount = await grantThroughAccount(base, http, authorizeBody, PKCE_VERIFIER, "seed fixture grant", {
+        // The fan-in case reads the server's refusal of this grant as its answer (isFanInRefusal below); any other refusal is read the same way.
+        onRefusal: async () => undefined,
+      });
       response = byAccount.response;
       approval = { grant_id: byAccount.grantId ?? grantIdOfToken(response) };
     } else {

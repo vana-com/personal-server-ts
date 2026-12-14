@@ -113,10 +113,11 @@ export async function grantThroughAccount(
     case "unreachable":
       // A refusal the product gave (the server's, as Account's page received it, or Account's own of the pushed request) is
       // its answer to the app's request, passed on as it was so the case can read it; anything else is a step that could not be made.
-      if (outcome.refusal) {
-        // `onRefusal` may first ask the product itself about the same refusal (and throw what it answers);
-        // when it returns, the page's own answer is thrown.
-        if (options.onRefusal) await options.onRefusal(outcome.refusal);
+      // Only a caller that takes the refusal as the case's answer (`onRefusal`) gets it as a product answer; a setup step
+      // (seed fixture, blob grant) that is refused stops as "not run". `onRefusal` may first ask the product itself about the
+      // same refusal (and throw what it answers); when it returns, the page's own answer is thrown.
+      if (outcome.refusal && options.onRefusal) {
+        await options.onRefusal(outcome.refusal);
         const body = jsonOf(outcome.refusal.body);
         const answer = new ProductAnswer(outcome.refusal.member, {
           status: outcome.refusal.status,
