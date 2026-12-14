@@ -50,6 +50,7 @@ import { accessModeOf, earlierDeclarationLabels, otherDisclosureWording, present
 import { type OwnerChoices, ownerChoiceBody, ownerChoiceQuery } from "./vana-ps-adapter.ts";
 import { type VanaIdentityClients, vanaIdentityClientFor } from "./vana-registry-identity.ts";
 import { accountGrant } from "./vana-account-grant.ts";
+import { inAccountEntry } from "./vana-account-routes.ts";
 import { openVanaOwnerLifecycle } from "./vana-ps-lifecycle.ts";
 import { LIFECYCLE_EXPIRY_CLIENT_ID } from "./vana-ps-lifecycle-reads.ts";
 import { vanaErasureConfirmation, vanaNarrowing, vanaOwnerReceiptView, type OwnerEndingRoutes } from "./vana-ps-owner-ending.ts";
@@ -211,6 +212,15 @@ async function openOwnerSession(
   sessions: SessionSources,
   request: Request
 ): Promise<Response> {
+  if (inAccountEntry()) {
+    // Account entry: a client's request reaches the owner through Account's pushed-request route and page. This step
+    // plays the server's own authorize route in place of Context Gateway and builds a 302 of its own, which no app gets
+    // from the product; the case that sent its request to the server's own endpoint has no route through Account.
+    throw stop.control(
+      "account-entry.owner-session",
+      "A client's authorization request sent to the Personal Server's own endpoint; in Account entry the app's entry is Account's pushed-request route and page, and the kit builds no reply of its own"
+    );
+  }
   const url = new URL(request.url);
   const parameters: Record<string, unknown> = Object.fromEntries(url.searchParams);
   // A client sends these two as JSON text in the query; the server's session route takes them as JSON members of its

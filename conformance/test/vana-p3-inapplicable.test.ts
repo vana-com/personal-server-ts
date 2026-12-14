@@ -3,45 +3,47 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { CORE_RECORDS, declarationFor, inapplicabilityProblem } from "@pdpp/conformance-suite";
-import { vanaInapplicable } from "../src/vana-ps-inapplicable.ts";
 import { vanaF32Inapplicable } from "../src/vana-fan-f32.ts";
+import { vanaInapplicable, vanaStaticRows } from "../src/vana-ps-inapplicable.ts";
 import { vanaP3Inapplicable } from "../src/vana-p3-inapplicable.ts";
 
-// The suite's own check decides each row: the record must be a conditional MAY/MUST (never SHOULD or unconditional),
-// and the declared line and condition must be the record's own.
-test("every P3 declaration is accepted by the suite for its record", () => {
-  for (const row of vanaP3Inapplicable) {
-    const record = CORE_RECORDS.find(({ id }) => id === row.recordId);
-    assert.ok(record, `${row.recordId} is not a Core record`);
-    assert.equal(inapplicabilityProblem(record, row), undefined, row.recordId);
+// These rules used to be excused by a static row the kit wrote. A static row outranks the suite's own reading of a recorded
+// reply and a signed declaration, so a row for any of them hides the result the report should show. Each now ends in a
+// reply the suite read, a signed declaration tied to the tests that cite only the feature's records, or "not run".
+const NO_STATIC_ROW = [
+  // The suite reads the sampled replies: no evidence member, every token expires, a blob read answers 200 with no Location.
+  "4.7-2",
+  "4.7-4",
+  "4.7-11",
+  "4.7-24",
+  "8.L2000b",
+  "S10-token-security-8",
+  "S10-token-security-9",
+  "8.L2374a",
+  "8.15-7",
+  "8.15-8",
+  "8.15-9",
+  // A condition no reply shows: closed by the signed `evidence-profiles` and `live-passthrough` declarations, else not run.
+  "4.7-8a",
+  "4.7-8b",
+  "4.7-25",
+  "4.7-26",
+  "4.7-27",
+  "4.7-29a",
+  "4.7-29b",
+  "RS-28b",
+  "3.0-1",
+] as const;
+
+test("no static row excuses a rule the suite reads from a reply or a signed declaration closes", () => {
+  assert.deepEqual(vanaP3Inapplicable, []);
+  const declared = new Set(vanaStaticRows.map(({ recordId }) => recordId));
+  for (const id of NO_STATIC_ROW) {
+    assert.equal(declared.has(id), false, `${id} still has a static row`);
   }
 });
 
 test("no record is declared twice across the kit's declarations", () => {
   const ids = [...vanaInapplicable, ...vanaF32Inapplicable, ...vanaP3Inapplicable].map(({ recordId }) => recordId);
   assert.equal(new Set(ids).size, ids.length);
-});
-
-test("every P3 declaration cites Core and the product's own code", () => {
-  for (const row of vanaP3Inapplicable) {
-    assert.ok(row.evidence.some(({ source }) => source.startsWith("PDPP Core")), `${row.recordId} cites no Core line`);
-    assert.ok(row.evidence.some(({ source }) => source.includes("packages/") || source.includes("docs/")), `${row.recordId} cites no product code`);
-  }
-});
-
-// The evidence duties whose own Core condition presupposes a delivered item. Vana delivers none, so the suite plans
-// each as Not applicable on the record's own condition; the unconditional delivery records stay out of the list.
-test("the conditional evidence-delivery duties are declared on their own Core condition", () => {
-  const declared = new Map(vanaP3Inapplicable.map((row) => [row.recordId, row]));
-  for (const id of ["4.7-8a", "4.7-8b", "4.7-29a", "RS-28b"]) {
-    const record = CORE_RECORDS.find((candidate) => candidate.id === id);
-    assert.ok(record, id);
-    const planned = declarationFor(record, { inapplicable: [...vanaP3Inapplicable] });
-    assert.equal(planned?.kind, "not-applicable", id);
-    assert.ok(declared.has(id), id);
-  }
-  for (const id of ["4.7-28.1", "4.7-28.2a", "4.7-28.2b", "4.7-28.3", "4.7-28.4", "RS-28a", "RS-28c", "RS-28e"]) {
-    assert.equal(declared.has(id), false, `${id} is unconditional and cannot be declared`);
-  }
 });

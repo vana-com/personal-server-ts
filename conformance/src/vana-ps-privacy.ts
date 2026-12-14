@@ -22,6 +22,7 @@ import { adapterStep, decidingRun, SELECTION_FIXTURE } from "@pdpp/conformance-s
 import { AccountFlow, accountEntry } from "./vana-ltrp1.ts";
 import { requireOwnerToken } from "./vana-ps-owner.ts";
 import { vanaPromptProbes } from "./vana-ps-prompt-probes.ts";
+import { refuseKitOwnerSession } from "./vana-account-routes.ts";
 
 type Fetch = typeof fetch;
 type Json = Record<string, unknown>;
@@ -110,6 +111,7 @@ export class Flow {
 
   /** The client's request: a session for one stream of the fixture source. The answer is returned as the server gave it. */
   async open(stream: string, redirectUri: string = this.config.redirectUri, extra: Json = {}, entry?: Json): Promise<Opened> {
+    refuseKitOwnerSession("the privacy fixture's request to the server's own authorize route");
     const response = await this.post(
       "authorization.privacy-open",
       "/pdpp/v1/authorize",
