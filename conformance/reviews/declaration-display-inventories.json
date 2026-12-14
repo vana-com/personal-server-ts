@@ -324,6 +324,212 @@
         "selection_presets[basic].label",
         "streams[fixture_items].views[summary].label"
       ]
+    },
+    {
+      "textSha256": "2357c3d724d21c02e5dda6a93e572a50fd33a0a616da5214c77ee1b83adb8268",
+      "complete": true,
+      "values": [
+        {
+          "member": "display.name",
+          "kind": "source-name",
+          "language": null,
+          "text": "Fixture library"
+        },
+        {
+          "member": "streams[fixture_items].display.label",
+          "kind": "stream-label",
+          "stream": "fixture_items",
+          "language": null,
+          "text": "Fixture records"
+        },
+        {
+          "member": "streams[fixture_items].description",
+          "kind": "stream-description",
+          "stream": "fixture_items",
+          "language": null,
+          "text": "fixture_items"
+        }
+      ],
+      "reader": "Muse Spark, a read-only Muse job (conf24-as34c-shard-d-1214) separate from the kit author, given only the captured page text and its declaration",
+      "readAt": "2026-12-14T15:53:12Z",
+      "reasoning": "The declaration has no display.default_language and all shown values are plain strings, so language is null for each. 'Fixture library' and 'Fixture records' appear as labelled display text, and 'fixture_items' counts as the stream description only in the p element marked data-source=\"declaration\" (pdpp-stream-description-fixture_items), not where it appears as a stream key/Data code identifier. The preset label 'basic' and view label 'summary' do not appear as page text.",
+      "page": "D",
+      "declaredButNotShown": [
+        "selection_presets[basic].label",
+        "streams[fixture_items].views[summary].label"
+      ]
+    },
+    {
+      "textSha256": "f7f553e7b733669157bae38b826a5a6911e64309d3113e5d446ffadbb49f6b0e",
+      "complete": true,
+      "values": [
+        {
+          "member": "display.name",
+          "kind": "source-name",
+          "language": null,
+          "text": "Fixture library"
+        },
+        {
+          "member": "streams[fixture_items].display.label",
+          "kind": "stream-label",
+          "stream": "fixture_items",
+          "language": null,
+          "text": "Fixture entries"
+        },
+        {
+          "member": "streams[fixture_items].description",
+          "kind": "stream-description",
+          "stream": "fixture_items",
+          "language": null,
+          "text": "fixture_items"
+        }
+      ],
+      "reader": "Muse Spark, a read-only Muse job (conf24-as34c-shard-e-1214) separate from the kit author, given only the captured page text and its declaration",
+      "readAt": "2026-12-14T15:53:12Z",
+      "reasoning": "Declaration has no display.default_language and all values are plain strings, so language is null. The description 'fixture_items' is shown as declaration text in the p element labelled pdpp-stream-description-fixture_items with data-source=declaration, distinct from the same string as stream key/code in technical and existing-grant elements. No 'basic' preset label or 'summary' view label appears in the transcript.",
+      "page": "E",
+      "declaredButNotShown": [
+        "selection_presets[basic].label",
+        "streams[fixture_items].views[summary].label"
+      ]
+    },
+    {
+      "textSha256": "4071f0623c6749b57cb64c84a8792a5f7305c92720ca868a89fdfa9a5c5ffb3a",
+      "complete": true,
+      "values": [
+        {
+          "member": "display.name",
+          "kind": "source-name",
+          "language": null,
+          "text": "Fixture library"
+        },
+        {
+          "member": "streams[fixture_items].display.label",
+          "kind": "stream-label",
+          "stream": "fixture_items",
+          "language": null,
+          "text": "Fixture entries"
+        },
+        {
+          "member": "streams[fixture_items].description",
+          "kind": "stream-description",
+          "stream": "fixture_items",
+          "language": null,
+          "text": "fixture_items"
+        }
+      ],
+      "reader": "Muse Spark, a read-only Muse job (conf24-as34c-shard-f-1214) separate from the kit author, given only the captured page text and its declaration",
+      "readAt": "2026-12-14T15:53:12Z",
+      "reasoning": "The declaration has no display.default_language and all values are plain strings, so language is null. The page prints the source name, stream label, and, in the element explicitly labelled as the stream description with data-source=declaration, the description 'fixture_items'; its other occurrences are code/technical identifiers. The preset label 'basic', field label 'Fixture title' (page shows only 'Title'), and view label 'summary' do not appear as text.",
+      "page": "F",
+      "declaredButNotShown": [
+        "selection_presets[basic].label",
+        "streams[fixture_items].display.fields.title.label",
+        "streams[fixture_items].views[summary].label"
+      ]
+    },
+    {
+      "textSha256": "c370e0cc5711d6716776a65693939793ac44f42fb89bc507665b1e09afe55758",
+      "complete": true,
+      "values": [
+        {
+          "member": "display.name",
+          "kind": "source-name",
+          "language": null,
+          "text": "Fixture library"
+        },
+        {
+          "member": "streams[fixture_items].display.label",
+          "kind": "stream-label",
+          "stream": "fixture_items",
+          "language": null,
+          "text": "Fixture entries"
+        },
+        {
+          "member": "streams[fixture_items].description",
+          "kind": "stream-description",
+          "stream": "fixture_items",
+          "language": null,
+          "text": "fixture_items"
+        }
+      ],
+      "reader": "Muse Spark, a read-only Muse job (conf24-as34c-shard-g-1214) separate from the kit author, given only the captured page text and its declaration",
+      "readAt": "2026-12-14T15:53:12Z",
+      "reasoning": "The page prints Fixture library as source name, Fixture entries as stream label, and fixture_items in the element explicitly labelled pdpp-stream-description-fixture_items with data-source=declaration, so that occurrence is the declared description; other fixture_items occurrences are labelled Stream key or in code elements as technical identifiers. No default_language is declared and all shown values are plain strings, so language is null. The preset label basic, field label Fixture heading, and view label summary do not appear.",
+      "page": "G",
+      "declaredButNotShown": [
+        "selection_presets[basic].label",
+        "streams[fixture_items].display.fields.title.label",
+        "streams[fixture_items].views[summary].label"
+      ]
+    },
+    {
+      "textSha256": "fc54a871e5fd32c3b9f272519fc49b7df27bb307e3c613c90591226cd60fd69a",
+      "complete": true,
+      "values": [
+        {
+          "member": "display.name",
+          "kind": "source-name",
+          "language": null,
+          "text": "Fixture library"
+        },
+        {
+          "member": "streams[fixture_items].display.label",
+          "kind": "stream-label",
+          "stream": "fixture_items",
+          "language": null,
+          "text": "Fixture entries"
+        },
+        {
+          "member": "streams[fixture_items].description",
+          "kind": "stream-description",
+          "stream": "fixture_items",
+          "language": null,
+          "text": "Fixture notes"
+        }
+      ],
+      "reader": "Muse Spark, a read-only Muse job (conf24-as34c-shard-h-1214) separate from the kit author, given only the captured page text and its declaration",
+      "readAt": "2026-12-14T15:53:12Z",
+      "reasoning": "The declaration has no default_language and all shown values are plain strings, so language is null. 'Fixture library', 'Fixture entries', and 'Fixture notes' appear in elements labelled as source name, stream label, and declaration-sourced stream description respectively. The preset label 'basic', field label 'Fixture heading', and view label 'summary' do not appear as page text; field keys and stream keys shown in technical/code contexts are identifiers, not display values.",
+      "page": "H",
+      "declaredButNotShown": [
+        "selection_presets[basic].label",
+        "streams[fixture_items].display.fields.title.label",
+        "streams[fixture_items].views[summary].label"
+      ]
+    },
+    {
+      "textSha256": "cd5999b40b49d0ad5b6abf8f49996f8d9670e9aa672ca909e84a4608d5209bbf",
+      "complete": true,
+      "values": [
+        {
+          "member": "display.name",
+          "kind": "source-name",
+          "language": null,
+          "text": "Fixture library"
+        },
+        {
+          "member": "streams[fixture_items].display.label",
+          "kind": "stream-label",
+          "stream": "fixture_items",
+          "language": null,
+          "text": "Fixture entries"
+        },
+        {
+          "member": "streams[fixture_items].description",
+          "kind": "stream-description",
+          "stream": "fixture_items",
+          "language": null,
+          "text": "Fixture memo"
+        }
+      ],
+      "reader": "Muse Spark, a read-only Muse job (conf24-as34c-shard-i-1214) separate from the kit author, given only the captured page text and its declaration; for this page the brief left out the declaration's schema, views and selection preset members (size limit); they carry no display text beyond the stream and field labels it kept",
+      "readAt": "2026-12-14T15:53:12Z",
+      "reasoning": "The declaration has no default_language and all shown values are plain strings, so language is null. Fixture library, Fixture entries, and Fixture memo appear in the elements named in where, while the declared field label Fixture heading does not appear (the page shows Title/id instead). All other visible text is chrome, app/purpose/access/retention wording, or technical identifiers labelled as such.",
+      "page": "I",
+      "declaredButNotShown": [
+        "streams[fixture_items].display.fields.title.label"
+      ]
     }
   ]
 }
