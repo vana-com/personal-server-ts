@@ -96,6 +96,7 @@ export const VANA_RESOURCES_LIMITS: readonly string[] = [
   "submitRecord sends the exact RECORD envelope to the owner ingest route (POST /v1/streams/{stream}/records/ingest) and returns that exchange. The route answers {accepted, unchanged, rejected[]}; the returned body adds records_accepted (the product's accepted) and records_rejected (the length of its rejected list); unchanged is not counted, so a re-delivery that stored nothing reads as neither.",
   "openRecordReads returns this family itself, reseeded before it opens and again when it closes. The records are the server's one store, so the isolation is that the cases run one at a time and each restores the fixture; no second store or second credential set exists.",
   "Sampled: every blob's media type is one the run uploaded (text/plain for the family blob, image/jpeg for the configured blob), so a pass on 4.10-1 or 8.L2367a shows the server returns a well-formed type it was given, not that it refuses an invalid one.",
+  "Two configurations for owner expansion and owner range filters. First, the cast streams declare range filters on their time fields and no expansion, and no source Vana ships today declares expansion (the upstream GitHub profile does for user -> user_stats; Account's port does not retain user_stats). Second, two kit streams (expansion_parents, expansion_children) declare expansion the way the upstream profile does, with seeded rows in two connections. A pass on 8.L2243a, 8.L2243b, 8.L2243c or 8.L2259b shows the product expands a declared relation correctly; it does not show any shipped source offers expansion. 8.L2259c needs a related row in another connection and another source, which the kit does not seed, so it stays not run.",
   "Sampled: the fixture's frozen field floor is its primary key id alone, so a pass on 4.3-1, 8.L2223b or RS-30c shows the floor kept for a key field only.",
 ];
 
@@ -113,6 +114,94 @@ function property(stream: ResourceStreamFixture, field: string): Json {
     return { type: ["string", "null"], format: stream.consentTime.type };
   }
   return { type: "string" };
+}
+
+const RANGE_OPERATORS = ["gte", "gt", "lte", "lt"] as const;
+
+/**
+ * The query capability a stream declares: a range filter on its consent-time field, in the shape the shipped
+ * connector profiles use (`query.range_filters`: field -> operators; see github.collection-profile.json). The primary
+ * stream omits `lte` so the cases can check that an operator its field does not list is refused. Core 795 and 2241.
+ */
+function declaredQuery(stream: ResourceStreamFixture): Json {
+  const field = stream.consentTime?.field;
+  if (!field) return {};
+  const operators = stream.name === DEFAULT_NAMES.streams.primary ? RANGE_OPERATORS.filter((op) => op !== "lte") : RANGE_OPERATORS;
+  return { range_filters: { [field]: [...operators] } };
+}
+
+/**
+ * The second configuration for owner expansion (Core 2239, 2243, 2259). No source Vana ships declares expansion today:
+ * the upstream GitHub profile declares `user` -> `user_stats` under `query.expand` and `relationships`
+ * (github.collection-profile.json), and Account's port of that profile does not retain `user_stats`
+ * (unity-surfaces packages/app-runtime/src/sources/pdpp-source-declarations.ts). The product implements expansion for
+ * a source that declares it, so these two streams declare it the way the profile does (a has-many relation with
+ * `default_limit` and `max_limit`), plus one has-one relation, one relation listed under `relationships` only, and
+ * seeded rows in the first and second connection. The streams of the cast declare none (first configuration).
+ */
+export const VANA_EXPANSION = {
+  parentStream: "expansion_parents",
+  childStream: "expansion_children",
+  parent: "parent",
+  many: "children",
+  one: "single",
+  structuralOnly: "structural",
+  undeclared: "undeclared",
+  sameInstance: ["child-first", "child-second"],
+  otherInstance: "child-other-instance",
+} as const;
+
+function expansionStreams(): Json[] {
+  const base = { semantics: "mutable_state", primary_key: ["id"], selection: { fields: true, resources: false } };
+  const object_ = (properties: Json) => ({
+    $schema: SCHEMA_DIALECT,
+    type: "object",
+    properties,
+    required: ["id"],
+    additionalProperties: false,
+  });
+  return [
+    {
+      ...base,
+      name: VANA_EXPANSION.parentStream,
+      description: "Parents whose children the owner can expand (second configuration for owner expansion).",
+      display: { label: VANA_EXPANSION.parentStream },
+      schema: object_({ id: { type: "string" }, label: { type: "string" } }),
+      query: {
+        expand: [{ name: VANA_EXPANSION.many, default_limit: 10, max_limit: 20 }, { name: VANA_EXPANSION.one }],
+      },
+      relationships: [
+        { name: VANA_EXPANSION.many, stream: VANA_EXPANSION.childStream, foreign_key: "parent", cardinality: "has_many" },
+        { name: VANA_EXPANSION.one, stream: VANA_EXPANSION.childStream, foreign_key: "single_parent", cardinality: "has_one" },
+        { name: VANA_EXPANSION.structuralOnly, stream: VANA_EXPANSION.childStream, foreign_key: "parent", cardinality: "has_many" },
+      ],
+    },
+    {
+      ...base,
+      name: VANA_EXPANSION.childStream,
+      description: "Children of the expansion parents.",
+      display: { label: VANA_EXPANSION.childStream },
+      schema: object_({ id: { type: "string" }, parent: { type: "string" }, single_parent: { type: "string" } }),
+    },
+  ];
+}
+
+/** The rows of the expansion fixture, written in the first and second connection the cast already holds. */
+function expansionRows(instances: { readonly first: string; readonly second: string }, sourceId: string): ClientFixtureRecord[] {
+  const row = (stream: string, instance_id: string, id: string, data: Json): ClientFixtureRecord => ({
+    stream,
+    instance_id,
+    id,
+    sourceId,
+    data: { id, ...data },
+  });
+  const { parent, parentStream, childStream, sameInstance, otherInstance } = VANA_EXPANSION;
+  return [
+    row(parentStream, instances.first, parent, { label: "in scope" }),
+    row(childStream, instances.first, sameInstance[0], { parent, single_parent: parent }),
+    row(childStream, instances.first, sameInstance[1], { parent }),
+    row(childStream, instances.second, otherInstance, { parent }),
+  ];
 }
 
 /** The source declaration the server boots with, derived from the cast's stream fixtures. */
@@ -141,7 +230,8 @@ export function vanaResourcesDeclaration(sourceId: string = VANA_RESOURCES_SOURC
       ...(cursors.get(stream.name) ? { cursor_field: cursors.get(stream.name) } : {}),
       ...(stream.consentTime ? { consent_time_field: stream.consentTime.field } : {}),
       selection: { fields: true, resources: stream.name === DEFAULT_NAMES.streams.primary },
-    })),
+      ...(stream.consentTime ? { query: declaredQuery(stream) } : {}),
+    })).concat(expansionStreams() as never),
     // The owner-query view and the titles view; the server applies each to every stream that declares its fields.
     views: [...vanaOwnerQueryViews(), ...w4OwnerViews()],
     extensions: {},
@@ -150,11 +240,12 @@ export function vanaResourcesDeclaration(sourceId: string = VANA_RESOURCES_SOURC
 
 /**
  * The owner metadata the resources source's published declaration arranges for one stream, written from what the kit
- * publishes and not from any answer the product gave: the boot declaration declares no query capability and no
- * relationship on any stream (the product answers `query: {}` and `relationships: []` for that, as Core's "absent
- * means none declared"), and two source-level views. The product applies a source-level view to a stream through the
- * fields the stream declares and shows it when at least one of them is declared
- * (packages/core/src/pdpp-http/stream-declarations.ts). This is the only populated capability the kit arranges; the
+ * publishes and not from any answer the product gave: the boot declaration declares no relationship on any stream
+ * (the product answers `relationships: []`, as Core's "absent means none declared"), a range filter on each stream's
+ * consent-time field (`declaredQuery`), and two source-level views. The product applies a source-level view to a
+ * stream through the fields the stream declares and shows it when at least one of them is declared
+ * (packages/core/src/pdpp-http/stream-declarations.ts). Owner stream metadata returns the whole declared `query`
+ * (Core 2108). The views and the range filters are the only populated capabilities the kit arranges here; the
  * report says so.
  */
 function withExpectedOwnerMetadata(stream: ResourceStreamFixture, sourceId: string): ResourceStreamFixture {
@@ -162,13 +253,15 @@ function withExpectedOwnerMetadata(stream: ResourceStreamFixture, sourceId: stri
   const views = (vanaResourcesDeclaration(sourceId).views as { name: string; fields: string[] }[])
     .map((view) => ({ id: view.name, fields: view.fields.filter((field) => declared.has(field)) }))
     .filter((view) => view.fields.length > 0);
-  return { ...stream, expectedOwnerMetadata: { query: {}, views, relationships: [] } };
+  return { ...stream, expectedOwnerMetadata: { query: declaredQuery(stream), views, relationships: [] } };
 }
 
 /** The scope rows the server needs to serve the declaration: one per stream, `<connector>.<stream>`. */
 export function vanaResourcesScopes(sourceId: string = VANA_RESOURCES_SOURCE_ID): string[] {
   const connector = sourceId.split("/").filter(Boolean).pop() ?? sourceId;
-  return resourceData().streamFixtures.map((stream) => `${connector}.${stream.name}`);
+  return [...resourceData().streamFixtures.map(({ name }) => name), VANA_EXPANSION.parentStream, VANA_EXPANSION.childStream].map(
+    (name) => `${connector}.${name}`
+  );
 }
 
 /**
@@ -617,7 +710,10 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
     crossSource = localTarget ? await crossSources.fixture({ stream: localTarget.stream, id: localTarget.id }) : undefined;
     // The two instances the server stores: the owner's and the registered second one.
     const stored = [seeded.cast.instances.first, seeded.cast.instances.second];
-    const fixture = seeded.initialRecords().filter(({ instance_id }) => stored.includes(instance_id));
+    const fixture = [
+      ...seeded.initialRecords().filter(({ instance_id }) => stored.includes(instance_id)),
+      ...expansionRows(seeded.cast.instances, sourceId),
+    ];
     const byStream = Map.groupBy(fixture, ({ stream }) => stream);
     for (const [stream, records] of byStream) {
       // One request per instance: the server takes a write for one connection at a time.
@@ -1111,7 +1207,7 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
   };
 
   // The owner-query witnesses: the titles view and its change through build-a's operator route (restored at each
-  // reseed), and the owner list order derived from the cast the kit wrote. Vana's owner reads have no expansion.
+  // reseed), and the owner list order derived from the cast the kit wrote. The expansion fixture is the second configuration (VANA_EXPANSION).
   const ownerQuery = (seeded: ReturnType<typeof resourceData>) => {
     const stored = new Set([seeded.cast.instances.first, seeded.cast.instances.second]);
     const { primary, related } = seeded.cast.streams;
@@ -1134,6 +1230,18 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
       ...(order ? { order } : {}),
       ...(blobScope ? { blobScope } : {}),
       ...(ownerScope ? { scope: ownerScope } : {}),
+      expansion: {
+        stream: VANA_EXPANSION.parentStream,
+        parent: VANA_EXPANSION.parent,
+        many: VANA_EXPANSION.many,
+        one: VANA_EXPANSION.one,
+        structuralOnly: VANA_EXPANSION.structuralOnly,
+        undeclared: VANA_EXPANSION.undeclared,
+        sameInstance: VANA_EXPANSION.sameInstance,
+        otherInstance: VANA_EXPANSION.otherInstance,
+        // A related row in another connection or source is not seeded: the scope leg stays not run (8.L2259c).
+        outsideScope: [],
+      },
       ...(disposable && narrowOwner
         ? {
             pageCursor: {
