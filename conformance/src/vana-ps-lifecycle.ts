@@ -442,7 +442,11 @@ function fixtureFor(
       if (outcome.kind === "granted") return { code: outcome.code };
       throw stop.control(
         "account-entry.grant",
-        outcome.kind === "unreachable" ? outcome.reason : `Account did not give the app a code (${outcome.kind})`
+        outcome.kind === "unreachable"
+          ? outcome.reason
+          : outcome.kind === "answered"
+            ? `Account did not give the app a code: the page's decision ended as ${JSON.stringify(outcome.decision).slice(0, 300)}`
+            : `Account did not give the app a code (${outcome.kind})`
       );
     }
     const owner = await ownerBearer();
