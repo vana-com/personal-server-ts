@@ -33,20 +33,20 @@ test("static evidence applies only to the packages tree it actually describes", 
 
 test("on another built tree only the rows the launcher read again on that exact tree apply, with that reading as evidence", () => {
   const built = "d".repeat(40);
-  const rows = vanaInapplicableFor(built, `${built} AS-48a,5.R944-2,RS-18c`);
+  const rows = vanaInapplicableFor(built, `${built} 8.17-8,8.17-18,RS-18c`);
   assert.deepEqual(
     rows.map(({ recordId }) => recordId),
-    ["AS-48a", "5.R944-2"],
+    ["8.17-8", "8.17-18"],
     "held-back rows stay out even when listed"
   );
   assert.match(rows[0]?.evidence.at(-1)?.source ?? "", /packages tree dddddddddddd \(the build under assessment\)/);
-  // The module's lines, less the Account line (no Account reading was passed), plus the reading of the build.
-  assert.equal(rows[0]?.evidence.length, (vanaInapplicable.find(({ recordId }) => recordId === "AS-48a")?.evidence.length ?? 0));
-  assert.deepEqual(vanaInapplicableFor(built, `${"e".repeat(40)} AS-48a`), [], "a reading of another tree does not count");
+  // The module's lines plus the reading of the build.
+  assert.equal(rows[0]?.evidence.length, (vanaInapplicable.find(({ recordId }) => recordId === "8.17-8")?.evidence.length ?? 0) + 1);
+  assert.deepEqual(vanaInapplicableFor(built, `${"e".repeat(40)} 8.17-8`), [], "a reading of another tree does not count");
   assert.deepEqual(vanaInapplicableFor(built, `${built} `), []);
   assert.deepEqual(vanaInapplicableFor(built), []);
-  assert.deepEqual(vanaInapplicableFor(undefined, `${built} AS-48a`), []);
-  assert.deepEqual(vanaInapplicableFor(INAPPLICABILITY_EVIDENCE_PACKAGES_TREE, `${built} AS-48a`), vanaInapplicableFor(INAPPLICABILITY_EVIDENCE_PACKAGES_TREE));
+  assert.deepEqual(vanaInapplicableFor(undefined, `${built} 8.17-8`), []);
+  assert.deepEqual(vanaInapplicableFor(INAPPLICABILITY_EVIDENCE_PACKAGES_TREE, `${built} 8.17-8`), vanaInapplicableFor(INAPPLICABILITY_EVIDENCE_PACKAGES_TREE));
 });
 
 const ENV = {
@@ -70,7 +70,7 @@ test("the run reads the build's packages tree, so a kit-only commit keeps the ro
     declared({
       PDPP_VANA_TARGET_COMMIT: "f".repeat(40),
       PDPP_VANA_TARGET_PACKAGES_TREE: INAPPLICABILITY_EVIDENCE_PACKAGES_TREE,
-    }).has("AS-48a")
+    }).has("8.17-8")
   );
   assert.ok(!declared({ PDPP_VANA_TARGET_PACKAGES_TREE: "e".repeat(40) }).has("8.17-18"));
   assert.ok(!declared({ PDPP_VANA_TARGET_COMMIT: "f".repeat(40) }).has("8.17-18"));
@@ -83,16 +83,6 @@ test("the run reads the build's packages tree, so a kit-only commit keeps the ro
   );
 });
 
-test("a server that retrieves no declaration is declared out of every retrieval duty, on the record's own condition", () => {
-  const rows = new Map(vanaInapplicable.map((row) => [row.recordId, row]));
-  for (const id of ["AS-48a", "AS-48b", "AS-48c", "AS-48d", "5.R942-1", "5.R942-2"]) {
-    assert.deepEqual(rows.get(id)?.condition, { coreLine: 942, condition: "When retrieving a declaration" });
-  }
-  assert.equal(rows.get("5.R942-3b")?.condition.condition, "when any check fails");
-  assert.equal(rows.get("5.R944-2")?.condition.coreLine, 944);
-  assert.equal(rows.get("AS-48a")?.evidence.length, 7);
-});
-
 // Every optional-feature fact a signed declaration settles has no static row: a row would decide the record before the
 // declaration (or before a measurement) could, on the kit's word.
 test("no static row exists for a record a declaration settles or a case must measure", () => {
@@ -102,6 +92,8 @@ test("no static row exists for a record a declaration settles or a case must mea
     "AS-23a", "AS-23b", "AS-23c", "4.7-3", "8.2-4", "8.2-5", "8.2-6", "8.2-7", "8.2-8", "8.2-9", "8.2-10", "8.2-11", "7.23-36b",
     "RS-25b", "RS-25c", "8.L2373a", "8.L2374a", "8.12-34", "8.L2018c", "8.3-21", "7.15-4", "AS-18a",
     "7.3-9", "7.3-10", "AS-26", "S10-revocation-7",
+    // Declaration retrieval: the signed declaration "declaration-retrieval" and the run's pointer probe settle them.
+    "AS-48a", "AS-48b", "AS-48c", "AS-48d", "5.R942-1", "5.R942-2", "5.R942-3a", "5.R942-3b", "5.R944-1", "5.R944-2",
   ];
   assert.deepEqual(SETTLED_OR_MEASURED.filter((id) => ids.has(id)), []);
 });
