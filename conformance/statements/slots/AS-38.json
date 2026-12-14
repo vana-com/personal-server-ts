@@ -9,7 +9,7 @@
     "coreLine": 2554,
     "coreText": "Its operator does not use owner data held in the AS role for AI training, except under a training grant issued to it as a client.",
     "sourceDraft": "n-statements (claude builder, 12-11 22:4xZ) from product code at kit d78f91e62 / integration e1f97721a (packages tree d27da581b95c)",
-    "reviewState": "draft; second read pending. The operator's written policy is docs/pdpp-operator-policy.md:10-24 (the statement above, verbatim in substance) and :50-52 (it is a policy; code cannot enforce it). No grant this server issues can carry an AI-training permission: packages/core/src/pdpp/public-validation.ts:60-68 (SUPPORTED_PROCESSING_PERMISSIONS is empty) enforced at :440-446, advertised empty at the metadata route (observed: pdpp_processing_permissions_supported [] in the run's discovery document). The product's only model call is owner-signed chat inference through a relay for derivative compute (packages/core/src/derivatives/inference.ts:1-32); that is inference, not training, and what the relay's provider does with prompts is outside this statement. Signing is the operator's confirmation.",
+    "reviewState": "12-14 homework (signing agent, Tim's standing authorization): read at PS 0c65c4bfc. docs/pdpp-operator-policy.md exists and states this policy (lines 10-24; :50-52 says code cannot enforce it). SUPPORTED_PROCESSING_PERMISSIONS is empty (packages/core/src/pdpp/public-validation.ts:60-69), enforced for requested grants at :429-435, advertised empty at packages/core/src/pdpp-http/pdpp-auth.ts:647-650. A search of packages and apps finds no model-training, fine-tuning or distillation path; the only model call is chat inference through the relay (packages/core/src/derivatives/inference.ts:1-32). The relay provider's own handling of prompts was not checked and the statement now excludes it.",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -26,7 +26,7 @@
       "AS-38",
       "RS-29b"
     ],
-    "operatorQuestion": "Who is 'the operator' of this deployment for the signature (the organisation that runs the server), and is the sentence true as written, including for the inference relay that derivative compute calls (does it retain or train on prompts)? Recommended answer: the deploying organisation; yes, true as written; confirm the relay terms bar training on forwarded prompts.",
+    "operatorQuestion": "Answered 12-14: the signer (Tim Nunamaker, Open Data Labs, for the Vana Foundation deployment) preauthorized signing; the statement is limited to the operator's own use and excludes the inference relay provider.",
     "verdict": "DRAFT"
   },
   "kind": "self-signed",
@@ -34,7 +34,7 @@
     "AS-38"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "The operator of this Personal Server deployment does not use owner data it holds, in the authorization-server role or the resource-server role, for AI training, except under a training grant issued to it as a client. This covers the operator's own use of data held on behalf of owners; it does not cover use by a client that holds a grant (Core 1164, 2554, 2608).",
+  "statement": "The operator of this Personal Server deployment does not use owner data it holds, in the authorization-server role or the resource-server role, for AI training, except under a training grant issued to it as a client. This covers the operator's own use of data held on behalf of owners; it does not cover use by a client that holds a grant (Core 1164, 2554, 2608). Not covered: what the provider behind the Vana inference relay does with the prompts it receives from derivative compute (packages/core/src/derivatives/inference.ts:1-32); that call is inference by the operator, not training by it, and the relay provider's own use is outside this statement. This statement is the operator's written policy (docs/pdpp-operator-policy.md:10-24); code cannot enforce it. The build supports no processing permission, so no grant it issues can carry an AI training permission (packages/core/src/pdpp/public-validation.ts:60-69, 429-435; packages/core/src/pdpp-http/pdpp-auth.ts:647-650).",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",

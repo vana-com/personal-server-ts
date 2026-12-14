@@ -91,3 +91,17 @@ test("a recipient reading and a page reading are both kept in the one semanticRe
   assert.deepEqual(withRecipientReading({ dataContainer: "distinct" }, undefined), { dataContainer: "distinct" });
   assert.equal(withRecipientReading(undefined, null), undefined);
 });
+
+test("an identity-policy-claims reading is keyed by the requester, policy and claims sections together (Core 2520)", () => {
+  const html = `<section data-category="requester"><b>Fixture Reader</b> wants your data</section><section data-category="policy"><h2>Policy</h2><p>Purpose: personalization</p></section><section data-category="client-claims"><h2>Fixture Reader says:</h2><p>A promise.</p></section>`;
+  const subject = readingSubject("identity-policy-claims", html, "Fixture Reader") as string;
+  assert.match(subject, /\nrequester: \{requester\} wants your data\npolicy: Policy Purpose: personalization\nclient-claims: \{requester\} says: A promise\.$/u);
+  const readings = [entry("identity-policy-claims", subject, "distinct")];
+  assert.deepEqual(semanticReviewOf(html, "Fixture Reader", readings), { identityPolicyClaims: "distinct" });
+  // a change in any one of the three sections finds no reading
+  assert.equal(semanticReviewOf(html.replace("wants your data", "wants more data"), "Fixture Reader", readings), undefined);
+  assert.equal(semanticReviewOf(html.replace("personalization", "analytics"), "Fixture Reader", readings), undefined);
+  assert.equal(semanticReviewOf(html.replace("A promise.", "Another."), "Fixture Reader", readings), undefined);
+  // a page without all three sections has nothing to read
+  assert.equal(readingSubject("identity-policy-claims", html.replace(/<section data-category="client-claims">.*<\/section>/u, "")), undefined);
+});

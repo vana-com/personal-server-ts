@@ -1,7 +1,7 @@
 {
   "_slot": {
     "recordId": "S10-grant-integrity-1",
-    "status": "pending",
+    "status": "ready",
     "reason": "Rewritten from the exhaustive persisted-grant reader sweep; every claim carries a file:line at ff62d4414; second read pending.",
     "evidenceMethod": "signed-statement",
     "role": "authorization-server",
@@ -9,7 +9,7 @@
     "coreLine": 2749,
     "coreText": "Implementations MUST treat grants as tamper-sensitive.",
     "sourceDraft": "dalan conf-stmt-draft-1210a (dot) at kit 0cb1c44de",
-    "reviewState": "packages/core/src/pdpp/issuance.ts:223-248,292-320; packages/core/src/pdpp/auth-state.ts:288-303; packages/core/src/pdpp/tokens.ts:111-123; packages/core/src/pdpp/types.ts:667-679; packages/core/src/pdpp/persisted-reader-fail-closed.test.ts:305-332. | rewritten 12-12 after second read disagreed (paths not shown exhaustive): from the Muse sweep of every persisted-grant reader nstmt-s10-grant-readers-1212b (seal check at every reader; lifecycle, recovery and chain registration skip the shape check, named as not covered; lead ruled not a Core 2749 gap); citations at ff62d4414; needs one more read | 12-12 n-stmtcheck: after conf-reread-s10-1212: every other pdpp_grants read listed, unsealed consent evidence read added to not covered; pending second read",
+    "reviewState": "packages/core/src/pdpp/issuance.ts:223-248,292-320; packages/core/src/pdpp/auth-state.ts:288-303; packages/core/src/pdpp/tokens.ts:111-123; packages/core/src/pdpp/types.ts:667-679; packages/core/src/pdpp/persisted-reader-fail-closed.test.ts:305-332. | rewritten 12-12 after second read disagreed (paths not shown exhaustive): from the Muse sweep of every persisted-grant reader nstmt-s10-grant-readers-1212b (seal check at every reader; lifecycle, recovery and chain registration skip the shape check, named as not covered; lead ruled not a Core 2749 gap); citations at ff62d4414; needs one more read | 12-12 n-stmtcheck: after conf-reread-s10-1212: every other pdpp_grants read listed, unsealed consent evidence read added to not covered; pending second read | 12-14 signing agent read at PS 0c65c4bfc (auth-state.ts, tokens.ts and types.ts unchanged since ff62d4414): every pdpp_grants SELECT outside tests is auth-state.ts:594, 678, 1097, 1321, 1686, 1701, 1770 and lifecycle-store.ts:755, 798; verifiedGrantFromRow (auth-state.ts:345-365) seals and binds the row, getGrant/listAllGrants/listGrantsForSubject drop failures (1646-1649, 1693-1705, 1777-1781), owner accessors show a placeholder (1651-1663, 1756-1765), the seal is written in the insert transaction (1209-1246), startup scan counts failures (675-700). The claims and the 'not covered' list match the code; second read by the signing agent: AGREE.",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {

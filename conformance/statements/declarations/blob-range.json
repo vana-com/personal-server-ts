@@ -5,8 +5,9 @@
   "evidence": "`packages/core/src/pdpp-http/pdpp-blobs.ts:399-417,420-472` uses the same authorized full-response handler for GET and HEAD, does not inspect Range, and emits neither `Accept-Ranges` nor a partial response.",
   "core": "2364-2368 and 2378: emit the range header when supported; range is recommended for large files.",
   "tests": [
-    "legacy:RS-1/blob-range-support-is-advertised"
+    "family:8.L2370a/captured-blob-range-advertisement"
   ],
   "evidenceMethod": "declaration",
-  "status": "ready"
+  "status": "ready",
+  "note": "12-14: the suite at lane/conf-suitebatch2-1211 (2b4b539b14) renamed the blob-range test: legacy:RS-1/blob-range-support-is-advertised is no longer linked to Core 2370; the test tied to the 'if range requests are supported' condition is family:8.L2370a/captured-blob-range-advertisement."
 }

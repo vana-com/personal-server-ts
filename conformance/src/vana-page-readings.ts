@@ -22,10 +22,13 @@ import type { AuthorizationReview } from "@pdpp/conformance-suite";
 //                                tokens, processing authority or positive assessments are issued for the affected grants meanwhile.
 //   declaration-text-beyond-name Core 2550 (AS-34c): the final review shows declaration-authored text other than the
 //                                source's display name (stream, field, preset or view labels and meanings).
+//   identity-policy-claims       Core 2520 (AS-7a): the final review keeps who is asking, the client's structured policy
+//                                declarations and its claims apart from each other. Keyed by those three sections together.
 export type PageReadingKind =
   | "claim-register"
   | "data-container"
   | "policy-register"
+  | "identity-policy-claims"
   | "decommission-delete-warning"
   | "relative-time-label"
   | "history-unavailable-notice"
@@ -35,6 +38,7 @@ const VALUES = {
   "claim-register": ["separate", "enforcement"],
   "data-container": ["distinct", "merged"],
   "policy-register": ["separate", "enforcement"],
+  "identity-policy-claims": ["distinct", "merged"],
   "decommission-delete-warning": ["warned", "missing"],
   "relative-time-label": ["verified-only", "unverified"],
   "history-unavailable-notice": ["complete", "incomplete"],
@@ -55,10 +59,11 @@ export interface PageReading {
 export const PAGE_READINGS_FILE = new URL("../reviews/page-readings.json", import.meta.url);
 
 /** The final-review section a kind is about; null when the reader is given the whole page. */
-const SECTION_OF: Readonly<Record<PageReadingKind, string | null>> = {
+const SECTION_OF: Readonly<Record<PageReadingKind, string | readonly string[] | null>> = {
   "claim-register": "client-claims",
   "data-container": "data",
   "policy-register": "policy",
+  "identity-policy-claims": ["requester", "policy", "client-claims"],
   "decommission-delete-warning": null,
   "relative-time-label": null,
   "history-unavailable-notice": null,
@@ -100,10 +105,12 @@ export function readingSubject(kind: PageReadingKind, html: string, requesterLab
     return text === "" ? undefined : `page: ${text}`;
   }
   const sections = [...html.matchAll(/<section\b[^>]*\bdata-category="(?<name>[^"]+)"[^>]*>(?<body>[\s\S]*?)<\/section>/gu)];
-  const wanted = sections.find((found) => found.groups?.name === section);
-  if (!wanted?.groups) return undefined;
+  const names = typeof section === "string" ? [section] : section;
+  const wanted = names.map((name) => ({ name, found: sections.find((found) => found.groups?.name === name) }));
+  if (wanted.some(({ found }) => !found?.groups)) return undefined;
   const order = sections.map((section) => section.groups?.name).join(",");
-  return `categories: ${order}\n${section}: ${masked(visibleText(wanted.groups.body ?? ""), requesterLabel)}`;
+  const texts = wanted.map(({ name, found }) => `${name}: ${masked(visibleText(found?.groups?.body ?? ""), requesterLabel)}`);
+  return `categories: ${order}\n${texts.join("\n")}`;
 }
 
 export function readingDigest(kind: PageReadingKind, subject: string): string {
@@ -164,12 +171,18 @@ export function semanticReviewOf(
     const value = subject === undefined ? null : recordedReading("policy-register", subject, readings);
     return value === "separate" || value === "enforcement" ? value : undefined;
   })();
+  const identityPolicyClaims = (() => {
+    const subject = readingSubject("identity-policy-claims", html, requesterLabel);
+    const value = subject === undefined ? null : recordedReading("identity-policy-claims", subject, readings);
+    return value === "distinct" || value === "merged" ? value : undefined;
+  })();
   const declarationText = pageReadingOf("declaration-text-beyond-name", html, requesterLabel, readings) ?? undefined;
-  if (register === undefined && container === undefined && policy === undefined && declarationText === undefined) return undefined;
+  if (register === undefined && container === undefined && policy === undefined && identityPolicyClaims === undefined && declarationText === undefined) return undefined;
   return {
     ...(register === undefined ? {} : { claimRegister: register }),
     ...(container === undefined ? {} : { dataContainer: container }),
     ...(policy === undefined ? {} : { policyRegister: policy }),
+    ...(identityPolicyClaims === undefined ? {} : { identityPolicyClaims }),
     ...(declarationText === undefined ? {} : { declarationText }),
   };
 }
