@@ -1,0 +1,73 @@
+{
+  "status": "draft-pending-owner-approval",
+  "approvalId": "served-contracts-2026-12-14",
+  "note": "Every contract this Personal Server serves, as the exact public descriptors its discovery documents carry, grouped by Core line (the version's major.minor). {issuer} stands for the server's own issuer URL ending in /pdpp/v1 and {account} for the Account origin. The kit refuses this packet until the owner sets status to approved. A change to any descriptor, or any added or removed contract, makes the served digests differ from the approved ones.",
+  "lines": [
+    {
+      "line": "0.1",
+      "compatibleWithCore01": true,
+      "descriptors": [
+        {
+          "contract": "https://pdpp.dev/data-access",
+          "version": "0.1.0",
+          "compatibleWithCore01": true,
+          "purpose": "data_access",
+          "authorization_endpoint": "{account}/pdpp/authorize",
+          "pushed_authorization_request_endpoint": "{account}/api/pdpp/par",
+          "require_pushed_authorization_requests": true,
+          "role": "authorization_server",
+          "selector": "authorization_details.type",
+          "token_endpoint": "{issuer}/token",
+          "unknown_contract_error": "invalid_authorization_details",
+          "automatically_selects_alternative": false
+        },
+        {
+          "contract": "https://pdpp.dev/grant-lifecycle",
+          "version": "0.1.0",
+          "compatibleWithCore01": true,
+          "purpose": "lifecycle_recovery",
+          "authorization_endpoint": "{account}/pdpp/authorize",
+          "pushed_authorization_request_endpoint": "{account}/api/pdpp/par",
+          "require_pushed_authorization_requests": true,
+          "role": "authorization_server",
+          "selector": "authorization_details.type",
+          "token_endpoint": "{issuer}/token",
+          "unknown_contract_error": "invalid_authorization_details",
+          "automatically_selects_alternative": false
+        },
+        {
+          "contract": "0.1",
+          "version": "0.1",
+          "compatibleWithCore01": true,
+          "role": "resource_server",
+          "selector": "PDPP-Version",
+          "pdpp_core_query_base": "/v1",
+          "default_contract": "0.1",
+          "malformed_selector_error": "invalid_request",
+          "unknown_contract_error": "unsupported_version",
+          "automatically_selects_alternative": false
+        }
+      ]
+    },
+    {
+      "line": "0.2",
+      "compatibleWithCore01": false,
+      "descriptors": [
+        {
+          "contract": "https://pdpp.dev/data-access/0.2",
+          "version": "0.2.0",
+          "compatibleWithCore01": false,
+          "purpose": "data_access",
+          "authorization_endpoint": "{account}/pdpp/authorize",
+          "pushed_authorization_request_endpoint": "{account}/api/pdpp/par",
+          "require_pushed_authorization_requests": true,
+          "role": "authorization_server",
+          "selector": "authorization_details.type",
+          "token_endpoint": "{issuer}/token",
+          "unknown_contract_error": "invalid_authorization_details",
+          "automatically_selects_alternative": false
+        }
+      ]
+    }
+  ]
+}

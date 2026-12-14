@@ -13,6 +13,7 @@
 // instance exists. The server refuses a client grant that names both for one stream (approval.ts
 // `unsupported_instance_fan_in`), so the cases that grant both read Not verified with that refusal as the cause.
 
+import { readFileSync } from "node:fs";
 import type {
   ClientFixtureRecord,
   FixtureRecordWrite,
@@ -49,6 +50,7 @@ import { wholeStoreAt } from "./vana-ps-whole-store.ts";
 import { vanaResourceIntrospection } from "./vana-ps-resources-b6.ts";
 import { vanaSubjectIdForGrant } from "./vana-ps-subject-binding.ts";
 import { captureFieldLookupOrder, captureFirstLookupOrder } from "./vana-ps-lookup-capture.ts";
+import { captureContractInventory } from "./vana-ps-contract-capture.ts";
 import { requireOwnerToken, writeQuery } from "./vana-ps-owner.ts";
 import type { OwnerInventory } from "./vana-ps-owner-inventory.ts";
 import { ownerInventory } from "./vana-ps-owner-inventory.ts";
@@ -696,6 +698,10 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
         grantedField: "id",
       });
       if (fieldOrder) receipts.fieldLookupOrder = fieldOrder;
+      // The owner's packet of approved descriptors; until the owner marks it approved the receipt is left out.
+      const packet: unknown = JSON.parse(readFileSync(new URL("../expected/contract-inventory.json", import.meta.url), "utf8"));
+      const inventory = await captureContractInventory({ base, http, packet });
+      if (inventory) receipts.contractInventory = inventory;
     } catch {
       // Left out: the receipt is absent, never partial.
     }
