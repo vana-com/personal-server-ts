@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { ProductAnswer, stop } from "@pdpp/conformance-suite";
 import { accountGrant } from "./vana-account-grant.ts";
 import { entryMode } from "./vana-ltrp1.ts";
-import { OwnerPage, type PageReview } from "./vana-ps-page.ts";
+import { OwnerPage, type PageRefusal, type PageReview } from "./vana-ps-page.ts";
 
 type Json = Record<string, unknown>;
 type Fetch = typeof fetch;
@@ -57,7 +57,8 @@ export async function grantThroughAccount(
   http: Fetch,
   parameters: Json,
   verifier: string,
-  step: string
+  step: string,
+  options: { readonly onRefusal?: (refusal: PageRefusal) => Promise<void> } = {}
 ): Promise<AccountIssued> {
   const page = ownerPageFor(baseUrl);
   if (!page) {
@@ -109,8 +110,27 @@ export async function grantThroughAccount(
       }
       throw stop.control("account-entry.approve", `${step}: Account's page gave no decision the app could use (${decision.kind})`);
     }
-    case "unreachable":
+    case "unreachable": {
+      // The page was given a refusal by the product instead of a review: with `onRefusal` that refusal, as the page
+      // received it, is the case's answer (a typed ProductAnswer), not a setup stop. `onRefusal` may first ask the product
+      // itself about the same refusal (and throw what it answers); when it returns, the page's own answer is thrown.
+      const { refusal } = outcome;
+      if (options.onRefusal && refusal) {
+        await options.onRefusal(refusal);
+        let body: unknown;
+        try {
+          body = JSON.parse(refusal.body);
+        } catch {
+          body = undefined;
+        }
+        throw new ProductAnswer(refusal.member, {
+          status: refusal.status,
+          ...(body === undefined ? {} : { body }),
+          request: { method: refusal.method, url: refusal.url },
+        });
+      }
       throw stop.control("account-entry.push", `${step}: ${outcome.reason}`);
+    }
   }
 }
 

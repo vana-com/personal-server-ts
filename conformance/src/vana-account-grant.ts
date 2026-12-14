@@ -17,7 +17,7 @@
  * Shared by the token family (n-lifekit), the fixture grant issuer (n-separated) and the authorization family.
  */
 import type { AuthorizationOwnerChoice } from "@pdpp/conformance-suite";
-import type { OwnerPage, PageDecision, PageOutcome, PageReview } from "./vana-ps-page.ts";
+import type { OwnerPage, PageDecision, PageOutcome, PageRefusal, PageReview } from "./vana-ps-page.ts";
 
 type Json = Record<string, unknown>;
 type Fetch = typeof fetch;
@@ -78,6 +78,8 @@ export type AccountGrantOutcome =
       readonly kind: "unreachable";
       readonly reason: string;
       readonly pushRefusal?: { readonly status: number; readonly errorCode?: string };
+      /** The answer the page was given instead of a review, as the page received it (see PageOutcome.refusal). */
+      readonly refusal?: PageRefusal;
     };
 
 /** Push to Account (or start from the client's own push), complete the owner's step in Account, return the grant. */
@@ -98,6 +100,7 @@ export async function accountGrant(deps: AccountGrantDeps, input: AccountGrantIn
       kind: "unreachable",
       reason: opened.reason,
       ...(opened.pushRefusal ? { pushRefusal: opened.pushRefusal } : {}),
+      ...(opened.refusal ? { refusal: opened.refusal } : {}),
     };
   }
   const { review } = opened;
