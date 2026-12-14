@@ -1470,7 +1470,9 @@ export class OwnerPage {
           reviewsRead += 1;
         });
       }
-      if (response.request().method() === "POST" && url.origin === psOrigin && url.pathname === "/pdpp/v1/authorize") {
+      // The page asks the Personal Server for the owner's token for the named source before it opens the session: a refusal there is
+      // the server's refusal to open the session for that request (a source it does not serve), the same answer as a refused authorize.
+      if (response.request().method() === "POST" && url.origin === psOrigin && (url.pathname === "/pdpp/v1/authorize" || url.pathname === "/pdpp/v1/owner/token")) {
         if (response.status() >= 400) {
           const status = response.status();
           void response.text().then((text) => {

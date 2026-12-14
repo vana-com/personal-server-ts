@@ -116,7 +116,19 @@ export async function observeOwnerRemoval(c: OwnerRemovalObservation) {
   // with no range_filters member declares none.
   if (metadata.status !== 200 || !["name", "stream", "schema", "primary_key", "cursor_field"].some((key) => key in declared)) return undefined;
   const ranges = object(object(declared.query).range_filters);
-  const rangeFilterFields = Object.entries(ranges).filter(([, operators]) => Array.isArray(operators) && operators.length > 0).map(([field]) => field);
+  const declaredFields = Object.entries(ranges).filter(([, operators]) => Array.isArray(operators) && operators.length > 0);
+  // Core 2241 offers owner range filters on current-capability reads and 2588 makes them optional. The field counts as one
+  // the owner can narrow a sync query by only when the product also serves it on an owner `changes_since` read; the
+  // product answers its own invalid_request there, so a record cannot leave an owner sync query by any ordinary change.
+  const rangeFilterFields: string[] = [];
+  for (const [field, operators] of declaredFields) {
+    // biome-ignore lint/performance/noAwaitInLoops: one probe per declared field, in declaration order
+    const probe = await http(
+      listUrl({ [`filter[${field}][${String((operators as unknown[])[0])}]`]: "2026-01-01T00:00:00Z", changes_since: "beginning", limit: "1" }),
+      { headers: { authorization: `Bearer ${ownerToken}` } }
+    );
+    if (probe.status === 200) rangeFilterFields.push(field);
+  }
   const narrowingStage = { ...stage(), provenance: "owner-stream-metadata-readback" as const, status: metadata.status, rangeFilterFields };
 
   const identity = { base, buildCommit: c.buildCommit, sourceId: c.sourceId, stream, instance, recordId, controlId };

@@ -452,11 +452,19 @@ function fixtureFor(
       // The server's refusal of the owner's approval, as Account's approve route relays it, is the answer the app's
       // grant request ended on (for example 502 while the history is not current). No request of the kit's is behind it.
       if (outcome.kind === "answered" && outcome.decision.kind === "answered") {
-        const text = outcome.decision.body;
+        // Account's approve route reports any 5xx of the server as 502 transport_unavailable, which hides that the server
+        // answered. The server's own reply to that approval is in the recording proxy in front of it (Account calls the
+        // server's published origin), so the refusal is read there, as the server sent it. Nothing is built here.
+        const session = /\/api\/pdpp-consent\/([^/?]+)\/approve/u.exec(outcome.decision.request?.url ?? "")?.[1];
+        const served = session === undefined
+          ? undefined
+          : process.proxy.exchanges().findLast((exchange) => exchange.method === "POST" && exchange.path === `/pdpp/v1/authorize/${session}/approve`);
+        const text = served?.status !== undefined && served.responseBody ? served.responseBody.toString() : outcome.decision.body;
+        const status = served?.status !== undefined && served.responseBody ? served.status : outcome.decision.status;
         const bytes = new TextEncoder().encode(text);
         return {
           refused: {
-            status: outcome.decision.status,
+            status,
             body: bytes,
             headers: new Headers(),
             json: (() => {
@@ -1008,8 +1016,13 @@ function fixtureFor(
       const streams: unknown[] = Array.isArray(grant.streams) ? grant.streams : [];
       const fields = object(streams.find((entry) => object(entry).name === stream.name)).fields;
       const inspection = object((await adapter.coLocatedIntrospect(issued.accessToken))?.json);
-      const expiresAt = typeof expires === "string" ? Date.parse(expires) : NaN;
-      if (!Number.isFinite(expiresAt) ||
+      // An app identified by a client document (vana-ps-hosted-apps.ts) is given no grant lifetime, as in production, so
+      // its grant carries no `expires_at`: the product's own answer is that this grant has no end. That is observed
+      // (the approved grant has no ending and the token still reports its own), so the grant's end is infinite. A
+      // request that names a grant ending, and the expiry client, still need the product to answer one.
+      const grantHasNoEnd = expires === undefined && !onExpiryClient && requestedExpiresAt === undefined;
+      const expiresAt = typeof expires === "string" ? Date.parse(expires) : grantHasNoEnd ? Number.POSITIVE_INFINITY : NaN;
+      if ((!Number.isFinite(expiresAt) && !grantHasNoEnd) ||
         inspection.active !== true || typeof inspection.exp !== "number" || !Number.isFinite(inspection.exp))
         throw stop.fixture("disposable-lifecycle-expiry", "Independently observed grant and token expiry on the disposable server");
       // A single-use response carries no refresh token (Core AS item 20); the case reads the observed body itself.

@@ -59,14 +59,15 @@ test("a control that passed observed, on the counted pins, with no counted fail 
   assert.equal(v?.admitted, true, v?.reason);
 });
 
-test("a control older than the carry window, or started after the counted run, is not admitted (P1-4 age)", () => {
+test("a control more than the carry window from the counted run's start, before or after it, is not admitted (P1-4 age)", () => {
   const f = fixture();
-  const old = { ...BOUND, began: BEGAN + 10 * 24 * 3600 };
-  const [a] = isolatedControls(f.shards, counted(), new Set([RULE]), f.tsv, old);
-  assert.equal(a?.admitted, false);
-  assert.match(a?.reason ?? "", /did not start within 72 h before the counted run/u);
-  const future = { ...BOUND, began: BEGAN - 3 * 3600 };
-  assert.equal(isolatedControls(f.shards, counted(), new Set([RULE]), f.tsv, future)[0]?.admitted, false);
+  for (const began of [BEGAN + 10 * 24 * 3600, BEGAN - 10 * 24 * 3600]) {
+    const [a] = isolatedControls(f.shards, counted(), new Set([RULE]), f.tsv, { ...BOUND, began });
+    assert.equal(a?.admitted, false);
+    assert.match(a?.reason ?? "", /did not start within 72 h of the counted run's start/u);
+  }
+  // recorded after the counted run started (a control is recorded after a run as often as before it): admitted
+  assert.equal(isolatedControls(f.shards, counted(), new Set([RULE]), f.tsv, { ...BOUND, began: BEGAN - 3 * 3600 })[0]?.admitted, true);
 });
 
 test("a control run at other heads is admitted only when the carry rule lets those heads carry (P1-4 instrument)", () => {

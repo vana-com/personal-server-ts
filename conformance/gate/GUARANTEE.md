@@ -15,7 +15,7 @@ Run from the kit checkout, for each of the three signed runs (the one-hour pack 
 4. Close with a verify: `python3 -I conformance/gate/gate.py RUN --verify DIGEST` (DIGEST from step 1; exit 0 only when nothing the answer covered has changed).
 
 Operator step before step 1, which the gate cannot check: the signing and the revocations were pulled fresh for this run.
-An isolated control (the rows file) counts only if it started within 72 h before the run and ran at the run's suite and kit heads or at
+An isolated control (the rows file) counts only if it started within 72 h of the run's start (before or after) and ran at the run's suite and kit heads or at
 heads where no frozen file changed: record controls again after a change to `src/harness/` of the suite or to the frozen kit files. The gate
 refuses a signed folder that is newer than its marker or than the run, but it has no lower bound on how old the signing is (see
 "Known limits").
@@ -98,7 +98,7 @@ or blank beside any signed path -> refuse.
 | kit and suite caches | `verify_cache`, `_check_node_modules` | git tree ids equal the commit's; extra or missing files refuse; `.ok` alone proves nothing; their `node_modules` are exactly the join's links (suite: the two links into the gate's deps tree; kit: the suite link of this run, and the optional types link) |
 | deps tree and tsx loader | `deps_digest` | named by the gate (`DEPS`), a pnpm `node_modules`; its digest is in the answer: every installed package's `package.json` (a package folder without one refuses), the link targets of the two `node_modules` folders and of the hoisted `.pnpm/node_modules` (scoped names included: which installed version each name resolves to), and the loader's entry file. About 0.1 s warm on the real tree (1 GB, 16 + 9 + 602 links) before and after the scoped listing |
 | `node_modules` above the caches | `_no_outer_node_modules` | none in the cache folder or any folder above it (node would resolve packages from it) |
-| isolated controls | `isolated-controls.mts` (checks 7), `gate.py --carries` | the control run (its run id stamp, bound by the log digest) started within the carry window before the counted run and not after it; its suite and kit heads (the digest-bound log line and the assessment's `suite.revision`, which must agree) are the counted run's or carry under the same rule as the one-hour pack; without the run's start and heads from the gate no control is admitted |
+| isolated controls | `isolated-controls.mts` (checks 7), `gate.py --carries` | the control run (its run id stamp, bound by the log digest) started within the carry window of the counted run's start, before or after it (a control is recorded after a run as often as before); its suite and kit heads (the digest-bound log line and the assessment's `suite.revision`, which must agree) are the counted run's or carry under the same rule as the one-hour pack; without the run's start and heads from the gate no control is admitted |
 | scripts of this folder | `gate_scripts` | every `.py`, `.sh` and `.mts` that is not a test is hashed into the answer |
 | node children | `node-env.sh` | allow-listed environment: PATH, HOME, LANG, TMPDIR, forced dummy values for the target's settings, the four subject variables from `static-rows-env.sh` |
 | PS checkout for static rows | `static-rows-env.sh` | an existing checkout is not a link, is at the PS commit, is clean, and its `packages` tree is the PS tree |

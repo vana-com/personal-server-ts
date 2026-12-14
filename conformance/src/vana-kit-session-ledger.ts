@@ -19,6 +19,12 @@ const MARK = Symbol.for("pdpp.kit-session-ledger");
 export function recordKitOpenedSessions(file: string, options: { readonly block?: boolean } = {}): void {
   const current = globalThis.fetch as typeof fetch & { [MARK]?: true };
   if (current[MARK]) return;
+  // One header line at install: a run through Account with no kit attempt still leaves a file saying the block was on.
+  try {
+    appendFileSync(file, `${JSON.stringify({ at: new Date().toISOString(), installed: true, blocked: options.block === true })}\n`);
+  } catch {
+    // A ledger line is never worth a request.
+  }
   const wrapped = ((input: Parameters<typeof fetch>[0], init?: RequestInit) => {
     let site: string | null = null;
     try {
