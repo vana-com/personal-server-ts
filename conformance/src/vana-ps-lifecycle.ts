@@ -314,6 +314,8 @@ function fixtureFor(
    * server. Absent on the second server itself, which has no further owner to offer.
    */
   otherOwner?: () => Promise<OwnerLifecycleFixture>,
+  /** The Account session of the owner this server belongs to, when it is not the run's own owner (the second owner's server). */
+  ownerSession?: string,
 ): OwnerLifecycleFixture {
   const systemClock = systemClockControl(process.baseUrl);
   // A server started with a short access-token lifetime is waited on for that lifetime and the minute the case keeps
@@ -337,7 +339,7 @@ function fixtureFor(
       ? { authorization: basicFor(clientId, confidentialSecret) }
       : {};
   const accountOrigin = inAccountEntry() ? globalThis.process.env.PDPP_VANA_ACCOUNT_URL : undefined;
-  const accountSession = inAccountEntry() ? globalThis.process.env.PDPP_VANA_ACCOUNT_SESSION : undefined;
+  const accountSession = inAccountEntry() ? (ownerSession ?? globalThis.process.env.PDPP_VANA_ACCOUNT_SESSION) : undefined;
   const adapterFor = (clientId: string) => {
     const made = new VanaPsAdapter({
     // In Account entry this server has Account's page in front of it: the adapter opens its grants there.
@@ -727,7 +729,7 @@ function fixtureFor(
     return {
       url: `${accountOrigin}${ACCOUNT_DECOMMISSION_PATH}`,
       read: () => {
-        const sessionCookie = globalThis.process.env.PDPP_VANA_ACCOUNT_SESSION;
+        const sessionCookie = ownerSession ?? globalThis.process.env.PDPP_VANA_ACCOUNT_SESSION;
         if (!(accountOrigin && sessionCookie)) {
           throw stop.control("account-entry.owner-page", "Vana Account's origin and the owner's session to read the decommission review");
         }
@@ -1343,6 +1345,13 @@ function fixtureFor(
   };
 }
 
+/** The second owner the Account launcher signed in (scripts/vana-account.sh): their wallet key and Account session, or none. */
+function secondOwnerFromEnv(env: NodeJS.ProcessEnv): { readonly key: string; readonly session: string } | undefined {
+  const key = env.PDPP_VANA_OWNER2_KEY;
+  const session = env.PDPP_VANA_ACCOUNT_SESSION2;
+  return key && session ? { key, session } : undefined;
+}
+
 export function vanaClockFixtures(
   bootPath: string,
   config: VanaPsConfig & { readonly otherClientId?: string },
@@ -1369,14 +1378,45 @@ export function vanaClockFixtures(
     const otherOwner = (): Promise<OwnerLifecycleFixture> => {
       second ??= (async () => {
         const secret = randomBytes(24).toString("hex");
-        const launching = launch(bootPath, undefined, { confidentialClientSecret: secret });
+        // Account entry: the second owner is a second person signed in to Account (their own wallet and session, written
+        // by the Account launcher as a sign-in leaves them), and their Personal Server is a copy that names Account, so
+        // their grant is opened the way the first owner's is: the app pushes at Account and Account's page opens it.
+        const owner2 = inAccountEntry() ? secondOwnerFromEnv(globalThis.process.env) : undefined;
+        if (inAccountEntry() && !owner2) {
+          throw stop.fixture(
+            "recovery-independent-owner-client-contrasts",
+            "A second owner signed in to Account (the Account launcher gave this run no second owner wallet and session)"
+          );
+        }
+        const launching = launch(bootPath, undefined, {
+          confidentialClientSecret: secret,
+          ...(owner2 ? { ownerKey: owner2.key, accountEntry: true } : {}),
+        });
         active.add(launching);
         const proc = await launching;
+        let front2: Awaited<ReturnType<typeof frontServerWithAccount>>;
+        try {
+          front2 = owner2
+            ? await frontServerWithAccount(proc.baseUrl, "lifecycle-second-owner", {
+                ...globalThis.process.env,
+                PDPP_VANA_ACCOUNT_SESSION: owner2.session,
+                PDPP_VANA_OWNER_KEY: owner2.key,
+              })
+            : undefined;
+        } catch (error) {
+          await proc.close();
+          active.delete(launching);
+          throw error;
+        }
         return {
-          ...fixtureFor(proc, config, undefined, secret),
+          ...fixtureFor(proc, config, undefined, secret, undefined, owner2?.session),
           close: async () => {
-            await proc.close();
-            active.delete(launching);
+            try {
+              await front2?.release();
+            } finally {
+              await proc.close();
+              active.delete(launching);
+            }
           },
         };
       })();
