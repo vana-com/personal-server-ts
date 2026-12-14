@@ -144,3 +144,107 @@ test("only bounded readable response bytes contribute a recording", async () => 
   await consumed.text();
   assert.equal(await observer.realClientEntry(consumed), null);
 });
+
+// A pushed request, then the follow Account's own sign-in answers: what the kit reads off the real exchange.
+const pushUrl = `${account}/api/pdpp/par`;
+const reference = "urn:ietf:params:oauth:request_uri:fixture-reference";
+const pushedForm = new URLSearchParams({
+  client_id: "fixture-client",
+  redirect_uri: "https://client.example.test/callback-fixture",
+  state: "fixture-state-value",
+  code_challenge: "fixture-challenge-value",
+  authorization_details: JSON.stringify([{ type: "https://pdpp.dev/data-access", source: { id: "fixture-source" }, streams: [{ name: "fixture_stream", fields: ["fixture_field_name"] }] }]),
+});
+const followUrl = `${endpoint}?${new URLSearchParams({ client_id: "fixture-client", request_uri: reference })}`;
+const signIn = (next = `/pdpp/authorize?${new URLSearchParams({ request_uri: reference, client_id: "fixture-client" })}`) =>
+  `/login?${new URLSearchParams({ next })}`;
+
+async function pushed() {
+  const f = fixture();
+  await f.discover();
+  const push = new Request(pushUrl, { method: "POST", body: pushedForm, redirect: "manual" });
+  const reply = answer(pushUrl, JSON.stringify({ request_uri: reference }), { status: 201 });
+  assert.equal(await f.send(push, reply), reply);
+  assert.equal(await reply.text(), JSON.stringify({ request_uri: reference }), "the push answer is still readable");
+  return f;
+}
+
+test("Account's own sign-in redirect that names the same request is recorded with its next-hop parameters", async () => {
+  const { observer, send } = await pushed();
+  const reply = answer(followUrl, null, { status: 307, headers: { location: signIn() } });
+  await send(ordinary(followUrl), reply);
+  const [row] = (await observer.realClientEntry(reply)) ?? [];
+  assert.equal(row?.surface, "sign-in-redirect");
+  assert.equal(row?.parametersExposure, "none");
+  assert.equal(row?.dataExposure, "none");
+  const same = new URLSearchParams({ client_id: "fixture-client", request_uri: reference });
+  same.sort();
+  assert.deepEqual(row?.continuation, { mode: "next-hop", parametersSha256: hash(same.toString()) });
+});
+
+test("a sign-in whose next hop carries other parameters is recorded as it is, for the suite to judge", async () => {
+  const { observer, send } = await pushed();
+  const reply = answer(followUrl, null, { status: 307, headers: { location: signIn(`/pdpp/authorize?client_id=fixture-client&request_uri=${encodeURIComponent("urn:other")}`) } });
+  await send(ordinary(followUrl), reply);
+  const [row] = (await observer.realClientEntry(reply)) ?? [];
+  const same = new URLSearchParams({ client_id: "fixture-client", request_uri: reference });
+  same.sort();
+  assert.equal(row?.surface, "sign-in-redirect");
+  assert.notEqual(row?.continuation?.parametersSha256, hash(same.toString()));
+});
+
+test("a reply that repeats the pushed request's values outside the continuation is marked present", async () => {
+  for (const [name, body, field] of [
+    ["callback", "<a href='https://client.example.test/callback-fixture'>back</a>", "parametersExposure"],
+    ["state", "state=fixture-state-value", "parametersExposure"],
+    ["encoded challenge", "x?c=fixture-challenge-value".replace("-", "%2D"), "parametersExposure"],
+    ["stream", "<li>fixture_stream</li>", "dataExposure"],
+    ["field", "fixture_field_name", "dataExposure"],
+    ["source", "fixture-source", "dataExposure"],
+  ] as const) {
+    const { observer, send } = await pushed();
+    const reply = answer(followUrl, body, { status: 307, headers: { location: signIn() } });
+    await send(ordinary(followUrl), reply);
+    const [row] = (await observer.realClientEntry(reply)) ?? [];
+    assert.equal(row?.[field], "present", name);
+  }
+});
+
+test("the continuation itself may repeat the reference, but the type URL and short values never count as data", async () => {
+  const { observer, send } = await pushed();
+  const reply = answer(followUrl, `<meta http-equiv="refresh" content="0;url=${signIn()}"> https://pdpp.dev/data-access`, { status: 307, headers: { location: signIn() } });
+  await send(ordinary(followUrl), reply);
+  const [row] = (await observer.realClientEntry(reply)) ?? [];
+  assert.equal(row?.parametersExposure, "none");
+  assert.equal(row?.dataExposure, "none");
+});
+
+test("without the push in view nothing is inferred; a foreign sign-in or extra parameter is not a recognised sign-in", async () => {
+  const bare = fixture();
+  await bare.discover();
+  const unpushed = answer(followUrl, null, { status: 307, headers: { location: signIn() } });
+  await bare.send(ordinary(followUrl), unpushed);
+  const [first] = (await bare.observer.realClientEntry(unpushed)) ?? [];
+  assert.equal(first?.surface, "sign-in-redirect");
+  assert.equal(first?.parametersExposure, "unobserved");
+  assert.equal(first?.dataExposure, "unobserved");
+  for (const location of [
+    `https://elsewhere.example.test${signIn()}`,
+    `/sign-in?next=${encodeURIComponent("/pdpp/authorize?a=b")}`,
+    `${signIn()}&extra=1`,
+    `/login?next=${encodeURIComponent("/other?a=b")}`,
+    `/login?next=${encodeURIComponent("/pdpp/authorize")}`,
+    `/login?next=a&next=b`,
+  ]) {
+    const { observer, send } = await pushed();
+    const reply = answer(followUrl, null, { status: 307, headers: { location } });
+    await send(ordinary(followUrl), reply);
+    const [row] = (await observer.realClientEntry(reply)) ?? [];
+    assert.equal(row?.surface, "unrecognized", location);
+    assert.equal(row?.continuation, null, location);
+  }
+  const page = answer(followUrl, "<main>This link is missing its request.</main>", { status: 200 });
+  const { observer, send } = await pushed();
+  await send(ordinary(followUrl), page);
+  assert.equal(((await observer.realClientEntry(page)) ?? [])[0]?.surface, "unrecognized");
+});
