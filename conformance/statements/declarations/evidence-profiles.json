@@ -2,7 +2,7 @@
   "feature": "evidence-profiles",
   "whatItIs": "Data responses carry separate proofs (for example, signatures) about where the data came from.",
   "answer": "Vana's Personal Server does not offer evidence-profiles on this deployment",
-  "evidence": "`packages/core/src/api/pdpp-records-list.ts:140-171,649-657` serializes the measured read envelopes without separate evidence items. A record reference is not a proof deployment.",
+  "evidence": "`packages/core/src/api/pdpp-records-list.ts:137-179` (`servedRecordJson`) builds every served record: identity, `data`, owner-only `emitted_at` and preview labels, or a deletion marker; it has no `evidence` member, and it is the only place under packages/ that builds an `object: \"record\"` (line 146). The list body is built at 664-703 from those records plus paging members, and `sealBody` (583-592) adds only sealed cursors. A record reference is not a proof deployment.",
   "core": "416,459-466: evidence is optional; an RS implementing no type delivers none.",
   "tests": [
     "legacy:4.7-3/proof-covers-refs"

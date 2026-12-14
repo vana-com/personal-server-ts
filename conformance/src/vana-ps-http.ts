@@ -17,7 +17,8 @@
 
 import type { OperatorHttpFixture } from "@pdpp/conformance-suite";
 
-const LOOPBACK = new Set(["127.0.0.1", "[::1]"]);
+/** The loopback interface by address, and by the name RFC 6761 section 6.3 reserves for it: Account's page runs at `localhost`. */
+const LOOPBACK = new Set(["127.0.0.1", "[::1]", "localhost"]);
 
 export interface VanaHttpFacts {
   /** The server's own origin, as configured. */

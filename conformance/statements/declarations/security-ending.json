@@ -1,0 +1,13 @@
+{
+  "feature": "security-ending",
+  "whatItIs": "The server itself can end a grant the owner did not ask to end, for example because a client is compromised or delisted.",
+  "answer": "Vana's Personal Server does not offer security-ending on this deployment: it never ends a grant for a security reason of its own",
+  "evidence": "`securityRevoke` (`packages/core/src/pdpp/lifecycle.ts:1504-1521`) is the only code that ends a grant with reason \"security\" (line 1515). Its only caller under packages/ is a unit test (`packages/core/src/pdpp/wp6-held-data-lifecycle.test.ts:980`); no route, operator command, job, timer or client delete or delist path reaches it. No other source passes `reason: \"security\"` to `endGrantInTx` (`packages/core/src/pdpp/auth-state.ts:2015`). The endings the server does produce each answer a request or an owner's choice: owner withdrawal (owner ending route, `packages/core/src/pdpp-http/pdpp-auth.ts:2602-2619`), client token revocation (`auth-state.ts:2578`), erasure requests, a history restore that carries the owner's keep-or-delete choice for each grant (`lifecycle.ts:2188-2222`), and a chain entry that the owner's own signer dropped elsewhere (`auth-state.ts:1782-1795`, reached from the chain-grants reconcile, `packages/server/src/pdpp/chain-grants.ts:751,1163,1205,1422`). Refresh-token reuse burns a token family and is recorded as a credential event, not a grant ending. The signer decides whether the history-restore and dropped-elsewhere endings count as endings the owner did not ask for; this declaration says they do not. The kit's earlier constant for this fact (`conformance/src/vana-ps-security-ending.ts`) is retired.",
+  "core": "1572, 2777: the AS MAY end a grant for a security reason; the owner-surface duties (show that the grant ended and why, offer the disposition) arise once it does.",
+  "tests": [
+    "legacy:AS-46/P7-security-revocation-offers-later-disposition",
+    "family:P7-1/security-ending-preserves-owner-choice"
+  ],
+  "evidenceMethod": "declaration",
+  "status": "ready"
+}
