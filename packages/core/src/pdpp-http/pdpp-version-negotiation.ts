@@ -2,7 +2,7 @@ import type { Context, MiddlewareHandler } from "hono";
 import { assertSupportedPdppVersion } from "../api/index.js";
 import { PdppError } from "../errors/pdpp-catalog.js";
 import { PDPP_VERSION } from "../pdpp-version.js";
-import { noteContractSelection } from "./pdpp-lookup-trace-context.js";
+import { noteContractSelection } from "./pdpp-contract-selection-hook.js";
 
 /**
  * `PDPP-Version` negotiation shared by the Core RS routers (records, blobs).

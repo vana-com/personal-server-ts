@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { installContractSelectionSink } from "./pdpp-contract-selection-hook.js";
 import { installFieldStepSink } from "./pdpp-field-step-hook.js";
 import type {
   PdppLookupKind,
@@ -21,6 +22,8 @@ const storage = new AsyncLocalStorage<PdppLookupRequestContext>();
 // The portable query and storage code reports a field step through this sink; it records for the request being served.
 installFieldStepSink((step) => storage.getStore()?.observation.field(step));
 const selectionNoted = new WeakSet<PdppLookupObservation>();
+// The portable version negotiation reports the contract it selected through this sink.
+installContractSelectionSink(recordContractSelection);
 
 export function runWithLookupObservation<T>(
   context: PdppLookupRequestContext,
@@ -38,7 +41,7 @@ export function noteLookup(kind: PdppLookupKind): void {
  * Record which contract the server tried for the current request: the exact
  * selected version, or null when the selector named no supported contract.
  */
-export function noteContractSelection(
+function recordContractSelection(
   version: string | null,
   requested?: string | null,
 ): void {
