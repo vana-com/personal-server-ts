@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import { ownerDecisionReplyOf } from "@pdpp/conformance-suite";
+import { throughAccountCompletion } from "../src/vana-ps-account-completion.ts";
 import { accountDecisionRoute, asRedirect } from "../src/vana-ps-families.ts";
 import { decisionRouteLabel } from "../src/vana-ps-page.ts";
 
@@ -50,4 +51,25 @@ it("names the route that answered a decision, never the session", () => {
     decisionRouteLabel("POST", "https://ps.example/pdpp/v1/authorize/sess_123/approve", account),
     "Personal Server owner approval (POST /pdpp/v1/authorize/{session}/approve)"
   );
+});
+
+it("keeps Account's completion reply beside the redirect it names", async () => {
+  const final = "https://client.example/callback?code=abc&state=s&handoff=h";
+  const completion = {
+    accountOrigin: "http://127.0.0.1:3000",
+    sessionCookie: "cookie",
+    resource: "https://ps.example",
+    clientId: "client",
+    requestUri: "urn:ietf:params:oauth:request_uri:x",
+    sourceId: "source",
+  };
+  const http = (async () =>
+    new Response(JSON.stringify({ redirect_to: final }), { status: 200, headers: { "content-type": "application/json" } })) as typeof fetch;
+  const handed = await throughAccountCompletion(http, completion, "approve", new Response(null, { status: 302, headers: { location: callback } }));
+  assert.equal(handed.headers.get("location"), final);
+  const kept = ownerDecisionReplyOf(handed);
+  assert.ok(kept);
+  assert.equal(kept.source, "Account owner completion (POST /api/pdpp/par/complete)");
+  assert.equal(kept.redirectMember, "redirect_to");
+  assert.deepEqual(JSON.parse(kept.body), { redirect_to: final });
 });
