@@ -14,6 +14,6 @@ TSX=$GATE_TSX   # the gate's own loader (a verified deps tree), never the caller
 source "$GATE_DIR/node-env.sh"
 # the node child gets only what the gate and static rows decided (node-env.sh): never NODE_OPTIONS, PDPP_GATE_*, or the caller's values
 EXTRA=("PDPP_VANA_CONFIG=$KD/conformance/vana-personal-server.target.json")
-for v in ADMIT_STATEMENTS_DIR ADMIT_SHARDS ADMIT_SUMMARY ADMIT_MISSIDS ADMIT_DEBUG; do [[ -z ${!v:-} ]] || EXTRA+=("$v=${!v}"); done
+for v in ADMIT_STATEMENTS_DIR ADMIT_SHARDS ADMIT_BEGAN ADMIT_SUITE_HEAD ADMIT_KIT_HEAD ADMIT_CARRY_WINDOW ADMIT_GATE ADMIT_SUMMARY ADMIT_MISSIDS ADMIT_DEBUG; do [[ -z ${!v:-} ]] || EXTRA+=("$v=${!v}"); done
 gate_node_env "${EXTRA[@]}"
 timeout 300 env -i "${NODE_ENV[@]}" node --import "file://$TSX/dist/esm/index.mjs" "$GATE_DIR/admit.mts" "$SD/packages/conformance-suite/src" "$KD/conformance/src/vana-personal-server.ts" "$SR" "$R"

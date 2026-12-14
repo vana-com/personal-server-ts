@@ -50,6 +50,12 @@ async function front(status: () => number = () => 200) {
 }
 
 const post = (proxy: RecordingProxy, path: string) => fetch(`${proxy.url}${path}`, { method: "POST", body: "x" });
+const revoke = (proxy: RecordingProxy, token: string) =>
+  fetch(`${proxy.url}/pdpp/v1/token/revoke`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ token, client_id: "client" }).toString(),
+  });
 
 test("an after-answer hook runs once the product has answered, before the caller sees the answer", async () => {
   const f = await front();
@@ -161,6 +167,60 @@ test("a refused revocation is no acknowledged revocation: nothing crashes and th
     await members.crashAfterRetainingRevocation!();
     assert.equal((await post(f.proxy, "/pdpp/v1/token/revoke")).status, 503);
     assert.deepEqual(events, []);
+    await assert.rejects(members.restartAfterRevocationCrash!(), /did not happen/u);
+    assert.deepEqual(events, []);
+  } finally {
+    await f.close();
+  }
+});
+
+test("the in-request crash forwards the revocation unchanged and kills the process the chosen time after it", async () => {
+  const f = await front();
+  try {
+    const { process, events } = crashingProcess(f.proxy);
+    let sending: string | undefined;
+    const members = crashAfterRevocationMembers(process, () => sending);
+    await members.crashDuringRevocation(20);
+    // Other routes, and a revocation of another token than the fixture's, pass through unheld and kill nothing.
+    assert.equal((await post(f.proxy, "/pdpp/v1/authorize")).status, 200);
+    sending = "fixture-token";
+    assert.equal((await revoke(f.proxy, "stray-token")).status, 200);
+    assert.deepEqual(events, []);
+    // This product answers at once, before the kill, so its own answer reaches the caller.
+    assert.equal((await revoke(f.proxy, "fixture-token")).status, 200);
+    assert.equal(f.seen.at(-1), "POST /pdpp/v1/token/revoke");
+    // The restart waits for the kill, then starts the process again.
+    await members.restartAfterRevocationCrash!();
+    assert.deepEqual(events, ["crash", "restart"]);
+  } finally {
+    await f.close();
+  }
+});
+
+test("arming the after-answer crash withdraws an unused in-request hold, so one revocation meets one crash", async () => {
+  const f = await front();
+  try {
+    const { process, events } = crashingProcess(f.proxy);
+    const members = crashAfterRevocationMembers(process);
+    await members.crashDuringRevocation(0);
+    await members.crashAfterRetainingRevocation!();
+    // The revocation passes unheld to the product; only the after-answer crash acts on it.
+    await assert.rejects(post(f.proxy, "/pdpp/v1/token/revoke"));
+    assert.deepEqual(events, ["crash"]);
+    await members.restartAfterRevocationCrash!();
+    assert.deepEqual(events, ["crash", "restart"]);
+  } finally {
+    await f.close();
+  }
+});
+
+test("an in-request crash with no revocation kills nothing and the restart is refused", async () => {
+  const f = await front();
+  try {
+    const { process, events } = crashingProcess(f.proxy);
+    const members = crashAfterRevocationMembers(process);
+    await members.crashDuringRevocation(0);
+    await f.proxy.close();
     await assert.rejects(members.restartAfterRevocationCrash!(), /did not happen/u);
     assert.deepEqual(events, []);
   } finally {

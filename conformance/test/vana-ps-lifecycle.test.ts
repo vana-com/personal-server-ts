@@ -251,3 +251,33 @@ test("the records read the introspection probe makes is a recorded request a ver
   assert.equal(read?.request?.url, "http://127.0.0.1:1/v1/streams/s/records?limit=1");
   assert.equal(capturedExchanges(read).length, 1);
 });
+
+test("in Account entry the credential-storage server is started with the run's owner wallet, so Account's page can open its grants", async (t) => {
+  const env = process.env;
+  const saved = { entry: env.PDPP_VANA_ENTRY, key: env.PDPP_VANA_OWNER_KEY };
+  env.PDPP_VANA_ENTRY = "account";
+  env.PDPP_VANA_OWNER_KEY = "0xsynthetic-owner-key";
+  t.after(() => {
+    for (const [name, value] of [["PDPP_VANA_ENTRY", saved.entry], ["PDPP_VANA_OWNER_KEY", saved.key]] as const) {
+      if (value === undefined) delete env[name];
+      else env[name] = value;
+    }
+  });
+  const launched: unknown[] = [];
+  const fixtures = vanaClockFixtures("/synthetic/boot.mts", {
+    baseUrl: "http://127.0.0.1:1", clientId: "c", redirectUri: "https://example.invalid/cb", sourceId: "s",
+    streams: [{ name: "s", fields: [], primaryKey: [] }],
+  } as never, (async (_boot: string, _x: unknown, options: unknown) => {
+    launched.push(options);
+    // The server never comes up: the inspection ends undecided, which is all this test needs to see.
+    throw new Error("synthetic launch refusal");
+  }) as never);
+  try {
+    assert.equal(await fixtures.inspectCredentialStorage(), undefined);
+    assert.equal(launched.length, 1);
+    assert.equal((launched[0] as { ownerKey?: string }).ownerKey, "0xsynthetic-owner-key");
+    assert.equal((launched[0] as { accountEntry?: boolean }).accountEntry, true);
+  } finally {
+    await fixtures.close();
+  }
+});

@@ -379,6 +379,8 @@ function fixtureFor(
     });
   };
 
+  // The token the fixture's revokeToken is sending now; the in-request kill holds only that request.
+  let revokingToken: string | undefined;
   const ownerGet = async (path: string) => {
     const owner = await ownerBearer();
     if (!owner) throw stop.fixture("disposable-lifecycle-owner", "An owner token for the synthetic source of the separate server");
@@ -658,9 +660,25 @@ function fixtureFor(
     const { review } = opened;
     const recovery = object(object(review.envelope).recovery);
     const base = { status: 201, body: undefined, request: pushed };
+    // What the page tells the owner, and the server's own record of each source's name (read with the server's boot
+    // credential, as its owner route accepts it), so the case compares the words on the page with what the server holds.
+    const recorded = await pdppRequest(process.baseUrl, "/pdpp/v1/owner/sources", { token: process.ownerBootstrapToken });
+    const reading = review.recoveryLines
+      ? {
+          page: {
+            screen: {
+              status: 200,
+              body: { lines: review.recoveryLines },
+              request: { method: "GET", url: `${accountBase}/pdpp/authorize`, headerNames: [] } as const,
+            },
+            sources: { status: recorded.status, body: recorded.json, request: sentRequest(process.baseUrl, "/pdpp/v1/owner/sources", recorded) },
+          },
+        }
+      : {};
     return {
       ...base,
       review: {
+        ...reading,
         grants: recoveryRows(recovery),
         exchange: {
           request: { method: "GET", url: `${accountBase}/api/pdpp-recovery/${encodeURIComponent(review.session)}/review`, headerNames: [] } as const,
@@ -1190,12 +1208,15 @@ function fixtureFor(
       const form = new URLSearchParams({ token, token_type_hint: hint, client_id: roster.clientOf(token) });
       if (options?.disposition !== undefined) form.set("pdpp_disposition", options.disposition);
       if (options?.reportedAt !== undefined) form.set("reported_at", new Date(options.reportedAt).toISOString());
+      revokingToken = token;
       try {
         return (await pdppRequest(process.baseUrl, "/pdpp/v1/token/revoke", {
           method: "POST", headers: { ...FORM, ...authorizationFor(revoking) }, body: form.toString(),
         })).status;
       } catch {
         return null; // no response arrived
+      } finally {
+        revokingToken = undefined;
       }
     },
     revocationUrl: `${process.baseUrl}/pdpp/v1/token/revoke`,
@@ -1258,7 +1279,7 @@ function fixtureFor(
     },
     // Operator controls: stop, put back the database copy taken while stopped, start (vana-ps-store-restore-hook.ts).
     ...storeSnapshotMembers(process),
-    ...crashAfterRevocationMembers(process),
+    ...crashAfterRevocationMembers(process, () => revokingToken),
     ...crashRestartMember(process),
     ...historyLossMembers(process, reestablishHistory),
     ...evidenceWriteFaultMember(process),
@@ -1384,10 +1405,18 @@ export function vanaClockFixtures(
     storage ??= (async () => {
       if (closed) return undefined;
       const secret = randomBytes(24).toString("hex");
-      const starting = launch(bootPath, undefined, { confidentialClientSecret: secret });
+      // Account entry: the credentials are issued the way an app gets them, through Account's page, so this server has the
+      // run's owner wallet and Account in front of it, as the lifecycle servers of `open` do.
+      const ownerKey = inAccountEntry() ? globalThis.process.env.PDPP_VANA_OWNER_KEY : undefined;
+      const starting = launch(bootPath, undefined, {
+        confidentialClientSecret: secret,
+        ...(ownerKey ? { ownerKey, accountEntry: true } : {}),
+      });
       active.add(starting);
+      let front: Awaited<ReturnType<typeof frontServerWithAccount>>;
       try {
         const process = await starting;
+        front = ownerKey ? await frontServerWithAccount(process.baseUrl, "credential-storage") : undefined;
         const fixture = fixtureFor(process, config, undefined, secret);
         const credentials: string[] = [];
         for (const clientAuthentication of ["public", "confidential"] as const) {
@@ -1407,9 +1436,13 @@ export function vanaClockFixtures(
         return undefined;
       } finally {
         try {
-          await (await starting.catch(() => undefined))?.close();
+          await front?.release();
         } finally {
-          active.delete(starting);
+          try {
+            await (await starting.catch(() => undefined))?.close();
+          } finally {
+            active.delete(starting);
+          }
         }
       }
     })();

@@ -14,6 +14,12 @@ Run from the kit checkout, for each of the three signed runs (the one-hour pack 
 3. Write the admissions tally: `python3 -I conformance/gate/admit_run.py RUN /absolute/path/tally-RUN.txt` (exit 0 only when it wrote the file).
 4. Close with a verify: `python3 -I conformance/gate/gate.py RUN --verify DIGEST` (DIGEST from step 1; exit 0 only when nothing the answer covered has changed).
 
+Operator step before step 1, which the gate cannot check: the signing and the revocations were pulled fresh for this run.
+An isolated control (the rows file) counts only if it started within 72 h before the run and ran at the run's suite and kit heads or at
+heads where no frozen file changed: record controls again after a change to `src/harness/` of the suite or to the frozen kit files. The gate
+refuses a signed folder that is newer than its marker or than the run, but it has no lower bound on how old the signing is (see
+"Known limits").
+
 Removed from this folder because the procedure does not need them (each was surface for a hole): `final-check.py` and its inputs
 (`branches.txt`, `bdone.tsv`, `PDPP_GATE_LEAD`, `PDPP_GATE_TOOL`, `PDPP_GATE_FINAL_OUT`); the scratch mode of the page join and of
 the admission (no `V`, `OUTD`, `PAGEJOIN_CACHE`, `PAGEJOIN_CARRIED`, `PAGEJOIN_DEPS`, `PDPP_GATE_TSX`, `JOIN` settings: the deps tree and
@@ -74,14 +80,14 @@ or blank beside any signed path -> refuse.
 
 | Input | Checked in `gate.py` | Rule |
 | --- | --- | --- |
-| path settings, `$HOME` | `official` | V, PLAN, CACHE required, absolute, no whitespace, physical paths; a fixed-path override, or a `$HOME` that is not the passwd entry's, refuses without `PDPP_GATE_TEST_MODE=1` (then `testRun`) |
+| path settings, `$HOME` | `official` | V, PLAN, CACHE required, absolute, no whitespace, physical paths; a fixed-path override, or a `$HOME` that is not the passwd entry's, refuses without `PDPP_GATE_TEST_MODE=1` (then `testRun`). A link anywhere in the path of a fixed anchor (signed folder, public key, signed-at, noise-floor list, the two repos, deps tree) refuses, test mode or not: a symlinked dotfiles layout must be unlinked or run as a test. The kit checkout (`PSR`) is the one that holds the real gate folder, however the gate was started |
 | run name `...-MMDDHHMM` | `_counted`, `_run_start` | real calendar date; the year is the one that puts the start minute within 2 h before the first shard's start |
-| `RUN.nshards` | `_shard_ids` | one integer >= 1; exact set s0..sN-1; extra `RUN-sK` dir refuses; s99 only beside `RUN.oneHourSlot`; N > 99 with a slot refuses |
+| `RUN.nshards` | `_shard_ids` | one integer >= 1; exact set s0..sN-1; extra `RUN-sK` dir refuses (also a leading-zero spelling such as `RUN-s01`); s99 only beside `RUN.oneHourSlot`; N > 99 with a slot refuses |
 | shard dirs | `_check_shard` | real dir (s99: a link into V to a real pack dir); a missing or void shard refuses |
-| `measure.json` | `_check_shard` | `void` is false; product equals `product.txt`, which is one line and a full match of the product format; group equals the plan file (sorted lists); `startedAt` within 2 h and `finishedAt` within 6 h of the run start; parsed UTC stamps only |
-| `results.json`, `assessment.json` | `_bound` | group, kit head, case windows, file mtimes not before the measure start; assessment cases a subset of results cases, and at least one case ran |
+| `measure.json` | `_check_shard` | `void` is false; product equals `product.txt`, which is one line and a full match of the product format, and a kit or suite it names is the one `measure.json` records; group equals the plan file (sorted lists); `startedAt` within 2 h and `finishedAt` within 6 h of the run start; parsed UTC stamps only |
+| `results.json`, `assessment.json` | `_bound` | group, kit head, case windows (a case ends no earlier than it starts), file mtimes not before the measure start; assessment cases a subset of results cases, and at least one case ran |
 | suite, kit, product, subject across s0..sN-1 | `_counted` | equal |
-| carried pack (s99) | `_check_carried` | same product and subject as the run; not one of the run's shards; measured within 72 h before the run (the **carry window**) and finished before the run's end window; at the run's suite and kit commits, or at ones whose difference touches no file of `CARRY_FROZEN` (the suite's own carry rule for the one-hour case: the list `longtest-carries.sh` reads, copied into `gate.py`); origin recorded in `carried` |
+| carried pack (s99) | `_check_carried` | same product and subject as the run; not one of the run's shards; started within 72 h before the run and not after it (the **carry window**), and finished before the run's end window; at the run's suite and kit commits, or at ones whose difference (`git diff --no-renames`, so a rename counts under both names) touches no file of `CARRY_FROZEN` (the suite's own carry rule for the one-hour case: the list `longtest-carries.sh` reads, copied into `gate.py`); origin recorded in `carried` |
 | `subject-pins.json` | `_artifacts`, `_signed` | identical on all shards; kit `subject-pins.mjs --same-subject` exit 0 |
 | `signed-at.txt` | `_signed_at`, `_signed` | one UTC stamp, before the run start minute; no signed file is newer than it (10 s slack) or at or after the run start |
 | signed files | `_signed` | `statements.json`, `trust-root.json`, `subject.json`, and `revocations.json` when present: regular files, JSON, same age rules; the revocations file's presence or absence is in the digest; the tally applies it exactly as the join does |
@@ -90,12 +96,14 @@ or blank beside any signed path -> refuse.
 | `subjectPinDigest` | `_signed` | same 64-hex on every shard; equals the digest of the signed subject |
 | noise-floor list | `_stable` | first line carries whole hex tokens "kit X", "suite X", "PS X" (8 to 40 hex, each a prefix of the head); lists no rule; its hash is in the digest. Read in signed mode only: an unsigned run never counts |
 | kit and suite caches | `verify_cache`, `_check_node_modules` | git tree ids equal the commit's; extra or missing files refuse; `.ok` alone proves nothing; their `node_modules` are exactly the join's links (suite: the two links into the gate's deps tree; kit: the suite link of this run, and the optional types link) |
-| deps tree and tsx loader | `deps_digest` | named by the gate (`DEPS`), a pnpm `node_modules`; its digest is in the answer |
+| deps tree and tsx loader | `deps_digest` | named by the gate (`DEPS`), a pnpm `node_modules`; its digest is in the answer: every installed package's `package.json` (a package folder without one refuses), the link targets of the two `node_modules` folders and of the hoisted `.pnpm/node_modules` (scoped names included: which installed version each name resolves to), and the loader's entry file. About 0.1 s warm on the real tree (1 GB, 16 + 9 + 602 links) before and after the scoped listing |
+| `node_modules` above the caches | `_no_outer_node_modules` | none in the cache folder or any folder above it (node would resolve packages from it) |
+| isolated controls | `isolated-controls.mts` (checks 7), `gate.py --carries` | the control run (its run id stamp, bound by the log digest) started within the carry window before the counted run and not after it; its suite and kit heads (the digest-bound log line and the assessment's `suite.revision`, which must agree) are the counted run's or carry under the same rule as the one-hour pack; without the run's start and heads from the gate no control is admitted |
 | scripts of this folder | `gate_scripts` | every `.py`, `.sh` and `.mts` that is not a test is hashed into the answer |
 | node children | `node-env.sh` | allow-listed environment: PATH, HOME, LANG, TMPDIR, forced dummy values for the target's settings, the four subject variables from `static-rows-env.sh` |
 | PS checkout for static rows | `static-rows-env.sh` | an existing checkout is not a link, is at the PS commit, is clean, and its `packages` tree is the PS tree |
 
-Table test: `conformance/gate/test_gate_table.py`. Command in `README.md`. Last run: gate 291 pass / 0 fail / 5 n/a; suite rows 4 pass /
+Table test: `conformance/gate/test_gate_table.py`. Command in `README.md`. Last run: gate 314 pass / 0 fail / 5 n/a; suite rows 4 pass /
 0 fail; error cells 0. The 4 suite rows that count n/a in that run are closed on the suite side, on `origin/conf/trust-1214`
 (2e7ecbb194), where their test files are (`na-agree-declaration-1212`, `p7-715-4-not-run-reason-1212`); the table was not run against
 that branch.
@@ -125,12 +133,25 @@ Round 3 (read at 1fb25849c). Cell names are the table's row prefixes.
 | P2-B | page binding is mark-only | **fixed**: mark mode checked; public page names the private page's hash; the join fails without `registeredCheck` | "P2-B: ..." (2 tally cells), "consumer: page join, official page carries the gate answer digest, the public page names the private page", source audit "an official join fails when registeredCheck cannot be written" (a source read) |
 | P2-C | unsigned counts; empty assessment; product.txt search | **fixed**: only a signed, non-test run counts; an assessment with no case that ran refuses; `product.txt` is a full match | "P2-C: ..." (5) |
 
+Round 4 (read at be0c23152). The third read's finding numbers; cell names are row prefixes.
+
+| ID | Finding | Result | Cells |
+| --- | --- | --- | --- |
+| R4-1 | carried pack: a rename of a frozen file evades; a pack that started after the run carries | **fixed**: `git diff --no-renames`; a pack that started after the run refuses | "P1-D: carried pack at a kit commit that moved a frozen file (a rename)", "... suite commit that moved a frozen file into harness/ (a rename)", "P1-D: carried pack that started after the run did", "P1-4: gate.py --carries: a kit commit that moved a frozen file" |
+| R4-2 | deps digest ignores scoped link targets, the kit `@types` target, packages without `package.json` | **fixed**: link targets one level into `@scope` folders for both `node_modules` and the hoisted `.pnpm/node_modules`; a package folder without `package.json` refuses | "P1-6: verify ...: a scoped link moved to another installed version (P1-2)", "... a hoisted @types entry moved ...", "P1-C: an installed package folder without package.json" |
+| R4-3 | a link in the path of a trust anchor; the kit checkout follows how the gate was started | **fixed**: a link in a fixed anchor's path refuses; the gate folder is resolved to its real path, so `PSR` is the checkout that holds it | "P1-3: the signed folder / the deps tree / signed-at.txt reached through a link in its path", "P1-3: gate.py reached through a link to its folder judges against the checkout that holds the real folder" |
+| R4-4 | isolated controls have no age or instrument bound | **fixed**: age and heads as for the one-hour pack, supplied by the gate | "P1-4: an isolated control older than the carry window, or run at heads that do not carry, is not admitted (unit tests)", "P1-4: admit-gate.sh hands the control judge the run's start, heads, carry window and gate.py", "P1-4: gate.py --carries: ..." (4) |
+| R4-5 | `pagejoin.sh` refused every real join: `gate.py --heads` printed 6 fields, the join read 7 (the table stub printed 7) | **fixed**: `--heads` prints the deps folder before the test flag; a cell reads the real gate's output with `pagejoin.sh`'s own `read` line | "P2-A: gate.py --heads, read by pagejoin.sh's own read line: DEPS and the test flag land in their variables" |
+| R4-6 | P2s | **fixed**: node resolution above the caches; `product.txt` kit/suite suffix; a case that ends before it starts; `RUN-s01` spelling; page join timeout; the tally names the page hashed before `run.sh` read it | "P2-A: a node_modules folder above the cache folder ...", "... product.txt names another kit than measure.json", "... a case run that ends before it starts", "... a shard folder spelled RUN-s01 ...", source audits "the page join runs its node child under a timeout", "the tally names the page hashed before the admissions check read it" (source reads, not runs) |
+
 ## Known limits (recorded, not fixed)
 
 - P2-D: case-by-case equality of results and assessment against the plan is not checked by the gate (real packs do not map one to one); join and admissions recompute it downstream.
 - P2-E remainder: the deps digest names the installed packages and the loader, not every file of a 1 GB tree; a changed file inside a package that keeps its `package.json` is not seen. The cache is derived data written before the full answer exists; it is verified before every use.
-- P2-F: whitespace is refused in gate paths only; `PATH`, `HOME` and `TMPDIR` are inherited by the node children; `ADMIT_DEBUG`, `ADMIT_SUMMARY`, `ADMIT_MISSIDS` pass through `run.sh`; a git-ignored file in the static-rows checkout is not seen; the tally stamp is the page's full hash but is not searched or compared by any later reader; `isolated-controls.tsv` is a fixed operator file (its content is hashed into the tally header, not signed).
-- The signed-at stamp has no lower bound: a year-old signing with a matching subject digest resolves.
+- R4 (P2-C): `CARRY_FROZEN` is a copy of the lead's frozen list, with no drift check against the suite's own list (that list lives in operator state outside this repository).
+- R4 (P2-F): `PATH`, `HOME` and `TMPDIR` are inherited by the node children, so a stale `node` or `git` on `PATH` is not bound.
+- P2-F: whitespace is refused in gate paths only; `PATH`, `HOME` and `TMPDIR` are inherited by the node children; `ADMIT_DEBUG`, `ADMIT_SUMMARY`, `ADMIT_MISSIDS` pass through `run.sh`; a git-ignored file in the static-rows checkout is not seen; the tally stamp is the page's full hash but is not searched or compared by any later reader; `isolated-controls.tsv` is a fixed operator file (its content is hashed into the tally header, not signed; each row's control is bound by digest, age and heads).
+- The signed-at stamp has no lower bound: a year-old signing with a matching subject digest resolves, and a signed folder without `revocations.json` cannot be told from a stale one. The operator step before step 1 (pull the signing and the revocations fresh) is what closes this; the gate cannot check it.
 - Timestamps are compared in whole seconds (sub-second truncation of case finish times: a case may end under one second outside the measured window).
 - The carry window (72 h) and `CARRY_FROZEN` (a copy of the lead's frozen list, not a read of it) are constants in `gate.py`.
 
