@@ -30,6 +30,7 @@ import type {
 import { connectorOf, mintOwnerToken, writeQuery } from "./vana-ps-owner.ts";
 import { VANA_OPERATOR_SOURCE_ID } from "./vana-ps-operator.ts";
 import { VANA_SEED_SOURCE_ID, VANA_SEED_STREAM } from "./vana-ps-seed-fixtures.ts";
+import { grantIdOfToken, grantThroughAccount, inAccountEntry } from "./vana-account-routes.ts";
 
 type Fetch = typeof fetch;
 type Json = Record<string, unknown>;
@@ -159,10 +160,7 @@ async function issueGrant(
 ): Promise<Granted | null> {
   const base = config.baseUrl.replace(/\/$/u, "");
   const ownerHeaders = { authorization: `Bearer ${owner}`, "content-type": "application/json" };
-  const submitted = await http(`${base}/pdpp/v1/authorize`, {
-    method: "POST",
-    headers: ownerHeaders,
-    body: JSON.stringify({
+  const authorizeBody = {
       client_id: config.clientId,
       redirect_uri: config.redirectUri,
       code_challenge: await s256(PKCE_VERIFIER),
@@ -191,42 +189,60 @@ async function issueGrant(
           ],
         },
       ],
-    }),
-  });
-  const session = object(await submitted.json().catch(() => undefined)).session_id;
-  if (submitted.status !== 201 || typeof session !== "string") {
-    return null;
-  }
-  const reviewed = await http(`${base}/pdpp/v1/authorize/${encodeURIComponent(session)}/review`, {
-    headers: { authorization: `Bearer ${owner}` },
-  });
-  const artifact = object(object(await reviewed.json().catch(() => undefined)).review);
-  if (!reviewed.ok || Object.keys(artifact).length === 0) {
-    return null;
-  }
-  const approved = await http(`${base}/pdpp/v1/authorize/${encodeURIComponent(session)}/approve`, {
+    };
+  let approval: Record<string, unknown>;
+  let tokenResponse: Record<string, unknown>;
+  if (inAccountEntry()) {
+    // Account entry: the app pushes the request to Account, the owner approves on its page, the app redeems the code.
+    const byAccount = await grantThroughAccount(base, http, authorizeBody, PKCE_VERIFIER, "blob read grant");
+    tokenResponse = byAccount.response;
+    approval = { grant_id: byAccount.grantId ?? grantIdOfToken(tokenResponse) };
+  } else {
+  const submitted = await http(`${base}/pdpp/v1/authorize`, {
     method: "POST",
     headers: ownerHeaders,
-    body: JSON.stringify(typeof artifact.review_digest === "string" ? { review_digest: artifact.review_digest } : {}),
+    body: JSON.stringify(authorizeBody),
   });
-  const approval = object(await approved.json().catch(() => undefined));
-  const code = typeof approval.redirect_uri === "string" ? new URL(approval.redirect_uri).searchParams.get("code") : null;
-  if (!(approved.ok && code && typeof approval.grant_id === "string")) {
-    return null;
+    const session = object(await submitted.json().catch(() => undefined)).session_id;
+    if (submitted.status !== 201 || typeof session !== "string") {
+      return null;
+    }
+    const reviewed = await http(`${base}/pdpp/v1/authorize/${encodeURIComponent(session)}/review`, {
+      headers: { authorization: `Bearer ${owner}` },
+    });
+    const artifact = object(object(await reviewed.json().catch(() => undefined)).review);
+    if (!reviewed.ok || Object.keys(artifact).length === 0) {
+      return null;
+    }
+    const approved = await http(`${base}/pdpp/v1/authorize/${encodeURIComponent(session)}/approve`, {
+      method: "POST",
+      headers: ownerHeaders,
+      body: JSON.stringify(typeof artifact.review_digest === "string" ? { review_digest: artifact.review_digest } : {}),
+    });
+    approval = object(await approved.json().catch(() => undefined));
+    const code = typeof approval.redirect_uri === "string" ? new URL(approval.redirect_uri).searchParams.get("code") : null;
+    if (!(approved.ok && code && typeof approval.grant_id === "string")) {
+      return null;
+    }
+    const exchanged = await http(`${base}/pdpp/v1/token`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "authorization_code",
+        code,
+        client_id: config.clientId,
+        redirect_uri: config.redirectUri,
+        code_verifier: PKCE_VERIFIER,
+      }).toString(),
+    });
+    tokenResponse = object(await exchanged.json().catch(() => undefined));
+    if (typeof tokenResponse.access_token !== "string") {
+      return null;
+    }
   }
-  const exchanged = await http(`${base}/pdpp/v1/token`, {
-    method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({
-      grant_type: "authorization_code",
-      code,
-      client_id: config.clientId,
-      redirect_uri: config.redirectUri,
-      code_verifier: PKCE_VERIFIER,
-    }).toString(),
-  });
-  const tokenResponse = object(await exchanged.json().catch(() => undefined));
-  if (typeof tokenResponse.access_token !== "string") {
+  const accessToken = tokenResponse.access_token;
+  const approvedGrantId = approval.grant_id;
+  if (typeof accessToken !== "string" || typeof approvedGrantId !== "string") {
     return null;
   }
   const detail = (Array.isArray(tokenResponse.authorization_details) ? tokenResponse.authorization_details : [])
@@ -235,13 +251,13 @@ async function issueGrant(
   const rawGrant = object(detail?.grant);
   const stream = (Array.isArray(rawGrant.streams) ? rawGrant.streams : []).map(object).find(({ name }) => name === request.stream);
   const handles = strings(stream?.instance_ids);
-  if (rawGrant.grant_id !== approval.grant_id || handles.length !== request.instanceIds.length) {
+  if (rawGrant.grant_id !== approvedGrantId || handles.length !== request.instanceIds.length) {
     return null;
   }
   const introspected = await http(`${base}/pdpp/v1/introspect`, {
     method: "POST",
     headers: { authorization: `Bearer ${owner}`, "content-type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ token: tokenResponse.access_token }).toString(),
+    body: new URLSearchParams({ token: accessToken }).toString(),
   });
   const bindings = object(await introspected.json().catch(() => undefined)).pdpp_instance_bindings;
   const stored = new Map<string, string>();
@@ -259,7 +275,7 @@ async function issueGrant(
     }
     handleOf.set(connection, handle);
   }
-  return { accessToken: tokenResponse.access_token, grantId: approval.grant_id, handleOf, rawGrant, tokenResponse };
+  return { accessToken, grantId: approvedGrantId, handleOf, rawGrant, tokenResponse };
 }
 
 const issued = (granted: Granted): IssuedGrant => ({
