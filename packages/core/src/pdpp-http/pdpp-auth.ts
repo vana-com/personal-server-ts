@@ -63,6 +63,7 @@ import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { readNamedQueryValues } from "./pdpp-auth-query-keys.js";
 import { canonicalJsonBytes } from "../derivatives/e2ee/jcs.js";
 import { sha256Hex } from "../pdpp/crypto.js";
+import { AuthorizationAttemptAlreadyApprovedError } from "../pdpp/auth-state.js";
 import type {
   ClientIdentityResult,
   ClientIdMetadataDocument,
@@ -1841,45 +1842,49 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
     // be retried rather than being stranded as already-decided with nothing
     // durable behind it.
     const attempt = session!.authorization_attempt;
-    // Only the digest-verified final review's consent projection supplies values.
-    // Issued stream names are used solely to verify coverage, never to infer a floor.
-    const observed = issued.consentEvidence.streams ?? [];
-    const approvedNames = new Set(issued.grant.streams.map(({ name }) => name));
-    const observedNames = new Set(observed.map(({ name }) => name));
-    const minimum = observed.flatMap((row) =>
-      approvedNames.has(row.name) && row.required_fields !== undefined
-        ? [{ stream: row.name, requiredFields: [...row.required_fields], window: row.time_window ?? null }]
-        : [],
-    );
-    const completeMinimum = approvedNames.size > 0 &&
-      approvedNames.size === issued.grant.streams.length &&
-      observedNames.size === observed.length && minimum.length === observed.length &&
-      minimum.length === approvedNames.size;
+    // Only the digest-verified final review's consent projection supplies values. The projection keeps only the members a
+    // stream's review carried (issuance.ts reviewedStreams), so a member it lacks is read back as null, "the review
+    // carried none", never inferred from the request, the declaration or the resolver.
+    const observed = new Map((issued.consentEvidence.streams ?? []).map((row) => [row.name, row]));
+    const minimum = issued.grant.streams.map(({ name }) => {
+      const row = observed.get(name);
+      return {
+        stream: name,
+        requiredFields: row?.required_fields === undefined ? null : [...row.required_fields],
+        window: row?.time_window ?? null,
+      };
+    });
     const authorizationApproval = attempt && {
       attempt,
-      // Missing or ambiguous reviewed minimum does not erase the separate exact ingress link.
-      approvedMinimum: completeMinimum ? minimum : null,
+      approvedMinimum: minimum,
     };
     const code = `pdpp_code_${crypto.randomUUID().replace(/-/g, "")}`;
-    deps.store.insertGrantWithAuthCode({
-      grant: issued.grant,
-      subjectId: session!.subject_id,
-      reviewDigest: issued.consentEvidence.review_digest,
-      consentEvidence: issued.consentEvidence,
-      ...(authorizationApproval && { authorizationApproval }),
-      ...(chainRegistration && { chainRegistration }),
-      code,
-      authCode: {
-        grantId: result.grant.grant_id,
-        clientId: result.grant.client.client_id,
-        redirectUri: session!.redirect_uri,
-        // Carried from the authorization request, so redemption can prove the
-        // redeemer is the client that asked (RFC 7636 §4.4).
-        codeChallenge: session!.code_challenge ?? null,
-        codeChallengeMethod: session!.code_challenge_method ?? null,
-        expiresAt: new Date(now().getTime() + 60_000).toISOString(),
-      },
-    });
+    try {
+      deps.store.insertGrantWithAuthCode({
+        grant: issued.grant,
+        subjectId: session!.subject_id,
+        reviewDigest: issued.consentEvidence.review_digest,
+        consentEvidence: issued.consentEvidence,
+        ...(authorizationApproval && { authorizationApproval }),
+        ...(chainRegistration && { chainRegistration }),
+        code,
+        authCode: {
+          grantId: result.grant.grant_id,
+          clientId: result.grant.client.client_id,
+          redirectUri: session!.redirect_uri,
+          // Carried from the authorization request, so redemption can prove the
+          // redeemer is the client that asked (RFC 7636 §4.4).
+          codeChallenge: session!.code_challenge ?? null,
+          codeChallengeMethod: session!.code_challenge_method ?? null,
+          expiresAt: new Date(now().getTime() + 60_000).toISOString(),
+        },
+      });
+    } catch (error) {
+      if (error instanceof AuthorizationAttemptAlreadyApprovedError) {
+        return errorResponse(c, 409, "invalid_request", "this authorization request was already approved");
+      }
+      throw error;
+    }
 
     deps.sessions.setStatus(session!.session_id, "approved");
 

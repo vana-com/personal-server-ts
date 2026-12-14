@@ -20,12 +20,14 @@ import { Hono, type Context } from "hono";
 import pino from "pino";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  AUTHORIZATION_ATTEMPT_RETENTION_MS,
   AuthorizationSessionStore,
   computeS256Challenge,
   openPdppAuthStore,
   PDPP_DATA_ACCESS_TYPE_V02,
   PDPP_GRANT_VERSION_V02,
   PdppTokenService,
+  REVIEW_SESSION_TTL_SECONDS,
   type DeclarationSnapshot,
   type Grant,
   type InstanceInventory,
@@ -382,7 +384,7 @@ describe("the owner's narrowing survives the wire", () => {
 });
 
 describe("the narrowed grant reaches the client", () => {
-  it("links exact ingress after session expiry without inferring an unavailable approved minimum", async () => {
+  it("links exact ingress after session expiry and reads back only what the final review carried", async () => {
     const body = v02Body();
     const narrowing =
       "?field[transactions]=date&field[transactions]=amount" +
@@ -431,7 +433,8 @@ describe("the narrowed grant reaches the client", () => {
     expect(rendered?.required_fields).toBeUndefined();
     expect(linked).toMatchObject({
       reviewDigest: original.reviewed.review_digest,
-      approvedMinimum: null,
+      // The review carried a window and no required-field list; the list reads back as null, never inferred.
+      approvedMinimum: [{ stream: "transactions", requiredFields: null, window: Q4 }],
       evidence: { streams: [{ name: "transactions", time_window: Q4 }] },
     });
     expect(linked).not.toHaveProperty("attemptId");
@@ -479,6 +482,43 @@ describe("the narrowed grant reaches the client", () => {
     expect(lookup.status).toBe(404);
   });
 
+
+  it("keeps the ingress link through a snapshot and restore of the pending session", async () => {
+    const opened = await review();
+    expect(opened.response.status).toBe(200);
+    const before = sessions.get(opened.sessionId)?.authorization_attempt;
+    expect(before?.requestDigest).toMatch(/^[0-9a-f]{64}$/u);
+    const restored = new AuthorizationSessionStore(JSON.parse(JSON.stringify(sessions.snapshot(new Date()))));
+    expect(restored.get(opened.sessionId)?.authorization_attempt).toEqual(before);
+  });
+
+  it("refuses a second approval of one attempt whole instead of backing two grants with it", async () => {
+    const opened = await review();
+    const reviewed = await opened.response.json() as { review: { review_digest: string } };
+    const approve = () => post(
+      `/pdpp/v1/authorize/${opened.sessionId}/approve`,
+      { review_digest: reviewed.review.review_digest },
+      ownerAuth(opened.ownerToken),
+    );
+    const first = await approve();
+    expect(first.status).toBe(200);
+    // The crash window: the grant committed but the session never left "pending".
+    const session = sessions.get(opened.sessionId);
+    if (!session) throw new Error("fixture needs its session");
+    session.status = "pending";
+    const second = await approve();
+    expect(second.status).toBe(409);
+    const consent = await app.request(
+      `/pdpp/v1/owner/grants/consent?request_digest=${session.authorization_attempt?.requestDigest}`,
+      { headers: ownerAuth(opened.ownerToken) },
+    );
+    expect(consent.status).toBe(200);
+    expect(await consent.json()).not.toHaveProperty("ambiguous");
+  });
+
+  it("holds an unbound attempt longer than any pending session lives", () => {
+    expect(AUTHORIZATION_ATTEMPT_RETENTION_MS).toBeGreaterThan(REVIEW_SESSION_TTL_SECONDS * 1000 * 100);
+  });
 
   it("issues and returns the complete narrowed grant", async () => {
     const narrowing =

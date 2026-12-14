@@ -539,6 +539,20 @@ export interface AuthCodeRecord {
   expiresAt: string;
 }
 
+/** The attempt that led to this approval already led to another grant; the whole approval is refused. */
+export class AuthorizationAttemptAlreadyApprovedError extends Error {
+  constructor() {
+    super("This authorization request was already approved");
+    this.name = "AuthorizationAttemptAlreadyApprovedError";
+  }
+}
+
+/**
+ * An unbound attempt is kept this long after it was received. A pending session lives REVIEW_SESSION_TTL_SECONDS (ten
+ * minutes, approval.ts), so an attempt past this age belongs to a session that can no longer be approved.
+ */
+export const AUTHORIZATION_ATTEMPT_RETENTION_MS = 24 * 60 * 60 * 1000;
+
 /** Internal Personal Server receipt. The instance ceiling is from ingress, never the client. */
 export interface AuthorizationAttemptLink {
   readonly attemptId: string;
@@ -548,7 +562,8 @@ export interface AuthorizationAttemptLink {
 
 export interface ApprovedMinimumStream {
   stream: string;
-  requiredFields: string[];
+  /** What the owner's final review showed as required, or null when that review carried no such list. */
+  requiredFields: string[] | null;
   /** The exact selected window on the approved review, not an unbound request minimum. */
   window: { type?: "date" | "date-time"; since?: string; until?: string } | null;
 }
@@ -559,7 +574,6 @@ interface RequestApprovalLink {
   approvedMinimum: ApprovedMinimumStream[] | null;
 }
 
-const AUTHORIZATION_ATTEMPT_TTL_MS = 24 * 60 * 60 * 1000;
 const AUTHORIZATION_DIGEST = /^[0-9a-f]{64}$/u;
 
 function authorizationAttemptScope(
@@ -583,8 +597,8 @@ function parseApprovedMinimum(text: string): ApprovedMinimumStream[] | null {
     for (const value of parsed as readonly unknown[]) {
       if (!value || typeof value !== "object" || Array.isArray(value)) return null;
       const { stream, requiredFields, window } = value as Record<string, unknown>;
-      if (typeof stream !== "string" || !Array.isArray(requiredFields) ||
-          !requiredFields.every((field): field is string => typeof field === "string")) return null;
+      if (typeof stream !== "string" || !(requiredFields === null || (Array.isArray(requiredFields) &&
+          requiredFields.every((field): field is string => typeof field === "string")))) return null;
       if (window === null) {
         rows.push({ stream, requiredFields, window });
         continue;
@@ -1319,7 +1333,7 @@ export class PdppAuthStore {
     const { attempt, subjectId, sourceId, receivedAt } = input;
     const scope = authorizationAttemptScope(subjectId, sourceId, attempt.instanceIds);
     const at = receivedAt.toISOString();
-    const cutoff = new Date(receivedAt.getTime() - AUTHORIZATION_ATTEMPT_TTL_MS).toISOString();
+    const cutoff = new Date(receivedAt.getTime() - AUTHORIZATION_ATTEMPT_RETENTION_MS).toISOString();
     if (!AUTHORIZATION_DIGEST.test(attempt.requestDigest)) throw new Error("Invalid authorization request digest");
     const write = () => {
       this.db.prepare(
@@ -1439,6 +1453,12 @@ export class PdppAuthStore {
         ).get(attempt.attemptId, scope, attempt.requestDigest);
         if (!exact || !AUTHORIZATION_DIGEST.test(input.reviewDigest)) {
           throw new Error("Authorization approval has no matching ingress and review");
+        }
+        // One attempt backs at most one approved grant. A second approval of the same attempt (a retry after the first
+        // insert committed but the session was not marked) is refused whole, never a second grant that reads as one.
+        if (this.db.prepare("SELECT 1 FROM pdpp_grants WHERE attempt_id = ? AND grant_id <> ?")
+          .get(attempt.attemptId, input.grant.grant_id)) {
+          throw new AuthorizationAttemptAlreadyApprovedError();
         }
         this.db.prepare(
           `UPDATE pdpp_grants SET attempt_id = ?, request_digest = ?, approved_minimum = ? WHERE grant_id = ?`,
