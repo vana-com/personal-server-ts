@@ -13,7 +13,7 @@
 // A control the page does not offer is reported as not offered (stop.control). Nothing here invents a control.
 
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -384,6 +384,17 @@ export function shouldApproveAgain(state: { decision: string; errorCode: string;
   return state.decision === "approve" && state.errorCode === "stale_review" && !state.approveSent && !state.retried;
 }
 const CONTEXTS_OPEN_AT_MOST = 24;
+
+/** One line per timed step beside the run's page captures, so a report can say what an opening through the page costs. */
+function noteTiming(step: string, ms: number): void {
+  const dir = process.env.PDPP_VANA_PAGE_DIR;
+  if (!dir) return;
+  try {
+    appendFileSync(join(dir, "page-times.jsonl"), `${JSON.stringify({ at: new Date().toISOString(), step, ms })}\n`);
+  } catch {
+    // A timing line is never worth a request.
+  }
+}
 
 /** Where an app's `redirect_uri` is, without its query, for matching the page's final navigation. */
 function bare(url: string): string {
@@ -811,6 +822,7 @@ export class OwnerPage {
     lockedIsOutcome: boolean,
     routeWhenNotOffered: boolean
   ): Promise<PageOutcome> {
+    const startedAt = Date.now();
     try {
       await this.#config.select?.();
       this.#browser ??= this.#start();
@@ -834,6 +846,7 @@ export class OwnerPage {
       if (outcome.kind === "review") {
         this.#reviews.set(parameters, outcome.review);
       }
+      noteTiming("open", Date.now() - startedAt);
       return outcome;
     } catch (error) {
       if (error instanceof CaseStop) {

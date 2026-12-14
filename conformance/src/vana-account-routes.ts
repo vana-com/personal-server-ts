@@ -6,6 +6,7 @@
 // Account's page, the page posts to the Personal Server, and the app redeems the code at the token endpoint
 // (vana-account-grant.ts). A step that has no page for its server stops as "not run" with the reason; it never opens the
 // owner's session with its own POST (vana-kit-session-ledger.ts blocks that call in Account entry).
+import { appendFileSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { ProductAnswer, stop } from "@pdpp/conformance-suite";
@@ -65,10 +66,19 @@ export async function grantThroughAccount(
       `Vana Account's owner page in front of ${originOf(baseUrl)} (${step}); the kit does not open the owner's session itself in Account entry`
     );
   }
+  const startedAt = Date.now();
   const outcome = await accountGrant(
     { page, http, tokenEndpoint: `${baseUrl.replace(/\/$/u, "")}/pdpp/v1/token` },
     { server: baseUrl, parameters, verifier }
   );
+  const dir = process.env.PDPP_VANA_PAGE_DIR;
+  if (dir) {
+    try {
+      appendFileSync(join(dir, "page-times.jsonl"), `${JSON.stringify({ at: new Date().toISOString(), step: "grant", ms: Date.now() - startedAt })}\n`);
+    } catch {
+      // A timing line is never worth a request.
+    }
+  }
   switch (outcome.kind) {
     case "granted": {
       const body = outcome.token?.body ?? {};
