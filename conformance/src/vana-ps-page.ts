@@ -124,9 +124,10 @@ export interface PageDecisionReply {
 }
 
 /** Name the product route that answered an owner-decision request: who served it, the method and the path, with the session left out. */
-export function decisionRouteLabel(method: string, rawUrl: string, accountOrigin: string): string {
+export function decisionRouteLabel(method: string, rawUrl: string): string {
   const url = new URL(rawUrl);
-  const who = url.origin === new URL(accountOrigin).origin ? "Account" : "Personal Server";
+  // Account serves its routes under /api/ (the browser may name its host localhost); the Personal Server's are /pdpp/v1/.
+  const who = url.pathname.startsWith("/api/") ? "Account" : "Personal Server";
   const last = url.pathname.split("/").pop() ?? "";
   const what = last === "approve" ? "approval" : last === "deny" ? "denial" : `${last} step`;
   return `${who} owner ${what} (${method} ${url.pathname.replace(/\/(api\/pdpp-consent|pdpp\/v1\/authorize)\/[^/]+\//u, "/$1/{session}/")})`;
@@ -1163,7 +1164,7 @@ export class OwnerPage {
           decisionPage = response.request();
           decisionAnswer = { body, request: requestOf(response), status: response.status() };
           decidedReply = {
-            source: decisionRouteLabel(response.request().method(), response.url(), accountOrigin),
+            source: decisionRouteLabel(response.request().method(), response.url()),
             status: response.status(),
             body,
             ...(response.headers()["content-type"] === undefined ? {} : { contentType: response.headers()["content-type"] as string }),
@@ -1171,7 +1172,7 @@ export class OwnerPage {
         });
         decidedRead = reading;
       }
-      if (response.request().method() === "POST" && url.origin === accountOrigin && url.pathname === "/api/pdpp/par/complete") {
+      if (response.request().method() === "POST" && (url.origin === accountOrigin || url.origin === pageOrigin) && url.pathname === "/api/pdpp/par/complete") {
         // Account ends a pushed request after the owner's decisions: its answer names the app's final redirect (with the
         // state and the handoff the app checks), so it is the reply the app's callback rests on.
         decidedRead = response.text().then((body) => {
@@ -1193,7 +1194,7 @@ export class OwnerPage {
         // The page calls the Personal Server directly and it accepted the decision: that answer is the one the owner's step rests on.
         decidedRead = response.text().then((body) => {
           decidedReply = {
-            source: decisionRouteLabel(response.request().method(), response.url(), accountOrigin),
+            source: decisionRouteLabel(response.request().method(), response.url()),
             status: response.status(),
             body,
             ...(response.headers()["content-type"] === undefined ? {} : { contentType: response.headers()["content-type"] as string }),

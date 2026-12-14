@@ -1381,7 +1381,7 @@ function ownerReviewOrReturn(
           // The page showed the product's error: the evidence is that reply, named by the route that gave it.
           return config.account && decided.request
             ? keepOwnerDecisionReply(answer, {
-                source: decisionRouteLabel(decided.request.method, decided.request.url, config.account.origin),
+                source: decisionRouteLabel(decided.request.method, decided.request.url),
                 status: decided.status,
                 body: decided.body,
                 contentType: "application/json",

@@ -42,13 +42,12 @@ it("hands a refusal or a reply with no redirect on unchanged", async () => {
 });
 
 it("names the route that answered a decision, never the session", () => {
-  const account = "https://account.example";
   assert.equal(
-    decisionRouteLabel("POST", `${account}/api/pdpp-consent/sess_123/deny`, account),
+    decisionRouteLabel("POST", "http://localhost:3184/api/pdpp-consent/sess_123/deny"),
     "Account owner denial (POST /api/pdpp-consent/{session}/deny)"
   );
   assert.equal(
-    decisionRouteLabel("POST", "https://ps.example/pdpp/v1/authorize/sess_123/approve", account),
+    decisionRouteLabel("POST", "https://ps.example/pdpp/v1/authorize/sess_123/approve"),
     "Personal Server owner approval (POST /pdpp/v1/authorize/{session}/approve)"
   );
 });
