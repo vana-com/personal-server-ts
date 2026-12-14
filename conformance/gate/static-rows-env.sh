@@ -3,7 +3,7 @@
 # this file decides nothing about signed statements; it only exports what the gate accepted.
 # Exports PDPP_VANA_TARGET_PACKAGES_TREE and PDPP_VANA_STATIC_ROWS_HOLD as scripts/vana-target.sh exports them to each shard,
 # so the kit's static "does not apply" rows (vana-ps-inapplicable.ts vanaInapplicableFor) and the adapter's declarations
-# read the same in the page join (pagejoin.sh) and the admissions check (endgame/admit/run.sh) as in the shards. With
+# read the same in the page join (pagejoin.sh) and the admissions check (run.sh in this folder) as in the shards. With
 # SIGNED_DIR and SUBJECT_PINS also PDPP_VANA_SUBJECT and PDPP_VANA_SUBJECT_PINS (kit run.sh:149-160 sets them in each shard).
 # Returns non-zero, with all four unset, on any failure: a bad argument, a missing build, or repin-static-rows exiting
 # non-zero or not printing the HOLDING line for PS_TREE.
@@ -17,9 +17,12 @@ if [[ -n ${SIGNED_DIR:-} ]] && ! [[ $SIGNED_DIR == /* && ${SUBJECT_PINS:-} == /*
   echo "static rows: REFUSED: SIGNED_DIR needs an absolute SUBJECT_PINS from the gate" >&2; return 76
 fi
 PSD=$CACHE/ps-${PS_COMMIT:0:12}
-[[ -d $PSD ]] || git -C "$PSR" worktree add -q --detach "$PSD" "$PS_COMMIT" || return 72
+[[ -d $PSD ]] || { git -C "$PSR" worktree prune; git -C "$PSR" worktree add -q --detach "$PSD" "$PS_COMMIT"; } || return 72
+[[ ! -L $PSD && "$(git -C "$PSD" rev-parse HEAD)" == "$PS_COMMIT" && -z "$(git -C "$PSD" status --porcelain 2>/dev/null)" ]] || { echo "static rows: $PSD is a link, not commit $PS_COMMIT, or not clean" >&2; return 73; }
 [[ "$(git -C "$PSD" rev-parse HEAD:packages)" == "$PS_TREE" ]] || { echo "static rows: $PSD is not packages tree $PS_TREE" >&2; return 73; }
-if ! HOLD_OUT=$(cd / && node "$KD/conformance/scripts/repin-static-rows.mjs" --repo "$PSD" --tree "$PS_TREE" --module "$KD/conformance/src/vana-ps-inapplicable.ts" --holding); then
+source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/node-env.sh"
+gate_node_env   # the caller is in the kit conformance folder: the target's dummy settings are the child's whole environment
+if ! HOLD_OUT=$(cd / && env -i "${NODE_ENV[@]}" node "$KD/conformance/scripts/repin-static-rows.mjs" --repo "$PSD" --tree "$PS_TREE" --module "$KD/conformance/src/vana-ps-inapplicable.ts" --holding); then
   echo "static rows: REFUSED: repin-static-rows.mjs exited non-zero" >&2; return 74
 fi
 STATIC_HOLD=$(printf '%s\n' "$HOLD_OUT" | sed -n 's/^HOLDING //p' | tail -n 1)

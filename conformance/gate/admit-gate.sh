@@ -4,7 +4,7 @@
 #    inherited non-empty ADMIT_STATEMENTS_DIR refuses (10): the statements dir comes only from gate.py.
 #  - SR under the official V (gate.py OFFICIAL V): the run is RUN of V/RUN-sN. gate.py RUN --env must accept it (else 11);
 #    SR's shard must be one of the shards it accepted (12) and KD/conformance its kit (13). ADMIT_SHARDS is the gate's
-#    exact shard list; ADMIT_STATEMENTS_DIR is the gate's signed dir (signed mode only); static-rows-env.sh gets the gate's
+#    exact shard list (JSON); ADMIT_STATEMENTS_DIR is the gate's signed dir (signed mode only); static-rows-env.sh gets the gate's
 #    PS commit, tree, signed dir and pins.
 #  - SR anywhere else (scratch): no statements dir, no shard list (no isolated control admits), static rows from the
 #    shard's product.txt when it has one.
@@ -27,9 +27,12 @@ if [[ $SHARD != "$SR" && $(dirname -- "$(realpath -s -m -- "$SHARD")") == "$OFFI
   RUN=$(basename -- "$SHARD"); RUN=${RUN%-s[0-9]*}
   GATE_ENV=$(python3 "$GATE" "$RUN" --env) || { echo "admit-gate: REFUSED: gate.py refused $RUN" >&2; return 11; }
   eval "$GATE_ENV"
-  [[ " $GATE_SHARDS " == *" $SHARD "* ]] || { echo "admit-gate: REFUSED: $SHARD is not a shard gate.py accepted for $RUN" >&2; return 12; }
+  [[ -z $GATE_TEST ]] || { echo "admit-gate: REFUSED: the gate answered a test run (PDPP_GATE_TEST_MODE); nothing is counted" >&2; return 15; }
+  # a caller that already holds a gate answer (admit_write.py) names its digest: this run must be judged the same way now
+  [[ -z ${PDPP_GATE_EXPECT_DIGEST:-} || $GATE_DIGEST == "$PDPP_GATE_EXPECT_DIGEST" ]] || { echo "admit-gate: REFUSED: the gate answer for $RUN changed since the caller's" >&2; return 15; }
+  python3 -I -c 'import json,sys; sys.exit(0 if sys.argv[2] in json.loads(sys.argv[1]) else 1)' "$GATE_SHARDS_JSON" "$SHARD" || { echo "admit-gate: REFUSED: $SHARD is not a shard gate.py accepted for $RUN" >&2; return 12; }
   [[ $(realpath -m -- "$KD/conformance") == "$GATE_KIT_CONFORMANCE" ]] || { echo "admit-gate: REFUSED: $KD is not the kit of $RUN ($GATE_KIT_CONFORMANCE)" >&2; return 13; }
-  export ADMIT_SHARDS=$GATE_SHARDS
+  export ADMIT_SHARDS=$GATE_SHARDS_JSON   # the counted shard list as JSON (paths hold no whitespace: gate.py refuses them)
   [[ -n $GATE_SIGNED_DIR ]] && export ADMIT_STATEMENTS_DIR=$GATE_SIGNED_DIR
   PS_COMMIT=$GATE_PS_COMMIT PS_TREE=$GATE_PS_TREE SIGNED_DIR=$GATE_SIGNED_DIR SUBJECT_PINS=$GATE_SUBJECT_PINS \
     source "$GATE_DIR/static-rows-env.sh" || return 8

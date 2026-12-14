@@ -100,10 +100,10 @@ if (process.env.ADMIT_SUMMARY) {
   { const m = new Set(miss); const p = new Set([...pend].filter((x) => !m.has(x))); miss.length = 0; miss.push(...m); pend.length = 0; pend.push(...p); }
   // n-controls2 12-12 (lead item 7): a rule an isolated control passed, on the counted run's product pins and with no
   // observed fail or error here, leaves the missing list (isolated-controls.mts; rows only from lead/isolated-controls.tsv).
-  const { isolatedControls } = await import(new URL("./isolated-controls.mts", import.meta.url).href);
+  const { isolatedControls, parseShardList } = await import(new URL("./isolated-controls.mts", import.meta.url).href);
   // gate method 06:01Z (H7a): the counted shards are exactly the list gate.py accepted (admit-gate.sh exports ADMIT_SHARDS);
   // without it no control is admitted.
-  const shardDirs = (process.env.ADMIT_SHARDS ?? "").split(" ").filter(Boolean);
+  const shardDirs = parseShardList(process.env.ADMIT_SHARDS);
   const controls = isolatedControls(shardDirs, report, new Set(miss));
   for (const c of controls) console.log(`ISOLATED ${c.rule} ${c.admitted ? "admitted" : "refused"}: ${c.reason}`);
   const isolated = controls.filter((c) => c.admitted).map((c) => c.rule);

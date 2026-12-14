@@ -203,6 +203,16 @@ export function judgeControl(row: ControlRow, inputs: ControlInputs): ControlVer
   };
 }
 
+/** The counted shard list admit-gate.sh hands over (ADMIT_SHARDS): a JSON array of strings, else no shards (no control is admitted). */
+export function parseShardList(raw: string | undefined): string[] {
+  try {
+    const list: unknown = JSON.parse(raw ?? "[]");
+    return Array.isArray(list) && list.every((x) => typeof x === "string") ? (list as string[]) : [];
+  } catch {
+    return [];
+  }
+}
+
 /** Every row's verdict; the file is optional (no file, no controls). shardDirs: the counted shards gate.py accepted. */
 export function isolatedControls(
   shardDirs: readonly string[],

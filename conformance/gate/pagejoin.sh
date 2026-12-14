@@ -4,7 +4,7 @@
 # code at the suite and kit commits the run recorded (measure.json). Writes $V/<run>.page.json (public assessment),
 # <run>.page.json.private.json, <run>.page.json.unrun-family.json and one line to <run>.page.txt:
 #   <run> page: pass N, warning N, fail N, inconclusive N, not run N, error N of N records; unrun family cases N; packs N
-# On the official path the shards and the signed statements dir are the ones gate.py (endgame/admit/gate.py) names, and a
+# On the official path the shards and the signed statements dir are the ones gate.py (gate.py in this folder) names, and a
 # gate refusal stops the join. With a signed dir the suite's own screening is applied to the joined assessment, as
 # `--statements --trust-root --subject` does in a run; no outcome changes. The page records suite.revision (the commit the
 # shards ran) and suite.dirty (true when any shard ran a suite patch).
@@ -16,8 +16,10 @@ n=${1:?usage: pagejoin.sh <run-name>}
 # refusal stops the join (exit 75) before anything is read. A scratch join (V or OUTD elsewhere) reads no signed dir.
 [[ $# -eq 1 ]] || { echo "pagejoin: REFUSED: the page join takes no statements dir; gate.py names it" >&2; exit 74; }
 # The folders are parameters. PDPP_GATE_V (the official run folder) and PDPP_GATE_CACHE have no default; unset refuses.
-# JOIN (the join program, join-group-packs.mts of the suite checkout) has none either. PDPP_GATE_PDPP (suite repo) defaults
-# to ~/code/pdpp, PAGEJOIN_DEPS (node_modules of the suite) to the operator's durable clone under ~/.local/state.
+# The join program is this folder's join-group-packs.mts (not a setting). PDPP_GATE_PDPP (suite repo) defaults to ~/code/pdpp,
+# PAGEJOIN_DEPS (node_modules of the suite) to the operator's durable clone under ~/.local/state.
+# Every page this script writes says what it is: an official join carries the digest of the gate's answer
+# (gateAnswer.digest); a scratch join carries gateAnswer.scratch = true. No official consumer counts any other page.
 GATE_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 GATE=$GATE_DIR/gate.py
 [[ -n ${PDPP_GATE_V:-} && $PDPP_GATE_V == /* && -n ${PDPP_GATE_CACHE:-} && $PDPP_GATE_CACHE == /* ]] || { echo "pagejoin: REFUSED: PDPP_GATE_V and PDPP_GATE_CACHE (absolute) are required" >&2; exit 74; }
@@ -27,7 +29,7 @@ V=${V:-$OFFICIAL_V}
 PSR=${PDPP_GATE_PSR:-$(cd -- "$GATE_DIR/../.." && pwd)}
 PDPP=${PDPP_GATE_PDPP:-$HOME/code/pdpp}
 CACHE=${PAGEJOIN_CACHE:-$OFFICIAL_CACHE}
-JOIN=${JOIN:?pagejoin: REFUSED: JOIN (the join program) is required}
+JOIN=$GATE_DIR/join-group-packs.mts
 DEPS=${PAGEJOIN_DEPS:-$HOME/.local/state/pdpp-conformance/pagejoin-deps}   # node_modules of the suite (pnpm store): a durable hardlink clone, not a prunable worktree
 TSX=$(readlink -f "$DEPS/node_modules/tsx")
 OD=${OUTD:-$V}; OUT=$OD/$n.page.json
@@ -39,6 +41,7 @@ if [[ $(realpath -m "$V") == "$OFFICIAL_V" || $(realpath -m "$OD") == "$OFFICIAL
   # the gate's exit status is read from the command itself, never through a process substitution (whose status is lost)
   HEADS=$(python3 "$GATE" "$n" --heads) || { echo "pagejoin: REFUSED by gate.py (heads)" >&2; exit 75; }
   read -r SUITE_SHA KIT_SHA <<< "$HEADS"
+  GATE_MARK=
   [[ -n ${KIT_SHA:-} ]] || { echo "pagejoin: REFUSED by gate.py (heads): no heads printed" >&2; exit 75; }
 else
   OFFICIAL=
@@ -68,14 +71,16 @@ PY
 fi
 mkdir -p "$CACHE"
 SD=$CACHE/suite-${SUITE_SHA:0:12}; KD=$CACHE/kit-${KIT_SHA:0:12}
-if [[ ! -e $SD/.ok ]]; then
+# a cache is derived from a commit: it is used only when its git tree matches that commit (official), else rebuilt; never on a marker alone
+cache_ok() { [[ -e $2/.ok ]] && { [[ -z $OFFICIAL ]] || python3 "$GATE" --verify-cache "$1" "$3" 2>/dev/null; }; }
+if ! cache_ok suite "$SD" "$SUITE_SHA"; then
   rm -rf "$SD.tmp"; mkdir -p "$SD.tmp"
   git -C $PDPP archive "$SUITE_SHA" packages/conformance-suite packages/reference-contract packages/list-envelope package.json pnpm-lock.yaml | tar -x -C "$SD.tmp" || exit 67
   ln -s "$(readlink -f $DEPS/packages/conformance-suite/node_modules)" "$SD.tmp/packages/conformance-suite/node_modules"
   ln -s "$(readlink -f $DEPS/node_modules)" "$SD.tmp/node_modules"
   touch "$SD.tmp/.ok"; rm -rf "$SD"; mv "$SD.tmp" "$SD"
 fi
-if [[ ! -e $KD/.ok ]]; then
+if ! cache_ok kit "$KD" "$KIT_SHA"; then
   rm -rf "$KD.tmp"; mkdir -p "$KD.tmp"
   git -C $PSR archive "$KIT_SHA" conformance | tar -x -C "$KD.tmp" || exit 68
   mkdir -p "$KD.tmp/conformance/node_modules/@pdpp"
@@ -83,19 +88,22 @@ if [[ ! -e $KD/.ok ]]; then
   ln -s "$(readlink -f $DEPS/node_modules)/.pnpm/node_modules/@types" "$KD.tmp/conformance/node_modules/@types" 2>/dev/null || true
   touch "$KD.tmp/.ok"; rm -rf "$KD"; mv "$KD.tmp" "$KD"
 fi
+if [[ -n $OFFICIAL ]]; then
+  python3 "$GATE" --verify-cache suite "$SUITE_SHA" && python3 "$GATE" --verify-cache kit "$KIT_SHA" || { echo "pagejoin: REFUSED: a cache does not match its commit" >&2; exit 67; }
+fi
 # the kit's @pdpp/conformance-suite link must be this run's suite (the kit cache may predate a suite checkout)
 [[ "$(readlink $KD/conformance/node_modules/@pdpp/conformance-suite)" == "$SD/packages/conformance-suite" ]] || { rm -f "$KD/conformance/node_modules/@pdpp/conformance-suite"; ln -s "$SD/packages/conformance-suite" "$KD/conformance/node_modules/@pdpp/conformance-suite"; }
 cd "$KD/conformance" || exit 69
-# The adapter is built only for its declarations; no server runs, so the live values (urls, tokens, ids) are dummies.
-for v in $(grep -o '\${[A-Z][A-Z0-9_]*}' vana-personal-server.target.json | tr -d '${}' | sort -u); do
-  d=1; [[ $v == *URL* || $v == *TUNNEL* ]] && d=http://127.0.0.1:1
-  [[ -n "${!v:-}" ]] || export "$v=$d"
-done
 if [[ -n $OFFICIAL ]]; then
   GATE_ENV=$(python3 "$GATE" "$n" --env) || { echo "pagejoin: REFUSED by gate.py; nothing joined" >&2; exit 75; }
   eval "$GATE_ENV"
+  [[ -z $GATE_TEST ]] || { echo "pagejoin: REFUSED: the gate answered a test run (PDPP_GATE_TEST_MODE); nothing is counted" >&2; exit 75; }
   [[ $GATE_SUITE == "$SUITE_SHA" && $GATE_KIT == "$KIT_SHA" && $GATE_KIT_CONFORMANCE == "$KD/conformance" ]] || { echo "pagejoin: REFUSED: the gate's heads changed between calls" >&2; exit 75; }
-  read -r -a dirs <<< "$GATE_SHARDS"
+  mapfile -t dirs < <(python3 -I -c 'import json,sys; print("\n".join(json.loads(sys.argv[1])))' "$GATE_SHARDS_JSON")
+  [[ ${#dirs[@]} -gt 0 ]] || { echo "pagejoin: REFUSED: the gate named no shards" >&2; exit 75; }
+  PAGEJOIN_CARRIED=''; for d in "${dirs[@]}"; do [[ $d == *-s99 ]] && PAGEJOIN_CARRIED=$d; done
+  export PAGEJOIN_CARRIED
+  GATE_MARK=$(python3 -I -c 'import json,sys; print(json.dumps({"scratch": False, "run": sys.argv[1], "digest": sys.argv[2], "mode": sys.argv[3]}))' "$n" "$GATE_DIGEST" "$GATE_MODE")
   STATEMENTS_DIR=$GATE_SIGNED_DIR
   PS_COMMIT=$GATE_PS_COMMIT PS_TREE=$GATE_PS_TREE SIGNED_DIR=$GATE_SIGNED_DIR SUBJECT_PINS=$GATE_SUBJECT_PINS source "$GATE_DIR/static-rows-env.sh" || exit $?
 else
@@ -113,17 +121,26 @@ print(*seen.pop())
 PY
 ) || exit 71
   PS_COMMIT=$PS_COMMIT PS_TREE=$PS_TREE SIGNED_DIR= SUBJECT_PINS= source "$GATE_DIR/static-rows-env.sh" || exit $?
+  GATE_MARK='{"scratch": true}'
 fi
+source "$GATE_DIR/node-env.sh"
+gate_node_env "JOIN_SUITE_REVISION=$SUITE_SHA" "JOIN_STATEMENTS_DIR=$STATEMENTS_DIR" "PDPP_VANA_CONFIG=$KD/conformance/vana-personal-server.target.json"
+[[ -z $OFFICIAL ]] || python3 "$GATE" "$n" --verify "$GATE_DIGEST" || { echo "pagejoin: REFUSED: the gate answer changed before the join read" >&2; exit 75; }
 SUITE_DIRTY=$(python3 - "${dirs[@]}" <<'PY'
 import json, sys
 print('true' if any(json.load(open(d + '/measure.json'))['suite'].get('patchSha256') is not None for d in sys.argv[1:]) else 'false')
 PY
 ) || exit 66
-JOIN_SUITE_REVISION=$SUITE_SHA JOIN_SUITE_DIRTY=$SUITE_DIRTY JOIN_STATEMENTS_DIR=$STATEMENTS_DIR PDPP_VANA_CONFIG=$KD/conformance/vana-personal-server.target.json node --import "file://$TSX/dist/esm/index.mjs" "$JOIN" "$SD/packages/conformance-suite/src" "$KD/conformance/src/vana-personal-server.ts" "$OUT" "${dirs[@]}" 2> "$OD/$n.page.err" || { echo "pagejoin: join failed, see $OD/$n.page.err" >&2; exit 70; }
+env -i "${NODE_ENV[@]}" "JOIN_SUITE_DIRTY=$SUITE_DIRTY" node --import "file://$TSX/dist/esm/index.mjs" "$JOIN" "$SD/packages/conformance-suite/src" "$KD/conformance/src/vana-personal-server.ts" "$OUT" "${dirs[@]}" 2> "$OD/$n.page.err" || { echo "pagejoin: join failed, see $OD/$n.page.err" >&2; exit 70; }
+# the gate answer must still hold after the read (a swap during the join is a refusal; nothing stays written)
+if [[ -n $OFFICIAL ]] && ! python3 "$GATE" "$n" --verify "$GATE_DIGEST"; then
+  rm -f -- "$OUT" "$OUT.private.json" "$OUT.unrun-family.json" "$OD/$n.page.txt"
+  echo "pagejoin: REFUSED: the gate answer changed while the join read; page removed" >&2; exit 75
+fi
 # n-fullrun 12-12 (lead 03:00Z): each shard report carries answeringBuild (which build answered, suite b6d04d331); the
 # joined page keeps it: the shards' comparison when every shard says "equal" with the same declared and answered build,
 # else kind "differs" with each shard's own comparison. A carried one-hour-slot pack (PAGEJOIN_CARRIED) is listed apart.
-PAGEJOIN_CARRIED="${PAGEJOIN_CARRIED:-}" python3 - "$OUT" "${dirs[@]}" <<'PY' || { echo "pagejoin: answeringBuild merge failed" >&2; exit 71; }
+GATE_MARK="$GATE_MARK" PAGEJOIN_CARRIED="${PAGEJOIN_CARRIED:-}" python3 - "$OUT" "${dirs[@]}" <<'PY' || { echo "pagejoin: answeringBuild merge failed" >&2; exit 71; }
 import json, os, re, sys
 out, dirs = sys.argv[1], sys.argv[2:]
 carried = set(os.environ.get('PAGEJOIN_CARRIED', '').split())
@@ -145,12 +162,12 @@ else:
 if apart: merged['carriedPacks'] = apart
 for f in (out, out + '.private.json'):
     if os.path.exists(f):
-        a = json.load(open(f)); a['answeringBuild'] = merged
+        a = json.load(open(f)); a['answeringBuild'] = merged; a['gateAnswer'] = json.loads(os.environ['GATE_MARK'])
         json.dump(a, open(f + '.tmp', 'w'), indent=2); os.replace(f + '.tmp', f)
 print('answeringBuild: %s over %d shards' % (merged['kind'], len(by)), file=sys.stderr)
 PY
-python3 - "$OUT" "$n" "${#dirs[@]}" "$STATEMENTS_DIR" > "$OD/$n.page.txt" <<'PY'
-import json, sys, collections
+GATE_MARK="$GATE_MARK" python3 - "$OUT" "$n" "${#dirs[@]}" "$STATEMENTS_DIR" > "$OD/$n.page.txt" <<'PY'
+import json, os, sys, collections
 out, n, packs, statements = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 a = json.load(open(out + '.private.json'))
 c = a['counts']['selected']
@@ -163,6 +180,6 @@ if statements:
     slots = {x['requirementId'] for x in a.get('slots', [])}
     attested = sum(1 for r in recs if r['state'] == 'selected' and r['verdict'] in ('not-run', 'inconclusive', 'error') and r['record']['id'] in slots)
     line += '; signed statements: accepted %d, refused %d, rules attested %d' % (len(a.get('signedStatements', [])), len(a.get('refused', [])), attested)
-print(line)
+print(line + ('; SCRATCH JOIN, not countable' if os.environ.get('GATE_MARK', '').find('true') >= 0 else ''))
 PY
 cat "$OD/$n.page.txt"

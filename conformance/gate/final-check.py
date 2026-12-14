@@ -30,7 +30,7 @@ K = os.environ.get('PDPP_GATE_FINAL_OUT', '').rstrip('/') + '/'
 V = os.environ.get('PDPP_GATE_V', '').rstrip('/') + '/'
 ALARM = L + 'run-alarm.log'
 CODE = [A + 'admit_write.py', A + 'gate.py', A + 'admit-gate.sh', A + 'run.sh', A + 'admit.mts', A + 'isolated-controls.mts',
-        A + 'admit_run.py']
+        A + 'admit_run.py', A + 'node-env.sh', A + 'static-rows-env.sh', A + 'pagejoin.sh']
 ONE_HOUR = {'7.21-21b', 'AS-39'}
 REPO = {'kit': os.path.dirname(os.path.dirname(A.rstrip('/'))), 'suite': os.environ.get('PDPP_GATE_PDPP') or os.path.expanduser('~/code/pdpp')}
 LANE = {'kit': 'lane/conf-kitbatch-1211', 'suite': 'lane/conf-suitebatch2-1211'}
@@ -52,18 +52,20 @@ def alarm_once(key, text):
 
 
 def counts(path):
-    """missing count and source stamp of an admissions file, or (None, None)."""
+    """missing count, source stamp (page hash and gate digest) and gate line of an admissions file, or (None, None, None)."""
     if not os.path.exists(path):
-        return None, None
-    miss = stamp = None
+        return None, None, None
+    miss = stamp = line = None
     for l in open(path):
         m = re.match(r'^missing: (\d+)', l)
         if m:
             miss = int(m.group(1))
-        m = re.match(r'^# source (\S+ mtime \d+)', l)
+        m = re.match(r'^# source (\S+ sha \w+; gate \w+)', l)
         if m:
             stamp = m.group(1)
-    return miss, stamp
+        if l.startswith('# gate.py:'):
+            line = l.rstrip('\n')
+    return miss, stamp, line
 
 
 def error(text):
@@ -95,6 +97,14 @@ def main():
         _g = gate.resolve(run)
     except gate.Refused as e:
         print(f'WAIT: gate.py refused {run}: {e}')
+        return 1
+    if _g['testRun']:
+        print(f'WAIT: gate.py answered a test run for {run} (PDPP_GATE_TEST_MODE): nothing is counted')
+        return 1
+    try:   # the page that is counted was joined under this very gate answer
+        gate.page_ok(V + run + '.page.json', _g)
+    except gate.Refused as e:
+        print(f'WAIT: the page of {run} is not the gated join: {e}')
         return 1
     sdir, stmt_txt = _g['signedDir'], f'gate.py {_g["mode"]}, {len(_g["shards"])} shards'
 
@@ -135,8 +145,8 @@ def main():
     my_stamp = counts(a.OUT)[1]
     official = []
     for path in (L + 'admit-runs/' + run + '.txt', L + 'admit.txt'):
-        oc, ost = counts(path)
-        if oc is None or ost != my_stamp:
+        oc, ost, ogl = counts(path)
+        if oc is None or ost != my_stamp or ogl != a.gate_line(_g):
             continue  # admit.txt may be for another run or an interim overlay
         if os.path.getmtime(path) < code_mtime:
             continue  # written before the current admissions code; not comparable

@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { countedRunPins, isolatedControls, judgeControl, parseControls } from "./isolated-controls.mts";
+import { countedRunPins, isolatedControls, judgeControl, parseControls, parseShardList } from "./isolated-controls.mts";
 
 const H = (c: string) => c.repeat(64);
 const PINS = [H("a"), H("b")];
@@ -115,6 +115,14 @@ test("a malformed, unbound or duplicate row is refused with its reason, never sk
       assert.match(v.reason, why);
     }
   }
+});
+
+test("the counted shard list is JSON strings; a space-split or malformed list counts no shard", () => {
+  assert.deepEqual(parseShardList('["/v/run-s0","/v/run name-s1"]'), ["/v/run-s0", "/v/run name-s1"]);
+  assert.deepEqual(parseShardList("/v/run-s0 /v/run-s1"), []);
+  assert.deepEqual(parseShardList('["/v/run-s0",1]'), []);
+  assert.deepEqual(parseShardList('{"a":1}'), []);
+  assert.deepEqual(parseShardList(undefined), []);
 });
 
 import { readFileSync } from "node:fs";

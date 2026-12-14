@@ -13,9 +13,10 @@ TSX=""
 [[ -n ${PDPP_GATE_TSX:-} && -f $PDPP_GATE_TSX/dist/esm/index.mjs ]] && TSX=$(readlink -f -- "$PDPP_GATE_TSX")
 [[ -n $TSX ]] || { echo "run.sh: REFUSED: PDPP_GATE_TSX does not name an installed tsx" >&2; exit 9; }
 cd "$KD/conformance" || exit 9
-for v in $(grep -o '\${[A-Z][A-Z0-9_]*}' vana-personal-server.target.json | tr -d '${}' | sort -u); do
-  d=1; [[ $v == *URL* || $v == *TUNNEL* ]] && d=http://127.0.0.1:1
-  [[ -n "${!v:-}" ]] || export "$v=$d"
-done
 source "$GATE_DIR/admit-gate.sh" || exit $?
-PDPP_VANA_CONFIG=$KD/conformance/vana-personal-server.target.json timeout 300 node --import "file://$TSX/dist/esm/index.mjs" "$GATE_DIR/admit.mts" "$SD/packages/conformance-suite/src" "$KD/conformance/src/vana-personal-server.ts" "$SR" "$R"
+source "$GATE_DIR/node-env.sh"
+# the node child gets only what the gate and static rows decided (node-env.sh): never NODE_OPTIONS, PDPP_GATE_*, or the caller's values
+EXTRA=("PDPP_VANA_CONFIG=$KD/conformance/vana-personal-server.target.json")
+for v in ADMIT_STATEMENTS_DIR ADMIT_SHARDS ADMIT_SUMMARY ADMIT_MISSIDS ADMIT_DEBUG; do [[ -z ${!v:-} ]] || EXTRA+=("$v=${!v}"); done
+gate_node_env "${EXTRA[@]}"
+timeout 300 env -i "${NODE_ENV[@]}" node --import "file://$TSX/dist/esm/index.mjs" "$GATE_DIR/admit.mts" "$SD/packages/conformance-suite/src" "$KD/conformance/src/vana-personal-server.ts" "$SR" "$R"
