@@ -10,7 +10,7 @@
 // is passed through unchanged for the suite to classify.
 
 import type { MultiInstanceFixtureWithOwnerScope } from "@pdpp/conformance-suite";
-import { ProductAnswer } from "@pdpp/conformance-suite";
+import { isFanInRefusal } from "./vana-account-routes.ts";
 
 export function vanaFanInGrant(
   issue: () => Promise<MultiInstanceFixtureWithOwnerScope | null>
@@ -19,7 +19,7 @@ export function vanaFanInGrant(
     try {
       return await issue();
     } catch (error) {
-      if (error instanceof ProductAnswer && error.errorCode === "unsupported_instance_fan_in") {
+      if (isFanInRefusal(error)) {
         return null;
       }
       throw error;

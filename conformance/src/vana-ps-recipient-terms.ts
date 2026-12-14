@@ -12,7 +12,7 @@
 // (vana-ps-selection.ts).
 
 import { SELECTION_FIXTURE as FIXTURE } from "@pdpp/conformance-suite";
-import { refuseKitOwnerSession } from "./vana-account-routes.ts";
+import { inAccountEntry, refuseKitOwnerSession, reviewThroughAccount } from "./vana-account-routes.ts";
 
 type Fetch = typeof fetch;
 type Json = Record<string, unknown>;
@@ -37,6 +37,30 @@ export function vanaRecipientAuthority(input: {
 }): () => Promise<{ readonly id: string; readonly version: string } | null> {
   const http = input.http ?? fetch;
   return async () => {
+    if (inAccountEntry()) {
+      // Account entry: the revision in force is read from the review Account's page reads from the server for this request.
+      const { data } = await reviewThroughAccount(
+        input.baseUrl,
+        {
+          client_id: input.clientId,
+          redirect_uri: input.redirectUri,
+          code_challenge: PKCE_CHALLENGE,
+          code_challenge_method: "S256",
+          authorization_details: [
+            {
+              type: DATA_ACCESS_TYPE,
+              source: { id: FIXTURE.source },
+              purpose_code: input.purposeCode,
+              access_mode: "continuous",
+              streams: [{ name: FIXTURE.stream, fields: [FIXTURE.floor] }],
+            },
+          ],
+        },
+        "an owner review read for the recipient terms"
+      );
+      const version = data.source_declaration_version;
+      return typeof version === "string" && version.length > 0 ? { id: VANA_REQUEST_TERMS_ID, version } : null;
+    }
     refuseKitOwnerSession("an owner review read for the recipient terms");
     try {
       const owner = await input.ownerBearer(FIXTURE.source);

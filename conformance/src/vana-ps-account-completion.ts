@@ -6,6 +6,8 @@
 // the app (it carries the app's state, the issuer and Account's handoff). This asks for the same redirect, so the client's
 // answer is Account's, not the server's raw approval.
 
+import { keepOwnerDecisionReply, type OwnerDecisionReply } from "@pdpp/conformance-suite";
+
 type Fetch = typeof fetch;
 
 export interface AccountCompletion {
@@ -26,12 +28,18 @@ const browserOrigin = (origin: string): string => {
   return url.origin;
 };
 
-/** The redirect Account's completion route gives for the owner's decision, or undefined when it gives none. */
+/** Account's completion reply as it was sent, and the redirect it names (undefined when it names none). */
+export interface AccountCompletionReply {
+  readonly redirect: string | undefined;
+  readonly reply: OwnerDecisionReply;
+}
+
+/** The reply Account's completion route gives for the owner's decision, and the redirect it names. */
 export async function completeAtAccount(
   http: Fetch,
   completion: AccountCompletion,
   result: { readonly code: string } | { readonly error: "access_denied" }
-): Promise<string | undefined> {
+): Promise<AccountCompletionReply> {
   const origin = browserOrigin(completion.accountOrigin);
   const response = await http(`${origin}/api/pdpp/par/complete`, {
     method: "POST",
@@ -47,8 +55,24 @@ export async function completeAtAccount(
       results: [{ source_id: completion.sourceId, ...result }],
     }),
   });
-  const body = (await response.clone().json().catch(() => undefined)) as { redirect_to?: unknown } | undefined;
-  return typeof body?.redirect_to === "string" ? body.redirect_to : undefined;
+  const raw = await response.clone().text().catch(() => "");
+  const body = (() => {
+    try {
+      return JSON.parse(raw) as { redirect_to?: unknown };
+    } catch {
+      return undefined;
+    }
+  })();
+  return {
+    redirect: typeof body?.redirect_to === "string" ? body.redirect_to : undefined,
+    reply: {
+      source: "Account owner completion (POST /api/pdpp/par/complete)",
+      status: response.status,
+      body: raw,
+      redirectMember: "redirect_to",
+      ...(response.headers.get("content-type") === null ? {} : { contentType: response.headers.get("content-type") as string }),
+    },
+  };
 }
 
 /**
@@ -66,6 +90,9 @@ export async function throughAccountCompletion(
   const code = new URL(location, completion.accountOrigin).searchParams.get("code");
   const result = decision === "approve" ? (code === null ? undefined : { code }) : { error: "access_denied" as const };
   if (result === undefined) return answer;
-  const redirect = await completeAtAccount(http, completion, result);
-  return redirect === undefined ? answer : new Response(null, { status: 302, headers: { location: redirect } });
+  const { redirect, reply } = await completeAtAccount(http, completion, result);
+  // The redirect is the kit's hand-off to the case; what Account said is the reply it rests on.
+  return redirect === undefined
+    ? answer
+    : keepOwnerDecisionReply(new Response(null, { status: 302, headers: { location: redirect } }), reply);
 }

@@ -3,7 +3,7 @@
 
 import { DECLARATION_SELECTION_FIXTURE as SEEDS, SELECTION_FIXTURE as FIXTURE, stop } from "@pdpp/conformance-suite";
 import { mintOwnerToken } from "./vana-ps-owner.ts";
-import { refuseKitOwnerSession } from "./vana-account-routes.ts";
+import { inAccountEntry, refuseKitOwnerSession, reviewThroughAccount } from "./vana-account-routes.ts";
 
 type Json = Record<string, unknown>;
 
@@ -42,6 +42,32 @@ async function ownerRead(config: DeclarationReaderConfig, source: string) {
   };
   /** The source kind and revision of the declaration the Authorization Server holds, from an owner review that is never approved. */
   const review = async (): Promise<{ kind?: string; version?: string; answered?: string }> => {
+    const request = async (): Promise<Json> => ({
+      client_id: config.clientId,
+      redirect_uri: config.redirectUri,
+      code_challenge: await challenge(),
+      code_challenge_method: "S256",
+      authorization_details: [
+        {
+          type: "https://pdpp.dev/data-access",
+          source: { id: source },
+          purpose_code: config.purposeCode,
+          access_mode: "continuous",
+          streams: [{ name: FIXTURE.stream, fields: [FIXTURE.floor] }],
+        },
+      ],
+    });
+    if (inAccountEntry()) {
+      // Account entry: the request is pushed to Account and the review is the one Account's page reads from the server.
+      const { data } = await reviewThroughAccount(config.baseUrl, await request(), "an owner review read to learn the declaration's kind");
+      const kind = object(data.source)?.kind;
+      const version = data.source_declaration_version;
+      return {
+        answered: "Account's page review",
+        ...(typeof kind === "string" ? { kind } : {}),
+        ...(typeof version === "string" ? { version } : {}),
+      };
+    }
     refuseKitOwnerSession("an owner review read to learn the declaration's kind");
     const opened = await config.http(`${config.baseUrl}/pdpp/v1/authorize`, {
       method: "POST",
