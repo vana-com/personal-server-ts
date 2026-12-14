@@ -3,6 +3,7 @@
 
 import { DECLARATION_SELECTION_FIXTURE as SEEDS, SELECTION_FIXTURE as FIXTURE, stop } from "@pdpp/conformance-suite";
 import { mintOwnerToken } from "./vana-ps-owner.ts";
+import { refuseKitOwnerSession } from "./vana-account-routes.ts";
 
 type Json = Record<string, unknown>;
 
@@ -41,6 +42,7 @@ async function ownerRead(config: DeclarationReaderConfig, source: string) {
   };
   /** The source kind and revision of the declaration the Authorization Server holds, from an owner review that is never approved. */
   const review = async (): Promise<{ kind?: string; version?: string; answered?: string }> => {
+    refuseKitOwnerSession("an owner review read to learn the declaration's kind");
     const opened = await config.http(`${config.baseUrl}/pdpp/v1/authorize`, {
       method: "POST",
       headers: { ...headers, "content-type": "application/json" },
