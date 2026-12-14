@@ -19,9 +19,10 @@
 
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { SELECTION_FIXTURE } from "@pdpp/conformance-suite";
+import { SELECTION_FIXTURE, stop } from "@pdpp/conformance-suite";
+import { requireOwnerPage } from "./vana-account-owner-review.ts";
+import type { PageReview } from "./vana-ps-page.ts";
 import type { Flow, Opened, VanaPrivacyConfig } from "./vana-ps-privacy.ts";
-import { ownerHeadersFor } from "./vana-w4-acc-b.ts";
 
 type Fetch = typeof fetch;
 type Json = Record<string, unknown>;
@@ -119,9 +120,21 @@ export interface AccountFlowOptions {
   readonly state: string;
 }
 
-/** One authorization of the synthetic client and its owner, through Account. The session members match `Flow`. */
+/** What Account's page showed instead of a review: the server's refusal as the page was given it, and where the page sent the app. */
+interface RefusedSession {
+  readonly callback?: string | undefined;
+  readonly refusal: { readonly status: number; readonly body: Json };
+}
+
+/**
+ * One authorization of the synthetic client and its owner, through Account. The client's request is the push; the owner's
+ * step is Account's own page (`page`), which opens the server's session, shows the review and sends the app on. Nothing here
+ * plays the owner's calls: the review, the decision and the callback are what the page was given and did. The session members
+ * match `Flow`.
+ */
 export class AccountFlow {
-  readonly #requests = new Map<string, { requestUri: string }>();
+  readonly #reviews = new Map<string, PageReview>();
+  readonly #refused = new Map<string, RefusedSession>();
   constructor(
     private readonly ps: Flow,
     private readonly config: VanaPrivacyConfig,
@@ -168,8 +181,7 @@ export class AccountFlow {
   }
 
   /**
-   * Account's page and completion route are reached at the origin the owner's browser uses (`localhost`, as the owner
-   * page does): completion accepts only a request whose Origin is Account's own, and Account names itself that way.
+   * Account's page is reached at the origin the owner's browser uses (`localhost`, as the owner page does).
    */
   private get pageOrigin(): string {
     const origin = new URL(this.account.origin);
@@ -186,13 +198,11 @@ export class AccountFlow {
     return await this.http(`${this.pageOrigin}/pdpp/authorize?${query.toString()}`, { redirect: "manual" });
   }
 
-  private ownerHeaders(url: string, owner: string): Record<string, string> {
-    return ownerHeadersFor(new URL(url), this.account, owner);
-  }
-
   /**
-   * The client's request: pushed to Account. When Account takes it, the owner's page claims it and opens the server
-   * session for it. `response` is Account's answer to the push; a server refusal of the session is `ownerSide`.
+   * The client's request: pushed to Account. When Account takes it, the owner's page opens the server's session for it and
+   * shows the owner its review. `response` is Account's answer to the push. A server refusal the page was shown is
+   * `ownerSide`: with it the page's own "Return to the app" ends the request, and its callback is what `deny` returns.
+   * A page that shows neither a review nor a refusal stops the case as "not run".
    */
   async open(stream: string, redirectUri: string = this.config.redirectUri, extra: Json = {}, entry?: Json): Promise<Opened> {
     // The client's request is the push: its answer is the recorded exchange the client saw.
@@ -204,73 +214,59 @@ export class AccountFlow {
     if (pushed.response.status !== 201 || !requestUri) {
       return pushed;
     }
-    await this.http(
-      `${this.pageOrigin}/pdpp/authorize?client_id=${encodeURIComponent(this.config.clientId)}&request_uri=${encodeURIComponent(requestUri)}`,
-      { headers: { cookie: `vana_account_session=${this.account.sessionCookie}` }, redirect: "manual" }
+    const page = requireOwnerPage(this.config.baseUrl, "the owner's page for the client's pushed request");
+    const outcome = await page.openPushed(
+      requestUri,
+      { client_id: this.config.clientId, redirect_uri: redirectUri },
+      undefined,
+      true
     );
-    const session = await this.ps.open(stream, redirectUri, {}, entry);
-    if (!session.sessionId) {
-      return { ...pushed, ownerSide: { response: session.response, body: session.body } };
+    if (outcome.kind === "review") {
+      this.#reviews.set(outcome.review.session, outcome.review);
+      return { ...pushed, sessionId: outcome.review.session };
     }
-    this.#requests.set(session.sessionId, { requestUri });
-    return { ...pushed, sessionId: session.sessionId };
+    const { refusal } = outcome;
+    if (!refusal) {
+      throw stop.control("account-entry.owner-review", `the owner's page for the client's pushed request: ${outcome.reason}`);
+    }
+    const refusedBody = object(parseJson(refusal.body));
+    const key = sessionOfUrl(refusal.url) ?? requestUri;
+    this.#refused.set(key, { callback: outcome.returned, refusal: { status: refusal.status, body: refusedBody } });
+    // The page opened the server's session and the server refused the review (the private ineligibility): a session exists.
+    // When the server refused to open one at all, the client has none and the refusal is the server's answer to the owner's page.
+    return refusal.member === "authorization.submit"
+      ? { ...pushed, ownerSide: { status: refusal.status, body: refusedBody } }
+      : { ...pushed, sessionId: key };
   }
 
-  /** The owner's review on Account's consent route. A refusal is the answer. */
+  /** The review the owner's page was given for the session, or the server's refusal of it. A refusal is the answer. */
   async review(sessionId: string): Promise<{ status: number; body: Json }> {
-    const url = `${this.account.origin}/api/pdpp-consent/${encodeURIComponent(sessionId)}/review`;
-    const response = await this.http(url, {
-      headers: this.ownerHeaders(url, await this.ps.owner()),
-      redirect: "manual",
-    });
-    return { status: response.status, body: object(await readJson(response)) };
-  }
-
-  private async decide(sessionId: string, path: "approve" | "deny", body: Json): Promise<Response> {
-    const url = `${this.account.origin}/api/pdpp-consent/${encodeURIComponent(sessionId)}/${path}`;
-    return await this.http(url, {
-      method: "POST",
-      headers: { ...this.ownerHeaders(url, await this.ps.owner()), "content-type": "application/json" },
-      redirect: "manual",
-      body: JSON.stringify(body),
-    });
-  }
-
-  /** Account ends the pushed request; the redirect it builds for the app is the client's answer. */
-  private async complete(sessionId: string, result: { code: string } | { error: "access_denied" }): Promise<string | undefined> {
-    const pushed = this.#requests.get(sessionId);
-    if (!pushed) {
-      return;
+    const shown = this.#reviews.get(sessionId);
+    if (shown) {
+      return { status: 200, body: shown.envelope };
     }
-    const response = await this.http(`${this.pageOrigin}/api/pdpp/par/complete`, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        origin: this.pageOrigin,
-        cookie: `vana_account_session=${this.account.sessionCookie}`,
-      },
-      body: JSON.stringify({
-        client_id: this.config.clientId,
-        request_uri: pushed.requestUri,
-        resource: new URL(this.config.baseUrl).origin,
-        results: [{ source_id: SELECTION_FIXTURE.source, ...result }],
-      }),
-    });
-    return text(object(await readJson(response)).redirect_to);
+    const refused = this.#refused.get(sessionId);
+    return refused ? { status: refused.refusal.status, body: refused.refusal.body } : { status: 0, body: {} };
   }
 
-  /** The owner's denial on Account's route, then Account's completion: the client's refusal redirect. */
+  /**
+   * The owner's denial: the page's own Deny, or, where the server refused the review, its "Return to the app". The
+   * callback the page sent the app to is the client's answer.
+   */
   async deny(sessionId: string): Promise<string | undefined> {
-    const denied = await this.decide(sessionId, "deny", {});
-    return denied.ok ? await this.complete(sessionId, { error: "access_denied" }) : undefined;
+    const shown = this.#reviews.get(sessionId);
+    if (!shown) {
+      return this.#refused.get(sessionId)?.callback;
+    }
+    const decided = await shown.decide("decline");
+    return decided.kind === "redirect" ? decided.location : undefined;
   }
 
-  /** The owner's approval on Account's route, then Account's completion: the client's redirect carrying the code. */
-  async approve(sessionId: string, digest: string): Promise<string | undefined> {
-    const approved = await this.decide(sessionId, "approve", { review_digest: digest });
-    const code = approved.ok ? text(object(await readJson(approved)).redirect_uri) : undefined;
-    const issued = code ? new URL(code).searchParams.get("code") : null;
-    return issued ? await this.complete(sessionId, { code: issued }) : undefined;
+  /** The owner's approval on the page. `digest` is not sent: the page approves the review it holds. The callback carries the code. */
+  async approve(sessionId: string, _digest: string): Promise<string | undefined> {
+    const shown = this.#reviews.get(sessionId);
+    const decided = await shown?.decide("approve");
+    return decided?.kind === "redirect" ? decided.location : undefined;
   }
 
   /** The client's redemption of a code at the Personal Server named in the redirect. */
@@ -278,6 +274,18 @@ export class AccountFlow {
     return this.ps.redeem(code, withVerifier);
   }
 }
+
+const parseJson = (raw: string): unknown => {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+};
+
+/** The session a consent route's URL names (`/api/pdpp-consent/<session>/review`, `/pdpp/v1/authorize/<session>/review`). */
+const sessionOfUrl = (url: string): string | undefined =>
+  /\/(?:api\/pdpp-consent|pdpp\/v1\/authorize)\/([^/]+)\//u.exec(new URL(url).pathname)?.[1];
 
 function createChallenge(verifier: string): string {
   return createHash("sha256").update(verifier).digest("base64url");
