@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 import { ownerDecisionReplyOf } from "@pdpp/conformance-suite";
 import { throughAccountCompletion } from "../src/vana-ps-account-completion.ts";
-import { accountDecisionRoute, asRedirect } from "../src/vana-ps-families.ts";
+import { accountDecisionRoute, asRedirect, navigatedTo } from "../src/vana-ps-families.ts";
 import { decisionRouteLabel } from "../src/vana-ps-page.ts";
 
 const callback = "https://client.example/callback?code=abc&state=s";
@@ -75,4 +75,17 @@ it("keeps Account's completion reply beside the redirect it names", async () => 
   assert.equal(kept.source, "Account owner completion (POST /api/pdpp/par/complete)");
   assert.equal(kept.redirectMember, "redirect_to");
   assert.deepEqual(JSON.parse(kept.body), { redirect_to: final });
+});
+
+it("reports a browser the page sent to the app as a navigation when no reply of the product was read", () => {
+  const denied = "https://client.example/callback?error=access_denied&state=s";
+  const handed = navigatedTo(denied, undefined);
+  assert.equal(handed.headers.get("location"), denied);
+  const kept = ownerDecisionReplyOf(handed);
+  assert.ok(kept);
+  assert.equal(kept.navigation, true);
+  assert.equal(kept.location, denied);
+  // A reply that was read is kept as it is.
+  const reply = { source: "Account owner completion (POST /api/pdpp/par/complete)", status: 200, body: "{}" };
+  assert.equal(ownerDecisionReplyOf(navigatedTo(denied, reply)), reply);
 });

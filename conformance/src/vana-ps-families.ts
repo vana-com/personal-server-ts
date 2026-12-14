@@ -755,6 +755,20 @@ function handedOn(location: string, reply: OwnerDecisionReply | undefined): Resp
   return reply === undefined ? handoff : keepOwnerDecisionReply(handoff, reply);
 }
 
+/**
+ * Account's page took the owner's browser to the app and no reply of the product was read for it (the page's "Return to
+ * the app" builds the redirect itself). What was observed is the browser's request at the app's callback, kept as that.
+ */
+export function navigatedTo(location: string, reply: OwnerDecisionReply | undefined): Response {
+  return handedOn(location, reply ?? {
+    source: "Account page: the owner's browser sent to the app (request at the callback)",
+    status: 0,
+    body: "",
+    location,
+    navigation: true,
+  });
+}
+
 /** The owner's approve or deny route on Account for a session, named without the session. */
 export function accountDecisionRoute(path: "approve" | "deny"): string {
   return `Account owner ${path === "approve" ? "approval" : "denial"} (POST /api/pdpp-consent/{session}/${path})`;
@@ -1199,7 +1213,7 @@ function ownerReviewOrReturn(
       }
       if (outcome.returned !== undefined) {
         page.note({ path: "page", entrySession, decision: `the page showed no review and "Return to the app" sent the browser to the app (${outcome.reason})` });
-        return handedOn(outcome.returned, config.account ? outcome.returnedReply : undefined);
+        return config.account ? navigatedTo(outcome.returned, outcome.returnedReply) : handedOn(outcome.returned, undefined);
       }
       page.note({ path: "json-fallback", entrySession, reason: outcome.reason });
       // The page could not show the request (a disposable server is not the one Account lists for the owner), so the
@@ -1371,7 +1385,7 @@ function ownerReviewOrReturn(
         }
         const decided = await (decision === "approve" && pageRecord ? pageRecord.around(pageDecide) : pageDecide());
         if (decided.kind === "redirect") {
-          return handedOn(decided.location, config.account ? decided.reply : undefined);
+          return config.account ? navigatedTo(decided.location, decided.reply) : handedOn(decided.location, undefined);
         }
         if (decided.kind === "answered") {
           const answer = new Response(decided.body, { status: decided.status, headers: { "content-type": "application/json" } });
@@ -1407,7 +1421,7 @@ function ownerReviewOrReturn(
             const denied = await again.review.decide("decline");
             if (denied.kind === "redirect") {
               page.note({ path: "page", entrySession, decision: "deny: the page offers no approval of zero streams" });
-              return handedOn(denied.location, config.account ? denied.reply : undefined);
+              return config.account ? navigatedTo(denied.location, denied.reply) : handedOn(denied.location, undefined);
             }
           }
         }
