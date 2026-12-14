@@ -1192,9 +1192,9 @@ export class VanaPsAdapter implements TargetAdapter {
    * refusals a successful grant can never demonstrate.
    */
   async submitSelection(wanted: LegacySelectionRequest, retention?: Readonly<Record<string, unknown>>): Promise<SelectionOutcome | null> {
-    // The answer these cases judge is the server's to the request, which Account entry does not let the app see: Account's
-    // pushed-request route answers the app, and the server's refusal reaches the owner's page.
-    refuseKitOwnerSession("a selection request sent to the server's own authorize route");
+    // In Account entry the app's answer to this request is Account's (its pushed-request route, then the callback), and the
+    // rule is judged on that answer. Without the owner's page there is no such answer to read.
+    if (accountEntry() && !this.ownerPage) refuseKitOwnerSession("a selection request with no owner page in front of the server");
     const owner = await this.ownerToken();
     if (!owner) {
       return null;
@@ -1247,6 +1247,9 @@ export class VanaPsAdapter implements TargetAdapter {
       detail.selection_preset = wanted.selectionPreset;
     }
 
+    if (accountEntry() && this.ownerPage) {
+      return await this.submitSelectionAtAccount(detail);
+    }
     const headers = {
       authorization: `Bearer ${owner}`,
       "content-type": "application/json",
@@ -1279,6 +1282,48 @@ export class VanaPsAdapter implements TargetAdapter {
       body,
       request: sent,
     };
+  }
+
+  /**
+   * The app's request pushed to Account, and what the app is told: Account's pushed-request answer (a refusal with its
+   * status and OAuth error, or 201), or, when the Personal Server refuses it at the owner's page, the callback the page's
+   * "Return to the app" sends the browser to. Nothing is built here: each answer is Account's own.
+   */
+  private async submitSelectionAtAccount(detail: Record<string, unknown>): Promise<SelectionOutcome | null> {
+    const page = this.ownerPage as OwnerPage;
+    const accountOrigin = this.config.account?.origin ?? "";
+    const sent = { method: "POST", url: `${accountOrigin}/api/pdpp/par`, headerNames: ["content-type"] } as const;
+    const opened = await page.open(
+      {
+        client_id: this.config.clientId,
+        redirect_uri: this.config.redirectUri,
+        code_challenge: await s256Challenge(PKCE_VERIFIER),
+        code_challenge_method: "S256",
+        client_display: { name: "pdpp-conformance-suite" },
+        authorization_details: [detail],
+        state: "vana-adapter-state",
+      },
+      undefined,
+      true
+    );
+    if (opened.kind === "review") {
+      return { status: 201, body: undefined, request: sent };
+    }
+    if (opened.pushRefusal) {
+      const { status, errorCode } = opened.pushRefusal;
+      return { status, ...(errorCode ? { errorCode } : {}), body: errorCode ? { error: errorCode } : undefined, request: sent };
+    }
+    if (opened.returned) {
+      const error = new URL(opened.returned).searchParams.get("error");
+      return {
+        status: 302,
+        ...(error ? { errorCode: error } : {}),
+        body: undefined,
+        redirect: { location: opened.returned, registeredUri: this.config.redirectUri },
+        request: { method: "GET", url: opened.returned, headerNames: [] },
+      };
+    }
+    return { status: 0, ownerPageRefusal: { reason: opened.reason, url: `${accountOrigin}/pdpp/authorize` }, body: undefined, request: sent };
   }
 
   /**
