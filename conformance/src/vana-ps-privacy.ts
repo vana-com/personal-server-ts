@@ -10,6 +10,11 @@
 // invented: a step the server refuses is passed to the suite as its answer (adapterStep), and a capture that cannot
 // be completed is left out, so the case that reads it says so.
 //
+// In Account entry (PDPP_VANA_ENTRY=account) the same captures are taken the way an app and its owner take them: the app
+// pushes its request to Account, Account's owner page opens the server's session, shows the review (or the server's
+// refusal), and the page's own Approve, Deny or "Return to the app" ends the request (AccountFlow, vana-ltrp1.ts). The kit
+// sends no owner-session request of its own; the callback the client receives is the one the page's browser followed.
+//
 // The private ineligibility is the server's own: a request naming a stream the source's retained declaration does
 // not declare opens a session exactly as an eligible request does, and is explained only in the owner's review
 // (packages/core/src/pdpp-http/pdpp-auth.ts, "Owner-dependent checks, deferred"). Nothing about the eligible
@@ -22,7 +27,6 @@ import { adapterStep, decidingRun, SELECTION_FIXTURE } from "@pdpp/conformance-s
 import { AccountFlow, accountEntry } from "./vana-ltrp1.ts";
 import { requireOwnerToken } from "./vana-ps-owner.ts";
 import { vanaPromptProbes } from "./vana-ps-prompt-probes.ts";
-import { refuseKitOwnerSession } from "./vana-account-routes.ts";
 
 type Fetch = typeof fetch;
 type Json = Record<string, unknown>;
@@ -69,12 +73,12 @@ async function outcomeOf(response: Response, request: SelectionOutcome["request"
   };
 }
 
-/** What the client's request got back; `ownerSide` is the server's refusal of the owner's session, in Account entry. */
+/** What the client's request got back; `ownerSide` is the server's refusal of the session Account's page tried to open, in Account entry. */
 export interface Opened {
   readonly response: Response;
   readonly body: Json;
   readonly sessionId?: string | undefined;
-  readonly ownerSide?: { readonly response: Response; readonly body: Json };
+  readonly ownerSide?: { readonly status: number; readonly body: Json };
   /** The request the client sent, as the suite's recorder keeps it: the client's answer is that exchange's response. */
   readonly recorded?: { readonly method: string; readonly url: string };
 }
@@ -111,7 +115,6 @@ export class Flow {
 
   /** The client's request: a session for one stream of the fixture source. The answer is returned as the server gave it. */
   async open(stream: string, redirectUri: string = this.config.redirectUri, extra: Json = {}, entry?: Json): Promise<Opened> {
-    refuseKitOwnerSession("the privacy fixture's request to the server's own authorize route");
     const response = await this.post(
       "authorization.privacy-open",
       "/pdpp/v1/authorize",
@@ -221,6 +224,15 @@ export async function deliverCallback(callback: string, http: Fetch): Promise<st
 }
 
 /**
+ * The recorded request that carried the callback to the client. On the server's own routes the kit plays the user agent
+ * (deliverCallback). Through Account the owner's page did: its browser went to the callback, and the suite's recorder kept
+ * that request, so the callback itself names it.
+ */
+async function callbackDelivered(flow: Flow | AccountFlow, callback: string, http: Fetch): Promise<string | undefined> {
+  return flow instanceof AccountFlow ? callback : await deliverCallback(callback, http);
+}
+
+/**
  * What the client sees when the owner session ends in refusal: the callback the server sent, with the client's state, and,
  * when it was delivered, the recorded request that carried it to the client's callback.
  */
@@ -298,7 +310,7 @@ async function refusedFlow(config: VanaPrivacyConfig, http: Fetch, stream: strin
     return;
   }
   const callback = await flow.deny(opened.sessionId);
-  const delivered = callback ? await deliverCallback(callback, http) : undefined;
+  const delivered = callback ? await callbackDelivered(flow, callback, http) : undefined;
   if (!(callback && delivered)) {
     return;
   }
@@ -405,15 +417,17 @@ export function vanaAuthorizationPrivacyFixture(
   return () => capture();
 }
 
-function redirectResponse(response: Response, body: unknown): RedirectResponse {
-  const location = response.headers.get("location");
+function redirectResponse(answer: { readonly status: number; readonly location?: string | null }, body: unknown): RedirectResponse {
   return {
-    status: response.status,
-    ...(location ? { location } : {}),
+    status: answer.status,
+    ...(answer.location ? { location: answer.location } : {}),
     // A refusal the server decoded: an OAuth error code in a 4xx answer.
     ...(typeof object(body).error === "string" ? { decodedDecision: true } : {}),
   };
 }
+
+/** The client's answer to its request as the server's routes or Account gave it: its status and redirect target. */
+const clientAnswer = (response: Response) => ({ status: response.status, location: response.headers.get("location") });
 
 /**
  * The authorization endpoint's answers to one request sent with the registered callback and with an unregistered
@@ -441,15 +455,15 @@ export function vanaRedirectValidation(config: VanaPrivacyConfig, http: Fetch = 
         registered: {
           redirectUri: config.redirectUri,
           responses: [
-            redirectResponse(registered.response, registered.body),
+            redirectResponse(clientAnswer(registered.response), registered.body),
             { status: 302, location: callback, decodedDecision: true },
           ],
         },
         unregistered: {
           redirectUri: UNREGISTERED_CALLBACK,
           responses: [
-            redirectResponse(unregistered.response, unregistered.body),
-            ...(unregistered.ownerSide ? [redirectResponse(unregistered.ownerSide.response, unregistered.ownerSide.body)] : []),
+            redirectResponse(clientAnswer(unregistered.response), unregistered.body),
+            ...(unregistered.ownerSide ? [redirectResponse({ status: unregistered.ownerSide.status }, unregistered.ownerSide.body)] : []),
           ],
         },
       },
