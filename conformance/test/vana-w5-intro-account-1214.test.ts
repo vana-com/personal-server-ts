@@ -18,8 +18,8 @@ const BASE = "http://ps.test";
 function fakePage(seen: unknown[], review: unknown): OwnerPage {
   return {
     personalServerOrigin: BASE,
-    open: async (parameters: unknown) => {
-      seen.push(parameters);
+    open: async (parameters: unknown, choice: unknown) => {
+      seen.push({ parameters, choice });
       return {
         kind: "review",
         review: {
@@ -56,6 +56,8 @@ test("an Account-entry request for another source's instance is read from the re
   });
   assert.equal(handle, "spotify:one");
   assert.equal(seen.length, 1);
+  // The source holds an instance, so the owner's pick on the page's choice step is that connection.
+  assert.deepEqual((seen[0] as { choice: unknown }).choice, { streams: { seed_records: { instanceIds: ["conn_1"] } } });
   assert.deepEqual(calls, ["GET /pdpp/connections"]);
 });
 
