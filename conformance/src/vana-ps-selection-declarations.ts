@@ -7,6 +7,7 @@ import { SELECTION_FIXTURE as FIXTURE, stop } from "@pdpp/conformance-suite";
 import { freshVersion } from "./vana-ps-decl-ops.ts";
 import { currentRevision, publishedDeclaration, rememberBoot, rememberPublished } from "./vana-ps-published-declarations.ts";
 import { vanaSelectionDeclaration } from "./vana-ps-selection.ts";
+import { changeFixtureDisplayValue, type DeclarationDisplayValueChange } from "./vana-ps-declaration-display-change.ts";
 
 type Json = Record<string, unknown>;
 
@@ -34,6 +35,14 @@ const PRIVATE_VARIANT_DECLARATIONS: Readonly<Record<DeclarationState, string>> =
 type Hooks = Pick<SelectionFixture, "publishNextDeclaration" | "declaredSourceKind">;
 type Controls = Required<Pick<AuthorizationControls, "publishNextDeclaration" | "setDeclarationLabel" | "setLocalizedDeclarationName">>;
 
+export interface DeclarationDisplayFixtureControl {
+  /** Publication acknowledgment for a fixture input, never evidence of an approval or a rendered label. */
+  readonly setDeclarationDisplayValue: (change: DeclarationDisplayValueChange) => Promise<{
+    readonly version: string;
+    readonly digest: string;
+  }>;
+}
+
 const NEXT_FIELD = "next_revision_field";
 
 function object(value: unknown): Json | undefined {
@@ -52,6 +61,8 @@ function object(value: unknown): Json | undefined {
 export function vanaSelectionDeclarationHooks(config: SelectionDeclarationConfig): {
   readonly hooks: Hooks;
   readonly controls: Controls;
+  /** The only entry to the AS-34c fixture publisher is the disposable owner-page lane. */
+  readonly displayControls: (disposableOwnerPage: boolean) => Partial<DeclarationDisplayFixtureControl>;
   /** Republish the boot content under a fresh version when the current declaration is not it; a no-op otherwise. */
   readonly restore: () => Promise<void>;
   /** The declaration this source holds for one private selection variant (see `PRIVATE_VARIANT_DECLARATIONS`). */
@@ -203,6 +214,20 @@ export function vanaSelectionDeclarationHooks(config: SelectionDeclarationConfig
         return typeof answer?.source_kind === "string" ? answer.source_kind : null;
       },
     },
+    displayControls: (disposableOwnerPage) => disposableOwnerPage && config.operatorToken ? {
+      setDeclarationDisplayValue: async (change: DeclarationDisplayValueChange) => {
+        const changed = changeFixtureDisplayValue(current(), FIXTURE.source, FIXTURE.stream, change);
+        if (!changed) {
+          throw stop.control("controls.setDeclarationDisplayValue", "One changed label on the declared selection fixture stream or one of its fields");
+        }
+        const version = nextVersion("selection-display");
+        const answer = await publish({ ...changed, declaration_version: version });
+        if (typeof answer?.version !== "string" || typeof answer.digest !== "string" || answer.digest.length === 0) {
+          throw stop.control("controls.setDeclarationDisplayValue", "An operator-token POST /pdpp/declarations acknowledged with the new version, digest and stream names");
+        }
+        return { version: answer.version, digest: answer.digest };
+      },
+    } : {},
     controls: {
       publishNextDeclaration: async () => {
         const version = nextVersion("selection-next");

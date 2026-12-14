@@ -67,7 +67,8 @@ import { vanaRealClientEntry } from "./vana-ps-real-client-entry.ts";
 import { ownerSourceServing } from "./vana-fan-f34.ts";
 import { ownerHeadersFor, serverReviewLocation } from "./vana-w4-acc-b.ts";
 import { vanaDeclarationReader, vanaTwoStreamFloorReader } from "./vana-s-decl.ts";
-import { vanaSelectionDeclarationHooks } from "./vana-ps-selection-declarations.ts";
+import { vanaSelectionDeclarationHooks, type DeclarationDisplayFixtureControl } from "./vana-ps-selection-declarations.ts";
+import { observedDisplayValues } from "./vana-ps-declaration-display-change.ts";
 import { vanaRecipientAuthority } from "./vana-ps-recipient-terms.ts";
 import type { LogoHostRecorder } from "./vana-creg3-logo.ts";
 import { createDeclarationPointerProbe } from "./vana-ps-declaration-pointer-probe.ts";
@@ -1153,6 +1154,29 @@ function ownerReviewOrReturn(
           terms: null,
         };
       },
+      ...(config.disposableOwnerPage === true && config.operatorToken && opened.source === FIXTURE.source ? {
+        declarationDisplayBinding: async () => {
+          const grantId = shownByPage.completedGrantId;
+          const approved = shownByPage.approvedEnvelope;
+          const served = object(approved?.review ?? approved?.recovery);
+          const revision = text(served.review_digest);
+          // The page's deciding request must bind the digest on this served review. Never fall back to the open review.
+          if (grantId === undefined || revision === undefined || revision.length > 128 ||
+            shownByPage.approvalPage?.decisionDigest !== revision) return null;
+          const record = await readRetainedEvidence(config, http, { grantId, sourceId: opened.source }).catch(() => null);
+          const retainedRevision = text(record?.review_digest);
+          return {
+            // The product's approved artifact and review revision are this one served response, not two independent reads.
+            approvedReview: { provenance: "approved-owner-review-response" as const, revision,
+              values: observedDisplayValues(served.display_values) ?? null },
+            // This independent read quotes the owner's record as returned, even if it disagrees with the approved digest.
+            retained: retainedRevision === undefined || retainedRevision.length > 128 ? null : {
+              provenance: "independent-owner-readback" as const, revision: retainedRevision,
+              values: observedDisplayValues(object(record?.displayed).display_values) ?? null,
+            },
+          };
+        },
+      } : {}),
       // The earlier step is the page as it stood before the owner's choice; its wording counts when the page's text is a
       // display value the server's review bound. The record is read back through the owner's own route.
       ...(shownByPage.preview
@@ -1655,7 +1679,8 @@ function authorizationFamily(
   sessions: SessionSources,
   selection: { readonly failure: Error | undefined },
   controls: ReturnType<typeof vanaDeclarationBindings>["controls"] &
-    Partial<Pick<AuthorizationControls, "identityClient" | "otherSourceInstance" | "publishNextDeclaration" | "setDeclarationLabel" | "setLocalizedDeclarationName" | "setEligibility" | "setSecondInstance">>
+    Partial<Pick<AuthorizationControls, "identityClient" | "otherSourceInstance" | "publishNextDeclaration" | "setDeclarationLabel" | "setLocalizedDeclarationName" | "setEligibility" | "setSecondInstance">> &
+    Partial<DeclarationDisplayFixtureControl>
 ): AuthorizationFamily {
   const sourceMismatch = (snapshot: { source_id?: unknown }, document: unknown) =>
     typeof document === "object" &&
@@ -2495,6 +2520,7 @@ export function vanaFamiliesWithSetup(
         http,
       }),
     ...(publishing ? published.controls : {}),
+    ...published.displayControls(config.disposableOwnerPage === true),
     identityClient: async (state) => vanaIdentityClientFor(config, state),
   });
   // A case that revised the selection source's declaration leaves it revised; undo that before the next case runs.
