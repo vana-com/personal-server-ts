@@ -1,3 +1,4 @@
+import { noteFieldStep } from "../pdpp-http/pdpp-field-step-hook.js";
 import { PdppError } from "../errors/pdpp-catalog.js";
 
 const PARAMETERS = {
@@ -118,6 +119,7 @@ export function parseRecordQuery(
       param: "order",
     });
   }
+  noteFieldStep("syntax");
   return {
     limit: Math.min(limit, 100),
     clamped: limit > 100,

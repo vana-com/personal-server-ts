@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { FIELD_STEPS, type PdppFieldStep } from "./pdpp-field-step-hook.js";
 
 const kinds = [
   "record",
@@ -14,6 +15,7 @@ export type PdppLookupKind = (typeof kinds)[number];
 type Decision = "refused" | "proceeded";
 export type PdppLookupEvent =
   | Readonly<{ sequence: number; kind: PdppLookupKind }>
+  | Readonly<{ sequence: number; field: PdppFieldStep }>
   | Readonly<{ sequence: number; decided: Decision; status: number }>
   | Readonly<{ sequence: number; complete: true }>;
 
@@ -25,6 +27,7 @@ const MAX_EVENTS = 2_048;
 export interface PdppLookupObservation {
   readonly requestId: string;
   readonly lookup: (kind: PdppLookupKind) => void;
+  readonly field: (step: PdppFieldStep) => void;
   readonly recordContractAttempt: (digest: string) => void;
   readonly recordNoContractSelected: () => void;
   readonly decide: (decision: Decision, status: number) => void;
@@ -79,6 +82,17 @@ export function createPdppLookupRecorder(enabled: boolean) {
           return;
         }
         events.push(Object.freeze({ sequence: events.length, kind }));
+      },
+      field(step) {
+        if (complete || invalid) return;
+        if (
+          !(FIELD_STEPS as readonly string[]).includes(step) ||
+          events.length >= MAX_EVENTS - 2
+        ) {
+          invalid = true;
+          return;
+        }
+        events.push(Object.freeze({ sequence: events.length, field: step }));
       },
       recordContractAttempt(digest) {
         recordContract(digest);

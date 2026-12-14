@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { installFieldStepSink } from "./pdpp-field-step-hook.js";
 import type {
   PdppLookupKind,
   PdppLookupObservation,
@@ -17,6 +18,8 @@ export interface PdppLookupRequestContext {
 }
 
 const storage = new AsyncLocalStorage<PdppLookupRequestContext>();
+// The portable query and storage code reports a field step through this sink; it records for the request being served.
+installFieldStepSink((step) => storage.getStore()?.observation.field(step));
 const selectionNoted = new WeakSet<PdppLookupObservation>();
 
 export function runWithLookupObservation<T>(

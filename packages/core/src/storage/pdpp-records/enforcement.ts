@@ -1,3 +1,4 @@
+import { noteFieldStep } from "../../pdpp-http/pdpp-field-step-hook.js";
 import { grantUsesLockedRules } from "../../pdpp/types.js";
 import { storedTimeIsInvalid } from "../../pdpp/time.js";
 import { PdppError } from "../../errors/pdpp-catalog.js";
@@ -103,6 +104,7 @@ export function resolveReadScope(
   }
 
   // Client token: requires an active resolved grant.
+  noteFieldStep("active-grant");
   if (!context.grant) {
     throw new PdppError("grant_invalid", "Client token has no resolved grant");
   }
@@ -115,6 +117,7 @@ export function resolveReadScope(
     );
   }
 
+  noteFieldStep("stream-authorized");
   if (
     streamGrant.fields.length === 0 ||
     streamGrant.instance_ids.length === 0
@@ -143,6 +146,7 @@ export function resolveReadScope(
   // source-schema or record-data lookup." The grant and stream are resolved
   // above; the declaration is looked up only after this check (RS 31, 32).
   if (requestedFields && requestedFields.length > 0) {
+    noteFieldStep("field-comparison");
     const ungranted = [
       ...new Set(
         requestedFields.filter((f) => !streamGrant.fields.includes(f)),
@@ -157,6 +161,7 @@ export function resolveReadScope(
     }
   }
 
+  noteFieldStep("source-schema");
   const declaration = lookup();
   if (!declaration) {
     throw new PdppError("not_found", `Stream '${stream}' not found`);
