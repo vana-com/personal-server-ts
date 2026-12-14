@@ -954,6 +954,42 @@
         "The instant the source recorded the event."
       ],
       "reasoning": "The page shows declaration-authored text other than the source's display name. It shows the stream label (fixture_items/fixture_events) as the 'Data requested' card label and the field labels (Title, Note, ID, or Event at) with Include/Required markers, plus the field meaning 'The instant the source recorded the event.'. These come from the declaration's stream and field display members, not from the source's display name that the localized vectors change. So the vectors vary one declaration value (the name) while the page shows others, and the binding of those other shown values is not measured by this case."
+    },
+    {
+      "kind": "declaration-text-beyond-name",
+      "textSha256": "4b22631edc61f8406373b9c627ff8c7b18efedc97b83ad4f2b3295b55bd99026",
+      "reading": "more-shown",
+      "reader": "independent reader, separate from the kit (not the kit's author or code): Muse read-only job conf24-as34c-shard-abc-p2-1214, given only the captured page text and its declaration",
+      "readAt": "2026-12-14T15:14:34Z",
+      "quoted": [
+        "Bibliothèque de test",
+        "fixture_items"
+      ],
+      "reasoning": "The page prints the FR version of the display.name language map in the header bdi and the pdpp-source-name span. It also prints the plain-string stream display.label fixture_items in the header bdi and the pdpp-stream-label strong element, with language FR from default_language; the identical description string has no description-labelled element, and the preset and view labels do not appear. Code-element fixture_items occurrences in existing grants are technical identifiers, not display values."
+    },
+    {
+      "kind": "declaration-text-beyond-name",
+      "textSha256": "603a5c3055c1f2e5559cc3cac106d87517fe1e828fed525c0e6a1b70fcd7b43a",
+      "reading": "more-shown",
+      "reader": "independent reader, separate from the kit (not the kit's author or code): Muse read-only job conf24-as34c-shard-abc-q-1214, given only the captured page text and its declaration",
+      "readAt": "2026-12-14T15:14:34Z",
+      "quoted": [
+        "Fixture library",
+        "fixture_items"
+      ],
+      "reasoning": "The page prints the English version of the display.name language map in the source line and pdpp-source-name element. It also prints fixture_items in an element explicitly labelled pdpp-stream-label-fixture_items (and in the source line), so the plain-string stream display.label is shown with default_language FR; the [code] fixture_items occurrences under existing grants are technical stream identifiers, not display values. No element is labelled as the stream description, and neither the basic preset label nor the summary view label appears, so those declared values are not shown despite description text coinciding with the stream label/identifier."
+    },
+    {
+      "kind": "declaration-text-beyond-name",
+      "textSha256": "61b4c8f1157a92e35d1e1af2fabf0377092402a7865c8db0e6ddbd661ba1a7d2",
+      "reading": "more-shown",
+      "reader": "independent reader, separate from the kit (not the kit's author or code): Muse read-only job conf24-as34c-shard-abc-r-1214, given only the captured page text and its declaration",
+      "readAt": "2026-12-14T15:14:34Z",
+      "quoted": [
+        "Biblioteca de prueba",
+        "fixture_items"
+      ],
+      "reasoning": "The page prints the es version of the display.name language map in the header bdi and in the element labelled pdpp-source-name. It also prints fixture_items in the header and in the element explicitly labelled pdpp-stream-label-fixture_items, so that plain-string stream label (language FR from default_language) is shown, while the identical description string has no description-labelled element and the [code] fixture_items occurrences in existing-grant rows are technical identifiers. No element shows the preset label basic or the view label summary; all other visible text is page chrome, app/purpose/retention/legal wording, field keys, or technical identifiers."
     }
   ]
 }
