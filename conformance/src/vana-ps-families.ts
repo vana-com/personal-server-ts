@@ -38,13 +38,15 @@ import {
   PDPP_VERSION_HEADER,
   ProductAnswer,
   decidingRun,
+  keepOwnerDecisionReply,
   recordProductExchange,
   SELECTION_FIXTURE as FIXTURE,
+  type OwnerDecisionReply,
   type SentParameters,
   stop,
 } from "@pdpp/conformance-suite";
 import { mintOwnerToken, requireOwnerToken } from "./vana-ps-owner.ts";
-import type { LockedField, OwnerPage, OwnerScope, PageReview, ReviewAssets } from "./vana-ps-page.ts";
+import { decisionRouteLabel, type LockedField, type OwnerPage, type OwnerScope, type PageReview, type ReviewAssets } from "./vana-ps-page.ts";
 import { semanticReviewOf, withRecipientReading } from "./vana-page-readings.ts";
 import { accessModeOf, earlierDeclarationLabels, otherDisclosureWording, presentationFromPage, termsFromPage, VANA_DISCLOSURE_TEMPLATE } from "./vana-ps-page-read.ts";
 import { type OwnerChoices, ownerChoiceBody, ownerChoiceQuery } from "./vana-ps-adapter.ts";
@@ -704,17 +706,47 @@ export function observedApprovalRequester(
   return { artifact, clientDisplay: shown.clientDisplay };
 }
 
-async function asRedirect(response: Response): Promise<Response> {
+/**
+ * The redirect the case follows on to the app, from the JSON reply the owner's approve or deny route gave. With
+ * `route` named (Account fronts the server), the reply itself is kept beside the redirect, so a verdict cites the reply
+ * the product gave and not the redirect made here.
+ */
+export async function asRedirect(response: Response, route?: string): Promise<Response> {
   if (!response.ok) {
     return response;
   }
-  const body = (await response
-    .clone()
-    .json()
-    .catch(() => undefined)) as { redirect_uri?: unknown } | undefined;
-  return typeof body?.redirect_uri === "string"
-    ? new Response(null, { status: 302, headers: { location: body.redirect_uri } })
-    : response;
+  const raw = await response.clone().text().catch(() => "");
+  const body = (() => {
+    try {
+      return JSON.parse(raw) as { redirect_uri?: unknown };
+    } catch {
+      return undefined;
+    }
+  })();
+  if (typeof body?.redirect_uri !== "string") {
+    return response;
+  }
+  return handedOn(body.redirect_uri, route === undefined ? undefined : {
+    source: route,
+    status: response.status,
+    body: raw,
+    ...(response.headers.get("content-type") === null ? {} : { contentType: response.headers.get("content-type") as string }),
+  });
+}
+
+/**
+ * The redirect to the app that the case is handed after an owner's decision. When the deployment's own reply to that
+ * decision was read (Account's page, or its approve and deny routes), it is kept with the redirect: the redirect is the
+ * kit's hand-off, the reply is what the product said.
+ */
+function handedOn(location: string, reply: OwnerDecisionReply | undefined): Response {
+  const handoff = new Response(null, { status: 302, headers: { location } });
+  return reply === undefined ? handoff : keepOwnerDecisionReply(handoff, reply);
+}
+
+/** The owner's approve or deny route on Account for a session, named without the session. */
+export function accountDecisionRoute(path: "approve" | "deny"): string {
+  return `Account owner ${path === "approve" ? "approval" : "denial"} (POST /api/pdpp-consent/{session}/${path})`;
 }
 
 /**
@@ -866,7 +898,7 @@ function jsonOwnerReview(config: VanaFamilyConfig, http: Fetch, sessions: Sessio
         },
         redirect: "manual",
         body: JSON.stringify(body),
-      }).then(asRedirect);
+      }).then((answered) => asRedirect(answered, config.account ? accountDecisionRoute(path) : undefined));
     const askedClient = text(sessions.get(sessionOf(reviewUrl))?.parameters.client_id);
     const record = askedClient === undefined ? undefined : consentRecordOf(config, http, { clientId: askedClient, sourceId: reviewedSource });
     const result: AuthorizationReview = {
@@ -1054,7 +1086,7 @@ function ownerReviewOrReturn(
         },
         redirect: "manual",
         body: JSON.stringify({}),
-      }).then(asRedirect);
+      }).then((answered) => asRedirect(answered, config.account ? accountDecisionRoute("deny") : undefined));
     };
     const page = config.page;
     // The page has no control for a retention the owner proposes or an instance the owner picks: those choices are made
@@ -1078,7 +1110,7 @@ function ownerReviewOrReturn(
       }
       if (outcome.returned !== undefined) {
         page.note({ path: "page", entrySession, decision: `the page showed no review and "Return to the app" sent the browser to the app (${outcome.reason})` });
-        return new Response(null, { status: 302, headers: { location: outcome.returned } });
+        return handedOn(outcome.returned, config.account ? outcome.returnedReply : undefined);
       }
       page.note({ path: "json-fallback", entrySession, reason: outcome.reason });
       // The page could not show the request (a disposable server is not the one Account lists for the owner), so the
@@ -1242,14 +1274,22 @@ function ownerReviewOrReturn(
         }
         const decided = await (decision === "approve" && pageRecord ? pageRecord.around(() => shownByPage.decide(decision)) : shownByPage.decide(decision));
         if (decided.kind === "redirect") {
-          return new Response(null, { status: 302, headers: { location: decided.location } });
+          return handedOn(decided.location, config.account ? decided.reply : undefined);
         }
         if (decided.kind === "answered") {
           const answer = new Response(decided.body, { status: decided.status, headers: { "content-type": "application/json" } });
           if (decided.request) {
             answeredRequests.set(answer, decided.request);
           }
-          return answer;
+          // The page showed the product's error: the evidence is that reply, named by the route that gave it.
+          return config.account && decided.request
+            ? keepOwnerDecisionReply(answer, {
+                source: decisionRouteLabel(decided.request.method, decided.request.url, config.account.origin),
+                status: decided.status,
+                body: decided.body,
+                contentType: "application/json",
+              })
+            : answer;
         }
         if ((decided.kind === "blocked" || decided.kind === "owner-page-refused-approval") && choice !== undefined && declinesEveryStream(choice)) {
           // The owner declined every stream. The page disables Approve, so the server is asked on its own approve route
@@ -1267,7 +1307,7 @@ function ownerReviewOrReturn(
             const denied = await again.review.decide("decline");
             if (denied.kind === "redirect") {
               page.note({ path: "page", entrySession, decision: "deny: the page offers no approval of zero streams" });
-              return new Response(null, { status: 302, headers: { location: denied.location } });
+              return handedOn(denied.location, config.account ? denied.reply : undefined);
             }
           }
         }
