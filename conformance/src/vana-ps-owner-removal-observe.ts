@@ -111,8 +111,10 @@ export async function observeOwnerRemoval(c: OwnerRemovalObservation) {
 
   const metadata = await http(`${base}/v1/streams/${encodeURIComponent(stream)}`, { headers: { authorization: `Bearer ${ownerToken}` } });
   const declared = object(await metadata.json().catch(() => undefined));
-  // The metadata must have decoded as a stream description with a query member; an absent range_filters member says none are declared.
-  if (metadata.status !== 200 || Object.keys(object(declared.query)).length === 0) return undefined;
+  // The metadata must have decoded as a stream description (a body that names the stream or its schema); an unreadable
+  // answer is not "no filters". Core 2241: owner range filters exist only for fields the stream declares, so a description
+  // with no range_filters member declares none.
+  if (metadata.status !== 200 || !["name", "stream", "schema", "primary_key", "cursor_field"].some((key) => key in declared)) return undefined;
   const ranges = object(object(declared.query).range_filters);
   const rangeFilterFields = Object.entries(ranges).filter(([, operators]) => Array.isArray(operators) && operators.length > 0).map(([field]) => field);
   const narrowingStage = { ...stage(), provenance: "owner-stream-metadata-readback" as const, status: metadata.status, rangeFilterFields };

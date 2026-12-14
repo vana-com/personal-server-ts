@@ -84,7 +84,7 @@ async function observeFixture(variant: Variant = {}) {
       assert.equal(method, "GET");
       if (url.pathname === streamPath) {
         order.push("metadata");
-        return Response.json({ query: { range_filters: variant.rangeFilter ? { title: ["gte"] } : {} } });
+        return Response.json({ name: "notes", schema: {}, query: { range_filters: variant.rangeFilter ? { title: ["gte"] } : {} } });
       }
       assert.equal(url.pathname, listPath, "no request escapes the fake's explicit allow-list");
       assert.equal(url.searchParams.get("limit"), "100");
