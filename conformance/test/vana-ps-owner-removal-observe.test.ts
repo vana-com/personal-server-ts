@@ -42,6 +42,7 @@ async function observeFixture(variant: Variant = {}) {
     caseId: OWNER_REMOVAL_CASE, stateDir, operatorLog: createOperatorLog(),
     restart: async () => { throw new Error("this fixture may not restart a server"); },
     proxy: {
+      upstream: () => base,
       exchanges: () => [],
       afterNextAnswer: () => { throw new Error("this fixture may not install a proxy hook"); },
     },
