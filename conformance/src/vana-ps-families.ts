@@ -44,7 +44,7 @@ import {
   stop,
 } from "@pdpp/conformance-suite";
 import { mintOwnerToken, requireOwnerToken } from "./vana-ps-owner.ts";
-import type { LockedField, OwnerPage, OwnerScope, PageReview, ReviewAssets } from "./vana-ps-page.ts";
+import type { LockedField, OwnerPage, OwnerScope, PageRefusal, PageReview, ReviewAssets } from "./vana-ps-page.ts";
 import { semanticReviewOf, withRecipientReading } from "./vana-page-readings.ts";
 import { accessModeOf, earlierDeclarationLabels, otherDisclosureWording, presentationFromPage, termsFromPage, VANA_DISCLOSURE_TEMPLATE } from "./vana-ps-page-read.ts";
 import { type OwnerChoices, ownerChoiceBody, ownerChoiceQuery } from "./vana-ps-adapter.ts";
@@ -1008,6 +1008,23 @@ function pushedSource(pushed: URLSearchParams): string | undefined {
   }
 }
 
+/** The product answer an owner's page was given instead of a review, as the page received it. */
+function pageRefusal(refusal: PageRefusal): ProductAnswer {
+  let body: unknown;
+  try {
+    body = JSON.parse(refusal.body);
+  } catch {
+    body = undefined;
+  }
+  const answer = new ProductAnswer(refusal.member, {
+    status: refusal.status,
+    ...(body === undefined ? {} : { body }),
+    request: { method: refusal.method, url: refusal.url },
+  });
+  if (body !== undefined) reviewRefusalBodies.set(answer, body);
+  return answer;
+}
+
 /** Account entry: the owner's step could not be made on Account's page, so the record is not run. */
 function noAccountRoute(reason: string): never {
   throw stop.control("owner-review.account-page", `The owner's step on Account's page for the client's own pushed request (${reason})`);
@@ -1059,9 +1076,11 @@ function ownerReviewOrReturn(
     const page = config.page;
     // The page has no control for a retention the owner proposes or an instance the owner picks: those choices are made
     // on the server's owner route.
-    if (!(page && opened) || retentionOf(choice) !== undefined || conditionOf(choice) !== undefined || instancePicksOf(choice) !== undefined) {
+    // Account's page has a step for an instance pick (the owner chooses among the source's instances before the review); the
+    // server's owner route is the way to a pick only where there is no Account page.
+    if (!(page && opened) || retentionOf(choice) !== undefined || conditionOf(choice) !== undefined || (!entry && instancePicksOf(choice) !== undefined)) {
       if (entry) {
-        noAccountRoute(page ? "the page has no control for a proposed retention, a condition or an instance pick" : "no Account page is configured for this run");
+        noAccountRoute(page ? "the page has no control for a proposed retention or a condition" : "no Account page is configured for this run");
       }
       if (!followRefusal) {
         return json(location, choice);
@@ -1074,6 +1093,12 @@ function ownerReviewOrReturn(
       : await page.open(opened.parameters, choice, followRefusal, lockedIsOutcome, routeWhenNotOffered);
     if (outcome.kind === "unreachable") {
       if (entry && outcome.returned === undefined) {
+        if (outcome.refusal && !followRefusal) {
+          // The page was refused the review of the client's own request, or the opening of its session: that answer of the
+          // product, as the page received it, is the owner step's answer. The caller that ends the session by the page's
+          // "Return to the app" does so through `observeReviewEntry`, which follows the refusal.
+          throw pageRefusal(outcome.refusal);
+        }
         noAccountRoute(outcome.reason);
       }
       if (outcome.returned !== undefined) {

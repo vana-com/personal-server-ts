@@ -339,6 +339,16 @@ export function planFieldChoice(
   return { locked, set };
 }
 
+/** A refusal the owner's page received instead of a review: the product's own answer to the request the page made. */
+export interface PageRefusal {
+  readonly body: string;
+  /** The product member that answered: the page's review read, or the Personal Server's opening of the session. */
+  readonly member: "authorization.review" | "authorization.submit";
+  readonly method: string;
+  readonly status: number;
+  readonly url: string;
+}
+
 export type PageOutcome =
   | { readonly kind: "review"; readonly review: PageReview }
   /**
@@ -349,6 +359,11 @@ export type PageOutcome =
       readonly kind: "unreachable";
       readonly reason: string;
       readonly returned?: string;
+      /**
+       * What the page showed instead of a review: the answer the product gave the page, as the page received it (the
+       * Personal Server's refusal of the request, or Account's route carrying the server's refusal of the review).
+       */
+      readonly refusal?: PageRefusal;
       /** Account's pushed-request route refused the client's request: its status and error code. */
       readonly pushRefusal?: { readonly status: number; readonly errorCode?: string };
     };
@@ -901,11 +916,18 @@ export class OwnerPage {
       return route.abort();
     });
     const page = await context.newPage();
+    // The streams whose instances the owner's choice picks: the page offers a choice step for them when the source holds several.
+    const instancePicked = new Set(
+      Object.entries(choice?.streams ?? {}).flatMap(([name, wanted]) => (wanted?.instanceIds !== undefined ? [name] : []))
+    );
     let envelope: Json | undefined;
     // Every review the page fetched for its session, in order: the one it fetches when the owner decides is the one it approves.
     const seenReviews: Json[] = [];
     let session: string | undefined;
     let authorizeRefusal: string | undefined;
+    /** The answers the page was given instead of a review, kept whole (status and body) for the case that reads them. */
+    let reviewRefusal: PageRefusal | undefined;
+    let authorizeRefusalExchange: PageRefusal | undefined;
     let decisionAnswer: { body: string; request: AnsweredRequest; status: number } | undefined;
     const approvalAnswers: unknown[] = [];
     let completedGrantId: string | undefined;
@@ -943,7 +965,7 @@ export class OwnerPage {
         sentAfterClick.set(sent, kept);
         afterClick.push({ request: kept });
       }
-      if (sent.method() === "POST" && /\/(?:api\/pdpp-consent|pdpp\/v1\/authorize)\/[^/]+\/(?:approve|deny)$/u.test(new URL(sent.url()).pathname)) {
+      if (sent.method() === "POST" && /\/(?:api\/pdpp-(?:consent|recovery)|pdpp\/v1\/authorize)\/[^/]+\/(?:approve|deny)$/u.test(new URL(sent.url()).pathname)) {
         const body = redactedBody(sent.postData?.());
         decisionRequest = { method: sent.method(), url: sent.url(), headerNames: Object.keys(sent.headers()), ...(body ? { body } : {}) };
       }
@@ -975,7 +997,7 @@ export class OwnerPage {
         response.request().method() === "POST" &&
         response.status() === 200 &&
         ((url.origin === psOrigin && /^\/pdpp\/v1\/authorize\/[^/]+\/approve$/u.test(url.pathname)) ||
-          ([accountOrigin, pageOrigin].includes(url.origin) && /^\/api\/pdpp-consent\/[^/]+\/approve$/u.test(url.pathname)))
+          ([accountOrigin, pageOrigin].includes(url.origin) && /^\/api\/pdpp-(?:consent|recovery)\/[^/]+\/approve$/u.test(url.pathname)))
       ) {
         keeping.push(response.json().then(
           (body) => approvalAnswers.push(body),
@@ -1003,7 +1025,7 @@ export class OwnerPage {
           )
         );
       }
-      if (response.request().method() === "POST" && /^\/api\/pdpp-consent\/[^/]+\/(?:approve|deny)$/u.test(url.pathname)) {
+      if (response.request().method() === "POST" && /^\/api\/pdpp-(?:consent|recovery)\/[^/]+\/(?:approve|deny)$/u.test(url.pathname)) {
         void response.text().then((body) => {
           decisionPage = response.request();
           decisionAnswer = { body, request: requestOf(response), status: response.status() };
@@ -1021,9 +1043,16 @@ export class OwnerPage {
           decisionAnswer = { body, request: requestOf(response), status: response.status() };
         });
       }
-      if (response.request().method() === "GET" && /^\/api\/pdpp-consent\/[^/]+\/review$/u.test(url.pathname)) {
+      if (response.request().method() === "GET" && /^\/api\/pdpp-(?:consent|recovery)\/[^/]+\/review$/u.test(url.pathname)) {
         session = decodeURIComponent(url.pathname.split("/")[3] ?? "");
         reviewFetches += 1;
+        if (response.status() >= 400 && !decisionClicked) {
+          // The page was refused the review of its own request: the product's answer to the owner, kept whole.
+          const status = response.status();
+          void response.text().then((text) => {
+            reviewRefusal ??= { body: text, member: "authorization.review", method: "GET", status, url: response.url() };
+          });
+        }
         if (response.status() >= 400 && decisionClicked) {
           const status = response.status();
           refusedPage ??= response.request();
@@ -1040,8 +1069,10 @@ export class OwnerPage {
       }
       if (response.request().method() === "POST" && url.origin === psOrigin && url.pathname === "/pdpp/v1/authorize") {
         if (response.status() >= 400) {
-          void response.json().then((body) => {
-            authorizeRefusal = `Personal Server answered ${response.status()}: ${JSON.stringify(body).slice(0, 200)}`;
+          const status = response.status();
+          void response.text().then((text) => {
+            authorizeRefusalExchange ??= { body: text, member: "authorization.submit", method: "POST", status, url: response.url() };
+            authorizeRefusal = `Personal Server answered ${status}: ${text.slice(0, 200)}`;
           });
         }
       }
@@ -1051,10 +1082,22 @@ export class OwnerPage {
     try {
       // The review, or the page saying it cannot show one (the server refusing the request): either ends the wait.
       let shown = false;
+      let picksMade = false;
       for (let wait = 0; wait < REVIEW_READY_MS / 250 && !shown; wait += 1) {
         // biome-ignore lint/performance/noAwaitInLoops: polling the page for its review or its refusal
         await page.waitForTimeout(250);
-        shown = (await page.locator('[data-testid="pdpp-consent-review"]').count()) > 0;
+        // A data-access review, or a lifecycle recovery's (its screen with the Approve control it shows once the server's
+        // review is in; before that it shows the wait).
+        shown =
+          (await page.locator('[data-testid="pdpp-consent-review"]').count()) > 0 ||
+          ((await page.locator('[data-testid="pdpp-recovery"]').count()) > 0 &&
+            (await page.locator('[data-testid="pdpp-approve"]').count()) > 0);
+        if (!shown && !picksMade && instancePicked.size > 0 && (await page.locator('[data-testid="pdpp-instance-choice"]').count()) > 0) {
+          // The server asked the owner to choose among the source's instances: the page's own choice step, before any review.
+          picksMade = true;
+          await this.#pickInstances(page, choice?.streams ?? {});
+          continue;
+        }
         if (!shown && wait >= 4 && (await page.evaluate(pageRefusedInPage, undefined))) {
           break;
         }
@@ -1078,10 +1121,12 @@ export class OwnerPage {
       }
       await context.close();
       this.#open.splice(this.#open.indexOf(context), 1);
+      const refusal = reviewRefusal ?? authorizeRefusalExchange;
       return {
         kind: "unreachable",
         reason: `the page showed no review (${authorizeRefusal ?? seen})`,
         ...(returned === undefined ? {} : { returned }),
+        ...(refusal === undefined ? {} : { refusal }),
       };
     }
     // The review the page fetched arrives with it; give the listener a beat to parse the body.
@@ -1108,7 +1153,7 @@ export class OwnerPage {
     const previewReview = envelope;
     const fetchedBefore = reviewFetches;
     const locked: Omit<LockedField, "page">[] = [];
-    const unchosen = choice ? await this.#applyChoice(page, choice, locked) : undefined;
+    const unchosen = choice ? await this.#applyChoice(page, choice, locked, instancePicked) : undefined;
     const unchosenLock = lockedIsOutcome || locked.length === 0 ? undefined : lockedMessage(locked[0] as Omit<LockedField, "page">);
     if (unchosen ?? unchosenLock) {
       await context.close();
@@ -1367,13 +1412,35 @@ export class OwnerPage {
   }
 
   /**
+   * The page's instance choice step: tick each handle the owner picks for each stream, then continue. A handle the step
+   * does not list is left unticked, and the page then does not continue (its Continue stays disabled until every stream has
+   * a pick), so the review the case reads is the one the page shows for the picks it could make.
+   */
+  async #pickInstances(page: Page, streams: NonNullable<AuthorizationOwnerChoice["streams"]>): Promise<void> {
+    for (const [stream, wanted] of Object.entries(streams)) {
+      for (const handle of wanted?.instanceIds ?? []) {
+        // biome-ignore lint/performance/noAwaitInLoops: one control at a time
+        const box = page.locator(`[data-testid="pdpp-instance-${stream}-${handle}"]`);
+        if ((await box.count()) > 0) {
+          await box.setChecked(true);
+        }
+      }
+    }
+    const next = page.locator('[data-testid="pdpp-instance-continue"]');
+    if ((await next.count()) > 0 && !(await next.isDisabled())) {
+      await next.click();
+    }
+  }
+
+  /**
    * Make the owner's choice on the page, with the controls it offers. Returns what the page does not offer, naming the
    * missing control, or undefined when every part of the choice was made.
    */
   async #applyChoice(
     page: Page,
     choice: AuthorizationOwnerChoice,
-    locked: Omit<LockedField, "page">[]
+    locked: Omit<LockedField, "page">[],
+    instancePicked: ReadonlySet<string> = new Set()
   ): Promise<string | undefined> {
     if (choice.expiresAt !== undefined) {
       // Core 1280: "The AS MAY choose grant expiry under its existing policy." Vana's AS chooses it by operator policy per
@@ -1391,7 +1458,7 @@ export class OwnerPage {
     }
     for (const [stream, wanted] of Object.entries(choice.streams ?? {})) {
       // biome-ignore lint/performance/noAwaitInLoops: each stream's controls are read in turn
-      const missing = await this.#chooseStream(page, stream, wanted, locked);
+      const missing = await this.#chooseStream(page, stream, wanted, locked, instancePicked.has(stream));
       if (missing) {
         return missing;
       }
@@ -1403,7 +1470,8 @@ export class OwnerPage {
     page: Page,
     stream: string,
     wanted: NonNullable<AuthorizationOwnerChoice["streams"]>[string],
-    locked: Omit<LockedField, "page">[]
+    locked: Omit<LockedField, "page">[],
+    instancesPicked = false
   ): Promise<string | undefined> {
     const keep = page.locator(`[data-testid="pdpp-stream-keep-${stream}"]`);
     if (wanted === null) {
@@ -1472,8 +1540,9 @@ export class OwnerPage {
         await input.fill(formatted);
       }
     }
-    if (wanted.instanceIds !== undefined || wanted.resources !== undefined) {
-      // The page shows the account and resource handles as text; it has no control that picks among them.
+    if ((wanted.instanceIds !== undefined && !instancesPicked) || wanted.resources !== undefined) {
+      // The page shows the account and resource handles as text; its only pick among them is the choice step it offers
+      // before the review when the source holds several instances and the request named none. It has no control for a resource.
       return `An owner control that picks instances or resources of ${stream} (the page lists them and offers no choice)`;
     }
     return;
