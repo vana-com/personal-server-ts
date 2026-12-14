@@ -544,7 +544,8 @@ interface PwResponse {
 interface PwRoute {
   abort(): Promise<void>;
   continue(options?: { postData?: string }): Promise<void>;
-  fulfill(options: { body: string; status: number }): Promise<void>;
+  fetch(): Promise<{ text(): Promise<string> }>;
+  fulfill(options: { body: string; response: { text(): Promise<string> } } | { body: string; status: number }): Promise<void>;
   request(): PwRequest;
 }
 interface Context {
@@ -981,6 +982,8 @@ export class OwnerPage {
     }, account.address);
     // The page may reach Account, the Personal Server and the app's redirect target, which is answered here and never
     // leaves the machine. Anything else is refused: a run needs no outside network.
+    /** The completion answers read in the route handler (the page's own read of them is lost when it navigates on). */
+    const completionBodies = new WeakMap<PwRequest, string>();
     await context.route("**/*", async (route) => {
       const url = route.request().url();
       const origin = new URL(url).origin;
@@ -991,6 +994,14 @@ export class OwnerPage {
           const postData = approvalBodyWithDigest(sent.postData?.(), digestInFlight);
           digestInFlight = undefined;
           if (postData !== undefined) return route.continue({ postData });
+        }
+        if (sent.method() === "POST" && new URL(url).pathname === "/api/pdpp/par/complete") {
+          // The browser follows this answer's redirect at once, and a body read after the navigation is lost. The answer is
+          // read here, in full, and handed to the page unchanged, so the exchange kept for it carries the redirect it sent.
+          const fetched = await route.fetch();
+          const body = await fetched.text();
+          completionBodies.set(sent, body);
+          return route.fulfill({ body, response: fetched });
         }
         return route.continue();
       }
@@ -1137,7 +1148,7 @@ export class OwnerPage {
         };
         // A redirect has no body to read; the exchange is still kept.
         keeping.push(
-          response.text().then(
+          (completionBodies.has(sent) ? Promise.resolve(completionBodies.get(sent) as string) : response.text()).then(
             (body) => keptFor.keep(sent, keepExchange({ ...exchange, body })),
             () => keptFor.keep(sent, keepExchange(exchange))
           )
