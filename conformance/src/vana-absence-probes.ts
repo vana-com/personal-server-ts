@@ -206,12 +206,12 @@ export const VANA_ABSENCE_PROBES: readonly (RequestSpec | NotObservableSpec)[] =
   },
   {
     kind: "not-observable",
-    items: ["core-1572", "security-ending"],
+    items: ["security-ending"],
     pics: "security-ending",
     coreLine: 2777,
     productRef: "packages/core/src/pdpp/lifecycle.ts:1504",
     reason:
-      "An AS-started security ending has no route, command or job that reaches it (securityRevoke has no caller outside its unit test); no request can start or refuse one.",
+      "An AS-started security ending has no route, command or job that reaches it (securityRevoke has no caller outside its unit test); no request can start or refuse one. This covers the security reason only: other endings the owner did not ask for (a dropped chain entry, a history re-establishment) exist and are not covered here.",
   },
   {
     kind: "not-observable",
