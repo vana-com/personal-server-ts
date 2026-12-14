@@ -83,13 +83,17 @@ test("a recorded reading with a value outside its kind is ignored", async () => 
   assert.deepEqual(readPageReadings(pathToFileURL(file)).map((found) => `${found.kind}:${found.reading}`), ["history-unavailable-notice:complete"]);
 });
 
-test("a recipient reading and a page reading are both kept in the one semanticReview", async () => {
-  const { withRecipientReading } = await import("../src/vana-page-readings.ts");
-  const recipient = { preventionPromised: false, restrictionShown: true };
-  assert.deepEqual(withRecipientReading({ claimRegister: "separate" }, recipient), { claimRegister: "separate", independentRecipient: recipient });
-  assert.deepEqual(withRecipientReading(undefined, recipient), { independentRecipient: recipient });
-  assert.deepEqual(withRecipientReading({ dataContainer: "distinct" }, undefined), { dataContainer: "distinct" });
-  assert.equal(withRecipientReading(undefined, null), undefined);
+test("the kit supplies the declaration-text reading only; the four section readings wait for a signed statement", async () => {
+  const { suppliedReviewOf } = await import("../src/vana-page-readings.ts");
+  const html = `<section data-category="requester"><b>Fixture Reader</b> wants your data</section><section data-category="data"><p>Accounts</p></section><section data-category="policy"><h2>Policy</h2><p>Purpose: personalization</p></section><section data-category="client-claims"><h2>Fixture Reader says:</h2><p>A promise.</p></section>`;
+  const recorded = (["claim-register", "data-container", "policy-register", "identity-policy-claims"] as const).map((kind) =>
+    entry(kind, readingSubject(kind, html, "Fixture Reader") as string, kind === "data-container" || kind === "identity-policy-claims" ? "distinct" : "separate"),
+  );
+  // Every section kind has a recorded reading for this exact page, and none of them is supplied.
+  assert.deepEqual(semanticReviewOf(html, "Fixture Reader", recorded), { claimRegister: "separate", dataContainer: "distinct", policyRegister: "separate", identityPolicyClaims: "distinct" });
+  assert.equal(suppliedReviewOf(html, "Fixture Reader", recorded), undefined);
+  const named = [entry("declaration-text-beyond-name", readingSubject("declaration-text-beyond-name", html, "Fixture Reader") as string, "name-only")];
+  assert.deepEqual(suppliedReviewOf(html, "Fixture Reader", [...recorded, ...named]), { declarationText: "name-only" });
 });
 
 test("an identity-policy-claims reading is keyed by the requester, policy and claims sections together (Core 2520)", () => {

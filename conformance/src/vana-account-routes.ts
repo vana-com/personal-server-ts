@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { ProductAnswer, stop } from "@pdpp/conformance-suite";
 import { accountGrant } from "./vana-account-grant.ts";
 import { entryMode } from "./vana-ltrp1.ts";
-import { OwnerPage, type PageOutcome, type PageReview } from "./vana-ps-page.ts";
+import { OwnerPage, type PageOutcome, type PageRefusal, type PageReview } from "./vana-ps-page.ts";
 
 type Json = Record<string, unknown>;
 type Fetch = typeof fetch;
@@ -57,7 +57,8 @@ export async function grantThroughAccount(
   http: Fetch,
   parameters: Json,
   verifier: string,
-  step: string
+  step: string,
+  options: { readonly onRefusal?: (refusal: PageRefusal) => Promise<void> } = {}
 ): Promise<AccountIssued> {
   const page = ownerPageFor(baseUrl);
   if (!page) {
@@ -77,6 +78,21 @@ export async function grantThroughAccount(
       appendFileSync(join(dir, "page-times.jsonl"), `${JSON.stringify({ at: new Date().toISOString(), step: "grant", ms: Date.now() - startedAt })}\n`);
     } catch {
       // A timing line is never worth a request.
+    }
+  }
+  if (dir) {
+    try {
+      const detail =
+        outcome.kind === "unreachable"
+          ? outcome.reason
+          : outcome.kind === "answered"
+            ? JSON.stringify(outcome.decision)
+            : outcome.kind === "declined"
+              ? outcome.callback
+              : "";
+      appendFileSync(join(dir, "page-times.jsonl"), `${JSON.stringify({ at: new Date().toISOString(), step: "grant-outcome", kind: outcome.kind, detail: detail.slice(0, 1800) })}\n`);
+    } catch {
+      // A diagnostic line is never worth a request.
     }
   }
   switch (outcome.kind) {
@@ -112,7 +128,11 @@ export async function grantThroughAccount(
     case "unreachable":
       // A refusal the product gave (the server's, as Account's page received it, or Account's own of the pushed request) is
       // its answer to the app's request, passed on as it was so the case can read it; anything else is a step that could not be made.
-      if (outcome.refusal) {
+      // Only a caller that takes the refusal as the case's answer (`onRefusal`) gets it as a product answer; a setup step
+      // (seed fixture, blob grant) that is refused stops as "not run". `onRefusal` may first ask the product itself about the
+      // same refusal (and throw what it answers); when it returns, the page's own answer is thrown.
+      if (outcome.refusal && options.onRefusal) {
+        await options.onRefusal(outcome.refusal);
         const body = jsonOf(outcome.refusal.body);
         const answer = new ProductAnswer(outcome.refusal.member, {
           status: outcome.refusal.status,
@@ -126,7 +146,11 @@ export async function grantThroughAccount(
       if (outcome.pushRefusal) {
         throw new ProductAnswer("authorization.submit", {
           status: outcome.pushRefusal.status,
-          ...(outcome.pushRefusal.body === undefined ? {} : { body: outcome.pushRefusal.body }),
+          ...(outcome.pushRefusal.body !== undefined
+            ? { body: outcome.pushRefusal.body }
+            : outcome.pushRefusal.errorCode
+              ? { body: { error: outcome.pushRefusal.errorCode } }
+              : {}),
           request: { method: "POST", url: `${page.accountOrigin}/api/pdpp/par` },
         });
       }

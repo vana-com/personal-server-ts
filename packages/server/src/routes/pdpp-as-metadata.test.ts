@@ -129,6 +129,19 @@ describe("PDPP AS metadata", () => {
     }
   });
 
+  it("publishes the languages of its user interface (spec-core L1075)", async () => {
+    const { app, cleanup } = harness();
+    try {
+      const response = await app.request(
+        "/pdpp/v1/.well-known/oauth-authorization-server",
+      );
+      const body = (await response.json()) as Record<string, unknown>;
+      expect(body.ui_locales_supported).toEqual(["en"]);
+    } finally {
+      cleanup();
+    }
+  });
+
   it("is reachable without a credential", async () => {
     // Authorization-server metadata is public by definition: a client has to
     // read it *before* it can obtain any credential.

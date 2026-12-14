@@ -38,14 +38,16 @@ import {
   PDPP_VERSION_HEADER,
   ProductAnswer,
   decidingRun,
+  keepOwnerDecisionReply,
   recordProductExchange,
   SELECTION_FIXTURE as FIXTURE,
+  type OwnerDecisionReply,
   type SentParameters,
   stop,
 } from "@pdpp/conformance-suite";
 import { mintOwnerToken, requireOwnerToken } from "./vana-ps-owner.ts";
-import type { LockedField, OwnerPage, OwnerScope, PageRefusal, PageReview, ReviewAssets } from "./vana-ps-page.ts";
-import { semanticReviewOf, withRecipientReading } from "./vana-page-readings.ts";
+import { decisionRouteLabel, type LockedField, type OwnerPage, type OwnerScope, type PageRefusal, type PageReview, type ReviewAssets } from "./vana-ps-page.ts";
+import { suppliedReviewOf } from "./vana-page-readings.ts";
 import { accessModeOf, earlierDeclarationLabels, otherDisclosureWording, presentationFromPage, termsFromPage, VANA_DISCLOSURE_TEMPLATE } from "./vana-ps-page-read.ts";
 import { type OwnerChoices, ownerChoiceBody, ownerChoiceQuery } from "./vana-ps-adapter.ts";
 import { type VanaIdentityClients, vanaIdentityClientFor } from "./vana-registry-identity.ts";
@@ -62,7 +64,6 @@ import { vanaCountRecords } from "./vana-s-disp.ts";
 import { vanaRecordStreamComplete } from "./vana-s-completion.ts";
 import { seedVanaSelectionFixture, vanaSelectionDeclaration, vanaSelectionTimeType } from "./vana-ps-selection.ts";
 import { vanaDeclarationBindings } from "./vana-ps-declare.ts";
-import { vanaNarrowingReview } from "./vana-narrowing-review.ts";
 import { vanaEligibility } from "./vana-ps-eligibility.ts";
 import { vanaPublicEntry } from "./vana-ps-public-entry.ts";
 import { vanaRealClientEntry } from "./vana-ps-real-client-entry.ts";
@@ -77,7 +78,6 @@ import { vanaRecipientAuthority } from "./vana-ps-recipient-terms.ts";
 import type { LogoHostRecorder } from "./vana-creg3-logo.ts";
 import { createDeclarationPointerProbe } from "./vana-ps-declaration-pointer-probe.ts";
 import { vanaRenderHooks } from "./vana-ps-render.ts";
-import { associatedRecipientText, recordedRecipientReading } from "./vana-recipient-review.ts";
 
 import { hasDisposableCompletenessStore, vanaStoreCompleteness } from "./vana-ps-store-completeness.ts";
 import { disposableAt } from "./vana-ps-operator-log.ts";
@@ -715,17 +715,61 @@ export function observedApprovalRequester(
   return { artifact, clientDisplay: shown.clientDisplay };
 }
 
-async function asRedirect(response: Response): Promise<Response> {
+/**
+ * The redirect the case follows on to the app, from the JSON reply the owner's approve or deny route gave. With
+ * `route` named (Account fronts the server), the reply itself is kept beside the redirect, so a verdict cites the reply
+ * the product gave and not the redirect made here.
+ */
+export async function asRedirect(response: Response, route?: string): Promise<Response> {
   if (!response.ok) {
     return response;
   }
-  const body = (await response
-    .clone()
-    .json()
-    .catch(() => undefined)) as { redirect_uri?: unknown } | undefined;
-  return typeof body?.redirect_uri === "string"
-    ? new Response(null, { status: 302, headers: { location: body.redirect_uri } })
-    : response;
+  const raw = await response.clone().text().catch(() => "");
+  const body = (() => {
+    try {
+      return JSON.parse(raw) as { redirect_uri?: unknown };
+    } catch {
+      return undefined;
+    }
+  })();
+  if (typeof body?.redirect_uri !== "string") {
+    return response;
+  }
+  return handedOn(body.redirect_uri, route === undefined ? undefined : {
+    source: route,
+    status: response.status,
+    body: raw,
+    ...(response.headers.get("content-type") === null ? {} : { contentType: response.headers.get("content-type") as string }),
+  });
+}
+
+/**
+ * The redirect to the app that the case is handed after an owner's decision. When the deployment's own reply to that
+ * decision was read (Account's page, or its approve and deny routes), it is kept with the redirect: the redirect is the
+ * kit's hand-off, the reply is what the product said.
+ */
+function handedOn(location: string, reply: OwnerDecisionReply | undefined): Response {
+  const handoff = new Response(null, { status: 302, headers: { location } });
+  return reply === undefined ? handoff : keepOwnerDecisionReply(handoff, reply);
+}
+
+/**
+ * Account's page took the owner's browser to the app and no reply of the product was read for it (the page's "Return to
+ * the app" builds the redirect itself). What was observed is the browser's request at the app's callback, kept as that.
+ */
+export function navigatedTo(location: string, reply: OwnerDecisionReply | undefined): Response {
+  return handedOn(location, reply ?? {
+    source: "Account page: the owner's browser sent to the app (request at the callback)",
+    status: 0,
+    body: "",
+    location,
+    navigation: true,
+  });
+}
+
+/** The owner's approve or deny route on Account for a session, named without the session. */
+export function accountDecisionRoute(path: "approve" | "deny"): string {
+  return `Account owner ${path === "approve" ? "approval" : "denial"} (POST /api/pdpp-consent/{session}/${path})`;
 }
 
 /**
@@ -877,7 +921,7 @@ function jsonOwnerReview(config: VanaFamilyConfig, http: Fetch, sessions: Sessio
         },
         redirect: "manual",
         body: JSON.stringify(body),
-      }).then(asRedirect);
+      }).then((answered) => asRedirect(answered, config.account ? accountDecisionRoute(path) : undefined));
     const askedClient = text(sessions.get(sessionOf(reviewUrl))?.parameters.client_id);
     const record = askedClient === undefined ? undefined : consentRecordOf(config, http, { clientId: askedClient, sourceId: reviewedSource });
     const result: AuthorizationReview = {
@@ -1101,7 +1145,7 @@ function ownerReviewOrReturn(
         redirect: "manual",
         body: JSON.stringify({}),
       })
-        .then(asRedirect)
+        .then((answered) => asRedirect(answered, config.account ? accountDecisionRoute("deny") : undefined))
         .then((denied) => (completion && reviewAt !== location ? throughAccountCompletion(http, completion, "deny", denied) : denied));
     };
     /**
@@ -1194,7 +1238,7 @@ function ownerReviewOrReturn(
       }
       if (outcome.returned !== undefined) {
         page.note({ path: "page", entrySession, decision: `the page showed no review and "Return to the app" sent the browser to the app (${outcome.reason})` });
-        return new Response(null, { status: 302, headers: { location: outcome.returned } });
+        return config.account ? navigatedTo(outcome.returned, outcome.returnedReply) : handedOn(outcome.returned, undefined);
       }
       page.note({ path: "json-fallback", entrySession, reason: outcome.reason });
       // The page could not show the request (a disposable server is not the one Account lists for the owner), so the
@@ -1251,7 +1295,6 @@ function ownerReviewOrReturn(
     const lockedHere = shownByPage.locked ?? [];
     const pageClient = text(opened.parameters.client_id);
     const pageRecord = pageClient === undefined ? undefined : consentRecordOf(config, http, { clientId: pageClient, sourceId: opened.source });
-    const recipientReading = recordedRecipientReading(associatedRecipientText(terms.disclosureStatements));
     const pageReviewResult: AuthorizationReview = {
       // The review the server served for the approved digest (the one the owner approved, else the one the page showed)
       // states the label and floors the artifact binds; the page's own reading of them is the shown side.
@@ -1263,12 +1306,10 @@ function ownerReviewOrReturn(
       revision: digest,
       renderedHtml: shownByPage.html,
       ...assetTraceOf(pageReview, shownByPage.assets),
-      // Readings of the captured page made by a separate reader: the page's sections, found by their exact text
-      // (vana-page-readings.ts), and AS-56c's restriction text (vana-recipient-review.ts). A reading not recorded for the
-      // captured text is absent, and the records that need it stay Not run. Both kinds go into the one semanticReview.
-      ...((reading) => (reading ? { semanticReview: reading } : {}))(
-        withRecipientReading(semanticReviewOf(shownByPage.html, terms.requesterLabel), recipientReading)
-      ),
+      // A recorded reading of the captured page is supplied only for the kinds no signed statement replaces yet
+      // (vana-page-readings.ts). The page's sections, the restriction text and the narrowing and delete words are not
+      // supplied: the suite captures them, and a signed statement bound to their digest closes the record.
+      ...((reading) => (reading ? { semanticReview: reading } : {}))(suppliedReviewOf(shownByPage.html, terms.requesterLabel)),
       // The mode is the page's own words; the page's prose is not tagged with a language beyond the document's.
       displayedAccessMode: { language: null, mode: accessModeOf(shownByPage.observed.accessMode) },
       // The owner's consent-record route for this approval's grant: by the grant the callback named, else the one the owner's
@@ -1366,14 +1407,22 @@ function ownerReviewOrReturn(
         }
         const decided = await (decision === "approve" && pageRecord ? pageRecord.around(pageDecide) : pageDecide());
         if (decided.kind === "redirect") {
-          return new Response(null, { status: 302, headers: { location: decided.location } });
+          return config.account ? navigatedTo(decided.location, decided.reply) : handedOn(decided.location, undefined);
         }
         if (decided.kind === "answered") {
           const answer = new Response(decided.body, { status: decided.status, headers: { "content-type": "application/json" } });
           if (decided.request) {
             answeredRequests.set(answer, decided.request);
           }
-          return answer;
+          // The page showed the product's error: the evidence is that reply, named by the route that gave it.
+          return config.account && decided.request
+            ? keepOwnerDecisionReply(answer, {
+                source: decisionRouteLabel(decided.request.method, decided.request.url),
+                status: decided.status,
+                body: decided.body,
+                contentType: "application/json",
+              })
+            : answer;
         }
         if ((decided.kind === "blocked" || decided.kind === "owner-page-refused-approval") && choice !== undefined && declinesEveryStream(choice)) {
           // The owner declined every stream. The page disables Approve, so the server is asked on its own approve route
@@ -1394,7 +1443,7 @@ function ownerReviewOrReturn(
             const denied = await again.review.decide("decline");
             if (denied.kind === "redirect") {
               page.note({ path: "page", entrySession, decision: "deny: the page offers no approval of zero streams" });
-              return new Response(null, { status: 302, headers: { location: denied.location } });
+              return config.account ? navigatedTo(denied.location, denied.reply) : handedOn(denied.location, undefined);
             }
           }
         }
@@ -2046,8 +2095,6 @@ function authorizationFamily(
     // (vana-ps-page.ts language choice note; Core "Display language").
     ownerLanguagePreference: "unsupported",
     privacyStatusChannels: VANA_PRIVACY_STATUS_CHANNELS,
-    // An independent review of the owner's narrowing disclosure, looked up by the exact text (vana-narrowing-review.ts).
-    ...vanaNarrowingReview,
     controls,
     ...(config.otherClientId ? { otherClient: { id: config.otherClientId, redirectUri: config.otherRedirectUri ?? config.redirectUri } } : {}),
     introspect: introspector(config, http, sessions),

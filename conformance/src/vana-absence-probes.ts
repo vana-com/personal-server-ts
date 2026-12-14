@@ -211,7 +211,7 @@ export const VANA_ABSENCE_PROBES: readonly (RequestSpec | NotObservableSpec)[] =
     coreLine: 2777,
     productRef: "packages/core/src/pdpp/lifecycle.ts:1504",
     reason:
-      "An AS-started security ending has no route, command or job that reaches it (securityRevoke has no caller outside its unit test); no request can start or refuse one. This covers the security reason only: other endings the owner did not ask for (a dropped chain entry, a history re-establishment) exist and are not covered here.",
+      "An AS-started security ending has no route, command or job that reaches it (securityRevoke has no caller outside its unit test); no request can start or refuse one. This covers the security reason only: other endings (a chain entry dropped elsewhere, which exists only with chain grants on and they are off by default; a history re-establishment, which runs only on the owner's own request) are not covered here, and 7.15-4 and 7.15-4b are measured, not declared.",
   },
   {
     kind: "not-observable",

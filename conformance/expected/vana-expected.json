@@ -290,6 +290,11 @@
     "comment": "Interactive owner ending review"
   },
   {
+    "test": "family:7.15-4b/security-ending-shows-owner-why-and-choice",
+    "expected-result": "not-run",
+    "comment": "Owner action, disclosure and stored instruction readback on the target"
+  },
+  {
     "test": "family:7.15-9b/owner-ending-requires-per-grant-choices",
     "expected-result": "not-run",
     "comment": "Owner action, disclosure and stored instruction readback on the target"
@@ -2013,6 +2018,11 @@
     "test": "legacy:AS-46/P3-narrowing-erases-old-grant-and-binds-new-fields",
     "expected-result": "not-run",
     "comment": "No normal owner narrowing flow or independently selected field fixture."
+  },
+  {
+    "test": "legacy:AS-46/P7-ending-not-asked-for-shows-reason-and-offers-disposition",
+    "expected-result": "not-run",
+    "comment": "No security revocation and owner display probes."
   },
   {
     "test": "legacy:AS-46/P7-security-revocation-offers-later-disposition",

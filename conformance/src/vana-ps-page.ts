@@ -113,9 +113,29 @@ export function redactedBody(raw: string | null | undefined): string | undefined
   }
 }
 
+/** The product's own answer to the page's approve or deny request, as it was sent: what the decision's evidence rests on. */
+export interface PageDecisionReply {
+  readonly source: string;
+  readonly status: number;
+  readonly body: string;
+  readonly contentType?: string;
+  /** The JSON member that names the app's redirect, when it is not `redirect_uri`. */
+  readonly redirectMember?: string;
+}
+
+/** Name the product route that answered an owner-decision request: who served it, the method and the path, with the session left out. */
+export function decisionRouteLabel(method: string, rawUrl: string): string {
+  const url = new URL(rawUrl);
+  // Account serves its routes under /api/ (the browser may name its host localhost); the Personal Server's are /pdpp/v1/.
+  const who = url.pathname.startsWith("/api/") ? "Account" : "Personal Server";
+  const last = url.pathname.split("/").pop() ?? "";
+  const what = last === "approve" ? "approval" : last === "deny" ? "denial" : `${last} step`;
+  return `${who} owner ${what} (${method} ${url.pathname.replace(/\/(api\/pdpp-(?:consent|recovery)|pdpp\/v1\/authorize)\/[^/]+\//u, "/$1/{session}/")})`;
+}
+
 export type PageDecision =
-  /** The page sent the owner on to the app. */
-  | { readonly kind: "redirect"; readonly location: string }
+  /** The page sent the owner on to the app. `reply` is the answer to the decision the page sent, when one was read. */
+  | { readonly kind: "redirect"; readonly location: string; readonly reply?: PageDecisionReply }
   /** The server, through Account's consent route, answered the decision with an error; the page showed it. */
   | { readonly kind: "answered"; readonly status: number; readonly body: string; readonly request?: AnsweredRequest }
   /** The page showed an error of its own and sent the owner nowhere. */
@@ -376,6 +396,8 @@ export type PageOutcome =
       readonly kind: "unreachable";
       readonly reason: string;
       readonly returned?: string;
+      /** The product's answer to the denial that "Return to the app" sent, when `returned` is set and the answer was read. */
+      readonly returnedReply?: PageDecisionReply;
       /**
        * The server session the page opened for the request, set when the page showed a review and the owner's choice is one
        * its controls do not offer (`routeWhenNotOffered`): the same review is then reached on Account's consent route.
@@ -469,8 +491,9 @@ function bare(url: string): string {
 
 /**
  * The pushed authorization request Account accepts, built from the parameters the client sent. An app cannot push a
- * parameter Account's PAR does not carry, so a request shaped differently (no PKCE challenge, no redirect target, no
- * detail naming a source) is not one the page can show: the caller reads its reason. Several details are pushed as sent.
+ * parameter Account's PAR does not carry, so a request shaped differently (no PKCE challenge, no redirect target, a detail
+ * that names no source) is not one the page can show: the caller reads its reason. One request is pushed per source, carrying
+ * every detail the app sent for it.
  */
 export function pushedRequestFrom(parameters: Json): { ok: true; body: Json } | { ok: false; reason: string } {
   const { client_id: clientId, redirect_uri: redirectUri, code_challenge: challenge } = parameters;
@@ -479,18 +502,31 @@ export function pushedRequestFrom(parameters: Json): { ok: true; body: Json } | 
   }
   const details = parameters.authorization_details;
   if (!Array.isArray(details) || details.length === 0) {
-    return { ok: false, reason: "the request carries no authorization detail Account's PAR could take" };
+    return { ok: false, reason: "the request carries no authorization detail for Account's PAR to take" };
   }
-  // An app may push several details in one entry (a request with a second or an unsupported detail): Account's own answer to it
-  // is the product's, so every detail goes with the request and none is dropped here.
-  const [detail] = details as unknown[];
-  const named = (details as Json[]).map((entry) => (entry?.source as Json | undefined)?.id).find((id) => typeof id === "string");
-  const source = { id: named };
-  // A lifecycle recovery request (Core 1804) names no source: Account keys its one entry by the detail type.
-  const recovery = (detail as Json | undefined)?.type === "https://pdpp.dev/grant-lifecycle";
-  if (!recovery && typeof source.id !== "string") {
-    return { ok: false, reason: "the authorization detail names no source" };
+  // A multi-source request is N requests, one per detail that names a source (Account's PAR), each carrying its own detail; a
+  // source named twice is Account's to refuse. A detail that names no source (an unsupported type) rides with the first request
+  // as sent, so Account's own answer to it is the product's and none is dropped here.
+  const requests: Json[] = [];
+  const unnamed: unknown[] = [];
+  for (const detail of details as unknown[]) {
+    const source = (detail as Json | undefined)?.source as Json | undefined;
+    // A lifecycle recovery request (Core 1804) names no source: Account keys its one entry by the detail type.
+    const recovery = (detail as Json | undefined)?.type === "https://pdpp.dev/grant-lifecycle";
+    if (!recovery && typeof source?.id !== "string") {
+      unnamed.push(detail);
+      continue;
+    }
+    requests.push({
+      source_id: recovery ? "https://pdpp.dev/grant-lifecycle" : (source?.id as string),
+      code_challenge: challenge,
+      code_challenge_method: "S256",
+      authorization_details: [detail],
+    });
   }
+  const [first] = requests;
+  if (!first) return { ok: false, reason: "the authorization detail names no source" };
+  first.authorization_details = [...(first.authorization_details as unknown[]), ...unnamed];
   const display = parameters.client_display;
   return {
     ok: true,
@@ -502,14 +538,7 @@ export function pushedRequestFrom(parameters: Json): { ok: true; body: Json } | 
       ...(typeof parameters.ui_locales === "string" && parameters.ui_locales
         ? { ui_locales: parameters.ui_locales }
         : {}),
-      requests: [
-        {
-          source_id: recovery ? "https://pdpp.dev/grant-lifecycle" : (source.id as string),
-          code_challenge: challenge,
-          code_challenge_method: "S256",
-          authorization_details: details,
-        },
-      ],
+      requests,
     },
   };
 }
@@ -556,7 +585,8 @@ interface PwResponse {
 interface PwRoute {
   abort(): Promise<void>;
   continue(options?: { postData?: string }): Promise<void>;
-  fulfill(options: { body: string; status: number }): Promise<void>;
+  fetch(): Promise<{ text(): Promise<string> }>;
+  fulfill(options: { body: string; response: { text(): Promise<string> } } | { body: string; status: number }): Promise<void>;
   request(): PwRequest;
 }
 interface Context {
@@ -753,6 +783,56 @@ export function boundInstant(value: string): number {
   return new Date(/[zZ]|[+-]\d{2}:?\d{2}$/u.test(value) ? value : `${value}Z`).getTime();
 }
 
+/** What a case reads on one of Account's own screens: elements are found by their `data-testid`; text is the visible text. */
+export interface ScreenPage {
+  bodyText(): Promise<string>;
+  checked(testId: string): Promise<boolean | null>;
+  click(testId: string): Promise<void>;
+  count(testId: string): Promise<number>;
+  fill(testId: string, value: string): Promise<void>;
+  /** Every element whose test id starts with `prefix`, in page order, with its test id and normalised text. */
+  prefixed(prefix: string): Promise<readonly { id: string; text: string }[]>;
+  text(testId: string): Promise<string | null>;
+  /** True once an element with this test id is on the page, false when `ms` pass first. */
+  waitFor(testId: string, ms: number): Promise<boolean>;
+  readonly url: string;
+}
+
+function screenOf(page: Page, url: string): ScreenPage {
+  const selector = (testId: string) => `[data-testid="${testId}"]`;
+  return {
+    url,
+    bodyText: () => page.evaluate(() => (document.body.innerText ?? "").replace(/[ \t]+/gu, " ").trim(), null),
+    checked: (testId) =>
+      page.evaluate((id: string) => {
+        const element = document.querySelector(`[data-testid="${id}"]`);
+        return element ? Boolean((element as { checked?: boolean }).checked) : null;
+      }, testId),
+    click: (testId) => page.locator(selector(testId)).first().click({ timeout: 30_000 }),
+    count: (testId) => page.locator(selector(testId)).count(),
+    fill: (testId, value) => page.locator(selector(testId)).first().fill(value, { timeout: 30_000 }),
+    prefixed: (prefix) =>
+      page.evaluate(
+        (start: string) =>
+          [...document.querySelectorAll(`[data-testid^="${start}"]`)].map((element: Element) => ({
+            id: element.getAttribute("data-testid") ?? "",
+            text: (element.textContent ?? "").replace(/\s+/gu, " ").trim(),
+          })),
+        prefix
+      ),
+    text: (testId) =>
+      page.evaluate((id: string) => {
+        const element = document.querySelector(`[data-testid="${id}"]`);
+        return element ? (element.textContent ?? "").replace(/\s+/gu, " ").trim() : null;
+      }, testId),
+    waitFor: (testId, ms) =>
+      page.waitForSelector(selector(testId), { timeout: ms }).then(
+        () => true,
+        () => false
+      ),
+  };
+}
+
 export class OwnerPage {
   readonly #config: PageOwnerConfig;
   readonly #pageOrigin: string;
@@ -888,9 +968,84 @@ export class OwnerPage {
     return new URL(this.#config.accountOrigin).origin;
   }
 
+  /**
+   * The app's request pushed to Account, and what Account answers a browser that holds no owner session when it opens the
+   * request's page. That answer is Account's own (no cookie is sent and redirects are not followed); the page is never
+   * driven, so no review is read.
+   */
+  async visitSignedOut(parameters: Json): Promise<
+    | { readonly kind: "visited"; readonly status: number; readonly location: string | null; readonly url: string }
+    | { readonly kind: "unreachable"; readonly reason: string; readonly pushRefusal?: { readonly status: number; readonly errorCode?: string } }
+  > {
+    const pushed = pushedRequestFrom(parameters);
+    if (!pushed.ok) return { kind: "unreachable", reason: pushed.reason };
+    const par = await this.#push(pushed.body);
+    const requestUri = par.body.request_uri;
+    if (par.status !== 201 || typeof requestUri !== "string") {
+      return {
+        kind: "unreachable",
+        reason: `Account's pushed authorization request route answered ${par.status}: ${JSON.stringify(par.body).slice(0, 200)}`,
+        ...(par.status >= 400 && par.status < 500
+          ? { pushRefusal: { status: par.status, ...(typeof par.body.error === "string" ? { errorCode: par.body.error } : {}) } }
+          : {}),
+      };
+    }
+    const url = `${this.#pageOrigin}/pdpp/authorize?client_id=${encodeURIComponent(String(pushed.body.client_id))}&request_uri=${encodeURIComponent(requestUri)}`;
+    const response = await fetch(url, { redirect: "manual" });
+    return { kind: "visited", status: response.status, location: response.headers.get("location"), url };
+  }
+
   /** The Personal Server this page's Account resolves for the owner (the origin the page reaches). */
   get personalServerOrigin(): string {
     return new URL(this.#config.personalServerOrigin).origin;
+  }
+
+  /** Make this page's server the owner's server at the Gateway fake, as opening a request does. */
+  async select(): Promise<void> {
+    await this.#config.select?.();
+  }
+
+  /**
+   * Open one of Account's own screens (not an authorization request) as the owner, in the same headless browser and
+   * with the same session, wallet signer and network limits as the review pages, and run `read` on it. With an artifact
+   * directory the page's screenshot and visible text are written there under `artifact`, after `read` returns.
+   */
+  async readScreen<T>(path: string, read: (screen: ScreenPage) => Promise<T>, artifact?: string): Promise<T> {
+    await this.select();
+    this.#browser ??= this.#start();
+    const { browser, account } = await this.#browser;
+    const context = await browser.newContext({ viewport: { width: 1000, height: 1800 } });
+    try {
+      const accountOrigin = new URL(this.#config.accountOrigin).origin;
+      const pageOrigin = new URL(this.#pageOrigin).origin;
+      const psOrigin = new URL(this.#config.personalServerOrigin).origin;
+      const passThrough = new Set((await this.#config.passThroughOrigins?.()) ?? []);
+      await context.addCookies([{ name: "vana_account_session", value: this.#config.sessionCookie, url: this.#pageOrigin }]);
+      await context.addInitScript("window.__name = window.__name || ((target) => target);");
+      await context.addInitScript("Object.defineProperty(Navigator.prototype, 'languages', { configurable: true, get: () => [] });");
+      await context.exposeFunction("__vanaSignOwner", (message: string) => account.signMessage({ message }));
+      await context.addInitScript((address: string) => {
+        const w = window as unknown as { __accountE2eOwnerSigner: unknown; __vanaSignOwner: (m: string) => Promise<string> };
+        w.__accountE2eOwnerSigner = { address, signMessage: (message: string) => w.__vanaSignOwner(message) };
+      }, account.address);
+      await context.route("**/*", (route) => {
+        const origin = new URL(route.request().url()).origin;
+        return [pageOrigin, accountOrigin, psOrigin].includes(origin) || passThrough.has(origin) ? route.continue() : route.abort();
+      });
+      const page = await context.newPage();
+      await page.goto(`${this.#pageOrigin}${path}`, { timeout: 120_000, waitUntil: "domcontentloaded" });
+      const screen = screenOf(page, `${this.#pageOrigin}${path}`);
+      const result = await read(screen);
+      if (artifact && this.#config.artifactDir) {
+        mkdirSync(this.#config.artifactDir, { recursive: true });
+        const base = join(this.#config.artifactDir, artifact.replace(/[^A-Za-z0-9.]+/gu, "-"));
+        writeFileSync(`${base}.txt`, await screen.bodyText());
+        await page.screenshot({ fullPage: true, path: `${base}.png` });
+      }
+      return result;
+    } finally {
+      await context.close().catch(() => undefined);
+    }
   }
 
   /**
@@ -988,13 +1143,39 @@ export class OwnerPage {
     // default. The kit's browser states no language: an empty list is omitted from ui_locales.
     await context.addInitScript("Object.defineProperty(Navigator.prototype, 'languages', { configurable: true, get: () => [] });");
     await context.exposeFunction("__vanaSignOwner", (message: string) => account.signMessage({ message }));
+    // Account's completion answer names the app's final redirect, and the page navigates there as soon as it has it; the
+    // browser may drop the answer's body before this side reads it. The page's own read of it is kept here, as received.
+    await context.exposeFunction("__vanaKeepCompletion", (status: string, body: string, contentType: string) => {
+      decidedReply = {
+        source: "Account owner completion (POST /api/pdpp/par/complete)",
+        status: Number(status),
+        body,
+        redirectMember: "redirect_to",
+        ...(contentType === "" ? {} : { contentType }),
+      };
+    });
+    await context.addInitScript(`(() => {
+      const original = window.fetch.bind(window);
+      window.fetch = async (...args) => {
+        const response = await original(...args);
+        try {
+          const target = typeof args[0] === "string" ? args[0] : args[0] instanceof Request ? args[0].url : String(args[0]);
+          if (new URL(target, location.href).pathname === "/api/pdpp/par/complete") {
+            response.clone().text().then((body) => window.__vanaKeepCompletion(String(response.status), body, response.headers.get("content-type") || ""), () => undefined);
+          }
+        } catch {}
+        return response;
+      };
+    })();`);
     await context.addInitScript((address: string) => {
       const w = window as unknown as { __accountE2eOwnerSigner: unknown; __vanaSignOwner: (m: string) => Promise<string> };
       w.__accountE2eOwnerSigner = { address, signMessage: (message: string) => w.__vanaSignOwner(message) };
     }, account.address);
     // The page may reach Account, the Personal Server and the app's redirect target, which is answered here and never
     // leaves the machine. Anything else is refused: a run needs no outside network.
-    await context.route("**/*", (route) => {
+    /** The completion answers read in the route handler (the page's own read of them is lost when it navigates on). */
+    const completionBodies = new WeakMap<PwRequest, string>();
+    await context.route("**/*", async (route) => {
       const url = route.request().url();
       const origin = new URL(url).origin;
       if (origin === new URL(this.#pageOrigin).origin || origin === accountOrigin || origin === psOrigin || passThrough.has(origin)) {
@@ -1005,10 +1186,21 @@ export class OwnerPage {
           digestInFlight = undefined;
           if (postData !== undefined) return route.continue({ postData });
         }
+        if (sent.method() === "POST" && new URL(url).pathname === "/api/pdpp/par/complete") {
+          // The browser follows this answer's redirect at once, and a body read after the navigation is lost. The answer is
+          // read here, in full, and handed to the page unchanged, so the exchange kept for it carries the redirect it sent.
+          const fetched = await route.fetch();
+          const body = await fetched.text();
+          completionBodies.set(sent, body);
+          return route.fulfill({ body, response: fetched });
+        }
         return route.continue();
       }
       if (bare(url) === bare(redirectUri)) {
         landed?.(url);
+        // The request to the app's callback follows Account's completion answer, so it is kept after that answer: the answer
+        // body is still being read when the browser follows it, and the suite reads "sent there by an earlier answer".
+        await Promise.race([Promise.allSettled([...keeping]), new Promise((resolve) => setTimeout(resolve, 2000))]);
         // The page's final navigation to the client callback: the request as the browser sent it, with its full query,
         // and the answer the app's redirect target gives. The landed callback is in no other exchange, so this row is
         // where a verdict reads the values the callback carried. The recorder keeps it in the private evidence only.
@@ -1041,6 +1233,30 @@ export class OwnerPage {
     let reviewRefusal: PageRefusal | undefined;
     let authorizeRefusalExchange: PageRefusal | undefined;
     let decisionAnswer: { body: string; request: AnsweredRequest; status: number } | undefined;
+    /** The product's latest answer to a decision request the page sent, whatever its status, and the read of its body in flight. */
+    let decidedReply: PageDecisionReply | undefined;
+    let decidedRead: Promise<unknown> = Promise.resolve();
+    /**
+     * The product's last answer to a decision request, once it names the address the browser went to. The browser's
+     * navigation can be seen before Account's last answer is read, so wait, briefly, for the answer that sent it there.
+     */
+    const replyThatSent = async (location: string): Promise<PageDecisionReply | undefined> => {
+      const names = (reply: PageDecisionReply | undefined): boolean => {
+        try {
+          const named = (JSON.parse(reply?.body ?? "") as Record<string, unknown>)[reply?.redirectMember ?? "redirect_uri"];
+          return typeof named === "string" && URL.parse(named)?.href === URL.parse(location)?.href;
+        } catch {
+          return false;
+        }
+      };
+      for (let wait = 0; wait < 12; wait += 1) {
+        // biome-ignore lint/performance/noAwaitInLoops: the page's answer bodies are still being read
+        await Promise.race([decidedRead.catch(() => undefined), page.waitForTimeout(250)]);
+        if (names(decidedReply)) break;
+        await page.waitForTimeout(250);
+      }
+      return decidedReply;
+    };
     const approvalAnswers: unknown[] = [];
     let completedGrantId: string | undefined;
     /** What the Account route answered to the page's last approve or deny, whatever the status. */
@@ -1147,16 +1363,52 @@ export class OwnerPage {
         };
         // A redirect has no body to read; the exchange is still kept.
         keeping.push(
-          response.text().then(
+          (completionBodies.has(sent) ? Promise.resolve(completionBodies.get(sent) as string) : response.text()).then(
             (body) => keptFor.keep(sent, keepExchange({ ...exchange, body })),
             () => keptFor.keep(sent, keepExchange(exchange))
           )
         );
       }
       if (response.request().method() === "POST" && /^\/api\/pdpp-(?:consent|recovery)\/[^/]+\/(?:approve|deny)$/u.test(url.pathname)) {
-        void response.text().then((body) => {
+        const reading = response.text().then((body) => {
           decisionPage = response.request();
           decisionAnswer = { body, request: requestOf(response), status: response.status() };
+          decidedReply = {
+            source: decisionRouteLabel(response.request().method(), response.url()),
+            status: response.status(),
+            body,
+            ...(response.headers()["content-type"] === undefined ? {} : { contentType: response.headers()["content-type"] as string }),
+          };
+        });
+        decidedRead = reading;
+      }
+      if (response.request().method() === "POST" && (url.origin === accountOrigin || url.origin === pageOrigin) && url.pathname === "/api/pdpp/par/complete") {
+        // Account ends a pushed request after the owner's decisions: its answer names the app's final redirect (with the
+        // state and the handoff the app checks), so it is the reply the app's callback rests on.
+        decidedRead = response.text().then((body) => {
+          decidedReply = {
+            source: "Account owner completion (POST /api/pdpp/par/complete)",
+            status: response.status(),
+            body,
+            redirectMember: "redirect_to",
+            ...(response.headers()["content-type"] === undefined ? {} : { contentType: response.headers()["content-type"] as string }),
+          };
+        });
+      }
+      if (
+        response.request().method() === "POST" &&
+        url.origin === psOrigin &&
+        /^\/pdpp\/v1\/authorize\/[^/]+\/(?:approve|deny)$/u.test(url.pathname) &&
+        response.status() < 400
+      ) {
+        // The page calls the Personal Server directly and it accepted the decision: that answer is the one the owner's step rests on.
+        decidedRead = response.text().then((body) => {
+          decidedReply = {
+            source: decisionRouteLabel(response.request().method(), response.url()),
+            status: response.status(),
+            body,
+            ...(response.headers()["content-type"] === undefined ? {} : { contentType: response.headers()["content-type"] as string }),
+          };
         });
       }
       if (
@@ -1248,6 +1500,7 @@ export class OwnerPage {
           landedExchange?.decides();
         }
       }
+      const returnedReply = returned === undefined ? undefined : await replyThatSent(returned);
       await context.close();
       this.#open.splice(this.#open.indexOf(context), 1);
       const refusal = reviewRefusal ?? authorizeRefusalExchange;
@@ -1258,6 +1511,7 @@ export class OwnerPage {
         kind: "unreachable",
         reason: `the page showed no review (${authorizeRefusal ?? seen}${replies})`,
         ...(returned === undefined ? {} : { returned }),
+        ...(returnedReply === undefined ? {} : { returnedReply }),
         ...(refusal === undefined ? {} : { refusal }),
       };
     }
@@ -1407,6 +1661,12 @@ export class OwnerPage {
       // shows a terminal error of its own, or nothing happens within DECISION_MS.
       let ended: PageDecision | undefined;
       const landedAt = callback.then((location): PageDecision => ({ kind: "redirect", location }));
+      /** The decision as the page ended it, with the product's own answer to the request the page sent. */
+      const withReply = async (decided: PageDecision): Promise<PageDecision> => {
+        if (decided.kind !== "redirect") return decided;
+        const reply = await replyThatSent(decided.location);
+        return reply === undefined ? decided : { ...decided, reply };
+      };
       for (let wait = 0; wait < DECISION_MS / 250 && ended === undefined; wait += 1) {
         // biome-ignore lint/performance/noAwaitInLoops: polling the page for the end of the decision
         ended = await Promise.race([landedAt, page.waitForTimeout(250).then(() => undefined)]);
@@ -1462,6 +1722,7 @@ export class OwnerPage {
           reason: `the page did not return the owner to the app${shown ? ` (it showed: ${shown})` : ""}`,
         };
       }
+      ended = await withReply(ended);
       await Promise.race([Promise.allSettled(keeping), page.waitForTimeout(2000)]).catch(() => undefined);
       if (decision === "approve" && ended.kind === "redirect") {
         completedGrantId = completedApprovalGrant(approvalAnswers, ended.location);
