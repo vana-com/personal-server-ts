@@ -1513,10 +1513,19 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
           "session_not_found",
           "authorization session not found",
         );
+      // Core 1804: the review shows each grant's source. The id alone is not what an owner knows it by, so the
+      // source's declared name travels with it, from the same declaration the consent review's source name comes from.
+      const named = {
+        ...review.review,
+        grants: review.review.grants.map((grant) => {
+          const name = deps.resolveDeclaration(grant.source_id)?.display?.name;
+          return name ? { ...grant, source_display_name: name } : grant;
+        }),
+      };
       return c.json(
         {
           session_id: sessionId,
-          recovery: review.review,
+          recovery: named,
           expires_at: review.expires_at,
         },
         200,
