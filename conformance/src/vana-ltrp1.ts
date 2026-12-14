@@ -195,7 +195,11 @@ export class AccountFlow {
    * session for it. `response` is Account's answer to the push; a server refusal of the session is `ownerSide`.
    */
   async open(stream: string, redirectUri: string = this.config.redirectUri, extra: Json = {}, entry?: Json): Promise<Opened> {
-    const pushed = await this.push(stream, redirectUri, extra, entry);
+    // The client's request is the push: its answer is the recorded exchange the client saw.
+    const pushed = {
+      ...(await this.push(stream, redirectUri, extra, entry)),
+      recorded: { method: "POST", url: `${this.account.origin}/api/pdpp/par` },
+    };
     const requestUri = text(pushed.body.request_uri);
     if (pushed.response.status !== 201 || !requestUri) {
       return pushed;

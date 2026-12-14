@@ -49,6 +49,7 @@ import { semanticReviewOf, withRecipientReading } from "./vana-page-readings.ts"
 import { accessModeOf, earlierDeclarationLabels, otherDisclosureWording, presentationFromPage, termsFromPage, VANA_DISCLOSURE_TEMPLATE } from "./vana-ps-page-read.ts";
 import { type OwnerChoices, ownerChoiceBody, ownerChoiceQuery } from "./vana-ps-adapter.ts";
 import { type VanaIdentityClients, vanaIdentityClientFor } from "./vana-registry-identity.ts";
+import { accountGrant } from "./vana-account-grant.ts";
 import { openVanaOwnerLifecycle } from "./vana-ps-lifecycle.ts";
 import { LIFECYCLE_EXPIRY_CLIENT_ID } from "./vana-ps-lifecycle-reads.ts";
 import { vanaErasureConfirmation, vanaNarrowing, vanaOwnerReceiptView, type OwnerEndingRoutes } from "./vana-ps-owner-ending.ts";
@@ -270,8 +271,9 @@ async function openSession(
   if (requested === undefined && isRecoveryRequest(parameters) && opened.status === 400) {
     // A lifecycle recovery request names grants, not a source. The server verifies each grant against the owner's
     // token, which is scoped to one source, so the owner's surface tries the source of each grant this run opened a
-    // session for, as the owner's own ending does (endGrant). The first source whose token the server accepts decides.
-    for (const sourceId of new Set([...[...sessions.values()].map(({ source }) => source)])) {
+    // session for or pushed a request for through Account entry (runSources), as the owner's own ending does (endGrant).
+    // The first source whose token the server accepts decides.
+    for (const sourceId of runSources(config, sessions).filter((source) => source !== config.sourceId)) {
       // biome-ignore lint/performance/noAwaitInLoops: the next source is tried only when this one's token is refused
       const token = await mintOwnerToken(config.baseUrl, config.ownerBootstrapToken, sourceId, http);
       if (token === null) {
@@ -995,6 +997,22 @@ function ownerReview(
   };
 }
 
+
+/** The source the pushed request's one authorization detail names. */
+function pushedSource(pushed: URLSearchParams): string | undefined {
+  try {
+    const details: unknown = JSON.parse(pushed.get("authorization_details") ?? "null");
+    return Array.isArray(details) ? text(object(object(details[0]).source).id) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Account entry: the owner's step could not be made on Account's page, so the record is not run. */
+function noAccountRoute(reason: string): never {
+  throw stop.control("owner-review.account-page", `The owner's step on Account's page for the client's own pushed request (${reason})`);
+}
+
 /**
  * The same review, and, when the owner's page shows no review but offers "Return to the app", the callback the client's
  * browser lands on if it takes it (a Response: the client's terminal answer). `followRefusal` asks for that.
@@ -1006,14 +1024,17 @@ function ownerReviewOrReturn(
   lockedIsOutcome = false,
   routeWhenNotOffered = false
 ) {
-  const json = jsonOwnerReview(config, http, sessions);
+  const jsonRoute = jsonOwnerReview(config, http, sessions);
   return async (
     location: string,
     choice: AuthorizationOwnerChoice | undefined,
     followRefusal: boolean
   ): Promise<AuthorizationReview | Response | null> => {
-    const entrySession = sessionOf(new URL(location));
-    const opened = sessions.get(entrySession);
+    const entry = sessions.accountEntries.get(location);
+    // Account entry has no JSON owner route to fall back to: the owner's step is Account's page or nothing.
+    const json: typeof jsonRoute = entry ? async () => noAccountRoute("the page could not carry it") : jsonRoute;
+    const entrySession = entry ? `account:${entry.requestUri}` : sessionOf(new URL(location));
+    const opened = entry ? { parameters: entry.parameters, source: entry.source } : sessions.get(entrySession);
     /**
      * A client's browser that the server's refusal stopped on Account's review step has one way on: the page's own "Return
      * to the app" sends /deny for the session, and the deny's redirect is the client's callback. This makes that same
@@ -1039,14 +1060,22 @@ function ownerReviewOrReturn(
     // The page has no control for a retention the owner proposes or an instance the owner picks: those choices are made
     // on the server's owner route.
     if (!(page && opened) || retentionOf(choice) !== undefined || conditionOf(choice) !== undefined || instancePicksOf(choice) !== undefined) {
+      if (entry) {
+        noAccountRoute(page ? "the page has no control for a proposed retention, a condition or an instance pick" : "no Account page is configured for this run");
+      }
       if (!followRefusal) {
         return json(location, choice);
       }
       // No page to click on: the same deny the page's "Return to the app" sends, made without the page.
       return json(location, choice).catch(denyRefused);
     }
-    const outcome = await page.open(opened.parameters, choice, followRefusal, lockedIsOutcome, routeWhenNotOffered);
+    const outcome = entry
+      ? await page.openPushed(entry.requestUri, entry.parameters, choice, followRefusal, lockedIsOutcome)
+      : await page.open(opened.parameters, choice, followRefusal, lockedIsOutcome, routeWhenNotOffered);
     if (outcome.kind === "unreachable") {
+      if (entry && outcome.returned === undefined) {
+        noAccountRoute(outcome.reason);
+      }
       if (outcome.returned !== undefined) {
         page.note({ path: "page", entrySession, decision: `the page showed no review and "Return to the app" sent the browser to the app (${outcome.reason})` });
         return new Response(null, { status: 302, headers: { location: outcome.returned } });
@@ -1233,8 +1262,8 @@ function ownerReviewOrReturn(
           }
           // Only when that route cannot be reached is the owner's decision the page's own deny control, on a fresh page
           // session for the same request.
-          const again = await page.open(opened.parameters, choice);
-          if (again.kind === "review") {
+          const again = entry ? undefined : await page.open(opened.parameters, choice);
+          if (again?.kind === "review") {
             const denied = await again.review.decide("decline");
             if (denied.kind === "redirect") {
               page.note({ path: "page", entrySession, decision: "deny: the page offers no approval of zero streams" });
@@ -1419,13 +1448,39 @@ interface SessionRecord {
   readonly parameters: Readonly<Record<string, unknown>>;
   readonly source: string;
 }
-type SessionSources = Map<string, SessionRecord>;
+
+interface AccountEntry {
+  readonly requestUri: string;
+  readonly parameters: Json;
+  readonly source: string;
+}
+
+/** The owner sessions one set of families opened, by session id, and the Account entries its clients pushed. */
+class SessionSources extends Map<string, SessionRecord> {
+  /**
+   * Account entry: the request each client push left at Account, by the location Account sent the client's browser to
+   * (absolute URL). The owner's step for it is on Account's page for that same request_uri, never on the server's JSON
+   * owner route: a choice the page cannot make is not run.
+   */
+  readonly accountEntries = new Map<string, AccountEntry>();
+}
+
+/**
+ * Every source this run asked the owner about, in the order the owner's token is tried: the deployment's source, then
+ * each source the run opened an owner session for, then each source a client pushed a request for through Account entry
+ * (Account's page, not this run, opens that session). An owner token is scoped to one source, so a grant is found with
+ * the token of its own source.
+ */
+function runSources(config: VanaFamilyConfig, sessions: SessionSources): readonly string[] {
+  return [...new Set([config.sourceId, ...[...sessions.values(), ...sessions.accountEntries.values()].map(({ source }) => source)])];
+}
 
 /**
  * RFC 7662 observation through the server's co-located introspection route. The owner's token is scoped to one source
  * and the server answers a token of another source "inactive", so the token under test is asked about with the owner's
- * token of its own source: the deployment's source first, then each source this run opened a session for. The first
- * active answer is the token's; when no source's token finds it active, the deployment's source's answer stands.
+ * token of its own source: the deployment's source first, then each source this run opened a session for or pushed a
+ * request for through Account entry (where Account's page, not this run, opens the session). The first active answer is
+ * the token's; when no source's token finds it active, the deployment's source's answer stands.
  */
 function introspector(config: VanaFamilyConfig, http: Fetch, sessions: SessionSources) {
   const url = `${config.baseUrl}/pdpp/v1/introspect`;
@@ -1448,13 +1503,15 @@ function introspector(config: VanaFamilyConfig, http: Fetch, sessions: SessionSo
     if (object(first).active === true) {
       return first;
     }
-    const others = new Set([...sessions.values()].map(({ source }) => source));
-    others.delete(config.sourceId);
-    for (const sourceId of others) {
-      // biome-ignore lint/performance/noAwaitInLoops: the next source is asked only when this one's token finds the token inactive
-      const answer = await ask(token, sourceId);
-      if (object(answer).active === true) {
-        return answer;
+    for (const sourceId of runSources(config, sessions).filter((source) => source !== config.sourceId)) {
+      try {
+        // biome-ignore lint/performance/noAwaitInLoops: the next source is asked only when this one's token finds the token inactive
+        const answer = await ask(token, sourceId);
+        if (object(answer).active === true) {
+          return answer;
+        }
+      } catch {
+        // A source whose owner token or answer cannot be had is not the token's; the next source is still asked.
       }
     }
     return first;
@@ -1514,15 +1571,75 @@ async function approveTokenRequest(
   return approved.status === 302 ? approved.headers.get("location") : null;
 }
 
+/**
+ * The owner's step for a token case with Account entry, as the deployed product takes it: the suite pushed the client's
+ * request to Account's PAR endpoint (the metadata names it) and sends the owner to Account's authorize page with the
+ * request_uri. The owner approves on Account's own page and Account builds the callback (accountGrant). The suite
+ * redeems the code itself. Nothing here posts the owner-session route at the server.
+ */
+async function approveTokenRequestAtAccount(config: VanaFamilyConfig, http: Fetch, url: string, choice?: TokenOwnerChoice) {
+  if (choice?.expiresAt !== undefined) {
+    throw stop.control("owner-review.expiry", "An owner review control that sets the grant expiry");
+  }
+  const authorization = new URL(url);
+  const requestUri = authorization.searchParams.get("request_uri");
+  const clientId = authorization.searchParams.get("client_id");
+  if (authorization.pathname !== "/pdpp/authorize" || !requestUri || !clientId) {
+    throw stop.input("authorization-endpoint", "Vana Account's authorize page with the request_uri of a pushed request");
+  }
+  if (!config.page) {
+    throw stop.input("account-owner-page", "Vana Account's owner page (a browser with the owner's Account session)");
+  }
+  const outcome = await accountGrant(
+    { page: config.page, http, tokenEndpoint: `${config.baseUrl}/pdpp/v1/token` },
+    {
+      server: config.baseUrl,
+      parameters: { client_id: clientId, redirect_uri: config.redirectUri },
+      requestUri,
+      // The suite holds the PKCE verifier and redeems the code itself.
+      verifier: "",
+      redeem: false,
+    }
+  );
+  switch (outcome.kind) {
+    case "granted":
+    case "declined":
+      return outcome.callback;
+    case "answered": {
+      const { decision } = outcome;
+      if (decision.kind === "answered") {
+        // The server's answer to the owner's decision through Account's consent route, passed through unchanged.
+        throw new ProductAnswer("authorization.approve", {
+          status: decision.status,
+          body: (() => {
+            try {
+              return JSON.parse(decision.body) as unknown;
+            } catch {
+              return undefined;
+            }
+          })(),
+          ...(decision.request ? { request: { method: decision.request.method, url: decision.request.url } } : {}),
+        });
+      }
+      throw stop.control("owner-decision.page", `An owner decision on Account's page that reached the app (${"reason" in decision ? decision.reason : decision.kind})`);
+    }
+    case "unreachable":
+      throw stop.input("account-entry", `Vana Account for this pushed request: ${outcome.reason}`);
+  }
+}
+
 function tokenFamily(config: VanaFamilyConfig, http: Fetch, sessions: SessionSources): TokenLifecycleFamily {
   return {
     kind: "tokens",
     limits: VANA_SERVER_LIMITS,
-    authorizationEntry: "direct",
-    // Vana's client entry is the owner-session route (POST /pdpp/v1/authorize, JSON); it publishes no PAR endpoint, and its
-    // answer to the client's request, a refusal included, goes back as the product gave it.
+    // With Account entry the metadata names Account's pushed-request endpoint and authorize page, and the suite pushes
+    // there and sends the owner to Account with the request_uri, as a deployed client does. Without it, Vana's client
+    // entry is the owner-session route (POST /pdpp/v1/authorize, JSON); it publishes no PAR endpoint, and its answer to
+    // the client's request, a refusal included, goes back as the product gave it.
+    ...(config.account ? {} : { authorizationEntry: "direct" as const }),
     request: (request) => openOwnerSession(config, http, sessions, request),
-    approve: (url, choice) => approveTokenRequest(config, http, sessions, url, choice),
+    approve: (url, choice) =>
+      config.account ? approveTokenRequestAtAccount(config, http, url, choice) : approveTokenRequest(config, http, sessions, url, choice),
     client: { id: config.clientId, redirectUri: config.redirectUri, authentication: "public" },
     // The launcher registers this client with a 20 s grant lifetime (scripts/vana-target.sh), on the same server.
     expiryClient: { id: LIFECYCLE_EXPIRY_CLIENT_ID, redirectUri: config.redirectUri, authentication: "public" },
@@ -1569,7 +1686,7 @@ function ownerEndingRoutes(config: VanaFamilyConfig, http: Fetch, sessions: Sess
     end: (grantId, disposition, servedBy) => endGrant(config, http, sessions, grantId, disposition, servedBy),
     http,
     ownerFor: (sourceId) => ownerBearer(config, http, sourceId),
-    sources: () => [...new Set([config.sourceId, ...[...sessions.values()].map(({ source }) => source)])],
+    sources: () => runSources(config, sessions),
   };
 }
 
@@ -1619,7 +1736,7 @@ async function endGrants(
   grantIds: readonly string[],
   disposition: "keep" | "delete"
 ): Promise<{ readonly status: number; readonly body: unknown }> {
-  const known = [...new Set([config.sourceId, ...[...sessions.values()].map(({ source }) => source)])];
+  const known = runSources(config, sessions);
   const first = grantIds[0];
   const serving =
     first === undefined
@@ -1644,7 +1761,7 @@ async function endGrant(
 ) {
   let answered = 0;
   let answeredBody: unknown;
-  const known = [...new Set([config.sourceId, ...[...sessions.values()].map(({ source }) => source)])];
+  const known = runSources(config, sessions);
   // A review the owner route already served for this grant names the source; otherwise the product answers a grant
   // outside a token's source 404, so the source is found with a read first (vana-fan-f34.ts).
   const serving = servedBy ?? (await ownerSourceServing(config.baseUrl, http, grantId, known, (id) => ownerBearer(config, http, id)));
@@ -1726,6 +1843,44 @@ function authorizationFamily(
     );
     return response;
   };
+  // Account entry (scripts/vana-target.sh gives the server Account's origin, and its metadata names Account's authorize
+  // page and pushed-request endpoint). The client pushes its request to Account and sends the owner to Account's page
+  // with the request_uri; Account answers the client's push and claims the request for a signed-out owner by sending
+  // them to sign in. The owner's page then opens the server session for that same request (openPersonalServerSession),
+  // which this plays with the owner's token. The client's request was taken by an entry of the deployment, so nothing
+  // here is marked played. Any other answer of Account's page is Account's answer to the client, returned unchanged.
+  // These two routes match only requests aimed at the run's Account. The direct setup sends none through this router (the
+  // advertised endpoint is the Personal Server's own, and the AS-1 real-client entry uses its own send), so it is unchanged.
+  const accountAuthorize = config.account ? `${config.account.origin}/pdpp/authorize` : undefined;
+  const accountPush = config.account ? `${config.account.origin}/api/pdpp/par` : undefined;
+  const pushedRequests = new Map<string, URLSearchParams>();
+  const pushToAccount = async (request: Request): Promise<Response> => {
+    const sent = new URLSearchParams(await request.clone().text());
+    const response = await http(request);
+    const requestUri = text(object(await response.clone().json().catch(() => undefined)).request_uri);
+    if (response.status === 201 && requestUri) {
+      pushedRequests.set(requestUri, sent);
+    }
+    return response;
+  };
+  const accountEntry = async (request: Request): Promise<Response> => {
+    const direct = await http(new Request(request.url, { redirect: "manual" }));
+    const query = new URL(request.url).searchParams;
+    const pushed = pushedRequests.get(query.get("request_uri") ?? "");
+    const location = direct.headers.get("location");
+    const toSignIn =
+      direct.status >= 300 && direct.status < 400 && location !== null && new URL(location, request.url).pathname === "/login";
+    const requestUri = query.get("request_uri");
+    if (!(toSignIn && location && requestUri && pushed && pushed.get("client_id") === query.get("client_id"))) {
+      return direct;
+    }
+    // Account's own answer goes back to the client unchanged; the owner's step for this request_uri is Account's page.
+    const parameters: Json = Object.fromEntries(pushed);
+    const entry = { requestUri, parameters, source: pushedSource(pushed) ?? config.sourceId };
+    sessions.accountEntries.set(location, entry);
+    sessions.accountEntries.set(new URL(location, request.url).href, entry);
+    return direct;
+  };
   return {
     kind: "authorization",
     // Read when the report is written: the counts are known only after the cases have run.
@@ -1739,7 +1894,8 @@ function authorizationFamily(
         ...(config.page ? pageLimits(config.page) : config.account ? VANA_ACCOUNT_LIMITS : []),
       ];
     },
-    authorizationEntry: "direct",
+    // Not "direct": with Account entry the metadata names Account's pushed-request endpoint, and the selection probes
+    // push there as a client would. Without it the metadata names no pushed-request endpoint and nothing is pushed.
     ...vanaW4Deployment(config.baseUrl),
     client: { id: config.clientId, redirectUri: config.redirectUri },
     ...(config.hostedClients
@@ -1805,11 +1961,18 @@ function authorizationFamily(
         // The seeding step's own stop or product answer, as it was: the cases that need the fixture name it.
         throw selection.failure;
       }
+      // The lane's observer wraps every send (the client's push and signed-out entry are recorded for AS-1). Under it, the
+      // advertised endpoint is played as before; with Account entry the Account routes are the client's entry.
       return entry.request(request, (outbound) => {
         const url = new URL(outbound.url);
-        return outbound.method === "GET" && `${url.origin}${url.pathname}` === authorizationEndpoint
-          ? playEntry(outbound)
-          : http(outbound);
+        const route = `${url.origin}${url.pathname}`;
+        if (outbound.method === "GET" && route === authorizationEndpoint) {
+          return playEntry(outbound);
+        }
+        if (outbound.method === "GET" && route === accountAuthorize) {
+          return accountEntry(outbound);
+        }
+        return outbound.method === "POST" && route === accountPush ? pushToAccount(outbound) : http(outbound);
       });
     },
     ...(config.account ? { clientEntry: (request: Request) => entry.clientEntry(request, (outbound) => http(outbound)) } : {}),
@@ -2098,7 +2261,7 @@ export function vanaSelectionFixture(
   config: VanaFamilyConfig,
   http: Fetch,
   instance: () => string | undefined,
-  sessions: SessionSources = new Map(),
+  sessions: SessionSources = new SessionSources(),
   declarationFacts?: ReturnType<typeof vanaDeclarationBindings>["selectionFacts"],
   declarationHooks: Pick<SelectionFixture, "publishNextDeclaration" | "declaredSourceKind" | "declarationRevision" | "logoRender" | "renderInert" | "publicEntry"> = {}
 ): () => Promise<SelectionFixture | null> {
@@ -2483,7 +2646,7 @@ export function vanaFamiliesWithSetup(
     instance: undefined as string | undefined,
     declarationRevision: undefined as string | undefined,
   };
-  const sessions: SessionSources = new Map();
+  const sessions = new SessionSources();
   const declarations = vanaDeclarationBindings({
     baseUrl: config.baseUrl,
     http,
