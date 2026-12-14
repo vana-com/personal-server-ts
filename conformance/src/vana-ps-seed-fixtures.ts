@@ -25,7 +25,7 @@ import { adapterStep, ProductAnswer } from "@pdpp/conformance-suite";
 import { grantIdOfToken, grantThroughAccount, inAccountEntry } from "./vana-account-routes.ts";
 import { connectorOf, mintOwnerToken, writeQuery } from "./vana-ps-owner.ts";
 import { vanaProjectionMeaningStream } from "./vana-ps-selection-s4.ts";
-import { openThroughAccount, refuseKitOwnerSession } from "./vana-account-routes.ts";
+import { isFanInRefusal, openThroughAccount, refuseKitOwnerSession } from "./vana-account-routes.ts";
 
 type Fetch = typeof fetch;
 type Json = Record<string, unknown>;
@@ -428,7 +428,7 @@ function createSeed(config: VanaSeedConfig, http: Fetch) {
     try {
       return { fanIn: await issueClient(owner, instances, fields) };
     } catch (error) {
-      if (!(error instanceof ProductAnswer && error.errorCode === "unsupported_instance_fan_in")) {
+      if (!isFanInRefusal(error)) {
         throw error;
       }
     }

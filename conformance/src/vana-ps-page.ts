@@ -731,6 +731,25 @@ export function inputValue(instant: string, type: string): string | null {
     : `${date}T${two(parsed.getUTCHours())}:${two(parsed.getUTCMinutes())}:${two(parsed.getUTCSeconds())}.${String(parsed.getUTCMilliseconds()).padStart(3, "0")}`;
 }
 
+/**
+ * The value a native date-time control keeps for `formatted` (an `inputValue` answer). Chrome stores the shortest form of a
+ * datetime-local value (no seconds when they are zero, no fraction when it is zero) and Playwright's fill refuses a value
+ * the control would keep differently ("Malformed value"). The instant is the same.
+ */
+export function nativeInputValue(formatted: string, type: string): string {
+  const parts = type === "datetime-local" ? /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}):(\d{2})\.(\d{3})$/u.exec(formatted) : null;
+  if (!parts) {
+    return formatted;
+  }
+  const [, head, seconds, fraction] = parts;
+  return fraction === "000" ? (seconds === "00" ? `${head}` : `${head}:${seconds}`) : formatted;
+}
+
+/** A bound a page's date-time control states, as the instant it names (the page reads the control as UTC). */
+export function boundInstant(value: string): number {
+  return new Date(/[zZ]|[+-]\d{2}:?\d{2}$/u.test(value) ? value : `${value}Z`).getTime();
+}
+
 export class OwnerPage {
   readonly #config: PageOwnerConfig;
   readonly #pageOrigin: string;
@@ -1650,10 +1669,11 @@ export class OwnerPage {
         }
         // The page's own bounds: a value outside them is one the page does not offer, so the page would not submit it.
         const bounds = await input.evaluate((element) => ({ min: element.min, max: element.max }));
-        if ((bounds.min && formatted < bounds.min) || (bounds.max && formatted > bounds.max)) {
+        const at = boundInstant(formatted);
+        if ((bounds.min && at < boundInstant(bounds.min)) || (bounds.max && at > boundInstant(bounds.max))) {
           return `An owner time-range value the page does not offer for ${stream} (${bound} ${formatted}; the page allows ${bounds.min || "any"} to ${bounds.max || "any"})`;
         }
-        await input.fill(formatted);
+        await input.fill(nativeInputValue(formatted, type));
       }
     }
     if ((wanted.instanceIds !== undefined && !instancesPicked) || wanted.resources !== undefined) {

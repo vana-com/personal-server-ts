@@ -8,7 +8,7 @@
 import assert from "node:assert/strict";
 import { after, afterEach, describe, it } from "node:test";
 import { ProductAnswer } from "@pdpp/conformance-suite";
-import { grantThroughAccount, registerOwnerPage, unregisterOwnerPage } from "../src/vana-account-routes.ts";
+import { grantThroughAccount, isFanInRefusal, registerOwnerPage, unregisterOwnerPage } from "../src/vana-account-routes.ts";
 import { entryThroughAccount, SessionSources, type VanaFamilyConfig } from "../src/vana-ps-families.ts";
 import type { OwnerPage, PageOutcome } from "../src/vana-ps-page.ts";
 
@@ -78,6 +78,29 @@ describe("a selection request in Account entry", () => {
   it("stops as not run, with the reason, when the page could not carry the request", async () => {
     const outcome = { kind: "unreachable", reason: "Account's PAR takes exactly one authorization detail per source" } as PageOutcome;
     await assert.rejects(entryThroughAccount(config, ACCOUNT, pageAnswering(outcome), new SessionSources(), request), /exactly one authorization detail/u);
+  });
+  it("Account's answer to a fan-in request is read as the fan-in refusal only with the server's own message", async () => {
+    const entryBefore = process.env.PDPP_VANA_ENTRY;
+    process.env.PDPP_VANA_ENTRY = "account";
+    try {
+      const refused = (description: string): PageOutcome =>
+        ({
+          kind: "unreachable",
+          reason: "no review",
+          requested: pushed,
+          refusal: { ...refusalOf("authorization.review", 400, "invalid_request"), body: JSON.stringify({ error: "invalid_request", error_description: description }) },
+        }) as PageOutcome;
+      const fanIn = await grantThroughAccount(SERVER, realFetch, request, "v", "fan-in").catch((error: unknown) => error);
+      assert.ok(fanIn instanceof Error, "no page is registered: the case stops");
+      registerOwnerPage(pageAnswering(refused("Select one connection per stream")));
+      assert.equal(isFanInRefusal(await grantThroughAccount(SERVER, realFetch, request, "v", "fan-in").catch((error: unknown) => error)), true);
+      unregisterOwnerPage(SERVER);
+      registerOwnerPage(pageAnswering(refused("something else")));
+      assert.equal(isFanInRefusal(await grantThroughAccount(SERVER, realFetch, request, "v", "fan-in").catch((error: unknown) => error)), false);
+    } finally {
+      if (entryBefore === undefined) delete process.env.PDPP_VANA_ENTRY;
+      else process.env.PDPP_VANA_ENTRY = entryBefore;
+    }
   });
   it("grantThroughAccount passes the server's refusal on as its answer, with its code", async () => {
     const outcome = { kind: "unreachable", reason: "no review", requested: pushed, refusal: refusalOf("authorization.review", 409, "unsupported_instance_fan_in") } as PageOutcome;

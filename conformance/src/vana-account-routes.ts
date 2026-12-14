@@ -113,11 +113,15 @@ export async function grantThroughAccount(
       // A refusal the product gave (the server's, as Account's page received it, or Account's own of the pushed request) is
       // its answer to the app's request, passed on as it was so the case can read it; anything else is a step that could not be made.
       if (outcome.refusal) {
-        throw new ProductAnswer(outcome.refusal.member, {
+        const body = jsonOf(outcome.refusal.body);
+        const answer = new ProductAnswer(outcome.refusal.member, {
           status: outcome.refusal.status,
-          body: jsonOf(outcome.refusal.body),
+          body,
           request: { method: outcome.refusal.method, url: outcome.refusal.url },
         });
+        const description = (body as { error_description?: unknown } | null | undefined)?.error_description;
+        if (typeof description === "string") refusalDescriptions.set(answer, description);
+        throw answer;
       }
       if (outcome.pushRefusal) {
         throw new ProductAnswer("authorization.submit", {
@@ -128,6 +132,29 @@ export async function grantThroughAccount(
       }
       throw stop.control("account-entry.push", `${step}: ${outcome.reason}`);
   }
+}
+
+/**
+ * The description Account's consent route gave with a refusal it passed on. Account keeps a server's code only when it knows the
+ * code and otherwise answers `invalid_request` with the server's own message as the description, so the message is all that
+ * names such a refusal. A ProductAnswer keeps no prose, so it is kept here, by the answer.
+ */
+const refusalDescriptions = new WeakMap<object, string>();
+
+export const accountRefusalDescription = (error: unknown): string | undefined =>
+  typeof error === "object" && error !== null ? refusalDescriptions.get(error) : undefined;
+
+/**
+ * The server's refusal of a stream that lists several instances (`unsupported_instance_fan_in`, approval.ts), as the case gets
+ * it: with its own code, or through Account's consent route, which does not know that code and answers `invalid_request`
+ * carrying the server's own message ("Select one connection per stream"). Only a review refusal with that message is read so.
+ */
+export function isFanInRefusal(error: unknown): boolean {
+  if (!(error instanceof ProductAnswer)) return false;
+  return (
+    error.errorCode === "unsupported_instance_fan_in" ||
+    (inAccountEntry() && error.member === "authorization.review" && accountRefusalDescription(error) === "Select one connection per stream")
+  );
 }
 
 const jsonOf = (text: string): unknown => {
