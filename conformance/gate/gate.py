@@ -16,8 +16,11 @@ resolve(RUN) checks, in order, and refuses (raises Refused; CLI exit 3) on the f
          names the kit head; every case run's startedAt/finishedAt lies inside [measure.startedAt, measure.finishedAt];
          results.json and assessment.json were written no earlier than measure.startedAt. The assessment's cases that ran
          (outcome not "not-run") are a subset of results' cases. All counted shards share one assessment subject.id.
-Mode: lead/signed-at.txt absent or blank -> "unsigned": no signed statements are read by anyone. Otherwise "signed", and
-every check below must hold or the run is refused (no fall back to unsigned once signing is confirmed):
+Mode: lead/signed-at.txt non-blank -> "signed", and every check below must hold or the run is refused (no fall back to
+unsigned once signing is confirmed). signed-at.txt absent or blank -> "unsigned" (no signed statements are read by anyone)
+only when no signed folder exists at all; a signed folder beside a missing or blank signed-at.txt is a doubt about which
+mode the operator means, so the run is refused (lead ruling 12-12 07:2xZ, Dot P2: no silent downgrade). To run unsigned,
+move the signed folder away first.
   signed SIGNED is a real dir with statements.json, trust-root.json, subject.json (JSON); none changed after RUN started.
   key    trust-root.json signers is a non-empty object whose every key equals the PUBLIC key file signing-key.pem.pub. The
          private key signing-key.pem is never opened, read, hashed or copied.
@@ -122,6 +125,17 @@ def _shard_ids(p, run):
     return ids
 
 
+def _stamp(ts):
+    return calendar.timegm(time.strptime(ts, '%Y-%m-%dT%H:%M:%SZ'))
+
+
+def _run_start(start, ref):
+    """Epoch of the run's start minute. The run name carries MMDDHHMM only: the year is that of ref (a shard's startedAt, a
+    UTC stamp), one year earlier when the run started in December and ref is in January (a run that crossed New Year)."""
+    year = int(ref[:4]) - (1 if start[:2] == '12' and ref[5:7] == '01' else 0)
+    return calendar.timegm(time.strptime(f'{year}{start}', '%Y%m%d%H%M'))
+
+
 def _check_shard(p, run, i, start):
     d = os.path.join(p['V'], f'{run}-s{i}')
     if i == SLOT:
@@ -150,7 +164,7 @@ def _check_shard(p, run, i, start):
     started = m.get('startedAt')
     if not isinstance(started, str) or not re.fullmatch(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ', started):
         raise Refused(f'{d}: measure.json has no startedAt')
-    if i != SLOT and started[5:7] + started[8:10] + started[11:13] + started[14:16] < start:
+    if i != SLOT and _stamp(started) < _run_start(start, started):
         raise Refused(f'{d}: started {started}, before the run started (a stale pack)')
     suite, kit = (m.get('suite') or {}).get('ref'), (m.get('kit') or {}).get('head')
     tree = PRODUCT.search(product)
@@ -278,11 +292,11 @@ def _signed(p, run, shards, head, node):
     s = p['SIGNED']
     _real_dir(s)
     start = RUN_NAME.fullmatch(run).group(1)
+    began = _run_start(start, min(sh['started'] for sh in shards if not sh['dir'].endswith(f'-s{SLOT}')))
     for f in SIGNED_FILES:
         path = os.path.join(s, f)
         _json(path)
-        t = time.gmtime(os.path.getmtime(path))
-        if f'{t.tm_mon:02d}{t.tm_mday:02d}{t.tm_hour:02d}{t.tm_min:02d}' >= start:
+        if os.path.getmtime(path) >= began:
             raise Refused(f'{path} changed at or after the run started ({start}): not the statements the run carried')
     want = ''.join(_text(p['PUB']).split())
     signers = _json(os.path.join(s, 'trust-root.json'))
@@ -349,6 +363,9 @@ def resolve(run, p=None, node='node'):
            'signedDir': None, 'subjectPins': None, 'subjectPinDigest': None, 'artifactSha256': _artifacts(shards)}
     if _signed_at(p):
         out.update(_signed(p, run, shards, head, node), mode='signed')
+    elif os.path.lexists(p['SIGNED']):
+        # no switch, but signed material exists: not "unsigned" and not "signed". Nothing under it is opened.
+        raise Refused(f'{p["SIGNED_AT"]} is absent or blank while {p["SIGNED"]} exists: the mode is in doubt (move the signed folder away to run unsigned)')
     return out
 
 

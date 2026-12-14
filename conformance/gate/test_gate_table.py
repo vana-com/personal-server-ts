@@ -3,8 +3,9 @@
 
 Rows are every input the gate reads; columns are the states: right, absent, empty, wrong-subject, other-run, stale-rerun.
 Every cell except "right" expects ONE result: the run is refused (gate.Refused in-process, exit 3 on the CLI; consumers
-exit non-zero and write nothing). The only exception, by the driver ruling, is signed-at.txt absent or blank: the mode is
-"unsigned" and no signed file is read (the cell removes the signed dir, key and unstable list to show it).
+exit non-zero and write nothing). The only exception, by the driver ruling, is signed-at.txt absent or blank with no signed
+folder at all: the mode is "unsigned" and no signed file is read (the cell removes the signed dir, key and unstable list to
+show it). A signed folder beside a missing or blank signed-at.txt is refused (the mode is in doubt; no silent downgrade).
 A cell that cannot occur says why (n/a) and is counted apart. Rows H3/H3b/NA run the suite's own unit tests.
 
 Fixtures only, in a fresh temporary folder (PDPP_GATE_FX, else tempfile.mkdtemp under TMPDIR), removed at the end. The
@@ -16,7 +17,7 @@ usage: python3 test_gate_table.py --suite PDPP_WORKTREE [--gate PATH] [--tsv OUT
   are used. Prints one line per cell and "cells: P pass, F fail, N n/a"; exit 0 only when no cell fails or errors, and
   exit 2 when the harness itself cannot run (no tsx, no suite).
 """
-import importlib.util, json, os, shutil, subprocess, sys, tempfile, time
+import calendar, importlib.util, json, os, shutil, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 COLS = ('right', 'absent', 'empty', 'wrong-subject', 'other-run', 'stale-rerun')
@@ -117,7 +118,7 @@ class Fx:
     def product(self, ps=PS, tree=TREE):
         return f'product: PS fixture {ps} (packages tree {tree}); kit {self.kit}; suite {S}'
 
-    def shard(self, r, i, ps=PS, tree=TREE, pins=PINS, kit=None, started=None, ran=None, case=None):
+    def shard(self, r, i, ps=PS, tree=TREE, pins=PINS, kit=None, started=None, ran=None, case=None, finished=None):
         d = os.path.join(self.p['V'], f'{r}-s{i}')
         rm(d)
         case = case or f'{r}-c{i}'
@@ -127,7 +128,7 @@ class Fx:
         wt(os.path.join(self.p['PLAN'], f'cshard-{r}-{i}.txt'), f'family:{case}\n')
         wj(os.path.join(d, 'measure.json'), {
             'suite': {'ref': S}, 'kit': {'head': self.kit}, 'void': False, 'group': [f'family:{case}'],
-            'startedAt': started, 'finishedAt': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() + 3600)),
+            'startedAt': started, 'finishedAt': finished or time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() + 3600)),
             'product': self.product(ps, tree)})
         wt(os.path.join(d, 'product.txt'), self.product(ps, tree) + '\n')
         wj(os.path.join(d, 'run', 'evidence', 'private', 'results.json'), {
@@ -480,44 +481,130 @@ sys.exit(g.main(["x-01010000"]))
     return cells
 
 
-def final_check_cell():
-    """final-check.py with the gate refusing: WAIT, exit 1, admit_write.write never called."""
-    code = r'''
-import importlib.util, runpy, sys
+FINAL_CHECK_DRIVER = r'''
+import importlib.util, json, os, runpy, sys
+spec = json.loads(sys.argv[1])
 real = importlib.util.spec_from_file_location
-class Stub:
-    class Refused(Exception): pass
-    @staticmethod
-    def resolve(run, p=None, node=None): raise Stub.Refused("fixture refusal")
-called = []
-class AW:
-    OUT = None
-    @staticmethod
-    def write(*a, **k): called.append(a); return "admit: wrote"
+seen = {"env_at_load": {}, "writes": 0}
+class Refused(Exception): pass
+def resolve(run, p=None, node=None):
+    if spec["gate"] == "refuse": raise Refused("fixture refusal")
+    return {"mode": spec["gate"], "shards": ["a", "b"], "signedDir": spec.get("signedDir")}
+def gate_line(g): return f"# gate.py: {g['mode']}, {len(g['shards'])} shards; signed statements: {g['signedDir'] or 'none'}"
+def write(run, interim=None, force=False):
+    seen["writes"] += 1
+    if spec.get("header") is not None:
+        with open(spec["out"], "w") as f: f.write(spec["header"] + "\nmissing: 0\n# missing ids: \n")
+    return spec.get("msg", "admit: wrote x")
 def fake(name, path, *a, **k):
     s = real(name, path, *a, **k)
     if path.endswith("/gate.py"):
-        s.loader.exec_module = lambda m: m.__dict__.update(Refused=Stub.Refused, resolve=Stub.resolve)
+        def ex(m):
+            seen["env_at_load"]["gate"] = os.environ.get("ADMIT_STATEMENTS_DIR")
+            m.__dict__.update(Refused=Refused, resolve=resolve)
+        s.loader.exec_module = ex
     if path.endswith("/admit_write.py"):
-        s.loader.exec_module = lambda m: m.__dict__.update(write=AW.write, OUT=None)
+        def ex(m):
+            seen["env_at_load"]["admit_write"] = os.environ.get("ADMIT_STATEMENTS_DIR")
+            m.__dict__.update(write=write, OUT=None, gate_line=gate_line)
+        s.loader.exec_module = ex
     return s
 importlib.util.spec_from_file_location = fake
+code = None
 try:
-    runpy.run_path(FINAL_CHECK, run_name="__main__")
+    runpy.run_path(spec["final_check"], run_name="__main__")
 except SystemExit as e:
-    print("EXIT", e.code, "WRITES", len(called)); sys.exit(0)
-print("EXIT none WRITES", len(called))
+    code = e.code
+print("RESULT " + json.dumps({"exit": code, "writes": seen["writes"], "env": seen["env_at_load"]}))
 '''
-    # fixture lead state: one complete run in tally/runs.tsv, so final-check reaches the gate (which the stub refuses)
+
+
+def run_final_check(spec, env_extra=None):
+    """final-check.py with gate.py and admit_write.py replaced by stubs (the stubs record what they saw). A fixture lead
+    state holds one complete run, so final-check reaches the gate."""
     run = 'pairwf-01010000'
     wt(os.path.join(os.environ['PDPP_GATE_LEAD'], 'tally', 'runs.tsv'), 'header\n' + '\t'.join(['x'] * 17 + [run]) + '\n')
     wt(os.path.join(os.environ['PDPP_GATE_V'], run + '.page.json'), '{}\n')
-    r = sh('python3', '-c', code.replace('FINAL_CHECK', repr(os.path.join(HERE, 'final-check.py'))))
+    spec = dict(spec, final_check=os.path.join(HERE, 'final-check.py'), out=os.path.join(os.environ['PDPP_GATE_FINAL_OUT'], 'final-admit', run + '.txt'))
+    os.makedirs(os.path.dirname(spec['out']), exist_ok=True)
+    rm(spec['out'])
+    r = sh('python3', '-c', FINAL_CHECK_DRIVER, json.dumps(spec), env=dict(os.environ, **(env_extra or {})))
     rm(os.path.join(os.environ['PDPP_GATE_V'], run + '.page.json'))
-    out = r.stdout.strip().splitlines()
-    ok = bool(out) and out[-1] == 'EXIT 1 WRITES 0' and any('WAIT: gate.py refused' in l for l in out)
-    return [('consumer: final-check.py', 'absent', 'non-zero, nothing written', 'non-zero, nothing written' if ok else (out[-1] if out else r.stderr[-160:]),
-             ' | '.join(out[-2:])[:160])]
+    lines = r.stdout.strip().splitlines()
+    res = json.loads(lines[-1][len('RESULT '):]) if lines and lines[-1].startswith('RESULT ') else {}
+    return res, [l for l in lines if not l.startswith('RESULT ')], r.stderr[-160:]
+
+
+def final_check_cells():
+    cells = []
+    res, out, err = run_final_check({'gate': 'refuse'})
+    ok = res.get('exit') == 1 and res.get('writes') == 0 and any('WAIT: gate.py refused' in l for l in out)
+    cells.append(('consumer: final-check.py', 'absent', 'non-zero, nothing written',
+                  'non-zero, nothing written' if ok else f'{res} {out[-1:]}', ' | '.join(out[-2:])[:160] or err))
+    # D2-2: an inherited statements dir is gone before any gate or admissions code is loaded
+    res, out, err = run_final_check({'gate': 'unsigned', 'msg': 'admit: REFUSED fixture'}, {'ADMIT_STATEMENTS_DIR': os.path.join(FX, 'throwaway')})
+    seen = res.get('env', {})
+    cells.append(('final-check.py: inherited ADMIT_STATEMENTS_DIR is gone when gate.py and admit_write.py load', 'other-run',
+                  'gate None, admit_write None', f'gate {seen.get("gate", "?")}, admit_write {seen.get("admit_write", "?")}'.replace("'", ''), err))
+    # D2-3: the writer's own gate answer must be the one final-check reported on
+    sdir = os.path.join(FX, 'signed-dir')
+    for label, gate_mode, header in (
+            ('final-check.py: the writer gated unsigned but final-check saw signed', 'signed', '# gate.py: unsigned, 2 shards; signed statements: none'),
+            ('final-check.py: the writer gated signed but final-check saw unsigned', 'unsigned', f'# gate.py: signed, 2 shards; signed statements: {sdir}'),
+            ('final-check.py: the writer wrote no gate line', 'unsigned', '# nothing')):
+        res, out, err = run_final_check({'gate': gate_mode, 'signedDir': sdir if gate_mode == 'signed' else None, 'header': header})
+        ok = res.get('exit') == 1 and any('WAIT: the gate answered differently' in l for l in out)
+        cells.append((label, 'stale-rerun', 'WAIT, exit 1', 'WAIT, exit 1' if ok else f'{res} {out[-1:]}', ' | '.join(out[-1:])[:160] or err))
+    return cells
+
+
+STUB_GATE = '''import json, os, sys
+mode = os.environ["STUB_MODE"]
+with open(os.environ["STUB_LOG"], "a") as f: f.write(" ".join(sys.argv[1:]) + "\\n")
+H = ("a" * 40, "b" * 40)
+if sys.argv[2] == "--heads":
+    print(*H)
+    sys.exit(3 if mode == "heads-print-then-fail" else 0)
+if mode == "env-refuse":
+    sys.exit(3)
+kit = ("c" * 40) if mode == "heads-change" else H[1]
+cache = os.environ["PDPP_GATE_CACHE"]
+for k, v in (("MODE", "unsigned"), ("SHARDS", ""), ("SUITE", H[0]), ("KIT", kit), ("PS_COMMIT", "d" * 40), ("PS_TREE", "e" * 40),
+             ("KIT_CONFORMANCE", cache + "/kit-" + H[1][:12] + "/conformance"), ("SIGNED_DIR", ""), ("SUBJECT_PINS", "")):
+    print(f"GATE_{k}={v}")
+'''
+
+
+def pagejoin_cells(kit):
+    """pagejoin.sh on the official path with a stub gate.py beside copies of the scripts (they find their gate by their own
+    location): the gate's exit status is what decides, whatever it printed, and heads must agree between its two calls."""
+    cells = []
+    d = os.path.join(FX, 'stub-gate')
+    rm(d)
+    os.makedirs(d)
+    for n in ('pagejoin.sh', 'static-rows-env.sh'):
+        shutil.copy(os.path.join(HERE, n), d)
+    wt(os.path.join(d, 'gate.py'), STUB_GATE)
+    V, CACHE = os.environ['PDPP_GATE_V'], os.environ['PDPP_GATE_CACHE']
+    for sub in ('suite-' + 'a' * 12, 'kit-' + 'b' * 12):
+        wt(os.path.join(CACHE, sub, '.ok'), '')
+    wt(os.path.join(CACHE, 'kit-' + 'b' * 12, 'conformance', 'vana-personal-server.target.json'), '{}\n')
+    for label, mode, want_rc, want_calls in (
+            ('consumer: page join, gate --heads prints heads then exits non-zero', 'heads-print-then-fail', 75, 'only --heads'),
+            ('consumer: page join, gate --env refuses after --heads passed', 'env-refuse', 75, 'heads then env'),
+            ('consumer: page join, the gate\'s heads change between its two calls', 'heads-change', 75, 'heads then env')):
+        log = os.path.join(d, 'calls.log')
+        rm(log)
+        before = set(os.listdir(V))
+        r = sh('bash', os.path.join(d, 'pagejoin.sh'), 'pairwf-01010000', env=dict(
+            os.environ, STUB_MODE=mode, STUB_LOG=log, JOIN=os.path.join(FX, 'no-such-join.mts'), PDPP_GATE_PSR=os.path.join(FX, 'kitrepo'),
+            PAGEJOIN_DEPS=os.path.join(FX, 'no-deps')))
+        calls = [l.split()[-1] for l in open(log).read().splitlines()] if os.path.exists(log) else []
+        got_calls = 'only --heads' if calls == ['--heads'] else ('heads then env' if calls == ['--heads', '--env'] else ' '.join(calls))
+        ok = r.returncode == want_rc and got_calls == want_calls and set(os.listdir(V)) == before
+        cells.append((label, 'stale-rerun', f'exit {want_rc}, {want_calls}, nothing written',
+                      f'exit {want_rc}, {want_calls}, nothing written' if ok else f'exit {r.returncode}, {got_calls}', r.stderr[-160:]))
+    return cells
 
 
 def static_rows_cells():
@@ -555,6 +642,16 @@ def static_rows_cells():
         got = 'exported' if rc == '0' and exported else ('non-zero, nothing exported' if rc != '0' and not exported else line)
         cells.append(('static-rows-env.sh (repin exit, inputs)', state,
                       'exported' if state == 'right' else 'non-zero, nothing exported', got, f'{line}; expected rc {expect_rc}'))
+    # D1-4: a relative signed dir or pins path would be checked from one directory and read from another: refused, nothing exported
+    for label, signed, pins in (('relative SIGNED_DIR', 'rel/signed', os.path.join(d, 'pins.json')),
+                                ('relative SUBJECT_PINS', os.path.join(d, 'signed'), 'rel/pins.json')):
+        for f in ('signed/subject.json', 'pins.json', 'rel/signed/subject.json', 'rel/pins.json'):  # every path resolves from d
+            wt(os.path.join(d, f), '{}\n')
+        cmd = (f'PS_COMMIT={commit} PS_TREE={tree} KD={kd} PSR={psr} CACHE={d}/cache SIGNED_DIR={signed} SUBJECT_PINS={pins} '
+               f'source {os.path.join(HERE, "static-rows-env.sh")}; rc=$?; echo "RC $rc TREE ${{PDPP_VANA_TARGET_PACKAGES_TREE:-none}} SUBJ ${{PDPP_VANA_SUBJECT:-none}}"')
+        line = (sh('bash', '-c', cmd, cwd=d).stdout.strip().splitlines() or ['RC ?'])[-1]
+        cells.append(('static-rows-env.sh: ' + label, 'wrong-subject', 'non-zero, nothing exported',
+                      'non-zero, nothing exported' if line.split()[1] != '0' and line.endswith('TREE none SUBJ none') else line, line))
     return cells
 
 
@@ -616,6 +713,33 @@ SINGLE = [
     # lead ruling 07:2xZ (Dot P2): no silent downgrade once signing happened
     ('mode: signed-at.txt absent while SIGNED/statements.json exists', lambda fx: rm(fx.p['SIGNED_AT']), 'refused'),
     ('mode: signed-at.txt blank while SIGNED/statements.json exists', lambda fx: wt(fx.p['SIGNED_AT'], ' \n'), 'refused'),
+    ('mode: signed-at.txt absent while SIGNED is an empty folder', lambda fx: (rm(fx.p['SIGNED_AT']), rm(fx.p['SIGNED']), os.makedirs(fx.p['SIGNED'])), 'refused'),
+    ('mode: signed-at.txt absent while SIGNED is a dangling link',
+     lambda fx: (rm(fx.p['SIGNED_AT']), rm(fx.p['SIGNED']), os.symlink(os.path.join(fx.root, 'nowhere'), fx.p['SIGNED'])), 'refused'),
+    ('mode: signed-at.txt absent, no SIGNED folder (unsigned runs stay possible)',
+     lambda fx: (rm(fx.p['SIGNED_AT']), rm(fx.p['SIGNED'])), 'unsigned'),
+    ('mode: signed-at.txt is a folder (unreadable as text)', lambda fx: (rm(fx.p['SIGNED_AT']), os.makedirs(fx.p['SIGNED_AT'])), 'refused'),
+]
+
+
+def _new_year(signed_mtime, shard_start='2027-01-01T00:05:00Z'):
+    """A run named pairwf-12312355 (Dec 31 23:55 UTC) whose shards started at shard_start; the signed files carry signed_mtime."""
+    def mut(fx):
+        for i in range(2):
+            fx.shard(fx.run, i, started=shard_start, ran='2027-01-01T00:06:00Z', finished='2027-01-01T01:05:00Z')
+            for rel in (RESULTS, ASSESS):
+                t = calendar.timegm(time.strptime('2027-01-01T00:30:00Z', '%Y-%m-%dT%H:%M:%SZ'))
+                os.utime(fx.f(rel, i), (t, t))
+        t = calendar.timegm(time.strptime(signed_mtime, '%Y-%m-%dT%H:%M:%SZ'))
+        for f in ('statements.json', 'trust-root.json', 'subject.json'):
+            os.utime(os.path.join(fx.p['SIGNED'], f), (t, t))
+    return mut
+
+
+NEW_YEAR = [
+    ('new year: signed files changed 1 Jan 00:10, after a run named for 31 Dec 23:55 (shards started 23:58)',
+     _new_year('2027-01-01T00:10:00Z', '2026-12-31T23:58:00Z'), 'refused'),
+    ('new year: signed files unchanged since 31 Dec 23:30 (before the run), shards started 1 Jan', _new_year('2026-12-31T23:30:00Z'), 'signed signedDir'),
 ]
 
 
@@ -623,6 +747,17 @@ def single_cells(kit, run, other):
     cells = []
     for label, mut, expect in SINGLE:
         fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
+        mut(fx)
+        try:
+            g = gate.resolve(fx.run, p=fx.p)
+            got, why = g['mode'] + (' signedDir' if g['signedDir'] else ''), ''
+        except gate.Refused as e:
+            got, why = 'refused', str(e)
+        except Exception as e:  # noqa: BLE001
+            got, why = 'error', f'{e.__class__.__name__}: {e}'
+        cells.append((label, 'single', expect, got, why))
+    for label, mut, expect in NEW_YEAR:
+        fx = Fx(os.path.join(FX, 'cell'), kit, 'pairwf-12312355', 'otherrun-12312355')
         mut(fx)
         try:
             g = gate.resolve(fx.run, p=fx.p)
@@ -709,6 +844,10 @@ def admit_run_cell():
     return [('consumer: status admit (admit_run.py -> admit_write.write)', 'absent', 'refused, nothing written', got, r.stdout[:160])]
 
 
+# A row whose test file is not in this suite checkout may carry a reason (4th item): it counts n/a, with that reason, only
+# while the file is absent; the day the file is present the row runs and must pass. Without a reason an absent file is an error.
+LANE_C = ('the test and its fix are on lane/conf-c-ncontrols2-admit-1212 (suite f8c11e17ce) and not in lane/conf-product-1214; '
+          'run against the lane code the test fails (checked 12-14), so this is an open finding of the suite lane, not of the gate')
 SUITE_ROWS = [
     # (row, test file, test name pattern) — H3/H3b/NA: an observed result is never replaced by a hold, a rerun, a statement or
     # a declaration. Each is a suite unit test that fails on the code before its fix.
@@ -716,19 +855,22 @@ SUITE_ROWS = [
     ('H3 not-run + violation vs declaration', 'test/admissions-observed-not-run-1212.test.ts', 'a Not run case with a witnessed violation'),
     ('H3b-1 rerun: family owner fully deselected keeps its observed result', 'test/rerun-owner-deselected-1212.test.ts', ''),
     ('H3b-1b legacy rerun: a not-run hold does not overwrite the previous error', 'test/rerun-legacy-hold-1212.test.ts', ''),
-    ('G-H3-na-agree: observed NA + matching declaration', 'test/na-agree-declaration-1212.test.ts', 'agree'),
-    ('G-H3-na-parent: NA under a parent condition + declaration', 'test/na-agree-declaration-1212.test.ts', 'parent'),
-    ('G-H3-na-parent-fixed: per-record NA from the observed raw delivery', 'test/na-agree-declaration-1212.test.ts', 'fixed'),
-    ('7.15-4: Not run with its reason when only the 2777 security ending is declared absent', 'test/p7-715-4-not-run-reason-1212.test.ts', ''),
+    ('G-H3-na-agree: observed NA + matching declaration', 'test/na-agree-declaration-1212.test.ts', 'agree', LANE_C),
+    ('G-H3-na-parent: NA under a parent condition + declaration', 'test/na-agree-declaration-1212.test.ts', 'parent', LANE_C),
+    ('G-H3-na-parent-fixed: per-record NA from the observed raw delivery', 'test/na-agree-declaration-1212.test.ts', 'fixed', LANE_C),
+    ('7.15-4: Not run with its reason when only the 2777 security ending is declared absent', 'test/p7-715-4-not-run-reason-1212.test.ts', '', LANE_C),
 ]
 
 
 def suite_cells():
     cells = []
     results = {}
-    for row, test, pattern in SUITE_ROWS:
+    for row, test, pattern, *pending in SUITE_ROWS:
         if not os.path.exists(os.path.join(SUITE, test)):
-            cells.append((row, 'wrong-subject', 'pass', 'no test yet', test))
+            if pending:
+                cells.append((row, 'wrong-subject', 'n/a', 'n/a', f'{test} absent: {pending[0]}'))
+            else:
+                cells.append((row, 'wrong-subject', 'pass', 'no test yet', test))
             continue
         if test not in results:
             r = subprocess.run(['nice', '-n', '19', 'node', '--import', 'tsx', '--test', '--test-reporter=tap', test], cwd=SUITE,
@@ -766,7 +908,7 @@ def main():
             got, why = gate_cell(name, col, kit, run, other)
             cells.append((name, col, expect, got, why))
     cells += single_cells(kit, run, other) + audit_cells(kit, run, other) + heads_cell()
-    cells += control_cells() + consumer_cells() + admit_run_cell() + final_check_cell() + static_rows_cells()
+    cells += control_cells() + consumer_cells() + admit_run_cell() + final_check_cells() + static_rows_cells() + pagejoin_cells(kit)
     # Dot P2: the H3/H3b/NA rows are suite outcome tests, not signing-gate inputs; they are counted apart
     suite = suite_cells()
     rm(os.path.join(FX, 'cell'))
