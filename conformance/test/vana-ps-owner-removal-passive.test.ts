@@ -20,6 +20,7 @@ const disposed = (caseId: string): DisposableHandle => ({
   operatorLog: createOperatorLog(),
   restart: async () => { throw new Error("the passive intake must not restart anything"); },
   proxy: {
+    upstream: () => { throw new Error("the passive intake must not read the server directly"); },
     exchanges: () => [],
     afterNextAnswer: () => { throw new Error("the passive intake must not intercept anything"); },
   },

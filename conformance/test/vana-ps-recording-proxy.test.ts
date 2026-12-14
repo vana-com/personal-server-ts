@@ -297,3 +297,23 @@ test("close while a request is held returns promptly, never forwards it, and set
   assert.deepEqual(up.hits, []);
   up.close();
 });
+
+test("the proxy names the server behind it, whether it was given an origin or a way to find one", async () => {
+  const up = await upstream();
+  const fixed = await startRecordingProxy(up.url);
+  let current = up.url;
+  const named = await startRecordingProxy(() => current);
+  try {
+    assert.equal(fixed.upstream(), up.url);
+    assert.equal(named.upstream(), up.url);
+    current = "http://127.0.0.1:1";
+    assert.equal(named.upstream(), "http://127.0.0.1:1");
+    // The server answers there directly, with no request passing through the proxy.
+    assert.equal((await fetch(`${fixed.upstream()}/x`)).status, 200);
+    assert.equal(fixed.exchanges().length, 0);
+  } finally {
+    await fixed.close();
+    await named.close();
+    up.close();
+  }
+});

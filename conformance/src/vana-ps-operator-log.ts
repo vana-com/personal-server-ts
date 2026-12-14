@@ -60,6 +60,8 @@ export interface DisposableHandle {
   readonly restart: (whileStopped?: (stateDir: string) => Promise<void>) => Promise<void>;
   /** The server's own recording proxy: what each request was and what the server answered. */
   readonly proxy: {
+    /** The origin of the server behind the proxy, for a read that must not wait on this process's own event loop. */
+    readonly upstream: () => string;
     readonly exchanges: () => readonly {
       readonly id: number;
       readonly method: string;

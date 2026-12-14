@@ -43,6 +43,8 @@ export interface RequestHold {
 
 export interface RecordingProxy {
   readonly url: string;
+  /** The origin the proxy now forwards to: the server itself, not the proxy. A caller that must not wait on this process's own event loop reads there. */
+  readonly upstream: () => string;
   readonly exchanges: () => readonly RecordedExchange[];
   readonly hold: (match: (request: Pick<RecordedExchange, "method" | "path" | "requestBody"> & {
     /** The raw `[name, value, ...]` the proxy would send on: hop-by-hop fields dropped, length added. */
@@ -185,6 +187,7 @@ export async function startRecordingProxy(upstream: string | (() => string), por
 
   return {
     url,
+    upstream: () => (typeof upstream === "string" ? upstream : upstream()),
     exchanges: () => log,
     hold: (match, waitMs = 10_000) => {
       let forward: (() => void) | undefined;

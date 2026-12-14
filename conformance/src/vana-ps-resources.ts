@@ -1248,7 +1248,10 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
       return {
         ...receipts,
         get contractInventory() {
-          return withRouting(inventory, readListedSelections(base, operatorToken));
+          // A throwaway server is fronted by this process's own recording proxy, and the read below blocks this process
+          // until its child answers, so it asks the server behind the proxy.
+          const origin = disposableAt(base)?.proxy.upstream() ?? base;
+          return withRouting(inventory, readListedSelections(origin, operatorToken));
         },
       } as NonNullable<ResourcesFamily["reviewReceipts"]>;
     },
