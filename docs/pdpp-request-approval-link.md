@@ -38,7 +38,7 @@ request digest, review digest, and the approved minimum's stream,
 required field names and window. It never reveals another scope's
 existence, session ID, record values or credentials. No matching
 observable grant and an out-of-scope match look the same. More than one
-matching approved grant *within the allowed scope* gives ambiguity
+matching approved grant _within the allowed scope_ gives ambiguity
 without a list of grant IDs. Older grants show explicit nulls for
 evidence they never captured; no backfill from current state.
 

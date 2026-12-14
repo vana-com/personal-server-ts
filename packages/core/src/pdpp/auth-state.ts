@@ -565,7 +565,11 @@ export interface ApprovedMinimumStream {
   /** What the owner's final review showed as required, or null when that review carried no such list. */
   requiredFields: string[] | null;
   /** The exact selected window on the approved review, not an unbound request minimum. */
-  window: { type?: "date" | "date-time"; since?: string; until?: string } | null;
+  window: {
+    type?: "date" | "date-time";
+    since?: string;
+    until?: string;
+  } | null;
 }
 
 interface RequestApprovalLink {
@@ -581,12 +585,14 @@ function authorizationAttemptScope(
   sourceId: string,
   instanceIds: readonly string[] | null,
 ): string {
-  return sha256Hex(canonicalJsonBytes([
-    "personal-server-authorization-attempt",
-    subjectId,
-    sourceId,
-    instanceIds === null ? null : [...new Set(instanceIds)].sort(),
-  ]));
+  return sha256Hex(
+    canonicalJsonBytes([
+      "personal-server-authorization-attempt",
+      subjectId,
+      sourceId,
+      instanceIds === null ? null : [...new Set(instanceIds)].sort(),
+    ]),
+  );
 }
 
 function parseApprovedMinimum(text: string): ApprovedMinimumStream[] | null {
@@ -595,20 +601,37 @@ function parseApprovedMinimum(text: string): ApprovedMinimumStream[] | null {
     if (!Array.isArray(parsed)) return null;
     const rows: ApprovedMinimumStream[] = [];
     for (const value of parsed as readonly unknown[]) {
-      if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-      const { stream, requiredFields, window } = value as Record<string, unknown>;
-      if (typeof stream !== "string" || !(requiredFields === null || (Array.isArray(requiredFields) &&
-          requiredFields.every((field): field is string => typeof field === "string")))) return null;
+      if (!value || typeof value !== "object" || Array.isArray(value))
+        return null;
+      const { stream, requiredFields, window } = value as Record<
+        string,
+        unknown
+      >;
+      if (
+        typeof stream !== "string" ||
+        !(
+          requiredFields === null ||
+          (Array.isArray(requiredFields) &&
+            requiredFields.every(
+              (field): field is string => typeof field === "string",
+            ))
+        )
+      )
+        return null;
       if (window === null) {
         rows.push({ stream, requiredFields, window });
         continue;
       }
-      if (!window || typeof window !== "object" || Array.isArray(window)) return null;
+      if (!window || typeof window !== "object" || Array.isArray(window))
+        return null;
       const { type, since, until } = window as Record<string, unknown>;
-      if ((type !== undefined && type !== "date" && type !== "date-time") ||
-          (since !== undefined && typeof since !== "string") ||
-          (until !== undefined && typeof until !== "string") ||
-          (since === undefined && until === undefined)) return null;
+      if (
+        (type !== undefined && type !== "date" && type !== "date-time") ||
+        (since !== undefined && typeof since !== "string") ||
+        (until !== undefined && typeof until !== "string") ||
+        (since === undefined && until === undefined)
+      )
+        return null;
       rows.push({
         stream,
         requiredFields,
@@ -624,7 +647,6 @@ function parseApprovedMinimum(text: string): ApprovedMinimumStream[] | null {
     return null;
   }
 }
-
 
 interface GrantRow {
   grant_id: string;
@@ -754,9 +776,9 @@ export function initializePdppAuthStore(
       db.exec(`ALTER TABLE pdpp_chain_registrations ADD COLUMN ${column} TEXT`);
     }
   }
-  const grantColumns = db
-    .prepare("PRAGMA table_info(pdpp_grants)")
-    .all() as { name: string }[];
+  const grantColumns = db.prepare("PRAGMA table_info(pdpp_grants)").all() as {
+    name: string;
+  }[];
   for (const column of ["attempt_id", "request_digest", "approved_minimum"]) {
     if (!grantColumns.some((existing) => existing.name === column)) {
       db.exec(`ALTER TABLE pdpp_grants ADD COLUMN ${column} TEXT`);
@@ -771,8 +793,6 @@ export function initializePdppAuthStore(
         DELETE FROM authorization_attempts WHERE attempt_id = OLD.attempt_id;
       END;
   `);
-
-
 
   const history = new HistoryRecorder(
     db,
@@ -1331,29 +1351,44 @@ export class PdppAuthStore {
     receivedAt: Date;
   }): void {
     const { attempt, subjectId, sourceId, receivedAt } = input;
-    const scope = authorizationAttemptScope(subjectId, sourceId, attempt.instanceIds);
+    const scope = authorizationAttemptScope(
+      subjectId,
+      sourceId,
+      attempt.instanceIds,
+    );
     const at = receivedAt.toISOString();
-    const cutoff = new Date(receivedAt.getTime() - AUTHORIZATION_ATTEMPT_RETENTION_MS).toISOString();
-    if (!AUTHORIZATION_DIGEST.test(attempt.requestDigest)) throw new Error("Invalid authorization request digest");
+    const cutoff = new Date(
+      receivedAt.getTime() - AUTHORIZATION_ATTEMPT_RETENTION_MS,
+    ).toISOString();
+    if (!AUTHORIZATION_DIGEST.test(attempt.requestDigest))
+      throw new Error("Invalid authorization request digest");
     const write = () => {
-      this.db.prepare(
-        `INSERT INTO authorization_attempts (attempt_id, request_digest, owner_scope, received_at)
+      this.db
+        .prepare(
+          `INSERT INTO authorization_attempts (attempt_id, request_digest, owner_scope, received_at)
          VALUES (?, ?, ?, ?) ON CONFLICT(attempt_id) DO NOTHING`,
-      ).run(attempt.attemptId, attempt.requestDigest, scope, at);
-      const exact = this.db.prepare(
-        `SELECT 1 FROM authorization_attempts
+        )
+        .run(attempt.attemptId, attempt.requestDigest, scope, at);
+      const exact = this.db
+        .prepare(
+          `SELECT 1 FROM authorization_attempts
          WHERE attempt_id = ? AND owner_scope = ? AND request_digest = ?`,
-      ).get(attempt.attemptId, scope, attempt.requestDigest);
-      if (!exact) throw new Error("Authorization attempt does not match its recorded scope and digest");
-      this.db.prepare(
-        `DELETE FROM authorization_attempts WHERE received_at <= ?
+        )
+        .get(attempt.attemptId, scope, attempt.requestDigest);
+      if (!exact)
+        throw new Error(
+          "Authorization attempt does not match its recorded scope and digest",
+        );
+      this.db
+        .prepare(
+          `DELETE FROM authorization_attempts WHERE received_at <= ?
            AND NOT EXISTS (SELECT 1 FROM pdpp_grants g WHERE g.attempt_id = authorization_attempts.attempt_id)`,
-      ).run(cutoff);
+        )
+        .run(cutoff);
     };
     if (this.db.inTransaction) write();
     else this.db.transaction(write)();
   }
-
 
   insertGrant(input: {
     grant: Grant;
@@ -1446,27 +1481,43 @@ export class PdppAuthStore {
       });
       if (input.authorizationApproval) {
         const { attempt, approvedMinimum } = input.authorizationApproval;
-        const scope = authorizationAttemptScope(input.subjectId, input.grant.source.id, attempt.instanceIds);
-        const exact = this.db.prepare(
-          `SELECT 1 FROM authorization_attempts
+        const scope = authorizationAttemptScope(
+          input.subjectId,
+          input.grant.source.id,
+          attempt.instanceIds,
+        );
+        const exact = this.db
+          .prepare(
+            `SELECT 1 FROM authorization_attempts
            WHERE attempt_id = ? AND owner_scope = ? AND request_digest = ?`,
-        ).get(attempt.attemptId, scope, attempt.requestDigest);
+          )
+          .get(attempt.attemptId, scope, attempt.requestDigest);
         if (!exact || !AUTHORIZATION_DIGEST.test(input.reviewDigest)) {
-          throw new Error("Authorization approval has no matching ingress and review");
+          throw new Error(
+            "Authorization approval has no matching ingress and review",
+          );
         }
         // One attempt backs at most one approved grant. A second approval of the same attempt (a retry after the first
         // insert committed but the session was not marked) is refused whole, never a second grant that reads as one.
-        if (this.db.prepare("SELECT 1 FROM pdpp_grants WHERE attempt_id = ? AND grant_id <> ?")
-          .get(attempt.attemptId, input.grant.grant_id)) {
+        if (
+          this.db
+            .prepare(
+              "SELECT 1 FROM pdpp_grants WHERE attempt_id = ? AND grant_id <> ?",
+            )
+            .get(attempt.attemptId, input.grant.grant_id)
+        ) {
           throw new AuthorizationAttemptAlreadyApprovedError();
         }
-        this.db.prepare(
-          `UPDATE pdpp_grants SET attempt_id = ?, request_digest = ?, approved_minimum = ? WHERE grant_id = ?`,
-        ).run(
-          attempt.attemptId, attempt.requestDigest,
-          approvedMinimum === null ? null : JSON.stringify(approvedMinimum),
-          input.grant.grant_id,
-        );
+        this.db
+          .prepare(
+            `UPDATE pdpp_grants SET attempt_id = ?, request_digest = ?, approved_minimum = ? WHERE grant_id = ?`,
+          )
+          .run(
+            attempt.attemptId,
+            attempt.requestDigest,
+            approvedMinimum === null ? null : JSON.stringify(approvedMinimum),
+            input.grant.grant_id,
+          );
       }
       if (input.chainRegistration) {
         const at = input.grant.issued_at;
@@ -1492,22 +1543,35 @@ export class PdppAuthStore {
   }
   /** Only use for grant IDs already qualified by the current owner's full scope. */
   getRequestApprovalLink(grantId: string): RequestApprovalLink | null {
-    const row = this.db.prepare(
-      `SELECT g.request_digest, g.review_digest, g.approved_minimum FROM pdpp_grants g
+    const row = this.db
+      .prepare(
+        `SELECT g.request_digest, g.review_digest, g.approved_minimum FROM pdpp_grants g
        JOIN authorization_attempts a ON a.attempt_id = g.attempt_id AND a.request_digest = g.request_digest
        WHERE g.grant_id = ?`,
-    ).get(grantId) as { request_digest: string; review_digest: string; approved_minimum: string | null } | undefined;
-    if (!row || !AUTHORIZATION_DIGEST.test(row.request_digest) ||
-        !AUTHORIZATION_DIGEST.test(row.review_digest)) return null;
+      )
+      .get(grantId) as
+      | {
+          request_digest: string;
+          review_digest: string;
+          approved_minimum: string | null;
+        }
+      | undefined;
+    if (
+      !row ||
+      !AUTHORIZATION_DIGEST.test(row.request_digest) ||
+      !AUTHORIZATION_DIGEST.test(row.review_digest)
+    )
+      return null;
     return {
       requestDigest: row.request_digest,
       reviewDigest: row.review_digest,
       // An unavailable or malformed minimum does not erase the independently joined binding.
-      approvedMinimum: row.approved_minimum === null ? null : parseApprovedMinimum(row.approved_minimum),
+      approvedMinimum:
+        row.approved_minimum === null
+          ? null
+          : parseApprovedMinimum(row.approved_minimum),
     };
   }
-
-
 
   /** The retained consent evidence of a grant, parsed; null when none. */
   getConsentEvidence(grantId: string): Record<string, unknown> | null {

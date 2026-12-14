@@ -1355,9 +1355,13 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
     try {
       requestDigest = sha256Hex(canonicalJsonBytes(body));
     } catch {
-      return errorResponse(c, 400, "invalid_request", "request parameters are not canonical JSON");
+      return errorResponse(
+        c,
+        400,
+        "invalid_request",
+        "request parameters are not canonical JSON",
+      );
     }
-
 
     // AS item 29: a locked-rule client names instances by its own pairwise
     // handles. Resolve each to the stored instance before any eligibility
@@ -1846,12 +1850,15 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
     // Only the digest-verified final review's consent projection supplies values. The projection keeps only the members a
     // stream's review carried (issuance.ts reviewedStreams), so a member it lacks is read back as null, "the review
     // carried none", never inferred from the request, the declaration or the resolver.
-    const observed = new Map((issued.consentEvidence.streams ?? []).map((row) => [row.name, row]));
+    const observed = new Map(
+      (issued.consentEvidence.streams ?? []).map((row) => [row.name, row]),
+    );
     const minimum = issued.grant.streams.map(({ name }) => {
       const row = observed.get(name);
       return {
         stream: name,
-        requiredFields: row?.required_fields === undefined ? null : [...row.required_fields],
+        requiredFields:
+          row?.required_fields === undefined ? null : [...row.required_fields],
         window: row?.time_window ?? null,
       };
     });
@@ -1882,7 +1889,12 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
       });
     } catch (error) {
       if (error instanceof AuthorizationAttemptAlreadyApprovedError) {
-        return errorResponse(c, 409, "invalid_request", "this authorization request was already approved");
+        return errorResponse(
+          c,
+          409,
+          "invalid_request",
+          "this authorization request was already approved",
+        );
       }
       throw error;
     }
@@ -2541,28 +2553,45 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
     const params = new URL(c.req.url).searchParams;
     const grantId = params.get("grant_id");
     const requestDigest = params.get("request_digest");
-    if (requestDigest !== null && (grantId !== null || params.getAll("request_digest").length !== 1 ||
-        requestDigest.length !== 64 || !/^[0-9a-f]{64}$/u.test(requestDigest))) {
-      return errorResponse(c, 400, "invalid_request", "supply one grant_id or one request_digest");
+    if (
+      requestDigest !== null &&
+      (grantId !== null ||
+        params.getAll("request_digest").length !== 1 ||
+        requestDigest.length !== 64 ||
+        !/^[0-9a-f]{64}$/u.test(requestDigest))
+    ) {
+      return errorResponse(
+        c,
+        400,
+        "invalid_request",
+        "supply one grant_id or one request_digest",
+      );
     }
     if (!grantId && requestDigest === null) {
       return errorResponse(c, 400, "invalid_request", "grant_id is required");
     }
-    const inScope = (stored: StoredGrant) => grantContainedByOwnerScope(
-      caller.subjectId,
-      stored,
-      caller.sourceId,
-      caller.instanceIds,
-    );
-    type Link = NonNullable<ReturnType<PdppAuthStore["getRequestApprovalLink"]>>;
+    const inScope = (stored: StoredGrant) =>
+      grantContainedByOwnerScope(
+        caller.subjectId,
+        stored,
+        caller.sourceId,
+        caller.instanceIds,
+      );
+    type Link = NonNullable<
+      ReturnType<PdppAuthStore["getRequestApprovalLink"]>
+    >;
     let stored: StoredGrant;
     let link: Link | null;
     if (requestDigest !== null) {
       let match: { grant: StoredGrant; evidence: Link } | undefined;
       // Apply the subject/source/instance scope before comparing digests or deciding ambiguity.
-      const candidates = deps.store.listGrantsForSubject(caller.subjectId).filter(inScope);
+      const candidates = deps.store
+        .listGrantsForSubject(caller.subjectId)
+        .filter(inScope);
       for (const candidate of candidates) {
-        const observed = deps.store.getRequestApprovalLink(candidate.grant.grant_id);
+        const observed = deps.store.getRequestApprovalLink(
+          candidate.grant.grant_id,
+        );
         if (!observed || observed.requestDigest !== requestDigest) continue;
         if (match) return c.json({ ambiguous: true }, 200, NO_STORE);
         match = { grant: candidate, evidence: observed };
@@ -2583,7 +2612,11 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
       {
         grant_id: stored.grant.grant_id,
         requestDigest: link?.requestDigest ?? null,
-        reviewDigest: link?.reviewDigest ?? (/^[0-9a-f]{64}$/u.test(stored.reviewDigest) ? stored.reviewDigest : null),
+        reviewDigest:
+          link?.reviewDigest ??
+          (/^[0-9a-f]{64}$/u.test(stored.reviewDigest)
+            ? stored.reviewDigest
+            : null),
         approvedMinimum: link?.approvedMinimum ?? null,
         display_values: retainedDisplayValues(evidence),
         evidence,
