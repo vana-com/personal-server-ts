@@ -452,11 +452,19 @@ function fixtureFor(
       // The server's refusal of the owner's approval, as Account's approve route relays it, is the answer the app's
       // grant request ended on (for example 502 while the history is not current). No request of the kit's is behind it.
       if (outcome.kind === "answered" && outcome.decision.kind === "answered") {
-        const text = outcome.decision.body;
+        // Account's approve route reports any 5xx of the server as 502 transport_unavailable, which hides that the server
+        // answered. The server's own reply to that approval is in the recording proxy in front of it (Account calls the
+        // server's published origin), so the refusal is read there, as the server sent it. Nothing is built here.
+        const session = /\/api\/pdpp-consent\/([^/?]+)\/approve/u.exec(outcome.decision.request?.url ?? "")?.[1];
+        const served = session === undefined
+          ? undefined
+          : process.proxy.exchanges().findLast((exchange) => exchange.method === "POST" && exchange.path === `/pdpp/v1/authorize/${session}/approve`);
+        const text = served?.status !== undefined && served.responseBody ? served.responseBody.toString() : outcome.decision.body;
+        const status = served?.status !== undefined && served.responseBody ? served.status : outcome.decision.status;
         const bytes = new TextEncoder().encode(text);
         return {
           refused: {
-            status: outcome.decision.status,
+            status,
             body: bytes,
             headers: new Headers(),
             json: (() => {
