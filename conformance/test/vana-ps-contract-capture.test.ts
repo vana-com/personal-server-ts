@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { captureContractInventory } from "../src/vana-ps-contract-capture.ts";
+import { captureContractInventory, withRouting } from "../src/vana-ps-contract-capture.ts";
 
 const packet = JSON.parse(readFileSync(new URL("../expected/contract-inventory.json", import.meta.url), "utf8"));
 const approvedPacket = { ...packet, status: "approved" };
@@ -79,4 +79,22 @@ test("a served digest that does not match its descriptor gives no receipt", asyn
 test("the packet is refused until the owner approves it, and when a document cannot be read", async () => {
   assert.equal(await captureContractInventory({ base: BASE, http: server(), packet: { ...packet, status: "draft-pending-owner-approval" } }), undefined);
   assert.equal(await captureContractInventory({ base: BASE, http: async () => new Response("{}", { status: 404 }), packet: approvedPacket }), undefined);
+});
+
+test("routing rows carry the answer's Request-Id and the contract line each tried digest belongs to", async () => {
+  const http = server();
+  const receipt = await captureContractInventory({ base: BASE, http, packet: approvedPacket });
+  assert.ok(receipt);
+  const rsDescriptor = approvedPacket.lines[0].descriptors.find((d: { role: string }) => d.role === "resource_server");
+  const rsDigest = createHash("sha256").update(canonical(expand(rsDescriptor)), "utf8").digest("hex");
+  const routed = withRouting(receipt, [
+    { responseRequestId: "req-exact", requestedVersion: "0.1", contractAttempts: [rsDigest], complete: true },
+    { responseRequestId: "req-alias", requestedVersion: "v0.1", contractAttempts: [], complete: true },
+    { responseRequestId: "req-open", requestedVersion: "0.1", contractAttempts: [rsDigest], complete: false },
+  ]);
+  assert.deepEqual(routed?.routing?.map((row) => row.requestId), ["req-exact"]);
+  const [row] = routed?.routing ?? [];
+  assert.equal(row?.originalContractDigest, receipt.served.find((line) => line.version === "0.1")?.digest);
+  assert.deepEqual(row?.attempts, [row?.originalContractDigest]);
+  assert.notEqual(row?.observationId, receipt.observationId);
 });

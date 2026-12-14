@@ -1,0 +1,24 @@
+{
+  "approvalId": "fixture-only-approval",
+  "releaseDigest": "f4b73dad7824d9161224aef73ad63c03e2ef99ea2d9cb1ad75b2da3918b76185",
+  "inventoryComplete": true,
+  "contracts": [
+    {
+      "digest": "dcd58d2ec4ea90061ec0a329658c4e103b33df0217129ef264ec6f71ae8a029f",
+      "version": "0.1",
+      "compatibleWithCore01": true
+    },
+    {
+      "digest": "453c912a8e32c3902b4d7deb58b870c7ef42eadbb5b67e00136fd9ae12b3e74d",
+      "version": "0.2",
+      "compatibleWithCore01": false
+    }
+  ],
+  "routes": [
+    {
+      "requestAlias": "imaginary-unsupported",
+      "requestedVersion": "9.9",
+      "originalContractDigest": null
+    }
+  ]
+}

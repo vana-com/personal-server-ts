@@ -9,6 +9,7 @@
 // makes the two sides differ. No routing evidence is produced here: a request's original route needs the server's own
 // record of that exact request, which this module does not have.
 
+import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import type { ResourcesFamily } from "@pdpp/conformance-suite";
 
@@ -43,7 +44,7 @@ const lineOf = (version: string) => version.split(".").slice(0, 2).join(".");
 const isDigest = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{64}$/u.test(value);
 
 /** Group verified descriptor digests by Core line; null when a row's digest does not match its descriptor or a line mixes compatibility. */
-export function servedLines(rows: readonly unknown[]): Line[] | null {
+export function servedLines(rows: readonly unknown[], members?: Map<string, string>): Line[] | null {
   const groups = new Map<string, { compat: boolean; digests: string[] }>();
   for (const raw of rows) {
     const row = record(raw);
@@ -56,6 +57,7 @@ export function servedLines(rows: readonly unknown[]): Line[] | null {
     if (group.compat !== row.compatibleWithCore01 || group.digests.includes(own)) return null;
     group.digests.push(own);
     groups.set(line, group);
+    members?.set(own, line);
   }
   return [...groups.entries()]
     .sort(([left], [right]) => (left < right ? -1 : 1))
@@ -63,7 +65,11 @@ export function servedLines(rows: readonly unknown[]): Line[] | null {
 }
 
 /** The owner's approved descriptors for this deployment's origins, as lines. Null unless the owner set status approved. */
-export function approvedLines(packet: unknown, issuer: string, account: string): { id: string; lines: Line[] } | null {
+export function approvedLines(
+  packet: unknown,
+  issuer: string,
+  account: string
+): { id: string; lines: Line[]; routes: { requestAlias: string; requestedVersion: string; originalContractDigest: string | null }[] } | null {
   const body = record(packet);
   if (body?.status !== "approved" || typeof body.approvalId !== "string" || !Array.isArray(body.lines)) return null;
   const rows: unknown[] = [];
@@ -76,7 +82,16 @@ export function approvedLines(packet: unknown, issuer: string, account: string):
     }
   }
   const lines = servedLines(rows);
-  return lines ? { id: body.approvalId, lines } : null;
+  if (!lines) return null;
+  const routes: { requestAlias: string; requestedVersion: string; originalContractDigest: string | null }[] = [];
+  for (const raw of Array.isArray(body.routes) ? body.routes : []) {
+    const route = record(raw);
+    if (typeof route?.requestAlias !== "string" || typeof route.requestedVersion !== "string") return null;
+    const line = route.line === null ? undefined : lines.find((candidate) => candidate.version === route.line);
+    if (route.line !== null && !line) return null;
+    routes.push({ requestAlias: route.requestAlias, requestedVersion: route.requestedVersion, originalContractDigest: line?.digest ?? null });
+  }
+  return { id: body.approvalId, lines, routes };
 }
 
 async function document(http: Fetch, url: string): Promise<Json | undefined> {
@@ -97,7 +112,8 @@ export async function captureContractInventory(context: {
   if (!(issuer && authorize && Array.isArray(as?.pdpp_served_contracts) && Array.isArray(rs?.pdpp_served_contracts))) return undefined;
   const account = authorize.endsWith("/pdpp/authorize") ? authorize.slice(0, -"/pdpp/authorize".length) : undefined;
   if (!account) return undefined;
-  const served = servedLines([...(as.pdpp_served_contracts as unknown[]), ...(rs.pdpp_served_contracts as unknown[])]);
+  const members = new Map<string, string>();
+  const served = servedLines([...(as.pdpp_served_contracts as unknown[]), ...(rs.pdpp_served_contracts as unknown[])], members);
   const approved = approvedLines(context.packet, issuer, account);
   if (!(served && approved && served.every((line) => isDigest(line.digest)))) return undefined;
   const releaseDigest = sha(canonical(served.map((line) => line.digest).sort()));
@@ -112,8 +128,69 @@ export async function captureContractInventory(context: {
       approvalId: approved.id,
       inventoryComplete: true,
       contracts: approved.lines,
-      routes: [],
+      routes: approved.routes,
     },
     served,
-  };
+    routing: [],
+    [MEMBER_LINES]: members,
+  } as ContractReceipt;
+}
+
+const MEMBER_LINES = Symbol("descriptor digest to Core line");
+
+interface Listed {
+  readonly responseRequestId: string | null;
+  readonly requestedVersion: string | null;
+  readonly contractAttempts: readonly string[] | null;
+  readonly complete: boolean;
+}
+
+/**
+ * The receipt with its routing rows. A row is one request the server's own trace shows selecting a contract, keyed by
+ * the Request-Id its answer carried (the id the suite sees on that exchange): the version token sent, and the digest
+ * of each contract the server tried, as the line it belongs to. Only requests whose token is one an approved route names are
+ * given, and a trace the server did not complete is left out.
+ */
+export function withRouting(receipt: ContractReceipt | undefined, listed: readonly Listed[] | undefined): ContractReceipt | undefined {
+  const members = (receipt as unknown as Record<symbol, Map<string, string> | undefined> | undefined)?.[MEMBER_LINES];
+  if (!(receipt && listed && members)) return receipt;
+  const routing: NonNullable<ContractReceipt["routing"]>[number][] = [];
+  for (const entry of listed) {
+    const route = receipt.approved.routes.find((candidate) => candidate.requestedVersion === entry.requestedVersion);
+    if (!(route && entry.responseRequestId && entry.contractAttempts && entry.complete)) continue;
+    const attempts: string[] = [];
+    for (const attempt of entry.contractAttempts) {
+      const line = members.get(attempt);
+      const served = receipt.served.find((candidate) => candidate.version === line);
+      if (!served) return receipt;
+      attempts.push(served.digest);
+    }
+    routing.push({
+      requestAlias: route.requestAlias,
+      requestedVersion: route.requestedVersion,
+      originalContractDigest: route.originalContractDigest,
+      releaseDigest: receipt.releaseDigest,
+      provenance: "independent-router-capture",
+      requestId: entry.responseRequestId,
+      observationId: `router-${entry.responseRequestId}`,
+      attempts,
+      complete: true,
+    });
+  }
+  return { ...receipt, routing };
+}
+
+/** One synchronous read of the operator's list of contract selections, from a child process, or undefined. */
+export function readListedSelections(base: string, operatorToken: string): Listed[] | undefined {
+  const script =
+    'const r=await fetch(process.argv[1]+"/pdpp/operator/lookup-trace",{headers:{authorization:"Bearer "+process.argv[2]}});' +
+    'process.stdout.write(r.status===200?JSON.stringify(await r.json()):"")';
+  const run = spawnSync(process.execPath, ["--input-type=module", "-e", script, base, operatorToken], { encoding: "utf8", timeout: 10_000 });
+  if (run.status !== 0 || !run.stdout) return undefined;
+  try {
+    const parsed = record(JSON.parse(run.stdout) as unknown);
+    return Array.isArray(parsed?.receipts) ? (parsed.receipts as Listed[]) : undefined;
+  } catch {
+    return undefined;
+  }
 }

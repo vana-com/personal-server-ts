@@ -50,7 +50,7 @@ import { wholeStoreAt } from "./vana-ps-whole-store.ts";
 import { vanaResourceIntrospection } from "./vana-ps-resources-b6.ts";
 import { vanaSubjectIdForGrant } from "./vana-ps-subject-binding.ts";
 import { captureFieldLookupOrder, captureFirstLookupOrder } from "./vana-ps-lookup-capture.ts";
-import { captureContractInventory } from "./vana-ps-contract-capture.ts";
+import { captureContractInventory, readListedSelections, withRouting } from "./vana-ps-contract-capture.ts";
 import { requireOwnerToken, writeQuery } from "./vana-ps-owner.ts";
 import type { OwnerInventory } from "./vana-ps-owner-inventory.ts";
 import { ownerInventory } from "./vana-ps-owner-inventory.ts";
@@ -1194,7 +1194,17 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
       : {}),
     ...(streamWithdrawal ? { withdrawStream: streamWithdrawal.withdraw } : {}),
     get reviewReceipts() {
-      return receipts as NonNullable<ResourcesFamily["reviewReceipts"]>;
+      const operatorToken = config.operatorToken;
+      const inventory = receipts.contractInventory as ReturnType<typeof withRouting>;
+      if (!(inventory && operatorToken)) return receipts as NonNullable<ResourcesFamily["reviewReceipts"]>;
+      // The routing rows name requests the suite makes while a case runs, so they are read when the receipt is read:
+      // the server's own list of contract selections, taken at that moment.
+      return {
+        ...receipts,
+        get contractInventory() {
+          return withRouting(inventory, readListedSelections(base, operatorToken));
+        },
+      } as NonNullable<ResourcesFamily["reviewReceipts"]>;
     },
     get fixture() {
       const seeded = need(data, "The fixture seeded");
