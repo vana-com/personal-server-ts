@@ -65,6 +65,13 @@ export function vanaSelectionDeclarationHooks(config: SelectionDeclarationConfig
   readonly displayControls: (disposableOwnerPage: boolean) => Partial<DeclarationDisplayFixtureControl>;
   /** Republish the boot content under a fresh version when the current declaration is not it; a no-op otherwise. */
   readonly restore: () => Promise<void>;
+  /**
+   * Make the boot content current under a version the product acknowledged, when the boot revision is current and no
+   * review names it (Account entry: the kit opens no owner session to read the version from). The route answers 200
+   * with the new version, a digest and the stream names, and a new version becomes current; `restoredRevision` then
+   * names the revision that holds the boot content. A no-op once the source's current declaration is not the boot revision.
+   */
+  readonly holdBootContent: () => Promise<void>;
   /** The declaration this source holds for one private selection variant (see `PRIVATE_VARIANT_DECLARATIONS`). */
   readonly arrangeVariant: (value: DeclarationState) => Promise<void>;
   /**
@@ -157,6 +164,19 @@ export function vanaSelectionDeclarationHooks(config: SelectionDeclarationConfig
       throw stop.control(
         "controls.publishNextDeclaration",
         "An operator-token POST /pdpp/declarations that restores the boot content between cases"
+      );
+    }
+  };
+
+  const holdBootContent = async (): Promise<void> => {
+    if (latest() !== undefined) {
+      return;
+    }
+    const next = { ...vanaSelectionDeclaration(), declaration_version: nextVersion("selection-base") };
+    if (!(await publish(next))) {
+      throw stop.control(
+        "controls.declareStatementDeclaration",
+        "An operator-token POST /pdpp/declarations that the product answers 200 for the boot content under a new version"
       );
     }
   };
@@ -266,6 +286,7 @@ export function vanaSelectionDeclarationHooks(config: SelectionDeclarationConfig
           },
     },
     restore,
+    holdBootContent,
     restoredRevision: () => {
       const now = latest();
       return now !== undefined && isBootContent(now) ? String(now.declaration_version) : undefined;
