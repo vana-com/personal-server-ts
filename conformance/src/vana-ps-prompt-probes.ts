@@ -6,7 +6,7 @@
 // with prompt=none, and with prompt=none plus a login_hint. Nothing is labelled: the suite compares the answers.
 //
 // Entry points: the Personal Server's own POST /pdpp/v1/authorize and GET /mcp/oauth/authorize, and, when the run has an
-// Account, Account's pushed-request route and its front-channel page. No owner signs in: the page is requested with
+// Account, Account's pushed-request route and its front-channel page (asked with HEAD, see accountProbes). No owner signs in: the page is requested with
 // no cookie, and the pushed request and the Personal Server's session request are the client's own.
 
 import type { TargetAdapter } from "@pdpp/conformance-suite";
@@ -43,7 +43,7 @@ async function bodyOf(response: Response): Promise<unknown> {
  * The answer as the client saw it, naming the request the suite's recorder kept for it (method and the URL the answer
  * came from), so the suite reads the recorded exchange and not this account. A response with no URL names none.
  */
-async function transcriptOf(response: Response, method: "GET" | "POST"): Promise<Transcript> {
+async function transcriptOf(response: Response, method: "GET" | "HEAD" | "POST"): Promise<Transcript> {
   return {
     status: response.status,
     headers: headersOf(response),
@@ -115,12 +115,15 @@ async function accountProbes(config: VanaPrivacyConfig, http: Fetch): Promise<Pr
     const pushed = await flow.push(SELECTION_FIXTURE.stream, config.redirectUri, parameters(variant));
     return await transcriptOf(pushed.response, "POST");
   });
-  // The page is requested for a request pushed without any prompt member: only the page's query varies.
-  const page = await entry("Account GET /pdpp/authorize", async (variant) => {
+  // The page is requested for a request pushed without any prompt member: only the page's query varies. It is asked with
+  // HEAD: Account's page answers a signed-out owner with a redirect whose body, in the development build Account runs as,
+  // is the whole page shell (over 24 000 characters), more than the report keeps whole (8192), and the verdict rests only on
+  // answers the report kept whole. HEAD returns the same status and headers and no body.
+  const page = await entry("Account HEAD /pdpp/authorize", async (variant) => {
     const pushed = await flow.push(SELECTION_FIXTURE.stream);
     const requestUri = pushed.body.request_uri;
     return pushed.response.status === 201 && typeof requestUri === "string"
-      ? await transcriptOf(await flow.authorizePage(requestUri, parameters(variant)), "GET")
+      ? await transcriptOf(await flow.authorizePage(requestUri, parameters(variant), "HEAD"), "HEAD")
       : undefined;
   });
   return [par, page].filter((probe): probe is Probe => probe !== undefined);

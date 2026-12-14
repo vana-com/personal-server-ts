@@ -19,7 +19,7 @@ function server(options: { mcp: boolean }) {
   const authorizeBodies: Record<string, unknown>[] = [];
   const mcpQueries: URLSearchParams[] = [];
   const pars: Record<string, unknown>[] = [];
-  const pages: URL[] = [];
+  const pages: (URL & { method?: string })[] = [];
   let sessions = 0;
   const http = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(String(input));
@@ -38,7 +38,7 @@ function server(options: { mcp: boolean }) {
       return json(201, { request_uri: `urn:par:${pars.length}`, expires_in: 90 });
     }
     if (url.pathname === "/pdpp/authorize") {
-      pages.push(url);
+      pages.push(Object.assign(url, { method: init?.method ?? "GET" }));
       return new Response(null, { status: 307, headers: { location: `/login?next=${encodeURIComponent(url.search)}` } });
     }
     if (url.pathname === "/mcp/oauth/register") {
@@ -92,7 +92,7 @@ test("with an Account origin, its pushed request carries the prompt and its page
     assert.deepEqual(probes?.map((probe) => probe.entryPoint), [
       "Personal Server POST /pdpp/v1/authorize",
       "Account POST /api/pdpp/par",
-      "Account GET /pdpp/authorize",
+      "Account HEAD /pdpp/authorize",
     ]);
     assert.deepEqual(
       pars.slice(0, 4).map((body) => [body.prompt, body.login_hint !== undefined]),
@@ -103,6 +103,8 @@ test("with an Account origin, its pushed request carries the prompt and its page
       [[null, false], [null, false], ["none", false], ["none", true]]
     );
     assert.equal(probes?.[2]?.promptNone.status, 307);
+    // The page's answer is asked for without its body: a report keeps a larger body only cut off.
+    assert.deepEqual([...new Set(pages.map((page) => page.method))], ["HEAD"]);
   } finally {
     if (before === undefined) {
       // biome-ignore lint/performance/noDelete: an unset variable must be absent, not the string "undefined"

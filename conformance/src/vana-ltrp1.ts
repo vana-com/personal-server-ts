@@ -179,11 +179,12 @@ export class AccountFlow {
 
   /**
    * The front-channel page a pushed request names, requested with no owner session and no cookie. `extra` is added to the
-   * query. The answer is returned as Account gave it, a redirect left unfollowed.
+   * query. The answer is returned as Account gave it, a redirect left unfollowed. `HEAD` asks for the same answer without
+   * its body (RFC 9110 section 9.3.2): the same status and headers, for a page whose body the report cannot keep whole.
    */
-  async authorizePage(requestUri: string, extra: Record<string, string> = {}): Promise<Response> {
+  async authorizePage(requestUri: string, extra: Record<string, string> = {}, method: "GET" | "HEAD" = "GET"): Promise<Response> {
     const query = new URLSearchParams({ client_id: this.config.clientId, request_uri: requestUri, ...extra });
-    return await this.http(`${this.pageOrigin}/pdpp/authorize?${query.toString()}`, { redirect: "manual" });
+    return await this.http(`${this.pageOrigin}/pdpp/authorize?${query.toString()}`, { method, redirect: "manual" });
   }
 
   private ownerHeaders(url: string, owner: string): Record<string, string> {
