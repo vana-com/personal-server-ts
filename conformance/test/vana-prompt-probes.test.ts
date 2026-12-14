@@ -144,3 +144,17 @@ test("an answer with no URL names no recorded request", async () => {
   const probes = await vanaPromptProbes(config, server({ mcp: false }).http)();
   assert.equal(probes?.[0]?.promptNone.recorded, undefined);
 });
+
+test("in Account entry the server's own authorize route is not probed: the kit opens no owner session there", async () => {
+  const saved = process.env.PDPP_VANA_ENTRY;
+  process.env.PDPP_VANA_ENTRY = "account";
+  try {
+    const { http, authorizeBodies } = server({ mcp: true });
+    const probes = await vanaPromptProbes(config, http)();
+    assert.deepEqual(authorizeBodies, []);
+    assert.deepEqual(probes?.map((probe) => probe.entryPoint), ["Personal Server GET /mcp/oauth/authorize"]);
+  } finally {
+    if (saved === undefined) delete process.env.PDPP_VANA_ENTRY;
+    else process.env.PDPP_VANA_ENTRY = saved;
+  }
+});
