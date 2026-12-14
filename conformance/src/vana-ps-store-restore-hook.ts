@@ -20,6 +20,8 @@ import { join } from "node:path";
 import type { CapturedRequest, LifecycleFixture } from "@pdpp/conformance-suite";
 import { pdppRequest, ProductAnswer, stop } from "@pdpp/conformance-suite";
 import { copyOrClear, DATABASE_FILES } from "./vana-ltr20.ts";
+import { accountGrant } from "./vana-account-grant.ts";
+import { inAccountEntry, ownerPageFor } from "./vana-account-routes.ts";
 
 /**
  * No longer gates anything here. Kept only because src/vana-personal-server.ts (a file this lane may not edit)
@@ -104,6 +106,48 @@ async function approveWithoutExchange(
   deps: StagingDeps,
   accessMode: "continuous" | "single_use",
 ): Promise<{ readonly grantId: string | undefined; readonly exchange: () => Promise<{ status: number; body: unknown; request: CapturedRequest }> } | null> {
+  if (inAccountEntry()) {
+    // Account entry: the app pushes the request to Account and the owner approves on Account's page, which sends the
+    // browser to the app's callback with the code; the code is held here, unexchanged, until the case redeems it.
+    const page = ownerPageFor(deps.baseUrl);
+    if (!page) throw stop.control("account-entry.owner-page", `Vana Account's owner page in front of ${deps.baseUrl}`);
+    const outcome = await accountGrant(
+      { page, http: fetch, tokenEndpoint: `${deps.baseUrl}/pdpp/v1/token` },
+      {
+        server: deps.baseUrl,
+        parameters: {
+          client_id: deps.clientId,
+          redirect_uri: deps.redirectUri,
+          code_challenge: deps.pkce.challenge,
+          code_challenge_method: "S256",
+          client_display: { name: "pdpp-conformance-suite" },
+          authorization_details: [{ ...deps.detail, access_mode: accessMode }],
+        },
+        verifier: deps.pkce.verifier,
+        redeem: false,
+      }
+    );
+    if (outcome.kind !== "granted") {
+      throw stop.control("account-entry.grant", outcome.kind === "unreachable" ? outcome.reason : `Account did not give the app a code (${outcome.kind})`);
+    }
+    const accountCode = outcome.code;
+    const exchange = async () => {
+      const reply = await pdppRequest(deps.baseUrl, "/pdpp/v1/token", {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "authorization_code",
+          code: accountCode,
+          client_id: deps.clientId,
+          redirect_uri: deps.redirectUri,
+          code_verifier: deps.pkce.verifier,
+        }).toString(),
+      });
+      const request: CapturedRequest = reply.evidence.request;
+      return { status: reply.status, body: reply.json, request };
+    };
+    return { grantId: outcome.grantId, exchange };
+  }
   const owner = await deps.ownerToken();
   if (!owner) return null;
   const opened = await pdppRequest(deps.baseUrl, "/pdpp/v1/authorize", {

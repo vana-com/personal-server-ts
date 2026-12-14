@@ -24,6 +24,7 @@ import { createHash } from "node:crypto";
 import type { TargetAdapter } from "@pdpp/conformance-suite";
 import { pdppRequest } from "@pdpp/conformance-suite";
 import { openSharedDocumentHost, sharedDocumentOrigin } from "./vana-ps-doc-host.ts";
+import { refuseKitOwnerSession } from "./vana-account-routes.ts";
 
 type Offer = Parameters<NonNullable<TargetAdapter["offerUrlHostedClientIdentity"]>>[0];
 type Outcome = NonNullable<Awaited<ReturnType<NonNullable<TargetAdapter["offerUrlHostedClientIdentity"]>>>>;
@@ -78,6 +79,7 @@ export function vanaHostedClientIdentity(options: HostedIdentityOptions): {
   };
 
   const offer = async (request: Offer): Promise<Outcome | null> => {
+    refuseKitOwnerSession("an offer of a hosted client identity");
     const owner = await options.ownerToken();
     if (!owner) return null;
     // No document host answering: the identity cannot be offered, which the suite reports as the missing hook.
