@@ -64,11 +64,30 @@ export function servedLines(rows: readonly unknown[], members?: Map<string, stri
     .map(([version, group]) => ({ digest: sha(canonical([...group.digests].sort())), version, compatibleWithCore01: group.compat }));
 }
 
+/**
+ * One approved descriptor for this deployment. With an Account origin the packet's templates are used as written. Without
+ * one, an authorization-server descriptor takes the packet's own `withoutAccount` form (the endpoints the server serves when
+ * no Account origin is configured: its own authorize endpoint, and no pushed-request members). A template that still
+ * names {account} with no origin to put there is not an approved descriptor for this deployment.
+ */
+function expandDescriptor(template: unknown, issuer: string, account: string | undefined, without: Json | undefined): Json | null {
+  let descriptor = record(template);
+  if (!descriptor) return null;
+  if (account === undefined && descriptor.role === "authorization_server") {
+    const remove = Array.isArray(without?.remove) ? (without.remove as unknown[]) : [];
+    const own = record(without?.members) ?? {};
+    descriptor = Object.fromEntries([...Object.entries(descriptor).filter(([key]) => !remove.includes(key)), ...Object.entries(own)]);
+  }
+  const text = JSON.stringify(descriptor).replaceAll("{issuer}", issuer);
+  if (account === undefined && text.includes("{account}")) return null;
+  return JSON.parse(account === undefined ? text : text.replaceAll("{account}", account)) as Json;
+}
+
 /** The owner's approved descriptors for this deployment's origins, as lines. Null unless the owner set status approved. */
 export function approvedLines(
   packet: unknown,
   issuer: string,
-  account: string
+  account: string | undefined
 ): { id: string; lines: Line[]; routes: { requestAlias: string; requestedVersion: string; originalContractDigest: string | null }[] } | null {
   const body = record(packet);
   if (body?.status !== "approved" || typeof body.approvalId !== "string" || !Array.isArray(body.lines)) return null;
@@ -77,7 +96,8 @@ export function approvedLines(
     const line = record(raw);
     if (!(line && Array.isArray(line.descriptors))) return null;
     for (const template of line.descriptors) {
-      const descriptor = JSON.parse(JSON.stringify(template).replaceAll("{issuer}", issuer).replaceAll("{account}", account)) as Json;
+      const descriptor = expandDescriptor(template, issuer, account, record(body.withoutAccount));
+      if (!descriptor) return null;
       rows.push({ version: descriptor.version, compatibleWithCore01: descriptor.compatibleWithCore01, descriptor, digest: sha(canonical(descriptor)) });
     }
   }
@@ -110,8 +130,9 @@ export async function captureContractInventory(context: {
   const issuer = typeof as?.issuer === "string" ? as.issuer : undefined;
   const authorize = typeof as?.authorization_endpoint === "string" ? as.authorization_endpoint : undefined;
   if (!(issuer && authorize && Array.isArray(as?.pdpp_served_contracts) && Array.isArray(rs?.pdpp_served_contracts))) return undefined;
+  // With an Account origin configured the authorize endpoint is the Account's; without one it is the server's own.
   const account = authorize.endsWith("/pdpp/authorize") ? authorize.slice(0, -"/pdpp/authorize".length) : undefined;
-  if (!account) return undefined;
+  if (account === undefined && authorize !== `${issuer}/authorize`) return undefined;
   const members = new Map<string, string>();
   const served = servedLines([...(as.pdpp_served_contracts as unknown[]), ...(rs.pdpp_served_contracts as unknown[])], members);
   const approved = approvedLines(context.packet, issuer, account);

@@ -12,10 +12,16 @@ const packet = JSON.parse(
     ),
     "utf8",
   ),
-) as { lines: { line: string; descriptors: Record<string, unknown>[] }[] };
+) as {
+  lines: { line: string; descriptors: Record<string, unknown>[] }[];
+  withoutAccount: { remove: string[]; members: Record<string, string> };
+};
 
 describe("the conformance kit's inventory of served contracts", () => {
-  it("lists exactly the descriptors the discovery documents serve", async () => {
+  const key = (descriptor: { contract: string }) => descriptor.contract;
+  const byContract = (list: { contract: string }[]) =>
+    [...list].sort((a, b) => (key(a) < key(b) ? -1 : 1));
+  async function served(accountUrl: string | undefined) {
     const app = new Hono();
     app.get(
       "/m",
@@ -23,7 +29,7 @@ describe("the conformance kit's inventory of served contracts", () => {
         "https://issuer.invalid",
         "current",
         false,
-        "https://account.invalid",
+        accountUrl,
       ),
     );
     const as = await (await app.request("/m")).json();
@@ -31,22 +37,42 @@ describe("the conformance kit's inventory of served contracts", () => {
       resource: "https://issuer.invalid",
       coreQueryBase: "/v1",
     });
-    const served = [
-      ...as.pdpp_served_contracts,
-      ...rs.pdpp_served_contracts,
-    ].map((row: { descriptor: unknown }) => row.descriptor);
-    const approved = packet.lines
-      .flatMap((line) => line.descriptors)
-      .map((template) =>
-        JSON.parse(
-          JSON.stringify(template)
-            .replaceAll("{issuer}", "https://issuer.invalid/pdpp/v1")
-            .replaceAll("{account}", "https://account.invalid"),
-        ),
-      );
-    const key = (descriptor: { contract: string }) => descriptor.contract;
-    expect([...served].sort((a, b) => (key(a) < key(b) ? -1 : 1))).toEqual(
-      [...approved].sort((a, b) => (key(a) < key(b) ? -1 : 1)),
+    return [...as.pdpp_served_contracts, ...rs.pdpp_served_contracts].map(
+      (row: { descriptor: unknown }) => row.descriptor as { contract: string },
     );
+  }
+  const templates = () => packet.lines.flatMap((line) => line.descriptors);
+  const issuer = "https://issuer.invalid/pdpp/v1";
+
+  it("lists exactly the descriptors the discovery documents serve with an Account origin", async () => {
+    const approved = templates().map((template) =>
+      JSON.parse(
+        JSON.stringify(template)
+          .replaceAll("{issuer}", issuer)
+          .replaceAll("{account}", "https://account.invalid"),
+      ),
+    );
+    expect(byContract(await served("https://account.invalid"))).toEqual(
+      byContract(approved),
+    );
+  });
+
+  it("lists exactly the descriptors the discovery documents serve with no Account origin", async () => {
+    const approved = templates().map((template) => {
+      const own =
+        template.role === "authorization_server"
+          ? {
+              ...Object.fromEntries(
+                Object.entries(template).filter(
+                  ([name]) => !packet.withoutAccount.remove.includes(name),
+                ),
+              ),
+              ...packet.withoutAccount.members,
+            }
+          : template;
+      return JSON.parse(JSON.stringify(own).replaceAll("{issuer}", issuer));
+    });
+    expect(JSON.stringify(approved)).not.toContain("{account}");
+    expect(byContract(await served(undefined))).toEqual(byContract(approved));
   });
 });

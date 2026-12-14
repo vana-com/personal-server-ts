@@ -53,6 +53,54 @@ test("a server serving exactly the approved descriptors gives two contracts on b
   assert.notEqual(receipt.approved.approvalId, receipt.observationId);
 });
 
+/** The documents a server with no Account origin publishes: its own authorize endpoint and no pushed-request members. */
+function serverWithoutAccount(edit: (descriptor: Record<string, unknown>) => Record<string, unknown> = (descriptor) => descriptor): typeof fetch {
+  const own = (template: Record<string, unknown>) => {
+    const descriptor = expand(template);
+    if (descriptor.role !== "authorization_server") return descriptor;
+    delete descriptor.pushed_authorization_request_endpoint;
+    delete descriptor.require_pushed_authorization_requests;
+    descriptor.authorization_endpoint = `${ISSUER}/authorize`;
+    return edit(descriptor);
+  };
+  const rows = packet.lines.flatMap((line: { descriptors: Record<string, unknown>[] }) => line.descriptors.map((d) => row(own(d))));
+  return async (input) => {
+    const url = String(input);
+    if (url.endsWith("/.well-known/oauth-authorization-server/pdpp/v1")) {
+      return Response.json({ issuer: ISSUER, authorization_endpoint: `${ISSUER}/authorize`, pdpp_served_contracts: rows.filter((entry: ReturnType<typeof row>) => (entry.descriptor as Record<string, unknown>).role === "authorization_server") });
+    }
+    if (url.endsWith("/.well-known/oauth-protected-resource")) {
+      return Response.json({ pdpp_served_contracts: rows.filter((entry: ReturnType<typeof row>) => (entry.descriptor as Record<string, unknown>).role === "resource_server") });
+    }
+    return new Response("{}", { status: 404 });
+  };
+}
+
+test("a server with no Account origin that serves its own endpoints gives equal contracts on both sides", async () => {
+  const receipt = await captureContractInventory({ base: BASE, http: serverWithoutAccount(), packet: approvedPacket });
+  assert.ok(receipt);
+  assert.deepEqual(receipt.approved.contracts, receipt.served);
+});
+
+test("a no-Account server that differs by one member differs from the approved packet", async () => {
+  const receipt = await captureContractInventory({
+    base: BASE,
+    http: serverWithoutAccount((descriptor) => ({ ...descriptor, token_endpoint: `${ISSUER}/other` })),
+    packet: approvedPacket,
+  });
+  assert.ok(receipt);
+  assert.notDeepEqual(receipt.approved.contracts, receipt.served);
+});
+
+test("an authorize endpoint that is neither the Account's nor the server's own gives no receipt", async () => {
+  const odd: typeof fetch = async (input) => {
+    const response = await serverWithoutAccount()(input);
+    const body = (await response.json()) as Record<string, unknown>;
+    return Response.json(body.authorization_endpoint ? { ...body, authorization_endpoint: "http://elsewhere.test/authorize" } : body);
+  };
+  assert.equal(await captureContractInventory({ base: BASE, http: odd, packet: approvedPacket }), undefined);
+});
+
 test("a changed descriptor makes the served digest differ from the approved one", async () => {
   const receipt = await captureContractInventory({
     base: BASE,
