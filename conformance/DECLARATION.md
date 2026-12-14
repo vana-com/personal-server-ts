@@ -60,7 +60,7 @@ These optional features are recorded here only. The suite's capability catalog i
 | RS-21 owner view change invalidates checkpoint | `views` is offered; the requested `live-passthrough` topology is not. Owner view-bound cursor/checkpoint behavior on the canonical store remains in scope. |
 | RS-23 single-record explicit instance for fan-in | `multi-instance` is offered. The kit still needs two observed eligible instances on one stream. |
 | `family:8.L2431a/rate-limit-exhaustion-refusal`; `family:8.L2431b/rate-limit-refusal-retry-after` | `rate-limit` not offered by this mounted read surface. A run that never receives a real limit decision has not verified the envelope. |
-| `legacy:RS-1/blob-range-support-is-advertised` | `blob-range` not offered; full byte serving and HEAD are still in scope. |
+| `family:8.L2370a/captured-blob-range-advertisement` | `blob-range` not offered; full byte serving and HEAD are still in scope. |
 | `family:7.4-4/authorization-family-chosen-identifier-binding`; `family:7.4-5/authorization-family-stable-identifier-election`; `legacy:7.4-4/chosen-identifier-and-receiving-client-bound-in-artifact-and-retained-evidence`; `legacy:7.4-5/later-grant-keeps-the-subject-identifier-after-the-election-changes` | `identifier-election` not offered. Pairwise stability is a separate required rule. |
 | `legacy:AS-44/compaction-preserves-unresolved-erasure-and-recovery-bindings` | `history-compaction` not offered; independent preservation and non-revival remain required. |
 | `legacy:AS-45/retained-versioned-recipient-terms` | `standing-recipient-terms` not offered; normal current-request terms must still be bound, retained and attributed. |

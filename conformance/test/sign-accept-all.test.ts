@@ -19,7 +19,7 @@ const SCRIPT = fileURLToPath(new URL("../scripts/sign-statements.mjs", import.me
 const SUITE = path.join(realpathSync(fileURLToPath(new URL("../node_modules/@pdpp/conformance-suite", import.meta.url))));
 const hex = (seed: string) => createHash("sha256").update(seed).digest("hex");
 const IDENTITY = ["--party-id", "Vana Foundation", "--signer-name", "Jane Doe", "--signer-title", "Head of Engineering", "--signer-org", "Vana Foundation"];
-const FEATURES = { freshness: ["legacy:RS-25/freshness-capability-is-discoverable", "family:RS-25b/uses-confirmed-successes-in-the-full-grant-scope"], "identifier-election": ["family:7.4-4/authorization-family-chosen-identifier-binding", "family:7.4-5/authorization-family-stable-identifier-election"], "blob-range": ["legacy:RS-1/blob-range-support-is-advertised"] };
+const FEATURES = { freshness: ["legacy:RS-25/freshness-capability-is-discoverable", "family:RS-25b/uses-confirmed-successes-in-the-full-grant-scope"], "identifier-election": ["family:7.4-4/authorization-family-chosen-identifier-binding", "family:7.4-5/authorization-family-stable-identifier-election"], "blob-range": ["family:8.L2370a/captured-blob-range-advertisement"] };
 
 let root: string;
 let ids: string[];
