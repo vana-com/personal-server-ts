@@ -105,3 +105,20 @@ test("an identity-policy-claims reading is keyed by the requester, policy and cl
   // a page without all three sections has nothing to read
   assert.equal(readingSubject("identity-policy-claims", html.replace(/<section data-category="client-claims">.*<\/section>/u, "")), undefined);
 });
+
+test("a reading recorded for one run's page also covers the same page with an existing-grants section or the connection id", () => {
+  const html = page("Fixture Reader", "selection:0xabcdef0123456789", "A promise.");
+  const subject = readingSubject("data-container", html, "Fixture Reader") as string;
+  const readings = [entry("data-container", subject, "distinct")];
+  const withConnection = readingSubject(
+    "data-container",
+    page("Fixture Reader", "conn_3e2aadd0-2f8a-403b-966c-e08829a323aa", "A promise."),
+    "Fixture Reader"
+  ) as string;
+  assert.notEqual(withConnection, subject);
+  assert.equal(recordedReading("data-container", withConnection, readings), "distinct");
+  const later = `${subject.split("\n")[0]},existing-grants\n${subject.split("\n").slice(1).join("\n")}`;
+  assert.equal(recordedReading("data-container", later, readings), "distinct");
+  // Another change in the section text still finds no reading.
+  assert.equal(recordedReading("data-container", `${withConnection} extra`, readings), null);
+});

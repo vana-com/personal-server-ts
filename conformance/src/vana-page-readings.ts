@@ -91,7 +91,27 @@ function masked(text: string, requesterLabel: string | null | undefined): string
   return named
     .replace(/0x[0-9a-fA-F]{8,}/gu, "{handle}")
     .replace(/\b\d{4}-\d{2}-\d{2}T[\d:.]+Z/gu, "{time}")
-    .replace(/\bgrt_[0-9a-f]+/gu, "{grant}");
+    .replace(/\bgrt_[0-9a-f]+/gu, "{grant}")
+    .replace(/\bconn_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gu, "{connection}");
+}
+
+/**
+ * The texts a recorded reading of this text also covers. Two things on a final review change from run to run without
+ * changing what the page says about the rule a reading answers: the page lists an "existing grants" category last when
+ * the owner already approved the same app earlier in the run (the order of the sections that matter is unchanged), and the
+ * account line shows the connection's own id instead of the selection handle. A reading recorded for one form is read for
+ * the other. Anything else in the text still has to match exactly.
+ */
+function equivalentSubjects(subject: string): readonly string[] {
+  const forms = new Set<string>([subject]);
+  for (const form of [...forms]) {
+    forms.add(form.replace(/^categories: (.*),existing-grants$/mu, "categories: $1"));
+    forms.add(form.replace(/^(categories: .*)$/mu, (line) => (line.endsWith(",existing-grants") ? line : `${line},existing-grants`)));
+  }
+  for (const form of [...forms]) {
+    forms.add(form.replaceAll("{connection}", "selection:{handle}"));
+  }
+  return [...forms];
 }
 
 /**
@@ -145,8 +165,8 @@ export function recordedReading(
   subject: string,
   readings: readonly PageReading[] = readPageReadings()
 ): ReadingValue | null {
-  const digest = readingDigest(kind, subject);
-  const found = new Set(readings.filter((row) => row.kind === kind && row.textSha256 === digest).map((row) => row.reading));
+  const digests = new Set(equivalentSubjects(subject).map((text) => readingDigest(kind, text)));
+  const found = new Set(readings.filter((row) => row.kind === kind && digests.has(row.textSha256)).map((row) => row.reading));
   return found.size === 1 ? ([...found][0] ?? null) : null;
 }
 
