@@ -352,6 +352,17 @@ export function vanaOwnerHistory(options: OwnerHistoryEndingOptions): OwnerLifec
     captures: {
       endpoints: { read: `${baseUrl}${recordsPath}`, historyCurrency: `${baseUrl}${HISTORY_PATH}`, inventory: INVENTORY_URL },
       endingInventory: () => pdppRequest(INVENTORY_URL, "", { fetch: inventoryFetch }),
+      // Where the facts sit in the answers of the ending routes the suite is not given a decoder for elsewhere: the
+      // revoke route answers like the owner ending route (applyOwnerEnding, pdpp-auth.ts:2478-2524), Account's answers
+      // its own outcome. The ending route's own declaration (END_PATH) is vana-w5-hist.ts's.
+      ownerLifecycleView: [
+        {
+          url: `${baseUrl}${REVOKE_PATH}`,
+          top: { complete: "result.complete" },
+          grants: { path: "result.grants", facts: { grantId: "grant_id", stage: "state" } },
+        },
+        ...(account ? [{ url: `${account.origin}${ACCOUNT_END_PATH}`, top: { outcome: "outcome" } }] : []),
+      ],
     },
     // The owner's own read of whether the history is current. Sent as the owner; the answer is returned as served.
     historyCurrency: async (): Promise<PdppResponse> => await pdppRequest(baseUrl, HISTORY_PATH, { token: await owner() }),

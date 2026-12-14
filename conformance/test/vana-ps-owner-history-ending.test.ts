@@ -230,6 +230,15 @@ test("the inventory is the kit's own statement: bound to its reserved URL, one e
   }
 });
 
+test("every driven surface's 200 answer has a declared decoder, so the suite can read it", () => {
+  for (const account of [undefined, { origin: "http://127.0.0.1:2", sessionCookie: "s", personalServerOrigin: "http://ps" }]) {
+    const history = vanaOwnerHistory({ baseUrl: "http://127.0.0.1:1", stream: "s", ownerToken: async () => null, ...(account && { account }) });
+    const declared = (history.captures?.ownerLifecycleView ?? []).map(({ url }) => url);
+    assert.ok(declared.includes("http://127.0.0.1:1/pdpp/v1/revoke"));
+    assert.equal(declared.includes("http://127.0.0.1:2/api/pdpp-grants/end"), account !== undefined);
+  }
+});
+
 // The inventory is the kit's statement about the product, so it is pinned to the product's code: every route of the
 // server that ends grants must be driven (listed) or classified as not an owner's ending screen. A route added to the
 // server that ends grants and is in neither list fails here, not silently in a measurement.

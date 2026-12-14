@@ -1403,6 +1403,10 @@ function fixtureFor(
     captures: {
       ...history.captures,
       ...(programmatic.captures?.endingInventory && { endingInventory: programmatic.captures.endingInventory }),
+      ownerLifecycleView: [
+        ...(history.captures?.ownerLifecycleView ?? []),
+        ...(programmatic.captures?.ownerLifecycleView ?? []),
+      ],
       endpoints: { ...programmatic.captures?.endpoints, ...history.captures?.endpoints },
     },
     // Account entry: the interactive review is read on Account's end-access choice (vana-account-owner-screens.ts).
