@@ -1,0 +1,53 @@
+"""Writes lead/admit.txt (driver 12-11 23:31Z): the suite's own admissions check (assessAdmissions) over the private
+report of the newest state records-left uses (the full run, or the by-case short run laid over it). Fixed labels, one
+per line. Called by records-left.py inside its lock; reruns only when the source report changes.
+n-controls2 12-12 (driver gate method 06:01Z): every run read here is first accepted by gate.py, the one entry point; a
+refusal is returned as the result and nothing is read or written. No statements dir is passed from here: run.sh's
+admit-gate.sh takes it from gate.py itself. A short run laid over a full run is never counted in signed mode."""
+import json, os, subprocess
+import importlib.util as _ilu
+_spec = _ilu.spec_from_file_location('gate', '/home/tnunamak/.tmp/endgame/admit/gate.py')
+gate = _ilu.module_from_spec(_spec); _spec.loader.exec_module(gate)
+V = gate.OFFICIAL['V'] + '/'
+C = gate.OFFICIAL['CACHE'] + '/'
+OUT = '/home/tnunamak/.local/state/pdpp-conformance/lead/admit.txt'
+RUN = '/home/tnunamak/.tmp/endgame/admit/run.sh'
+DROP = ('ADMIT_STATEMENTS_DIR', 'PDPP_VANA_SUBJECT', 'PDPP_VANA_SUBJECT_PINS')
+
+
+def write(run, interim=None, force=False):
+    try:
+        g = gate.resolve(run)
+        if interim:
+            if g['mode'] == 'signed':
+                return f'admit: REFUSED: short run {interim} over {run}: signed mode counts full runs only'
+            g = gate.resolve(interim)
+    except gate.Refused as e:
+        return f'admit: REFUSED {interim or run}: {e}'
+    src = V + (interim + '.interim' if interim else run) + '.page.json.private.json'
+    if not os.path.exists(src):
+        return f'admit: no private report {src}'
+    sa = gate.OFFICIAL['SIGNED_AT']
+    stamp = f'# source {os.path.basename(src)} mtime {int(os.path.getmtime(src))}'
+    stamp += f'; signed-at {int(os.path.getmtime(sa)) if os.path.exists(sa) else 0}'
+    if not force and os.path.exists(OUT) and stamp in open(OUT).read():
+        return 'admit: unchanged'
+    kit, suite = g['kit'], g['suite']
+    results = g['shards'][0] + '/run/evidence/private/results.json'
+    kd, sd = C + 'kit-' + kit[:12], C + 'suite-' + suite[:12]
+    if not (os.path.exists(kd + '/.ok') and os.path.exists(sd + '/.ok')):
+        return f'admit: no cached kit/suite {kd} {sd}'
+    env = {k: v for k, v in os.environ.items() if k not in DROP}
+    r = subprocess.run(['nice', 'bash', RUN, src, results, kd, sd], env={**env, 'ADMIT_SUMMARY': '1'},
+                       capture_output=True, text=True, timeout=900)
+    out = r.stdout
+    if r.returncode != 0 or 'SUMMARY-BEGIN' not in out:
+        return f'admit: check failed (exit {r.returncode}): ' + (r.stderr or out)[-300:]
+    body = out.split('SUMMARY-BEGIN\n', 1)[1].split('SUMMARY-END', 1)[0]
+    head = (f'# interim: short run {interim} laid over full run {run}\n' if interim else f'# full run {run}\n')
+    head += f'# gate.py: {g["mode"]}, {len(g["shards"])} shards; signed statements: {g["signedDir"] or "none"}\n'
+    head += f'{stamp}; kit {kit[:9]} suite {suite[:10]}; suite assessAdmissions, Registered, intake items aside; counts are distinct rules; pair totals in the last comment line\n'
+    tmp = OUT + '.new'
+    open(tmp, 'w').write(head + body)
+    os.replace(tmp, OUT)
+    return 'admit: wrote ' + OUT

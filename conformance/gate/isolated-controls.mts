@@ -1,0 +1,218 @@
+// isolated-controls.mts (n-controls2 12-12, lead item 7; gate method 06:01Z, H7a/H7b): the join of an isolated control
+// into the official admission. A rule a separate assessment observed passing in isolation (for example a clocked lifecycle
+// process the main run cannot host) is admitted for the counted run only when ALL hold; otherwise it stays missing, with
+// the reason printed:
+//   1. the tsv row names a rule the counted run's admission lists as missing, and it is the only row for that rule;
+//   2. the row binds one control run by digest (H7b): the sha256 of <assessment>, of <assessment dir>/../remote.log and of
+//      <assessment dir>/subject-pins.json equal the three digests the row records, so a rerun into the same dir, or a file
+//      from another run, refuses;
+//   3. the control's assessment has exactly one record for the rule, and it reads selected, pass, observed;
+//   4. the log is that run's: it reports into runs/<run id>/ exactly once, and the "subject pins: PS <12> Account <12>"
+//      line it printed equals the first 12 hex of the artifactSha256 in subject-pins.json;
+//   4b. (lead 06:5xZ) the assessment and the pins are the named run's, by their content, not only by the row's digests:
+//      the run id ends in -<first 8 hex of the Personal Server commit>; subject-pins.json components.personalServer.commit
+//      is that commit; the log's report line names "Personal Server <that commit>"; and the assessment's subject.version is
+//      the digest the suite publishes for the Vana target version of that commit (sha256 of
+//      "personal-server-ts@<commit> <first 8>", report/shareable.ts digest). Kit and suite are not compared: the control
+//      records its own instrument.
+//   5. the control's product pins equal the counted run's: subject-pins.json artifactSha256 ([Personal Server, Account])
+//      equals the one artifactSha256 that EVERY counted shard recorded (H7a: the counted shards are the exact list gate.py
+//      accepted, ADMIT_SHARDS; a shard with no readable run/subject-pins.json refuses, it is never dropped);
+//   6. no case of the rule in the counted report observed a fail or an error.
+// What cannot be bound: the control run writes no authenticated receipt, and neither the assessment nor the pins carry the
+// run id. Check 4b binds them to the run's Personal Server commit; two control runs of the same commit are told apart only
+// by the row's digests.
+// Nothing here edits a verdict: the counted report and the control's assessment are read as the suite wrote them.
+// Rows: lead/isolated-controls.tsv, tab-separated
+//   rule<TAB>assessment path<TAB>run id<TAB>assessment sha256<TAB>remote.log sha256<TAB>subject-pins.json sha256
+// blank and # lines are skipped; a row without the three digests is refused ("unbound").
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+
+export const CONTROLS_TSV = "/home/tnunamak/.local/state/pdpp-conformance/lead/isolated-controls.tsv";
+
+export interface ControlRow {
+  readonly rule: string;
+  readonly assessment: string;
+  readonly runId: string;
+  /** sha256 of the assessment, remote.log and subject-pins.json, or undefined when the row does not record all three. */
+  readonly digests?: readonly [string, string, string];
+  /** Why the row cannot be judged (malformed), if so. */
+  readonly malformed?: string;
+}
+
+export interface ControlVerdict {
+  readonly rule: string;
+  readonly admitted: boolean;
+  readonly reason: string;
+}
+
+/** What a judgement reads. Injected so the unit test runs on fixtures. */
+export interface ControlInputs {
+  /** Rules the counted run's admission lists as missing. */
+  readonly missing: ReadonlySet<string>;
+  /** The counted run's joined report (its required, should and may assertions are read). */
+  readonly countedReport: { readonly [bucket: string]: unknown };
+  /** The one artifactSha256 every counted shard recorded, or undefined when any is absent, unreadable or different. */
+  readonly countedPins: readonly string[] | undefined;
+  readonly readText: (path: string) => string | undefined;
+}
+
+const HEX64 = /^[0-9a-f]{64}$/u;
+const sha256 = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
+
+export function parseControls(tsv: string): ControlRow[] {
+  const rows = tsv
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith("#"))
+    .map((line): ControlRow => {
+      const cells = line.split("\t").map((cell) => cell.trim());
+      const [rule = "", assessment = "", runId = "", a = "", l = "", p = ""] = cells;
+      if (!(rule && assessment && runId) || cells.length > 6) {
+        return { rule: rule || line, assessment, runId, malformed: "a row needs rule, assessment path, run id and three sha256" };
+      }
+      if (cells.length !== 6 || ![a, l, p].every((d) => HEX64.test(d))) {
+        return { rule, assessment, runId, malformed: "unbound: the row records no sha256 of the assessment, remote.log and subject-pins.json" };
+      }
+      return { rule, assessment, runId, digests: [a, l, p] };
+    });
+  const count = new Map<string, number>();
+  for (const { rule } of rows) count.set(rule, (count.get(rule) ?? 0) + 1);
+  return rows.map((row) =>
+    (count.get(row.rule) ?? 0) > 1 ? { ...row, malformed: `${count.get(row.rule)} rows name ${row.rule}; one control per rule` } : row
+  );
+}
+
+const pinsOf = (text: string | undefined): readonly string[] | undefined => {
+  try {
+    const pins = text === undefined ? undefined : JSON.parse(text)?.artifactSha256;
+    return Array.isArray(pins) && pins.length === 2 && pins.every((p) => typeof p === "string" && HEX64.test(p))
+      ? pins
+      : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+/** The one artifactSha256 that every counted shard recorded; undefined when the list is empty or any shard has none. */
+export function countedRunPins(shardDirs: readonly string[], readText: ControlInputs["readText"]): readonly string[] | undefined {
+  if (!shardDirs.length) {
+    return undefined;
+  }
+  const all = shardDirs.map((dir) => pinsOf(readText(join(dir, "run", "subject-pins.json"))));
+  const [first] = all;
+  return first && all.every((pins) => pins !== undefined && isDeepStrictEqual(pins, first)) ? first : undefined;
+}
+
+export function judgeControl(row: ControlRow, inputs: ControlInputs): ControlVerdict {
+  const refuse = (reason: string): ControlVerdict => ({ rule: row.rule, admitted: false, reason });
+  if (row.malformed || !row.digests) {
+    return refuse(row.malformed ?? "unbound row");
+  }
+  if (!inputs.missing.has(row.rule)) {
+    return refuse("the counted run does not list this rule as missing");
+  }
+  const runDir = dirname(row.assessment);
+  const paths = [row.assessment, join(runDir, "..", "remote.log"), join(runDir, "subject-pins.json")] as const;
+  const texts = paths.map((path) => inputs.readText(path));
+  for (const [i, path] of paths.entries()) {
+    const text = texts[i];
+    if (text === undefined) {
+      return refuse(`${path} is missing`);
+    }
+    if (sha256(text) !== row.digests[i]) {
+      return refuse(`${path} is not the file the row bound (sha256 ${sha256(text).slice(0, 12)}, row ${row.digests[i]!.slice(0, 12)})`);
+    }
+  }
+  const [assessmentText, log, pinsText] = texts as [string, string, string];
+  let assessment: {
+    subject?: { version?: string };
+    records?: { record?: { id?: string }; state?: string; verdict?: string; evidenceMode?: string }[];
+  };
+  try {
+    assessment = JSON.parse(assessmentText);
+  } catch {
+    return refuse(`${row.assessment} is not JSON`);
+  }
+  const records = (assessment.records ?? []).filter(({ record }) => record?.id === row.rule);
+  const [record] = records;
+  if (records.length !== 1 || !record) {
+    return refuse(`${row.assessment} has ${records.length} records for ${row.rule}, not one`);
+  }
+  if (!(record.state === "selected" && record.verdict === "pass" && record.evidenceMode === "observed")) {
+    return refuse(
+      `the control reads ${record.state}/${record.verdict ?? "-"}/${record.evidenceMode ?? "-"}, not selected/pass/observed`
+    );
+  }
+  const reports = [...log.matchAll(/reports in \S*\/runs\/([^/\s]+)\//gu)].map((m) => m[1]);
+  if (reports.length !== 1 || reports[0] !== row.runId) {
+    return refuse(`${paths[1]} does not report into runs/${row.runId}/ exactly once (${reports.join(", ") || "none"})`);
+  }
+  const controlPins = pinsOf(pinsText);
+  if (!controlPins) {
+    return refuse(`${paths[2]} has no [Personal Server, Account] artifactSha256`);
+  }
+  const commit = (() => {
+    try {
+      return JSON.parse(pinsText)?.components?.personalServer?.commit;
+    } catch {
+      return undefined;
+    }
+  })();
+  if (!(typeof commit === "string" && /^[0-9a-f]{40}$/u.test(commit) && row.runId.endsWith(`-${commit.slice(0, 8)}`))) {
+    return refuse(`${paths[2]} names no Personal Server commit, or not the one run id ${row.runId} ends with`);
+  }
+  if (!new RegExp(`Personal Server ${commit};.*reports in \\S*/runs/${row.runId.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}/`, "u").test(log)) {
+    return refuse(`${paths[1]} does not report run ${row.runId} on Personal Server ${commit.slice(0, 12)}`);
+  }
+  const version = (assessment as { subject?: { version?: string } }).subject?.version;
+  const want = `sha256:${sha256(`personal-server-ts@${commit} ${commit.slice(0, 8)}`)}`;
+  if (version !== want) {
+    return refuse(`${row.assessment} is not an assessment of Personal Server ${commit.slice(0, 12)} (subject.version ${String(version).slice(0, 19)})`);
+  }
+  const printed = [...log.matchAll(/subject pins: PS ([0-9a-f]{12}) Account ([0-9a-f]{12})/gu)].map((m) => [m[1], m[2]]);
+  if (printed.length !== 1 || !isDeepStrictEqual(printed[0], controlPins.map((p) => p.slice(0, 12)))) {
+    return refuse(`${paths[1]} did not print this run's subject pins once (${printed.map((p) => p.join(",")).join("; ") || "none"})`);
+  }
+  if (!inputs.countedPins) {
+    return refuse("the counted run's shards do not all record one [Personal Server, Account] artifactSha256");
+  }
+  if (!isDeepStrictEqual(controlPins, inputs.countedPins)) {
+    return refuse(
+      `product pins differ: control ${controlPins.map((p) => p.slice(0, 12)).join(",")} vs counted ${inputs.countedPins.map((p) => p.slice(0, 12)).join(",")}`
+    );
+  }
+  for (const bucket of ["required", "should", "may"]) {
+    const list = inputs.countedReport[bucket];
+    for (const a of Array.isArray(list) ? list : []) {
+      const id = a?.requirement?.id ?? a?.requirementId;
+      if (id === row.rule && (a.outcome === "fail" || a.outcome === "error")) {
+        return refuse(`case ${a.caseId} of the counted run observed ${a.outcome}`);
+      }
+    }
+  }
+  return {
+    rule: row.rule,
+    admitted: true,
+    reason: `isolated control ${row.runId} (${row.assessment}, bound by sha256) passed it observed, on the counted run's product pins`,
+  };
+}
+
+/** Every row's verdict; the file is optional (no file, no controls). shardDirs: the counted shards gate.py accepted. */
+export function isolatedControls(
+  shardDirs: readonly string[],
+  countedReport: ControlInputs["countedReport"],
+  missing: ReadonlySet<string>,
+  tsvPath = CONTROLS_TSV
+): ControlVerdict[] {
+  const readText = (path: string) => (existsSync(path) ? readFileSync(path, "utf8") : undefined);
+  const tsv = readText(tsvPath);
+  if (tsv === undefined) {
+    return [];
+  }
+  const inputs = { missing, countedReport, countedPins: countedRunPins(shardDirs, readText), readText };
+  return parseControls(tsv).map((row) => judgeControl(row, inputs));
+}
