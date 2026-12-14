@@ -2180,7 +2180,17 @@ function authorizationFamily(
                   baseUrl: config.baseUrl,
                   http,
                   operatorToken: config.operatorToken as string,
-                  ownerBearer: () => ownerBearer(config, http),
+                  // Through Account the pointer rides an app's own pushed request; the kit opens no owner session.
+                  ...(config.account
+                    ? {
+                        accountPush: {
+                          accountOrigin: config.account.origin,
+                          clientId: config.clientId,
+                          purposeCode: config.purposeCode,
+                          redirectUri: config.redirectUri,
+                        },
+                      }
+                    : { ownerBearer: () => ownerBearer(config, http) }),
                 })
               ),
             // The resource identifier the server publishes for itself (RFC 9728 metadata), as the product states it.
