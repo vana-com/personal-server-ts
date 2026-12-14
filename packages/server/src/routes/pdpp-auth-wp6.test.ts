@@ -35,6 +35,12 @@ const CLIENT = "music_recommendations";
 const REDIRECT = "https://app.example.com/callback";
 const SOURCE_ID = "https://registry.pdpp.dev/connectors/spotify";
 const INSTANCE = "spotify-account-a";
+const SECOND_SOURCE_ID = "https://registry.pdpp.dev/connectors/oura";
+const SECOND_INSTANCE = "oura-ring-a";
+const OTHER_CLIENT = "sleep_coach";
+const OTHER_OWNER = "user_def456";
+/** The test's stand-in for the owner proof: which owner the request comes from. */
+const OWNER_HEADER = "x-test-owner";
 const VERIFIER = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 const CHALLENGE = computeS256Challenge(VERIFIER);
 
@@ -48,6 +54,22 @@ const snapshot: DeclarationSnapshot = {
     {
       name: "top_artists",
       fields: ["id", "name", "genres"],
+      required_fields: ["id"],
+      primary_key: ["id"],
+    },
+  ],
+};
+
+const secondSnapshot: DeclarationSnapshot = {
+  source_id: SECOND_SOURCE_ID,
+  source_kind: "connector",
+  version: "2026-08-11",
+  digest: "e".repeat(64),
+  display: { name: "Oura" },
+  streams: [
+    {
+      name: "sleep_sessions",
+      fields: ["id", "score"],
       required_fields: ["id"],
       primary_key: ["id"],
     },
@@ -78,14 +100,26 @@ function build() {
       lifecycle,
       sessions: new AuthorizationSessionStore(),
       issuer: "https://ps.example",
-      resolveDeclaration: (id) => (id === SOURCE_ID ? snapshot : null),
+      resolveDeclaration: (id) =>
+        id === SOURCE_ID
+          ? snapshot
+          : id === SECOND_SOURCE_ID
+            ? secondSnapshot
+            : null,
       inventoryFor: () => ({
-        eligibleFor: (s) => (s === "top_artists" ? [INSTANCE] : []),
+        eligibleFor: (s) =>
+          s === "top_artists"
+            ? [INSTANCE]
+            : s === "sleep_sessions"
+              ? [SECOND_INSTANCE]
+              : [],
       }),
       currentSubjectId: (c: Context) =>
-        c.req.header("authorization") ? OWNER : null,
+        c.req.header("authorization")
+          ? (c.req.header(OWNER_HEADER) ?? OWNER)
+          : null,
       registeredClient: (id) =>
-        id === CLIENT
+        id === CLIENT || id === OTHER_CLIENT
           ? {
               client_id: id,
               redirect_uris: [REDIRECT],
@@ -880,6 +914,150 @@ describe("AS item 47 / D3 — lifecycle recovery over HTTP", () => {
       ((await unknown.json()) as { error: string; error_description: string })
         .error_description,
     ).not.toContain("grt_other");
+  });
+});
+
+describe("AS item 47 / Core 1806 — recovery checks each grant by owner and client", () => {
+  /** A continuous grant issued through the owner's ordinary journey on one source, then revoked. */
+  async function revokedGrantOn(input: {
+    sourceId: string;
+    stream: string;
+    client?: string;
+    owner?: string;
+  }) {
+    const client = input.client ?? CLIENT;
+    const owner = input.owner ?? OWNER;
+    const token = tokens.issueOwnerToken({
+      subjectId: owner,
+      sourceId: input.sourceId,
+    }).access_token;
+    const headers = {
+      "content-type": "application/json",
+      ...auth(token),
+      [OWNER_HEADER]: owner,
+    };
+    const created = await app.request("/pdpp/v1/authorize", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        ...authorizeBody([
+          {
+            ...dataDetail,
+            source: { id: input.sourceId },
+            streams: [{ name: input.stream, fields: ["*"] }],
+          },
+        ]),
+        client_id: client,
+      }),
+    });
+    expect(created.status).toBe(201);
+    const { session_id } = (await created.json()) as { session_id: string };
+    const reviewed = await app.request(
+      `/pdpp/v1/authorize/${session_id}/review`,
+      { headers },
+    );
+    const { review } = (await reviewed.json()) as {
+      review: { review_digest: string };
+    };
+    const approved = await app.request(
+      `/pdpp/v1/authorize/${session_id}/approve`,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ review_digest: review.review_digest }),
+      },
+    );
+    expect(approved.status).toBe(200);
+    const { grant_id } = (await approved.json()) as { grant_id: string };
+    const revoked = await postForm(
+      "/pdpp/v1/revoke",
+      { grant_id, disposition: "delete" },
+      { ...auth(token), [OWNER_HEADER]: owner },
+    );
+    expect(revoked.status).toBeLessThan(300);
+    return grant_id;
+  }
+
+  /** One recovery request from CLIENT, sent with a spotify-only owner token. */
+  async function recoveryRequest(grantIds: string[]) {
+    const res = await postJson(
+      "/pdpp/v1/authorize",
+      authorizeBody([{ type: PDPP_GRANT_LIFECYCLE_TYPE, grant_ids: grantIds }]),
+      ownerToken(),
+    );
+    return {
+      status: res.status,
+      body: (await res.json()) as Record<string, unknown>,
+    };
+  }
+
+  it("opens one session for grants on two sources with a one-source owner token, and the review lists both", async () => {
+    const first = await revokedGrantOn({
+      sourceId: SOURCE_ID,
+      stream: "top_artists",
+    });
+    const second = await revokedGrantOn({
+      sourceId: SECOND_SOURCE_ID,
+      stream: "sleep_sessions",
+    });
+    const token = ownerToken();
+    const created = await postJson(
+      "/pdpp/v1/authorize",
+      authorizeBody([
+        { type: PDPP_GRANT_LIFECYCLE_TYPE, grant_ids: [first, second] },
+      ]),
+      token,
+    );
+    expect(created.status).toBe(201);
+    const { session_id } = (await created.json()) as { session_id: string };
+    const reviewed = await app.request(
+      `/pdpp/v1/authorize/${session_id}/review`,
+      { headers: auth(token) },
+    );
+    expect(reviewed.status).toBe(200);
+    const { recovery } = (await reviewed.json()) as {
+      recovery: { grants: Array<{ grant_id: string }> };
+    };
+    expect(recovery.grants.map(({ grant_id }) => grant_id).sort()).toEqual(
+      [first, second].sort(),
+    );
+  });
+
+  it("refuses at authorize, before any session or screen, a recovery naming another client's grant, with the body of an unknown grant", async () => {
+    const mine = await revokedGrantOn({
+      sourceId: SOURCE_ID,
+      stream: "top_artists",
+    });
+    const otherClient = await revokedGrantOn({
+      sourceId: SOURCE_ID,
+      stream: "top_artists",
+      client: OTHER_CLIENT,
+    });
+    const refused = await recoveryRequest([mine, otherClient]);
+    const unknown = await recoveryRequest([mine, "grt_unknown"]);
+    expect(refused.status).toBe(400);
+    expect(refused.body).not.toHaveProperty("session_id");
+    expect(refused).toEqual(unknown);
+    expect(unknown.body).toMatchObject({
+      error: "invalid_authorization_details",
+    });
+  });
+
+  it("refuses at authorize a recovery naming another owner's grant, with the body of an unknown grant", async () => {
+    const mine = await revokedGrantOn({
+      sourceId: SOURCE_ID,
+      stream: "top_artists",
+    });
+    const otherOwner = await revokedGrantOn({
+      sourceId: SOURCE_ID,
+      stream: "top_artists",
+      owner: OTHER_OWNER,
+    });
+    const refused = await recoveryRequest([mine, otherOwner]);
+    const unknown = await recoveryRequest([mine, "grt_unknown"]);
+    expect(refused.status).toBe(400);
+    expect(refused.body).not.toHaveProperty("session_id");
+    expect(refused).toEqual(unknown);
   });
 });
 

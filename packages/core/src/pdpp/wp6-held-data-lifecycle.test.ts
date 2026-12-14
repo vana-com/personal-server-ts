@@ -1184,7 +1184,6 @@ function recover(grantIds: string[]): string {
     clientId: CLIENT,
     grantIds,
     redirectUri: REDIRECT,
-    inScope: all,
   });
   if (!opened.ok) throw new Error(opened.message);
   const review = lifecycle.recoveryReview(opened.session_id, OWNER);
@@ -1255,7 +1254,6 @@ describe("D3 / AS item 47 — recovery after lifecycle compromise", () => {
       clientId: CLIENT,
       grantIds: [g1.grant.grant_id],
       redirectUri: REDIRECT,
-      inScope: all,
     });
     if (!opened.ok) throw new Error();
     const review = lifecycle.recoveryReview(opened.session_id, OWNER);
@@ -1376,14 +1374,12 @@ describe("D3 / AS item 47 — recovery after lifecycle compromise", () => {
       clientId: CLIENT,
       grantIds: [mine.grant.grant_id, theirs.grant.grant_id],
       redirectUri: REDIRECT,
-      inScope: all,
     });
     const b = lifecycle.openRecoverySession({
       subjectId: OWNER,
       clientId: CLIENT,
       grantIds: ["grt_unknown"],
       redirectUri: REDIRECT,
-      inScope: all,
     });
     expect(a).toEqual(b);
     expect(a.ok).toBe(false);

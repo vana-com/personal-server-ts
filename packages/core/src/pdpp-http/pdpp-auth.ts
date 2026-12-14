@@ -1288,6 +1288,9 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
           parsed.message,
         );
       }
+      // The owner token authenticates the owner only. Its source does not
+      // limit recovery: each named grant is checked by owner and client
+      // (L1804), so one request may name grants on several sources.
       const owner = resolveScopedOwnerToken(deps, bearer(c), subjectId);
       if (!owner.ok) return scopedOwnerFailureResponse(c, owner.failure);
       const opened = lifecycle.openRecoverySession({
@@ -1300,13 +1303,6 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
         ...(body.code_challenge_method && {
           codeChallengeMethod: body.code_challenge_method,
         }),
-        inScope: (stored) =>
-          grantContainedByOwnerScope(
-            subjectId,
-            stored,
-            owner.sourceId,
-            owner.instanceIds,
-          ),
       });
       if (!opened.ok) {
         // L1804: reject without revealing which grant failed.
