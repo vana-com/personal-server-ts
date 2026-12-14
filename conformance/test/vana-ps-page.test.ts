@@ -395,3 +395,16 @@ it("the shown declaration label's language is the page's own lang, never the rev
   const tagged = termsFromPage(withModel, observed({ sourceName: { direction: "auto", language: "fr", text: "Bibliothèque de test" } }));
   assert.equal(tagged.terms.declarationLabel?.language, "fr");
 });
+
+it("pushes a lifecycle recovery request keyed by its detail type, as Account's PAR takes it (Core 1804)", () => {
+  const pushed = pushedRequestFrom({
+    client_id: "client",
+    redirect_uri: "http://127.0.0.1/callback",
+    code_challenge: "challenge",
+    authorization_details: [{ type: "https://pdpp.dev/grant-lifecycle", grant_ids: ["grt_1"] }],
+  });
+  assert.equal(pushed.ok, true);
+  if (!pushed.ok) return;
+  const [entry] = (pushed.body as { requests: Record<string, unknown>[] }).requests;
+  assert.equal(entry?.source_id, "https://pdpp.dev/grant-lifecycle");
+});
