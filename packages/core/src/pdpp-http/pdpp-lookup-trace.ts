@@ -30,6 +30,10 @@ export interface PdppLookupObservation {
   readonly field: (step: PdppFieldStep) => void;
   readonly recordContractAttempt: (digest: string) => void;
   readonly recordNoContractSelected: () => void;
+  /** The PDPP-Version token the caller sent, when it is a short HTTP token; anything else is not recorded. */
+  readonly recordRequestedVersion: (token: string) => void;
+  /** The Request-Id the route put in its own answer, so a caller who holds only that id can find the trace. */
+  readonly recordResponseRequestId: (id: string) => void;
   readonly decide: (decision: Decision, status: number) => void;
   readonly complete: () => void;
 }
@@ -47,6 +51,8 @@ export function createPdppLookupRecorder(enabled: boolean) {
       requestId: string;
       events: readonly PdppLookupEvent[];
       contractAttempts?: readonly string[];
+      requestedVersion?: string;
+      responseRequestId?: string;
     }>
   >();
 
@@ -59,6 +65,8 @@ export function createPdppLookupRecorder(enabled: boolean) {
     let seenContract = false;
     let contractDisputed = false;
     let contractAttempts: readonly string[] | undefined;
+    let requestedVersion: string | undefined;
+    let responseRequestId: string | undefined;
     function recordContract(digest: string | null) {
       if (complete || invalid || contractDisputed) return;
       if (
@@ -94,6 +102,24 @@ export function createPdppLookupRecorder(enabled: boolean) {
         }
         events.push(Object.freeze({ sequence: events.length, field: step }));
       },
+      recordRequestedVersion(token) {
+        if (
+          !complete &&
+          requestedVersion === undefined &&
+          /^[!#$%&'*+\-.^_`|~0-9A-Za-z]{1,64}$/u.test(token)
+        ) {
+          requestedVersion = token;
+        }
+      },
+      recordResponseRequestId(id) {
+        if (
+          !complete &&
+          responseRequestId === undefined &&
+          /^[A-Za-z0-9_.:-]{1,128}$/u.test(id)
+        ) {
+          responseRequestId = id;
+        }
+      },
       recordContractAttempt(digest) {
         recordContract(digest);
       },
@@ -128,6 +154,8 @@ export function createPdppLookupRecorder(enabled: boolean) {
             requestId,
             events: Object.freeze([...events]),
             ...(contractAttempts !== undefined && { contractAttempts }),
+            ...(requestedVersion !== undefined && { requestedVersion }),
+            ...(responseRequestId !== undefined && { responseRequestId }),
           }),
         );
         if (retained.size > MAX_REQUESTS) {
@@ -147,6 +175,12 @@ export function createPdppLookupRecorder(enabled: boolean) {
     /** Empty requires an explicit no-selection observation; missing is not empty. */
     completedReceipt(requestId: string) {
       return retained.get(requestId);
+    },
+    /** Every retained request that selected, or refused to select, a contract: the operator's list read. */
+    contractReceipts() {
+      return [...retained.values()].filter(
+        (receipt) => receipt.contractAttempts !== undefined,
+      );
     },
   };
 }

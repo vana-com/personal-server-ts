@@ -196,4 +196,46 @@ describe("PDPP lookup trace (boot flag PDPP_LOOKUP_TRACE=1)", () => {
       ).status,
     ).toBe(404);
   });
+
+  it("lists each contract selection with the version token sent and the Request-Id its own answer carried", async () => {
+    const app = makeApp(true);
+    const exact = await app.request("/v1/streams/playlists/records", {
+      headers: { Authorization: "Bearer owner-tok", "PDPP-Version": "0.1" },
+    });
+    const alias = await app.request("/v1/streams/playlists/records", {
+      headers: { Authorization: "Bearer owner-tok", "PDPP-Version": "v0.1" },
+    });
+    const listed = await app.request("/pdpp/operator/lookup-trace", {
+      headers: { Authorization: `Bearer ${OPERATOR}` },
+    });
+    expect(listed.status).toBe(200);
+    const { receipts } = (await listed.json()) as {
+      receipts: Array<Record<string, unknown>>;
+    };
+    const served = pdppProtectedResourceMetadata({
+      resource: "",
+      coreQueryBase: "/v1",
+    }).pdpp_served_contracts[0]!.digest;
+    expect(
+      receipts.find(
+        (r) => r.responseRequestId === exact.headers.get("request-id"),
+      ),
+    ).toMatchObject({
+      requestedVersion: "0.1",
+      contractAttempts: [served],
+      complete: true,
+    });
+    expect(
+      receipts.find(
+        (r) => r.responseRequestId === alias.headers.get("request-id"),
+      ),
+    ).toMatchObject({
+      requestedVersion: "v0.1",
+      contractAttempts: [],
+    });
+    const forbidden = await app.request("/pdpp/operator/lookup-trace", {
+      headers: { Authorization: "Bearer owner-tok" },
+    });
+    expect(forbidden.status).toBe(403);
+  });
 });

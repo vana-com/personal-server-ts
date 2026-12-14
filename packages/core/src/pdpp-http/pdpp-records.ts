@@ -1751,7 +1751,10 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
 
       const served = servedRecordJson(
         stream,
-        asClientRow(context!, toServedRow(found, referencesFor(context!, found))),
+        asClientRow(
+          context!,
+          toServedRow(found, referencesFor(context!, found)),
+        ),
         scope.fields,
         tokenKind,
         blobBaseFor(c, deps.publicOrigin),

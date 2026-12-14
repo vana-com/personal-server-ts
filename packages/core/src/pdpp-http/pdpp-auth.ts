@@ -110,7 +110,11 @@ import {
   type StoredGrant,
 } from "../pdpp/index.js";
 import { canonicalSourceIdCandidate } from "../pdpp/source-id-compat.js";
-import { PDPP_GRANT_VERSION, PDPP_GRANT_VERSION_CANDIDATE, PDPP_GRANT_VERSION_V02 } from "../pdpp/types.js";
+import {
+  PDPP_GRANT_VERSION,
+  PDPP_GRANT_VERSION_CANDIDATE,
+  PDPP_GRANT_VERSION_V02,
+} from "../pdpp/types.js";
 import { servedContractDescriptor } from "./pdpp-contract-discovery.js";
 
 /** No-store on everything: tokens, codes, and review models are all sensitive. */
@@ -632,27 +636,32 @@ export function pdppAsMetadataHandler(
         purpose: "lifecycle_recovery",
       },
       ...(!coreV01Only
-        ? [{
-            contract: PDPP_DATA_ACCESS_TYPE_V02,
-            version: PDPP_GRANT_VERSION_V02,
-            compatibleWithCore01: false,
-            purpose: "data_access",
-          }] as const
+        ? ([
+            {
+              contract: PDPP_DATA_ACCESS_TYPE_V02,
+              version: PDPP_GRANT_VERSION_V02,
+              compatibleWithCore01: false,
+              purpose: "data_access",
+            },
+          ] as const)
         : []),
       ...(protocolProfile === "candidate-0.1.0"
-        ? [{
-            contract: PDPP_DATA_ACCESS_TYPE_CANDIDATE,
-            version: PDPP_GRANT_VERSION_CANDIDATE,
-            compatibleWithCore01: false,
-            purpose: "data_access",
-          }] as const
+        ? ([
+            {
+              contract: PDPP_DATA_ACCESS_TYPE_CANDIDATE,
+              version: PDPP_GRANT_VERSION_CANDIDATE,
+              compatibleWithCore01: false,
+              purpose: "data_access",
+            },
+          ] as const)
         : []),
     ] as const;
     const servedContracts = detailContracts
       // The legacy advertised type list is unchanged. The actual Core-only
       // validation gate takes precedence over the candidate profile.
-      .filter(({ contract }) =>
-        !coreV01Only || contract !== PDPP_DATA_ACCESS_TYPE_CANDIDATE,
+      .filter(
+        ({ contract }) =>
+          !coreV01Only || contract !== PDPP_DATA_ACCESS_TYPE_CANDIDATE,
       )
       .map((descriptor) =>
         servedContractDescriptor({
@@ -687,7 +696,9 @@ export function pdppAsMetadataHandler(
         // AS item 39 / spec-core L1692: the grant lifecycle operation.
         pdpp_grant_lifecycle_endpoint: `${base}/grant-lifecycle`,
         // AS item 33 / L1802: data access and lifecycle recovery.
-        authorization_details_types_supported: detailContracts.map(({ contract }) => contract),
+        authorization_details_types_supported: detailContracts.map(
+          ({ contract }) => contract,
+        ),
         pdpp_served_contracts: servedContracts,
         // AS item 14 / spec-core L1126: only permissions whose complete
         // defining contract the AS implements. None (case O7).

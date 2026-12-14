@@ -38,9 +38,13 @@ export function noteLookup(kind: PdppLookupKind): void {
  * Record which contract the server tried for the current request: the exact
  * selected version, or null when the selector named no supported contract.
  */
-export function noteContractSelection(version: string | null): void {
+export function noteContractSelection(
+  version: string | null,
+  requested?: string | null,
+): void {
   const context = storage.getStore();
   if (!context) return;
+  if (requested) context.observation.recordRequestedVersion(requested);
   // Overlapping route patterns can run the negotiation twice for one request;
   // the first answer is the one the server acted on.
   if (selectionNoted.has(context.observation)) return;

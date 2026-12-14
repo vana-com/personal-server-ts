@@ -32,6 +32,8 @@ export function pdppLookupTraceMiddleware(
         c.res.status >= 400 ? "refused" : "proceeded",
         c.res.status,
       );
+      const answered = c.res.headers.get("Request-Id");
+      if (answered) observation.recordResponseRequestId(answered);
       observation.complete();
       try {
         c.res.headers.set(PDPP_REQUEST_ID_HEADER, observation.requestId);
@@ -65,6 +67,29 @@ export function pdppLookupTraceRoutes(deps: {
   operatorToken: string;
 }): Hono {
   const app = new Hono();
+  const operatorOnly = (header: string | undefined) =>
+    operatorAuthorized(header, deps.operatorToken)
+      ? undefined
+      : {
+          status: header ? (403 as const) : (401 as const),
+          body: { error: header ? "forbidden" : "unauthorized" },
+        };
+  /** The requests that selected a contract, each with the Request-Id its own answer carried and the version token it sent. */
+  app.get("/operator/lookup-trace", (c) => {
+    const refused = operatorOnly(c.req.header("authorization"));
+    if (refused) return c.json(refused.body, refused.status);
+    return c.json({
+      receipts: deps.recorder.contractReceipts().map((receipt) => ({
+        requestId: receipt.requestId,
+        responseRequestId: receipt.responseRequestId ?? null,
+        requestedVersion: receipt.requestedVersion ?? null,
+        contractAttempts: receipt.contractAttempts ?? null,
+        complete:
+          receipt.events.at(-1) !== undefined &&
+          "complete" in receipt.events.at(-1)!,
+      })),
+    });
+  });
   app.get("/operator/lookup-trace/:requestId", (c) => {
     const header = c.req.header("authorization");
     if (!operatorAuthorized(header, deps.operatorToken)) {

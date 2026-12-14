@@ -41,11 +41,12 @@ export function pdppVersionMiddleware(
       // the one contract tried; a refused selector selected none.
       noteContractSelection(
         assertSupportedPdppVersion(c.req.header("PDPP-Version")),
+        c.req.header("PDPP-Version"),
       );
     } catch (error) {
       if (!(error instanceof PdppError)) throw error;
       failures.set(c.req.raw, error);
-      noteContractSelection(null);
+      noteContractSelection(null, c.req.header("PDPP-Version"));
     }
     await next();
     const failure = failures.get(c.req.raw);
