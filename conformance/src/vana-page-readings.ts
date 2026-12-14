@@ -121,6 +121,18 @@ export function equivalentSubjects(subject: string): readonly string[] {
     forms.add(form.replace(/^categories: (.*),existing-grants$/mu, "categories: $1"));
     forms.add(form.replace(/^(categories: .*)$/mu, (line) => (line.endsWith(",existing-grants") ? line : `${line},existing-grants`)));
   }
+  // A whole-page text also gains an "Already shared with this app" block, one entry per earlier approval of the same app in the
+  // run. The block restates those approvals' access, purpose and the stream key and field names as technical identifiers; it
+  // carries no declaration label, description or meaning, so a reading made on the page without it is read for the page with it.
+  for (const form of [...forms]) {
+    forms.add(form.replace(/ Already shared with this app You approved these earlier\. [\s\S]*?(?= Reason for denying \(optional\))/u, ""));
+  }
+  // The page's header shows the signed-in owner's initial ("Vana Account C ..."), which is the synthetic owner of that
+  // run's Account and not part of what any reading answers.
+  for (const form of [...forms]) {
+    if (!/^page: Vana Account [A-Z] /u.test(form)) continue;
+    for (const letter of "ABCDEFGHIJKLMNOPQRSTUVWXYZ") forms.add(form.replace(/^page: Vana Account [A-Z] /u, `page: Vana Account ${letter} `));
+  }
   for (const form of [...forms]) {
     forms.add(form.replaceAll("{connection}", "selection:{handle}"));
   }
