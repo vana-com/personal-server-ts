@@ -15,8 +15,9 @@ import { INAPPLICABILITY_EVIDENCE_PACKAGES_TREE, STATIC_ROW_ABSENCES, vanaInappl
 const script = join(dirname(fileURLToPath(import.meta.url)), "../scripts/repin-static-rows.mjs");
 
 test("every declared static row cites a product file, so the pin can be checked", () => {
-  // Every static row the kit declares, slice f32's and packet P3's included, goes through the check.
-  assert.ok(vanaStaticRows.length > vanaInapplicable.length);
+  // Every static row the kit declares goes through the check. Slice f32 and packet P3 keep none: each rule they excused now
+  // ends in a reply the suite read, a signed declaration or "not run".
+  assert.deepEqual(vanaStaticRows, vanaInapplicable);
   for (const row of vanaStaticRows) {
     assert.ok(citedFiles(row).length > 0, `${row.recordId} cites no packages/ file`);
   }

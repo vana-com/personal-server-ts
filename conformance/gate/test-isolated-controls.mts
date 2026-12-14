@@ -1,0 +1,153 @@
+// Unit tests of isolated-controls.mts (n-controls2 12-12, lead item 7). Fixtures only; no real run is read.
+// Run: node --import tsx --test conformance/gate/test-isolated-controls.mts   (tsx from a pdpp checkout; fixtures go under TMPDIR)
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { controlInputs, countedRunPins, isolatedControls, judgeControl, parseControls, parseShardList } from "./isolated-controls.mts";
+
+const H = (c: string) => c.repeat(64);
+const PINS = [H("a"), H("b")];
+const RULE = "7.14-1";
+const RUN = "20261212T050702-814967-b1b50270";
+const COMMIT = `b1b50270${"0".repeat(32)}`; // the control run id ends with its first 8 hex
+
+function fixture(opts: { record?: object; controlPins?: string[]; runId?: string; countedPins?: string[][] } = {}) {
+  const t = mkdtempSync(join(tmpdir(), "isotest-"));
+  const w = (rel: string, body: unknown) => {
+    mkdirSync(join(t, rel, ".."), { recursive: true });
+    writeFileSync(join(t, rel), typeof body === "string" ? body : JSON.stringify(body));
+  };
+  w("control/run/assessment.json", {
+    subject: { version: `sha256:${createHash("sha256").update(`personal-server-ts@${COMMIT} ${COMMIT.slice(0, 8)}`).digest("hex")}` },
+    records: [
+      { record: { id: "7.14-2" }, state: "selected", verdict: "fail", evidenceMode: "observed" },
+      { record: { id: RULE }, state: "selected", verdict: "pass", evidenceMode: "observed", ...opts.record },
+    ],
+  });
+  w("control/run/subject-pins.json", { version: 1, artifactSha256: opts.controlPins ?? PINS, configSha256: H("c"), components: { personalServer: { commit: COMMIT } } });
+  w("control/remote.log", `subject pins: PS ${(opts.controlPins ?? PINS)[0]?.slice(0, 12)} Account ${(opts.controlPins ?? PINS)[1]?.slice(0, 12)} config ${H("c").slice(0, 12)}\nSuite ${"a".repeat(40)}; Personal Server ${COMMIT}; Account ${"e".repeat(40)}; reports in /home/pdpp/runs/${opts.runId ?? RUN}/out/run (exit 2)\n`);
+  (opts.countedPins ?? [PINS, PINS]).forEach((pins, i) =>
+    w(`counted-s${i}/run/subject-pins.json`, { version: 1, artifactSha256: pins, configSha256: H("e") })
+  );
+  // the row binds its three files by sha256, as the operator's controls file does: assessment, remote.log, subject-pins.json
+  const sha = (rel: string) => createHash("sha256").update(readFileSync(join(t, rel))).digest("hex");
+  const cells = [RULE, join(t, "control/run/assessment.json"), RUN, sha("control/run/assessment.json"), sha("control/remote.log"), sha("control/run/subject-pins.json")];
+  w("controls.tsv", `# rule\tassessment\trun id\tdigests\n${cells.join("\t")}\n`);
+  // the counted shards are the list gate.py accepted (every one, in order)
+  const shards = (opts.countedPins ?? [PINS, PINS]).map((_, i) => join(t, `counted-s${i}`));
+  return { t, shards, tsv: join(t, "controls.tsv") };
+}
+
+const counted = (outcome = "not-run") => ({
+  required: [{ caseId: `AS-42/x@${RULE}`, requirement: { id: RULE }, outcome }],
+  should: [],
+  may: [],
+});
+
+test("a control that passed observed, on the counted pins, with no counted fail or error, is admitted", () => {
+  const f = fixture();
+  const [v] = isolatedControls(f.shards, counted(), new Set([RULE]), f.tsv);
+  assert.equal(v?.admitted, true, v?.reason);
+});
+
+test("a pin mismatch keeps the rule missing, with the reason", () => {
+  const f = fixture({ controlPins: [H("a"), H("f")] });
+  const [v] = isolatedControls(f.shards, counted(), new Set([RULE]), f.tsv);
+  assert.equal(v?.admitted, false);
+  assert.match(v?.reason ?? "", /product pins differ/u);
+});
+
+test("a control that did not pass observed keeps the rule missing", () => {
+  for (const record of [{ verdict: "not-run" }, { verdict: "fail" }, { evidenceMode: "attested" }, { state: "not-applicable" }]) {
+    const f = fixture({ record });
+    const [v] = isolatedControls(f.shards, counted(), new Set([RULE]), f.tsv);
+    assert.equal(v?.admitted, false, JSON.stringify(record));
+    assert.match(v?.reason ?? "", /not selected\/pass\/observed/u);
+  }
+});
+
+test("a counted case that failed or errored keeps the rule missing, naming the case", () => {
+  for (const outcome of ["fail", "error"]) {
+    const f = fixture();
+    const [v] = isolatedControls(f.shards, counted(outcome), new Set([RULE]), f.tsv);
+    assert.equal(v?.admitted, false);
+    assert.match(v?.reason ?? "", new RegExp(`case AS-42/x@${RULE} of the counted run observed ${outcome}`, "u"));
+  }
+});
+
+test("a row whose run id is not the control's run is refused", () => {
+  const f = fixture({ runId: "20261212T000000-000000-00000000" });
+  const [v] = isolatedControls(f.shards, counted(), new Set([RULE]), f.tsv);
+  assert.equal(v?.admitted, false);
+  assert.match(v?.reason ?? "", /does not report into runs/u);
+});
+
+test("counted shards that disagree on product pins admit nothing", () => {
+  const f = fixture({ countedPins: [PINS, [H("a"), H("d")]] });
+  assert.equal(countedRunPins(f.shards, (p) => require_(p)), undefined);
+  const [v] = isolatedControls(f.shards, counted(), new Set([RULE]), f.tsv);
+  assert.equal(v?.admitted, false);
+});
+
+test("a rule the counted run does not list as missing is left alone, and no tsv means no controls", () => {
+  const f = fixture();
+  assert.equal(isolatedControls(f.shards, counted(), new Set(), f.tsv)[0]?.admitted, false);
+  assert.deepEqual(isolatedControls(f.shards, counted(), new Set([RULE]), join(f.t, "absent.tsv")), []);
+});
+
+test("a malformed, unbound or duplicate row is refused with its reason, never skipped and never admitted", () => {
+  const readText = () => undefined;
+  const inputs = { missing: new Set([RULE]), countedReport: counted(), countedPins: PINS, readText };
+  const cases: [string, RegExp][] = [
+    [`${RULE}\tonly-two-cells\n`, /needs rule, assessment path, run id and three sha256/u],
+    [`${RULE}\t/a/assessment.json\t${RUN}\n`, /unbound/u],
+    [`${RULE}\t/a/assessment.json\t${RUN}\t${H("1")}\t${H("2")}\t${H("3")}\n`.repeat(2), /one control per rule/u],
+  ];
+  for (const [tsv, why] of cases) {
+    const rows = parseControls(tsv);
+    assert.ok(rows.length >= 1);
+    for (const row of rows) {
+      const v = judgeControl(row, inputs);
+      assert.equal(v.admitted, false);
+      assert.match(v.reason, why);
+    }
+  }
+});
+
+test("the counted shard list is JSON strings; a space-split or malformed list counts no shard", () => {
+  assert.deepEqual(parseShardList('["/v/run-s0","/v/run name-s1"]'), ["/v/run-s0", "/v/run name-s1"]);
+  assert.deepEqual(parseShardList("/v/run-s0 /v/run-s1"), []);
+  assert.deepEqual(parseShardList('["/v/run-s0",1]'), []);
+  assert.deepEqual(parseShardList('{"a":1}'), []);
+  assert.deepEqual(parseShardList(undefined), []);
+});
+
+test("every file the control judge read is recorded with its hash, for the tally's header", () => {
+  const dir = mkdtempSync(join(tmpdir(), "controls-inputs-"));
+  const tsv = join(dir, "controls.tsv");
+  writeFileSync(tsv, "# no rows\n");
+  isolatedControls([], { records: [] } as never, new Set(), tsv);
+  assert.deepEqual(controlInputs, [[tsv, createHash("sha256").update("# no rows\n").digest("hex")]]);
+});
+
+test("a rows file that is a link counts as absent: no control is admitted, and the read is recorded as absent", () => {
+  const dir = mkdtempSync(join(tmpdir(), "controls-link-"));
+  const real = join(dir, "real.tsv");
+  const link = join(dir, "link.tsv");
+  writeFileSync(real, "# no rows\n");
+  symlinkSync(real, link);
+  assert.deepEqual(isolatedControls([], { records: [] } as never, new Set(), link), []);
+  assert.deepEqual(controlInputs, [[link, null]]);
+});
+
+import { readFileSync } from "node:fs";
+function require_(p: string) {
+  try {
+    return readFileSync(p, "utf8");
+  } catch {
+    return undefined;
+  }
+}

@@ -30,7 +30,7 @@
     "comment": "A cooperating AS control for an inactive answer to the same grant"
   },
   {
-    "test": "family:4.7-8a/pinned-profile-evidence-production-and-verification",
+    "test": "family:4.7-8a/pinned-profile-evidence-conditions",
     "expected-result": "not-run",
     "comment": "An independently observed evidence-type inventory or a positive item that exercises this Core condition."
   },
@@ -405,6 +405,11 @@
     "comment": "Target exposes no separated resource fixture with correlated AS lookup and protected HTTP captures for client reads and, where supported, owner self-export."
   },
   {
+    "test": "family:8.L1957a/rs-resolves-the-bearer-through-introspection-or-a-local-equivalent",
+    "expected-result": "not-run",
+    "comment": "The resource server's RS-to-AS introspection capture, with a cooperating authorization server"
+  },
+  {
     "test": "family:8.L1957b/rs-cached-introspection-ages-out",
     "expected-result": "not-run",
     "comment": "The resource server's RS-to-AS introspection capture, with a cooperating authorization server"
@@ -678,6 +683,11 @@
     "test": "family:AS-16a/authorization-family-retained-declaration-through-issuance",
     "expected-result": "not-run",
     "comment": "Install the next synthetic declaration"
+  },
+  {
+    "test": "family:AS-18a/token-family-separated-introspection-authenticates-the-rs",
+    "expected-result": "not-run",
+    "comment": "Authenticated resource-server introspection captures from the target adapter's separatedIntrospectionFixture member"
   },
   {
     "test": "family:AS-20/token-family-no-single-use-refresh-token",
@@ -1111,6 +1121,11 @@
   },
   {
     "test": "family:RS-3a/separated-reads-use-the-authenticated-answer-once",
+    "expected-result": "not-run",
+    "comment": "Target exposes no correlated local-equivalent lookup and resource reply."
+  },
+  {
+    "test": "family:RS-3b/co-located-reads-use-a-local-equivalent",
     "expected-result": "not-run",
     "comment": "Target exposes no correlated local-equivalent lookup and resource reply."
   },
@@ -2733,6 +2748,11 @@
     "test": "legacy:RS-30/separated-malformed-required-fields-fail-closed",
     "expected-result": "not-run",
     "comment": "A capture of the local equivalent that decides this duty; the verified co-located topology only rules out the separated exchange."
+  },
+  {
+    "test": "legacy:RS-30/separated-sparse-read-takes-the-floor-only-from-the-introspected-grant",
+    "expected-result": "not-run",
+    "comment": "Requires observed current schema changes that distinguish the old and new floors on a populated sparse read."
   },
   {
     "test": "legacy:RS-30/sparse-fieldset-preserves-frozen-required-data",
