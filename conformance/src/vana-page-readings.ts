@@ -88,7 +88,20 @@ function visibleText(html: string): string {
 /** The values that differ between runs of the same page, replaced by a name for what they are. */
 function masked(text: string, requesterLabel: string | null | undefined): string {
   const named = requesterLabel ? text.split(requesterLabel).join("{requester}") : text;
-  return named
+  // An app identified by a client document is shown by that document's address, and the page says the app's domain was
+  // checked ("Verified domain: ...", "Vana checked that this app controls ..."). The domain is the machine's own tunnel
+  // for the run, so it differs on every run and says nothing about what the rule reads. Only the host of an https address
+  // that is itself the requester's label is masked; any other host on the page stays as written.
+  const host = (() => {
+    try {
+      const url = requesterLabel ? new URL(requesterLabel) : undefined;
+      return url?.protocol === "https:" ? url.host : undefined;
+    } catch {
+      return undefined;
+    }
+  })();
+  const hosted = host ? named.split(host).join("{requester-host}") : named;
+  return hosted
     .replace(/0x[0-9a-fA-F]{8,}/gu, "{handle}")
     .replace(/\b\d{4}-\d{2}-\d{2}T[\d:.]+Z/gu, "{time}")
     .replace(/\bgrt_[0-9a-f]+/gu, "{grant}")

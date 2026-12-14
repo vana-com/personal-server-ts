@@ -126,3 +126,16 @@ test("a reading recorded for one run's page also covers the same page with an ex
   // Another change in the section text still finds no reading.
   assert.equal(recordedReading("data-container", `${withConnection} extra`, readings), null);
 });
+
+test("a requester identified by an https address is masked with its host, and any other host stays as written", () => {
+  const page = (host: string, other: string) =>
+    `<main><p>https://${host}/r/abc/client-metadata-1.json wants to read your data.</p><p>Verified domain: ${host}</p><p>Vana checked that this app controls ${host}.</p><p>Docs at ${other}</p></main>`;
+  const label = (host: string) => `https://${host}/r/abc/client-metadata-1.json`;
+  const first = readingSubject("declaration-text-beyond-name", page("one.trycloudflare.com", "docs.example.org"), label("one.trycloudflare.com"));
+  const second = readingSubject("declaration-text-beyond-name", page("two.trycloudflare.com", "docs.example.org"), label("two.trycloudflare.com"));
+  assert.equal(first, "page: {requester} wants to read your data. Verified domain: {requester-host} Vana checked that this app controls {requester-host}. Docs at docs.example.org");
+  assert.equal(second, first);
+  assert.notEqual(readingSubject("declaration-text-beyond-name", page("one.trycloudflare.com", "other.example.org"), label("one.trycloudflare.com")), first);
+  // A label that is not an https address masks its name only, as before.
+  assert.equal(readingSubject("declaration-text-beyond-name", "<p>Fixture Reader wants your data. Verified domain: a.example.org</p>", "Fixture Reader"), "page: {requester} wants your data. Verified domain: a.example.org");
+});
