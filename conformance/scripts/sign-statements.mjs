@@ -11,6 +11,9 @@
 // A run writes RUNDIR/subject-pins.json (scripts/subject-pins.mjs): the SHA-256 of the Personal Server build, the Account
 // build and the configuration it executed. This command signs for exactly those pins; nobody types a digest.
 //
+// Readings. A case that cannot decide a rule from a product reply keeps the exact words it captured with their digest
+// (scripts/reading-slots.mjs). One statement is signed per text and question; it carries the digest, so other words void it.
+//
 // Who signs. The party of record is the deploying organisation (party.id, default "Vana Foundation"; you confirm or change
 // it at signing). A named responsible person signs for it: the trust root lists the person as the signer
 // ("Name, Title, Organisation") and maps that name to the organisation through its `principals` table, which is how the
@@ -84,6 +87,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { loadTestRecords, tieRefusals } from "./declaration-ties.mjs";
+import { readingSlots } from "./reading-slots.mjs";
 
 const DEFAULT_PARTY = "Vana Foundation";
 const DRY_RUN_SIGNER = "DRY RUN throwaway key, not a signature";
@@ -123,9 +127,16 @@ export function declarationPayload(item) {
 const REVIEWED_FILE = "reviewed.json";
 
 /** What the signer was shown for a statement or a declaration item. Two items with the same shown content are the same item. */
-const shownStatement = (slot) => ({ requirementIds: [...slot.requirementIds].sort(), statement: slot.statement, evidence: slot.evidence, coreLines: slot.coreLines });
+const shownStatement = (slot) => ({
+  requirementIds: [...slot.requirementIds].sort(),
+  statement: slot.statement,
+  evidence: slot.evidence,
+  coreLines: slot.coreLines,
+  ...(slot.readings && { readings: slot.readings, text: slot.text }),
+});
 const shownDeclaration = (item) => ({ feature: item.feature, whatItIs: item.whatItIs, answer: item.answer, evidence: item.evidence, core: item.core, testIds: [...item.testIds].sort() });
-const statementKey = (slot) => [...slot.requirementIds].sort().join(",");
+// A statement about words is one per text: the same records can be read against more than one text.
+const statementKey = (slot) => [...slot.requirementIds].sort().join(",") + (slot.readings?.length ? `#${[...slot.readings].sort().join(",")}` : "");
 const sameShown = (a, b) => a !== undefined && b !== undefined && canonical(a) === canonical(b);
 
 /**
@@ -145,8 +156,9 @@ function earlierShown(outDir, previousStatements, previousDeclarations) {
     return { statements, declarations };
   }
   for (const signed of previousStatements) {
-    const shown = record.statements?.[[...signed.requirementIds].sort().join(",")];
-    if (shown && shown.statement === signed.statement) statements.set([...signed.requirementIds].sort().join(","), shown);
+    const key = statementKey(signed);
+    const shown = record.statements?.[key];
+    if (shown && shown.statement === signed.statement) statements.set(key, shown);
   }
   for (const signed of previousDeclarations) {
     const shown = record.declarations?.[signed.feature];
@@ -665,7 +677,10 @@ export async function main(argv, io = {}) {
   const slotsDir = resolve(options.slots ?? join(dirname(new URL(import.meta.url).pathname), "..", "statements", "slots"));
   if (!existsSync(slotsDir)) throw new UsageError(`No statement slots at ${slotsDir}. Pass --slots DIR.`);
 
-  const { slots, notReady } = readySlots(slotsDir);
+  const { slots: staticSlots, notReady } = readySlots(slotsDir);
+  // Statements about the exact words the product served in this run: one per text and question, from the run's joined report.
+  const words = readingSlots(runSubject.report);
+  const slots = [...staticSlots, ...words.slots];
   const declarationsDir = resolve(options.declarations ?? join(dirname(new URL(import.meta.url).pathname), "..", "statements", "declarations"));
   const { items: declarations, notReady: declarationsNotReady } = readyDeclarations(declarationsDir);
   const notReadyText = (counts) => Object.entries(counts).map(([status, count]) => `${count} ${status}`).join(", ") || "none";
@@ -684,7 +699,9 @@ export async function main(argv, io = {}) {
   }
   out.write(
     `Run ${runDirs.join(", ")}\nPins: Personal Server ${pins.artifactSha256[0].slice(0, 12)}, Account ${pins.artifactSha256[1].slice(0, 12)}, configuration ${pins.configSha256.slice(0, 12)}\n` +
-      `${slots.length} statement(s) ready to review. Not ready: ${notReadyText(notReady)}.\n` +
+      `${slots.length} statement(s) ready to review (${words.slots.length} about the product's own words). Not ready: ${notReadyText(notReady)}.\n` +
+      (words.refused.length > 0 ? `Not offered, the captured text does not match its digest: ${words.refused.map(({ requirementId }) => requirementId).join(", ")}.\n` : "") +
+      (runSubject.report === undefined ? "No joined report of the run: statements about the product's own words need one (--report FILE), so none is offered.\n" : "") +
       `${declarations.length} declaration item(s) ready to review (closing ${new Set(declarations.flatMap(({ testIds }) => testIds)).size} tests as does-not-apply). Not ready: ${notReadyText(declarationsNotReady)}.\n` +
       `${dryRun ? "DRY RUN: a throwaway key, every ready item accepted, nothing real signed.\n" : ""}`,
   );
@@ -781,6 +798,7 @@ export async function main(argv, io = {}) {
       for (const [index, slot] of toReview.entries()) {
         out.write(`\n[${index + 1}/${toReview.length}] ${slot.requirementIds.join(", ")}${slot.requirementIds.some((id) => signedBefore.has(id)) ? "  (already signed for this build)" : ""}\n`);
         for (const { id, line, text } of slot.coreLines) out.write(`  Core ${line}${slot.coreLines.length > 1 ? ` (${id})` : ""}: ${oneLine(text)}\n`);
+        if (slot.text !== undefined) out.write(`  The words (${slot.kind}, sha256 ${slot.readings[0]}):\n${slot.text.split("\n").map((line) => `    | ${line}`).join("\n")}\n  The question: ${oneLine(slot.asks)}\n`);
         out.write(`  Statement: ${oneLine(slot.statement)}\n  Evidence: ${slot.evidence || "none recorded"}\n`);
         const answer = await keyboard.key("  [a] accept  [s] skip  [q] quit and sign nothing: ", ["a", "s", "q"]);
         if (answer === "q") {
@@ -847,6 +865,7 @@ export async function main(argv, io = {}) {
           requirementIds: slot.requirementIds,
           signer: identity.signer,
           statement: slot.statement,
+          ...(slot.readings && { readings: slot.readings }),
           issuedAt: stamp(issued),
           expiresAt: stamp(new Date(issued.getTime() + days * 86_400_000)),
           subjectSha256: subjectSha,

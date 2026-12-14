@@ -45,7 +45,7 @@ import {
 } from "@pdpp/conformance-suite";
 import { mintOwnerToken, requireOwnerToken } from "./vana-ps-owner.ts";
 import type { LockedField, OwnerPage, OwnerScope, PageRefusal, PageReview, ReviewAssets } from "./vana-ps-page.ts";
-import { semanticReviewOf, withRecipientReading } from "./vana-page-readings.ts";
+import { suppliedReviewOf } from "./vana-page-readings.ts";
 import { accessModeOf, earlierDeclarationLabels, otherDisclosureWording, presentationFromPage, termsFromPage, VANA_DISCLOSURE_TEMPLATE } from "./vana-ps-page-read.ts";
 import { type OwnerChoices, ownerChoiceBody, ownerChoiceQuery } from "./vana-ps-adapter.ts";
 import { type VanaIdentityClients, vanaIdentityClientFor } from "./vana-registry-identity.ts";
@@ -61,7 +61,6 @@ import { vanaCountRecords } from "./vana-s-disp.ts";
 import { vanaRecordStreamComplete } from "./vana-s-completion.ts";
 import { seedVanaSelectionFixture, vanaSelectionDeclaration, vanaSelectionTimeType } from "./vana-ps-selection.ts";
 import { vanaDeclarationBindings } from "./vana-ps-declare.ts";
-import { vanaNarrowingReview } from "./vana-narrowing-review.ts";
 import { vanaEligibility } from "./vana-ps-eligibility.ts";
 import { vanaPublicEntry } from "./vana-ps-public-entry.ts";
 import { vanaRealClientEntry } from "./vana-ps-real-client-entry.ts";
@@ -76,7 +75,6 @@ import { vanaRecipientAuthority } from "./vana-ps-recipient-terms.ts";
 import type { LogoHostRecorder } from "./vana-creg3-logo.ts";
 import { createDeclarationPointerProbe } from "./vana-ps-declaration-pointer-probe.ts";
 import { vanaRenderHooks } from "./vana-ps-render.ts";
-import { associatedRecipientText, recordedRecipientReading } from "./vana-recipient-review.ts";
 
 import { hasDisposableCompletenessStore, vanaStoreCompleteness } from "./vana-ps-store-completeness.ts";
 import { disposableAt } from "./vana-ps-operator-log.ts";
@@ -1214,7 +1212,6 @@ function ownerReviewOrReturn(
     const lockedHere = shownByPage.locked ?? [];
     const pageClient = text(opened.parameters.client_id);
     const pageRecord = pageClient === undefined ? undefined : consentRecordOf(config, http, { clientId: pageClient, sourceId: opened.source });
-    const recipientReading = recordedRecipientReading(associatedRecipientText(terms.disclosureStatements));
     const pageReviewResult: AuthorizationReview = {
       // The review the server served for the approved digest (the one the owner approved, else the one the page showed)
       // states the label and floors the artifact binds; the page's own reading of them is the shown side.
@@ -1226,12 +1223,10 @@ function ownerReviewOrReturn(
       revision: digest,
       renderedHtml: shownByPage.html,
       ...assetTraceOf(pageReview, shownByPage.assets),
-      // Readings of the captured page made by a separate reader: the page's sections, found by their exact text
-      // (vana-page-readings.ts), and AS-56c's restriction text (vana-recipient-review.ts). A reading not recorded for the
-      // captured text is absent, and the records that need it stay Not run. Both kinds go into the one semanticReview.
-      ...((reading) => (reading ? { semanticReview: reading } : {}))(
-        withRecipientReading(semanticReviewOf(shownByPage.html, terms.requesterLabel), recipientReading)
-      ),
+      // A recorded reading of the captured page is supplied only for the kinds no signed statement replaces yet
+      // (vana-page-readings.ts). The page's sections, the restriction text and the narrowing and delete words are not
+      // supplied: the suite captures them, and a signed statement bound to their digest closes the record.
+      ...((reading) => (reading ? { semanticReview: reading } : {}))(suppliedReviewOf(shownByPage.html, terms.requesterLabel)),
       // The mode is the page's own words; the page's prose is not tagged with a language beyond the document's.
       displayedAccessMode: { language: null, mode: accessModeOf(shownByPage.observed.accessMode) },
       // The owner's consent-record route for this approval's grant: by the grant the callback named, else the one the owner's
@@ -2004,8 +1999,6 @@ function authorizationFamily(
     // (vana-ps-page.ts language choice note; Core "Display language").
     ownerLanguagePreference: "unsupported",
     privacyStatusChannels: VANA_PRIVACY_STATUS_CHANNELS,
-    // An independent review of the owner's narrowing disclosure, looked up by the exact text (vana-narrowing-review.ts).
-    ...vanaNarrowingReview,
     controls,
     ...(config.otherClientId ? { otherClient: { id: config.otherClientId, redirectUri: config.otherRedirectUri ?? config.redirectUri } } : {}),
     introspect: introspector(config, http, sessions),
