@@ -91,7 +91,13 @@ describe.each(backends)("blob windows ($name store)", ({ open }) => {
   /** The real route over the real store, with every storage read counted. */
   function setup(
     bytes: Uint8Array,
-    { forwardRange = true }: { forwardRange?: boolean } = {},
+    {
+      forwardRange = true,
+      readRateLimit,
+    }: {
+      forwardRange?: boolean;
+      readRateLimit?: (grantId: string) => number | null;
+    } = {},
   ) {
     const { store, db } = open();
     stores.push(store);
@@ -110,6 +116,7 @@ describe.each(backends)("blob windows ($name store)", ({ open }) => {
     };
     const app = pdppBlobsRoutes({
       store,
+      ...(readRateLimit && { readRateLimit }),
       reads: () => reader,
       auth: createFixtureAuthorizationService({
         "owner-tok": {
@@ -142,6 +149,12 @@ describe.each(backends)("blob windows ($name store)", ({ open }) => {
           subjectId: "sub_1",
           inactiveReason: "grant_revoked",
         },
+        "expired-tok": {
+          active: false,
+          tokenKind: "client",
+          subjectId: "sub_1",
+          inactiveReason: "grant_expired",
+        },
       }),
       declarations,
       instancesForSubject: () => ["inst_1"],
@@ -156,7 +169,12 @@ describe.each(backends)("blob windows ($name store)", ({ open }) => {
           ...headers,
         },
       });
-    return { store, db, meta, get, getBlobBytes, getBlobRange };
+    const head = (headers: Record<string, string> = { Range: "bytes=0-9" }) =>
+      app.request(`/${meta.blobId}?instance_id=inst_1`, {
+        method: "HEAD",
+        headers: { Authorization: "Bearer owner-tok", ...headers },
+      });
+    return { store, db, meta, get, head, getBlobBytes, getBlobRange };
   }
 
   const size = 200 * 1024 + 5;
@@ -305,6 +323,75 @@ describe.each(backends)("blob windows ($name store)", ({ open }) => {
     expect(getBlobRange).not.toHaveBeenCalled();
   });
 
+  it("HEAD with a Range header answers the whole file's metadata and reads no bytes", async () => {
+    const { get, head, getBlobBytes, getBlobRange } = setup(bytes);
+    await get({ Range: "bytes=0-0" });
+    const res = await head();
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Content-Length")).toBe(String(size));
+    expect(res.headers.get("Content-Range")).toBeNull();
+    expect(getBlobBytes).toHaveBeenCalledTimes(1);
+    expect(getBlobRange).not.toHaveBeenCalled();
+  });
+
+  it("an empty file answers every form of range with 416", async () => {
+    const { get } = setup(new Uint8Array(0));
+    for (const range of ["bytes=0-0", "bytes=0-", "bytes=-1"]) {
+      const res = await get({ Range: range });
+      expect(res.status).toBe(416);
+      expect(res.headers.get("Content-Range")).toBe("bytes */0");
+    }
+    expect((await get()).status).toBe(200);
+  });
+
+  it("answers an unsatisfiable range with 416 and the file's size, version and ranges", async () => {
+    const { get, meta } = setup(bytes);
+    await get({ Range: "bytes=0-0" });
+    for (const range of [`bytes=${size}-`, `bytes=${size + 5}-${size + 9}`]) {
+      const res = await get({ Range: range });
+      expect(res.status).toBe(416);
+      expect(res.headers.get("Content-Range")).toBe(`bytes */${size}`);
+      expect(res.headers.get("Accept-Ranges")).toBe("bytes");
+      expect(res.headers.get("ETag")).toBe(`"${meta.sha256}"`);
+    }
+  });
+
+  it("If-Range: a matching validator allows the window, another one answers the whole file", async () => {
+    const { get, meta, getBlobRange } = setup(bytes);
+    await get({ Range: "bytes=0-0" });
+    const match = await get({
+      Range: "bytes=2-5",
+      "If-Range": `"${meta.sha256}"`,
+    });
+    expect(match.status).toBe(206);
+    expect(await bytesOf(match)).toEqual(bytes.slice(2, 6));
+    expect(getBlobRange).toHaveBeenCalledTimes(1);
+    const other = await get({ Range: "bytes=2-5", "If-Range": '"other"' });
+    expect(other.status).toBe(200);
+    expect(await bytesOf(other)).toEqual(bytes);
+    expect(getBlobRange).toHaveBeenCalledTimes(1);
+  });
+
+  it("a depleted read budget refuses a windowed request before any byte is read", async () => {
+    let allowed = 2;
+    const { get, getBlobBytes, getBlobRange } = setup(bytes, {
+      readRateLimit: () => (allowed-- > 0 ? null : 3),
+    });
+    expect((await get({ Range: "bytes=0-0" }, "client-tok")).status).toBe(206);
+    expect((await get({ Range: "bytes=1-1" }, "client-tok")).status).toBe(206);
+    const calls = [
+      getBlobBytes.mock.calls.length,
+      getBlobRange.mock.calls.length,
+    ];
+    const res = await get({ Range: "bytes=2-2" }, "client-tok");
+    expect(res.status).toBe(429);
+    expect(res.headers.get("Retry-After")).toBe("3");
+    expect([
+      getBlobBytes.mock.calls.length,
+      getBlobRange.mock.calls.length,
+    ]).toEqual(calls);
+  });
+
   describe("a window reaches nothing a whole read would not", () => {
     const refusals: Array<[string, string | null]> = [
       ["an app with another connection's grant", "elsewhere-tok"],
@@ -313,6 +400,7 @@ describe.each(backends)("blob windows ($name store)", ({ open }) => {
         "hidden-field-tok",
       ],
       ["an app whose access was revoked", "revoked-tok"],
+      ["an app whose access has expired", "expired-tok"],
       ["a caller with no token", null],
     ];
 
