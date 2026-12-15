@@ -804,8 +804,9 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
         });
         if (Object.keys(comparison).length > 0) receipts.sessionComparison = comparison;
       }
-    } catch {
+    } catch (error) {
       // Left out: the receipt is absent, never partial.
+      process.stderr.write(`disposable observation not built: ${error instanceof Error ? error.message : String(error)}\n`);
     }
   };
   const captureReceipts = async (): Promise<void> => {
