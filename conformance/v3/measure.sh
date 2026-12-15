@@ -88,7 +88,19 @@ if [[ -z "$suite_root" ]]; then
   fi
 fi
 
-args=(run --product "$kit_wt/conformance/v3" --out "$out/run" --executor suite)
+# The launcher cannot see PDPP_ names, so the two values it cannot find itself go by --pass-env (as ../run.sh does): the Account
+# checkout when it is not in the default cache, and the Personal Server commit, which here is this kit's own commit.
+cache_root=${PDPP_SUITE_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/pdpp-conformance}
+pass=()
+if [[ "$cache_root/unity-surfaces-$ACCOUNT_COMMIT" != "$HOME/.cache/pdpp-conformance/unity-surfaces-$ACCOUNT_COMMIT" ]]; then
+  export VANA_ACCOUNT_CHECKOUT=$cache_root/unity-surfaces-$ACCOUNT_COMMIT
+  pass+=(--pass-env VANA_ACCOUNT_CHECKOUT)
+fi
+if [[ "$kit_head" != "$PERSONAL_SERVER_COMMIT" ]]; then
+  export VANA_PS_COMMIT=$kit_head
+  pass+=(--pass-env VANA_PS_COMMIT)
+fi
+args=(run --product "$kit_wt/conformance/v3" --out "$out/run" --executor suite ${pass[@]+"${pass[@]}"})
 [[ -z "$group" ]] || args+=(--group "$group")
 [[ -z "$instances" ]] || args+=(--instances "$instances")
 [[ -z "$before" ]] || args+=(--before "$before")
