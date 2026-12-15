@@ -601,6 +601,129 @@ describe("confidential client — several grants in one lifecycle query", () => 
   });
 });
 
+describe("grant lifecycle — a token of a confidential client does not stand in for its secret", () => {
+  const SECRET = "s3cret-value";
+  const basic = (id = CLIENT, secret = SECRET) =>
+    `Basic ${Buffer.from(`${id}:${secret}`).toString("base64")}`;
+
+  /** The grant's state, read with the client's own authentication. */
+  async function state(grantId: string) {
+    const res = await postForm(
+      "/pdpp/v1/grant-lifecycle",
+      new URLSearchParams([["grant_id", grantId]]),
+      { authorization: basic() },
+    );
+    expect(res.status).toBe(200);
+    return ((await res.json()) as { grants: Array<Record<string, unknown>> })
+      .grants[0];
+  }
+  const ended = async (grantId: string) =>
+    (await state(grantId))?.held_data === "erase";
+
+  it("(a) a leaked access token alone, with no client_id and no secret, is refused and ends nothing", async () => {
+    clientSecret = SECRET;
+    const g = await issueGrant();
+    const res = await lifecycleQuery({
+      token: g.access_token,
+      grant_id: g.grantId,
+      pdpp_disposition: "delete",
+    });
+    expect(res.res.status).toBe(401);
+    expect(res.body.error).toBe("invalid_client");
+    expect(await ended(g.grantId)).toBe(false);
+    expect(await state(g.grantId)).toMatchObject({ read_state: "active" });
+  });
+
+  it("(a) the same for a refresh token and for a read", async () => {
+    clientSecret = SECRET;
+    const g = await issueGrant();
+    const write = await lifecycleQuery({
+      token: g.refresh_token,
+      token_type_hint: "refresh_token",
+      grant_id: g.grantId,
+      pdpp_disposition: "delete",
+    });
+    expect(write.res.status).toBe(401);
+    const read = await lifecycleQuery({
+      token: g.access_token,
+      grant_id: g.grantId,
+    });
+    expect(read.res.status).toBe(401);
+    expect(read.body.error).toBe("invalid_client");
+    expect(await ended(g.grantId)).toBe(false);
+  });
+
+  it("(b) the token with the right secret works as before: Basic, and the form field", async () => {
+    clientSecret = SECRET;
+    const viaBasic = await issueGrant();
+    const first = await postForm(
+      "/pdpp/v1/grant-lifecycle",
+      {
+        token: viaBasic.access_token,
+        grant_id: viaBasic.grantId,
+        pdpp_disposition: "delete",
+      },
+      { authorization: basic() },
+    );
+    expect(first.status).toBe(200);
+    expect(await ended(viaBasic.grantId)).toBe(true);
+    const viaForm = await issueGrant();
+    const second = await lifecycleQuery({
+      token: viaForm.access_token,
+      grant_id: viaForm.grantId,
+      client_id: CLIENT,
+      client_secret: SECRET,
+      pdpp_disposition: "delete",
+    });
+    expect(second.res.status).toBe(200);
+    expect(await ended(viaForm.grantId)).toBe(true);
+  });
+
+  it("(c) a wrong secret is refused and ends nothing", async () => {
+    clientSecret = SECRET;
+    const g = await issueGrant();
+    const res = await lifecycleQuery({
+      token: g.access_token,
+      grant_id: g.grantId,
+      client_id: CLIENT,
+      client_secret: "nope",
+      pdpp_disposition: "delete",
+    });
+    expect(res.res.status).toBe(401);
+    expect(res.body.error).toBe("invalid_client");
+    expect(await ended(g.grantId)).toBe(false);
+  });
+
+  it("(d) another client's identity, with that client's own secret, cannot use this client's token", async () => {
+    clientSecret = SECRET;
+    const g = await issueGrant();
+    const res = await lifecycleQuery({
+      token: g.access_token,
+      grant_id: g.grantId,
+      client_id: OTHER_CLIENT,
+      client_secret: SECRET,
+      pdpp_disposition: "delete",
+    });
+    expect(res.res.status).toBe(401);
+    expect(await ended(g.grantId)).toBe(false);
+  });
+
+  it("(e) a public client's token with no secret works as before", async () => {
+    const g = await issueGrant();
+    const res = await lifecycleQuery({
+      token: g.access_token,
+      grant_id: g.grantId,
+      pdpp_disposition: "delete",
+    });
+    expect(res.res.status).toBe(200);
+    const read = await lifecycleQuery({
+      token: g.access_token,
+      grant_id: g.grantId,
+    });
+    expect(read.res.status).toBe(200);
+  });
+});
+
 describe("AS item 41 — owner ending routes require an explicit disposition", () => {
   it("POST /revoke without a disposition is rejected and ends nothing", async () => {
     const g = await issueGrant();
