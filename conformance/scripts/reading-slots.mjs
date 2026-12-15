@@ -12,8 +12,12 @@
 
 import { createHash } from "node:crypto";
 
-/** Same digest as the suite's `readingSha256`: the kind and the exact captured text, no normalisation. */
-export const readingSha256 = (kind, text) => createHash("sha256").update(`${kind}\n${text}`, "utf8").digest("hex");
+/**
+ * Same digest as the suite's `readingSha256`: the kind, the exact captured text and the question asked, no normalisation.
+ * The question is in the digest, so a reworded question closes nothing an earlier signature answered.
+ */
+export const readingSha256 = (kind, text, asks) =>
+  createHash("sha256").update(asks === undefined ? `${kind}\n${text}` : `${kind}\n${text}\n${asks}`, "utf8").digest("hex");
 
 const assessed = (report) => [...(report?.required ?? []), ...(report?.should ?? []), ...(report?.may ?? [])];
 
@@ -30,7 +34,7 @@ export function readingSlots(report) {
     const id = item.requirement?.id;
     if (typeof id !== "string") continue;
     for (const reading of item.readings) {
-      if (typeof reading?.text !== "string" || typeof reading.kind !== "string" || readingSha256(reading.kind, reading.text) !== reading.sha256) {
+      if (typeof reading?.text !== "string" || typeof reading.kind !== "string" || readingSha256(reading.kind, reading.text, reading.asks) !== reading.sha256) {
         refused.push({ requirementId: id, kind: reading?.kind, reason: "the captured text does not match its digest" });
         continue;
       }

@@ -136,6 +136,12 @@ export function equivalentSubjects(subject: string): readonly string[] {
   for (const form of [...forms]) {
     forms.add(form.replaceAll("{connection}", "selection:{handle}"));
   }
+  // A grant's end date is the day of the run plus the access period ("Access ends June 13, 2027"), so the same page read on
+  // another day shows another date. The date says nothing about the declaration text a reading answers: a reading made
+  // for the page with the date masked is read for the page of any day.
+  for (const form of [...forms]) {
+    forms.add(form.replace(/Access ends [A-Z][a-z]+ \d{1,2}, \d{4}/gu, "Access ends {date}"));
+  }
   return [...forms];
 }
 

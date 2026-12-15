@@ -13,7 +13,7 @@ export interface ReadingSlot {
   readonly evidence: string;
 }
 
-export declare const readingSha256: (kind: string, text: string) => string;
+export declare const readingSha256: (kind: string, text: string, asks?: string) => string;
 export declare function readingSlots(report: unknown): {
   readonly slots: readonly ReadingSlot[];
   readonly refused: readonly { readonly requirementId: string; readonly kind?: string; readonly reason: string }[];

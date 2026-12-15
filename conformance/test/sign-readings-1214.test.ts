@@ -27,7 +27,7 @@ const pins = { version: 1, artifactSha256: [hex("ps"), hex("account")], configSh
 // Two records read the same claims text; the second also reads a policy text.
 const CLAIMS = "categories: requester,client-claims\nclient-claims: {requester} says: A promise. Not enforced.";
 const POLICY = "categories: requester,policy\npolicy: Policy Purpose: personalization";
-const reading = (kind: string, text: string, asks: string) => ({ kind, text, asks, sha256: readingSha256(kind, text) });
+const reading = (kind: string, text: string, asks: string) => ({ kind, text, asks, sha256: readingSha256(kind, text, asks) });
 const CLAIMS_READING = reading("final owner review, claim-register", CLAIMS, "whether the claims are apart from the enforced terms");
 const POLICY_READING = reading("final owner review, policy-register", POLICY, "whether the policy is apart from the enforced terms");
 const ONE = "6.R1051-2";
@@ -124,7 +124,7 @@ describe("a signed reading closes the record for those words only", () => {
     const { buildAttestationContext, readStatements } = await suiteModule("src/report/publish.ts");
     const { screenAttestations, subjectSha256 } = await suiteModule("src/report/attestation.ts");
     const context = buildAttestationContext({ now: new Date(), subject: read("subject.json"), trustRoot: read("trust-root.json") });
-    const later = await reportWith({ ...CLAIMS_READING, text: `${CLAIMS} Changed.`, sha256: readingSha256(CLAIMS_READING.kind, `${CLAIMS} Changed.`) });
+    const later = await reportWith({ ...CLAIMS_READING, text: `${CLAIMS} Changed.`, sha256: readingSha256(CLAIMS_READING.kind, `${CLAIMS} Changed.`, CLAIMS_READING.asks) });
     const screened = screenAttestations({ ...later, subjectPinDigest: subjectSha256(context.subject) }, readStatements(read("statements.json")), context);
     assert.deepEqual(screened.slots, []);
     assert.ok(screened.refused.flatMap(({ refusals }: { refusals: { reason: string }[] }) => refusals.map(({ reason }) => reason)).includes("text-changed"));

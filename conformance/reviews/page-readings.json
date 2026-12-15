@@ -1101,6 +1101,69 @@
         "Data requested fixture_items Optional Include Title ID Required"
       ],
       "reasoning": "Taking the stated product fact, the stream card under \"Data requested\" is titled from the declared display.label, and this declaration sets that label, so \"fixture_items\" there is the stream's declared label: declaration-authored text beyond the source name (streams[fixture_items].display.label). The label has the same value as the stream name, so the page text alone could not show this; the reader's first answer without the fact was name-only for that reason. Nothing else is shown: no stream description, field label, preset (\"basic\") or view (\"summary\"). Title, ID, Optional, Required are product words. Same as page 1 except the localized source name (Fixture library)."
+    },
+    {
+      "kind": "declaration-text-beyond-name",
+      "textSha256": "24803c59b4409d6fd661670a88b02e5398cbe5902012065129d7e59c4c0906b6",
+      "reading": "name-only",
+      "reader": "independent reader, separate from the kit (not the kit's author or code): conf-own-as34c-pages-a-1215",
+      "readAt": "2026-12-15T22:16:00Z",
+      "quoted": [
+        "C Conformance selection fixture · fixture_items",
+        "Optional Include Title ID Required",
+        "Source Conformance selection fixture Source ID: https://pdpp-conformance.invalid/source/selection"
+      ],
+      "reasoning": "The only source-authored words are the display name 'Conformance selection fixture'; 'fixture_items', 'title' and 'id' are technical identifiers, and 'Title'/'ID' read as capitalized forms of those field names, not declared labels or descriptions. The purpose sentence is the app's declaration, not the source's."
+    },
+    {
+      "kind": "declaration-text-beyond-name",
+      "textSha256": "54b028918ffb2de7a5e0c2878df0d69cab79e68964be4664d83d2f9b830811fa",
+      "reading": "name-only",
+      "reader": "independent reader, separate from the kit (not the kit's author or code): conf-own-as34c-pages-a-1215",
+      "readAt": "2026-12-15T22:16:00Z",
+      "quoted": [
+        "B Bibliothèque de test · fixture_items",
+        "Optional Include Title ID Required",
+        "Source Bibliothèque de test Source ID: https://pdpp-conformance.invalid/source/selection"
+      ],
+      "reasoning": "The only source-authored words are the (localized) display name 'Bibliothèque de test'; the stream and fields appear only as identifiers or their capitalized forms. 'Tailoring the application experience to the user.' is the app's declared purpose, not the source's."
+    },
+    {
+      "kind": "declaration-text-beyond-name",
+      "textSha256": "b6f0c3c1d96f5add361d1399560f2a35d1159539c8390319aa3f083afb5d9e01",
+      "reading": "name-only",
+      "reader": "independent reader, separate from the kit (not the kit's author or code): conf-own-as34c-pages-a-1215",
+      "readAt": "2026-12-15T22:16:00Z",
+      "quoted": [
+        "B Biblioteca de prueba · fixture_items",
+        "Optional Include Title ID Required",
+        "Source Biblioteca de prueba Source ID: https://pdpp-conformance.invalid/source/selection"
+      ],
+      "reasoning": "The only source-authored words are the (localized) display name 'Biblioteca de prueba'; the stream and fields appear only as identifiers or their capitalized forms. The purpose sentence is the app's declaration, not the source's."
+    },
+    {
+      "kind": "declaration-text-beyond-name",
+      "textSha256": "68ff4ad60eb6d4752f4294827a449629b217c35469ccbd310caafb9302ce2725",
+      "reading": "more-shown",
+      "reader": "independent reader, separate from the kit (not the kit's author or code): conf-own-as34c-pages-b-1215",
+      "readAt": "2026-12-15T22:16:00Z",
+      "quoted": [
+        "Title",
+        "ID"
+      ],
+      "reasoning": "Beyond the source display name 'Fixture library' and technical identifiers fixture_items/title/id, the field selection shows the capitalized field labels 'Title' and 'ID', which are declaration-authored field labels."
+    },
+    {
+      "kind": "declaration-text-beyond-name",
+      "textSha256": "1d4c460ea02f1085e3c20d8bb3a22e4506d464f6a46dc66def1df0237cb4fedb",
+      "reading": "more-shown",
+      "reader": "independent reader, separate from the kit (not the kit's author or code): conf-own-as34c-pages-b-1215",
+      "readAt": "2026-12-15T22:16:00Z",
+      "quoted": [
+        "Title",
+        "ID"
+      ],
+      "reasoning": "Beyond the source display name 'Conformance selection fixture' and technical identifiers fixture_items/title/id, the field selection shows the capitalized field labels 'Title' and 'ID', which are declaration-authored field labels."
     }
   ]
 }

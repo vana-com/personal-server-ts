@@ -155,3 +155,12 @@ test("a whole-page reading is read for the same page under another signed-in own
   assert.ok(!equivalentSubjects(page("S").replace("Fixture library", "Other name")).includes(page("C")));
 });
 
+
+
+test("a reading made for a page with its end date masked is read for the same page on another day", () => {
+  const page = (date: string) => `page: Vana Account P C Share your data One-time access · Access ends ${date} Data requested fixture_items`;
+  const masked = page("{date}").replace("Access ends {date}", "Access ends {date}");
+  assert.ok(equivalentSubjects(page("June 13, 2027")).includes(masked));
+  assert.ok(equivalentSubjects(page("June 14, 2027")).includes(masked));
+  assert.ok(!equivalentSubjects(page("June 14, 2027").replace("fixture_items", "other_items")).includes(masked));
+});
