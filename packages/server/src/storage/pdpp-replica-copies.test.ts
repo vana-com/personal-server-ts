@@ -814,10 +814,11 @@ describe("terminal withdrawal hides by the quarantine predicate only", () => {
     expect(
       d.receiver.readStore({ reader: "grant" }).getBlobBytes(blobId),
     ).toEqual(bytes);
-    // A window of the same blob, behind the same gate.
+    // Behind the reference gate there is no window: a window cannot prove
+    // that every retained copy still verifies, which a whole read does.
     expect(
       d.receiver.readStore({ reader: "grant" }).getBlobRange?.(blobId, 2, 5),
-    ).toEqual(bytes.slice(2, 6));
+    ).toBeUndefined();
     const options = { instanceIds: ["conn_x"], limit: 100 };
     const sessions = Object.fromEntries(
       (["owner", "grant"] as const).map((reader) => [

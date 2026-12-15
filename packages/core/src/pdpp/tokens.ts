@@ -16,6 +16,7 @@
  * §8 is the RS's positive-result cache, not slack in the AS.
  */
 
+import { grantEndAllowsIssuing, grantEndHasPassed } from "./grant-end.js";
 import { verifyCodeVerifier } from "./pkce.js";
 import {
   hashToken,
@@ -102,6 +103,18 @@ export type TokenResult =
  */
 export function mayIssueRefreshToken(accessModes: AccessMode[]): boolean {
   return accessModes.length > 0 && accessModes.every((m) => m === "continuous");
+}
+
+/**
+ * True when the grant has no valid end to issue against: the end (in the
+ * grant document or the stored column) is not a valid instant, or fewer than
+ * MIN_ACCESS_REMAINING_MS remain.
+ */
+function endTooNear(stored: StoredGrant, now: Date): boolean {
+  return (
+    !grantEndAllowsIssuing(stored.grant.expires_at, now.getTime()) ||
+    !grantEndAllowsIssuing(stored.expiresAt, now.getTime())
+  );
 }
 
 function grantInactiveReason(
@@ -198,6 +211,17 @@ export class PdppTokenService {
     // code is not burned by a refusal the client did not cause.
     if (!this.store.history.isCurrent()) {
       return { ok: false, failure: HISTORY_UNAVAILABLE };
+    }
+
+    // A grant with too little time left is refused before the code is burned
+    // or any state changes, so the refusal costs the client nothing.
+    const pending = this.store.peekAuthCode(input.code, now);
+    const pendingGrant = pending ? this.store.getGrant(pending.grantId) : null;
+    if (pendingGrant && endTooNear(pendingGrant, now)) {
+      return {
+        ok: false,
+        failure: { code: "invalid_grant", message: "grant is expired" },
+      };
     }
 
     const record = this.store.consumeAuthCode(input.code, now);
@@ -313,6 +337,14 @@ export class PdppTokenService {
           failure: { code: "invalid_grant", message: "grant not found" },
         };
       }
+      // Too little time left: refused before the family is rotated, so the
+      // refresh token is not burned by the refusal.
+      if (endTooNear(filedGrant, now)) {
+        return {
+          ok: false,
+          failure: { code: "invalid_grant", message: "grant is expired" },
+        };
+      }
       const filedInactive = grantInactiveReason(this.store, filedGrant, now);
       if (filedInactive) {
         return {
@@ -391,10 +423,7 @@ export class PdppTokenService {
     // would claim a second the grant does not have. Nothing useful can be done
     // with a token that short, so refuse before any state changes (a refresh
     // family, a consumed single-use grant) and report the grant as expired.
-    if (
-      grant.expires_at &&
-      Date.parse(grant.expires_at) - now.getTime() < 1000
-    ) {
+    if (endTooNear(stored, now)) {
       return {
         ok: false,
         failure: { code: "invalid_grant", message: "grant is expired" },
@@ -412,6 +441,7 @@ export class PdppTokenService {
     // the RS's `min(token_exp, 60s)` cache bound can never extend access past
     // grant expiry either.
     const ttlExpiry = new Date(now.getTime() + this.accessTtl * 1000);
+    // endTooNear above refused an end that is not a valid instant.
     const grantExpiry = grant.expires_at ? new Date(grant.expires_at) : null;
     const effectiveExpiry =
       grantExpiry && grantExpiry < ttlExpiry ? grantExpiry : ttlExpiry;
@@ -526,7 +556,7 @@ export class PdppTokenService {
       return { active: false, inactiveReason: "revoked" };
     }
 
-    if (record.expiresAt && Date.parse(record.expiresAt) <= now.getTime()) {
+    if (grantEndHasPassed(record.expiresAt, now.getTime())) {
       return { active: false, inactiveReason: "expired" };
     }
 

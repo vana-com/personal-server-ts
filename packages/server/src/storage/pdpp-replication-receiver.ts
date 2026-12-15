@@ -8,7 +8,6 @@ import {
   copyBinaryToCanonical,
   deleteBinary,
   readBinaryChunks,
-  readBinaryRange,
   type BinaryNamespace,
 } from "./pdpp-binary-chunks.js";
 import type { Database } from "better-sqlite3";
@@ -515,8 +514,6 @@ export function createReplicaReceiver(deps: {
   type ByteCopy = {
     size: number;
     chunks: () => Iterable<Uint8Array>;
-    /** Bytes start..endInclusive without reading or hashing the rest. */
-    window?: (start: number, endInclusive: number) => Uint8Array | undefined;
   };
   /**
    * A stored copy, "absent", or "invalid": a published manifest whose size is
@@ -548,8 +545,6 @@ export function createReplicaReceiver(deps: {
       : {
           size,
           chunks: () => readBinaryChunks(db, namespace, id),
-          window: (start, endInclusive) =>
-            readBinaryRange(db, namespace, id, size, start, endInclusive),
         };
   }
   /** Custody of batches still pending: legacy rows, then chunks, by batch. */
@@ -642,31 +637,6 @@ export function createReplicaReceiver(deps: {
       offset += chunk.length;
     }
     return bytes;
-  }
-  /**
-   * Bytes start..endInclusive of the retained copy a verified read serves
-   * from, size-checked against the blob's metadata but not hashed. For a
-   * caller that already read this blob whole through verifiedVisibleBlob.
-   * Pending custody copies are not windowed: the caller reads those whole.
-   */
-  function visibleBlobRange(
-    id: string,
-    start: number,
-    endInclusive: number,
-  ): Uint8Array | undefined {
-    const meta = store.getBlobMeta(id) ?? view.getBlobMeta(id);
-    const retained = retainedCopies(id);
-    const copy = retained[0];
-    if (
-      !meta ||
-      id !== `sha256:${meta.sha256}` ||
-      !copy ||
-      retained.includes("invalid") ||
-      typeof copy !== "object" ||
-      copy.size !== meta.sizeBytes
-    )
-      return undefined;
-    return copy.window?.(start, endInclusive);
   }
   function readSnapshot<T>(read: () => T): T {
     return view.snapshot(read);
@@ -1217,6 +1187,7 @@ export function createReplicaReceiver(deps: {
       });
     },
     readStore(input: { reader?: ReplicaReader } = {}): PdppReplicaReadStore & {
+      windowIdentity: object;
       connectionVisibility: typeof view.connectionVisibility;
       withReadSnapshot: typeof readSnapshot;
     } {
@@ -1234,6 +1205,7 @@ export function createReplicaReceiver(deps: {
       const canReadBlob = (id: string) =>
         view.hasBlobReference(id, reader, hasPreview());
       return {
+        windowIdentity: store,
         connectionVisibility: view.connectionVisibility,
         withReadSnapshot: readSnapshot,
         getRecord: (instance: string, stream: string, key: string) =>
@@ -1282,17 +1254,17 @@ export function createReplicaReceiver(deps: {
                 ? verifiedVisibleBlob(id)
                 : undefined;
           }),
-        // A window of what getBlobBytes serves, behind the same reference
-        // gate. Undefined means "read it whole": no window source here, or a
-        // pending custody copy.
+        // A window is offered only when no reference gate applies (the
+        // owner's own device). Behind the gate a window would have to prove
+        // what a whole read proves: that EVERY retained copy still verifies.
+        // That needs a full hash, which is the cost a window avoids, so a
+        // gated reader gets no window and the route reads the file whole.
         getBlobRange: (id: string, start: number, endInclusive: number) =>
-          readSnapshot(() => {
-            return !needsReferenceGate()
+          readSnapshot(() =>
+            !needsReferenceGate()
               ? store.getBlobRange?.(id, start, endInclusive)
-              : canReadBlob(id)
-                ? visibleBlobRange(id, start, endInclusive)
-                : undefined;
-          }),
+              : undefined,
+          ),
         getBlobMeta: (id: string) =>
           readSnapshot(() => {
             // The enclosing snapshot carries blob-metadata reads atomically.

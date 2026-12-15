@@ -141,6 +141,16 @@ export type {
 } from "./tokens.js";
 
 export {
+  grantEndAllowsIssuing,
+  grantEndHasPassed,
+  MAX_GRANT_LIFETIME_SECONDS,
+  MIN_ACCESS_REMAINING_MS,
+  parseGrantEnd,
+  validateGrantLifetimeSeconds,
+} from "./grant-end.js";
+export type { GrantEnd } from "./grant-end.js";
+
+export {
   approveAuthorization,
   AuthorizationSessionStore,
   denyAuthorization,

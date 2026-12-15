@@ -20,6 +20,7 @@ import {
   MAX_DECLARATION_BYTES,
   parseDeclaration,
   PdppTokenService,
+  validateGrantLifetimeSeconds,
   type DeclarationSnapshot,
   type RegisteredRedirectPolicy,
 } from "@opendatalabs/personal-server-ts-core/pdpp/browser";
@@ -77,8 +78,11 @@ export interface LitePdppOptions {
   /** createIndexedDbPsLiteRuntime supplies per-owner IndexedDB by default. */
   persistence?: LitePdppPersistence;
   /**
-   * How long access an owner approves lasts, in seconds from approval, for
-   * every app. Unset means 180 days, the same default as the server's
+   * How long access an owner approves lasts, in seconds, counted from the
+   * moment the app asks to be authorized (the end is fixed then, and renewed
+   * only if the owner opens the review after it has passed), for every app.
+   * Must be a positive whole number up to 100 years, or null; anything else
+   * refuses to start. Unset means 180 days, the same default as the server's
    * `pdpp.defaultGrantLifetimeSeconds`; null means access never ends. Lite
    * registers no per-app lifetime, so this is the only lifetime.
    */
@@ -96,8 +100,9 @@ export interface LitePdppOptions {
   }>;
 }
 
-/** Same value as `DEFAULTS.pdpp.defaultGrantLifetimeSeconds` in the server config (pinned by a test). */
-export const LITE_DEFAULT_GRANT_LIFETIME_SECONDS = 180 * 24 * 60 * 60;
+/** The server config's own default, not a copy of it. */
+export const LITE_DEFAULT_GRANT_LIFETIME_SECONDS =
+  DEFAULTS.pdpp.defaultGrantLifetimeSeconds;
 
 export interface LitePdppReplaceInput {
   instanceId: string;
@@ -129,8 +134,11 @@ type HostOptions = {
   accountStorageMode: OwnedAccountStorageMode;
   localSync?: () => Promise<LocalSync>;
   legacyRecordList?(request: Request, stream: string): Promise<Response>;
-  /** Where the owner's access feed is kept; app reads are recorded here. */
-  accessLogWriter?: AccessLogWriter;
+  /**
+   * Where the owner's access feed is kept; app reads are recorded here.
+   * Required: a host without one would serve reads that never reach the feed.
+   */
+  accessLogWriter: AccessLogWriter;
   logger?: {
     info?(fields: object, message: string): void;
     warn?(fields: object, message: string): void;
@@ -187,6 +195,15 @@ function bearer(header: string | undefined | null): string | undefined {
 
 export function createLitePdpp(options: LitePdppOptions, host: HostOptions) {
   const owner = host.owner?.toLowerCase();
+  // Checked once, at start, with the rule the server config uses: a positive
+  // whole number of seconds up to 100 years, or null for no end. Anything
+  // else (0, NaN, negative, fractional, huge) throws here rather than
+  // silently approving endless or already-ended access.
+  const grantLifetimeSeconds = validateGrantLifetimeSeconds(
+    options.defaultGrantLifetimeSeconds === undefined
+      ? LITE_DEFAULT_GRANT_LIFETIME_SECONDS
+      : options.defaultGrantLifetimeSeconds,
+  );
   const persistence = options.persistence;
   const origin = host.publicOrigin;
   const logger = {
@@ -450,15 +467,12 @@ export function createLitePdpp(options: LitePdppOptions, host: HostOptions) {
         tokens,
         // Approved access ends after the configured lifetime. The lifetime is
         // deployment policy read from options, never from the request.
-        grantExpiryFor: () => {
-          const seconds =
-            options.defaultGrantLifetimeSeconds === undefined
-              ? LITE_DEFAULT_GRANT_LIFETIME_SECONDS
-              : options.defaultGrantLifetimeSeconds;
-          return seconds
-            ? new Date(host.now().getTime() + seconds * 1000).toISOString()
-            : undefined;
-        },
+        grantExpiryFor: () =>
+          grantLifetimeSeconds === null
+            ? undefined
+            : new Date(
+                host.now().getTime() + grantLifetimeSeconds * 1000,
+              ).toISOString(),
         ownerProof: [
           async (c, next) => {
             try {
@@ -577,9 +591,7 @@ export function createLitePdpp(options: LitePdppOptions, host: HostOptions) {
         ...resourceOptions,
         logger,
         // An app's reads reach the owner's access feed, as on the server.
-        ...(host.accessLogWriter && {
-          accessLog: pdppAccessLogFor(host.accessLogWriter),
-        }),
+        accessLog: pdppAccessLogFor(host.accessLogWriter),
         accountStorageMode: { owner: owner ?? "", read: () => "unswitched" },
         async grantRecordReader({ sourceId, stream, instanceIds }) {
           if (!host.localSync || host.accountStorageMode.read() !== "switched")

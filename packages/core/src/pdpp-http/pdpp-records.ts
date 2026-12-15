@@ -1727,9 +1727,6 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
         throw new PdppError("not_found", "Record not found");
       }
 
-      const refused = chargeOrRefuse(c, context!, reqId);
-      if (refused) return refused;
-
       const linked =
         context!.grant && tokenKind === "client"
           ? await deps.grantRecordReader?.({
@@ -1766,6 +1763,10 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
           ? await linked(({ recordQuery }) => find(recordQuery))
           : localQuery && (await find(localQuery));
         if (!found) throw new PdppError("not_found", "Record not found");
+        // Charged last: a missing or time-excluded record answers 404
+        // whatever the grant's budget.
+        const refused = chargeOrRefuse(c, context!, reqId);
+        if (refused) return refused;
         const json = localRecordJson(
           stream,
           asClientRow(context!, found),
@@ -1811,6 +1812,8 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
       ) {
         throw new PdppError("not_found", "Record not found");
       }
+      const refused = chargeOrRefuse(c, context!, reqId);
+      if (refused) return refused;
 
       const served = servedRecordJson(
         stream,

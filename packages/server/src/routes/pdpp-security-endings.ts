@@ -38,7 +38,16 @@ const Reason = z
   .regex(/^[^\p{Cc}\p{Cf}\u2028\u2029]*$/u)
   .refine((s) => s.trim().length > 0);
 
-const Id = z.string().min(1).max(2048);
+/**
+ * A client or grant id: 1 to 512 characters, no control or format characters.
+ * Real ids are a short opaque handle or an https client URL; 512 holds the
+ * longest of those with room, and nothing longer reaches the audit line.
+ */
+const Id = z
+  .string()
+  .min(1)
+  .max(512)
+  .regex(/^[^\p{Cc}\p{Cf}\u2028\u2029]+$/u);
 
 const Body = z.union([
   z.strictObject({ client_id: Id, reason: Reason }),
@@ -48,8 +57,12 @@ const Body = z.union([
   }),
 ]);
 
-/** Ids listed in one audit line; the line also carries the full count. */
-const AUDIT_ID_CAP = 100;
+/** Ids listed per array in one audit line; the line also carries the count. */
+const AUDIT_ID_CAP = 20;
+/** Longest caller-supplied header value copied into an audit line. */
+const AUDIT_HEADER_CAP = 200;
+const clip = (value: string | undefined) =>
+  value === undefined ? undefined : value.slice(0, AUDIT_HEADER_CAP);
 
 export function pdppSecurityEndingRoutes(
   deps: PdppSecurityEndingRouteDeps,
@@ -72,7 +85,7 @@ export function pdppSecurityEndingRoutes(
      * carries the credential or the presented header.
      */
     const audit = (
-      level: "info" | "warn",
+      level: "info" | "warn" | "error",
       fields: Record<string, unknown>,
     ) =>
       deps.logger[level](
@@ -80,13 +93,22 @@ export function pdppSecurityEndingRoutes(
           audit: "pdpp.security_ending",
           actor: "operator",
           credential_id: credentialId,
-          source_ip: c.req.header("x-forwarded-for")?.split(",")[0]?.trim(),
-          user_agent: c.req.header("user-agent"),
+          // The address of the connection itself. The forwarded header is
+          // whatever the caller wrote, so it is kept apart and marked as a
+          // claim; both are cut short.
+          source_ip: clip(
+            (c.env as { incoming?: { socket?: { remoteAddress?: string } } })
+              ?.incoming?.socket?.remoteAddress,
+          ),
+          forwarded_for_claimed: clip(c.req.header("x-forwarded-for")),
+          user_agent: clip(c.req.header("user-agent")),
           ...fields,
         },
         fields.outcome === "applied"
           ? "PDPP security ending applied"
-          : "PDPP security ending refused",
+          : fields.outcome === "failed"
+            ? "PDPP security ending failed"
+            : "PDPP security ending refused",
       );
     const presented = c.req.header("authorization");
     if (!authorized(presented, deps.operatorToken)) {
@@ -129,31 +151,66 @@ export function pdppSecurityEndingRoutes(
     }
 
     const body = parsed.data;
-    const result = deps.lifecycle.securityEnd({
-      reason: body.reason,
-      ...("client_id" in body
-        ? { clientId: body.client_id }
-        : { grantIds: body.grant_ids }),
-    });
     const ids = (list: readonly string[]) => ({
       count: list.length,
       ids: list.slice(0, AUDIT_ID_CAP),
     });
-    audit("info", {
-      outcome: "applied",
-      reason: body.reason,
-      target:
-        "client_id" in body
-          ? { client_id: body.client_id }
-          : { grant_ids: ids(body.grant_ids) },
-      ended: ids(result.ended),
-      already_ended: ids(result.already_ended),
-      not_found: ids(result.not_found),
-    });
+    const target =
+      "client_id" in body
+        ? { client_id: body.client_id }
+        : { grant_ids: ids(body.grant_ids) };
+    let result: ReturnType<typeof deps.lifecycle.securityEnd>;
+    try {
+      result = deps.lifecycle.securityEnd({
+        reason: body.reason,
+        ...("client_id" in body
+          ? { clientId: body.client_id }
+          : { grantIds: body.grant_ids }),
+      });
+    } catch (error) {
+      // The ending threw, possibly after ending some grants. Leave a line
+      // saying so (the error's class only: its message may carry data), then
+      // let the failure answer as it would have.
+      try {
+        audit("error", {
+          outcome: "failed",
+          reason: body.reason,
+          target,
+          error_class:
+            error instanceof Error ? error.constructor.name : typeof error,
+        });
+      } catch (auditError) {
+        reportAuditFailure(auditError);
+      }
+      throw error;
+    }
+    // The ending is committed. A logger that fails now must not turn that
+    // into a failure answer; it is reported on stderr instead.
+    try {
+      audit("info", {
+        outcome: "applied",
+        reason: body.reason,
+        target,
+        ended: ids(result.ended),
+        already_ended: ids(result.already_ended),
+        not_found: ids(result.not_found),
+      });
+    } catch (auditError) {
+      reportAuditFailure(auditError);
+    }
     return c.json(result, 200, headers);
   });
 
   return app;
+}
+
+/** A security ending's audit line could not be written: say so on stderr. */
+function reportAuditFailure(error: unknown) {
+  process.stderr.write(
+    `pdpp.security_ending audit line could not be written (${
+      error instanceof Error ? error.constructor.name : typeof error
+    })\n`,
+  );
 }
 
 /** Constant-time bearer comparison, as the declarations route. */

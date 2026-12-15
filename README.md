@@ -75,7 +75,10 @@ Use a whole number from `60` through `86400` seconds. Each access token
 still expires no later than its grant. Set an individual client's
 `pdpp.clients[].grantLifetimeSeconds` separately to configure that grant
 deadline. Grants approved from now on end `pdpp.defaultGrantLifetimeSeconds`
-after approval (default `15552000`, 180 days) for every client without its own
+after the app asks to be authorized (default `15552000`, 180 days; the end is
+fixed then, and refreshed only if the owner opens the review after it has
+passed, so time the owner spends on the review shortens the access, and
+an owner cannot approve access with less than one second left) for every client without its own
 `grantLifetimeSeconds`; set it to `null` for no expiry. The default is a
 fallback, not a maximum: a client's own `grantLifetimeSeconds` is kept even
 when it is longer than the default. Grants already stored
@@ -169,6 +172,11 @@ The pure fold permanently retains identities rather than pruning them after 90 d
 Consumers can import `AdditionsSummarySchema`, `readAdditionsSummaryJson`, and `projectPortableAdditionsByLocalDay` from `@opendatalabs/personal-server-ts-core/additions/summary`. Ten complete UTC days plus today retain quarter-hours; older counts compact into UTC days. Full runtime reconstructs older local intervals from exact ledger timestamps. Portable readers can project older UTC days from daily counts when the requested timezone is exactly `UTC`. Other timezone strings, including aliases such as `Etc/UTC`, take the local-day path. For those strings, a range that includes the local day containing `fineSince` or an earlier day returns `coverage: partial` and `days: null`; the portable reader does not estimate those days from UTC aggregates. Portable JSON is limited to 8 MiB. Lite remains unavailable without concrete bounded signing, crypto and checkpoint capabilities; it does not fall back to unbounded SDK operations. See [the producer contract](docs/durable-additions.md) for capability requirements and retained local SQL/encryption evidence.
 
 This is an unpublished implementation requiring the Gateway contract at `data-gateway@228bbf1cd6893a5b34da248832d8861f245d6d3d`. Ordinary Desktop/TEE server keys cannot authorize that owner-wallet-only inventory route. Their durable producer remains unavailable without an explicitly injected owner request signer. Lite's ordinary owner signer does not supply the required bounded crypto/checkpoint capabilities, so incremental recovery remains unavailable. See [the producer contract and remaining gates](docs/durable-additions.md) before integrating or releasing this draft.
+
+### App reads: files in parts, and the read limit
+
+- **Files in parts.** `GET /v1/blobs/{id}` honours one `Range`. The first ranged read of a file in a process reads and verifies the whole file; later ranged reads of the same file (same store, id, digest and size) read only the requested window and do not hash again. A read without `Range` always verifies the whole file. Limit: bytes that rot on disk with no change to the file's metadata, after the file was verified in this process, are not caught by a ranged read until the next whole read or a restart. Behind the replica reference gate (a device with pending or conflicted copies) no window is offered, so ranged reads there read and verify every retained copy. `HEAD` answers from metadata only and checks no bytes.
+- **Read limit.** Each approved access (grant) has one read budget shared by record and file reads (`pdpp.recordReadRate`: `enabled` default true, `burstRequests` default 1000, `requestsPerSecond` default 100). The limit is per grant, not per app: an app with several grants has a budget for each. Owner reads are exempt. A read is charged only after the app is allowed to make it, so an unknown or ungranted record or file answers 404 or 403, not 429. The table holds 4096 grants; when it is full a new grant takes the place of the grant closest to a full budget, so the most an admission forgives is the smallest spent budget in the table, and a full table never refuses a grant.
 
 ### Durable deletion
 

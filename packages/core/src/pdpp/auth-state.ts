@@ -22,6 +22,7 @@
  * not yield usable credentials (§10 "Token security").
  */
 
+import { grantEndHasPassed, parseGrantEnd } from "./grant-end.js";
 import { hmacSha256, sha256Hex, randomHex } from "./crypto.js";
 import { canonicalJsonBytes } from "../derivatives/e2ee/jcs.js";
 import type { PdppSqlDatabase } from "./sql-database.js";
@@ -381,7 +382,8 @@ function grantStatusAt(
   now: Date,
 ): GrantStatus {
   if (revokedAt) return "revoked";
-  if (expiresAt && Date.parse(expiresAt) <= now.getTime()) return "expired";
+  // An end that cannot be read is an ended grant, never an endless one.
+  if (grantEndHasPassed(expiresAt, now.getTime())) return "expired";
   return "active";
 }
 
@@ -2155,7 +2157,15 @@ export class PdppAuthStore {
     stored: StoredGrant,
     now: Date,
   ): { readState: "revoked" | "expired"; endedAt: string } | null {
-    const exp = stored.expiresAt ? Date.parse(stored.expiresAt) : null;
+    const end = parseGrantEnd(stored.expiresAt);
+    if (end.kind === "invalid") {
+      // An end that cannot be read ended the grant at its issue, the earliest
+      // moment known; a revocation before then still wins.
+      return stored.revokedAt && stored.revokedAt < stored.issuedAt
+        ? { readState: "revoked", endedAt: stored.revokedAt }
+        : { readState: "expired", endedAt: stored.issuedAt };
+    }
+    const exp = end.kind === "at" ? end.ms : null;
     if (
       stored.revokedAt &&
       (exp === null || Date.parse(stored.revokedAt) < exp)
@@ -2265,6 +2275,37 @@ export class PdppAuthStore {
    * `invalid_grant`. An expired code fails the same way, and a replayed code
    * never issues a second token.
    */
+  /**
+   * The record `consumeAuthCode` would consume, read without consuming it:
+   * for a refusal that must leave the code redeemable.
+   */
+  peekAuthCode(code: string, now: Date = new Date()): AuthCodeRecord | null {
+    const row = this.db
+      .prepare(
+        "SELECT * FROM pdpp_auth_codes WHERE code_hash = ? AND redeemed_at IS NULL AND expires_at > ?",
+      )
+      .get(hashToken(code), now.toISOString()) as
+      | {
+          grant_id: string;
+          client_id: string;
+          redirect_uri: string;
+          code_challenge: string | null;
+          code_challenge_method: string | null;
+          expires_at: string;
+        }
+      | undefined;
+    return row
+      ? {
+          grantId: row.grant_id,
+          clientId: row.client_id,
+          redirectUri: row.redirect_uri,
+          codeChallenge: row.code_challenge,
+          codeChallengeMethod: row.code_challenge_method,
+          expiresAt: row.expires_at,
+        }
+      : null;
+  }
+
   consumeAuthCode(code: string, now: Date = new Date()): AuthCodeRecord | null {
     const hash = hashToken(code);
     const at = now.toISOString();
