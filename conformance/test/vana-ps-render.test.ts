@@ -3,7 +3,8 @@
 
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { declarationPublisher, type PageRender, renderedDisplayValues, renderedFieldsOf } from "../src/vana-ps-render.ts";
+import { type PageRender, renderedDisplayValues, renderedFieldsOf } from "@pdpp/conformance-suite";
+import { declarationPublisher } from "../src/vana-ps-render.ts";
 import { vanaSelectionDeclaration } from "../src/vana-ps-selection.ts";
 
 const sink = (name: string, text: string, structure = `<strong>${text}</strong>`) => ({
