@@ -100,6 +100,15 @@ if [[ "$kit_head" != "$PERSONAL_SERVER_COMMIT" ]]; then
   export VANA_PS_COMMIT=$kit_head
   pass+=(--pass-env VANA_PS_COMMIT)
 fi
+# This run measures the product at the kit's own commit (the kit sits inside the product's repository), so the scratch copy declares
+# that commit as the product pin; the committed pin is whatever commit the file was last written at and cannot name itself.
+python3 -I - "$kit_wt/conformance/v3/parameters.json" "$kit_head" << 'PY'
+import json, sys
+path, head = sys.argv[1:3]
+document = json.load(open(path))
+document["subject"]["pins"]["product"] = head
+json.dump(document, open(path, "w"), indent=2)
+PY
 args=(run --product "$kit_wt/conformance/v3" --out "$out/run" --executor suite ${pass[@]+"${pass[@]}"})
 [[ -z "$group" ]] || args+=(--group "$group")
 [[ -z "$instances" ]] || args+=(--instances "$instances")
