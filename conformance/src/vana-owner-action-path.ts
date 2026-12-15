@@ -61,6 +61,8 @@ export const WHY = {
   setup: "setup-for-the-case",
   /** Account's screen would end or record more than the case asked for (other active grants, an earlier ended grant that needs a choice). */
   wider: "account-screen-would-act-on-more-than-the-case-asks",
+  /** The server's own review does not list the grants the case names (an unknown grant, or a history that is not current). */
+  unlisted: "server-does-not-list-what-the-case-names",
   /** No Account page is in front of this server in this process. */
   noPage: "no-account-page-in-front-of-this-server",
   /** The kit has not converted this action yet. */

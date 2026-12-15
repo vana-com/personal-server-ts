@@ -55,6 +55,7 @@ import { vanaOwnerHistory } from "./vana-w5-hist.ts";
 import { viaServerRoute, WHY } from "./vana-owner-action-path.ts";
 import { ACCOUNT_DECOMMISSION_PATH, accountDecommissionReply } from "./vana-account-screens.ts";
 import { endingReviewThroughAccount, noticeOnAccount, pendingShownOnAccount } from "./vana-account-owner-screens.ts";
+import { affectedReader, type EndingDeps, endThroughAccount } from "./vana-account-end-on-screen.ts";
 import { runProseReadings } from "./vana-ps-readings.ts";
 import { wholeStoreBackup, wholeStoreCopies } from "./vana-ps-whole-store.ts";
 import { inspectStoredCredentials, type StoredCredentialInspection } from "./vana-ps-token-storage.ts";
@@ -394,6 +395,14 @@ function fixtureFor(
     const owner = await ownerBearer();
     if (!owner) throw stop.fixture("disposable-lifecycle-owner", "An owner token for the synthetic source of the separate server");
     return await pdppRequest(process.baseUrl, path, { token: owner });
+  };
+
+  // What an ending needs to be pressed on Account's screen: the server's own review of it, and whether a fault is armed for it.
+  const endingOnScreen: EndingDeps = {
+    baseUrl: process.baseUrl,
+    sourceId: process.sourceId,
+    affected: affectedReader((path) => ownerGet(path)),
+    timed: () => childWrites.heldOwnerToken() !== undefined,
   };
 
   const detail = {
@@ -1240,8 +1249,11 @@ function fixtureFor(
     ownerEnd: async (grants, dispositions) => {
       // An armed child-write fault is attached to the server's process just before this one request is sent.
       await childWrites.beforeOwnerEnd(grants, () => adapter.ownerToken());
+      // Account entry: the owner presses the ending on Account's screen when the screen has the control for exactly this.
+      const onScreen = await endThroughAccount(endingOnScreen, { grantIds: grants }, dispositions as Readonly<Record<string, string>>, "vana-ps-lifecycle.ownerEnd");
+      if ("screen" in onScreen) return { acknowledged: onScreen.screen.acknowledged, status: onScreen.screen.status };
       const result = await viaServerRoute(
-        { action: grants.length === 1 ? "end-grant" : "end-grants", route: "POST /pdpp/v1/owner/grants/end", site: "vana-ps-lifecycle.ownerEnd", grants: grants.length, why: WHY.notConverted },
+        { action: grants.length === 1 ? "end-grant" : "end-grants", route: "POST /pdpp/v1/owner/grants/end", site: "vana-ps-lifecycle.ownerEnd", grants: grants.length, why: onScreen.route },
         () => ownerPost("/pdpp/v1/owner/grants/end", { action: "revoke", grant_ids: grants, dispositions })
       );
       return { acknowledged: result.status === 200 && object(object(result.json).result).complete === true, status: result.status };
