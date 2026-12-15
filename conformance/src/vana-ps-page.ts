@@ -841,13 +841,46 @@ export interface ScreenPage {
   text(testId: string): Promise<string | null>;
   /** True once an element with this test id is on the page, false when `ms` pass first. */
   waitFor(testId: string, ms: number): Promise<boolean>;
+  /**
+   * The page's own last request to a path (what a control the kit pressed sent, and the answer it got), or null when
+   * the page made none since it loaded. The body of the answer is read as the page received it.
+   */
+  observed?(pathPart: string): Promise<ObservedExchange | null>;
   readonly url: string;
+}
+
+/** One request the page made, and what it was answered. */
+export interface ObservedExchange {
+  readonly method: string;
+  readonly url: string;
+  readonly requestBody: string | null;
+  readonly status: number;
+  readonly headers: Readonly<Record<string, string>>;
+  readonly body: string;
 }
 
 function screenOf(page: Page, url: string): ScreenPage {
   const selector = (testId: string) => `[data-testid="${testId}"]`;
+  // The page's answers from here on, newest last; a body is read when asked for, while the page is still open.
+  const answers: PwResponse[] = [];
+  page.on("response", (response) => {
+    answers.push(response);
+  });
   return {
     url,
+    observed: async (pathPart) => {
+      const response = [...answers].reverse().find((one) => new URL(one.url()).pathname.includes(pathPart));
+      if (!response) return null;
+      const request = response.request();
+      return {
+        method: request.method(),
+        url: response.url(),
+        requestBody: request.postData?.() ?? null,
+        status: response.status(),
+        headers: response.headers(),
+        body: await response.text().catch(() => ""),
+      };
+    },
     bodyText: () => page.evaluate(() => (document.body.innerText ?? "").replace(/[ \t]+/gu, " ").trim(), null),
     attr: (testId, name) =>
       page.evaluate(

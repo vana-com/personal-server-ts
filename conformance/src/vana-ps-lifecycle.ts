@@ -55,6 +55,8 @@ import { vanaOwnerHistory } from "./vana-w5-hist.ts";
 import { viaServerRoute, WHY } from "./vana-owner-action-path.ts";
 import { ACCOUNT_DECOMMISSION_PATH, accountDecommissionReply } from "./vana-account-screens.ts";
 import { endingReviewThroughAccount, noticeOnAccount, pendingShownOnAccount } from "./vana-account-owner-screens.ts";
+import { affectedReader, type EndingDeps, endingSoonReader, endThroughAccount } from "./vana-account-end-on-screen.ts";
+import { eraseThroughAccount, narrowThroughAccount } from "./vana-account-owner-controls.ts";
 import { runProseReadings } from "./vana-ps-readings.ts";
 import { wholeStoreBackup, wholeStoreCopies } from "./vana-ps-whole-store.ts";
 import { inspectStoredCredentials, type StoredCredentialInspection } from "./vana-ps-token-storage.ts";
@@ -394,6 +396,34 @@ function fixtureFor(
     const owner = await ownerBearer();
     if (!owner) throw stop.fixture("disposable-lifecycle-owner", "An owner token for the synthetic source of the separate server");
     return await pdppRequest(process.baseUrl, path, { token: owner });
+  };
+
+  // What an ending needs to be pressed on Account's screen: the server's own review of it, and whether a fault is armed for it.
+  const endingOnScreen: EndingDeps = {
+    baseUrl: process.baseUrl,
+    sourceId: process.sourceId,
+    affected: affectedReader((path) => ownerGet(path)),
+    timed: () => childWrites.heldOwnerToken() !== undefined,
+    endsSoon: endingSoonReader((path) => ownerGet(path)),
+  };
+
+  const parsedOrText = (text: string): unknown => {
+    try {
+      return JSON.parse(text || "null");
+    } catch {
+      return text;
+    }
+  };
+
+  // The instruction the server stored for a grant's deletion request, as the owner's own grant view states it
+  // (ErasureOwnerView: instruction_id and requested_at). A screen shows no instruction; the server's record of it is read after.
+  const storedInstruction = async (grantId: string): Promise<{ id: string; acceptedAt: number } | undefined> => {
+    const reply = await ownerGet("/pdpp/v1/grants");
+    if (reply.status !== 200) return undefined;
+    const entry = (Array.isArray(object(reply.json).grants) ? (object(reply.json).grants as unknown[]) : []).map(object).find((grant) => grant.grant_id === grantId);
+    const erasure = object(object(entry?.lifecycle).erasure);
+    const acceptedAt = ms(erasure.requested_at);
+    return typeof erasure.instruction_id === "string" && erasure.instruction_id.trim() !== "" && acceptedAt !== undefined ? { id: erasure.instruction_id, acceptedAt } : undefined;
   };
 
   const detail = {
@@ -1240,15 +1270,32 @@ function fixtureFor(
     ownerEnd: async (grants, dispositions) => {
       // An armed child-write fault is attached to the server's process just before this one request is sent.
       await childWrites.beforeOwnerEnd(grants, () => adapter.ownerToken());
+      // Account entry: the owner presses the ending on Account's screen when the screen has the control for exactly this.
+      const onScreen = await endThroughAccount(endingOnScreen, { grantIds: grants }, dispositions as Readonly<Record<string, string>>, "vana-ps-lifecycle.ownerEnd");
+      if ("screen" in onScreen) return { acknowledged: onScreen.screen.acknowledged, status: onScreen.screen.status };
       const result = await viaServerRoute(
-        { action: grants.length === 1 ? "end-grant" : "end-grants", route: "POST /pdpp/v1/owner/grants/end", site: "vana-ps-lifecycle.ownerEnd", grants: grants.length, why: WHY.notConverted },
+        { action: grants.length === 1 ? "end-grant" : "end-grants", route: "POST /pdpp/v1/owner/grants/end", site: "vana-ps-lifecycle.ownerEnd", grants: grants.length, why: onScreen.route },
         () => ownerPost("/pdpp/v1/owner/grants/end", { action: "revoke", grant_ids: grants, dispositions })
       );
       return { acknowledged: result.status === 200 && object(object(result.json).result).complete === true, status: result.status };
     },
     ownerErase: async (grantId, timing) => {
+      // Account entry: "Ask the app to delete it" (an ended grant, now) and "Delete when access ends" (an active grant, at the
+      // end) are pressed on Account's screen. "Now" for an active grant ends it with a reason (an erasure request) no Account
+      // control gives, so it stays on the route, labelled; so does everything the screen cannot press.
+      const pressed = await eraseThroughAccount(endingOnScreen, grantId, timing, `vana-ps-lifecycle.ownerErase(${timing})`);
+      if ("screen" in pressed) {
+        const answer = pressed.screen.sent;
+        const instruction = pressed.screen.acknowledged ? await storedInstruction(grantId) : undefined;
+        return {
+          acknowledged: pressed.screen.acknowledged,
+          // Account's own answer to the screen's request (the server's reply is not what the page received).
+          reply: { status: pressed.screen.status, retryAfter: null, body: answer === null ? undefined : (parsedOrText(answer.body) as unknown) },
+          ...(instruction !== undefined && { instruction }),
+        };
+      }
       const result = await viaServerRoute(
-        { action: "erase", route: "POST /pdpp/v1/owner/grants/erasure", site: `vana-ps-lifecycle.ownerErase(${timing})`, grants: 1, why: WHY.noControl },
+        { action: "erase", route: "POST /pdpp/v1/owner/grants/erasure", site: `vana-ps-lifecycle.ownerErase(${timing})`, grants: 1, why: pressed.route, ...(pressed.grantState !== undefined && { grantState: pressed.grantState }) },
         () => ownerPost("/pdpp/v1/owner/grants/erasure", { grant_id: grantId, advance: timing === "at-end" })
       );
       const acknowledged = result.status === 200 && object(object(result.json).result).complete === true;
@@ -1441,7 +1488,12 @@ function fixtureFor(
   return {
     ...fixture,
     ownerHistory,
-    ...vanaOwnerNarrowing({ fields: stream.fields, ownerPost, issue: (o) => fixture.issue(o) }),
+    ...vanaOwnerNarrowing({
+      fields: stream.fields,
+      ownerPost,
+      onScreen: (grantId, disposition) => narrowThroughAccount(endingOnScreen, grantId, disposition, "vana-w4-build-a.ownerNarrow"),
+      issue: (o) => fixture.issue(o),
+    }),
     ...vanaDeclaredControls(process, fixture),
     ...upgradeFamiliesMembers(process, (o) => fixture.issue(o)),
   };

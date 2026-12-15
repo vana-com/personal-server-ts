@@ -61,6 +61,10 @@ export const WHY = {
   setup: "setup-for-the-case",
   /** Account's screen would end or record more than the case asked for (other active grants, an earlier ended grant that needs a choice). */
   wider: "account-screen-would-act-on-more-than-the-case-asks",
+  /** The case reads the server's own reply to the ending (its body, or an exchange it cites as evidence); a screen shows only the outcome. */
+  reply: "case-reads-the-servers-own-reply-to-the-ending",
+  /** The server's own review does not list the grants the case names (an unknown grant, or a history that is not current). */
+  unlisted: "server-does-not-list-what-the-case-names",
   /** No Account page is in front of this server in this process. */
   noPage: "no-account-page-in-front-of-this-server",
   /** The kit has not converted this action yet. */
@@ -79,6 +83,8 @@ export interface OwnerActionEntry {
   readonly grants?: number;
   /** Why it was not made on the screen (required for the two route paths). */
   readonly why?: OwnerActionWhy;
+  /** What the owner's review said of the grant when the action was made ("active" or "ended"), for an action whose meaning depends on it. */
+  readonly grantState?: "active" | "ended" | "unlisted";
 }
 
 /** The ledger file, when this process writes one. */

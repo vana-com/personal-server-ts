@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { requestCore, stop } from "@pdpp/conformance-suite";
-import { viaServerRoute, WHY } from "./vana-owner-action-path.ts";
+import { type OwnerActionWhy, viaServerRoute, WHY } from "./vana-owner-action-path.ts";
 import { freshVersion } from "./vana-ps-decl-ops.ts";
 import { connectorOf, mintOwnerToken, writeQuery } from "./vana-ps-owner.ts";
 
@@ -97,6 +97,8 @@ interface NarrowDeps<Grant> {
   readonly fields: readonly string[];
   /** The owner-authenticated JSON POST of the lifecycle fixture (vana-ps-lifecycle.ts `ownerPost`). */
   readonly ownerPost: (path: string, body: Readonly<Record<string, unknown>>) => Promise<{ readonly status: number; readonly json?: unknown }>;
+  /** The owner's narrowing pressed on Account's screen; a route name instead when it stays on the server's route. */
+  readonly onScreen?: (grantId: string, disposition: string) => Promise<{ readonly screen: { readonly acknowledged: boolean } } | { readonly route: OwnerActionWhy }>;
   /** The fixture's ordinary issuance: authorize, owner review and approval, token exchange. */
   readonly issue: (options: { readonly fields: readonly string[] }) => Promise<Grant | null>;
 }
@@ -118,8 +120,10 @@ export function vanaOwnerNarrowing<Grant>(deps: NarrowDeps<Grant>) {
       fields: readonly string[],
       disposition: "keep" | "delete"
     ): Promise<Grant | null> => {
+      const pressed = await deps.onScreen?.(grantId, disposition);
+      if (pressed && "screen" in pressed) return pressed.screen.acknowledged ? await deps.issue({ fields }) : null;
       const ended = await viaServerRoute(
-        { action: "narrow", route: "POST /pdpp/v1/owner/grants/end (narrowing)", site: "vana-w4-build-a.ownerNarrow", grants: 1, why: WHY.noControl },
+        { action: "narrow", route: "POST /pdpp/v1/owner/grants/end (narrowing)", site: "vana-w4-build-a.ownerNarrow", grants: 1, why: pressed?.route ?? WHY.noPage },
         () =>
           deps.ownerPost("/pdpp/v1/owner/grants/end", {
             action: "narrowing",

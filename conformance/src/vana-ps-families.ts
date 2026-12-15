@@ -55,7 +55,9 @@ import { accountGrant } from "./vana-account-grant.ts";
 import { inAccountEntry } from "./vana-account-routes.ts";
 import { openVanaOwnerLifecycle } from "./vana-ps-lifecycle.ts";
 import { LIFECYCLE_EXPIRY_CLIENT_ID } from "./vana-ps-lifecycle-reads.ts";
-import { recordOwnerAction, viaServerRoute, WHY } from "./vana-owner-action-path.ts";
+import { narrowThroughAccount } from "./vana-account-owner-controls.ts";
+import { affectedReader, endingSoonReader, endThroughAccount } from "./vana-account-end-on-screen.ts";
+import { type OwnerActionWhy, recordOwnerAction, viaServerRoute, WHY } from "./vana-owner-action-path.ts";
 import { vanaErasureConfirmation, vanaNarrowing, vanaOwnerReceiptView, type OwnerEndingRoutes } from "./vana-ps-owner-ending.ts";
 import type { DisposableResources } from "./vana-wrva.ts";
 import { vanaResources } from "./vana-ps-resources.ts";
@@ -1870,7 +1872,7 @@ function tokenFamily(config: VanaFamilyConfig, http: Fetch, sessions: SessionSou
     // The main server does not expose crash or restart controls. Disposable fixtures run on the product's real clock;
     // neither the main server nor a disposable fixture supplies a clock advance.
     controls: {
-      endGrant: (grantId, disposition) => endGrant(config, http, sessions, grantId, disposition),
+      endGrant: (grantId, disposition) => endGrant(config, http, sessions, grantId, disposition, undefined, true),
       endGrants: (grantIds, disposition) => endGrants(config, http, sessions, grantIds, disposition),
       disableLifecycleToken: (token) => disableLifecycleToken(config, http, sessions, token),
     },
@@ -1895,6 +1897,28 @@ function ownerEndingRoutes(config: VanaFamilyConfig, http: Fetch, sessions: Sess
   return {
     baseUrl: config.baseUrl,
     end: (grantId, disposition, servedBy) => endGrant(config, http, sessions, grantId, disposition, servedBy),
+    narrow: async (grantId, disposition, servedBy) => {
+      const serving = servedBy ?? runSources(config, sessions)[0];
+      const asOwner = async (path: string) => {
+        const reply = await http(`${config.baseUrl}${path}`, { headers: { authorization: `Bearer ${await ownerBearer(config, http, serving)}` } });
+        return { status: reply.status, json: await reply.json().catch(() => undefined) };
+      };
+      const pressed = await narrowThroughAccount(
+        { baseUrl: config.baseUrl, sourceId: serving ?? config.sourceId, affected: affectedReader(asOwner), timed: () => false, endsSoon: endingSoonReader(asOwner) },
+        grantId,
+        disposition,
+        "vana-ps-families.narrowFinish"
+      );
+      // Nothing was sent: the grant's ending on its route (a ledger line of its own) follows.
+      if ("route" in pressed) return false;
+      // The route's own answer is a revoked grant; a screen that shows the ending pending or partly saved is not that.
+      if (pressed.screen.outcome === "complete") return true;
+      throw new ProductAnswer("revokeGrant", {
+        status: pressed.screen.status,
+        body: undefined,
+        request: { method: "POST", url: "Account's reduce-access choice (pdpp-end-grants-confirm)" },
+      });
+    },
     http,
     ownerFor: (sourceId) => ownerBearer(config, http, sourceId),
     sources: () => runSources(config, sessions),
@@ -1959,7 +1983,7 @@ async function endGrants(
       : await ownerSourceServing(config.baseUrl, http, first, known, (id) => ownerBearer(config, http, id));
   const owner = await ownerBearer(config, http, serving);
   const response = await viaServerRoute(
-    { action: grantIds.length === 1 ? "end-grant" : "end-grants", route: "POST /pdpp/v1/owner/grants/end", site: "vana-ps-families.endGrants", grants: grantIds.length, why: WHY.notConverted },
+    { action: grantIds.length === 1 ? "end-grant" : "end-grants", route: "POST /pdpp/v1/owner/grants/end", site: "vana-ps-families.endGrants", grants: grantIds.length, why: WHY.reply },
     () =>
       http(`${config.baseUrl}/pdpp/v1/owner/grants/end`, {
         method: "POST",
@@ -1976,7 +2000,9 @@ async function endGrant(
   sessions: SessionSources,
   grantId: string,
   disposition: "keep" | "delete",
-  servedBy?: string
+  servedBy?: string,
+  /** The owner's own ending of a grant, which Account's screen can press; the narrowing and erasure routes end through the server's route. */
+  onScreen = false
 ) {
   let answered = 0;
   let answeredBody: unknown;
@@ -1984,7 +2010,30 @@ async function endGrant(
   // A review the owner route already served for this grant names the source; otherwise the product answers a grant
   // outside a token's source 404, so the source is found with a read first (vana-fan-f34.ts).
   const serving = servedBy ?? (await ownerSourceServing(config.baseUrl, http, grantId, known, (id) => ownerBearer(config, http, id)));
-  recordOwnerAction({ action: "end-grant", path: "server-route", route: "POST /pdpp/v1/revoke", site: "vana-ps-families.endGrant", grants: 1, why: WHY.notConverted });
+  let why: OwnerActionWhy = WHY.notConverted;
+  if (onScreen) {
+    const asOwner = async (path: string) => {
+      const reply = await http(`${config.baseUrl}${path}`, { headers: { authorization: `Bearer ${await ownerBearer(config, http, serving)}` } });
+      return { status: reply.status, json: await reply.json().catch(() => undefined) };
+    };
+    const pressed = await endThroughAccount(
+      { baseUrl: config.baseUrl, sourceId: serving ?? config.sourceId, affected: affectedReader(asOwner), timed: () => false, endsSoon: endingSoonReader(asOwner) },
+      { grantIds: [grantId] },
+      { [grantId]: disposition },
+      "vana-ps-families.endGrant"
+    );
+    if ("screen" in pressed) {
+      // The route's own answer is a revoked grant; a screen that shows the ending pending or partly saved is not that.
+      if (pressed.screen.outcome === "complete") return;
+      throw new ProductAnswer("revokeGrant", {
+        status: pressed.screen.status,
+        body: undefined,
+        request: { method: "POST", url: "Account's end-access choice (pdpp-end-grants-confirm)" },
+      });
+    }
+    why = pressed.route;
+  }
+  recordOwnerAction({ action: "end-grant", path: "server-route", route: "POST /pdpp/v1/revoke", site: "vana-ps-families.endGrant", grants: 1, why });
   for (const sourceId of serving === undefined ? known : [serving]) {
     // biome-ignore lint/performance/noAwaitInLoops: the next source is tried only when this one's token is refused
     const owner = await ownerBearer(config, http, sourceId);

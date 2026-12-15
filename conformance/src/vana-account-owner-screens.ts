@@ -312,7 +312,7 @@ export function instantOf(day: string, served: number | undefined): number {
 // ---- Reading the screens in a run -------------------------------------------------------------------------------------
 
 /** Run one read on Account's "Apps with access to your data" screen in front of this server, and keep its text on the case. */
-async function onAccount<T>(baseUrl: string, what: string, artifact: string, read: (screen: ScreenPage) => Promise<{ value: T; text: string }>): Promise<T> {
+export async function onAccount<T>(baseUrl: string, what: string, artifact: string, read: (screen: ScreenPage) => Promise<{ value: T; text: string }>): Promise<T> {
   const page = ownerPageFor(baseUrl);
   if (!page) throw stop.control("account-entry.owner-page", `Vana Account's owner page in front of ${new URL(baseUrl).origin} to read ${what}`);
   const { value, text } = await page.readScreen("/apps", read, artifact);
