@@ -151,7 +151,7 @@ export const VANA_ABSENCE_PROBES: readonly (RequestSpec | NotObservableSpec)[] =
     items: ["signed-url-blob-delivery"],
     pics: "signed-blob-redirect",
     coreLine: 2372,
-    productRef: "packages/core/src/pdpp-http/pdpp-blobs.ts:401-422",
+    productRef: "packages/core/src/pdpp-http/pdpp-blobs.ts:404-508",
     label: "a blob read is answered with the bytes, not a redirect",
     credential: "client",
     needs: "blob-grant",

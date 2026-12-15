@@ -50,6 +50,7 @@ import { disposableAt } from "./vana-ps-operator-log.ts";
 import { wholeStoreAt } from "./vana-ps-whole-store.ts";
 import { vanaResourceIntrospection } from "./vana-ps-resources-b6.ts";
 import { vanaSubjectIdForGrant } from "./vana-ps-subject-binding.ts";
+import { captureBlobRange } from "./vana-ps-blob-range.ts";
 import { type ClientFanInAnswer, captureFieldLookupOrder, captureFirstLookupOrder } from "./vana-ps-lookup-capture.ts";
 import { recordReplies } from "./vana-ps-lookup-observer.ts";
 import { observeOwnerRemoval } from "./vana-ps-owner-removal-observe.ts";
@@ -863,6 +864,23 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
         grantedField: "id",
       });
       if (fieldOrder) receipts.fieldLookupOrder = fieldOrder;
+      // The file read whole and then by byte range with an ordinary client's grant (Core 2364-2378, 8.L2370a).
+      const uploaded = blobs.find(({ recordId, instanceId }) => recordId === cast.records.blobbed && instanceId === cast.instances.first);
+      if (uploaded) {
+        const blobGrant = await grant([{ name: primary, fields: ["id", "blob_ref"], instanceIds: [cast.instances.first] }]);
+        const handle = blobGrant.handles?.[cast.instances.first] ?? cast.instances.first;
+        const record = new URL(`${base}/v1/streams/${encodeURIComponent(primary)}/records/${encodeURIComponent(cast.records.blobbed)}`);
+        record.searchParams.set("instance_id", handle);
+        const answered = object(await (await http(record, { headers: { authorization: `Bearer ${blobGrant.token}` } })).json().catch(() => undefined));
+        const fetchUrl = object(object(answered.data).blob_ref).fetch_url;
+        if (typeof fetchUrl === "string") {
+          const blobRange = await captureBlobRange({
+            base, http, clientToken: blobGrant.token, fetchUrl: new URL(fetchUrl, record).href, knownBytes: uploaded.bytes, buildCommit: commit,
+            instance: handle, blobId: uploaded.id,
+          });
+          if (blobRange) receipts.blobRange = blobRange;
+        }
+      }
       // The lookup-order cases are receipt-only, so the runner hands them the measured server's family and never opens a
       // disposable one: their receipts are captured here on either server. The inventory below names this server's own
       // source, which only the disposable server seeds, so its case runs there (DISPOSABLE_OBSERVATION_CASES).
