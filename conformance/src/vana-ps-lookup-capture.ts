@@ -37,7 +37,7 @@ export interface LookupCaptureContext {
   readonly clientFanInAnswer?: ClientFanInAnswer;
 }
 
-interface Exchange {
+export interface Exchange {
   readonly status: number;
   readonly code: string | undefined;
   readonly requestId: string | null;
@@ -46,7 +46,7 @@ interface Exchange {
 
 const sha = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
 
-async function send(context: Pick<LookupCaptureContext, "base" | "http">, token: string, path: string, query: Record<string, string>): Promise<Exchange> {
+export async function send(context: Pick<LookupCaptureContext, "base" | "http">, token: string, path: string, query: Record<string, string>): Promise<Exchange> {
   const url = new URL(`${context.base}${path}`);
   for (const [key, value] of Object.entries(query)) url.searchParams.set(key, value);
   const response = await context.http(url, { headers: { authorization: `Bearer ${token}` } });
@@ -102,7 +102,7 @@ export async function readTrace(
   return decisionSequence === null ? null : { events: events as Record<string, unknown>[], decisionSequence, firstLookupSequence: first, complete };
 }
 
-interface Plan {
+export interface Plan {
   readonly category: Category;
   readonly actor: "client" | "owner";
   readonly phase: "metadata" | "record";
@@ -113,7 +113,7 @@ interface Plan {
   readonly eligibleInstanceCount?: number;
 }
 
-function plans(c: LookupCaptureContext): Plan[] {
+export function plans(c: LookupCaptureContext): Plan[] {
   const list = `/v1/streams/${c.stream}/records`;
   const detail = `${list}/${encodeURIComponent(c.recordId)}`;
   const inst = { instance_id: c.clientInstance };
