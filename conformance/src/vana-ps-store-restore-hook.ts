@@ -223,22 +223,26 @@ export function stageSingleUseCode(deps: StagingDeps): NonNullable<LifecycleFixt
     const staged = await approveWithoutExchange(deps, "single_use");
     if (!staged) return null;
     // An unredeemed code lives 60 s: until it is exchanged, the owner's actions stay on their route.
-    const closeWindow = openTimedWindow(Date.now() + CODE_LIFETIME_MS - CODE_MARGIN_MS);
+    const closeWindow = openTimedWindow(Date.now() + CODE_LIFETIME_MS - CODE_MARGIN_MS, deps.baseUrl);
     let redeemed = false;
     return async () => {
-      closeWindow();
-      let reply = await staged.exchange();
-      if (
-        redeemed &&
-        reply.status === 503 &&
-        object(reply.body).error === "temporarily_unavailable" &&
-        deps.reestablish
-      ) {
-        const recovery = await deps.reestablish();
-        if (recovery.status === 200) reply = await staged.exchange();
+      // The window stays open until the exchange (and any recovery) has finished: the code is in use until then.
+      try {
+        let reply = await staged.exchange();
+        if (
+          redeemed &&
+          reply.status === 503 &&
+          object(reply.body).error === "temporarily_unavailable" &&
+          deps.reestablish
+        ) {
+          const recovery = await deps.reestablish();
+          if (recovery.status === 200) reply = await staged.exchange();
+        }
+        if (reply.status === 200) redeemed = true;
+        return reply;
+      } finally {
+        closeWindow();
       }
-      if (reply.status === 200) redeemed = true;
-      return reply;
     };
   };
 }
@@ -263,16 +267,19 @@ export function stageAuthorizationCode(deps: StagingDeps): NonNullable<Lifecycle
     if (staged.grantId === undefined) return null;
     const approvedAt = Date.now();
     // The code ages from its approval: until it is exchanged, the owner's actions stay on their route.
-    const closeWindow = openTimedWindow(approvedAt + CODE_LIFETIME_MS - CODE_MARGIN_MS);
+    const closeWindow = openTimedWindow(approvedAt + CODE_LIFETIME_MS - CODE_MARGIN_MS, deps.baseUrl);
     const attempt: IssuanceAttempt = async () => {
-      closeWindow();
-      if (Date.now() - approvedAt > CODE_LIFETIME_MS - CODE_MARGIN_MS) {
-        throw stop.fixture(
-          "unexpired-staged-authorization-code",
-          "The staged authorization code was too old to be exchanged: a refusal would be for its age, not for the restore.",
-        );
+      try {
+        if (Date.now() - approvedAt > CODE_LIFETIME_MS - CODE_MARGIN_MS) {
+          throw stop.fixture(
+            "unexpired-staged-authorization-code",
+            "The staged authorization code was too old to be exchanged: a refusal would be for its age, not for the restore.",
+          );
+        }
+        return await staged.exchange();
+      } finally {
+        closeWindow();
       }
-      return await staged.exchange();
     };
     return { grantId: staged.grantId, attempt };
   };

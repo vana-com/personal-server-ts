@@ -5,8 +5,11 @@
 // kit presses and reads on the screen.
 
 import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { it } from "node:test";
-import { affectedGrantsOf, answerObserved, type EndingDeps, endThroughAccount, forgetNoChoiceObservation, observeNoChoice, type AffectedGrant, type AffectedReader, ENDING_SCREEN, planEnding, pressEnding } from "../src/vana-account-end-on-screen.ts";
+import { affectedGrantsOf, answerObserved, endingSoonReader, OBSERVED_WAIT, type EndingDeps, endThroughAccount, forgetNoChoiceObservation, observeNoChoice, type AffectedGrant, type AffectedReader, ENDING_SCREEN, planEnding, pressEnding } from "../src/vana-account-end-on-screen.ts";
 import { WHY } from "../src/vana-owner-action-path.ts";
 import { registerOwnerPage, unregisterOwnerPage } from "../src/vana-account-routes.ts";
 import type { OwnerPage, ScreenPage } from "../src/vana-ps-page.ts";
@@ -94,30 +97,55 @@ it("affectedGrantsOf reads the review's grants", () => {
 });
 
 /** A screen with Account's end-access choice: the controls it has, the choices pressed, and the state shown after confirm. */
-function fakeScreen(options: { rows: readonly string[]; buttons: readonly string[]; after: string; confirmDisabledAfterChoices?: boolean; chosenSticks?: boolean; disabledUntilChosen?: boolean }) {
+function fakeScreen(options: { rows: readonly string[]; buttons: readonly string[]; after: string; confirmDisabledAfterChoices?: boolean; chosenSticks?: boolean; disabledUntilChosen?: boolean;
+  /** An outcome element already on the page before confirm is pressed (left from an earlier ending). */
+  stale?: string;
+  /** What is added besides `after` once confirm is pressed (default: nothing). */
+  alsoAfter?: string;
+  /** The status the page's own request is answered with (default: the one `after` stands for); null: no request is observed. */
+  reply?: number | null;
+  /** Rows listed twice. */
+  duplicate?: boolean;
+  /** Rows the dialog shows locked, with the option checked. */
+  locked?: Record<string, "keep" | "delete" | "none">;
+}) {
   const clicks: string[] = [];
   const checked = new Set<string>();
-  const present = new Set<string>(["pdpp-grants-source-s", ...options.buttons]);
+  const present = new Set<string>(["pdpp-grants-source-s", ...options.buttons, ...(options.stale ? [options.stale] : [])]);
   let open = false;
+  let confirmed = false;
   const screen: ScreenPage = {
     url: "x",
     attr: async (id, name) => (id === ENDING_SCREEN.confirm && name === "disabled" && (options.confirmDisabledAfterChoices || (options.disabledUntilChosen && checked.size === 0)) ? "" : null),
     bodyText: async () => "",
-    checked: async (id) => (id.startsWith("disposition-") ? checked.has(id) : null),
+    checked: async (id) => {
+      const lock = id.startsWith("disposition-") ? Object.entries(options.locked ?? {}).find(([row]) => id.endsWith(`-${row}`)) : undefined;
+      if (lock) return lock[1] !== "none" && id.startsWith(`disposition-${lock[1]}-`);
+      return id.startsWith("disposition-") ? checked.has(id) : null;
+    },
     click: async (id) => {
       clicks.push(id);
       if (options.buttons.includes(id)) open = true;
       if (id.startsWith("disposition-") && options.chosenSticks !== false) checked.add(id);
-      if (id === ENDING_SCREEN.confirm) present.add(options.after);
+      if (id === ENDING_SCREEN.confirm) {
+        present.add(options.after);
+        if (options.alsoAfter) present.add(options.alsoAfter);
+        confirmed = true;
+      }
     },
     count: async (id) => {
       if (id.startsWith("pdpp-end-grants-complete") || id.startsWith("pdpp-end-grants-pending") || id.startsWith("pdpp-end-grants-error")) return present.has(id) ? 1 : 0;
-      if (id.startsWith("disposition-locked-")) return 0;
+      if (id.startsWith("disposition-locked-")) return Object.keys(options.locked ?? {}).some((row) => id.endsWith(`-${row}`)) ? 1 : 0;
       return present.has(id) ? 1 : 0;
     },
     fill: async () => undefined,
     lines: async () => null,
-    prefixed: async (prefix) => (open && prefix === "pdpp-end-grant-" ? options.rows.map((r) => ({ id: `${prefix}${r}`, text: "" })) : []),
+    prefixed: async (prefix) => (open && prefix === "pdpp-end-grant-" ? [...options.rows, ...(options.duplicate ? options.rows : [])].map((r) => ({ id: `${prefix}${r}`, text: "" })) : []),
+    observed: async () => {
+      if (!confirmed || options.reply === null) return null;
+      const status = options.reply ?? (options.after === "pdpp-end-grants-pending" ? 202 : options.after === "pdpp-end-grants-partial" ? 503 : 200);
+      return { method: "POST", url: "http://account.test/api/pdpp-grants/end", requestBody: "{}", status, headers: {}, body: "{}" };
+    },
     text: async (id) => (id === "pdpp-end-grants-dialog" ? (present.has(options.after) ? "Done." : "Choose.") : null),
     waitFor: async (id) => present.has(id) || id === "pdpp-end-grants-list" || id === "pdpp-grants-list-s",
   };
@@ -228,4 +256,136 @@ it("a confirm control that is enabled with no choice made is a finding, and the 
     if (before === undefined) delete process.env.PDPP_VANA_ENTRY;
     else process.env.PDPP_VANA_ENTRY = before;
   }
+});
+
+// ── The verdict rests on the product's own answer to this press, on a page that shows this press's outcome ──
+
+const onePlan = () => pressPlan({ a: grant("a", "end") }, { a: "keep" }, { kind: "app", clientId: "app" });
+
+it("an outcome element that was on the page before confirm is not this press's outcome", async () => {
+  // The page already shows "complete" (left from an earlier ending); this press is refused. Without a baseline the stale element is read first.
+  const fake = fakeScreen({ rows: ["a"], buttons: ["pdpp-grants-end-app"], after: "pdpp-end-grants-error", stale: "pdpp-end-grants-complete", reply: 409 });
+  await assert.rejects(() => pressEnding(fake.screen, "s", onePlan()), /showed "refused"/);
+});
+
+it("an outcome with no request and answer observed from the page is not proven, and is never mapped to 200", async () => {
+  OBSERVED_WAIT.ms = 0;
+  try {
+    const none = fakeScreen({ rows: ["a"], buttons: ["pdpp-grants-end-app"], after: "pdpp-end-grants-complete", reply: null });
+    await assert.rejects(() => pressEnding(none.screen, "s", onePlan()), /no request to \/api\/pdpp-grants\/end with an answer was observed.*not proof/su);
+  } finally {
+    OBSERVED_WAIT.ms = 5_000;
+  }
+});
+
+it("an outcome the page's own answer contradicts is a finding, and the status returned is the observed one", async () => {
+  const refused = fakeScreen({ rows: ["a"], buttons: ["pdpp-grants-end-app"], after: "pdpp-end-grants-complete", reply: 409 });
+  await assert.rejects(() => pressEnding(refused.screen, "s", onePlan()), /showed "complete".*answered 409/su);
+  const pending = fakeScreen({ rows: ["a"], buttons: ["pdpp-grants-end-app"], after: "pdpp-end-grants-pending", reply: 200 });
+  await assert.rejects(() => pressEnding(pending.screen, "s", onePlan()), /showed "pending".*answered 200/su);
+  const good = fakeScreen({ rows: ["a"], buttons: ["pdpp-grants-end-app"], after: "pdpp-end-grants-pending" });
+  const got = await pressEnding(good.screen, "s", onePlan());
+  assert.equal(got?.status, 202);
+  assert.equal(got?.sent?.status, 202);
+});
+
+it("a locked row must show the value the server locked, a row listed twice and a lock the server does not have are findings", async () => {
+  const lockedPlan = pressPlan({ a: grant("a", "end", { locked: "delete" }) }, {}, { kind: "app", clientId: "app" });
+  const marker = fakeScreen({ rows: ["a"], buttons: ["pdpp-grants-end-app"], after: "pdpp-end-grants-complete", locked: { a: "none" } });
+  await assert.rejects(() => pressEnding(marker.screen, "s", lockedPlan), /does not show "delete" chosen/);
+  const keepChosen = fakeScreen({ rows: ["a"], buttons: ["pdpp-grants-end-app"], after: "pdpp-end-grants-complete", locked: { a: "keep" } });
+  await assert.rejects(() => pressEnding(keepChosen.screen, "s", lockedPlan), /does not show "delete" chosen/);
+  const right = fakeScreen({ rows: ["a"], buttons: ["pdpp-grants-end-app"], after: "pdpp-end-grants-complete", locked: { a: "delete" } });
+  assert.equal((await pressEnding(right.screen, "s", lockedPlan))?.status, 200);
+  const twice = fakeScreen({ rows: ["a"], buttons: ["pdpp-grants-end-app"], after: "pdpp-end-grants-complete", duplicate: true });
+  await assert.rejects(() => pressEnding(twice.screen, "s", onePlan()), /lists grant a more than once/);
+  const extraLock = fakeScreen({ rows: ["a"], buttons: ["pdpp-grants-end-app"], after: "pdpp-end-grants-complete", locked: { a: "delete" } });
+  await assert.rejects(() => pressEnding(extraLock.screen, "s", onePlan()), /locks grant a where the server's review locks nothing/);
+});
+
+it("grants of two sources are not one screen's action", async () => {
+  const all = [grant("a", "end", { sourceId: "s1" }), grant("b", "end", { sourceId: "s2" })];
+  assert.deepEqual(await plan(["a", "b"], { a: "keep", b: "keep" }, all), { screen: false, why: WHY.wider });
+});
+
+// ── endThroughAccount: the reason that decided, the missing control, the window, the ledger ──
+
+async function inAccount<T>(fake: ReturnType<typeof fakeScreen> | undefined, body: () => Promise<T>): Promise<T> {
+  const before = process.env.PDPP_VANA_ENTRY;
+  const dir = mkdtempSync(join(homedir(), ".tmp", "end-on-screen-"));
+  const pageDir = process.env.PDPP_VANA_PAGE_DIR;
+  process.env.PDPP_VANA_ENTRY = "account";
+  process.env.PDPP_VANA_PAGE_DIR = dir;
+  if (fake) registerOwnerPage(pageShowing(fake));
+  try {
+    return await body();
+  } finally {
+    unregisterOwnerPage(SERVER);
+    if (before === undefined) delete process.env.PDPP_VANA_ENTRY;
+    else process.env.PDPP_VANA_ENTRY = before;
+    if (pageDir === undefined) delete process.env.PDPP_VANA_PAGE_DIR;
+    else process.env.PDPP_VANA_PAGE_DIR = pageDir;
+    ledgerDir = dir;
+  }
+}
+let ledgerDir = "";
+const ledger = (): Record<string, unknown>[] => {
+  const file = join(ledgerDir, "owner-action-paths.jsonl");
+  return existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as Record<string, unknown>) : [];
+};
+
+it("a control the page is built to have, and lacks, is a finding that names it, never the server route", async () => {
+  const fake = fakeScreen({ rows: ["a"], buttons: [], after: "pdpp-end-grants-complete" });
+  await inAccount(fake, async () => {
+    await assert.rejects(() => endThroughAccount(depsFor([grant("a", "end")]), { grantIds: ["a"] }, { a: "keep" }, "test"), /shows none of pdpp-grants-end-app/);
+  });
+  const lines = ledger();
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0]?.path, "screen");
+  assert.match(String(lines[0]?.failed), /shows none of pdpp-grants-end-app/);
+});
+
+it("a refused press leaves a ledger line saying so, with its duration", async () => {
+  const fake = fakeScreen({ rows: ["a"], buttons: ["pdpp-grants-end-app"], after: "pdpp-end-grants-error", reply: 409 });
+  await inAccount(fake, async () => {
+    await assert.rejects(() => endThroughAccount(depsFor([grant("a", "end")]), { grantIds: ["a"] }, { a: "keep" }, "test"), /showed "refused"/);
+  });
+  const [line] = ledger();
+  assert.equal(line?.action, "end-grant");
+  assert.match(String(line?.failed), /refused/);
+  assert.equal(typeof line?.ms, "number");
+});
+
+it("the case's window decides before the absence of a page, and again just before confirm", async () => {
+  await inAccount(undefined, async () => {
+    assert.deepEqual(await endThroughAccount({ ...depsFor([grant("a", "end")]), timed: () => true }, { grantIds: ["a"] }, { a: "keep" }, "test"), { route: WHY.timed });
+    assert.deepEqual(await endThroughAccount(depsFor([grant("a", "end")]), { grantIds: ["a"] }, { a: "keep" }, "test"), { route: WHY.noPage });
+  });
+  // The window opens while the page is being read: the planner's look finds it closed, the guard just before confirm finds it open.
+  let looks = 0;
+  const fake = fakeScreen({ rows: ["a"], buttons: ["pdpp-grants-end-app"], after: "pdpp-end-grants-complete" });
+  await inAccount(fake, async () => {
+    const opening = { ...depsFor([grant("a", "end")]), timed: () => ++looks > 1 };
+    assert.deepEqual(await endThroughAccount(opening, { grantIds: ["a"] }, { a: "keep" }, "test"), { route: WHY.timed });
+  });
+  assert.ok(!fake.clicks.includes(ENDING_SCREEN.confirm), "confirm was not pressed");
+});
+
+it("a grant list that does not answer is an unknown end, which goes to the route with its own label", async () => {
+  const fake = fakeScreen({ rows: ["a"], buttons: ["pdpp-grants-end-app"], after: "pdpp-end-grants-complete" });
+  await inAccount(fake, async () => {
+    const deps = { ...depsFor([grant("a", "end")]), endsSoon: endingSoonReader(async () => ({ status: 503, json: undefined })) };
+    assert.deepEqual(await endThroughAccount(deps, { grantIds: ["a"] }, { a: "keep" }, "test"), { route: WHY.expiryUnknown });
+  });
+  assert.equal(fake.clicks.length, 0);
+});
+
+it("the no-choice observation is not made while the case's window is open", async () => {
+  forgetNoChoiceObservation();
+  const fake = fakeScreen({ rows: ["a"], buttons: ["pdpp-grants-end-app"], after: "pdpp-end-grants-complete", disabledUntilChosen: true });
+  await inAccount(fake, async () => {
+    await observeNoChoice({ ...depsFor([grant("a", "end")]), timed: () => true }, { grantIds: ["a"] });
+  });
+  assert.equal(fake.clicks.length, 0);
+  forgetNoChoiceObservation();
 });

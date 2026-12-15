@@ -3,7 +3,8 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { vanaErasureConfirmation, vanaNarrowing } from "../src/vana-ps-owner-ending.ts";
+import { WHY } from "../src/vana-owner-action-path.ts";
+import { finishNarrowing, vanaErasureConfirmation, vanaNarrowing } from "../src/vana-ps-owner-ending.ts";
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -89,4 +90,20 @@ test("erasure confirmation reads duties and the no-proof statement from the gran
     remoteDeletionUnproven: false,
   });
   assert.equal(await vanaErasureConfirmation(view([]))("g1"), null);
+});
+
+test("the ending after a narrowing carries the reason the screen path decided on, and is not made twice when the screen pressed it", async () => {
+  const calls: string[] = [];
+  const base = {
+    ...routes(() => json({})),
+    end: (id: string, disposition: "keep" | "delete", _by?: string, why?: string) => {
+      calls.push(`end ${id}:${disposition}:${why ?? "no reason given"}`);
+      return Promise.resolve();
+    },
+  };
+  await finishNarrowing({ ...base, narrow: async () => ({ route: WHY.timed }) }, "g1", "keep", "a", true);
+  await finishNarrowing({ ...base, narrow: async () => ({ route: WHY.noControl }) }, "g2", "delete", "a", true);
+  await finishNarrowing({ ...base, narrow: async () => true }, "g3", "keep", "a", true);
+  await finishNarrowing(base, "g4", "keep", "a", false);
+  assert.deepEqual(calls, [`end g1:keep:${WHY.timed}`, `end g2:delete:${WHY.noControl}`, "end g4:keep:no reason given"]);
 });

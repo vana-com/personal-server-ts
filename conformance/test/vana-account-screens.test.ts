@@ -213,4 +213,38 @@ describe("opening the grants list for a source Account does not list yet", () =>
     await openGrantsList(screen, "ynab");
     assert.equal(submits(), 3);
   });
+
+  it("never presses add once the row exists, even when it shows after the first look", async () => {
+    const base = fakeScreen({ "pdpp-grants-add-source": "", "pdpp-grants-list-ynab": "" }, []);
+    let rowCounts = 0;
+    const fills: string[] = [];
+    const screen: ScreenPage = {
+      ...base,
+      fill: async (id) => void fills.push(id),
+      // The row is not there for the first look, but is there at the next look (before any press): no press at all.
+      count: async (id) => (id === "pdpp-grants-source-ynab" ? (++rowCounts > 1 ? 1 : 0) : 0),
+      waitFor: async (id) => id === "pdpp-grants-add-source" || id === "pdpp-grants-list-ynab",
+    };
+    await openGrantsList(screen, "ynab");
+    assert.equal(fills.length, 0);
+    const present = fakeScreen({ "pdpp-grants-source-ynab": "", "pdpp-grants-list-ynab": "", "pdpp-grants-add-source": "" }, []);
+    const pressed: string[] = [];
+    await openGrantsList({ ...present, fill: async (id) => void pressed.push(id), waitFor: async () => true }, "ynab");
+    assert.deepEqual(pressed, [], "a listed source is not added again");
+  });
+
+  it("stops with a finding, and does not go on to the list, when the row has not shown within the limit", async () => {
+    const base = fakeScreen({ "pdpp-grants-add-source": "", "pdpp-grants-list-ynab": "" }, []);
+    const clicks: string[] = [];
+    const screen: ScreenPage = {
+      ...base,
+      click: async (id) => void clicks.push(id),
+      count: async () => 0,
+      waitFor: async (id) => id === "pdpp-grants-add-source",
+    };
+    await assert.rejects(() => openGrantsList(screen, "ynab", 0), /did not list ynab within 0 seconds of adding it/);
+    assert.ok(!clicks.includes("pdpp-grants-show-ynab"), "the list was not opened on a source the screen does not list");
+    const noField: ScreenPage = { ...base, count: async () => 0, waitFor: async () => false };
+    await assert.rejects(() => openGrantsList(noField, "ynab", 0), /showed neither ynab nor a field to add it/);
+  });
 });

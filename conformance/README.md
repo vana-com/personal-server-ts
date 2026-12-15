@@ -92,6 +92,24 @@ writes `DIR/measure.json`. If the commit the run built (`provenance.json`) is no
   `report.md`, `provenance.json`, and `notes.md`, which explains the outcomes. Regenerate them with
   `conformance/run.sh --out DIR` and copy those files from `DIR`.
 
+## Owner endings on Account's screen: what is covered and what is not
+
+In an Account run the owner's endings, narrowings and erasure requests are pressed on Account's screen where it has the
+control, and the ledger `pages/owner-action-paths.jsonl` records for each action whether it went by `screen`, an Account
+route or a server route, with the reason for a route (`src/vana-owner-action-path.ts`, `WHY`). What this does not cover:
+
+- A screen verdict rests on the page's own request to Account's route and the answer it got (never on the dialog's state alone):
+  the outcome element must appear after the press, and its answer (200, 202, 503) must match the observed reply. Nothing else on
+  the server is read back to prove that grants the case did not name were left alone.
+- A case that holds a request or stages a code with an age limit keeps that server's endings on their route while it does so
+  (`src/vana-timed-window.ts`). The window ends on release or first exchange, at the fixture's teardown, or by itself (35 s for a
+  held request, the code's age minus a margin for a staged code). A hold that outlives its limit sends the next ending to the screen.
+- A grant that ends within 180 s (`SCREEN_WINDOW_MS`), or whose end is unknown because the server's grant list did not answer
+  200, stays on the route, with its own reason.
+- For "End access" the missing control is a finding (the page is built to have it). For "End and ask for less" and the two
+  erasure controls it is not: an Account build without them keeps the action on its route, labelled `account-has-no-control`.
+- A screen ending's `ms` includes opening the page. The first page of an Account server start takes about 9 s to compile; a later one about 1 s.
+
 ## Sign the operator's statements
 
 Some requirements only the operator can state. After a run, `conformance/sign-statements.sh --run RUNDIR` lets a named

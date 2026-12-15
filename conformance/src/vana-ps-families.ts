@@ -1897,7 +1897,7 @@ function registeredMainOf(config: VanaFamilyConfig): VanaFamilyConfig {
 function ownerEndingRoutes(config: VanaFamilyConfig, http: Fetch, sessions: SessionSources): OwnerEndingRoutes {
   return {
     baseUrl: config.baseUrl,
-    end: (grantId, disposition, servedBy) => endGrant(config, http, sessions, grantId, disposition, servedBy),
+    end: (grantId, disposition, servedBy, why) => endGrant(config, http, sessions, grantId, disposition, servedBy, false, why),
     narrow: async (grantId, disposition, servedBy) => {
       const serving = servedBy ?? runSources(config, sessions)[0];
       const asOwner = async (path: string) => {
@@ -1905,13 +1905,13 @@ function ownerEndingRoutes(config: VanaFamilyConfig, http: Fetch, sessions: Sess
         return { status: reply.status, json: await reply.json().catch(() => undefined) };
       };
       const pressed = await narrowThroughAccount(
-        { baseUrl: config.baseUrl, sourceId: serving ?? config.sourceId, affected: affectedReader(asOwner), timed: timedWindowOpen, endsSoon: endingSoonReader(asOwner) },
+        { baseUrl: config.baseUrl, sourceId: serving ?? config.sourceId, affected: affectedReader(asOwner), timed: () => timedWindowOpen(config.baseUrl), endsSoon: endingSoonReader(asOwner) },
         grantId,
         disposition,
         "vana-ps-families.narrowFinish"
       );
-      // Nothing was sent: the grant's ending on its route (a ledger line of its own) follows.
-      if ("route" in pressed) return false;
+      // Nothing was sent: the grant's ending on its route (a ledger line of its own, with this reason) follows.
+      if ("route" in pressed) return { route: pressed.route };
       // The route's own answer is a revoked grant; a screen that shows the ending pending or partly saved is not that.
       if (pressed.screen.outcome === "complete") return true;
       throw new ProductAnswer("revokeGrant", {
@@ -1984,7 +1984,7 @@ async function endGrants(
       : await ownerSourceServing(config.baseUrl, http, first, known, (id) => ownerBearer(config, http, id));
   const owner = await ownerBearer(config, http, serving);
   const response = await viaServerRoute(
-    { action: grantIds.length === 1 ? "end-grant" : "end-grants", route: "POST /pdpp/v1/owner/grants/end", site: "vana-ps-families.endGrants", grants: grantIds.length, why: WHY.reply },
+    { action: grantIds.length === 1 ? "end-grant" : "end-grants", route: "POST /pdpp/v1/owner/grants/end", site: "vana-ps-families.endGrants", grants: grantIds.length, why: timedWindowOpen(config.baseUrl) ? WHY.timed : WHY.reply },
     () =>
       http(`${config.baseUrl}/pdpp/v1/owner/grants/end`, {
         method: "POST",
@@ -2003,7 +2003,9 @@ async function endGrant(
   disposition: "keep" | "delete",
   servedBy?: string,
   /** The owner's own ending of a grant, which Account's screen can press; the narrowing and erasure routes end through the server's route. */
-  onScreen = false
+  onScreen = false,
+  /** Why this ending is on the route when the caller already decided that (the narrowing's screen path did); the default is that the kit has not converted it. */
+  decided: OwnerActionWhy = WHY.notConverted
 ) {
   let answered = 0;
   let answeredBody: unknown;
@@ -2011,14 +2013,14 @@ async function endGrant(
   // A review the owner route already served for this grant names the source; otherwise the product answers a grant
   // outside a token's source 404, so the source is found with a read first (vana-fan-f34.ts).
   const serving = servedBy ?? (await ownerSourceServing(config.baseUrl, http, grantId, known, (id) => ownerBearer(config, http, id)));
-  let why: OwnerActionWhy = WHY.notConverted;
+  let why: OwnerActionWhy = decided;
   if (onScreen) {
     const asOwner = async (path: string) => {
       const reply = await http(`${config.baseUrl}${path}`, { headers: { authorization: `Bearer ${await ownerBearer(config, http, serving)}` } });
       return { status: reply.status, json: await reply.json().catch(() => undefined) };
     };
     const pressed = await endThroughAccount(
-      { baseUrl: config.baseUrl, sourceId: serving ?? config.sourceId, affected: affectedReader(asOwner), timed: timedWindowOpen, endsSoon: endingSoonReader(asOwner) },
+      { baseUrl: config.baseUrl, sourceId: serving ?? config.sourceId, affected: affectedReader(asOwner), timed: () => timedWindowOpen(config.baseUrl), endsSoon: endingSoonReader(asOwner) },
       { grantIds: [grantId] },
       { [grantId]: disposition },
       "vana-ps-families.endGrant"

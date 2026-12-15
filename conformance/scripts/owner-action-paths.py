@@ -52,7 +52,7 @@ for d in shards:
         if not line.strip():
             continue
         e = json.loads(line)
-        key = (e.get('action'), e.get('path'), e.get('why') or '', e.get('grantState') or '', e.get('site') or '')
+        key = (e.get('action'), 'screen-failed' if e.get('failed') else e.get('path'), e.get('why') or '', e.get('grantState') or '', e.get('site') or '')
         k = e.get('finishedCases')
         if k is None or k >= len(cases):
             untied[key] += 1

@@ -16,6 +16,7 @@ import { ProductAnswer, stop } from "@pdpp/conformance-suite";
 import { compareNarrowing, narrowingOnAccount } from "./vana-account-owner-controls.ts";
 import { erasureOnAccount, instantOf } from "./vana-account-owner-screens.ts";
 import { inAccountEntry } from "./vana-account-routes.ts";
+import type { OwnerActionWhy } from "./vana-owner-action-path.ts";
 
 type Json = Record<string, unknown>;
 const object = (value: unknown): Json =>
@@ -26,9 +27,10 @@ const strings = (value: unknown): string[] =>
 /** What the owner's ending routes need from the kit's wiring: the server, an owner token per source, and the ending itself. */
 export interface OwnerEndingRoutes {
   readonly baseUrl: string;
-  readonly end: (grantId: string, disposition: "keep" | "delete", servedBy?: string) => Promise<void>;
-  /** Narrow the grant on Account's screen; false (nothing sent) when no Account screen is in front of the server. */
-  readonly narrow?: (grantId: string, disposition: "keep" | "delete", servedBy?: string) => Promise<boolean>;
+  /** End the grant on the server's route; `why` is the reason it is not on the screen, for the ledger line. */
+  readonly end: (grantId: string, disposition: "keep" | "delete", servedBy?: string, why?: OwnerActionWhy) => Promise<void>;
+  /** Narrow the grant on Account's screen: true when it was pressed there, otherwise the reason nothing was sent (the ending then goes on its route with that reason). */
+  readonly narrow?: (grantId: string, disposition: "keep" | "delete", servedBy?: string) => Promise<true | { readonly route: OwnerActionWhy }>;
   readonly http: typeof fetch;
   /** The owner's bearer for one source; the server scopes an owner token to one source. */
   readonly ownerFor: (sourceId: string) => Promise<string>;
@@ -94,13 +96,20 @@ export function vanaNarrowing(routes: OwnerEndingRoutes) {
           ? entry.preselected
           : null) as "keep" | "delete" | null,
       // The ending uses the token of the source whose owner route served this grant's review (a 200 on this read).
-      finish: async (disposition: "keep" | "delete") => {
-        // Account entry: the owner presses "End and ask for less" the dialog just read, when the screen has it.
-        if (onScreen && routes.narrow && (await routes.narrow(grantId, disposition, answer.source))) return;
-        await routes.end(grantId, disposition, answer.source);
-      },
+      finish: (disposition: "keep" | "delete") => finishNarrowing(routes, grantId, disposition, answer.source, onScreen !== undefined),
     };
   };
+}
+
+/**
+ * The ending after a narrowing review: the owner presses "End and ask for less" the dialog just read when the screen path
+ * takes it (Account entry); otherwise the ending goes on its route, and the route's ledger line carries the reason the
+ * screen path decided on, unchanged.
+ */
+export async function finishNarrowing(routes: OwnerEndingRoutes, grantId: string, disposition: "keep" | "delete", source: string, reviewedOnScreen: boolean): Promise<void> {
+  const pressed = reviewedOnScreen && routes.narrow ? await routes.narrow(grantId, disposition, source) : undefined;
+  if (pressed === true) return;
+  await routes.end(grantId, disposition, source, pressed?.route);
 }
 
 /**

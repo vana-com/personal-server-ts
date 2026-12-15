@@ -4,8 +4,11 @@
 // Account's narrowing and erasure controls: what the kit presses and reads, and which asks stay on a route.
 
 import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { it } from "node:test";
-import { endingSoonReader, type AffectedGrant, type AffectedReader } from "../src/vana-account-end-on-screen.ts";
+import { endingSoonReader, OBSERVED_WAIT, type AffectedGrant, type AffectedReader } from "../src/vana-account-end-on-screen.ts";
 import { compareNarrowing, CONTROL, eraseThroughAccount, narrowThroughAccount, pressErasure, pressNarrowing, readNarrowing } from "../src/vana-account-owner-controls.ts";
 import { registerOwnerPage, unregisterOwnerPage } from "../src/vana-account-routes.ts";
 import { WHY } from "../src/vana-owner-action-path.ts";
@@ -28,10 +31,16 @@ interface Fake {
   readonly keepLines?: readonly string[];
   readonly deleteLines?: readonly string[];
   readonly preChosen?: boolean;
+  /** The grants the open dialog lists (default: the one grant the control was pressed for). */
+  readonly rows?: readonly string[];
+  readonly grant?: string;
+  /** The status the page's own request was answered with (default: the one the outcome stands for); null: no request observed. */
+  readonly reply?: number | null;
 }
 function fakeScreen(options: Fake) {
   const clicks: string[] = [];
-  const present = new Set<string>(["pdpp-grants-show-s", ...options.buttons]);
+  const present = new Set<string>(["pdpp-grants-show-s", "pdpp-grants-source-s", "pdpp-grants-add-source", ...options.buttons]);
+  let confirmed = false;
   const chosen = new Set<string>();
   let opened = "";
   const modeOf = () => (options.mode !== "auto" ? options.mode : opened.startsWith("pdpp-grant-advance-") ? "advance" : opened.startsWith("pdpp-grant-erase-") ? "erasure" : opened.startsWith("pdpp-grant-narrow-") ? "narrowing" : options.mode);
@@ -48,7 +57,10 @@ function fakeScreen(options: Fake) {
       }
       if (id === CONTROL.id.narrowContinue) present.add("pdpp-end-grants-list");
       if (id.startsWith("disposition-")) chosen.add(id);
-      if (id === "pdpp-end-grants-confirm" && options.after) present.add(options.after);
+      if (id === "pdpp-end-grants-confirm" && options.after) {
+        present.add(options.after);
+        confirmed = true;
+      }
       if (id === "pdpp-end-grants-confirm" && options.after === "pdpp-end-grants-complete") {
         present.add(CONTROL.id.narrowDone);
         present.add(CONTROL.id.narrowNext);
@@ -57,7 +69,12 @@ function fakeScreen(options: Fake) {
     count: async (id) => (present.has(id) ? 1 : 0),
     fill: async () => undefined,
     lines: async (id) => (id.startsWith("pdpp-erase-statements-") ? (options.statements ?? null) : id.startsWith("disposition-keep-statements") ? (options.keepLines ?? ["keep it"]) : id.startsWith("disposition-delete-statements") ? (options.deleteLines ?? ["delete it"]) : null),
-    prefixed: async () => [],
+    prefixed: async (prefix) => (prefix === "pdpp-end-grant-" && present.has("pdpp-end-grants-dialog") ? (options.rows ?? [options.grant ?? opened.split("-").slice(3).join("-")]).map((id) => ({ id: `${prefix}${id}`, text: "" })) : []),
+    observed: async () => {
+      if (!confirmed || options.reply === null) return null;
+      const status = options.reply ?? (options.after === "pdpp-end-grants-pending" ? 202 : options.after === "pdpp-end-grants-partial" ? 503 : options.after === "pdpp-end-grants-complete" ? 200 : 409);
+      return { method: "POST", url: "http://account.test/api/pdpp-grants/end", requestBody: "{}", status, headers: {}, body: "{}" };
+    },
     text: async (id) => (id === "pdpp-narrow-explain" ? "Account ends this access." : id === "pdpp-narrow-notice" ? "No access until it asks." : id.startsWith("pdpp-erase-notice-") ? (options.noNotice ? null : "Only asks.") : id === "pdpp-end-grants-dialog" ? "dialog" : null),
     waitFor: async (id) => present.has(id) || id === "pdpp-grants-list-s",
   };
@@ -112,8 +129,12 @@ it("pressErasure checks the statements against the server's, needs confirm enabl
 it("erase and narrow press their controls on the page, and every other ask stays on a labelled route", async () => {
   const before = process.env.PDPP_VANA_ENTRY;
   process.env.PDPP_VANA_ENTRY = "account";
-  const fake = fakeScreen({ buttons: [CONTROL.id.erase("old"), CONTROL.id.advance("act"), CONTROL.id.narrow("act")], mode: "auto", after: "pdpp-end-grants-complete", statements: ["The app deletes it."] });
-  registerOwnerPage({ personalServerOrigin: SERVER, readScreen: async (_path: string, read: (screen: ScreenPage) => Promise<unknown>) => await read(fake.screen) } as unknown as OwnerPage);
+  // Each ask opens a fresh page, as the kit's own does.
+  registerOwnerPage({
+    personalServerOrigin: SERVER,
+    readScreen: async (_path: string, read: (screen: ScreenPage) => Promise<unknown>) =>
+      await read(fakeScreen({ buttons: [CONTROL.id.erase("old"), CONTROL.id.advance("act"), CONTROL.id.narrow("act")], mode: "auto", after: "pdpp-end-grants-complete", statements: ["The app deletes it."] }).screen),
+  } as unknown as OwnerPage);
   const deps = { baseUrl: SERVER, sourceId: "s", affected: review([grant("old", "record"), grant("act", "end")]), timed: () => false };
   try {
     const ended = await eraseThroughAccount(deps, "old", "now", "t");
@@ -138,16 +159,17 @@ it("erase and narrow press their controls on the page, and every other ask stays
 it("a grant that ends by itself within what the screen takes stays on its route (labelled timed), and a long one does not", async () => {
   const now = Date.UTC(2026, 11, 15, 2, 0, 0);
   const soon = endingSoonReader(async () => ({ status: 200, json: { grants: [{ grant_id: "short", expires_at: new Date(now + 10_000).toISOString() }, { grant_id: "long", expires_at: new Date(now + 3_600_000).toISOString() }, { grant_id: "none" }] } }), () => now);
-  assert.equal(await soon(["short"]), true);
-  assert.equal(await soon(["long", "none"]), false);
-  assert.equal(await soon(["long", "short"]), true);
-  assert.equal(await endingSoonReader(async () => ({ status: 503, json: undefined }), () => now)(["short"]), false);
+  assert.equal(await soon(["short"]), WHY.timed);
+  assert.equal(await soon(["long", "none"]), null);
+  assert.equal(await soon(["long", "short"]), WHY.timed);
+  // A grant list that does not answer says nothing about when the grants end: unknown, with its own label, never "press the screen".
+  assert.equal(await endingSoonReader(async () => ({ status: 503, json: undefined }), () => now)(["short"]), WHY.expiryUnknown);
   const before = process.env.PDPP_VANA_ENTRY;
   process.env.PDPP_VANA_ENTRY = "account";
   const fake = fakeScreen({ buttons: [CONTROL.id.advance("act")], mode: "auto", after: "pdpp-end-grants-complete", statements: ["The app deletes it."] });
   registerOwnerPage({ personalServerOrigin: SERVER, readScreen: async (_path: string, read: (screen: ScreenPage) => Promise<unknown>) => await read(fake.screen) } as unknown as OwnerPage);
   try {
-    const deps = { baseUrl: SERVER, sourceId: "s", affected: review([grant("act", "end")]), timed: () => false, endsSoon: async () => true };
+    const deps = { baseUrl: SERVER, sourceId: "s", affected: review([grant("act", "end")]), timed: () => false, endsSoon: async () => WHY.timed };
     assert.deepEqual(await eraseThroughAccount(deps, "act", "at-end", "t"), { route: WHY.timed, grantState: "active" });
     assert.deepEqual(await narrowThroughAccount(deps, "act", "keep", "t"), { route: WHY.timed });
     assert.equal(fake.clicks.length, 0, "nothing was pressed");
@@ -156,4 +178,88 @@ it("a grant that ends by itself within what the screen takes stays on its route 
     if (before === undefined) delete process.env.PDPP_VANA_ENTRY;
     else process.env.PDPP_VANA_ENTRY = before;
   }
+});
+
+// ── The ledger line of a narrowing or erasure, the window before the press, the dialog's rows, and the observed answer ──
+
+const withLedger = async (fake: () => ReturnType<typeof fakeScreen>, body: () => Promise<void>): Promise<Record<string, unknown>[]> => {
+  const dir = mkdtempSync(join(homedir(), ".tmp", "owner-controls-"));
+  const before = { entry: process.env.PDPP_VANA_ENTRY, dir: process.env.PDPP_VANA_PAGE_DIR };
+  process.env.PDPP_VANA_ENTRY = "account";
+  process.env.PDPP_VANA_PAGE_DIR = dir;
+  registerOwnerPage({ personalServerOrigin: SERVER, readScreen: async (_path: string, read: (screen: ScreenPage) => Promise<unknown>) => await read(fake().screen) } as unknown as OwnerPage);
+  try {
+    await body();
+  } finally {
+    unregisterOwnerPage(SERVER);
+    if (before.entry === undefined) delete process.env.PDPP_VANA_ENTRY;
+    else process.env.PDPP_VANA_ENTRY = before.entry;
+    if (before.dir === undefined) delete process.env.PDPP_VANA_PAGE_DIR;
+    else process.env.PDPP_VANA_PAGE_DIR = before.dir;
+  }
+  const file = join(dir, "owner-action-paths.jsonl");
+  return existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as Record<string, unknown>) : [];
+};
+const deps = (extra: Record<string, unknown> = {}) => ({ baseUrl: SERVER, sourceId: "s", affected: review([grant("act", "end"), grant("old", "record")]), timed: () => false, ...extra });
+
+it("a narrowing and a deletion write their duration, and a refused one writes a line that says so", async () => {
+  const done = await withLedger(() => fakeScreen({ buttons: [CONTROL.id.narrow("act"), CONTROL.id.advance("act")], mode: "auto", after: "pdpp-end-grants-complete", statements: ["The app deletes it."] }), async () => {
+    assert.ok("screen" in (await narrowThroughAccount(deps(), "act", "keep", "t")));
+    assert.ok("screen" in (await eraseThroughAccount(deps(), "act", "at-end", "t")));
+  });
+  assert.deepEqual(done.map((line) => [line.action, line.path, typeof line.ms, line.failed]), [["narrow", "screen", "number", undefined], ["erase", "screen", "number", undefined]]);
+  const refused = await withLedger(() => fakeScreen({ buttons: [CONTROL.id.narrow("act")], mode: "auto", after: "pdpp-end-grants-error", reply: 409 }), async () => {
+    await assert.rejects(() => narrowThroughAccount(deps(), "act", "keep", "t"), /showed "refused"/);
+  });
+  assert.equal(refused.length, 1);
+  assert.match(String(refused[0]?.failed), /refused/);
+  assert.equal(refused[0]?.path, "screen");
+});
+
+it("a missing control keeps the route with the label no-control, and the attempt is on the ledger", async () => {
+  const lines = await withLedger(() => fakeScreen({ buttons: [], mode: "auto", after: "pdpp-end-grants-complete" }), async () => {
+    assert.deepEqual(await narrowThroughAccount(deps(), "act", "keep", "t"), { route: WHY.noControl });
+  });
+  assert.match(String(lines[0]?.failed), /shows no pdpp-grant-narrow-act/);
+});
+
+it("the case's window decides before the absence of a page, and a window that opens before confirm keeps the press unsent", async () => {
+  const before = process.env.PDPP_VANA_ENTRY;
+  process.env.PDPP_VANA_ENTRY = "account";
+  try {
+    assert.deepEqual(await narrowThroughAccount(deps({ timed: () => true }), "act", "keep", "t"), { route: WHY.timed });
+    assert.deepEqual(await eraseThroughAccount(deps({ timed: () => true }), "act", "at-end", "t"), { route: WHY.timed });
+    assert.deepEqual(await narrowThroughAccount(deps(), "act", "keep", "t"), { route: WHY.noPage });
+  } finally {
+    if (before === undefined) delete process.env.PDPP_VANA_ENTRY;
+    else process.env.PDPP_VANA_ENTRY = before;
+  }
+  let looks = 0;
+  let screen: ReturnType<typeof fakeScreen> | undefined;
+  await withLedger(() => (screen = fakeScreen({ buttons: [CONTROL.id.narrow("act")], mode: "auto", after: "pdpp-end-grants-complete" })), async () => {
+    assert.deepEqual(await narrowThroughAccount(deps({ timed: () => ++looks > 1 }), "act", "keep", "t"), { route: WHY.timed });
+  });
+  assert.ok(!screen?.clicks.includes("pdpp-end-grants-confirm"));
+});
+
+it("a dialog that lists another grant is a finding, and an unknown end goes to the route with its own label", async () => {
+  await withLedger(() => fakeScreen({ buttons: [CONTROL.id.narrow("act")], mode: "auto", after: "pdpp-end-grants-complete", rows: ["act", "other"] }), async () => {
+    await assert.rejects(() => narrowThroughAccount(deps(), "act", "keep", "t"), /lists act, other where only grant act was asked for/);
+  });
+  const shown = await withLedger(() => fakeScreen({ buttons: [CONTROL.id.advance("act")], mode: "auto", after: "pdpp-end-grants-complete", statements: ["The app deletes it."] }), async () => {
+    const unknown = deps({ endsSoon: endingSoonReader(async () => ({ status: 503, json: undefined })) });
+    assert.deepEqual(await eraseThroughAccount(unknown, "act", "at-end", "t"), { route: WHY.expiryUnknown, grantState: "active" });
+  });
+  assert.deepEqual(shown, []);
+});
+
+it("an answer the page's own request contradicts is a finding for narrowing and deletion too", async () => {
+  await withLedger(() => fakeScreen({ buttons: [CONTROL.id.erase("old")], mode: "auto", after: "pdpp-end-grants-complete", statements: ["The app deletes it."], reply: null }), async () => {
+    OBSERVED_WAIT.ms = 0;
+    try {
+      await assert.rejects(() => eraseThroughAccount(deps(), "old", "now", "t"), /no request to \/api\/pdpp-grants\/erasure with an answer was observed/);
+    } finally {
+      OBSERVED_WAIT.ms = 5_000;
+    }
+  });
 });

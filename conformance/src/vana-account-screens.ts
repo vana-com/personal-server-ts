@@ -112,19 +112,26 @@ export function compareDecommissionScreen(page: DecommissionPage, served: unknow
 const REVIEW = (source: string) => `pdpp-decommission-review-${source}`;
 const GRANT_PREFIX = "pdpp-decommission-grant-";
 
-/** Open the owner's grants for one source on Account's "Apps with access to your data" screen (adding the source if it is not listed). */
-export async function openGrantsList(screen: ScreenPage, sourceId: string): Promise<void> {
+/**
+ * Open the owner's grants for one source on Account's "Apps with access to your data" screen (adding the source if it is not
+ * listed). Account renders the configured sources and the add-source field in the same first page, so the field showing means
+ * the list is complete: a source not in it is added at once, and not waited for. A press before the page's script has taken
+ * over is lost, so the add is repeated, but never while the row exists; a row that has not shown after `limitMs` is a finding.
+ */
+export async function openGrantsList(screen: ScreenPage, sourceId: string, limitMs = 30_000): Promise<void> {
   const row = `pdpp-grants-source-${sourceId}`;
-  // Account renders the configured sources and the add-source field in the same first page, so the field showing means the
-  // list is complete: a source not in it is added at once, and not waited for.
-  await screen.waitFor("pdpp-grants-add-source", 30_000);
+  const field = await screen.waitFor("pdpp-grants-add-source", limitMs);
   if ((await screen.count(row)) === 0) {
-    // A press before the page's script has taken over is lost, so the add is repeated until the row shows.
-    const deadline = Date.now() + 30_000;
-    do {
+    if (!field) throw stop.control("account-screen.grants", `Account's grants screen showed neither ${sourceId} nor a field to add it`);
+    const deadline = Date.now() + limitMs;
+    for (;;) {
+      // biome-ignore lint/performance/noAwaitInLoops: each press is made only after the row was counted again
+      if ((await screen.count(row)) > 0) break;
       await screen.fill("pdpp-grants-add-source", sourceId);
       await screen.click("pdpp-grants-add-source-submit");
-    } while (!(await screen.waitFor(row, 2_000)) && Date.now() < deadline);
+      if (await screen.waitFor(row, 2_000)) break;
+      if (Date.now() >= deadline) throw stop.control("account-screen.grants", `Account's grants screen did not list ${sourceId} within ${Math.round(limitMs / 1000)} seconds of adding it`);
+    }
   }
   await screen.click(`pdpp-grants-show-${sourceId}`);
   if (!(await screen.waitFor(`pdpp-grants-list-${sourceId}`, 60_000))) throw stop.control("account-screen.grants", `Account's grants screen for ${sourceId} did not list the owner's grants`);

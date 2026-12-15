@@ -260,16 +260,16 @@ test("a staged code keeps the owner's actions on their route until it is exchang
     await scripted(approvalAnswers("g-3"), async () => {
       const staged = await stageAuthorizationCode(deps(() => Promise.resolve("owner")))();
       assert.ok(staged);
-      assert.equal(timedWindowOpen(), true, "the code is waiting");
+      assert.equal(timedWindowOpen("http://127.0.0.1:1"), true, "the code is waiting");
       await staged.attempt();
-      assert.equal(timedWindowOpen(), false, "the exchange closes the window");
+      assert.equal(timedWindowOpen("http://127.0.0.1:1"), false, "the exchange closes the window");
     });
     await scripted(approvalAnswers("g-4"), async () => {
       const staged = await stageAuthorizationCode(deps(() => Promise.resolve("owner")))();
       assert.ok(staged);
-      assert.equal(timedWindowOpen(), true);
+      assert.equal(timedWindowOpen("http://127.0.0.1:1"), true);
       Date.now = () => realNow() + 50_000;
-      assert.equal(timedWindowOpen(), false, "a code past the age the kit will exchange it at holds nothing");
+      assert.equal(timedWindowOpen("http://127.0.0.1:1"), false, "a code past the age the kit will exchange it at holds nothing");
     });
   } finally {
     Date.now = realNow;

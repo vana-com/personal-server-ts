@@ -47,6 +47,18 @@ export const ENDING_SCREEN = {
 
 export type ScreenOutcome = "complete" | "pending" | "partial" | "refused" | "unconfirmed";
 
+/**
+ * Thrown, before anything is sent, when the case's own window opened between the kit's check and the press of confirm: the
+ * ending goes on its route with this reason instead.
+ */
+export class RouteInstead extends Error {
+  readonly why: OwnerActionWhy;
+  constructor(why: OwnerActionWhy) {
+    super(`the ending goes on its route: ${why}`);
+    this.why = why;
+  }
+}
+
 /** What the owner's own review lists for one grant of an ending. */
 export interface AffectedGrant {
   readonly grantId: string;
@@ -128,6 +140,9 @@ export async function planEnding(input: {
   if (named === null || named.length === 0) return route(WHY.unlisted);
   const clients = new Set(named.map((grant) => grant.clientId));
   if (clients.size !== 1) return route(WHY.wider);
+  // One list on the screen belongs to one source: grants of two sources are not one screen's action.
+  const sources = new Set(named.map((grant) => grant.sourceId).filter((id) => id !== ""));
+  if (sources.size > 1) return route(WHY.wider);
   const [clientId] = [...clients] as [string];
   const given: Choices = input.assume === undefined ? input.choices : Object.fromEntries(named.map((grant) => [grant.grantId, input.assume as string]));
   const sent = Object.keys(given);
@@ -201,13 +216,7 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 
 /** The button the plan's control names, when the screen shows one. */
 async function controlButton(screen: ScreenPage, control: ScreenControl): Promise<string | null> {
-  const candidates =
-    control.kind === "app"
-      ? [SCREEN.id.clientEnd(control.clientId)]
-      : control.kind === "ended-grant"
-        ? [SCREEN.id.grantChoose(control.grantId), SCREEN.id.grantEnd(control.grantId)]
-        : [SCREEN.id.grantEnd(control.grantId)];
-  for (const id of candidates) if ((await screen.count(id)) > 0) return id;
+  for (const id of controlIds(control)) if ((await screen.count(id)) > 0) return id;
   return null;
 }
 
@@ -223,11 +232,12 @@ async function openChoice(screen: ScreenPage, sourceId: string, control: ScreenC
   return true;
 }
 
-/** The grants the open choice lists, each as the screen shows it. */
+/** The grants the open choice lists, each as the screen shows it. A grant listed twice is a finding: a map would hide it. */
 async function shownRows(screen: ScreenPage): Promise<Map<string, Pick<EndDialogRow, "locked" | "keepChecked" | "deleteChecked">>> {
   const rows = new Map<string, Pick<EndDialogRow, "locked" | "keepChecked" | "deleteChecked">>();
   for (const { id } of await screen.prefixed(SCREEN.id.grantPrefix)) {
     const grantId = id.slice(SCREEN.id.grantPrefix.length);
+    if (rows.has(grantId)) throw stop.control("account-screen.end-access", `Account's end-access choice lists grant ${grantId} more than once`);
     rows.set(grantId, {
       locked: (await screen.count(SCREEN.id.locked(grantId))) > 0,
       keepChecked: await screen.checked(SCREEN.id.option("keep", grantId)),
@@ -237,8 +247,17 @@ async function shownRows(screen: ScreenPage): Promise<Map<string, Pick<EndDialog
   return rows;
 }
 
+/** The test ids a plan's control may be pressed through. */
+export function controlIds(control: ScreenControl): readonly string[] {
+  return control.kind === "app"
+    ? [SCREEN.id.clientEnd(control.clientId)]
+    : control.kind === "ended-grant"
+      ? [SCREEN.id.grantChoose(control.grantId), SCREEN.id.grantEnd(control.grantId)]
+      : [SCREEN.id.grantEnd(control.grantId)];
+}
+
 /** The kit's pressing of the plan on a screen. Returns null, having changed nothing, when the screen has no such control. */
-export async function pressEnding(screen: ScreenPage, sourceId: string, plan: Extract<EndingPlan, { screen: true }>): Promise<ScreenEnding | null> {
+export async function pressEnding(screen: ScreenPage, sourceId: string, plan: Extract<EndingPlan, { screen: true }>, guard?: () => boolean): Promise<ScreenEnding | null> {
   if (!(await openChoice(screen, sourceId, plan.control))) return null;
   const shown = await shownRows(screen);
   const expected = [...plan.rows.keys()].sort();
@@ -250,8 +269,13 @@ export async function pressEnding(screen: ScreenPage, sourceId: string, plan: Ex
     const shownRow = shown.get(grantId);
     if (row.locked !== null) {
       if (!shownRow?.locked) throw stop.control("account-screen.end-access", `Account's end-access choice does not show the choice the server locked for ${grantId}`);
+      // The locked row must show the value the server locked, not only a marker that a choice is locked.
+      if ((row.locked === "delete" ? shownRow.deleteChecked : shownRow.keepChecked) !== true) {
+        throw stop.control("account-screen.end-access", `Account's end-access choice locks grant ${grantId} but does not show "${row.locked}" chosen, the value the server locked`);
+      }
       continue;
     }
+    if (shownRow?.locked) throw stop.control("account-screen.end-access", `Account's end-access choice locks grant ${grantId} where the server's review locks nothing`);
     const choice = plan.choices[grantId] as "keep" | "delete";
     await screen.click(SCREEN.id.option(choice, grantId));
     if ((await screen.checked(SCREEN.id.option(choice, grantId))) !== true) {
@@ -261,7 +285,7 @@ export async function pressEnding(screen: ScreenPage, sourceId: string, plan: Ex
   if ((await screen.attr(ENDING_SCREEN.confirm, "disabled")) !== null) {
     throw stop.control("account-screen.end-access", "Account's end-access choice kept its confirm control disabled with a choice made for every grant");
   }
-  return await confirmAndRead(screen);
+  return await confirmAndRead(screen, ACCOUNT_ENDING_PATH, guard);
 }
 
 /**
@@ -269,15 +293,24 @@ export async function pressEnding(screen: ScreenPage, sourceId: string, plan: Ex
  * before and after, and the request the page sent to Account with Account's answer. A refusal, an unconfirmed answer or no
  * answer in time is a finding naming what the screen showed; it never falls back to the route.
  */
-export async function confirmAndRead(screen: ScreenPage, path: string = ACCOUNT_ENDING_PATH): Promise<ScreenEnding> {
+export async function confirmAndRead(screen: ScreenPage, path: string = ACCOUNT_ENDING_PATH, guard?: () => boolean): Promise<ScreenEnding> {
   const before = (await screen.text(SCREEN.id.dialog)) ?? "";
+  // An outcome element that is already on the page before the press (left from an earlier ending, or rendered hidden) is not
+  // this press's outcome: only an element that appears after the press counts.
+  const already = new Set<string>();
+  for (const [id] of ENDING_SCREEN.outcome) {
+    // biome-ignore lint/performance/noAwaitInLoops: one element at a time
+    if ((await screen.count(id)) > 0) already.add(id);
+  }
+  // The case's window may have opened while the page was being read: nothing has been sent, so the route takes it.
+  if (guard?.()) throw new RouteInstead(WHY.timed);
   await screen.click(ENDING_SCREEN.confirm);
   const deadline = Date.now() + ENDING_SCREEN.answerMs;
   let outcome: ScreenOutcome | undefined;
   while (outcome === undefined && Date.now() < deadline) {
     for (const [id, kind] of ENDING_SCREEN.outcome) {
       // biome-ignore lint/performance/noAwaitInLoops: one element at a time, until one of the states is on the page
-      if ((await screen.count(id)) > 0) {
+      if (!already.has(id) && (await screen.count(id)) > 0) {
         outcome = kind;
         break;
       }
@@ -287,11 +320,31 @@ export async function confirmAndRead(screen: ScreenPage, path: string = ACCOUNT_
   const after = (await screen.text(SCREEN.id.dialog)) ?? "";
   const text = `Before confirm:\n${before}\nAfter confirm:\n${after}`;
   if (outcome === undefined) throw stop.control("account-screen.end-access", "Account's end-access choice showed no outcome after confirm was pressed");
+  // The product's own answer to this press: the request the page sent and the reply it got. The screen's state is not a reply.
+  const sent = await observedReply(screen, path);
   if (outcome === "refused" || outcome === "unconfirmed") {
-    throw stop.control("account-screen.end-access", `Account's end-access choice showed "${outcome}" after confirm was pressed with a choice made: ${after}`);
+    throw stop.control("account-screen.end-access", `Account's end-access choice showed "${outcome}" after confirm was pressed with a choice made${sent ? ` (the page's request was answered ${sent.status})` : ""}: ${after}`);
   }
-  const sent = (await screen.observed?.(path)) ?? null;
-  return { outcome, status: STATUS[outcome], acknowledged: outcome === "complete", text, sent };
+  if (sent === null) {
+    throw stop.control("account-screen.end-access", `Account's end-access choice showed "${outcome}", but no request to ${path} with an answer was observed from the page after confirm was pressed, so the screen's state is not proof of the product's answer`);
+  }
+  if (sent.status !== STATUS[outcome]) {
+    throw stop.control("account-screen.end-access", `Account's end-access choice showed "${outcome}" (an answer of ${STATUS[outcome]}), but the page's request to ${path} was answered ${sent.status}`);
+  }
+  return { outcome, status: sent.status, acknowledged: outcome === "complete", text, sent };
+}
+
+/** How long the kit waits, after the screen's state shows, for the page's own request and its answer to be on record (a test sets it to 0). */
+export const OBSERVED_WAIT = { ms: 5_000 };
+
+/** The page's request to `path` and the answer it got, once there is one; null when none shows within `OBSERVED_WAIT`. */
+async function observedReply(screen: ScreenPage, path: string): Promise<ObservedExchange | null> {
+  const deadline = Date.now() + OBSERVED_WAIT.ms;
+  for (;;) {
+    const sent = (await screen.observed?.(path)) ?? null;
+    if (sent !== null || Date.now() >= deadline) return sent;
+    await sleep(100);
+  }
 }
 
 /** What a case's ending needs from the process: the page, the review reader and the armed-fault test. */
@@ -302,22 +355,27 @@ export interface EndingDeps {
   readonly timed: () => boolean;
   /** The artifact name the screen's text and picture are kept under. */
   readonly artifact?: string;
-  /** True when any of these grants ends within what pressing the screen takes (see `endingSoonReader`). Absent: not asked. */
-  readonly endsSoon?: (grantIds: readonly string[]) => Promise<boolean>;
+  /** The reason to stay on the route when any of these grants ends within what pressing the screen takes, or when that is unknown (see `endingSoonReader`); null otherwise. Absent: not asked. */
+  readonly endsSoon?: (grantIds: readonly string[]) => Promise<OwnerActionWhy | null>;
 }
 
 /** How long opening Account's page and pressing a control takes at most; a grant that ends sooner is ended on its route. */
 export const SCREEN_WINDOW_MS = 180_000;
 
-/** Whether a grant ends (its own expiry) within the screen's window, from the owner's grant list (GET /pdpp/v1/grants, each grant's `expires_at`). */
-export function endingSoonReader(read: (path: string) => Promise<{ readonly status: number; readonly json: unknown }>, now: () => number = Date.now): (grantIds: readonly string[]) => Promise<boolean> {
+/**
+ * Why an ending stays on its route because of when its grants end, from the owner's grant list (GET /pdpp/v1/grants, each
+ * grant's `expires_at`): "timed" when a grant ends within the screen's window, "expiry unknown" when the list does not answer
+ * 200 (nothing is known about when the grants end), null otherwise.
+ */
+export function endingSoonReader(read: (path: string) => Promise<{ readonly status: number; readonly json: unknown }>, now: () => number = Date.now): (grantIds: readonly string[]) => Promise<OwnerActionWhy | null> {
   return async (grantIds) => {
     const reply = await read("/pdpp/v1/grants");
-    if (reply.status !== 200) return false;
-    return list(object(reply.json).grants).some((grant) => {
+    if (reply.status !== 200) return WHY.expiryUnknown;
+    const soon = list(object(reply.json).grants).some((grant) => {
       const expires = typeof grant.expires_at === "string" ? Date.parse(grant.expires_at) : Number.NaN;
       return grantIds.includes(String(grant.grant_id)) && Number.isFinite(expires) && expires - now() < SCREEN_WINDOW_MS;
     });
+    return soon ? WHY.timed : null;
   };
 }
 
@@ -338,10 +396,10 @@ export function forgetNoChoiceObservation(): void {
  * first time a case sends a missing choice, because a screen cannot send one.
  */
 export async function observeNoChoice(deps: EndingDeps, ask: EndingAsk): Promise<void> {
-  if (seenNoChoice || !inAccountEntry()) return;
+  if (seenNoChoice || !inAccountEntry() || deps.timed()) return;
   const page = ownerPageFor(deps.baseUrl);
   if (!page) return;
-  const plan = await planEnding({ ask, choices: {}, affected: deps.affected, timed: false, assume: "keep" });
+  const plan = await planEnding({ ask, choices: {}, affected: deps.affected, timed: deps.timed(), assume: "keep" });
   // A choice with every row locked would be confirmable; only one with something to choose is the observation.
   if (!plan.screen || Object.keys(plan.choices).length === 0) return;
   const sourceId = [...plan.rows.values()][0]?.sourceId || deps.sourceId;
@@ -380,25 +438,41 @@ export async function observeNoChoice(deps: EndingDeps, ask: EndingAsk): Promise
  * returns.
  */
 export async function endThroughAccount(deps: EndingDeps, ask: EndingAsk, choices: Choices, site: string): Promise<EndingResult> {
-  // A server with no Account page in front of it (a throwaway server a case opened for itself) has no screen to press.
+  // A server with no Account page in front of it (a throwaway server a case opened for itself) has no screen to press. The
+  // case's own window is checked first, so a timed ending is never labelled with the absence of a page.
   const page = inAccountEntry() ? ownerPageFor(deps.baseUrl) : undefined;
-  if (!page) return { route: WHY.noPage };
+  if (!page) return { route: deps.timed() ? WHY.timed : WHY.noPage };
   const plan = await planEnding({ ask, choices, affected: deps.affected, timed: deps.timed() });
   if (!plan.screen) {
     if (plan.why === WHY.choiceProbe) await observeNoChoice(deps, ask);
     return { route: plan.why };
   }
-  if (deps.endsSoon && (await deps.endsSoon([...plan.rows.keys()]))) return { route: WHY.timed };
+  const unsure = deps.endsSoon ? await deps.endsSoon([...plan.rows.keys()]) : null;
+  if (unsure !== null) return { route: unsure };
   const startedAt = Date.now();
-  const done = await page.readScreen(
-    "/apps",
-    async (screen) => {
-      const pressed = await pressEnding(screen, [...plan.rows.values()][0]?.sourceId || deps.sourceId, plan);
-      return { pressed, text: pressed?.text ?? "" };
-    },
-    deps.artifact ?? "end-access-pressed"
-  );
-  if (done.pressed === null) return { route: WHY.wider };
+  const sourceId = [...plan.rows.values()][0]?.sourceId || deps.sourceId;
+  let done: { pressed: ScreenEnding | null };
+  try {
+    done = await page.readScreen(
+      "/apps",
+      async (screen) => {
+        const pressed = await pressEnding(screen, sourceId, plan, deps.timed);
+        return { pressed };
+      },
+      deps.artifact ?? "end-access-pressed"
+    );
+  } catch (error) {
+    // Nothing was sent: the case's window opened before the press, so the ending goes on its route and says why.
+    if (error instanceof RouteInstead) return { route: error.why };
+    recordOwnerAction({ action: plan.action, path: "screen", route: ENDING_SCREEN.confirm, site, grants: plan.rows.size, ms: Date.now() - startedAt, failed: failureOf(error) });
+    throw error;
+  }
+  if (done.pressed === null) {
+    // The page is built to have this control for this ending (the server's review lists the grants it acts on): its absence is a finding, never a reason to use the route.
+    const missing = `Account's grants screen shows none of ${controlIds(plan.control).join(" or ")} for the ending the server's review lists (grants ${[...plan.rows.keys()].join(", ")})`;
+    recordOwnerAction({ action: plan.action, path: "screen", route: ENDING_SCREEN.confirm, site, grants: plan.rows.size, ms: Date.now() - startedAt, failed: missing });
+    throw stop.control("account-screen.end-access", missing);
+  }
   recordOwnerAction({ action: plan.action, path: "screen", route: ENDING_SCREEN.confirm, site, grants: plan.rows.size, ms: Date.now() - startedAt });
   recordProductExchange({
     method: "POST",
@@ -409,6 +483,11 @@ export async function endThroughAccount(deps: EndingDeps, ask: EndingAsk, choice
     body: `The owner pressed ${ENDING_SCREEN.confirm} on Account's end-access choice (${[...plan.rows.keys()].map((id) => `${id}: ${plan.rows.get(id)?.locked ?? plan.choices[id]}`).join(", ")}); the screen then showed "${done.pressed.outcome}":\n${done.pressed.text}`,
   });
   return { screen: done.pressed };
+}
+
+/** What stopped a screen attempt, in a line for the ledger. */
+export function failureOf(error: unknown): string {
+  return (error instanceof Error ? error.message : String(error)).replace(/\s+/gu, " ").slice(0, 300);
 }
 
 /** The server's own review of an ending, read through the owner's token, as the planner wants it. */
