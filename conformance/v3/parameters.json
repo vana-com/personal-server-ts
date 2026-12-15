@@ -1,0 +1,263 @@
+{
+  "contract": "pdpp-conformance-controls/3",
+  "kind": "parameters",
+  "schemaVersion": 3,
+  "subject": {
+    "id": "personal-server",
+    "pins": {
+      "suite": "375d7d2a981482908f8de1e0d5dbf93fa4cf510a",
+      "product": "6489446a5d156890790b222ac0134854b735e255",
+      "components": {
+        "account": "204993ae92fc1aa903f86bf53d2b9428a0bdb5ef"
+      }
+    }
+  },
+  "instance": {
+    "kind": "throwaway"
+  },
+  "launcher": {
+    "command": [
+      "./launch"
+    ],
+    "verbs": [
+      "up",
+      "down",
+      "release"
+    ],
+    "envNames": [
+      "OWNER_TOKEN",
+      "OPERATOR_TOKEN",
+      "CONFIDENTIAL_CLIENT_SECRET"
+    ]
+  },
+  "configurations": {
+    "builds": [
+      "lifetimes",
+      "durable",
+      "confidentialClient"
+    ]
+  },
+  "listeners": [
+    "HTTP",
+    "APP",
+    "ACCOUNT_DB",
+    "GATEWAY"
+  ],
+  "addresses": {
+    "authorizationServer": "{listener.HTTP}/pdpp/v1",
+    "resourceServer": "{listener.HTTP}",
+    "app": "{listener.APP}",
+    "health": "{as}/health",
+    "consentEntry": "{app}/pdpp/authorize?client_id={clientId}&request_uri={requestUri}"
+  },
+  "peers": {
+    "needs": [
+      "client"
+    ]
+  },
+  "identities": {
+    "owner": {
+      "credential": "${OWNER_TOKEN}",
+      "presentation": {
+        "kind": "bearer"
+      }
+    },
+    "operator": {
+      "credential": "${OPERATOR_TOKEN}",
+      "presentation": {
+        "kind": "bearer"
+      }
+    },
+    "ownerNarrow": {
+      "credential": "mint",
+      "presentation": {
+        "kind": "bearer"
+      }
+    },
+    "ownerForeign": {
+      "credential": "mint",
+      "presentation": {
+        "kind": "bearer"
+      }
+    }
+  },
+  "clients": [
+    {
+      "name": "client",
+      "type": "public",
+      "registration": "preregistered",
+      "clientId": "music_recommendations"
+    },
+    {
+      "name": "client2",
+      "type": "public",
+      "registration": "preregistered",
+      "clientId": "music_recommendations_other"
+    }
+  ],
+  "authorizationEntry": {
+    "flow": "pushed-authorization-request",
+    "pkce": true
+  },
+  "routes": {
+    "declarationSubmit": {
+      "method": "POST",
+      "url": "{as}/pdpp/declarations",
+      "as": "operator",
+      "body": "{declaration}"
+    },
+    "ingest": {
+      "method": "POST",
+      "url": "{rs}/v1/streams/{stream}/records/ingest?method={sourceAlias}&binding_generation=1",
+      "as": "owner",
+      "body": {
+        "$each": "records",
+        "as": "record",
+        "body": {
+          "instance": "{instance}",
+          "key": "{record.key}",
+          "emitted_at": "{record.emittedAt}",
+          "data": "{record.data}"
+        }
+      }
+    },
+    "ingestDelete": {
+      "method": "POST",
+      "url": "{rs}/v1/streams/{stream}/records/ingest?method={sourceAlias}&binding_generation=1",
+      "as": "owner",
+      "body": {
+        "$each": "records",
+        "as": "record",
+        "body": {
+          "instance": "{instance}",
+          "key": "{record.key}",
+          "emitted_at": "{record.emittedAt}",
+          "op": "delete"
+        }
+      }
+    },
+    "ownerGrants": {
+      "method": "GET",
+      "url": "{as}/pdpp/v1/grants",
+      "as": "owner",
+      "returns": {
+        "grantIds": "$.grants[*].grant_id"
+      }
+    },
+    "grantEnd": {
+      "method": "POST",
+      "url": "{as}/pdpp/v1/owner/grants/end",
+      "as": "owner",
+      "body": {
+        "action": "revoke",
+        "grant_ids": [
+          "{grantId}"
+        ],
+        "disposition": "keep"
+      }
+    },
+    "grantErase": {
+      "method": "POST",
+      "url": "{as}/pdpp/v1/owner/grants/end",
+      "as": "owner",
+      "body": {
+        "action": "revoke",
+        "grant_ids": [
+          "{grantId}"
+        ],
+        "disposition": "delete"
+      }
+    },
+    "pushedRequest": {
+      "as": "none",
+      "method": "POST",
+      "url": "{app}/api/pdpp/par",
+      "body": {
+        "client_id": "{clientId}",
+        "redirect_uri": "{redirectUri}",
+        "state": "{state}",
+        "response_type": "{responseType}",
+        "requests": [
+          {
+            "source_id": "{authorizationDetails.0.source.id}",
+            "code_challenge": "{codeChallenge}",
+            "code_challenge_method": "{codeChallengeMethod}",
+            "authorization_details": "{authorizationDetails}"
+          }
+        ]
+      }
+    },
+    "ownerTokenMint": {
+      "method": "POST",
+      "url": "{as}/pdpp/v1/owner/token",
+      "as": "owner",
+      "body": {
+        "source_id": "{sourceAlias}",
+        "instance_id": "{instance}"
+      },
+      "returns": {
+        "token": "$.access_token"
+      }
+    }
+  },
+  "pages": [
+    {
+      "task": "show",
+      "match": "{app}/pdpp/authorize*",
+      "commands": [
+        [
+          "wait",
+          "css",
+          "[data-testid=\"pdpp-consent-review\"]",
+          60
+        ]
+      ]
+    },
+    {
+      "task": "approve",
+      "match": "{app}/pdpp/authorize*",
+      "commands": [
+        [
+          "click",
+          "css",
+          "[data-testid=\"pdpp-approve\"]"
+        ]
+      ]
+    },
+    {
+      "task": "deny",
+      "match": "{app}/pdpp/authorize*",
+      "commands": [
+        [
+          "click",
+          "css",
+          "[data-testid=\"pdpp-deny\"]"
+        ]
+      ]
+    },
+    {
+      "task": "narrow",
+      "match": "{app}/pdpp/authorize*",
+      "commands": [
+        [
+          "click",
+          "css",
+          "[data-testid=\"pdpp-customize\"]"
+        ],
+        [
+          "click",
+          "css",
+          "input[type=checkbox][value='{decision.dropStream}']"
+        ],
+        [
+          "click",
+          "css",
+          "[data-testid=\"pdpp-approve\"]"
+        ]
+      ]
+    }
+  ],
+  "timings": {
+    "startSeconds": 600
+  }
+}
