@@ -21,7 +21,7 @@ import { createHash, randomBytes } from "node:crypto";
 import type { AuthorizationOwnerChoice, EnvelopeConsentFixture } from "@pdpp/conformance-suite";
 import { bindExchangeRecorder, CaseStop, type KeptExchange, recordProductExchange, stop } from "@pdpp/conformance-suite";
 import { isProductRoute, KeptByRequest, recordedOwnerDecision } from "./vana-ps-page-exchanges.ts";
-import { followReview, keepProductExchange } from "./vana-ps-review-bytes.ts";
+import { followReview, handleReviewRoute, keepProductExchange, REVIEW_PATH } from "./vana-ps-review-bytes.ts";
 import { serverKey } from "./vana-timed-window.ts";
 import { envelopeKeyStillArrives, type PageObservation } from "./vana-ps-page-read.ts";
 import { completedApprovalGrant } from "./vana-ps-approved-grant.ts";
@@ -1418,6 +1418,7 @@ export class OwnerPage {
           completionBodies.set(sent, body);
           return route.fulfill({ body, response: fetched });
         }
+        if (sent.method() === "GET" && REVIEW_PATH.test(new URL(url).pathname)) return handleReviewRoute(route, completionBodies);
         return route.continue();
       }
       if (bare(url) === bare(redirectUri)) {

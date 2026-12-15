@@ -70,3 +70,14 @@ export function followReview(
     ),
   );
 }
+
+/** The route the browser's request to a context's routes goes through: what the handler may do with it. */
+export interface PageRoute {
+  continue(): Promise<void>;
+  request(): PageRequest & { url(): string };
+}
+
+/** The owner page's request for its review passes on to the product unchanged. */
+export async function handleReviewRoute(route: PageRoute, _bodies: CapturedBodies): Promise<void> {
+  return route.continue();
+}
