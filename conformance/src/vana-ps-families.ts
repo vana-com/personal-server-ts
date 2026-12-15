@@ -13,7 +13,6 @@
 import { submitDeclarationDocumentTo } from "./vana-s-held6.ts";
 import { VANA_PRIVACY_STATUS_CHANNELS } from "./vana-ctlchan-status.ts";
 import { vanaW4Deployment } from "./vana-w4-build-a.ts";
-import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type {
   AuthorizationControls,

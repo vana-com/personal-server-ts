@@ -9,7 +9,6 @@
 // Account, Account's pushed-request route and its front-channel page. No owner signs in: the page is requested with
 // no cookie, and the pushed request and the Personal Server's session request are the client's own.
 
-import type { TargetAdapter } from "@pdpp/conformance-suite";
 import { SELECTION_FIXTURE } from "@pdpp/conformance-suite";
 import { inAccountEntry } from "./vana-account-routes.ts";
 import { AccountFlow } from "./vana-ltrp1.ts";
