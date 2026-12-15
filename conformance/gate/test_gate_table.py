@@ -44,7 +44,15 @@ def build_deps(d):
     # a scoped name and a hoisted @types entry: which installed version each resolves to is part of what the deps tree is
     os.symlink(os.path.join(d, 'node_modules/.pnpm/foo@1.0.0/node_modules/foo'), os.path.join(d, 'node_modules/@scope/pkg'))
     os.symlink(os.path.join(d, 'node_modules/.pnpm/foo@1.0.0/node_modules/foo'), os.path.join(d, 'node_modules/.pnpm/node_modules/@types/foo'))
-    os.symlink(TSX, os.path.join(d, 'node_modules', 'tsx'))
+    # the tsx loader sits in the fixture's own .pnpm (a link to a folder outside the deps tree refuses): a copy of the real
+    # package, with the real package's siblings (esbuild) linked beside it so node resolves them
+    vt = os.path.join(d, 'node_modules/.pnpm/tsx-fixture/node_modules')
+    os.makedirs(vt, exist_ok=True)
+    shutil.copytree(TSX, os.path.join(vt, 'tsx'), symlinks=True, dirs_exist_ok=True)
+    for sib in os.listdir(os.path.dirname(TSX)):
+        if sib != 'tsx' and not os.path.lexists(os.path.join(vt, sib)):
+            os.symlink(os.path.join(os.path.dirname(TSX), sib), os.path.join(vt, sib))
+    os.symlink(os.path.join(vt, 'tsx'), os.path.join(d, 'node_modules', 'tsx'))
     os.symlink(os.path.join(d, 'node_modules/.pnpm/foo@1.0.0/node_modules/foo'), os.path.join(d, 'packages/conformance-suite/node_modules/foo'))
 
 
@@ -1335,6 +1343,43 @@ def _real_pkg(fx, rel):
     wt(os.path.join(fx.p['DEPS'], rel, 'package.json'), '{"name": "real", "version": "1.0.0"}\n')
 
 
+def _outside_pkg(fx, name='out'):
+    """A package folder outside the deps tree (a stale checkout's, a local build)."""
+    wt(os.path.join(fx.root, 'outside', name, 'package.json'), '{"name": "out", "version": "1.0.0"}\n')
+    return os.path.join(fx.root, 'outside', name)
+
+
+def _link_out(rel, name='out'):
+    def mut(fx):
+        os.symlink(_outside_pkg(fx, name), os.path.join(fx.p['DEPS'], rel))
+    return mut
+
+
+def _link_chain(fx):
+    os.symlink(_outside_pkg(fx), os.path.join(fx.root, 'outside', 'hop'))
+    os.symlink(os.path.join(fx.root, 'outside', 'hop'), os.path.join(fx.p['DEPS'], 'node_modules', 'chain'))
+
+
+def _linked_scope(fx):
+    wt(os.path.join(fx.root, 'outside', 'scope', 'real', 'package.json'), '{"name": "real", "version": "1.0.0"}\n')
+    os.symlink(os.path.join(fx.root, 'outside', 'scope'), os.path.join(fx.p['DEPS'], 'node_modules', '@linked'))
+
+
+def _workspace_pkg(fx, version='1.0.0'):
+    """A workspace folder of the deps tree (DEPS/packages/ws), linked from the suite workspace node_modules as pnpm does."""
+    wt(os.path.join(fx.p['DEPS'], 'packages', 'ws', 'package.json'), '{"name": "ws", "version": "%s"}\n' % version)
+    os.symlink(os.path.join('..', '..', 'ws'), os.path.join(fx.p['DEPS'], 'packages', 'conformance-suite', 'node_modules', 'ws'))
+
+
+def _link_inside_without_json(fx):
+    os.makedirs(os.path.join(fx.p['DEPS'], 'packages', 'nopj'))
+    os.symlink(os.path.join('..', '..', 'nopj'), os.path.join(fx.p['DEPS'], 'packages', 'conformance-suite', 'node_modules', 'nopj'))
+
+
+def _link_dangling(fx):
+    os.symlink(os.path.join('..', '..', 'missing'), os.path.join(fx.p['DEPS'], 'packages', 'conformance-suite', 'node_modules', 'missing'))
+
+
 def _outer_node_modules(fx):
     os.makedirs(os.path.join(fx.root, 'node_modules'))
 
@@ -1359,12 +1404,19 @@ ROUND4 = [
     ('P1-D', 'carried pack at a suite commit that moved a frozen file into harness/ (a rename)', _carried_renamed('suite'), 'refused', 'a file the one-hour case loads'),
     ('P1-D', 'carried pack that started after the run did', _future_pack, 'refused', 'not measured within'),
     ('P1-C', 'an installed package folder without package.json', _hoisted_without_json, 'refused', 'without package.json'),
-    ('R5-1', 'a package entry of DEPS/node_modules that is a real folder', lambda fx: _real_pkg(fx, 'node_modules/real'), 'refused', 'not a link'),
-    ('R5-1', 'a scoped package entry of DEPS/node_modules that is a real folder', lambda fx: _real_pkg(fx, 'node_modules/@scope/real'), 'refused', 'not a link'),
-    ('R5-1', 'a package entry of the suite workspace node_modules that is a real folder', lambda fx: _real_pkg(fx, 'packages/conformance-suite/node_modules/real'), 'refused', 'not a link'),
-    ('R5-1', 'a package entry of the hoisted .pnpm/node_modules that is a real folder', lambda fx: _real_pkg(fx, 'node_modules/.pnpm/node_modules/real'), 'refused', 'not a link'),
-    ('R5-1', 'a scoped package entry of the hoisted .pnpm/node_modules that is a real folder', lambda fx: _real_pkg(fx, 'node_modules/.pnpm/node_modules/@types/real'), 'refused', 'not a link'),
-    ('R5-1', 'a file that is not a link among the entries of DEPS/node_modules', lambda fx: wt(os.path.join(fx.p['DEPS'], 'node_modules', 'stray.js'), 'x\n'), 'refused', 'not a link'),
+    ('R5-1', 'a package entry of DEPS/node_modules that is a real folder', lambda fx: _real_pkg(fx, 'node_modules/real'), 'refused', 'pnpm isolated install'),
+    ('R5-1', 'a scoped package entry of DEPS/node_modules that is a real folder', lambda fx: _real_pkg(fx, 'node_modules/@scope/real'), 'refused', 'pnpm isolated install'),
+    ('R5-1', 'a package entry of the suite workspace node_modules that is a real folder', lambda fx: _real_pkg(fx, 'packages/conformance-suite/node_modules/real'), 'refused', 'pnpm isolated install'),
+    ('R5-1', 'a package entry of the hoisted .pnpm/node_modules that is a real folder', lambda fx: _real_pkg(fx, 'node_modules/.pnpm/node_modules/real'), 'refused', 'pnpm isolated install'),
+    ('R5-1', 'a scoped package entry of the hoisted .pnpm/node_modules that is a real folder', lambda fx: _real_pkg(fx, 'node_modules/.pnpm/node_modules/@types/real'), 'refused', 'pnpm isolated install'),
+    ('R5-1', 'a file that is not a link among the entries of DEPS/node_modules', lambda fx: wt(os.path.join(fx.p['DEPS'], 'node_modules', 'stray.js'), 'x\n'), 'refused', 'pnpm isolated install'),
+    ('R6-1', 'a link of DEPS/node_modules to a folder outside the deps tree', _link_out('node_modules/out'), 'refused', 'outside the deps tree'),
+    ('R6-1', 'a link of the suite workspace node_modules to a folder outside the deps tree', _link_out('packages/conformance-suite/node_modules/out'), 'refused', 'outside the deps tree'),
+    ('R6-1', 'a link of the hoisted .pnpm/node_modules to a folder outside the deps tree', _link_out('node_modules/.pnpm/node_modules/out'), 'refused', 'outside the deps tree'),
+    ('R6-1', 'a link to a link that ends outside the deps tree', _link_chain, 'refused', 'outside the deps tree'),
+    ('R6-1', 'a scope name of DEPS/node_modules that is a link', _linked_scope, 'refused', 'scope name that is a link'),
+    ('R6-1', 'a link to a folder of the deps tree that has no package.json', _link_inside_without_json, 'refused', 'not a folder with a package.json'),
+    ('R6-1', 'a link to a folder of the deps tree that does not exist (it could appear later)', _link_dangling, 'refused', 'not a folder with a package.json'),
     ('R5-2', 'a scoped installed package folder without package.json', _scoped_without_json, 'refused', 'without package.json'),
     ('R5-2', 'a dot-named folder without package.json under .pnpm that pnpm does not leave', _dot_folder_without_json, 'refused', 'without package.json'),
     ('P2-A', 'a node_modules folder above the cache folder (node would resolve from it)', _outer_node_modules, 'refused', 'sits above the caches'),
@@ -1510,21 +1562,45 @@ def round2_cells(kit, run, other):
         except gate.Refused as e:
             got, why = 'refused', str(e)
         cells.append((f'P1-6: verify after a change since the answer: {label}', 'round2', expect, got, why))
-    # R5-1: a package entry that is a real folder is there when the answer is made and its package.json is replaced after
-    # (same size, mtime kept): the answer must refuse at resolve, or at verify
-    for label, rel in (('DEPS/node_modules', 'node_modules/real'), ('a scoped name of DEPS/node_modules', 'node_modules/@scope/real'),
-                       ('the suite workspace node_modules', 'packages/conformance-suite/node_modules/real'),
-                       ('the hoisted .pnpm/node_modules', 'node_modules/.pnpm/node_modules/real')):
+    # R5-1, R6-1: a package node would resolve (a real folder; a link to a folder outside the deps tree, through a link, or in a
+    # linked scope; a workspace link) is there when the answer is made and its package.json is replaced after (same size,
+    # mtime kept): the answer must refuse at resolve, or at verify
+    def _setup(prep, rel):
+        def go(fx):
+            prep(fx)
+            return os.path.join(rel(fx) if callable(rel) else os.path.join(fx.p['DEPS'], rel), 'package.json')
+        return go
+    outside = lambda name: (lambda fx: os.path.join(fx.root, 'outside', name))   # noqa: E731
+    swapped = [
+        ('R5-1', 'a real-folder package of DEPS/node_modules', _setup(lambda fx: _real_pkg(fx, 'node_modules/real'), 'node_modules/real')),
+        ('R5-1', 'a real-folder package of a scoped name of DEPS/node_modules', _setup(lambda fx: _real_pkg(fx, 'node_modules/@scope/real'), 'node_modules/@scope/real')),
+        ('R5-1', 'a real-folder package of the suite workspace node_modules', _setup(lambda fx: _real_pkg(fx, 'packages/conformance-suite/node_modules/real'), 'packages/conformance-suite/node_modules/real')),
+        ('R5-1', 'a real-folder package of the hoisted .pnpm/node_modules', _setup(lambda fx: _real_pkg(fx, 'node_modules/.pnpm/node_modules/real'), 'node_modules/.pnpm/node_modules/real')),
+        ('R6-1', 'a link of DEPS/node_modules to a folder outside the deps tree', _setup(_link_out('node_modules/out'), outside('out'))),
+        ('R6-1', 'a link to a link that ends outside the deps tree', _setup(_link_chain, outside('out'))),
+        ('R6-1', 'a member of a linked scope folder', _setup(_linked_scope, outside('scope/real'))),
+        ('R6-1', 'a workspace link whose target is a folder of the deps tree', _setup(_workspace_pkg, 'packages/ws')),
+    ]
+    for finding, label, setup in swapped:
         fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
-        _real_pkg(fx, rel)
         try:
+            pj = setup(fx)
             g = gate.resolve(fx.run, p=fx.p)
-            _same_size_edit_keep_mtime(os.path.join(fx.p['DEPS'], rel, 'package.json'), '"1.0.0"', '"1.0.1"')
+            _same_size_edit_keep_mtime(pj, '"1.0.0"', '"1.0.1"')
             gate.verify(fx.run, g['digest'], p=fx.p)
             got, why = 'valid', ''
         except gate.Refused as e:
             got, why = 'refused', str(e)
-        cells.append((f'R5-1: a real-folder package of {label} has its package.json replaced after the answer', 'round5', 'refused', got, why))
+        cells.append((f'{finding}: {label} has its package.json replaced after the answer', 'round5', 'refused', got, why))
+    # R6-1: a workspace link to a folder of the deps tree holding a package.json is what pnpm makes: it is accepted
+    fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
+    _workspace_pkg(fx)
+    try:
+        gate.verify(fx.run, gate.resolve(fx.run, p=fx.p)['digest'], p=fx.p)
+        got, why = 'valid', ''
+    except gate.Refused as e:
+        got, why = 'refused', str(e)
+    cells.append(('R6-1: a workspace link to a folder of the deps tree that holds a package.json is accepted', 'round5', 'valid', got, why))
     # R5-1: the names pnpm leaves that are not packages (.bin, .modules.yaml, workspace state, .bin under .pnpm) do not refuse
     fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
     for rel in ('node_modules/.bin', 'packages/conformance-suite/node_modules/.bin', 'node_modules/.pnpm/node_modules/.bin',
