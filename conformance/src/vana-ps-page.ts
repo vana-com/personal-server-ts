@@ -25,7 +25,7 @@ import { followReview, handleReviewRoute, keepProductExchange, type PageRoute, R
 import { serverKey } from "./vana-timed-window.ts";
 import { envelopeKeyStillArrives, type PageObservation } from "./vana-ps-page-read.ts";
 import { completedApprovalGrant } from "./vana-ps-approved-grant.ts";
-import { type PageRender, renderInPage } from "./vana-ps-render.ts";
+import { type PageRender, RENDER_READER } from "./vana-ps-render.ts";
 
 type Json = Record<string, unknown>;
 
@@ -572,6 +572,7 @@ interface Locator {
 interface Page {
   close(): Promise<void>;
   content(): Promise<string>;
+  evaluate<T>(expression: string): Promise<T>;
   evaluate<T, A>(fn: (arg: A) => T, arg: A): Promise<T>;
   goto(url: string, options?: { timeout?: number; waitUntil?: string }): Promise<unknown>;
   locator(selector: string): Locator;
@@ -1802,7 +1803,7 @@ export class OwnerPage {
       await page.waitForTimeout(250);
     }
     const observed = await page.evaluate(observeInPage, undefined);
-    const render = await page.evaluate(renderInPage, undefined);
+    const render = await page.evaluate<PageRender>(RENDER_READER);
     const html = await page.evaluate(visibleHtmlInPage, undefined);
     const recoveryReading = await page.evaluate(recoveryReadingInPage, undefined).catch(() => undefined);
     // Let the page's own requests finish so the list covers the whole review; a request still open after the wait stays open.
