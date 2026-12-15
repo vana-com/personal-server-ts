@@ -8,6 +8,7 @@ import {
   type DecommissionPage,
   type DecommissionPageRow,
   compareDecommissionScreen,
+  openGrantsList,
   readDecommissionPage,
 } from "../src/vana-account-screens.ts";
 import type { ScreenPage } from "../src/vana-ps-page.ts";
@@ -176,5 +177,40 @@ describe("the decommission display in the owner history", () => {
     const declared = account.captures?.ownerLifecycleView?.map(({ url }) => url) ?? [];
     assert.ok(declared.includes("https://account.example/api/pdpp-grants/decommission"));
     assert.ok(!declared.includes("https://ps.example/pdpp/v1/owner/decommission"));
+  });
+});
+
+describe("opening the grants list for a source Account does not list yet", () => {
+  /** Account's first page: the add-source field shows with the list. The row shows once a submit after `hydratedAfter` presses. */
+  function addable(hydratedAfter: number) {
+    const waits: [string, number][] = [];
+    let submits = 0;
+    let added = false;
+    const base = fakeScreen({ "pdpp-grants-add-source": "", "pdpp-grants-list-ynab": "" }, []);
+    const screen: ScreenPage = {
+      ...base,
+      click: async (id) => {
+        if (id === "pdpp-grants-add-source-submit" && ++submits > hydratedAfter) added = true;
+      },
+      count: async (id) => (id === "pdpp-grants-source-ynab" ? (added ? 1 : 0) : id === "pdpp-grants-add-source" ? 1 : 0),
+      waitFor: async (id, ms) => {
+        waits.push([id, ms]);
+        return id === "pdpp-grants-add-source" || id === "pdpp-grants-list-ynab" || (id === "pdpp-grants-source-ynab" && added);
+      },
+    };
+    return { screen, waits, submits: () => submits };
+  }
+
+  it("adds the source as soon as the page shows its add field, without waiting for a row that is not coming", async () => {
+    const { screen, waits, submits } = addable(0);
+    await openGrantsList(screen, "ynab");
+    assert.equal(submits(), 1);
+    assert.ok(waits.every(([id, ms]) => id !== "pdpp-grants-source-ynab" || ms <= 2_000), JSON.stringify(waits));
+  });
+
+  it("repeats the add when a press before the page's script took over was lost", async () => {
+    const { screen, submits } = addable(2);
+    await openGrantsList(screen, "ynab");
+    assert.equal(submits(), 3);
   });
 });
