@@ -108,6 +108,11 @@ export const SEPARATE_FROM_OWNER_ENDING: readonly { readonly route: string; read
     why: "The grant's own client revokes its token with no owner present; no erasure instruction is created and the owner is offered the choice afterwards.",
   },
   {
+    route: "POST /pdpp/security-endings",
+    source: "packages/server/src/routes/pdpp-security-endings.ts",
+    why: "The operator ends grants for a security reason with the operator credential and no owner present; no erasure instruction is created and the owner is shown the ending and its reason and offered the choice afterwards (Core 1572). Driven by the security-ending cases (vana-ps-security-ending.ts).",
+  },
+  {
     route: "POST /pdpp/v1/owner/lifecycle/reestablish",
     source: "packages/core/src/pdpp-http/pdpp-auth.ts",
     why: "Ends grants only while the history is not current; with a current history it ends nothing. Judged by the history-loss cases.",
