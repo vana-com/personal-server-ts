@@ -6,6 +6,7 @@ import {
   PDPP_DATA_ACCESS_TYPE,
   PDPP_DATA_ACCESS_TYPE_V02,
   PDPP_GRANT_VERSION,
+  grantEndHasPassed,
   hasUnsupportedGrantMajor,
 } from "@opendatalabs/personal-server-ts-core/pdpp";
 import { z } from "zod";
@@ -341,9 +342,10 @@ export function createReplicaAuthorizationService(options: {
       )
         return denied("grant_mismatch");
       const currentTime = now();
+      // An end that is present but unreadable denies, like a passed one.
       if (
         context.exp * 1000 <= currentTime ||
-        (grant.expires_at && Date.parse(grant.expires_at) <= currentTime)
+        grantEndHasPassed(grant.expires_at, currentTime)
       )
         return denied("expired");
       const mappings = options.connections();

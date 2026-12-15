@@ -566,6 +566,20 @@ describe("§7 — token expiry never outlives grant expiry", () => {
     },
   );
 
+  it("dates an unreadable end from the first time the server sees it, once", () => {
+    const { grant } = seedGrant("continuous", { expires_at: "not-a-date" });
+    const stored = store.getGrant(grant.grant_id)!;
+    const first = new Date(Date.now() + 5_000);
+    const later = new Date(first.getTime() + 60_000);
+    const a = store.endingOf(stored, first);
+    const b = store.endingOf(stored, later);
+    expect(a).toEqual({ readState: "expired", endedAt: first.toISOString() });
+    // Recorded once: a later look reports the same moment, not a new one.
+    expect(b).toEqual(a);
+    // Not backdated to issue, which would make a deletion look overdue.
+    expect(a!.endedAt).not.toBe(stored.issuedAt);
+  });
+
   it("stops serving a live token when the grant's stored end becomes unreadable", () => {
     const { grant, code } = seedGrant("continuous", {
       expires_at: new Date(Date.now() + 60_000).toISOString(),

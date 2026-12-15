@@ -225,6 +225,8 @@ export function pdppBlobsRoutes(deps: PdppBlobsRouteDeps): Hono {
         ok: true;
         store: BlobReadStore;
         meta: NonNullable<ReturnType<BlobReadStore["getBlobMeta"]>>;
+        /** Spends one read; a Response when the budget is spent. */
+        chargeReadBudget(): Response | undefined;
         runIfReadable(read: () => void): Promise<boolean>;
         readBytes(): Uint8Array | undefined | Promise<Uint8Array | undefined>;
         /**
@@ -440,45 +442,42 @@ export function pdppBlobsRoutes(deps: PdppBlobsRouteDeps): Hono {
         reqId,
       );
     if (!meta) return { error: notFound() };
-    // The budget is charged last: only a read the grant is allowed to make
-    // spends it, so an unknown or ungranted blob answers 404 whatever the
-    // grant's budget, and a depleted budget answers 429 before any bytes
-    // are read.
-    if (
-      deps.readRateLimit &&
+    // The budget is charged by `chargeReadBudget`, called by the route last:
+    // only a read the grant is allowed to make and that will send bytes
+    // spends it. An unknown or ungranted blob answers 404, an unsatisfiable
+    // range 416 and HEAD (metadata only) answers freely, whatever the
+    // grant's budget; a depleted budget answers 429 before any bytes are
+    // read. A client token with no grant has no budget to charge and fails
+    // closed here, for every method.
+    const metered =
+      !!deps.readRateLimit &&
       context.tokenKind === "client" &&
-      (c.req.method === "GET" || c.req.method === "HEAD")
-    ) {
-      const grantId = context.grant?.grant_id;
-      // Fail closed: an active client token with no grant has no budget to
-      // charge, so it must not read unmetered.
-      if (!grantId)
-        return {
-          error: jsonError(
-            c,
-            new PdppError("grant_revoked", "Token carries no grant to charge"),
-            reqId,
-          ),
-        };
-      const retryAfter = deps.readRateLimit(grantId);
-      if (retryAfter != null) {
-        return {
-          error: jsonError(
-            c,
-            new PdppError(
-              "rate_limit_exceeded",
-              "Too many reads for this grant",
-            ),
-            reqId,
-            { "Retry-After": String(retryAfter) },
-          ),
-        };
-      }
-    }
+      (c.req.method === "GET" || c.req.method === "HEAD");
+    const grantId = context.grant?.grant_id;
+    if (metered && !grantId)
+      return {
+        error: jsonError(
+          c,
+          new PdppError("grant_revoked", "Token carries no grant to charge"),
+          reqId,
+        ),
+      };
+    const chargeReadBudget = (): Response | undefined => {
+      if (!metered || !grantId) return undefined;
+      const retryAfter = deps.readRateLimit!(grantId);
+      if (retryAfter == null) return undefined;
+      return jsonError(
+        c,
+        new PdppError("rate_limit_exceeded", "Too many reads for this grant"),
+        reqId,
+        { "Retry-After": String(retryAfter) },
+      );
+    };
     return {
       ok: true,
       store,
       meta,
+      chargeReadBudget,
       runIfReadable: async (read) => {
         if (store.validate && !(await store.validate())) return false;
         return inSnapshot(() => {
@@ -559,6 +558,9 @@ export function pdppBlobsRoutes(deps: PdppBlobsRouteDeps): Hono {
         },
       );
     }
+    // The request will send bytes: now it spends a read.
+    const overBudget = authz.chargeReadBudget();
+    if (overBudget) return overBudget;
     const start = range.kind === "partial" ? range.first : 0;
     const stop = range.kind === "partial" ? range.last + 1 : meta.sizeBytes;
     if (range.kind === "partial") {

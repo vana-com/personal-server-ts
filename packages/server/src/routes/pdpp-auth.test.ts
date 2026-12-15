@@ -444,6 +444,29 @@ describe("staleness (§7 / §9 AS item 15)", () => {
   });
 });
 
+describe("a review with an unreadable end date", () => {
+  it("is not turned into access with no end when no lifetime applies; approval is refused", async () => {
+    const { sessionId, ownerToken, digest } = await openSessionAndReview();
+    // A restored or damaged session: the end is present but not a time.
+    sessions.get(sessionId)!.grant_expires_at = "not-a-date";
+    // The owner opens the review again. No lifetime is configured here, so
+    // there is nothing fresh to put in its place: the end must stay as it is.
+    const reviewed = await app.request(
+      `/pdpp/v1/authorize/${sessionId}/review`,
+      { headers: ownerAuth(ownerToken) },
+    );
+    expect(reviewed.status).toBe(200);
+    expect(sessions.get(sessionId)!.grant_expires_at).toBe("not-a-date");
+    const approved = await post(
+      `/pdpp/v1/authorize/${sessionId}/approve`,
+      { review_digest: digest },
+      ownerAuth(ownerToken),
+    );
+    expect(approved.status).toBe(409);
+    expect(await approved.json()).toMatchObject({ error: "stale_review" });
+  });
+});
+
 describe("§9 AS item 19 — authorization codes are single-redemption", () => {
   it("rejects a replayed code and issues no second token", async () => {
     const { sessionId, ownerToken, digest } = await openSessionAndReview();
