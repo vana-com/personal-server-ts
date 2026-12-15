@@ -30,3 +30,8 @@ The items below are written as the contract says but do not work yet. Each names
    contract document path), `statements` (the signed statements live outside this folder), subject `anchors` (no
    release tag; results print C2), configurations `storeFault` and `introspectionPeer` (the server is co-located and
    has no fault switch the contract names).
+
+10. **Passive records (part `parts/passive.json`).** The suite now sends the setup requests of the expansion, owner-delete
+    and withheld-record cases itself. The part adds `instanceRegister` (PUT of a `conn_`-shaped handle, which the server
+    requires) and `passive.instanceIdPrefix`. It relies on `ownerTokenMint` and `ingest` above, so items 3 and 4 close it
+    too: the owner credential must be accepted on the connection route, and `{sourceAlias}` must be the connector name.
