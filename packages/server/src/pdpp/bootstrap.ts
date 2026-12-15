@@ -346,7 +346,8 @@ export async function createPdppAuthDeps(
     // Operator grant-lifetime policy. A registered client's own
     // `grantLifetimeSeconds` wins; every other client (registered without
     // one, or resolved via `resolveClientIdentity`) gets the deployment's
-    // `defaultGrantLifetimeSeconds`, and null there means no expiry. This is
+    // `defaultGrantLifetimeSeconds`, and null there means no expiry. The default
+    // is a fallback, not a maximum: an own lifetime is kept even when longer. This is
     // deployment policy read from static config, never from the request —
     // there is no client-supplied expiry field to honor.
     grantExpiryFor: (_request, clientId) => {

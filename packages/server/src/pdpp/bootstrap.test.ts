@@ -1426,6 +1426,26 @@ describe("deployment default grant lifetime", () => {
     expect((await approve(OWN_LIFETIME_CLIENT)).reviewExpiresAt).toBeTruthy();
   });
 
+  it("the default is a fallback, not a maximum: a client's own lifetime is kept even when it is longer", async () => {
+    await seedScope("spotify.top_artists");
+    // Default 600 s; the client's own lifetime is 3600 s.
+    ctx = await bootConfig(600);
+    const before = Date.now();
+    const listed = await approve(LISTED_CLIENT);
+    const own = await approve(OWN_LIFETIME_CLIENT);
+    const after = Date.now();
+    expect(Date.parse(listed.reviewExpiresAt!)).toBeLessThanOrEqual(
+      after + 600 * 1000,
+    );
+    const ownExpiresAt = Date.parse(own.reviewExpiresAt!);
+    expect(ownExpiresAt).toBeGreaterThanOrEqual(
+      before + OWN_LIFETIME_SECONDS * 1000,
+    );
+    expect(ownExpiresAt).toBeLessThanOrEqual(
+      after + OWN_LIFETIME_SECONDS * 1000,
+    );
+  });
+
   it(
     "after expiry the app is refused on token, refresh and read, may ask again, and an earlier grant without an expiry is untouched",
     async () => {

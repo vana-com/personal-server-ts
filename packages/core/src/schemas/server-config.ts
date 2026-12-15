@@ -146,9 +146,11 @@ export const DEFAULTS = {
     // the token service's own default, so an unset value changes nothing.
     accessTokenTtlSeconds: 60 * 60,
     // How long a newly approved grant stays active, in seconds from approval,
-    // for every client that has no `grantLifetimeSeconds` of its own. Null
-    // means no AS-imposed expiry. Applies only to grants approved after it is
-    // set; a stored grant keeps the expiry it was issued with.
+    // for every client that has no `grantLifetimeSeconds` of its own. This is
+    // a fallback, not a maximum: a client's own `grantLifetimeSeconds` is kept
+    // even when it is longer. Null means no AS-imposed expiry for those
+    // clients. Applies only to grants approved after it is set; a stored grant
+    // keeps the expiry it was issued with.
     defaultGrantLifetimeSeconds: (180 * 24 * 60 * 60) as number | null,
     // Registered clients. `redirect_uri` is validated by EXACT match against
     // this list (RFC 6749 §3.1.2.2), because the authorization code is
@@ -162,8 +164,9 @@ export const DEFAULTS = {
       client_uri?: string;
       logo_uri?: string;
       app_approved?: boolean;
-      // Optional operator policy: cap how long a grant issued to this client
-      // stays active, in seconds. Unset means the deployment default
+      // Optional operator policy: how long a grant issued to this client
+      // stays active, in seconds. It wins over the deployment default even
+      // when it is longer. Unset means the deployment default
       // (`defaultGrantLifetimeSeconds`) applies. This is deployment policy,
       // not something a client can request — there is deliberately no
       // client-supplied expiry field.
@@ -471,6 +474,8 @@ export const ServerConfigSchema = z
           .min(60, "Access token lifetime must be at least 60 seconds")
           .max(86_400, "Access token lifetime must be at most 86400 seconds")
           .default(DEFAULTS.pdpp.accessTokenTtlSeconds),
+        // Fallback lifetime for clients with no `grantLifetimeSeconds` of
+        // their own; not a maximum (an own lifetime is kept even when longer).
         // Same bound as `clients[].grantLifetimeSeconds` below, so the sum
         // with `Date.now()` stays a valid instant. Null opts out of expiry.
         defaultGrantLifetimeSeconds: z
