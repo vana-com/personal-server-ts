@@ -548,17 +548,28 @@ def _check_node_modules(p, kind, root, suite):
         raise Refused(f'{nm}/@types is not a link into the deps tree')
 
 
+# Names a pnpm install leaves in a node_modules folder that are not packages (node never resolves a package from them): the
+# bin folder, the virtual store, and pnpm's own state files. Every other entry of the three folders the join reads must be a link.
+NOT_PACKAGES = frozenset({'.bin', '.pnpm', '.modules.yaml', '.pnpm-workspace-state-v1.json', '.pnpm-workspace-state.json'})
+
+
 def _links(d):
-    """Every link of a node_modules folder with its target, one level into @scope folders: which version a name resolves to."""
-    def one(f):
-        return os.readlink(f) if os.path.islink(f) else None
+    """Every link of a node_modules folder with its target, one level into @scope folders: which version a name resolves to.
+    An entry that is not a link (a real folder node would resolve a package from, whose package.json nothing hashes) refuses,
+    unless its name is one pnpm leaves that is not a package (NOT_PACKAGES)."""
+    def target(f):
+        if not os.path.islink(f):
+            raise Refused(f'{f}: an entry of a node_modules folder that is not a link into .pnpm (node resolves it from here, and its package.json is not bound)')
+        return os.readlink(f)
     out = []
     for n in sorted(os.listdir(d)):
         f = os.path.join(d, n)
-        if n.startswith('@') and os.path.isdir(f) and not os.path.islink(f):
-            out.append([n, [[m, one(os.path.join(f, m))] for m in sorted(os.listdir(f))]])
+        if n in NOT_PACKAGES and not os.path.islink(f):
+            out.append([n, None])
+        elif n.startswith('@') and os.path.isdir(f) and not os.path.islink(f):
+            out.append([n, [[m, target(os.path.join(f, m))] for m in sorted(os.listdir(f))]])
         else:
-            out.append([n, one(f)])
+            out.append([n, target(f)])
     return out
 
 
@@ -576,11 +587,13 @@ def deps_digest(p):
         if not os.path.isdir(nm):
             continue
         for n in sorted(os.listdir(nm)):
+            if n.startswith('@') and not os.path.isdir(os.path.join(nm, n)):
+                raise Refused(f'{os.path.join(nm, n)}: a scope name that is not a folder')
             for x in ([n] if not n.startswith('@') else [f'{n}/{m}' for m in sorted(os.listdir(os.path.join(nm, n)))]):
                 pj = os.path.join(nm, x, 'package.json')
                 if os.path.isfile(pj):
                     entries.append([f'{d}/{x}', _sha(pj)])
-                elif not n.startswith('.'):
+                elif n not in NOT_PACKAGES:
                     raise Refused(f'{pj}: an installed package without package.json')
     for rel in ('node_modules', os.path.join('packages', 'conformance-suite', 'node_modules'), os.path.join('node_modules', '.pnpm', 'node_modules')):
         d = os.path.join(p['DEPS'], rel)

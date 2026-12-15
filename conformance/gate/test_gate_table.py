@@ -941,7 +941,7 @@ def unit_cells():
     r = subprocess.run(['nice', '-n', '19', 'node', '--import', 'tsx', '--test', '--test-reporter=tap', os.path.join(HERE, 'test-isolated-controls.mts')],
                        cwd=SUITE, capture_output=True, text=True, timeout=600, env=dict(os.environ, TMPDIR=FX))
     n = {k: int((re.search(rf'^# {k} (\d+)', r.stdout, re.M) or [0, -1])[1]) for k in ('tests', 'pass', 'fail')}
-    got = 'pass' if r.returncode == 0 and n['fail'] == 0 and n['pass'] == n['tests'] >= 15 else f'{n}'
+    got = 'pass' if r.returncode == 0 and n['fail'] == 0 and n['pass'] == n['tests'] >= 16 else f'{n}'
     p14 = re.findall(r'^ok \d+ - (.*\(P1-4 [a-z]+\))', r.stdout, re.M)
     return [('isolated-controls unit tests (test-isolated-controls.mts)', 'right', 'pass', got, r.stderr[-120:] or f'{n["pass"]} of {n["tests"]} pass'),
             ('P1-4: an isolated control older than the carry window, or run at heads that do not carry, is not admitted (unit tests)', 'round4', 'age and instrument pass',
@@ -1322,6 +1322,19 @@ def _hoisted_without_json(fx):
     os.makedirs(os.path.join(fx.p['DEPS'], 'node_modules', '.pnpm', 'bar@1.0.0', 'node_modules', 'bar'))
 
 
+def _scoped_without_json(fx):
+    os.makedirs(os.path.join(fx.p['DEPS'], 'node_modules', '.pnpm', 'bar@1.0.0', 'node_modules', '@bar', 'baz'))
+
+
+def _dot_folder_without_json(fx):
+    os.makedirs(os.path.join(fx.p['DEPS'], 'node_modules', '.pnpm', 'bar@1.0.0', 'node_modules', '.evil'))
+
+
+def _real_pkg(fx, rel):
+    """A package entry that is a real folder, not a link into .pnpm: node resolves the name from it, whatever its package.json says."""
+    wt(os.path.join(fx.p['DEPS'], rel, 'package.json'), '{"name": "real", "version": "1.0.0"}\n')
+
+
 def _outer_node_modules(fx):
     os.makedirs(os.path.join(fx.root, 'node_modules'))
 
@@ -1346,6 +1359,14 @@ ROUND4 = [
     ('P1-D', 'carried pack at a suite commit that moved a frozen file into harness/ (a rename)', _carried_renamed('suite'), 'refused', 'a file the one-hour case loads'),
     ('P1-D', 'carried pack that started after the run did', _future_pack, 'refused', 'not measured within'),
     ('P1-C', 'an installed package folder without package.json', _hoisted_without_json, 'refused', 'without package.json'),
+    ('R5-1', 'a package entry of DEPS/node_modules that is a real folder', lambda fx: _real_pkg(fx, 'node_modules/real'), 'refused', 'not a link'),
+    ('R5-1', 'a scoped package entry of DEPS/node_modules that is a real folder', lambda fx: _real_pkg(fx, 'node_modules/@scope/real'), 'refused', 'not a link'),
+    ('R5-1', 'a package entry of the suite workspace node_modules that is a real folder', lambda fx: _real_pkg(fx, 'packages/conformance-suite/node_modules/real'), 'refused', 'not a link'),
+    ('R5-1', 'a package entry of the hoisted .pnpm/node_modules that is a real folder', lambda fx: _real_pkg(fx, 'node_modules/.pnpm/node_modules/real'), 'refused', 'not a link'),
+    ('R5-1', 'a scoped package entry of the hoisted .pnpm/node_modules that is a real folder', lambda fx: _real_pkg(fx, 'node_modules/.pnpm/node_modules/@types/real'), 'refused', 'not a link'),
+    ('R5-1', 'a file that is not a link among the entries of DEPS/node_modules', lambda fx: wt(os.path.join(fx.p['DEPS'], 'node_modules', 'stray.js'), 'x\n'), 'refused', 'not a link'),
+    ('R5-2', 'a scoped installed package folder without package.json', _scoped_without_json, 'refused', 'without package.json'),
+    ('R5-2', 'a dot-named folder without package.json under .pnpm that pnpm does not leave', _dot_folder_without_json, 'refused', 'without package.json'),
     ('P2-A', 'a node_modules folder above the cache folder (node would resolve from it)', _outer_node_modules, 'refused', 'sits above the caches'),
     ('P2-A', 'product.txt names another kit than measure.json', _product_other_kit, 'refused', 'another kit or suite'),
     ('P2-A', 'a case run that ends before it starts', _case_ends_before_it_starts, 'refused', 'outside the measured window'),
@@ -1489,6 +1510,34 @@ def round2_cells(kit, run, other):
         except gate.Refused as e:
             got, why = 'refused', str(e)
         cells.append((f'P1-6: verify after a change since the answer: {label}', 'round2', expect, got, why))
+    # R5-1: a package entry that is a real folder is there when the answer is made and its package.json is replaced after
+    # (same size, mtime kept): the answer must refuse at resolve, or at verify
+    for label, rel in (('DEPS/node_modules', 'node_modules/real'), ('a scoped name of DEPS/node_modules', 'node_modules/@scope/real'),
+                       ('the suite workspace node_modules', 'packages/conformance-suite/node_modules/real'),
+                       ('the hoisted .pnpm/node_modules', 'node_modules/.pnpm/node_modules/real')):
+        fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
+        _real_pkg(fx, rel)
+        try:
+            g = gate.resolve(fx.run, p=fx.p)
+            _same_size_edit_keep_mtime(os.path.join(fx.p['DEPS'], rel, 'package.json'), '"1.0.0"', '"1.0.1"')
+            gate.verify(fx.run, g['digest'], p=fx.p)
+            got, why = 'valid', ''
+        except gate.Refused as e:
+            got, why = 'refused', str(e)
+        cells.append((f'R5-1: a real-folder package of {label} has its package.json replaced after the answer', 'round5', 'refused', got, why))
+    # R5-1: the names pnpm leaves that are not packages (.bin, .modules.yaml, workspace state, .bin under .pnpm) do not refuse
+    fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
+    for rel in ('node_modules/.bin', 'packages/conformance-suite/node_modules/.bin', 'node_modules/.pnpm/node_modules/.bin',
+                'node_modules/.pnpm/foo@1.0.0/node_modules/.bin'):
+        os.makedirs(os.path.join(fx.p['DEPS'], rel))
+    for n in ('.modules.yaml', '.pnpm-workspace-state-v1.json'):
+        wt(os.path.join(fx.p['DEPS'], 'node_modules', n), 'x\n')
+    try:
+        gate.verify(fx.run, gate.resolve(fx.run, p=fx.p)['digest'], p=fx.p)
+        got, why = 'valid', ''
+    except gate.Refused as e:
+        got, why = 'refused', str(e)
+    cells.append(('R5-1: the entries pnpm leaves that are not packages (.bin, .modules.yaml, workspace state) are accepted', 'round5', 'valid', got, why))
     # P1-C: the gate's own scripts are in the answer (another version of the folder gives another digest)
     fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
     copy = os.path.join(FX, 'gatecopy')
