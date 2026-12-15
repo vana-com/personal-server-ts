@@ -1203,6 +1203,30 @@ describe("PDPP Core on PS Lite", () => {
       );
     });
 
+    it.each([
+      ["0", 0],
+      ["NaN", Number.NaN],
+      ["negative", -1],
+      ["fractional", 0.5],
+      ["huge", 1e12],
+      ["a string", "3600" as unknown as number],
+    ])("refuses to start with a lifetime of %s", (_label, value) => {
+      expect(() =>
+        createPsLiteRuntime({
+          accessLogReader: createMemoryPsLiteAccessLogStore(),
+          accessLogWriter: createMemoryPsLiteAccessLogStore(),
+          tokenStore: createMemoryPsLiteTokenStore(),
+          saveConfig: async () => {},
+          active: true,
+          serverOrigin: LOCAL,
+          storage: createMemoryPsLiteStorage(),
+          auth: createBearerTokenPsLiteAuth({ ownerToken: "existing-owner" }),
+          serverOwner: OWNER.address,
+          pdpp: { sources: SOURCES, defaultGrantLifetimeSeconds: value },
+        }),
+      ).toThrow(/Grant lifetime/);
+    });
+
     it("uses a configured lifetime, and no end date when the lifetime is null", async () => {
       const before = Date.now();
       const hour = await approvedFor({ defaultGrantLifetimeSeconds: 3600 });
@@ -1232,7 +1256,9 @@ describe("PDPP Core on PS Lite", () => {
       expect((await readRecords(access)).status).toBe(200);
       const refused = await readRecords(access);
       expect(refused.status).toBe(429);
-      expect(Number(refused.headers.get("Retry-After"))).toBeGreaterThanOrEqual(1);
+      expect(Number(refused.headers.get("Retry-After"))).toBeGreaterThanOrEqual(
+        1,
+      );
       expect(await refused.json()).toMatchObject({
         error: { code: "rate_limit_exceeded", type: "rate_limit_error" },
       });
@@ -1262,12 +1288,13 @@ describe("PDPP Core on PS Lite", () => {
         headers: auth(access.accessToken),
       });
       expect(refused.status).toBe(403);
-      const feed = await json(
-        signed(access.call, LOCAL, "/v1/access-logs"),
-      );
-      const rows = (feed.logs as Array<Record<string, unknown>>).map(
-        (row) => [row.action, row.scope, row.builder, row.outcome],
-      );
+      const feed = await json(signed(access.call, LOCAL, "/v1/access-logs"));
+      const rows = (feed.logs as Array<Record<string, unknown>>).map((row) => [
+        row.action,
+        row.scope,
+        row.builder,
+        row.outcome,
+      ]);
       expect(rows).toEqual(
         expect.arrayContaining([
           ["read", "tracks", CLIENT, undefined],
