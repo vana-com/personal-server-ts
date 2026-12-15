@@ -83,6 +83,8 @@ export interface OwnerActionEntry {
   readonly grants?: number;
   /** Why it was not made on the screen (required for the two route paths). */
   readonly why?: OwnerActionWhy;
+  /** What the owner's review said of the grant when the action was made ("active" or "ended"), for an action whose meaning depends on it. */
+  readonly grantState?: "active" | "ended" | "unlisted";
 }
 
 /** The ledger file, when this process writes one. */

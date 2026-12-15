@@ -1259,8 +1259,11 @@ function fixtureFor(
       return { acknowledged: result.status === 200 && object(object(result.json).result).complete === true, status: result.status };
     },
     ownerErase: async (grantId, timing) => {
+      // "Now" ends an active grant (reason erasure_request) and records a later request for an ended one; the ledger says which.
+      const listed = await endingOnScreen.affected({ action: "revoke", grant_id: [grantId] });
+      const grantState = listed === null || listed.length === 0 ? "unlisted" : listed[0]?.effect === "end" ? "active" : "ended";
       const result = await viaServerRoute(
-        { action: "erase", route: "POST /pdpp/v1/owner/grants/erasure", site: `vana-ps-lifecycle.ownerErase(${timing})`, grants: 1, why: WHY.noControl },
+        { action: "erase", route: "POST /pdpp/v1/owner/grants/erasure", site: `vana-ps-lifecycle.ownerErase(${timing})`, grants: 1, why: WHY.noControl, grantState },
         () => ownerPost("/pdpp/v1/owner/grants/erasure", { grant_id: grantId, advance: timing === "at-end" })
       );
       const acknowledged = result.status === 200 && object(object(result.json).result).complete === true;

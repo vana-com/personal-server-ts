@@ -38,7 +38,7 @@ shards = sorted(glob.glob(opt['--shards-glob'] + '-s*'))
 if not shards:
     sys.exit('owner-action-paths: no shard directories match ' + opt['--shards-glob'])
 
-actions_by_case = collections.defaultdict(collections.Counter)  # case body -> Counter((action, path, why))
+actions_by_case = collections.defaultdict(collections.Counter)  # case body -> Counter((action, path, why, grantState, site))
 untied = collections.Counter()
 ledgers = 0
 for d in shards:
@@ -52,7 +52,7 @@ for d in shards:
         if not line.strip():
             continue
         e = json.loads(line)
-        key = (e.get('action'), e.get('path'), e.get('why') or '')
+        key = (e.get('action'), e.get('path'), e.get('why') or '', e.get('grantState') or '', e.get('site') or '')
         k = e.get('finishedCases')
         if k is None or k >= len(cases):
             untied[key] += 1
@@ -73,15 +73,22 @@ for r in page['records']:
 
 by_path = collections.defaultdict(set)
 for pair, c in rows.items():
-    for (action, path, why) in c:
+    for (action, path, why, state, site) in c:
         by_path[path].add(pair)
 only_route = {p for p, c in rows.items() if not any(k[1] == 'screen' for k in c)}
+# Rules whose only owner action (setup and operator routes aside) is a request to erase now a grant that was still active.
+def _erase_now_active(k):
+    return k[0] == 'erase' and '(now)' in k[4] and k[3] == 'active'
+def _counts(k):
+    return k[0] not in ('operator',) and k[2] != 'setup-for-the-case'
+only_erase_now_active = {p for p, c in rows.items() if [k for k in c if _counts(k)] and all(_erase_now_active(k) for k in c if _counts(k))}
 summary = {
     'shards': len(shards),
     'shardsWithLedger': ledgers,
     'rulesWithAnOwnerAction': len(rows),
     'rulesByWay': {p: len(v) for p, v in sorted(by_path.items())},
     'rulesWithNoScreenAction': len(only_route),
+    'rulesOnlyOnEraseNowOfAnActiveGrant': len(only_erase_now_active),
     'actionsNotTiedToACase': sum(untied.values()),
 }
 print(json.dumps(summary, indent=2))
@@ -90,12 +97,13 @@ if ledgers == 0:
 if '--out' in opt:
     os.makedirs(opt['--out'], exist_ok=True)
     detail = [
-        {'role': role, 'rule': rule, 'actions': [{'action': a, 'path': p, 'why': w or None, 'count': n} for (a, p, w), n in sorted(c.items())]}
+        {'role': role, 'rule': rule, 'onlyEraseNowOfAnActiveGrant': (role, rule) in only_erase_now_active,
+         'actions': [{'action': a, 'path': p, 'why': w or None, 'grantState': g or None, 'site': st or None, 'count': n} for (a, p, w, g, st), n in sorted(c.items())]}
         for (role, rule), c in sorted(rows.items())
     ]
     json.dump({'summary': summary, 'rules': detail}, open(os.path.join(opt['--out'], 'owner-action-paths.json'), 'w'), indent=1)
     with open(os.path.join(opt['--out'], 'owner-action-paths.tsv'), 'w') as f:
-        f.write('role\trule\taction\tway\twhy\tcount\n')
+        f.write('role\trule\taction\tway\twhy\tgrant_state\tsite\tcount\n')
         for (role, rule), c in sorted(rows.items()):
-            for (a, p, w), n in sorted(c.items()):
-                f.write(f'{role}\t{rule}\t{a}\t{p}\t{w}\t{n}\n')
+            for (a, p, w, g, st), n in sorted(c.items()):
+                f.write(f'{role}\t{rule}\t{a}\t{p}\t{w}\t{g}\t{st}\t{n}\n')
