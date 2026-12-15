@@ -31,12 +31,14 @@ let records: Map<string, { id: string; item: string; condition?: string }[]>;
 
 before(async () => {
   root = mkdtempSync(path.join(tmpdir(), "sign-ties-test-"));
-  ties = await import(pathToFileURL(fileURLToPath(new URL("../scripts/declaration-ties.mjs", import.meta.url))).href);
+  // The tie table and its check are the pinned suite's own (src/run/flip-decl-statements.ts); the kit keeps no copy.
+  ties = await import(pathToFileURL(path.join(SUITE, "src/run/flip-decl-statements.ts")).href);
   screen = await import(pathToFileURL(SCRIPT).href);
-  records = await ties.loadTestRecords((rel: string) => import(pathToFileURL(path.join(SUITE, rel)).href));
+  records = ties.loadTestRecords();
 });
 after(() => rmSync(root, { recursive: true, force: true }));
 
+const handle = () => ({ records, suite: ties, refusals: (input: { feature: string; testIds: string[] }) => ties.tieRefusals(input, records) });
 const refusals = (feature: string, testIds: string[], aliases?: Record<string, string[]>) => ties.tieRefusals({ feature, testIds }, records, aliases);
 
 describe("the alias table", () => {
@@ -47,7 +49,7 @@ describe("the alias table", () => {
     const triggers: { item: string; condition?: string }[] = CORE_RECORDS.filter((record: { trigger: { kind: string } }) => record.trigger.kind !== "unconditional").map(
       (record: { trigger: { condition: string } }) => ({ item: capabilityItemOf(record), condition: record.trigger.condition }),
     );
-    for (const [feature, entries] of Object.entries(ties.FEATURE_ITEMS as Record<string, string[]>)) {
+    for (const [feature, entries] of Object.entries(ties.FEATURE_TIES as Record<string, string[]>)) {
       for (const entry of entries) {
         const split = entry.indexOf(": ");
         const [item, condition] = split < 0 ? [entry, undefined] : [entry.slice(0, split), entry.slice(split + 2)];
@@ -103,7 +105,7 @@ describe("a test the suite does not tie to the feature", () => {
 
   it("is never tied by its id: a feature the table does not list refuses every test, whatever the ids say", () => {
     assert.equal(refusals("owner-proposed-terms", [UNCONDITIONAL]).length, 1);
-    assert.match(refusals("owner-proposed-terms", [UNCONDITIONAL])[0]?.reason ?? "", /names no suite trigger for feature owner-proposed-terms/u);
+    assert.match(refusals("owner-proposed-terms", [UNCONDITIONAL])[0]?.reason ?? "", /names no trigger for feature owner-proposed-terms/u);
     assert.equal(refusals("blob-ranges", [BLOB_RANGE]).length, 1, "a misspelt feature has no alias");
     assert.equal(refusals("toString", [BLOB_RANGE]).length, 1, "nor does an inherited object key");
   });
@@ -166,8 +168,8 @@ describe("a recorded pass or fail", () => {
 
   it("refuses a declaration that lists a test with a recorded pass or fail, tied or not", () => {
     const item = { feature: "identifier-election", testIds: ELECTION };
-    assert.deepEqual(screen.declarationRefusals(item, { observedCaseIds: new Set(), testRecords: records }), []);
-    const refused = screen.declarationRefusals(item, { observedCaseIds: new Set([ELECTION[1]]), testRecords: records });
+    assert.deepEqual(screen.declarationRefusals(item, { observedCaseIds: new Set(), testRecords: handle() }), []);
+    const refused = screen.declarationRefusals(item, { observedCaseIds: new Set([ELECTION[1]]), testRecords: handle() });
     assert.deepEqual(refused.map(({ test }: { test: string }) => test), [ELECTION[1]]);
     assert.match(refused[0].reason, /recorded a pass or fail/u);
   });
@@ -215,7 +217,7 @@ describe("the signing step", () => {
     const out = mkdtempSync(path.join(root, "out-"));
     const done = dryRun(makeRun(), makeDeclarations({ "owner-proposed-terms": [UNCONDITIONAL] }), out);
     assert.equal(done.status, 1);
-    assert.match(done.stdout, /NOT SIGNED declaration owner-proposed-terms[^]*names no suite trigger for feature owner-proposed-terms/u);
+    assert.match(done.stdout, /NOT SIGNED declaration owner-proposed-terms[^]*names no trigger for feature owner-proposed-terms/u);
   });
 
   it("refuses the step when the run recorded a pass for a listed test, and verification closes nothing for it", () => {

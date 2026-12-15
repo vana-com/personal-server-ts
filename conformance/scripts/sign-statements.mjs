@@ -59,7 +59,7 @@
 // does-not-apply. Items go to DIR/declarations.json, next to statements.json, with their own payload: statement signing and
 // verification are unchanged. A changed build, Account or configuration voids them like statements.
 //
-// A declaration item closes only tests the pinned suite ties to its feature (scripts/declaration-ties.mjs) and none the run recorded
+// A declaration item closes only tests the pinned suite ties to its feature (the suite's src/run/flip-decl-statements.ts) and none the run recorded
 // a pass or fail for. One test that fails either check refuses the whole signing step: it lists each such test and signs nothing.
 //
 //   node conformance/scripts/sign-statements.mjs --verify-declarations SIGNEDDIR --run RUNDIR [--suite DIR]
@@ -86,8 +86,19 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { loadTestRecords, tieRefusals } from "./declaration-ties.mjs";
 import { readingSlots } from "./reading-slots.mjs";
+
+const TIES_MODULE = "src/run/flip-decl-statements.ts";
+
+/**
+ * What ties a test to a feature, from the suite's own src/run/flip-decl-statements.ts (its FEATURE_TIES table, the records each
+ * test cites and its tieRefusals); the kit keeps no copy. `refusals({ feature, testIds }, ties?)` is [{ test, reason }].
+ */
+export async function loadTestRecords(load) {
+  const suite = await load(TIES_MODULE);
+  const records = suite.loadTestRecords();
+  return { records, suite, refusals: (input, ties) => suite.tieRefusals(input, records, ties) };
+}
 
 const DEFAULT_PARTY = "Vana Foundation";
 const DRY_RUN_SIGNER = "DRY RUN throwaway key, not a signature";
@@ -231,15 +242,15 @@ function runObservedCases(runDirs) {
 
 /**
  * Why a declaration may not close some of its tests, as [{ test, reason }]. A signed row never replaces what a run recorded
- * (a pass or a fail stays), and closes only a test the pinned suite ties to the row's feature (declaration-ties.mjs).
- * `testRecords` is `loadTestRecords`' Map; without it nothing can be tied, so every test is refused.
+ * (a pass or a fail stays), and closes only a test the pinned suite ties to the row's feature (its src/run/flip-decl-statements.ts).
+ * `testRecords` is what `loadTestRecords` returns; without it nothing can be tied, so every test is refused.
  */
 export function declarationRefusals(item, { observedCaseIds = new Set(), testRecords }) {
   const tests = [...new Set(item.testIds)].sort();
   const refusals = new Map();
   for (const test of tests) if (observedCaseIds.has(test)) refusals.set(test, `the run recorded a pass or fail for it; a declaration never replaces that`);
   const tied = testRecords
-    ? tieRefusals({ feature: item.feature, testIds: tests }, testRecords)
+    ? testRecords.refusals({ feature: item.feature, testIds: tests })
     : tests.map((test) => ({ test, reason: "the suite was not loaded, so the test cannot be tied to the feature" }));
   for (const { test, reason } of tied) if (!refusals.has(test)) refusals.set(test, reason);
   return [...refusals].map(([test, reason]) => ({ test, reason }));
