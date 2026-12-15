@@ -5,6 +5,7 @@
 # The launcher of the Personal Server's version 3 conformance kit (adapter contract, section 6.4): the Personal Server
 # as authorization and resource server, with Account in front of it as the owner's consent page.
 #
+#   launch prepare                fetch and install Account at ACCOUNT_COMMIT (the one verb with a network)
 #   launch up [--config <json>]   build and boot both, write $PDPP_ENV_FILE once ready, stay in the foreground
 #   launch down                   stop both
 #   launch release                nothing left to remove after down; exits 0
@@ -15,6 +16,11 @@
 # Exit 3 means "not offered" (contract section 3.2): a configuration this launcher cannot apply yet.
 #
 # Until the bring-up moves into this folder (GREEDY-PLAN-1215 row 44), `up` runs the existing launchers one folder up.
+#
+# Interim, until the suite writes the env file (its trunk step 4): a suite that sets no PDPP_ENV_FILE judges `up` by its
+# exit and hands its target module only the run context. Then `up` returns once both answer, and writes what the kit's
+# target module needs (the boot's PDPP_VANA_* values) to $PDPP_VANA_RUN_BRIDGE/<HTTP port>.json, which
+# src/vana-run-context.ts reads. PDPP_VANA_REF, when set, overrides the product pin for one run, as run.sh does.
 set -euo pipefail
 
 HERE="$(cd -- "$(dirname -- "$0")" && pwd)"
@@ -40,6 +46,8 @@ config='{}'
 while [ $# -gt 0 ]; do
   case "$1" in
   --config) config="${2:?--config needs a value}"; shift 2 ;;
+  # The suite before its step 4 passes the case's lifetimes as a file; read as the `lifetimes` configuration.
+  --lifetimes) config='{"lifetimes":true}'; shift 2 ;;
   *) die "unknown option $1" ;;
   esac
 done
@@ -47,7 +55,7 @@ done
 : "${PDPP_STATE_DIR:?the suite sets PDPP_STATE_DIR}"
 # shellcheck disable=SC1091
 . "$KIT/suite.env"
-export PDPP_VANA_PS="$REPO" PDPP_VANA_REF="$PERSONAL_SERVER_COMMIT"
+export PDPP_VANA_PS="$REPO" PDPP_VANA_REF="${PDPP_VANA_REF:-$PERSONAL_SERVER_COMMIT}"
 export PDPP_VANA_STATE_DIR="$PDPP_STATE_DIR/server" PDPP_VANA_ACCOUNT_STATE_DIR="$PDPP_STATE_DIR/account"
 export PDPP_VANA_SEED=none
 
@@ -57,8 +65,13 @@ stop_all() {
 }
 
 case "$verb" in
+prepare) "$KIT/scripts/vana-account.sh" install >&2 ;;
 up)
-  : "${PDPP_ENV_FILE:?the suite sets PDPP_ENV_FILE}"
+  env_file="${PDPP_ENV_FILE:-}"
+  if [ -z "$env_file" ]; then
+    : "${PDPP_VANA_RUN_BRIDGE:?a suite that sets no PDPP_ENV_FILE needs PDPP_VANA_RUN_BRIDGE (pass it with --pass-env)}"
+    env_file="$PDPP_STATE_DIR/env.json"
+  fi
   # The configuration the case needs (contract section 4.1), as typed values. The default is {}.
   confidential_secret=""
   applied="$(CONFIG="$config" python3 -I -c '
@@ -77,7 +90,8 @@ print("confidential" if c.get("confidentialClient") else "default")')"
     export PDPP_VANA_CONFIDENTIAL_CLIENT_SECRET="$confidential_secret"
     ;;
   esac
-  : "${PDPP_VANA_ACCOUNT_CHECKOUT:?Account needs an installed checkout at ACCOUNT_COMMIT (PDPP_VANA_ACCOUNT_CHECKOUT)}"
+  PDPP_VANA_ACCOUNT_CHECKOUT="$("$KIT/scripts/vana-account.sh" checkout)"
+  export PDPP_VANA_ACCOUNT_CHECKOUT
   PDPP_VANA_PORT="$(port HTTP)"
   PDPP_VANA_ACCOUNT_PORT="$(port APP)"
   PDPP_VANA_ACCOUNT_DB_PORT="$(port ACCOUNT_DB)"
@@ -100,9 +114,25 @@ print("confidential" if c.get("confidentialClient") else "default")')"
 import json, os
 names = ["OWNER_TOKEN", "OPERATOR_TOKEN", "CONFIDENTIAL_CLIENT_SECRET"]
 print(json.dumps({n: os.environ[n] for n in names if os.environ.get(n)}))'
-  ) > "$PDPP_ENV_FILE.tmp"
-  chmod 600 -- "$PDPP_ENV_FILE.tmp"
-  mv -- "$PDPP_ENV_FILE.tmp" "$PDPP_ENV_FILE"
+  ) > "$env_file.tmp"
+  chmod 600 -- "$env_file.tmp"
+  mv -- "$env_file.tmp" "$env_file"
+
+  if [ -z "${PDPP_ENV_FILE:-}" ]; then
+    bridge="$PDPP_VANA_RUN_BRIDGE/$PDPP_VANA_PORT.json"
+    mkdir -p -- "$PDPP_VANA_RUN_BRIDGE"
+    (
+      eval "$target_env"
+      eval "$account_env"
+      umask 077
+      python3 -I -c '
+import json, os
+print(json.dumps({n: v for n, v in os.environ.items() if n.startswith("PDPP_VANA_")}))' > "$bridge.tmp"
+    )
+    mv -- "$bridge.tmp" "$bridge"
+    trap - TERM INT
+    exit 0
+  fi
 
   # Foreground until the suite stops the group. The server runs in its own session (vana-target.sh spawn_detached),
   # so `down` on SIGTERM is what stops it; a SIGKILL of this group leaves it running (PENDING.md, item 1).

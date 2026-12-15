@@ -87,21 +87,7 @@ if [[ -n "$account" ]]; then
   [[ -f "$account/apps/account/package.json" ]] || { printf 'No unity-surfaces checkout at %s.\n' "$account" >&2; exit 64; }
   account=$(cd "$account" && pwd)
 else
-  cache_root=${PDPP_SUITE_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/pdpp-conformance}
-  account=$cache_root/unity-surfaces-$ACCOUNT_COMMIT
-  if [[ ! -e "$account.ready" ]]; then
-    mkdir -p "$cache_root"
-    rm -rf "$account"
-    printf 'Fetching Vana Account (unity-surfaces) at %s...\n' "$ACCOUNT_COMMIT" >&2
-    git init -q "$account"
-    git -C "$account" fetch -q --depth 1 "$ACCOUNT_REPO" "$ACCOUNT_COMMIT"
-    git -C "$account" -c advice.detachedHead=false checkout -q FETCH_HEAD
-    [[ "$(git -C "$account" rev-parse HEAD)" == "$ACCOUNT_COMMIT" ]] || { printf 'Fetched the wrong commit.\n' >&2; exit 70; }
-    # Account and the workspace packages it builds on; not the other apps. unity-surfaces wants Node 24.
-    account_node=$(bash "$conformance/scripts/vana-account.sh" node-dir) || exit 70
-    (cd "$account" && PATH="$account_node:$PATH" pnpm_cmd install --frozen-lockfile --prefer-offline --filter '@opendatalabs/account...')
-    : > "$account.ready"
-  fi
+  account=$(bash "$conformance/scripts/vana-account.sh" install) || exit 70
 fi
 account_head=$(git -C "$account" rev-parse HEAD)
 

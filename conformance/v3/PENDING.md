@@ -1,7 +1,7 @@
 # Version 3 kit: what is written but not yet in effect
 
 `declaration.json` and `parameters.json` are valid against the suite's `adapter-declaration-3` and
-`adapter-parameters-3` schemas and pass the suite's kit-form check (`validateKit`), at suite commit 375d7d2a98.
+`adapter-parameters-3` schemas and pass the suite's kit-form check (`validateKit`), at suite commit f0c8669e62 (its intake reads them with conditions C1, C2, C3 and C5 and no gap).
 They are the target of the kit-thinning plan (`~/.local/state/pdpp-conformance/after-vana/GREEDY-PLAN-1215.md`).
 The items below are written as the contract says but do not work yet. Each names what closes it.
 
@@ -24,9 +24,21 @@ The items below are written as the contract says but do not work yet. Each names
    Closes when the boot registers the peer's redirect URI.
 7. **The `narrow` page task** clicks `input[type=checkbox][value='{decision.dropStream}']` after the customize
    button. The selector has not been checked against the Account page.
-8. **Account checkout.** `launch up` needs `PDPP_VANA_ACCOUNT_CHECKOUT` from the operator's environment. Closes
-   when `prepare` fetches and installs Account at `ACCOUNT_COMMIT`, as `run.sh` does today.
+8. **Account checkout.** Closed: `launch prepare` installs Account at `ACCOUNT_COMMIT` (`scripts/vana-account.sh
+   install`, which `run.sh` uses too) and `up` takes that install (`vana-account.sh checkout`), with no network.
 9. **Not written yet:** `blobUpload` (the contract does not define a raw-bytes body), `contractDocument` (the server's
    contract document path), `statements` (the signed statements live outside this folder), subject `anchors` (no
    release tag; results print C2), configurations `storeFault` and `introspectionPeer` (the server is co-located and
    has no fault switch the contract names).
+
+**Interim, until the suite's trunk step 4.** The trunk sets no `PDPP_ENV_FILE`, judges `up` by its exit, and gives a
+target module only `PDPP_RUN_CONTEXT`. With no `PDPP_ENV_FILE`, `up` returns once both answer and writes the boot's
+`PDPP_VANA_*` values to `$PDPP_VANA_RUN_BRIDGE/<HTTP port>.json`; `src/vana-run-context.ts` reads them and builds the
+target `run.sh` runs. A run started from this folder:
+
+    pdpp-conformance run --product conformance/v3 --out OUT --executor suite \
+      --target conformance/src/vana-run-context.ts --pass-env PDPP_VANA_RUN_BRIDGE --pass-env PDPP_SUITE_CACHE ...
+
+`pushedRequest` sends RFC 9126's form body: the contract gives the flow routes `{authorizationDetailsJson}` but no path
+into it, and Account's form parser reads the source from `authorization_details[0].source.id`. The values go into the
+body unencoded, so a stream or source name with `&`, `+`, `=` or `%` would break it.

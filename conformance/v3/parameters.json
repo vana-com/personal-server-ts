@@ -5,7 +5,7 @@
   "subject": {
     "id": "personal-server",
     "pins": {
-      "suite": "375d7d2a981482908f8de1e0d5dbf93fa4cf510a",
+      "suite": "f0c8669e622b649262e17aeba15d6eaac4ec7f09",
       "product": "6489446a5d156890790b222ac0134854b735e255",
       "components": {
         "account": "204993ae92fc1aa903f86bf53d2b9428a0bdb5ef"
@@ -20,6 +20,7 @@
       "./launch"
     ],
     "verbs": [
+      "prepare",
       "up",
       "down",
       "release"
@@ -172,20 +173,10 @@
       "as": "none",
       "method": "POST",
       "url": "{app}/api/pdpp/par",
-      "body": {
-        "client_id": "{clientId}",
-        "redirect_uri": "{redirectUri}",
-        "state": "{state}",
-        "response_type": "{responseType}",
-        "requests": [
-          {
-            "source_id": "{authorizationDetails.0.source.id}",
-            "code_challenge": "{codeChallenge}",
-            "code_challenge_method": "{codeChallengeMethod}",
-            "authorization_details": "{authorizationDetails}"
-          }
-        ]
-      }
+      "headers": {
+        "content-type": "application/x-www-form-urlencoded"
+      },
+      "body": "client_id={clientId}&redirect_uri={redirectUri}&state={state}&response_type={responseType}&code_challenge={codeChallenge}&code_challenge_method={codeChallengeMethod}&authorization_details={authorizationDetailsJson}"
     },
     "ownerTokenMint": {
       "method": "POST",

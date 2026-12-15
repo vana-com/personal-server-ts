@@ -64,7 +64,8 @@
 #                                   writes about 1.6 GB per slot there (measured on the offload VMs); on a network disk that
 #                                   is the largest writer of a full run. Unset: `.next` stays on the checkout's disk.
 #
-# Subcommands: up, env, stop, node-dir (prints the directory of a Node 24 binary, for run.sh's install step).
+# Subcommands: up, env, stop, install (prints the installed Account checkout at ACCOUNT_COMMIT, fetching it first if
+# needed), checkout (prints it, or fails when it is not installed) and node-dir (prints the directory of a Node 24 binary).
 
 set -euo pipefail
 umask 077
@@ -345,10 +346,61 @@ cmd_stop() {
   log "stopped"
 }
 
+# Account at ACCOUNT_COMMIT (../suite.env), fetched once and installed in the cache scripts/suite.sh uses for the suite:
+# ${PDPP_SUITE_CACHE:-~/.cache/pdpp-conformance}/unity-surfaces-<commit>, marked ready by a `.ready` file beside it.
+# A machine without access to the repository gets a ready copy put there beforehand; `install` then fetches nothing.
+account_checkout_dir() {
+  printf '%s/unity-surfaces-%s' "${PDPP_SUITE_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/pdpp-conformance}" "$ACCOUNT_COMMIT"
+}
+
+# Print the installed checkout, fetching and installing it first when it is not ready. The only step that needs a network.
+cmd_install() {
+  local dir node
+  # shellcheck source=../suite.env
+  . "$HERE/../suite.env"
+  dir=$(account_checkout_dir)
+  if [ ! -e "$dir.ready" ]; then
+    mkdir -p "$(dirname "$dir")"
+    # One install per commit at a time: two runs that start together must not both write the same checkout.
+    exec 9> "$dir.lock"
+    flock 9
+    if [ ! -e "$dir.ready" ]; then
+      rm -rf -- "$dir"
+      log "fetching Vana Account (unity-surfaces) at $ACCOUNT_COMMIT"
+      git init -q "$dir"
+      git -C "$dir" fetch -q --depth 1 "$ACCOUNT_REPO" "$ACCOUNT_COMMIT"
+      git -C "$dir" -c advice.detachedHead=false checkout -q FETCH_HEAD
+      [ "$(git -C "$dir" rev-parse HEAD)" = "$ACCOUNT_COMMIT" ] || die "fetched the wrong commit"
+      # Account and the workspace packages it builds on; not the other apps. unity-surfaces wants Node 24.
+      node=$(node24_dir) || die "Node 24 is required for Account (unity-surfaces engines); none found on PATH or in mise."
+      if command -v corepack > /dev/null; then
+        (cd "$dir" && PATH="$node:$PATH" corepack pnpm install --frozen-lockfile --prefer-offline --filter '@opendatalabs/account...') >&2
+      else
+        (cd "$dir" && PATH="$node:$PATH" pnpm install --frozen-lockfile --prefer-offline --filter '@opendatalabs/account...') >&2
+      fi
+      : > "$dir.ready"
+    fi
+    exec 9>&-
+  fi
+  printf '%s\n' "$dir"
+}
+
+# Print the installed checkout, or fail: for a step that has no network (contract section 6.7), after `install`.
+cmd_checkout() {
+  local dir
+  # shellcheck source=../suite.env
+  . "$HERE/../suite.env"
+  dir=$(account_checkout_dir)
+  [ -e "$dir.ready" ] || die "Account at $ACCOUNT_COMMIT is not installed in $dir; run \`$0 install\` first."
+  printf '%s\n' "$dir"
+}
+
 case "${1:-}" in
 up) cmd_up ;;
 env) cmd_env ;;
 stop) cmd_stop ;;
+install) cmd_install ;;
+checkout) cmd_checkout ;;
 node-dir) node24_dir || die "Node 24 is required for Account (unity-surfaces engines); none found on PATH or in mise." ;;
-*) die "usage: scripts/vana-account.sh up|env|stop|node-dir" ;;
+*) die "usage: scripts/vana-account.sh up|env|stop|install|checkout|node-dir" ;;
 esac
