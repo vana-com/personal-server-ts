@@ -18,12 +18,13 @@
 // route: a screen cannot send those. A screen that does not do what the server says it will (other grants, an effect
 // the review does not list), or an ending that the screen reports as refused or unconfirmed, ends the case as a
 // finding naming the difference. It never falls back to the route in silence.
-import { recordProductExchange, stop } from "@pdpp/conformance-suite";
+import type { PdppResponse } from "@pdpp/conformance-suite";
+import { pdppRequest, recordProductExchange, stop } from "@pdpp/conformance-suite";
 import { SCREEN, type EndDialogRow } from "./vana-account-owner-screens.ts";
 import { inAccountEntry, ownerPageFor } from "./vana-account-routes.ts";
 import { openGrantsList } from "./vana-account-screens.ts";
 import { recordOwnerAction, WHY, type OwnerAction, type OwnerActionWhy } from "./vana-owner-action-path.ts";
-import type { ScreenPage } from "./vana-ps-page.ts";
+import type { ObservedExchange, ScreenPage } from "./vana-ps-page.ts";
 
 type Json = Record<string, unknown>;
 const object = (value: unknown): Json => (typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Json) : {});
@@ -50,6 +51,8 @@ export type ScreenOutcome = "complete" | "pending" | "partial" | "refused" | "un
 export interface AffectedGrant {
   readonly grantId: string;
   readonly clientId: string;
+  /** The source whose grants list the grant is on. */
+  readonly sourceId: string;
   /** "end" for an active grant; "record" for one that already ended. */
   readonly effect: string;
   /** The choice the server has locked for the grant, if any. */
@@ -65,6 +68,7 @@ export function affectedGrantsOf(body: unknown): AffectedGrant[] {
     return {
       grantId: String(grant.grant_id),
       clientId: String(grant.client_id),
+      sourceId: typeof grant.source_id === "string" ? grant.source_id : "",
       effect: String(grant.effect),
       locked: locked === "keep" || locked === "delete" ? locked : null,
     };
@@ -106,6 +110,8 @@ export async function planEnding(input: {
   readonly affected: AffectedReader;
   /** A fault or a timing is armed for the request just before it is sent. */
   readonly timed: boolean;
+  /** Plan as if the case chose this for every grant (to find the control a choice would be pressed through). */
+  readonly assume?: "keep";
 }): Promise<EndingPlan> {
   if (input.timed) return route(WHY.timed);
   const asked = "grantIds" in input.ask ? input.ask.grantIds : [];
@@ -115,13 +121,14 @@ export async function planEnding(input: {
   const clients = new Set(named.map((grant) => grant.clientId));
   if (clients.size !== 1) return route(WHY.wider);
   const [clientId] = [...clients] as [string];
-  const sent = Object.keys(input.choices);
+  const given: Choices = input.assume === undefined ? input.choices : Object.fromEntries(named.map((grant) => [grant.grantId, input.assume as string]));
+  const sent = Object.keys(given);
   // The grants the server will end or record are each given a valid choice, and the case sends no choice for any other grant.
   const caseGrants = new Set(named.map((grant) => grant.grantId));
   if (sent.some((id) => !caseGrants.has(id))) return route(WHY.choiceProbe);
   const choices: Record<string, "keep" | "delete"> = {};
   for (const grant of named) {
-    const choice = input.choices[grant.grantId];
+    const choice = given[grant.grantId];
     if (grant.locked !== null) {
       // A locked choice is the screen's, not the case's; a different one cannot be pressed.
       if (choice !== undefined && choice !== grant.locked) return route(WHY.choiceProbe);
@@ -147,9 +154,9 @@ export async function planEnding(input: {
     if (sameActive) {
       // The app's "End access" also lists the app's ended grants that still need a choice: the case must have chosen for each.
       const needed = whole.filter((grant) => grant.effect === "record" && grant.locked === null);
-      if (needed.some((grant) => !isChoice(input.choices[grant.grantId]))) return route(WHY.wider);
+      if (needed.some((grant) => !isChoice(input.assume ?? input.choices[grant.grantId]))) return route(WHY.wider);
       const chosen = { ...choices };
-      for (const grant of needed) chosen[grant.grantId] = input.choices[grant.grantId] as "keep" | "delete";
+      for (const grant of needed) chosen[grant.grantId] = (input.assume ?? input.choices[grant.grantId]) as "keep" | "delete";
       return { screen: true, control: { kind: "app", clientId }, rows: rowsOf(whole), choices: chosen, action: caseActive.length === 1 && ended.length === 0 ? "end-grant" : "end-grants" };
     }
     if (active.length === 1 && ended.length === 0) {
@@ -173,7 +180,12 @@ export interface ScreenEnding {
   readonly acknowledged: boolean;
   /** The dialog's text before confirm, and the state's text after it, for the case's evidence. */
   readonly text: string;
+  /** What the page itself sent to Account's ending route when confirm was pressed, and the answer it got. */
+  readonly sent: ObservedExchange | null;
 }
+
+/** Account's route for an ending, which the screen's confirm sends to. */
+export const ACCOUNT_ENDING_PATH = "/api/pdpp-grants/end";
 
 const STATUS: Readonly<Record<"complete" | "pending" | "partial", number>> = { complete: 200, pending: 202, partial: 503 };
 
@@ -261,7 +273,8 @@ export async function pressEnding(screen: ScreenPage, sourceId: string, plan: Ex
   if (outcome === "refused" || outcome === "unconfirmed") {
     throw stop.control("account-screen.end-access", `Account's end-access choice showed "${outcome}" after confirm was pressed with a choice for every grant: ${after}`);
   }
-  return { outcome, status: STATUS[outcome], acknowledged: outcome === "complete", text };
+  const sent = (await screen.observed?.(ACCOUNT_ENDING_PATH)) ?? null;
+  return { outcome, status: STATUS[outcome], acknowledged: outcome === "complete", text, sent };
 }
 
 /** What a case's ending needs from the process: the page, the review reader and the armed-fault test. */
@@ -277,21 +290,74 @@ export interface EndingDeps {
 /** The screen ending the owner's action became, or why it stays on its route. */
 export type EndingResult = { readonly screen: ScreenEnding } | { readonly route: OwnerActionWhy };
 
+/** True once a process has seen the end-access choice refuse to confirm with no choice made. */
+let seenNoChoice = false;
+
+/** Make the no-choice observation again (a test's own process state). */
+export function forgetNoChoiceObservation(): void {
+  seenNoChoice = false;
+}
+
+/**
+ * With no choice made, Account's end-access choice cannot be confirmed, so no request is sent: read the confirm control
+ * disabled on the page, and the server's own review unchanged (every grant still has the effect it had). Made once, the
+ * first time a case sends a missing choice, because a screen cannot send one.
+ */
+export async function observeNoChoice(deps: EndingDeps, ask: EndingAsk): Promise<void> {
+  if (seenNoChoice || !inAccountEntry()) return;
+  const page = ownerPageFor(deps.baseUrl);
+  if (!page) return;
+  const plan = await planEnding({ ask, choices: {}, affected: deps.affected, timed: false, assume: "keep" });
+  // A choice with every row locked would be confirmable; only one with something to choose is the observation.
+  if (!plan.screen || Object.keys(plan.choices).length === 0) return;
+  const sourceId = [...plan.rows.values()][0]?.sourceId || deps.sourceId;
+  const seen = await page.readScreen(
+    "/apps",
+    async (screen) => {
+      if (!(await openChoice(screen, sourceId, plan.control))) return null;
+      const shown = await shownRows(screen);
+      const chosen = [...plan.rows.keys()].filter((id) => plan.choices[id] !== undefined && (shown.get(id)?.keepChecked || shown.get(id)?.deleteChecked));
+      const disabled = (await screen.attr(ENDING_SCREEN.confirm, "disabled")) !== null;
+      await screen.click(SCREEN.id.cancel);
+      return { chosen, disabled };
+    },
+    "end-access-no-choice"
+  );
+  if (seen === null) return;
+  if (seen.chosen.length > 0) throw stop.control("account-screen.end-access", `Account's end-access choice had a choice made for ${seen.chosen.join(", ")} before the owner chose`);
+  if (!seen.disabled) throw stop.control("account-screen.end-access", "Account's end-access choice left its confirm control enabled with no choice made");
+  const again = await planEnding({ ask, choices: {}, affected: deps.affected, timed: false, assume: "keep" });
+  const unchanged = again.screen && [...plan.rows].every(([id, row]) => again.rows.get(id)?.effect === row.effect);
+  if (!unchanged) throw stop.control("account-screen.end-access", "The server's review of the ending changed while the owner had chosen nothing on Account's end-access choice");
+  seenNoChoice = true;
+  recordProductExchange({
+    method: "GET",
+    url: `${(globalThis.process.env.PDPP_VANA_ACCOUNT_URL ?? "").replace(/\/$/u, "")}/apps#${ENDING_SCREEN.confirm}`,
+    requestHeaderNames: [],
+    status: 200,
+    headers: { "content-type": "text/plain" },
+    body: `With no choice made for ${[...plan.rows.keys()].join(", ")}, Account's end-access choice showed ${ENDING_SCREEN.confirm} disabled and the owner pressed cancel; the server's review still lists each grant with the effect it had before (${[...plan.rows].map(([id, row]) => `${id}: ${row.effect}`).join(", ")}).`,
+  });
+}
+
 /**
  * End on Account's screen when the screen has the control and the case asks what that control does. The ledger line for
  * a screen ending is written here; the line for an ending that stays on its route is the caller's, with the reason this
  * returns.
  */
 export async function endThroughAccount(deps: EndingDeps, ask: EndingAsk, choices: Choices, site: string): Promise<EndingResult> {
-  if (!inAccountEntry()) return { route: WHY.noPage };
-  const page = ownerPageFor(deps.baseUrl);
-  if (!page) throw stop.control("account-entry.owner-page", `Vana Account's owner page in front of ${new URL(deps.baseUrl).origin} to end access on its screen`);
+  // A server with no Account page in front of it (a throwaway server a case opened for itself) has no screen to press.
+  const page = inAccountEntry() ? ownerPageFor(deps.baseUrl) : undefined;
+  if (!page) return { route: WHY.noPage };
   const plan = await planEnding({ ask, choices, affected: deps.affected, timed: deps.timed() });
-  if (!plan.screen) return { route: plan.why };
+  if (!plan.screen) {
+    if (plan.why === WHY.choiceProbe) await observeNoChoice(deps, ask);
+    return { route: plan.why };
+  }
   const done = await page.readScreen(
     "/apps",
     async (screen) => {
-      const pressed = await pressEnding(screen, deps.sourceId, plan);
+      const pressed = await pressEnding(screen, [...plan.rows.values()][0]?.sourceId || deps.sourceId, plan);
       return { pressed, text: pressed?.text ?? "" };
     },
     deps.artifact ?? "end-access-pressed"
@@ -317,4 +383,20 @@ export function affectedReader(read: (path: string) => Promise<{ readonly status
     const reply = await read(`/pdpp/v1/owner/grants/affected?${params.toString()}`);
     return reply.status === 200 ? affectedGrantsOf(reply.json) : null;
   };
+}
+
+/**
+ * The answer the page itself got from Account's ending route, as a captured exchange: the request is the one the page sent
+ * (its method and body; the cookie and the owner's credential are not copied) and the reply is the one it was given. Used
+ * where a case reads the route's own reply and the screen is how a person reaches the route.
+ */
+export async function answerObserved(origin: string, path: string, sent: ObservedExchange): Promise<PdppResponse> {
+  const unusable = new Set(["content-encoding", "content-length", "transfer-encoding"]);
+  const headers = Object.fromEntries(Object.entries(sent.headers).filter(([name]) => !unusable.has(name.toLowerCase())));
+  return await pdppRequest(origin, path, {
+    method: sent.method,
+    headers: { "content-type": "application/json" },
+    ...(sent.requestBody !== null && { body: sent.requestBody }),
+    fetch: async () => new Response(sent.body, { status: sent.status, headers }),
+  });
 }

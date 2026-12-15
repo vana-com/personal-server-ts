@@ -163,7 +163,7 @@ function ownerEndingSurface(config: VanaOwnerHistoryConfig) {
   };
   const submit = (scope: OwnerEndingScope, choices: Readonly<Record<string, LifecycleDisposition>>) =>
     viaServerRoute(
-      { action: "clientId" in scope ? "end-app" : "end-grant", route: `POST ${END_PATH}`, site: "vana-w5-hist.ownerEndingSurface.submit", why: WHY.notConverted },
+      { action: "clientId" in scope ? "end-app" : "end-grant", route: `POST ${END_PATH}`, site: "vana-w5-hist.ownerEndingSurface.submit", why: WHY.reply },
       () =>
         config.ownerPost(
           END_PATH,

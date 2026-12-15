@@ -6,11 +6,12 @@
 
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { affectedGrantsOf, type AffectedGrant, type AffectedReader, ENDING_SCREEN, planEnding, pressEnding } from "../src/vana-account-end-on-screen.ts";
+import { affectedGrantsOf, answerObserved, type EndingDeps, endThroughAccount, forgetNoChoiceObservation, observeNoChoice, type AffectedGrant, type AffectedReader, ENDING_SCREEN, planEnding, pressEnding } from "../src/vana-account-end-on-screen.ts";
 import { WHY } from "../src/vana-owner-action-path.ts";
-import type { ScreenPage } from "../src/vana-ps-page.ts";
+import { registerOwnerPage, unregisterOwnerPage } from "../src/vana-account-routes.ts";
+import type { OwnerPage, ScreenPage } from "../src/vana-ps-page.ts";
 
-const grant = (grantId: string, effect: "end" | "record", extra: Partial<AffectedGrant> = {}): AffectedGrant => ({ grantId, clientId: "app", effect, locked: null, ...extra });
+const grant = (grantId: string, effect: "end" | "record", extra: Partial<AffectedGrant> = {}): AffectedGrant => ({ grantId, clientId: "app", sourceId: "s", effect, locked: null, ...extra });
 
 /** The server's review: the client's grants, and the named grants among them. */
 const review = (all: readonly AffectedGrant[]): AffectedReader => async (query) => {
@@ -86,21 +87,21 @@ it("an ending asked for a whole app lists every grant and needs a choice for eac
 });
 
 it("affectedGrantsOf reads the review's grants", () => {
-  assert.deepEqual(affectedGrantsOf({ grants: [{ grant_id: "g", client_id: "c", effect: "end", disposition_locked: "delete" }, { grant_id: "h", client_id: "c", effect: "record" }] }), [
-    { grantId: "g", clientId: "c", effect: "end", locked: "delete" },
-    { grantId: "h", clientId: "c", effect: "record", locked: null },
+  assert.deepEqual(affectedGrantsOf({ grants: [{ grant_id: "g", client_id: "c", source_id: "src", effect: "end", disposition_locked: "delete" }, { grant_id: "h", client_id: "c", effect: "record" }] }), [
+    { grantId: "g", clientId: "c", sourceId: "src", effect: "end", locked: "delete" },
+    { grantId: "h", clientId: "c", sourceId: "", effect: "record", locked: null },
   ]);
 });
 
 /** A screen with Account's end-access choice: the controls it has, the choices pressed, and the state shown after confirm. */
-function fakeScreen(options: { rows: readonly string[]; buttons: readonly string[]; after: string; confirmDisabledAfterChoices?: boolean; chosenSticks?: boolean }) {
+function fakeScreen(options: { rows: readonly string[]; buttons: readonly string[]; after: string; confirmDisabledAfterChoices?: boolean; chosenSticks?: boolean; disabledUntilChosen?: boolean }) {
   const clicks: string[] = [];
   const checked = new Set<string>();
   const present = new Set<string>(["pdpp-grants-source-s", ...options.buttons]);
   let open = false;
   const screen: ScreenPage = {
     url: "x",
-    attr: async (id, name) => (id === ENDING_SCREEN.confirm && name === "disabled" && options.confirmDisabledAfterChoices ? "" : null),
+    attr: async (id, name) => (id === ENDING_SCREEN.confirm && name === "disabled" && (options.confirmDisabledAfterChoices || (options.disabledUntilChosen && checked.size === 0)) ? "" : null),
     bodyText: async () => "",
     checked: async (id) => (id.startsWith("disposition-") ? checked.has(id) : null),
     click: async (id) => {
@@ -154,4 +155,77 @@ it("pressEnding ends as a finding when the screen lists other grants, refuses, o
   await assert.rejects(() => pressEnding(disabled.screen, "s", pressPlan({ a: grant("a", "end") }, { a: "keep" }, { kind: "app", clientId: "app" })), /kept its confirm control disabled/);
   const unsticky = fakeScreen({ rows: ["a"], buttons: ["pdpp-grants-end-app"], after: "pdpp-end-grants-complete", chosenSticks: false });
   await assert.rejects(() => pressEnding(unsticky.screen, "s", pressPlan({ a: grant("a", "end") }, { a: "keep" }, { kind: "app", clientId: "app" })), /did not show "keep" chosen/);
+});
+
+it("answerObserved turns what the page sent and was answered into the route's captured exchange", async () => {
+  const answer = await answerObserved("http://account.test", "/api/pdpp-grants/end", {
+    method: "POST",
+    url: "http://account.test/api/pdpp-grants/end",
+    requestBody: '{"action":"revoke"}',
+    status: 202,
+    headers: { "content-type": "application/json", "content-encoding": "gzip" },
+    body: '{"outcome":{"kind":"pending"}}',
+  });
+  assert.equal(answer.status, 202);
+  assert.deepEqual(answer.json, { outcome: { kind: "pending" } });
+});
+
+const SERVER = "http://127.0.0.1:18421";
+const pageShowing = (fake: ReturnType<typeof fakeScreen>) =>
+  ({ personalServerOrigin: SERVER, readScreen: async (_path: string, read: (screen: ScreenPage) => Promise<unknown>) => await read(fake.screen) }) as unknown as OwnerPage;
+const depsFor = (all: readonly AffectedGrant[]): EndingDeps => ({ baseUrl: SERVER, sourceId: "s", affected: review(all), timed: () => false });
+
+it("endThroughAccount presses the ending on the page and writes a screen line; with no choice it observes confirm disabled once and stays on the route", async () => {
+  const before = process.env.PDPP_VANA_ENTRY;
+  process.env.PDPP_VANA_ENTRY = "account";
+  const fake = fakeScreen({ rows: ["a"], buttons: ["pdpp-grants-end-app"], after: "pdpp-end-grants-complete", disabledUntilChosen: true });
+  registerOwnerPage(pageShowing(fake));
+  try {
+    const all = [grant("a", "end")];
+    // A missing choice stays on the route, and the page is asked once whether confirm is enabled without one.
+    assert.deepEqual(await endThroughAccount(depsFor(all), { grantIds: ["a"] }, {}, "test"), { route: WHY.choiceProbe });
+    assert.deepEqual(fake.clicks, ["pdpp-grants-show-s", "pdpp-grants-end-app", "pdpp-end-grants-cancel"]);
+    await endThroughAccount(depsFor(all), { grantIds: ["a"] }, {}, "test");
+    assert.equal(fake.clicks.filter((id) => id === "pdpp-end-grants-cancel").length, 1, "the observation is made once");
+    const done = await endThroughAccount(depsFor(all), { grantIds: ["a"] }, { a: "delete" }, "test");
+    assert.ok("screen" in done);
+    assert.equal(done.screen.status, 200);
+    assert.ok(fake.clicks.includes("disposition-delete-a") && fake.clicks.includes(ENDING_SCREEN.confirm));
+  } finally {
+    unregisterOwnerPage(SERVER);
+    if (before === undefined) delete process.env.PDPP_VANA_ENTRY;
+    else process.env.PDPP_VANA_ENTRY = before;
+  }
+});
+
+it("endThroughAccount stays on the route, saying so, when no Account page is in front of the server", async () => {
+  const before = process.env.PDPP_VANA_ENTRY;
+  process.env.PDPP_VANA_ENTRY = "account";
+  try {
+    assert.deepEqual(await endThroughAccount(depsFor([grant("a", "end")]), { grantIds: ["a"] }, { a: "keep" }, "test"), { route: WHY.noPage });
+  } finally {
+    if (before === undefined) delete process.env.PDPP_VANA_ENTRY;
+    else process.env.PDPP_VANA_ENTRY = before;
+  }
+});
+
+it("a confirm control that is enabled with no choice made is a finding, and the page is not asked twice once it was seen disabled", async () => {
+  const before = process.env.PDPP_VANA_ENTRY;
+  process.env.PDPP_VANA_ENTRY = "account";
+  try {
+    forgetNoChoiceObservation();
+    const enabled = fakeScreen({ rows: ["a"], buttons: ["pdpp-grants-end-app"], after: "pdpp-end-grants-complete" });
+    registerOwnerPage(pageShowing(enabled));
+    await assert.rejects(() => observeNoChoice(depsFor([grant("a", "end")]), { grantIds: ["a"] }), /left its confirm control enabled with no choice made/);
+    forgetNoChoiceObservation();
+    const disabled = fakeScreen({ rows: ["a"], buttons: ["pdpp-grants-end-app"], after: "pdpp-end-grants-complete", disabledUntilChosen: true });
+    registerOwnerPage(pageShowing(disabled));
+    await observeNoChoice(depsFor([grant("a", "end")]), { grantIds: ["a"] });
+    await observeNoChoice(depsFor([grant("a", "end")]), { grantIds: ["a"] });
+    assert.equal(disabled.clicks.filter((id) => id === "pdpp-end-grants-cancel").length, 1);
+  } finally {
+    unregisterOwnerPage(SERVER);
+    if (before === undefined) delete process.env.PDPP_VANA_ENTRY;
+    else process.env.PDPP_VANA_ENTRY = before;
+  }
 });

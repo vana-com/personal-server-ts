@@ -57,6 +57,7 @@
 
 import type { OwnerEndingScope, OwnerEndingSurface, OwnerLifecycleHistory, PdppResponse } from "@pdpp/conformance-suite";
 import { pdppRequest, requestCore, stop } from "@pdpp/conformance-suite";
+import { affectedReader, answerObserved, endThroughAccount } from "./vana-account-end-on-screen.ts";
 import { recordOwnerAction, viaAccountRoute, viaServerRoute, WHY } from "./vana-owner-action-path.ts";
 
 const ENDING_PATH = "/pdpp/v1/owner/grants/end";
@@ -309,12 +310,29 @@ export function vanaOwnerHistory(options: OwnerHistoryEndingOptions): OwnerLifec
     endpoint: `${account.origin}${ACCOUNT_END_PATH}`,
     submit: keepEnded(async (scope, choices): Promise<PdppResponse> => {
       const token = await owner();
+      // A person reaches this route by pressing confirm on Account's end-access choice: when the screen has the control for
+      // exactly this ending, it is pressed there, and the answer is the page's own request to this route and its reply.
+      const pressed = await endThroughAccount(
+        { baseUrl, sourceId: "", affected: affectedReader(async (path) => {
+          const reply = await pdppRequest(baseUrl, path, { token });
+          return { status: reply.status, json: reply.json };
+        }), timed: () => false },
+        "grantId" in scope ? { grantIds: [scope.grantId] } : { clientId: scope.clientId },
+        choices,
+        "vana-ps-owner-history-ending.accountEnd"
+      );
+      if ("screen" in pressed) {
+        if (!pressed.screen.sent) throw stop.control("account-screen.end-access", "The page's own request to Account's ending route could not be observed after confirm was pressed");
+        return await answerObserved(account.origin, ACCOUNT_END_PATH, pressed.screen.sent);
+      }
+      // The route is the interface under test for a choice a screen cannot send; otherwise the reason the screen was not used.
+      const why = "route" in pressed && pressed.route !== WHY.choiceProbe ? pressed.route : WHY.interfaceUnderTest;
       const body =
         "grantId" in scope
           ? { action: "revoke", grant_ids: [scope.grantId], action_id: `act_${crypto.randomUUID()}`, dispositions: choices }
           : { action: "disconnect_client", client_id: scope.clientId, action_id: `act_${crypto.randomUUID()}`, dispositions: choices };
       return await viaAccountRoute(
-        { action: "grantId" in scope ? "end-grant" : "end-app", route: `POST ${ACCOUNT_END_PATH}`, site: "vana-ps-owner-history-ending.accountEnd", why: WHY.interfaceUnderTest },
+        { action: "grantId" in scope ? "end-grant" : "end-app", route: `POST ${ACCOUNT_END_PATH}`, site: "vana-ps-owner-history-ending.accountEnd", why },
         () =>
           pdppRequest(account.origin, ACCOUNT_END_PATH, {
             method: "POST",
