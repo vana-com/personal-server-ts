@@ -31,7 +31,6 @@ import {
   DEFAULT_NAMES,
   ObservedConformanceFailure,
   observeBlobRange,
-  observeSessionComparison,
   pdppRequest,
   ProductAnswer,
   resourceData,
@@ -54,6 +53,7 @@ import { vanaSubjectIdForGrant } from "./vana-ps-subject-binding.ts";
 import { type ClientFanInAnswer, captureFieldLookupOrder, captureFirstLookupOrder } from "./vana-ps-lookup-capture.ts";
 import { recordReplies } from "./vana-ps-lookup-observer.ts";
 import { observeOwnerRemoval } from "./vana-ps-owner-removal-observe.ts";
+import { captureSessionComparison } from "./vana-ps-session-comparison.ts";
 import { captureContractInventory, readListedSelections, withRouting } from "./vana-ps-contract-capture.ts";
 import { VANA_SEED_EXPANSION_CHILD } from "./vana-ps-seed-fixtures.ts";
 import { requireOwnerToken, writeQuery } from "./vana-ps-owner.ts";
@@ -787,22 +787,13 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
         if (removal) receipts.ownerRemoval = removal;
       } else if (handle.caseId === "4.4-2/same-scope-session-comparison-receipts") {
         const narrow = await mintNarrowOwner(base, config.ownerBootstrapToken, sourceId, cast.instances.first, http);
-        // The suite compares the tokens itself: its own reads for the client's grant and the narrower owner, and its own
-        // writes outside their scope, read back with the full owner bearer.
-        const comparison = await observeSessionComparison({
-          queryBase: `${base}/v1`,
-          fixture: {
-            blobs: [],
-            cast,
-            storedInstances: [cast.instances.first, cast.instances.second],
-            ownerQuery: { view: "", pageCursor: { equivalentView: WRVA_EQUIVALENT_VIEW, narrowerScope: { token: narrow, excludedInstance: cast.instances.second } } },
-          },
-          ownerToken: need(owner, "An owner bearer"),
-          grant: () => Promise.resolve(client),
-          write: (change) => write(change),
-          note: (message) => process.stderr.write(`${message}\n`),
+        const comparison = await captureSessionComparison({
+          base, http, stream: primary, write: (change) => write(change), fullOwnerToken: need(owner, "An owner bearer"),
+          actors: { "client-grant": { token: client.token }, "owner-session": { token: narrow, fields: "id,title" } },
+          firstInstance: cast.instances.first, secondInstance: cast.instances.second,
+          sharedId: cast.records.shared, secondOnlyId: cast.records.secondOnly,
         });
-        if (Object.keys(comparison).length > 0) receipts.sessionComparison = comparison;
+        if (comparison) receipts.sessionComparison = comparison;
       }
     } catch (error) {
       // Left out: the receipt is absent, never partial.

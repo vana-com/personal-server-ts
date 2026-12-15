@@ -180,8 +180,8 @@ export const DISPOSABLE_OBSERVATION_CASES: ReadonlySet<string> = new Set([
   "7-1391-5/unknown-extension-does-not-change-core-read",
   // D1a-6: a server that makes no introspection call holds no cached result whose limits a restore could restart.
   "D1a-6/restore-keeps-cached-introspection-limits",
-  // Owner removal and token comparisons change records, so they run on a throwaway server (vana-ps-owner-removal-observe.ts, and the
-  // suite's own session comparison); the receipts are captured only for the case named here.
+  // Owner removal and token comparisons change records, so they run on a throwaway server (vana-ps-owner-removal-observe.ts,
+  // vana-ps-session-comparison.ts); the receipts are captured only for the case named here.
   "RS-20d/captured-owner-removal-reasons",
   "4.4-2/same-scope-session-comparison-receipts",
 ]);
