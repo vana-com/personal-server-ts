@@ -8,37 +8,37 @@ import {
 describe("owner-facing held-data disclosures", () => {
   it("states the limits of the default authorization-history durability", () => {
     const disclosure = DURABILITY_STATEMENT.join(" ");
-    expect(disclosure).toContain("does not acknowledge the event");
-    expect(disclosure).toContain("live on one disk by default");
+    expect(disclosure).toContain("your server does not confirm the change");
+    expect(disclosure).toContain("are on one disk");
     expect(disclosure).toContain(
-      "does not claim that any record survives loss of that disk",
+      "does not promise that any record survives the loss of that disk",
     );
     expect(disclosure).toMatch(
-      /rollback that restores the anchor together with the database is not detected/i,
+      /cannot notice a rollback that puts the checkpoint back together with the database/i,
     );
   });
 
   it("explains the original cache bound while an owner action is pending", () => {
     expect(PENDING_HISTORY_STATEMENT).toContain("recorded and pending");
     expect(PENDING_HISTORY_STATEMENT).toContain(
-      "issues no tokens or processing authority and returns no positive assessments or answers",
+      "issues no tokens, tells no service that the access is still valid, and tells no app that it may keep using data from that access",
     );
     expect(PENDING_HISTORY_STATEMENT).toContain(
       "Read access ends within 60 seconds",
     );
     expect(PENDING_HISTORY_STATEMENT).toContain(
-      "only within that answer's original cache lifetime and the read deadline that applies to it",
+      "only for as long as the answer was valid",
     );
   });
 
   it("states what lifecycle recovery permits without granting data access or processing", () => {
-    expect(RECOVERY_STATEMENT).toContain("the grants listed");
+    expect(RECOVERY_STATEMENT).toContain("the access listed");
     expect(RECOVERY_STATEMENT).toContain(
-      "received and completed deletion requests",
+      "received deletion requests and finished deleting",
     );
     expect(RECOVERY_STATEMENT).toContain("pass on deletion requests");
     expect(RECOVERY_STATEMENT).toContain(
-      "no access to read your data and no processing authority",
+      "does not let the app read your data, and it gives the app no permission to process it",
     );
   });
 });

@@ -768,11 +768,13 @@ describe("P3 / AS item 46 — narrowing", () => {
     if (!affected.ok) throw new Error();
     const opts = affected.grants[0]!.options;
     expect(opts.delete.statements[0]).toMatch(
-      /delete its copy from the old grant/,
+      /delete its copy of the data from the old access/,
     );
-    expect(opts.delete.statements[0]).toMatch(/read again under the new grant/);
+    expect(opts.delete.statements[0]).toMatch(
+      /data that the new access covers can come back, by the app reading it again/,
+    );
     expect(opts.keep.surviving_use).toMatch(
-      /including data that the new grant does not cover/,
+      /including data that the new access does not cover/,
     );
     ownerEnd(
       "narrowing",
@@ -1348,7 +1350,7 @@ describe("D3 / AS item 47 — recovery after lifecycle compromise", () => {
       issued_at: g1.grant.issued_at,
     });
     expect(review.review.statement).toMatch(
-      /no access to read your data and no processing authority/,
+      /does not let the app read your data, and it gives the app no permission to process it/,
     );
     const approved = lifecycle.approveRecovery({
       sessionId: opened.session_id,
@@ -1619,7 +1621,7 @@ describe("C1-C9 — time limits and clocks, AS side", () => {
     );
     expect(answer(t.access_token, t.grant.grant_id).held_data).toBe("erase");
     expect(view(t.grant.grant_id).erasure!.statements.join(" ")).toMatch(
-      /delete covered data within 30 days/,
+      /delete that data within 30 days/,
     );
   });
 
@@ -2622,18 +2624,24 @@ describe("review round 4 — newest-64 digests across token kinds (T2)", () => {
 describe("owner durability statement (AS item 44)", () => {
   it("discloses the mechanism, one-disk loss and undetected revert, and is served in the delete review", () => {
     const text = DURABILITY_STATEMENT.join(" ");
-    expect(text).toMatch(/hash-chained history log/);
-    expect(text).toMatch(/anchor file outside the database/);
-    expect(text).toMatch(/fails closed/);
+    expect(text).toMatch(/history log/);
+    expect(text).toMatch(/chained to the one before it/);
+    expect(text).toMatch(/checkpoint file outside the database/);
+    expect(text).toMatch(/stops issuing tokens and giving positive answers/);
     expect(text).toMatch(/one disk/);
     expect(text).toMatch(
-      /does not claim that any record survives loss of that disk/,
+      /does not promise that any record survives the loss of that disk/,
     );
-    expect(text).toMatch(/not detected/);
-    expect(text).toMatch(/revive revoked grants/);
-    expect(text).toMatch(/consumed single_use/);
-    expect(text).toMatch(/redeemed authorization codes/);
-    expect(text).toMatch(/superseded refresh tokens/);
+    expect(text).toMatch(/cannot notice a rollback/);
+    expect(text).toMatch(/bring back access you had revoked/);
+    expect(text).toMatch(/single-use approvals that were already used/);
+    expect(text).toMatch(
+      /one-time codes that apps had already used to get access, if those codes have not yet expired/,
+    );
+    expect(text).toMatch(/refresh tokens that were already replaced/);
+    expect(text).toMatch(
+      /lose recorded keep or delete choices, deletion requests and deletion reports/,
+    );
     const g = issued();
     const affected = lifecycle.affectedSet({
       subjectId: OWNER,

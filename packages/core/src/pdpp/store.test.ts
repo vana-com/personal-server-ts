@@ -11,7 +11,11 @@ import Database from "better-sqlite3";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { openPdppAuthStore, type PdppAuthStore } from "./store.js";
+import {
+  applyDurabilityPragmas,
+  openPdppAuthStore,
+  type PdppAuthStore,
+} from "./store.js";
 import { computeDeclarationDigest } from "./declaration.js";
 import type { DeclarationSnapshot, Grant } from "./types.js";
 
@@ -266,5 +270,21 @@ describe("pairwise identifiers", () => {
     store.pairwiseSubjectId("user_1", "client_1");
     const keyPath = join(dir, "auth.db.pairwise-key");
     expect(statSync(keyPath).mode & 0o777).toBe(0o600);
+  });
+});
+
+describe("durability pragmas", () => {
+  it("asks SQLite for a full flush on every commit, including the drive cache on macOS", () => {
+    const file = join(dir, "pragmas.db");
+    const db = new Database(file);
+    try {
+      applyDurabilityPragmas(db);
+      expect(db.pragma("journal_mode", { simple: true })).toBe("wal");
+      // synchronous: 0 OFF, 1 NORMAL, 2 FULL, 3 EXTRA
+      expect(db.pragma("synchronous", { simple: true })).toBe(2);
+      expect(db.pragma("fullfsync", { simple: true })).toBe(1);
+    } finally {
+      db.close();
+    }
   });
 });
