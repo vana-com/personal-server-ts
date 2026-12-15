@@ -74,7 +74,7 @@ jobs:
       - name: Install what the target needs on the runner
         run: |
           sudo apt-get update -qq
-          # The clock-process cases preload libfaketime (conformance/src/vana-ps-clock-process.ts).
+          # The lifecycle cases may preload libfaketime.
           sudo apt-get install -y -qq faketime
           # The browser libraries headless Chromium needs; the target downloads the browser itself.
           npx --yes playwright install-deps chromium
@@ -118,12 +118,10 @@ jobs:
         with:
           name: conformance-report-${{ github.run_id }}
           path: |
-            ${{ runner.temp }}/conformance-report/report.json
-            ${{ runner.temp }}/conformance-report/report.md
+            ${{ runner.temp }}/conformance-report/run.json
             ${{ runner.temp }}/conformance-report/assessment.json
             ${{ runner.temp }}/conformance-report/assessment.md
             ${{ runner.temp }}/conformance-report/provenance.json
-            ${{ runner.temp }}/conformance-report/subject-pins.json
           if-no-files-found: warn
           retention-days: 90
       - name: Fail unless the run was a complete pass

@@ -1,5 +1,10 @@
 # Keeping the published conformance result true
 
+> The kit now runs through `v3/` and the suite's `run` command (README). The published-result check
+> (`scripts/published-result.mjs` and its workflow), the page data (`page-data.sh`), the parallel run (`measure-par.sh`) and
+> the statements screening (`run.sh --statements-dir`) were part of the earlier kit and are gone until the suite offers them;
+> the steps below that name them describe the earlier kit.
+
 The published result for the Personal Server is a measurement of one build, through one Account build, against one release
 of the PDPP suite, on one date. It stays true only while those four things stay the same. This page says when it must be
 redone, how to redo it, who may sign it, and how a rule moves between the four ways the report can treat it.

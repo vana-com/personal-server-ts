@@ -158,14 +158,11 @@
     },
     "grantErase": {
       "method": "POST",
-      "url": "{as}/pdpp/v1/owner/grants/end",
+      "url": "{as}/pdpp/v1/owner/grants/erasure",
       "as": "owner",
       "body": {
-        "action": "revoke",
-        "grant_ids": [
-          "{grantId}"
-        ],
-        "disposition": "delete"
+        "grant_id": "{grantId}",
+        "advance": "{advance}"
       }
     },
     "pushedRequest": {
