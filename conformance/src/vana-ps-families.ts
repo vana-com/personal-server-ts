@@ -1301,6 +1301,22 @@ function ownerReviewOrReturn(
     const lockedHere = shownByPage.locked ?? [];
     const pageClient = text(opened.parameters.client_id);
     const pageRecord = pageClient === undefined ? undefined : consentRecordOf(config, http, { clientId: pageClient, sourceId: opened.source });
+    const retainedBindingOf = async (grantId: string | undefined, read: Fetch): ReturnType<NonNullable<AuthorizationReview["retainedBinding"]>> => {
+      if (grantId === undefined) return null;
+      const evidence = await readRetainedEvidence(config, read, { grantId, sourceId: opened.source });
+      const revision = text(evidence?.review_digest);
+      if (!evidence || revision === undefined) return null;
+      const kept = rows(evidence.streams).map(object).find((stream) => stream.name === FIXTURE.stream);
+      const required = kept?.required_fields;
+      return {
+        provenance: "independent-owner-readback" as const,
+        grantId,
+        subjectAlias: "vana-owner",
+        revision,
+        floor: kept !== undefined && Array.isArray(required) ? { stream: FIXTURE.stream, requiredFields: required.map(String) } : null,
+        terms: null,
+      };
+    };
     const pageReviewResult: AuthorizationReview = {
       // The review the server served for the approved digest (the one the owner approved, else the one the page showed)
       // states the label and floors the artifact binds; the page's own reading of them is the shown side.
@@ -1333,23 +1349,19 @@ function ownerReviewOrReturn(
       // A separate owner read of the consent record the approval wrote (the owner's consent route for the grant the callback
       // named): the approved revision, and the required-field floor the record kept for the fixture stream. Nothing here reads
       // the page, the artifact or the grant. The record keeps no purpose or retention of its own, so no terms are claimed.
-      retainedBinding: async () => {
-        const grantId = shownByPage.completedGrantId;
-        if (grantId === undefined) return null;
-        const evidence = await readRetainedEvidence(config, http, { grantId, sourceId: opened.source });
-        const revision = text(evidence?.review_digest);
-        if (!evidence || revision === undefined) return null;
-        const kept = rows(evidence.streams).map(object).find((stream) => stream.name === FIXTURE.stream);
-        const required = kept?.required_fields;
-        return {
-          provenance: "independent-owner-readback" as const,
-          grantId,
-          subjectAlias: "vana-owner",
-          revision,
-          floor: kept !== undefined && Array.isArray(required) ? { stream: FIXTURE.stream, requiredFields: required.map(String) } : null,
-          terms: null,
-        };
-      },
+      retainedBinding: () => retainedBindingOf(shownByPage.completedGrantId, http),
+      // The same owner read once the server was stopped and started on its stored state, so nothing it answers comes from what
+      // it held in memory at the approval. Only a throwaway server may be restarted; the measured one gives no such read.
+      ...(config.disposableOwnerPage === true && disposableAt(config.baseUrl) !== undefined ? {
+        retainedBindingAfterRestart: async () => {
+          const handle = disposableAt(config.baseUrl);
+          const grantId = shownByPage.completedGrantId;
+          if (handle === undefined || grantId === undefined) return null;
+          await handle.restart();
+          // The process-wide fetch swaps the boot credential the restart replaced; the reads above used the first one.
+          return retainedBindingOf(grantId, globalThis.fetch.bind(globalThis));
+        },
+      } : {}),
       ...(config.disposableOwnerPage === true && config.operatorToken && opened.source === FIXTURE.source ? {
         declarationDisplayBinding: async () => {
           const grantId = shownByPage.completedGrantId;

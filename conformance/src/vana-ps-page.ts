@@ -604,6 +604,8 @@ interface PwRoute {
 interface Context {
   addCookies(cookies: { name: string; url: string; value: string }[]): Promise<void>;
   addInitScript<A>(script: string | ((arg: A) => void), arg?: A): Promise<void>;
+  /** Requests made here carry the context's own cookies. */
+  readonly request: { get(url: string): Promise<{ json(): Promise<unknown> }> };
   close(): Promise<void>;
   exposeFunction(name: string, fn: (...args: string[]) => unknown): Promise<void>;
   newPage(): Promise<Page>;
@@ -1419,7 +1421,7 @@ export class OwnerPage {
             body,
             ...(response.headers()["content-type"] === undefined ? {} : { contentType: response.headers()["content-type"] as string }),
           };
-        });
+        }, () => undefined);
         decidedRead = reading;
       }
       if (response.request().method() === "POST" && (url.origin === accountOrigin || url.origin === pageOrigin) && url.pathname === "/api/pdpp/par/complete") {
@@ -1433,7 +1435,7 @@ export class OwnerPage {
             redirectMember: "redirect_to",
             ...(response.headers()["content-type"] === undefined ? {} : { contentType: response.headers()["content-type"] as string }),
           };
-        });
+        }, () => undefined);
       }
       if (
         response.request().method() === "POST" &&
@@ -1449,7 +1451,7 @@ export class OwnerPage {
             body,
             ...(response.headers()["content-type"] === undefined ? {} : { contentType: response.headers()["content-type"] as string }),
           };
-        });
+        }, () => undefined);
       }
       if (
         response.request().method() === "POST" &&
@@ -1461,7 +1463,7 @@ export class OwnerPage {
         decisionPage = response.request();
         void response.text().then((body) => {
           decisionAnswer = { body, request: requestOf(response), status: response.status() };
-        });
+        }, () => undefined);
       }
       if (response.request().method() === "GET" && /^\/api\/pdpp-(?:consent|recovery)\/[^/]+\/review$/u.test(url.pathname)) {
         session = decodeURIComponent(url.pathname.split("/")[3] ?? "");
@@ -1471,21 +1473,29 @@ export class OwnerPage {
           const status = response.status();
           void response.text().then((text) => {
             reviewRefusal ??= { body: text, member: "authorization.review", method: "GET", status, url: response.url() };
-          });
+          }, () => undefined);
         }
         if (response.status() >= 400 && decisionClicked) {
           const status = response.status();
           refusedPage ??= response.request();
           void response.text().then((body) => {
             refusedAfterClick ??= { body, request: requestOf(response), status };
-          });
+          }, () => undefined);
         }
-        void response.json().then((body) => {
+        const keepReview = (body: unknown) => {
           readReview = response.request();
           envelope = (body ?? {}) as Json;
           seenReviews.push(envelope);
           reviewsRead += 1;
-        });
+        };
+        // The browser can drop a reply body once the page has moved on ("No data found for resource"). The review is a read the
+        // product answers the same way twice, so the same request is made again, with the owner's session, and that answer is kept.
+        void response.json().then(keepReview, () =>
+          context.request.get(response.url()).then(
+            (again) => again.json().then(keepReview, () => undefined),
+            () => undefined
+          )
+        );
       }
       // The page asks the Personal Server for the owner's token for the named source before it opens the session: a refusal there is
       // the server's refusal to open the session for that request (a source it does not serve), the same answer as a refused authorize.
@@ -1495,7 +1505,7 @@ export class OwnerPage {
           void response.text().then((text) => {
             authorizeRefusalExchange ??= { body: text, member: "authorization.submit", method: "POST", status, url: response.url() };
             authorizeRefusal = `Personal Server answered ${status}: ${text.slice(0, 200)}`;
-          });
+          }, () => undefined);
         }
       }
     });
