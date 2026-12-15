@@ -462,7 +462,12 @@ export function pdppBlobsRoutes(deps: PdppBlobsRouteDeps): Hono {
           "The requested range cannot be satisfied",
         ),
         reqId,
-        { "Content-Range": `bytes */${meta.sizeBytes}` },
+        {
+          "Content-Range": `bytes */${meta.sizeBytes}`,
+          // RFC 9110 §15.5.17: the 416 describes the same representation.
+          "Accept-Ranges": "bytes",
+          ...(etag ? { ETag: etag } : {}),
+        },
       );
     }
     const start = range.kind === "partial" ? range.first : 0;

@@ -1633,6 +1633,14 @@ describe.each(backends)(
       },
     );
 
+    it("answers 416 with the validator and the range advertisement", async () => {
+      const { meta, get } = setup(payload(10));
+      const res = await get({ Range: "bytes=10-" });
+      expect(res.status).toBe(416);
+      expect(res.headers.get("Accept-Ranges")).toBe("bytes");
+      expect(res.headers.get("ETag")).toBe(`"${meta.sha256}"`);
+    });
+
     it.each(["bytes=0-0", "bytes=0-", "bytes=-1", "bytes=-0"])(
       "answers 416 to the valid range %j of a zero-length file",
       async (header) => {
