@@ -5,9 +5,10 @@
 They are the target of the kit-thinning plan (`~/.local/state/pdpp-conformance/after-vana/GREEDY-PLAN-1215.md`).
 The items below are written as the contract says but do not work yet. Each names what closes it.
 
-1. **Crash.** The suite crashes an instance by killing the launcher's process group. `vana-target.sh` starts the
-   server in its own session (`spawn_detached`), so the server outlives that kill. Closes when the server is started
-   in `up`'s process group (plan row 44).
+1. **Crash.** Kit side closed: under a suite that writes the env file, `launch` sets `PDPP_VANA_SERVER_IN_CALLER_GROUP=1`
+   and `vana-target.sh` starts the server in `up`'s process group, so killing that group crashes it. Under the suite
+   as it is today `up` must return, so the server still starts in a session of its own. Unproved until the suite's
+   step 4 runs a crash case.
 2. **Lifetimes.** `launch up` exits 3 for `lifetimes`: the boot applies token and grant lifetimes only on its
    clock-process path. Closes when the main boot reads them (plan row 42). Until then the expiry cases are `not-run`.
    `clock` is not bound for the same reason.

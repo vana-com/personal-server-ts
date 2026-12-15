@@ -77,6 +77,9 @@ case "$verb" in
 prepare) "$KIT/scripts/vana-account.sh" install >&2 ;;
 up)
   env_file="${PDPP_ENV_FILE:-}"
+  # A suite that writes the env file keeps `up` in the foreground and crashes the instance by killing its process
+  # group, so the server joins that group (PENDING.md item 1). Before that suite, `up` returns and the server outlives it.
+  [ -z "$env_file" ] || export PDPP_VANA_SERVER_IN_CALLER_GROUP=1
   if [ -z "$env_file" ]; then
     : "${VANA_RUN_BRIDGE:?a suite that sets no PDPP_ENV_FILE needs VANA_RUN_BRIDGE (pass it with --pass-env)}"
     env_file="$PDPP_STATE_DIR/env.json"
@@ -143,8 +146,8 @@ print(json.dumps({n: v for n, v in os.environ.items() if n.startswith("PDPP_VANA
     exit 0
   fi
 
-  # Foreground until the suite stops the group. The server runs in its own session (vana-target.sh spawn_detached),
-  # so `down` on SIGTERM is what stops it; a SIGKILL of this group leaves it running (PENDING.md, item 1).
+  # Foreground until the suite stops the group. The server is in this group: a SIGKILL of the group crashes it, and
+  # `down` on SIGTERM stops both. Account runs in sessions of its own and is stopped by `down`.
   pid="$(cat -- "$PDPP_VANA_STATE_DIR/server.pid")"
   while kill -0 "$pid" 2>/dev/null; do
     sleep 2 &

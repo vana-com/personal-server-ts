@@ -173,10 +173,17 @@ lock_state_dir() {
 
 # Start a server that outlives this script: its own session, no tty, the lock
 # descriptor closed. Run it from the directory the server needs.
+# PDPP_VANA_SERVER_IN_CALLER_GROUP=1 keeps the server in the caller's process group instead of a session of its own, so a
+# launcher that stays in the foreground (conformance/v3/launch under a suite that writes the env file) is crashed with
+# it when the suite kills that group (adapter contract /3, a crash).
 spawn_detached() {
   local log="$1"
   shift
-  setsid nohup "$@" > "$log" 2>&1 < /dev/null 9>&- &
+  if [ "${PDPP_VANA_SERVER_IN_CALLER_GROUP:-}" = 1 ]; then
+    nohup "$@" > "$log" 2>&1 < /dev/null 9>&- &
+  else
+    setsid nohup "$@" > "$log" 2>&1 < /dev/null 9>&- &
+  fi
 }
 
 # Every file this script writes into the state directory. A symlink planted at
