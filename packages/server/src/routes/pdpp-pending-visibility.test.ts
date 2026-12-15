@@ -169,11 +169,44 @@ it("serves owner pending markers while the same grant sees nothing until promoti
     const ownerBlob = await readBlob("owner");
     expect(ownerBlob.status).toBe(200);
     expect(new Uint8Array(await ownerBlob.arrayBuffer())).toEqual(bytes);
+    // A window follows the same gate as the whole read. The app's reader
+    // cannot reach the pending blob at all; the owner's preview reader can,
+    // but a pending copy is not windowed (the route reads it whole).
+    expect(
+      receiver.readStore({ reader: "grant" }).getBlobRange?.(blobId, 0, 2),
+    ).toBeUndefined();
+    expect(
+      receiver.readStore({ reader: "owner" }).getBlobRange?.(blobId, 0, 2),
+    ).toBeUndefined();
+    const ranged = (token: string, range: string) =>
+      blobs.request(`/${blobId}?instance_id=${identity.connectionId}`, {
+        headers: { Authorization: `Bearer ${token}`, Range: range },
+      });
+    expect((await ranged("app", "bytes=0-2")).status).toBe(404);
+    const ownerRange = await ranged("owner", "bytes=1-3");
+    expect(ownerRange.status).toBe(206);
+    expect(new Uint8Array(await ownerRange.arrayBuffer())).toEqual(
+      bytes.slice(1, 4),
+    );
     receiver.promote({ id: "batch", credential: "replica" });
     const appBlob = await readBlob("app");
     expect(appBlob.status).toBe(200);
     expect(confirmedBlobReads).toBe(0);
     expect(new Uint8Array(await appBlob.arrayBuffer())).toEqual(bytes);
+    // Once promoted and read whole, the app's ranged reads are windowed.
+    expect(
+      receiver.readStore({ reader: "grant" }).getBlobRange?.(blobId, 1, 3),
+    ).toEqual(bytes.slice(1, 4));
+    expect(
+      receiver.readStore({ reader: "owner" }).getBlobRange?.(blobId, 1, 3),
+    ).toEqual(bytes.slice(1, 4));
+    for (const range of ["bytes=1-3", "bytes=-2"]) {
+      const res = await ranged("app", range);
+      expect(res.status).toBe(206);
+      expect(new Uint8Array(await res.arrayBuffer())).toEqual(
+        range === "bytes=1-3" ? bytes.slice(1, 4) : bytes.slice(-2),
+      );
+    }
     expect((await read("app")).body.data).toEqual([
       expect.objectContaining({
         id: "same-key",
