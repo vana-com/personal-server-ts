@@ -552,6 +552,34 @@ it("denies at grant expiry even while the issuer context token expiry remains in
   expect(f.decisions.at(-1)).toEqual({ outcome: "denied", reason: "expired" });
 });
 
+it.each([
+  ["an empty string", "", "invalid"],
+  ["garbage", "not-a-date", "invalid"],
+  // Well-formed enough for the schema, but not an instant: this is the case
+  // only the shared end check catches (it used to read as a future date).
+  ["a date without a time", "2099-01-01", "expired"],
+])(
+  "refuses a grant whose end is %s, never reading it as no end",
+  async (_label, end, how) => {
+    const f = fixture();
+    expect((await f.read()).status).toBe(200);
+    const wire = structuredClone(f.wire());
+    const entry = wire.authorization_details![0];
+    if (!("grant" in entry)) throw new Error("fixture must issue a v0.2 grant");
+    entry.grant.expires_at = end;
+    f.setResponse(() => Response.json(wire));
+    if (how === "expired") {
+      await expectDenied(f.read());
+      expect(f.decisions.at(-1)).toEqual({
+        outcome: "denied",
+        reason: "expired",
+      });
+    } else {
+      await expectGrantInvalid(f.read());
+    }
+  },
+);
+
 it("denies two approved issuer handles mapped to the same logical connection and local handle", async () => {
   const f = fixture();
   expect((await f.read()).status).toBe(200);
