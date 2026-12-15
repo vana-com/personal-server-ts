@@ -36,8 +36,9 @@ import { fixedOwnedAccountStorageMode as explicitLegacyStorageMode } from "@open
  * — a different remedy (re-authorize against the current declaration) from a
  * malformed grant, and one CG already distinguishes.
  *
- * Core 288 has no version limit, so a plain v0.1.0 grant is refused the same
- * way (see `pdpp-disclosure-unavailable-plain-grant.test.ts`).
+ * v0.1 grants are unaffected: they carry no approved projection to be unable
+ * to serve, and a v0.1 deployment where this arises has always resolved it by
+ * projecting what it could.
  */
 
 import { describe, it, expect } from "vitest";
@@ -207,15 +208,15 @@ describe("v0.2: an unservable projection is refused, not repaired", () => {
     expect(Object.keys(body.data[0].data).sort()).toEqual(["amount", "date"]);
   });
 
-  it("refuses a v0.1 grant the same way: Core 288 has no version limit", async () => {
+  it("leaves a v0.1 grant serving what it can, as it always has", async () => {
+    // A v0.1 grant has no approved projection to be unable to serve, and its
+    // deployments have always resolved this by projecting the members they
+    // had. Refusing here would break reads that work today.
     const res = await buildApp(grant("0.1.0", ["date", "legacy_note"])).request(
       "/streams/transactions/records",
       { headers: AUTH },
     );
-    expect(res.status).toBe(403);
-    expect(((await res.json()) as { error: { code: string } }).error.code).toBe(
-      "disclosure_unavailable",
-    );
+    expect(res.status).toBe(200);
   });
 });
 
