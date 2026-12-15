@@ -128,6 +128,36 @@ describe("isNonPublicAddress", () => {
     expect(isNonPublicAddress(a)).toBe(true);
   });
 
+  // The same transition and special-purpose ranges the client-document
+  // fetch blocks (packages/server/src/pdpp/client-document-fetch.ts): each
+  // with an address inside it and the first and last address of its prefix.
+  it.each([
+    ["6to4 2002::/16", "2002:808:808::1"],
+    ["6to4 2002::/16, first", "2002::"],
+    ["6to4 2002::/16, last", "2002:ffff:ffff:ffff:ffff:ffff:ffff:ffff"],
+    ["Teredo 2001::/32", "2001:0:4136:e378:8000:63bf:3fff:fdd2"],
+    ["Teredo 2001::/32, first", "2001::"],
+    ["Teredo 2001::/32, last", "2001:0:ffff:ffff:ffff:ffff:ffff:ffff"],
+    ["NAT64 local-use 64:ff9b:1::/48", "64:ff9b:1::808:808"],
+    [
+      "NAT64 local-use 64:ff9b:1::/48, last",
+      "64:ff9b:1:ffff:ffff:ffff:ffff:ffff",
+    ],
+    ["site-local fec0::/10", "fec0::1"],
+    ["site-local fec0::/10, last", "feff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"],
+    ["documentation 2001:db8::/32", "2001:db8::1"],
+  ])("treats %s (%s) as non-public", (_range, a) => {
+    expect(isNonPublicAddress(a)).toBe(true);
+  });
+
+  it.each([
+    ["just past 6to4", "2003::1"],
+    ["just past Teredo", "2001:1::1"],
+    ["outside 64:ff9b:1::/48", "64:ff9b:2::1"],
+  ])("a neighbour of a blocked range, %s (%s), is still public", (_name, a) => {
+    expect(isNonPublicAddress(a)).toBe(false);
+  });
+
   it.each([
     "93.184.216.34",
     "8.8.8.8",
@@ -156,6 +186,34 @@ describe("retrieveDeclaration address pinning", () => {
     if (!result.ok) expect(result.failure.code).toBe("private_address");
     expect(connections).toEqual([]);
   });
+
+  it.each([
+    ["6to4", "2002:808:808::1"],
+    ["Teredo", "2001:0:4136:e378:8000:63bf:3fff:fdd2"],
+    ["NAT64 local-use", "64:ff9b:1::808:808"],
+    ["site-local", "fec0::1"],
+  ])(
+    "refuses a host that resolves into %s space before any connection",
+    async (_name, address) => {
+      const connections: Connection[] = [];
+      const result = await retrieveDeclaration(SOURCE_ID, SOURCE_ID, policy, {
+        fetcher: createPinnedDeclarationFetcher({
+          resolver: resolverFor({
+            "source.example": [{ address, family: 6 }],
+          }),
+          request: fakeRequest(
+            { "source.example": { status: 200, body: DECLARATION } },
+            connections,
+          ),
+        }),
+      });
+      expect(result).toMatchObject({
+        ok: false,
+        failure: { code: "private_address" },
+      });
+      expect(connections).toEqual([]);
+    },
+  );
 
   it("refuses when any one resolved address is private", async () => {
     const connections: Connection[] = [];

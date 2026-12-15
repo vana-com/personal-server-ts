@@ -132,6 +132,26 @@ export function isNonPublicAddress(address: string): boolean {
     ) {
       return isPrivateIPv4(embeddedV4);
     }
+    // Transition and special-purpose ranges that can reach IPv4 space or are
+    // never public; the same set as the client-document fetch blocks.
+    if (b[0] === 0x20 && b[1] === 0x02) return true; // 2002::/16 6to4
+    if (b[0] === 0x20 && b[1] === 0x01 && b[2] === 0x00 && b[3] === 0x00) {
+      return true; // 2001::/32 Teredo
+    }
+    if (b[0] === 0x20 && b[1] === 0x01 && b[2] === 0x0d && b[3] === 0xb8) {
+      return true; // 2001:db8::/32 documentation
+    }
+    if (
+      b[0] === 0x00 &&
+      b[1] === 0x64 &&
+      b[2] === 0xff &&
+      b[3] === 0x9b &&
+      b[4] === 0x00 &&
+      b[5] === 0x01
+    ) {
+      return true; // 64:ff9b:1::/48 NAT64 local-use
+    }
+    if (b[0] === 0xfe && (b[1] & 0xc0) === 0xc0) return true; // fec0::/10 site-local
     if ((b[0] & 0xfe) === 0xfc) return true; // fc00::/7 unique-local
     if (b[0] === 0xfe && (b[1] & 0xc0) === 0x80) return true; // fe80::/10
     if (b[0] === 0xff) return true; // multicast
