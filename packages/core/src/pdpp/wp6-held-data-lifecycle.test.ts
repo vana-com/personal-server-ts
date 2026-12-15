@@ -1002,6 +1002,77 @@ describe("P7 / AS item 46 — security revocation", () => {
   });
 });
 
+describe("P7 — operator security ending of an app", () => {
+  const historyOf = (grantId: string) =>
+    (store as unknown as { db: Database.Database }).db
+      .prepare(
+        "SELECT kind, payload_json FROM pdpp_history_log WHERE grant_id = ? AND kind = 'grant_revoked'",
+      )
+      .all(grantId) as { kind: string; payload_json: string }[];
+
+  it("refuses the app's access token and refresh token at once, creates no instruction, and records the ending", () => {
+    const t = issued();
+    expect(tokens.introspect(t.access_token).active).toBe(true);
+    const result = lifecycle.securityEnd({
+      clientId: CLIENT,
+      reason: "client compromised",
+    });
+    expect(result).toEqual({
+      ended: [t.grant.grant_id],
+      already_ended: [],
+      not_found: [],
+    });
+    expect(tokens.introspect(t.access_token).active).toBe(false);
+    expect(tokens.refresh({ refreshToken: t.refresh_token! }).ok).toBe(false);
+    expect(store.lifecycle.getInstruction(t.grant.grant_id)).toBeNull();
+    expect(answer(t.access_token, t.grant.grant_id)).toMatchObject({
+      read_state: "revoked",
+      held_data: "permitted",
+    });
+    expect(view(t.grant.grant_id)).toMatchObject({
+      ending: { reason: "security", detail: "client compromised" },
+      disposition: "offered",
+    });
+    const rows = historyOf(t.grant.grant_id);
+    expect(rows).toHaveLength(1);
+    expect(JSON.parse(rows[0]!.payload_json)).toEqual({
+      reason: "security",
+      detail: "client compromised",
+    });
+  });
+
+  it("ends every grant of the named client only, and a repeat ends nothing twice", () => {
+    const a = issued();
+    const b = issued("continuous", {}, OTHER_CLIENT);
+    const c = issued();
+    const first = lifecycle.securityEnd({ clientId: CLIENT, reason: "r" });
+    expect(first.ended.sort()).toEqual(
+      [a.grant.grant_id, c.grant.grant_id].sort(),
+    );
+    expect(tokens.introspect(b.access_token).active).toBe(true);
+    const again = lifecycle.securityEnd({ clientId: CLIENT, reason: "r" });
+    expect(again.ended).toEqual([]);
+    expect(again.already_ended.sort()).toEqual(first.ended.sort());
+    expect(historyOf(a.grant.grant_id)).toHaveLength(1);
+  });
+
+  it("ends named grants, reports unknown ids and still ends the rest", () => {
+    const a = issued();
+    const result = lifecycle.securityEnd({
+      grantIds: [a.grant.grant_id, "grt_missing"],
+      reason: "r",
+    });
+    expect(result).toEqual({
+      ended: [a.grant.grant_id],
+      already_ended: [],
+      not_found: ["grt_missing"],
+    });
+    expect(
+      lifecycle.securityEnd({ clientId: "no_such_app", reason: "r" }),
+    ).toEqual({ ended: [], already_ended: [], not_found: ["no_such_app"] });
+  });
+});
+
 describe("P8 — refresh replay", () => {
   it("revokes the family, does not end the grant, and the superseded token still queries", () => {
     const t = issued();

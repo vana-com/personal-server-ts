@@ -107,6 +107,8 @@ import {
   type PdppAuthRouteDeps,
 } from "./routes/pdpp-auth.js";
 import { pdppDeclarationRoutes } from "./routes/pdpp-declarations.js";
+import { GrantLifecycleService } from "@opendatalabs/personal-server-ts-core/pdpp";
+import { pdppSecurityEndingRoutes } from "./routes/pdpp-security-endings.js";
 import type { MutableDeclarationRegistry } from "./pdpp/declaration-registry.js";
 import type {
   PdppImporter,
@@ -1251,6 +1253,24 @@ export function createApp(deps: AppDeps): Hono {
           logger: deps.logger,
           registry: deps.pdppDeclarations.registry,
           supportedConnectors: deps.pdppDeclarations.supportedConnectors,
+          operatorToken: deps.pdppDeclarations.operatorToken,
+        }),
+      );
+
+      // Security endings: the operator ends an app's access (a compromised
+      // or delisted app). Same operator credential and the same
+      // absent-means-unmounted rule as declaration submission.
+      app.route(
+        "/pdpp",
+        pdppSecurityEndingRoutes({
+          logger: deps.logger,
+          lifecycle:
+            deps.pdppAuth.lifecycle ??
+            new GrantLifecycleService(deps.pdppAuth.store, {
+              ...(deps.pdppAuth.tokens.clock && {
+                clock: deps.pdppAuth.tokens.clock,
+              }),
+            }),
           operatorToken: deps.pdppDeclarations.operatorToken,
         }),
       );

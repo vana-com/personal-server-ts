@@ -2011,6 +2011,17 @@ export class PdppAuthStore {
     return this.lifecycle.restoreInstruction(e, at);
   }
 
+  /** Every grant id one client holds, ended or not. */
+  grantIdsForClient(clientId: string): string[] {
+    return (
+      this.db
+        .prepare(
+          "SELECT grant_id FROM pdpp_grants WHERE client_id = ? ORDER BY issued_at",
+        )
+        .all(clientId) as { grant_id: string }[]
+    ).map((r) => r.grant_id);
+  }
+
   /** Administrative lookup for ending or displaying a grant, never for authorizing a read. */
   getGrantForOwner(grantId: string): StoredGrant | null {
     const row = this.readGrantRow(grantId);

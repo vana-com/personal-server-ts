@@ -1506,19 +1506,52 @@ export class GrantLifecycleService {
     reason: string;
     now?: Date;
   }): string[] {
+    return this.securityEnd(input).ended;
+  }
+
+  /**
+   * The operator's security ending: names grants directly or every grant one
+   * client holds. Reports the grants this call ended, those that had already
+   * ended (nothing is ended twice), and the ids that matched no grant, which
+   * never stop the rest.
+   */
+  securityEnd(input: {
+    clientId?: string;
+    grantIds?: string[];
+    reason: string;
+    now?: Date;
+  }): { ended: string[]; already_ended: string[]; not_found: string[] } {
     const now = input.now ?? this.clock();
-    return this.store.commit(
-      () =>
-        input.grantIds.filter((g) =>
-          this.store.getGrant(g)
-            ? this.store.endGrantInTx(g, now, {
-                reason: "security",
-                detail: input.reason,
-              })
-            : false,
-        ),
-      now,
-    );
+    return this.store.commit(() => {
+      const named = input.grantIds ?? [];
+      const byClient =
+        input.clientId === undefined
+          ? []
+          : this.store.grantIdsForClient(input.clientId);
+      const result = {
+        ended: [] as string[],
+        already_ended: [] as string[],
+        not_found: [] as string[],
+      };
+      if (input.clientId !== undefined && byClient.length === 0) {
+        result.not_found.push(input.clientId);
+      }
+      for (const grantId of new Set([...named, ...byClient])) {
+        if (!this.store.getGrantForOwner(grantId)) {
+          result.not_found.push(grantId);
+        } else if (
+          this.store.endGrantInTx(grantId, now, {
+            reason: "security",
+            detail: input.reason,
+          })
+        ) {
+          result.ended.push(grantId);
+        } else {
+          result.already_ended.push(grantId);
+        }
+      }
+      return result;
+    }, now);
   }
 
   /** Owner view of one grant's lifecycle (AS items 42, 43, 46). */
