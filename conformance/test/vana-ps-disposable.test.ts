@@ -249,6 +249,13 @@ test("the lifecycle answer case runs with the confidential client, the only kind
   assert.equal(target.matches(CONFIDENTIAL_LIFECYCLE_ANSWER_CASE), true);
 });
 
+test("the revoked-credential retry case runs with the confidential client the product's metadata declares", async () => {
+  const { CONFIDENTIAL_CLIENT_CASES, CONFIDENTIAL_REVOCATION_RETRY_CASE, vanaDisposableTarget } = await import("../src/vana-ps-disposable.ts");
+  assert.equal(CONFIDENTIAL_CLIENT_CASES.has(CONFIDENTIAL_REVOCATION_RETRY_CASE), true);
+  const target = vanaDisposableTarget({ bootPath: "x", configPath: "y", env: {}, operatorToken: "t", create: () => ({}) as never });
+  assert.equal(target.matches(CONFIDENTIAL_REVOCATION_RETRY_CASE), true);
+});
+
 test("the trust-signal case runs on a throwaway server behind Account only when the run has a document tunnel", async () => {
   const { vanaDisposableTarget, DISPOSABLE_HOSTED_ACCOUNT_CASES } = await import("../src/vana-ps-disposable.ts");
   const caseId = "6.R1032-1/authorization-family-trust-signal-and-logo-rendering";

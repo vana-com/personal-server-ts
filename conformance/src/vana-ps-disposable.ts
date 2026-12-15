@@ -607,8 +607,19 @@ export const CONFIDENTIAL_DISPOSITION_CASE = "AS-25/token-family-retired-refresh
  */
 export const CONFIDENTIAL_LIFECYCLE_ANSWER_CASE = "7-1720-0/token-family-lifecycle-answer-shape-and-first-ending";
 
+/**
+ * The revoked-credential retry case (S10-revocation-19). The product declares confidential client authentication, so the
+ * suite judges the retry on a confidential client (a wrong secret and no authentication), never on a public client alone.
+ * The measured server registers none, so it runs on the same kind of throwaway server with the launcher's confidential client.
+ */
+export const CONFIDENTIAL_REVOCATION_RETRY_CASE = "S10-revocation-19/token-family-retry-authorizes-no-new-disposition";
+
 /** Cases whose token family is the confidential client's (withConfidentialTokenFamily). */
-export const CONFIDENTIAL_CLIENT_CASES: ReadonlySet<string> = new Set([CONFIDENTIAL_DISPOSITION_CASE, CONFIDENTIAL_LIFECYCLE_ANSWER_CASE]);
+export const CONFIDENTIAL_CLIENT_CASES: ReadonlySet<string> = new Set([
+  CONFIDENTIAL_DISPOSITION_CASE,
+  CONFIDENTIAL_LIFECYCLE_ANSWER_CASE,
+  CONFIDENTIAL_REVOCATION_RETRY_CASE,
+]);
 
 /** Per-case cap on waiting out the case's own two minutes in real time: the case's instants are one and two minutes on. */
 const CONFIDENTIAL_WAIT_LIMIT_MS = 150_000;
