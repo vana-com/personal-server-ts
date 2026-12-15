@@ -49,8 +49,8 @@ digest, and stops on refusal or on a changed answer. The private signing key is 
 flag, heads (suite, kit, PS commit, PS tree), every shard dir with the sha256 of its `measure.json`, `product.txt`, plan file,
 `subject-pins.json`, `report.json`, `results.json` and `assessment.json`, the carried pack's origin, the signed files (with
 `revocations.json` or its absence), the public key text, the signed-at text and the noise-floor list, the subject-pin digest, the git
-tree ids of the kit and suite caches, a digest of the deps tree (every installed package's `package.json`, the link listings of the two
-`node_modules` folders the join reads, and the tsx loader's entry file) and the sha256 of every script of this folder.
+tree ids of the kit and suite caches, a digest of the deps tree (the `package.json` of every package installed under `.pnpm`, the link targets of the three
+`node_modules` folders the join reads, where every entry must be a link and a real folder refuses, and the tsx loader's entry file) and the sha256 of every script of this folder.
 `verify(RUN, digest)` recomputes it. The answer also says `countable`: signed and no test run.
 
 - The page join marks both pages (`gateAnswer`: `scratch: false`, run, digest, mode); the public page also names the private page's
@@ -96,15 +96,15 @@ or blank beside any signed path -> refuse.
 | `subjectPinDigest` | `_signed` | same 64-hex on every shard; equals the digest of the signed subject |
 | noise-floor list | `_stable` | first line carries whole hex tokens "kit X", "suite X", "PS X" (8 to 40 hex, each a prefix of the head); lists no rule; its hash is in the digest. Read in signed mode only: an unsigned run never counts |
 | kit and suite caches | `verify_cache`, `_check_node_modules` | git tree ids equal the commit's; extra or missing files refuse; `.ok` alone proves nothing; their `node_modules` are exactly the join's links (suite: the two links into the gate's deps tree; kit: the suite link of this run, and the optional types link) |
-| deps tree and tsx loader | `deps_digest` | named by the gate (`DEPS`), a pnpm `node_modules`; its digest is in the answer: every installed package's `package.json` (a package folder without one refuses), the link targets of the two `node_modules` folders and of the hoisted `.pnpm/node_modules` (scoped names included: which installed version each name resolves to), and the loader's entry file. About 0.1 s warm on the real tree (1 GB, 16 + 9 + 602 links) before and after the scoped listing |
+| deps tree and tsx loader | `deps_digest` | named by the gate (`DEPS`), a pnpm `node_modules`; its digest is in the answer: the `package.json` of every package installed under `.pnpm` (a package folder, scoped or not, without one refuses; a dot-named entry without one refuses unless pnpm leaves it: `.bin`, `.pnpm`, `.modules.yaml`, the workspace state files), the link targets of `DEPS/node_modules`, `DEPS/packages/conformance-suite/node_modules` and the hoisted `.pnpm/node_modules` (scoped names included: which installed version each name resolves to), and the loader's entry file. Every entry of those three folders must be a link, except the names pnpm leaves that are not packages (`NOT_PACKAGES` in `gate.py`): a real folder there, which node would resolve a package from and whose `package.json` nothing hashes, refuses and names its path. About 0.1 s warm on the real tree (1 GB; 7 + 9, 6 + 3 and 550 + 201 links, and no real folder) |
 | `node_modules` above the caches | `_no_outer_node_modules` | none in the cache folder or any folder above it (node would resolve packages from it) |
 | isolated controls | `isolated-controls.mts` (checks 7), `gate.py --carries` | the control run (its run id stamp, bound by the log digest) started within the carry window of the counted run's start, before or after it (a control is recorded after a run as often as before); its suite and kit heads (the digest-bound log line and the assessment's `suite.revision`, which must agree) are the counted run's or carry under the same rule as the one-hour pack; without the run's start and heads from the gate no control is admitted |
 | scripts of this folder | `gate_scripts` | every `.py`, `.sh` and `.mts` that is not a test is hashed into the answer |
 | node children | `node-env.sh` | allow-listed environment: PATH, HOME, LANG, TMPDIR, forced dummy values for the target's settings, the four subject variables from `static-rows-env.sh` |
 | PS checkout for static rows | `static-rows-env.sh` | an existing checkout is not a link, is at the PS commit, is clean, and its `packages` tree is the PS tree |
 
-Table test: `conformance/gate/test_gate_table.py`. Command in `README.md`. Last run: gate 314 pass / 0 fail / 5 n/a; suite rows 4 pass /
-0 fail; error cells 0. The 4 suite rows that count n/a in that run are closed on the suite side, on `origin/conf/trust-1214`
+Table test: `conformance/gate/test_gate_table.py`. Command in `README.md`. Last run: gate 327 pass / 0 fail / 5 n/a (314 before round 5); the 4 suite
+rows were not run in the last run (no suite checkout with their test files), 4 pass / 0 fail before. The 4 suite rows that count n/a in that run are closed on the suite side, on `origin/conf/trust-1214`
 (2e7ecbb194), where their test files are (`na-agree-declaration-1212`, `p7-715-4-not-run-reason-1212`); the table was not run against
 that branch.
 
@@ -143,6 +143,17 @@ Round 4 (read at be0c23152). The third read's finding numbers; cell names are ro
 | R4-4 | isolated controls have no age or instrument bound | **fixed**: age and heads as for the one-hour pack, supplied by the gate | "P1-4: an isolated control older than the carry window, or run at heads that do not carry, is not admitted (unit tests)", "P1-4: admit-gate.sh hands the control judge the run's start, heads, carry window and gate.py", "P1-4: gate.py --carries: ..." (4) |
 | R4-5 | `pagejoin.sh` refused every real join: `gate.py --heads` printed 6 fields, the join read 7 (the table stub printed 7) | **fixed**: `--heads` prints the deps folder before the test flag; a cell reads the real gate's output with `pagejoin.sh`'s own `read` line | "P2-A: gate.py --heads, read by pagejoin.sh's own read line: DEPS and the test flag land in their variables" |
 | R4-6 | P2s | **fixed**: node resolution above the caches; `product.txt` kit/suite suffix; a case that ends before it starts; `RUN-s01` spelling; page join timeout; the tally names the page hashed before `run.sh` read it | "P2-A: a node_modules folder above the cache folder ...", "... product.txt names another kit than measure.json", "... a case run that ends before it starts", "... a shard folder spelled RUN-s01 ...", source audits "the page join runs its node child under a timeout", "the tally names the page hashed before the admissions check read it" (source reads, not runs) |
+
+Round 5 (fourth read, at be52011e3).
+
+| ID | Finding | Result | Cells (each shown red with its fix removed) |
+| --- | --- | --- | --- |
+| R5-1 (P1) | a package that is a real folder in `DEPS/node_modules`, a scope folder, the suite workspace `node_modules` or the hoisted `.pnpm/node_modules` was recorded as `[name, None]` and its `package.json` never hashed: the folder could be replaced or edited with the digest unchanged | **fixed**: every entry of those folders must be a link, except `NOT_PACKAGES`; anything else refuses with its path | "R5-1: a package entry of ... that is a real folder" (5 places), "a file that is not a link among the entries", "a real-folder package of ... has its package.json replaced after the answer" (4: refused at resolve, or at verify), "the entries pnpm leaves that are not packages ... are accepted" |
+| R5-2 (P2) | a dot-named folder without `package.json` under `.pnpm/*/node_modules` was skipped by its dot, not by name; no cell for a scoped package without `package.json` | **fixed**: skipped only when on `NOT_PACKAGES`; a scope name that is not a folder refuses | "R5-2: a dot-named folder without package.json under .pnpm that pnpm does not leave", "R5-2: a scoped installed package folder without package.json" |
+| R5-3 (P2) | `isolated-controls.mts` read the run id stamp with `Date.UTC`, which rolls an impossible date (hour 25, month 13) into a real one | **fixed**: the stamp must round-trip as a UTC date and time, else the control is refused | unit test "a run id stamp that is not a real date is refused ..." (counted by the table's unit-test cell, which now requires 16 tests) |
+
+The real deps tree (`~/.local/state/pdpp-conformance/pagejoin-deps`) was listed before the change: no real-folder package in any of the three
+folders (non-link entries: `.bin`, `.modules.yaml`, `.pnpm`, `.pnpm-workspace-state-v1.json`), and its deps digest is the same before and after the change.
 
 ## Known limits (recorded, not fixed)
 

@@ -143,6 +143,14 @@ export function countedRunPins(shardDirs: readonly string[], readText: ControlIn
   return first && all.every((pins) => pins !== undefined && isDeepStrictEqual(pins, first)) ? first : undefined;
 }
 
+/** Unix seconds of a run id stamp [Y, M, D, h, m, s], or NaN when the stamp is not a real UTC date and time (Date.UTC rolls 13/45 over into the next month). */
+export function stampSeconds([y, mo, d, h, mi, sec]: number[]): number {
+  const t = Date.UTC(y!, mo! - 1, d!, h!, mi!, sec!);
+  const u = new Date(t);
+  const ok = u.getUTCFullYear() === y && u.getUTCMonth() === mo! - 1 && u.getUTCDate() === d && u.getUTCHours() === h && u.getUTCMinutes() === mi && u.getUTCSeconds() === sec;
+  return ok ? t / 1000 : Number.NaN;
+}
+
 export function judgeControl(row: ControlRow, inputs: ControlInputs): ControlVerdict {
   const refuse = (reason: string): ControlVerdict => ({ rule: row.rule, admitted: false, reason });
   if (row.malformed || !row.digests) {
@@ -215,7 +223,10 @@ export function judgeControl(row: ControlRow, inputs: ControlInputs): ControlVer
     return refuse("the counted run's start and heads are not known: no control is admitted");
   }
   const stamp = /^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)-/u.exec(row.runId);
-  const started = stamp ? Date.UTC(+stamp[1]!, +stamp[2]! - 1, +stamp[3]!, +stamp[4]!, +stamp[5]!, +stamp[6]!) / 1000 : Number.NaN;
+  const started = stamp ? stampSeconds(stamp.slice(1).map(Number)) : Number.NaN;
+  if (stamp && Number.isNaN(started)) {
+    return refuse(`the control ${row.runId} has a run id stamp that is not a real date and time`);
+  }
   if (!(Math.abs(started - bound.began) <= bound.windowSeconds)) {
     return refuse(`the control ${row.runId} did not start within ${Math.round(bound.windowSeconds / 3600)} h of the counted run's start: record it again`);
   }
