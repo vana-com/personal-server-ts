@@ -21,56 +21,51 @@ the target it builds from the kit, the run command and the result format.
 From a clean checkout of this repository:
 
 ```sh
-conformance/run.sh --out /absolute/path/to/empty/out
+conformance/scripts/vana-account.sh fetch                  # Account at ACCOUNT_COMMIT, once; prints its folder
+kit=$PWD suite=$(conformance/fetch-suite.sh)               # the suite at PDPP_SUITE_COMMIT, once; prints its folder
+(cd "$suite" && node --import tsx src/cli.ts run --product "$kit/conformance/v3" --executor suite --out /absolute/path/to/empty/out)
 ```
 
-`run.sh` fetches the pinned suite and Account, assembles `v3/parameters.json` (the suite's `assemble` command now does this; `v3/assemble.mjs` is gone) and runs the suite's
-`run --product conformance/v3 --executor suite`: it starts the server and Account through `v3/launch`, runs the suite's
-cases against them, stops them and writes one result folder (`run.json`, `assessment.json`, `assessment.md`, the
-evidence pack under `evidence/`, the suite's console output) plus `provenance.json` (the suite, Personal Server and
-Account commits). `--select IDS` (or `--cases FILE`) runs only those records or cases. Exit codes are the run
-command's: 0 complete pass, 1 a failure, 2 incomplete evidence, 64 refused or usage, 70 the product did not start,
-75 cleanup not confirmed.
+The suite's `run` starts the server and
+Account through `v3/launch`, runs its cases against them, stops them and writes one result folder (`run.json`,
+`assessment.json`, `assessment.md`, the evidence pack under `evidence/`, the suite's console output). It assembles
+`v3/parameters.base.json` and `v3/parts/*.json` into the parameters itself. `--select IDS` runs only those records or
+cases; `compare A B` compares two result folders; `assemble v3` prints the assembled parameters (the suite's
+`docs/run-command.md` has every option). Exit codes are the run command's: 0 complete pass, 1 a failure, 2 incomplete
+evidence, 64 refused or usage, 70 the product did not start, 75 cleanup not confirmed.
+
+The launcher reads Account from `~/.cache/pdpp-conformance/unity-surfaces-<ACCOUNT_COMMIT>`; another folder goes by
+`--pass-env VANA_ACCOUNT_CHECKOUT`, and `--pass-env VANA_PS_COMMIT` assesses a Personal Server commit other than
+`PERSONAL_SERVER_COMMIT` (the suite hides a passed value in the result folder).
 
 It needs git, Node with pnpm (corepack) and npm, Node 24 for Account (on PATH or installed by mise), docker, openssl,
 flock, curl and python3. It needs no Doppler and no secret: Account runs on its own with a disposable database.
 
-Run this directory's own tests, or typecheck it, against the same suite:
+Run this directory's own tests, or typecheck it, on that suite checkout:
 
 ```sh
-conformance/test.sh            # all of test/*.test.ts
-conformance/test.sh --tsc
+conformance/test.sh "$suite"            # all of test/*.test.ts
+conformance/test.sh "$suite" --tsc
 ```
 
-## Measure one group
+## Cloud runner
 
-`conformance/v3/measure.sh` runs one group of tests (or `--full`), in K product instances at once with `--instances K`, against a
-scratch copy of this checkout, through the suite's `run` command; the result folder holds `measure.json` (which outcomes moved).
-
-```sh
-conformance/v3/measure.sh --out DIR (--group FILE | --full) [--instances K] [--before DIR] [--kit-ref REF] [--suite DIR]
-```
-
-`FILE` lists record or case ids, comma or line separated (`run.sh --cases`). The suite and the kit run in scratch
-worktrees that the script removes; a patch is applied to the scratch copy only. It writes `DIR/measure.json`. If the
-commit the run built (`provenance.json`) is not the scratch HEAD it prints `VOID: built <x>, expected <y>` and exits
-65. One measurement runs at a time (a lock names the holder; exit 75).
+`conformance/measure.sh` is what the offload machines call: the suite's `run` on a scratch copy of this checkout at
+`--kit-ref`, with the product pin in `v3/parameters.base.json` set to that commit and a check that the source holds no
+suite control header name. See the header of the file for its arguments and environment.
 
 ## How it fits together
 
 - `suite.env` pins three commits: the suite (`PDPP_SUITE_COMMIT`), the Personal Server under test
   (`PERSONAL_SERVER_COMMIT`) and Account (`ACCOUNT_COMMIT`).
-- `v3/declaration.json` says what the server offers; `v3/parameters.json` says how to reach it (routes, pages,
-  clients, identities, timings). Do not edit `parameters.json`: it is a copy of `v3/parameters.base.json` with every
-  `v3/parts/*.json` merged in. The suite does that merge itself (`pdpp-conformance run --product v3` reads the base and
-  parts; `pdpp-conformance assemble v3 --out v3/parameters.json` rewrites the copy that `v3/measure.sh` still reads). `v3/PENDING.md` lists what is written but not yet in effect.
+- `v3/declaration.json` says what the server offers; `v3/parameters.base.json` and `v3/parts/*.json` say how to reach it
+  (routes, pages, clients, identities, timings): the suite merges them at the start of a run. `v3/PENDING.md` lists what is
+  written but not yet in effect.
 - `v3/launch` is the launcher the suite runs (`up`, `down`, `release`). `up` runs `scripts/vana-target.sh up` and
   `scripts/vana-account.sh up` and writes the credentials the suite reads; `up --config` applies the configuration a
   case needs (a confidential client, or a stored-state fault made by `v3/hooks/life/state-fault.mjs` between two boots).
-- `scripts/suite.sh` fetches the suite once (`git fetch --depth 1`) into `~/.cache/pdpp-conformance/<commit>`
-  (override with `PDPP_SUITE_CACHE`), installs its dependencies with pnpm, and links
-  `node_modules/@pdpp/conformance-suite` here to its `packages/conformance-suite`. Git ignores the link. Pass
-  `--suite DIR` to use a PDPP checkout you already have (add `--allow-unpinned` to `run.sh` if it is at another commit).
+- `fetch-suite.sh` fetches the suite once (`git fetch --depth 1`) into `~/.cache/pdpp-conformance/<commit>` (override with
+  `PDPP_SUITE_CACHE`) and installs its dependencies with pnpm.
 - `scripts/vana-target.sh` builds `PERSONAL_SERVER_COMMIT` from this clone's objects in a private detached worktree
   under its state directory (it never writes to this checkout), generates the boot file with the fixture sources in
   `v3/server-declarations/`, boots the server, and on `stop` ends only the PID it recorded. The suite seeds its own
@@ -87,7 +82,7 @@ commit the run built (`provenance.json`) is not the scratch HEAD it prints `VOID
 ## Sign the operator's statements
 
 Until the suite checks version 3 statements (statements carrying their ties and digest pins), a result folder from
-`run.sh` has no `subject-pins.json` and `run.sh` takes no `--statements-dir`, so what follows signs runs of the earlier
+the suite's `run` writes no `subject-pins.json` and takes no `--statements-dir` here, so what follows signs runs of the earlier
 kit only. `scripts/declaration-slots.mjs` is gone; the items in `statements/declarations/` stay as written.
 
 Some requirements only the operator can state. After a run, `conformance/sign-statements.sh --run RUNDIR` lets a named
@@ -95,7 +90,7 @@ responsible person review each ready statement (accept, skip or quit), signs the
 `~/.config/pdpp-conformance` (mode 0600, created on first use, never in a repository), and checks them with the suite's own
 screening against the run's report. The run records the SHA-256 of the Personal Server build, the Account build and the
 configuration in `RUNDIR/subject-pins.json`; a statement is signed for exactly those pins, so a different build voids it and
-the command offers the same review again. Pass the output directory to `run.sh --statements-dir DIR`: a verified statement is
+the command offers the same review again. Pass the output directory to the suite's `run` with statements: a verified statement is
 listed as attested, never as a pass, and changes no measured result. `--dry-run` signs with a throwaway key it deletes. The
 statement texts are in `statements/slots/`.
 
@@ -126,7 +121,7 @@ feature is never read from a test id). `--verify-declarations` applies the same 
 
 `PERSONAL_SERVER_COMMIT` pins `31958b7054` (v1.52.1), the commit the suite's earlier in-repository target assessed,
 so this report is comparable with that one. To assess the code beside this directory instead, set
-`PERSONAL_SERVER_COMMIT=self` in `suite.env`: `run.sh` then builds this checkout's `HEAD`, so commit first.
+`PERSONAL_SERVER_COMMIT=self` in `suite.env`: the launcher then builds this checkout's `HEAD`, so commit first.
 Uncommitted changes are not under test. Read each moved outcome before committing the new report: a new Fail is a
 product finding, and a new Not verified names an input the launcher or target no longer supplies.
 

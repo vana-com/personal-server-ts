@@ -9,15 +9,14 @@
 #   launch down                   stop both
 #   launch release                nothing left to remove after down; exits 0
 #
-# The suite sets PDPP_STATE_DIR, PDPP_ENV_FILE and one port per listener (PDPP_PORT_<NAME>; PDPP_LISTEN_<NAME> is the
-# earlier name and is read too). The suite seeds its own records through the ingest route, so `up` seeds none
+# The suite sets PDPP_STATE_DIR, PDPP_ENV_FILE and one port per listener (PDPP_LISTEN_<NAME>). The suite seeds its own records through the ingest route, so `up` seeds none
 # (PDPP_VANA_SEED=none); it only sets the owner's storage mode, without which every record route answers 503.
 # Exit 3 means "not offered" (contract section 3.2): a configuration this launcher cannot apply yet.
 #
 # The run command passes the launcher only a short list of the runner's environment, and never a PDPP_ name, so
-# ../run.sh hands over two values by --pass-env:
-#   VANA_ACCOUNT_CHECKOUT  an installed unity-surfaces checkout at ACCOUNT_COMMIT (default: run.sh's cache,
-#                          ~/.cache/pdpp-conformance/unity-surfaces-<ACCOUNT_COMMIT>)
+# the caller hands over two values by --pass-env (README):
+#   VANA_ACCOUNT_CHECKOUT  an installed unity-surfaces checkout at ACCOUNT_COMMIT (default: where
+#                          scripts/vana-account.sh fetch puts it, ~/.cache/pdpp-conformance/unity-surfaces-<ACCOUNT_COMMIT>)
 #   VANA_PS_COMMIT         the Personal Server commit to build, when not suite.env's PERSONAL_SERVER_COMMIT
 #
 # Until the bring-up moves into this folder (GREEDY-PLAN-1215 row 44), `up` runs the existing launchers one folder up.
@@ -36,8 +35,8 @@ not_offered() {
   exit 3
 }
 port() {
-  local name="PDPP_PORT_$1" old="PDPP_LISTEN_$1"
-  if [ -n "${!name:-}" ]; then printf '%s' "${!name}"; elif [ -n "${!old:-}" ]; then printf '%s' "${!old}"; else die "no port for listener $1"; fi
+  local name="PDPP_LISTEN_$1"
+  if [ -n "${!name:-}" ]; then printf '%s' "${!name}"; else die "no port for listener $1"; fi
 }
 
 verb="${1:-}"
@@ -94,7 +93,7 @@ print("history-loss" if c.get("historyLoss") else f if isinstance(f, str) else "
   esac
   PDPP_VANA_ACCOUNT_CHECKOUT="${PDPP_VANA_ACCOUNT_CHECKOUT:-${VANA_ACCOUNT_CHECKOUT:-$HOME/.cache/pdpp-conformance/unity-surfaces-$ACCOUNT_COMMIT}}"
   [ -f "$PDPP_VANA_ACCOUNT_CHECKOUT/apps/account/package.json" ] ||
-    die "no installed Account checkout at $PDPP_VANA_ACCOUNT_CHECKOUT (conformance/run.sh fetches one at ACCOUNT_COMMIT)"
+    die "no installed Account checkout at $PDPP_VANA_ACCOUNT_CHECKOUT (conformance/scripts/vana-account.sh fetch installs one at ACCOUNT_COMMIT)"
   export PDPP_VANA_ACCOUNT_CHECKOUT
   PDPP_VANA_PORT="$(port HTTP)"
   PDPP_VANA_ACCOUNT_PORT="$(port APP)"

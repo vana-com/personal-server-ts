@@ -2,7 +2,7 @@
 
 > The kit now runs through `v3/` and the suite's `run` command (README). The published-result check
 > (`scripts/published-result.mjs` and its workflow), the page data (`page-data.sh`), the parallel run (`measure-par.sh`) and
-> the statements screening (`run.sh --statements-dir`) were part of the earlier kit and are gone until the suite offers them;
+> the statements screening (the suite's `run` with statements) were part of the earlier kit and are gone until the suite offers them;
 > the steps below that name them describe the earlier kit.
 
 The published result for the Personal Server is a measurement of one build, through one Account build, against one release
@@ -42,7 +42,7 @@ That change is not made here: the release workflow is the maintainers' to edit.
 
 1. Pin what you will measure. Set the three commits in `conformance/suite.env` (suite, Personal Server, Account). The Account
    repository is private (`vana-com/unity-surfaces`), so this step needs someone with read access to it.
-2. Run `conformance/run.sh --out DIR`. It builds the Personal Server and Account at those commits, runs the suite and writes
+2. Run the suite's `run --product conformance/v3` (README). It builds the Personal Server and Account at those commits, runs the suite and writes
    `report.json`, `assessment.json`, `provenance.json` and `subject-pins.json`. A full run takes hours; the one-command form is
    unsharded. `conformance/measure-par.sh` runs it in parallel groups on one machine.
    `.github/workflows/conformance-full-run.yml` runs the same command on a hosted runner, by hand or weekly. It does not sign.
@@ -51,7 +51,7 @@ That change is not made here: the release workflow is the maintainers' to edit.
 3. Read the differences against the last published result before anything else. A rule that passed and now fails is a product
    finding: fix the product or report it. It is never closed by a statement (see below).
 4. Sign what only a person can state: `conformance/sign-statements.sh --run RUNDIR`. See
-   [Who signs](#who-signs). Then run `conformance/run.sh --statements-dir DIR` again, or the assessment step alone, so the
+   [Who signs](#who-signs). Then run the suite's `run` again, or the assessment step alone, so the
    report lists the verified statements as attested.
 5. Count and write the page data. The join of the shard packs and the count (`headline.json`: required rules, proven,
    not proven and the cause of each) are still made by the maintainer's own tooling outside this repository. They are the
@@ -133,8 +133,8 @@ evidence, and have the accountable person sign it.
 | Need | Command |
 |---|---|
 | Does the published result still describe this code? | `node conformance/scripts/published-result.mjs` (add `--strict` to exit non-zero, `--json` for data) |
-| Run the kit's tests | `conformance/test.sh` (add `--tsc` for the type check) |
-| Measure | `conformance/run.sh --out DIR` |
+| Run the kit's tests | `conformance/test.sh SUITE_DIR` (add `--tsc` for the type check) |
+| Measure | the suite's `run` (README) |
 | Sign the statements | `conformance/sign-statements.sh --run RUNDIR` |
 | Page data from a run | `conformance/page-data.sh ...` |
 | Update the page | `pnpm pdpp:refresh --report-dir OUTDIR ...` in `vana-website` |

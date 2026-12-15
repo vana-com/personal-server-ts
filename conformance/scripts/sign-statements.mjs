@@ -46,7 +46,7 @@
 // refuses if their subject pins disagree, and signs for the common pins.
 //
 // Outputs (DIR = --out, default <config-dir>/signed): statements.json, subject.json, trust-root.json, subject-pins.json,
-// assessment.screened.json (the run's report screened with these statements). Pass DIR to `run.sh --statements-dir`.
+// assessment.screened.json (the run's report screened with these statements). Pass DIR to the suite's run with statements.
 // A statement closes its slot as attested. It never becomes a pass and never changes a measured result.
 //
 // Build changed. If DIR holds statements signed for other pins, the command says which signatures are void, which of the
@@ -581,7 +581,7 @@ function readPins(runDirs) {
   const allPins = runDirs.map((dir) => {
     const file = join(dir, "subject-pins.json");
     if (!existsSync(file)) {
-      throw new UsageError(`${dir} has no subject-pins.json. Only a run made by this kit's run.sh writes one.`);
+      throw new UsageError(`${dir} has no subject-pins.json. Only a run made by the earlier kit run.sh wrote one.`);
     }
     return { dir, pins: readJson(file) };
   });
@@ -668,7 +668,7 @@ export async function main(argv, io = {}) {
   const dryRun = options["dry-run"] === true;
   const acceptAll = options["accept-all"] === true;
   const runDirs = expandRunDirs((options.run ?? []).map((dir) => resolve(dir)));
-  if (runDirs.length === 0) throw new UsageError("Need --run RUNDIR (a run written by conformance/run.sh).");
+  if (runDirs.length === 0) throw new UsageError("Need --run RUNDIR (a run folder).");
   const days = Number(options.days ?? "90");
   if (!(days > 0 && days <= 365)) throw new UsageError("--days must be above 0 and at most 365.");
 
@@ -944,7 +944,7 @@ async function verify({ out, report: realReport, reportFile, suiteLoad, publish,
   let report;
   let source;
   // The suite screens a statement only against a report that records the pins of its run. A run made without
-  // --statements-dir records none, so it is screened as a plan; `run.sh --statements-dir` screens the real report afterwards.
+  // --statements-dir records none, so it is screened as a plan; the suite's run with statements screens the real report afterwards.
   const recorded = existsSync(assessmentFile) ? readJson(assessmentFile) : undefined;
   if (realReport) {
     // The run's joined report. Its subject id is the signed party id (checked below); the pins it records are the shards' and
@@ -988,7 +988,7 @@ async function verify({ out, report: realReport, reportFile, suiteLoad, publish,
       `Wrote ${outDir}\n` +
       (dryRun
         ? "Dry run: the throwaway key is deleted. These statements are not a signature of anyone.\n"
-        : `Next: conformance/run.sh --out DIR --statements-dir ${outDir}\n`),
+        : `Next: the suite's run with statements, from ${outDir}\n`),
   );
   const open = ids.filter((id) => !closed.has(id));
   if (open.length > 0) out.write(`Not closed: ${open.join(", ")}\n`);

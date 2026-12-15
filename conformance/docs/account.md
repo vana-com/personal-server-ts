@@ -72,4 +72,4 @@ options were (a) a consent-surface-only Account target that scores owner
 consent duties and reads everything else Not verified, (b) the Personal Server
 target with Account as its `review` provider, and (c) waiting until
 `pdpp-conformance` reaches Account's main so a pin exists. Option (b) is what
-runs: `conformance/run.sh` pins Account at `ACCOUNT_COMMIT` in `suite.env`.
+runs: the kit pins Account at `ACCOUNT_COMMIT` in `suite.env`.

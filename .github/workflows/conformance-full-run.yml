@@ -1,6 +1,6 @@
 name: Conformance full run (unsigned)
 
-# One unsharded `conformance/run.sh` against the pins in conformance/suite.env, on a hosted runner. It signs nothing and
+# One unsharded `pdpp-conformance run` of conformance/v3 against the pins in conformance/suite.env, on a hosted runner. It signs nothing and
 # is never started by a pull request: by hand, or weekly. The report goes up as an artifact for a person to read and
 # compare with the published result (conformance/MAINTAINING.md).
 #
@@ -8,14 +8,14 @@ name: Conformance full run (unsigned)
 # read-only, that repository only). Vana Account is fetched from that private repository. Without the secret the run
 # does not happen, and the workflow says so: a manual start fails, the weekly run ends with a notice and no result.
 #
-# This repository is public, so workflow logs are public. run.sh's output goes to a file, never to the log (Account's
+# This repository is public, so workflow logs are public. The run's output goes to a file, never to the log (Account's
 # build and error output would show private source). Only the report files are uploaded, not the evidence pack or the
 # page screenshots. The Account checkout is never cached.
 on:
   workflow_dispatch:
     inputs:
       show_log_tail:
-        description: "Print the last 40 lines of run.sh's output in this public log (may show Account's private output)"
+        description: "Print the last 40 lines of the run's output in this public log (may show Account's private output)"
         type: boolean
         default: false
   schedule:
@@ -57,7 +57,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          # run.sh builds the pinned Personal Server commit from this clone's objects.
+          # the launcher builds the pinned Personal Server commit from this clone's objects.
           fetch-depth: 0
           persist-credentials: false
       # Vana Account needs Node 24; the suite asks for 24.15 or later.
@@ -88,13 +88,17 @@ jobs:
           out="$RUNNER_TEMP/conformance-report"
           mkdir -p "$out"
           set +e
-          conformance/run.sh --out "$out" > "$RUNNER_TEMP/run.log" 2>&1
+          {
+            conformance/scripts/vana-account.sh fetch > /dev/null &&
+            suite=$(conformance/fetch-suite.sh) &&
+            (cd "$suite" && node --import tsx src/cli.ts run --product "$GITHUB_WORKSPACE/conformance/v3" --executor suite --out "$out")
+          } > "$RUNNER_TEMP/run.log" 2>&1
           rc=$?
           set -e
           echo "rc=$rc" >> "$GITHUB_OUTPUT"
           echo "out=$out" >> "$GITHUB_OUTPUT"
-          # Only run.sh's own closing line goes to the log: it names the three commits measured and carries no credential.
-          grep -E '^Suite [0-9a-f]{40}; Personal Server [0-9a-f]{40}; Account [0-9a-f]{40};' "$RUNNER_TEMP/run.log" | tail -n 1 | tee -a "$GITHUB_STEP_SUMMARY" || true
+          # Only the pins go to the log: they name the commits measured and carry no credential.
+          node -e 'const p = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).subject.pins; console.log("Suite " + p.suite + "; Personal Server " + p.product + "; Account " + p.components.account)' "$out/run.json" | tee -a "$GITHUB_STEP_SUMMARY" || true
           if [ "$SHOW_TAIL" = true ]; then tail -n 40 "$RUNNER_TEMP/run.log"; fi
           {
             echo
@@ -121,7 +125,6 @@ jobs:
             ${{ runner.temp }}/conformance-report/run.json
             ${{ runner.temp }}/conformance-report/assessment.json
             ${{ runner.temp }}/conformance-report/assessment.md
-            ${{ runner.temp }}/conformance-report/provenance.json
           if-no-files-found: warn
           retention-days: 90
       - name: Fail unless the run was a complete pass
@@ -129,4 +132,4 @@ jobs:
         env:
           RC: ${{ steps.run.outputs.rc }}
         run: |
-          [ "${RC:-}" = 0 ] || { echo "::error title=Conformance run::run.sh exited ${RC:-without a result}; see the job summary and the artifact"; exit 1; }
+          [ "${RC:-}" = 0 ] || { echo "::error title=Conformance run::the run exited ${RC:-without a result}; see the job summary and the artifact"; exit 1; }

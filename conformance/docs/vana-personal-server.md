@@ -36,7 +36,7 @@ their publisher.
 
 ## PICS capability answers
 
-The pinned suite takes these answers from its PICS worksheet. `run.sh` writes
+The pinned suite takes these answers from its PICS worksheet. the suite's `run` writes
 `pics.yaml` from the target's `pics` settings and supplies it with `--pics`.
 The JSON `capabilities` flags still describe adapter controls, so a named view
 can be implemented by the product without a working Core view fixture. A Yes
@@ -76,7 +76,7 @@ new baseline run.
 
 ## Boot needs no secret and no hosted service
 
-`conformance/run.sh` runs both launchers, then the suite, then stops both.
+The suite's `run` runs both launchers, then the suite, then stops both.
 `scripts/vana-target.sh up` checks the pinned commit out into a private detached
 worktree, installs, builds, boots on `127.0.0.1`, and seeds. The master-key
 signature and operator token are fixed throwaway values for that process; the

@@ -45,7 +45,10 @@ jobs:
             ~/.cache/pdpp-conformance/${{ steps.suite.outputs.commit }}
             ~/.cache/pdpp-conformance/${{ steps.suite.outputs.commit }}.ready
           key: pdpp-suite-${{ steps.suite.outputs.commit }}
+      - name: Fetch the pinned suite
+        id: fetch
+        run: echo "dir=$(conformance/fetch-suite.sh)" >> "$GITHUB_OUTPUT"
       - name: Type check
-        run: conformance/test.sh --tsc
+        run: conformance/test.sh "${{ steps.fetch.outputs.dir }}" --tsc
       - name: Tests
-        run: conformance/test.sh
+        run: conformance/test.sh "${{ steps.fetch.outputs.dir }}"

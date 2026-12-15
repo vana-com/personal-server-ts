@@ -62,7 +62,8 @@
 #                                   writes about 1.6 GB per slot there (measured on the offload VMs); on a network disk that
 #                                   is the largest writer of a full run. Unset: `.next` stays on the checkout's disk.
 #
-# Subcommands: up, env, stop, node-dir (prints the directory of a Node 24 binary, for run.sh's install step).
+# Subcommands: up, env, stop, node-dir (prints the directory of a Node 24 binary), fetch (fetches and installs Account at
+# suite.env's ACCOUNT_COMMIT once into ~/.cache/pdpp-conformance, or $PDPP_SUITE_CACHE, and prints the folder).
 
 set -euo pipefail
 umask 077
@@ -347,6 +348,22 @@ case "${1:-}" in
 up) cmd_up ;;
 env) cmd_env ;;
 stop) cmd_stop ;;
+fetch)
+  . "$HERE/../suite.env"
+  root="${PDPP_SUITE_CACHE:-$HOME/.cache/pdpp-conformance}/unity-surfaces-$ACCOUNT_COMMIT"
+  if [ ! -e "$root.ready" ]; then
+    mkdir -p "$(dirname "$root")"
+    rm -rf "$root"
+    git init -q "$root"
+    git -C "$root" fetch -q --depth 1 "$ACCOUNT_REPO" "$ACCOUNT_COMMIT"
+    git -C "$root" -c advice.detachedHead=false checkout -q FETCH_HEAD
+    [ "$(git -C "$root" rev-parse HEAD)" = "$ACCOUNT_COMMIT" ] || die "fetched the wrong commit"
+    # Account and the workspace packages it builds on; not the other apps.
+    (cd "$root" && PATH="$(node24_dir || die "Node 24 is required for Account"):$PATH" corepack pnpm install --frozen-lockfile --prefer-offline --filter '@opendatalabs/account...' >&2)
+    : > "$root.ready"
+  fi
+  printf '%s\n' "$root"
+  ;;
 node-dir) node24_dir || die "Node 24 is required for Account (unity-surfaces engines); none found on PATH or in mise." ;;
-*) die "usage: scripts/vana-account.sh up|env|stop|node-dir" ;;
+*) die "usage: scripts/vana-account.sh up|env|stop|node-dir|fetch" ;;
 esac

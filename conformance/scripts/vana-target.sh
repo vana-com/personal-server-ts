@@ -13,7 +13,7 @@
 # The commit under test is PERSONAL_SERVER_COMMIT in ../suite.env, a full SHA,
 # never a branch name. conformance/v3/launch passes this repository as PDPP_VANA_PS
 # and that commit as PDPP_VANA_REF. To assess another commit, override it:
-#   PDPP_VANA_REF=<sha> conformance/run.sh --out DIR
+#   VANA_PS_COMMIT=<sha> (passed to the launcher by --pass-env, README)
 #
 # Setting PDPP_VANA_RS_REF additionally merges a second ref into PDPP_VANA_REF,
 # for the narrow case of testing a fix before it is on a branch. That is a
@@ -60,7 +60,7 @@
 #   vana-target.sh halt    # terminate the owned PID and keep its state (then `reboot` boots the same build again)
 #
 # Environment:
-#   PDPP_VANA_PS         personal-server-ts checkout to run from (required; run.sh passes this repository)
+#   PDPP_VANA_PS         personal-server-ts checkout to run from (required; v3/launch passes this repository)
 #   PDPP_VANA_REF        the commit to test         (default PERSONAL_SERVER_COMMIT in ../suite.env)
 #   PDPP_VANA_RS_REF     optional extra ref to merge in (unsupported, see above)
 #   PDPP_VANA_PORT       port to listen on          (default 8420)
