@@ -1,7 +1,7 @@
 # Version 3 kit: what is written but not yet in effect
 
 `declaration.json` and `parameters.json` are valid against the suite's `adapter-declaration-3` and
-`adapter-parameters-3` schemas and pass the suite's kit-form check (`validateKit`), at suite commit feedf320d9 (its intake reads them with conditions C1, C2, C3 and C5 and no gap).
+`adapter-parameters-3` schemas and pass the suite's kit-form check (`validateKit`), at suite commit 2765265908 (its intake reads them with conditions C1, C2, C3 and C5 and no gap).
 They are the target of the kit-thinning plan (`~/.local/state/pdpp-conformance/after-vana/GREEDY-PLAN-1215.md`).
 The items below are written as the contract says but do not work yet. Each names what closes it.
 
