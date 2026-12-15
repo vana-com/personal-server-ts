@@ -1,4 +1,5 @@
 import { signAdditions, AdditionsRefused } from "./additions.js";
+import { signStorageRead, StorageReadRefused } from "./storage-reads.js";
 import { timingSafeEqual } from "node:crypto";
 import { buildWeb3SignedHeader } from "@opendatalabs/vana-sdk/node";
 import { ScopeSchema } from "@opendatalabs/vana-sdk/protocol/scopes";
@@ -47,6 +48,7 @@ const IDENTITY_ROUTE = "/agent/v1/identity";
 const SEAL_ROUTE = "/agent/v1/secrets/seal";
 const DRAIN_ROUTE = "/agent/v1/drain";
 const RESULT_SIGNING_ROUTE = "/agent/v1/job-results/sign";
+const STORAGE_READ_SIGNING_ROUTE = "/agent/v1/storage/reads/sign";
 const ACCESS_RECORDS_ROUTE = "/agent/v1/access-records";
 const SANDBOXES_ROUTE = "/agent/v1/sandboxes";
 const PREWARM_ROUTE = "/agent/v1/sandboxes/prewarm";
@@ -162,6 +164,10 @@ async function handleRequest(
         );
       else sendError(response, INTERNAL_ERROR, "INTERNAL", INTERNAL_MESSAGE);
     }
+    return;
+  }
+  if (request.method === POST && path === STORAGE_READ_SIGNING_ROUTE) {
+    await handleStorageReadSigning(options, request, response);
     return;
   }
   if (request.method === POST && path === RESULT_SIGNING_ROUTE) {
@@ -287,6 +293,48 @@ async function handleRequest(
           : UNKNOWN_ERROR,
     });
     sendError(response, INTERNAL_ERROR, "INTERNAL", INTERNAL_MESSAGE);
+  }
+}
+
+/** Authenticated by the sandbox's own access token, like additions signing. */
+async function handleStorageReadSigning(
+  options: AgentServerOptions,
+  request: IncomingMessage,
+  response: ServerResponse,
+): Promise<void> {
+  const token = bearerToken(request);
+  if (!token) {
+    sendError(response, UNAUTHORIZED, "UNAUTHORIZED", UNAUTHORIZED_MESSAGE);
+    return;
+  }
+  try {
+    sendJson(
+      response,
+      OK,
+      await signStorageRead(options, token, await readJson(request)),
+    );
+  } catch (error) {
+    if (error instanceof StorageReadRefused)
+      sendError(response, FORBIDDEN, "SIGNING_REFUSED", error.message);
+    else if (error instanceof SyntaxError || error instanceof BadRequest)
+      sendError(response, BAD_REQUEST, "BAD_REQUEST", BAD_REQUEST_MESSAGE);
+    else if (error instanceof BodyTooLarge)
+      sendError(
+        response,
+        BODY_TOO_LARGE,
+        "BODY_TOO_LARGE",
+        BODY_TOO_LARGE_MESSAGE,
+      );
+    else {
+      console.error({
+        path: STORAGE_READ_SIGNING_ROUTE,
+        error:
+          error instanceof Error
+            ? `${error.name}: ${error.message}`
+            : UNKNOWN_ERROR,
+      });
+      sendError(response, INTERNAL_ERROR, "INTERNAL", INTERNAL_MESSAGE);
+    }
   }
 }
 

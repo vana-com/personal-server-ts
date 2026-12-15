@@ -5,14 +5,20 @@ import type {
   StorageCredentialProvider,
 } from "./interface.js";
 import { createGoogleDriveStorageAdapter } from "./gdrive.js";
-import { createVanaSyncStorageAdapter } from "./vana.js";
+import {
+  createVanaSyncStorageAdapter,
+  type StorageReadSigning,
+} from "./vana.js";
+import type { Logger } from "../../logger/index.js";
 import { isDefinitiveNotFound } from "./sdk.js";
 
-export interface CreateSyncStorageAdapterParams {
+/** `StorageReadSigning` (required) says how the Vana adapter signs reads. */
+export type CreateSyncStorageAdapterParams = StorageReadSigning & {
   config: ServerConfig;
   serverOwner: `0x${string}`;
   serverAccount: Pick<ServerAccount, "address" | "signMessage">;
-  reads?: "signed" | "public";
+  /** Where a read signing failure is reported; see `createVanaSyncStorageAdapter`. */
+  logger?: Pick<Logger, "warn">;
   audience?: string;
   fetch?: typeof fetch;
   /** Host-owned short-lived access-token broker for OAuth storage backends. */
@@ -23,7 +29,7 @@ export interface CreateSyncStorageAdapterParams {
    * uploaded before switching backends remains readable without 404 quarantine.
    */
   fallbackReadToVana?: boolean;
-}
+};
 
 /**
  * Single storage adapter factory for PS Node and PS Lite.
@@ -47,7 +53,8 @@ export function createSyncStorageAdapter(
         config: params.config,
         serverOwner: params.serverOwner,
         serverAccount: params.serverAccount,
-        reads: params.reads,
+        ...storageReadSigning(params),
+        logger: params.logger,
         audience: params.audience,
         fetch: params.fetch,
       });
@@ -78,7 +85,8 @@ export function createSyncStorageAdapter(
         config: params.config,
         serverOwner: params.serverOwner,
         serverAccount: params.serverAccount,
-        reads: params.reads,
+        ...storageReadSigning(params),
+        logger: params.logger,
         audience: params.audience,
         fetch: params.fetch,
       });
@@ -93,6 +101,13 @@ export function createSyncStorageAdapter(
       throw new Error(`Unknown storage backend "${String(unmapped)}"`);
     }
   }
+}
+
+/** The read-signing fields of `params`, to pass on to the Vana adapter. */
+function storageReadSigning(params: StorageReadSigning): StorageReadSigning {
+  return params.readOnly
+    ? { readOnly: params.readOnly }
+    : { serverAccountKind: params.serverAccountKind };
 }
 
 function withVanaReadFallback(

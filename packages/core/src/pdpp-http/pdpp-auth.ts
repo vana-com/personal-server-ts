@@ -3178,14 +3178,49 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
       );
       if (authFailure) return authFailure;
       confidentialClientId = presented.clientId;
-    } else if (presented.secret !== undefined) {
-      const authFailure = authenticateTokenClient(
-        deps,
-        c,
-        body,
-        presented.clientId,
-      );
-      if (authFailure) return authFailure;
+    } else {
+      // A token of a client with a registered secret does not stand in for
+      // that secret, whether or not the request names a client: the client the
+      // token belongs to must authenticate, as at the revocation route, and
+      // a client_id naming another client is refused. An unknown token falls
+      // through to the invalid_token answer below.
+      const tokenParam = params.get("token")?.[0];
+      const tokenClientId =
+        tokenParam !== undefined && tokenParam.length > 0
+          ? lifecycle.clientOfToken(
+              tokenParam,
+              params.get("token_type_hint")?.[0],
+            )
+          : undefined;
+      if (
+        tokenClientId !== undefined &&
+        deps.registeredClient?.(tokenClientId)?.client_secret !== undefined
+      ) {
+        if ((params.get("client_secret")?.length ?? 0) > 1) {
+          return errorResponse(
+            c,
+            400,
+            "invalid_request",
+            "client_secret must not repeat",
+          );
+        }
+        const authFailure = authenticateTokenClient(
+          deps,
+          c,
+          body,
+          tokenClientId,
+        );
+        if (authFailure) return authFailure;
+        confidentialClientId = tokenClientId;
+      } else if (presented.secret !== undefined) {
+        const authFailure = authenticateTokenClient(
+          deps,
+          c,
+          body,
+          presented.clientId,
+        );
+        if (authFailure) return authFailure;
+      }
     }
     const result = lifecycle.handleLifecycleRequest(
       params,

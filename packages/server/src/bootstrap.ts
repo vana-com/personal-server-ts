@@ -18,13 +18,17 @@ import {
   type LogErasurePorts,
   type SqlDriver,
 } from "@opendatalabs/personal-server-ts-core/localdb";
-import { ProtocolError } from "@opendatalabs/personal-server-ts-core/errors";
+import {
+  ProtocolError,
+  ServerSigningUnavailableError,
+} from "@opendatalabs/personal-server-ts-core/errors";
 import {
   accountStorageModeFor,
   deleteCanonicalSource,
   type CanonicalSourceDeleteDeps,
 } from "@opendatalabs/personal-server-ts-core/api";
 import { sourceDeleteJournal } from "./storage/source-delete-journal.js";
+import { fsyncDirectory, writeFileDurably } from "./storage/fsync.js";
 import { accountStorageModeOf } from "@opendatalabs/personal-server-ts-core/sync/account-mode";
 import { createServerLocalSync } from "./localdb/sync.js";
 import { localDatabaseFile as localDatabaseFileAt } from "./localdb/database-file.js";
@@ -49,12 +53,10 @@ import type { RequestSigner } from "@opendatalabs/personal-server-ts-core/signin
 import {
   access,
   mkdir,
-  open,
   readFile,
   readdir,
   realpath,
   rm,
-  writeFile,
 } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { readBuildIdentity } from "./build-identity.js";
@@ -178,6 +180,7 @@ import {
   createSyncStorageAdapter,
   resolveVanaStorageEndpoint,
   type StorageCredentialProvider,
+  type StorageReadAuthorizer,
 } from "@opendatalabs/personal-server-ts-core/storage/adapters";
 import { createFilePendingBlobDeletionStore } from "./pending-blob-deletions.js";
 import { createFileUploadAttemptStore } from "./upload-attempts.js";
@@ -472,6 +475,11 @@ export interface CreateServerOptions {
    * backends (e.g. Google Drive). Refresh tokens remain in the host boundary.
    */
   storageCredentials?: StorageCredentialProvider;
+  /**
+   * Enclave profile only: signs the sandbox's storage reads (GET and HEAD) on
+   * its behalf, as the sandbox holds no key. Absent, enclave reads are refused.
+   */
+  storageReadAuthorizer?: StorageReadAuthorizer;
 }
 
 const DEFAULT_LOCAL_APPROVAL_PORT = 34127;
@@ -514,6 +522,22 @@ async function bootstrapServer(
   // Which build this is, read once at start-up: embedded, else git, else none.
   const buildIdentity = readBuildIdentity();
   const isEnclave = options?.profile === "enclave";
+  // How this host's storage adapters sign reads. The enclave sandbox holds no
+  // key: the agent signs its reads, and a read the agent cannot sign goes
+  // unsigned (see `readClaims`). Elsewhere the server account is a key this
+  // host holds, so it also signs HEAD probes and bounded GETs.
+  const storageReads = isEnclave
+    ? {
+        readOnly: {
+          authorizeRead:
+            options?.storageReadAuthorizer ??
+            (async () => {
+              throw new ServerSigningUnavailableError();
+            }),
+        },
+        logger,
+      }
+    : { serverAccountKind: "server-key" as const, logger };
   // The host's own pool, closed at cleanup. An injected fetch belongs to its
   // caller.
   const keepAlive =
@@ -552,6 +576,18 @@ async function bootstrapServer(
   };
   const hadIndex = await pathExists(indexPath);
   const hadMetadataSentinel = await pathExists(metadataSentinelPath);
+  const hadStateFile = await pathExists(join(storageRoot, "state.json"));
+  const hadSyncCursor = await pathExists(syncCursorPath);
+  const hadKeyFile = await pathExists(join(storageRoot, "key.json"));
+  let hadRevisionJournalEntries = false;
+  try {
+    hadRevisionJournalEntries = (await readdir(revisionJournalDir)).length > 0;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  const metadataSentinelContent = hadMetadataSentinel
+    ? await readFile(metadataSentinelPath, "utf8")
+    : null;
   let hadLocalData = false;
   try {
     hadLocalData = (await readdir(dataDir)).length > 0;
@@ -559,14 +595,6 @@ async function bootstrapServer(
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
 
-  const fsyncDirectory = async (path: string): Promise<void> => {
-    const handle = await open(path, "r");
-    try {
-      await handle.sync();
-    } finally {
-      await handle.close();
-    }
-  };
   const newDirectoryParents = new Set<string>();
   for (const requested of [storageRoot, dataDir]) {
     let current = requested;
@@ -633,43 +661,40 @@ async function bootstrapServer(
   const hasReindexInProgress = async (): Promise<boolean> => {
     return pathExists(reindexInProgressPath);
   };
-  const writeDurableRootFile = async (
-    path: string,
-    content: string,
-  ): Promise<void> => {
-    await writeFile(path, content);
-    const handle = await open(path, "r");
-    try {
-      await handle.sync();
-    } finally {
-      await handle.close();
-    }
-    await fsyncDirectory(storageRoot);
-  };
   const markHistoryUnknown = async (): Promise<void> => {
-    await writeDurableRootFile(historyUnknownPath, "unknown\n");
-    await writeDurableRootFile(metadataSentinelPath, "unknown\n");
+    await writeFileDurably(historyUnknownPath, "unknown\n");
+    await writeFileDurably(metadataSentinelPath, "unknown\n");
   };
-  if ((hadMetadataSentinel || hadLocalData) && !hadIndex) {
+  const recoverIncompleteWindowsFirstBoot =
+    process.platform === "win32" &&
+    !hadIndex &&
+    !hadLocalData &&
+    !hadRevisionJournalEntries &&
+    !hadStateFile &&
+    !hadSyncCursor &&
+    !hadKeyFile &&
+    metadataSentinelContent === "initialized\n";
+  if (recoverIncompleteWindowsFirstBoot) {
+    // Earlier Windows builds (1.57–1.97) failed on read-only fsync right after
+    // writing `cas-metadata-initialized` (and wrote `cas-history-unknown` on retry)
+    // before `index.db` or owner state existed. Clear that poison before booting.
+    await rm(historyUnknownPath, { force: true });
+    await fsyncDirectory(storageRoot);
+  } else if ((hadMetadataSentinel || hadLocalData) && !hadIndex) {
     await markHistoryUnknown();
   } else if (
-    (hadMetadataSentinel &&
-      (await readFile(metadataSentinelPath, "utf8")) !== "initialized\n") ||
+    (hadMetadataSentinel && metadataSentinelContent !== "initialized\n") ||
     (await pathExists(historyUnknownPath))
   ) {
     await markHistoryUnknown();
   } else if (!hadMetadataSentinel) {
-    await writeDurableRootFile(metadataSentinelPath, "initialized\n");
+    await writeFileDurably(metadataSentinelPath, "initialized\n");
   }
   const markReindexInProgress = async (): Promise<void> => {
-    await writeFile(reindexInProgressPath, `${new Date().toISOString()}\n`);
-    const marker = await open(reindexInProgressPath, "r");
-    try {
-      await marker.sync();
-    } finally {
-      await marker.close();
-    }
-    await fsyncDirectory(storageRoot);
+    await writeFileDurably(
+      reindexInProgressPath,
+      `${new Date().toISOString()}\n`,
+    );
   };
   const clearReindexInProgress = async (): Promise<void> => {
     await rm(reindexInProgressPath, { force: true });
@@ -738,7 +763,12 @@ async function bootstrapServer(
     // Existing databases predate open proofs. Later boots treat a missing
     // proof as an interrupted close or metadata loss, never as open.
     allowOpenMarkerMigration:
-      hadIndex && !hadMetadataSentinel && !openMarkerProtocolInitialized,
+      hadIndex &&
+      !openMarkerProtocolInitialized &&
+      (!hadMetadataSentinel ||
+        (process.platform === "win32" &&
+          metadataSentinelContent === "initialized\n" &&
+          !hadRevisionJournalEntries)),
   });
   db.exec(
     "CREATE TABLE IF NOT EXISTS cas_open_marker_protocol (id INTEGER PRIMARY KEY)",
@@ -1096,7 +1126,7 @@ async function bootstrapServer(
           config,
           serverOwner: serverOwner!,
           serverAccount: serverAccount!,
-          reads: "signed",
+          ...storageReads,
           fetch: outboundFetch,
           storageCredentials: options?.storageCredentials,
           fallbackReadToVana: config.storage.backend === "gdrive",
@@ -1376,7 +1406,7 @@ async function bootstrapServer(
           config,
           serverOwner,
           serverAccount,
-          reads: isEnclave ? "public" : "signed",
+          ...storageReads,
           fetch: outboundFetch,
           storageCredentials: options?.storageCredentials,
           fallbackReadToVana: config.storage.backend === "gdrive",
@@ -1400,7 +1430,7 @@ async function bootstrapServer(
       config,
       serverOwner,
       serverAccount,
-      reads: isEnclave ? "public" : "signed",
+      ...storageReads,
       fetch: outboundFetch,
       storageCredentials: options?.storageCredentials,
       fallbackReadToVana: config.storage.backend === "gdrive",
@@ -1780,7 +1810,7 @@ async function bootstrapServer(
                   config,
                   serverOwner,
                   serverAccount,
-                  reads: "signed",
+                  ...storageReads,
                   fetch: outboundFetch,
                   storageCredentials: options?.storageCredentials,
                   fallbackReadToVana: config.storage.backend === "gdrive",

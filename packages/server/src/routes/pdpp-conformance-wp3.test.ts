@@ -344,17 +344,36 @@ describe.each<Backend>(["memory", "sqlite"])(
 
     it("RS 21: page cursors are sealed, fresh per issue, and bound to grant and query context", async () => {
       const { ingest, get } = setup(backend);
-      ingest(seed);
+      // Long distinctive keys: a sealed cursor is random bytes, and a two-byte
+      // key such as "k3" appears in some of them by chance. A marker this long
+      // cannot, so its absence proves the key is not in the cursor.
+      const marked = seed.map((row) => ({
+        ...row,
+        id: `record-key-marker-${row.id}-0123456789abcdef`,
+      }));
+      ingest(marked);
       const first = await (await get("/streams/s/records?limit=1")).json();
       const again = await (await get("/streams/s/records?limit=1")).json();
       const cursor: string = first.next_cursor;
       expect(cursor).toMatch(/^pc_/);
+      // Fresh per issue: the same position seals to a different cursor.
       expect(cursor).not.toBe(again.next_cursor);
-      const opened = Buffer.from(cursor.slice(3), "base64url").toString(
-        "latin1",
-      );
-      for (const leak of ["k3", "inst_b", "2026", "horizon", "sortValue"])
+      const bytes = Buffer.from(cursor.slice(3), "base64url");
+      const opened = bytes.toString("latin1");
+      for (const row of marked) {
+        expect(cursor).not.toContain(row.id);
+        expect(opened).not.toContain(row.id);
+      }
+      for (const leak of ["inst_b", "2026", "horizon", "sortValue"])
         expect(opened).not.toContain(leak);
+      // Not an unsealed document: the body does not decode to a JSON object.
+      let decoded: unknown;
+      try {
+        decoded = JSON.parse(bytes.toString("utf8"));
+      } catch {
+        decoded = undefined;
+      }
+      expect(typeof decoded === "object" && decoded !== null).toBe(false);
       const c = encodeURIComponent(cursor);
       expect((await get(`/streams/s/records?limit=1&cursor=${c}`)).status).toBe(
         200,

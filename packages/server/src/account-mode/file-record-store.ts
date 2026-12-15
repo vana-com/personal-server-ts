@@ -11,6 +11,7 @@
 import { randomBytes } from "node:crypto";
 import { mkdir, open, readdir, readFile, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
+import { fsyncDirectory } from "../storage/fsync.js";
 import {
   parseRecord,
   type AccountModeRecord,
@@ -77,12 +78,7 @@ export function createFileModeRecordStore(
         throw error;
       }
       try {
-        const dirHandle = await open(dir, "r");
-        try {
-          await dirHandle.sync();
-        } finally {
-          await dirHandle.close();
-        }
+        await fsyncDirectory(dir);
       } catch {
         // Rename already committed the visible value; crash persistence is not confirmed.
         console.warn(

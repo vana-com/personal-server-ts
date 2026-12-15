@@ -276,6 +276,7 @@ function vanaAdapter(): StorageAdapter {
       address: OWNER,
       signMessage: (message: string) => owner.signMessage({ message }),
     },
+    serverAccountKind: "owner-signer",
   });
 }
 

@@ -972,6 +972,15 @@ export class GrantLifecycleService {
     return { read_state: "active" };
   }
 
+  /**
+   * The client a presented token was issued to, or undefined when this store
+   * does not know the token. The HTTP layer uses it to ask for the client's
+   * secret when that client has one, before any lifecycle answer is built.
+   */
+  clientOfToken(token: string, hint?: string): string | undefined {
+    return this.lookupCredential(token, hint)?.clientId;
+  }
+
   private lookupCredential(
     token: string,
     hint?: string,

@@ -111,7 +111,7 @@ describe("bounded reads", () => {
           address: owner,
           signMessage: async () => "0x12" as const,
         },
-        reads: "public",
+        serverAccountKind: "owner-signer",
       });
       const port = createDpv2ReplicaTransport({
         owner,
@@ -213,7 +213,7 @@ describe("bounded reads", () => {
           address: owner,
           signMessage: async () => "0x12" as const,
         },
-        reads: "public",
+        serverAccountKind: "owner-signer",
       });
       const port = createDpv2ReplicaTransport({
         owner,
