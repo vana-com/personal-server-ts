@@ -321,7 +321,62 @@ export interface RecoverySession {
   code_challenge_method?: string;
   expires_at: string;
   status: "pending" | "approved" | "denied";
-  review_digest: string;
+}
+
+/** The name an owner knows a source by, or `undefined` when it has none. */
+export type SourceDisplayName = (sourceId: string) => string | undefined;
+
+/** One grant as the recovery review presents it (L1804). */
+export interface RecoveryReviewGrant {
+  grant_id: string;
+  client: { client_id: string; display_name?: string };
+  source_id: string;
+  source_display_name?: string;
+  purpose_code: string;
+  purpose_description?: string;
+  issued_at: string;
+}
+
+function recoveryReviewGrant(
+  stored: StoredGrant,
+  sourceDisplayName: SourceDisplayName | undefined,
+): RecoveryReviewGrant {
+  const sourceName = sourceDisplayName?.(stored.grant.source.id);
+  return {
+    grant_id: stored.grant.grant_id,
+    client: {
+      client_id: stored.clientId,
+      ...(stored.grant.client.client_display?.name && {
+        display_name: stored.grant.client.client_display.name,
+      }),
+    },
+    source_id: stored.grant.source.id,
+    ...(sourceName && { source_display_name: sourceName }),
+    purpose_code: stored.grant.purpose_code,
+    ...(stored.grant.purpose_description && {
+      purpose_description: stored.grant.purpose_description,
+    }),
+    issued_at: stored.grant.issued_at,
+  };
+}
+
+/**
+ * The digest of a recovery review: the subject, the client, the statement and
+ * every grant exactly as presented, so a changed presentation is a different
+ * review. The members are built in a fixed order, so the text is stable.
+ */
+function recoveryReviewDigest(
+  session: RecoverySession,
+  grants: readonly RecoveryReviewGrant[],
+): string {
+  return sha256Hex(
+    JSON.stringify([
+      session.subject_id,
+      session.client_id,
+      grants,
+      RECOVERY_STATEMENT,
+    ]),
+  );
 }
 
 export interface GrantLifecycleServiceOptions {
@@ -1679,8 +1734,8 @@ export class GrantLifecycleService {
           ? { stopUseBy: stopUseBy(effective) }
           : {
               advanceEvent: stored.expiresAt
-                ? `the grant ends (at the latest ${stored.expiresAt})`
-                : "the grant ends",
+                ? `this access ends (at the latest ${stored.expiresAt})`
+                : "this access ends",
             }),
       }),
     };
@@ -2222,7 +2277,7 @@ export class GrantLifecycleService {
       const ending = {
         reason: "history_restore" as const,
         detail:
-          "the server could not confirm its authorization history was complete",
+          "your server could not confirm its history of approvals and changes was complete",
       };
       for (const entry of toEnd) {
         const grantId = entry.grant_id;
@@ -2347,14 +2402,6 @@ export class GrantLifecycleService {
       }),
       expires_at: expiresAt,
       status: "pending",
-      review_digest: sha256Hex(
-        JSON.stringify([
-          input.subjectId,
-          input.clientId,
-          input.grantIds,
-          RECOVERY_STATEMENT,
-        ]),
-      ),
     };
     this.recoverySessions.set(sessionId, session);
     return { ok: true, session_id: sessionId, expires_at: expiresAt };
@@ -2368,24 +2415,22 @@ export class GrantLifecycleService {
     return this.recoverySessions.get(sessionId)?.subject_id;
   }
 
-  /** L1804: before approval, show each grant's client, source, purpose and issue date. */
+  /**
+   * L1804: before approval, show each grant's client, source, purpose and issue
+   * date. `sourceDisplayName` names a source for the owner; the name is part
+   * of what is shown, so it is bound into `review_digest` with the rest.
+   */
   recoveryReview(
     sessionId: string,
     subjectId: string,
+    sourceDisplayName?: SourceDisplayName,
   ):
     | {
         ok: true;
         review: {
           type: typeof PDPP_GRANT_LIFECYCLE_TYPE;
           client_id: string;
-          grants: Array<{
-            grant_id: string;
-            client: { client_id: string; display_name?: string };
-            source_id: string;
-            purpose_code: string;
-            purpose_description?: string;
-            issued_at: string;
-          }>;
+          grants: RecoveryReviewGrant[];
           statement: string;
           review_digest: string;
         };
@@ -2396,31 +2441,18 @@ export class GrantLifecycleService {
     if (!session) return { ok: false, code: "session_not_found" };
     const grants = this.recoveryGrants(session);
     if (!grants) return { ok: false, code: "session_not_found" };
+    const shown = grants.map((stored) =>
+      recoveryReviewGrant(stored, sourceDisplayName),
+    );
     return {
       ok: true,
       expires_at: session.expires_at,
       review: {
         type: PDPP_GRANT_LIFECYCLE_TYPE,
         client_id: session.client_id,
-        grants: grants.map((stored) => {
-          return {
-            grant_id: stored.grant.grant_id,
-            client: {
-              client_id: stored.clientId,
-              ...(stored.grant.client.client_display?.name && {
-                display_name: stored.grant.client.client_display.name,
-              }),
-            },
-            source_id: stored.grant.source.id,
-            purpose_code: stored.grant.purpose_code,
-            ...(stored.grant.purpose_description && {
-              purpose_description: stored.grant.purpose_description,
-            }),
-            issued_at: stored.grant.issued_at,
-          };
-        }),
+        grants: shown,
         statement: RECOVERY_STATEMENT,
-        review_digest: session.review_digest,
+        review_digest: recoveryReviewDigest(session, shown),
       },
     };
   }
@@ -2460,6 +2492,8 @@ export class GrantLifecycleService {
     sessionId: string;
     subjectId: string;
     reviewDigest: string;
+    /** The same lookup the review used: the digest covers what it names. */
+    sourceDisplayName?: SourceDisplayName;
     now?: Date;
   }):
     | { ok: true; redirect_uri: string }
@@ -2469,9 +2503,17 @@ export class GrantLifecycleService {
       } {
     const now = input.now ?? this.clock();
     const session = this.liveRecoverySession(input.sessionId, input.subjectId);
-    if (!session || !this.recoveryGrants(session))
-      return { ok: false, code: "session_not_found" };
-    if (input.reviewDigest !== session.review_digest)
+    const grants = session ? this.recoveryGrants(session) : null;
+    if (!session || !grants) return { ok: false, code: "session_not_found" };
+    // Digest what the owner would be shown now: a presentation that changed
+    // since the review they approved is a different review (L1804).
+    const reviewDigest = recoveryReviewDigest(
+      session,
+      grants.map((stored) =>
+        recoveryReviewGrant(stored, input.sourceDisplayName),
+      ),
+    );
+    if (input.reviewDigest !== reviewDigest)
       return { ok: false, code: "stale_review" };
     if (!this.store.history.isCurrent())
       return { ok: false, code: "temporarily_unavailable" };
@@ -2483,7 +2525,7 @@ export class GrantLifecycleService {
           subjectId: session.subject_id,
           clientId: session.client_id,
           grantIds: session.grant_ids,
-          reviewDigest: session.review_digest,
+          reviewDigest,
           statement: RECOVERY_STATEMENT,
           at: now.toISOString(),
           codeHash: hashToken(code),

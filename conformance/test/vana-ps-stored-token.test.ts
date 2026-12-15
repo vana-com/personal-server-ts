@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { withUnrecognizedTokenKind } from "../src/vana-ps-disposable.ts";
-import { setStoredTokenKind } from "../src/vana-ps-stored-token.ts";
+import { setStoredKindOfToken, setStoredTokenKind } from "../src/vana-ps-stored-token.ts";
 
 async function store() {
   const dir = await mkdtemp(join(tmpdir(), "pdpp-stored-token-test-"));
@@ -42,6 +42,16 @@ test("only the named grant's stored token takes the new kind, and the file reads
     { grant_id: "g1", token_kind: "companion-profile-kind" },
     { grant_id: "g2", token_kind: "client" },
   ]);
+});
+
+test("an owner token has no grant: its own stored row, found by the token's digest, takes the new kind", async () => {
+  const { dir, kinds } = await store();
+  assert.equal(setStoredKindOfToken(dir, "h2", "companion-profile-kind"), "companion-profile-kind");
+  assert.deepEqual(kinds(), [
+    { grant_id: "g1", token_kind: "client" },
+    { grant_id: "g2", token_kind: "companion-profile-kind" },
+  ]);
+  assert.throws(() => setStoredKindOfToken(dir, "no-such-digest", "x"), /\S/u);
 });
 
 test("a grant with no stored access token is refused rather than reported as changed", async () => {

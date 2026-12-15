@@ -12,6 +12,7 @@ import {
   accessModeOf,
   disclosureStatements,
   earlierDeclarationLabels,
+  envelopeKeyStillArrives,
   facetOf,
   otherDisclosureWording,
   type PageObservation,
@@ -19,23 +20,23 @@ import {
   VANA_DISCLOSURE_TEMPLATE,
 } from "../src/vana-ps-page-read.ts";
 
-// The held-data statements Account's consent page rendered for a request with no retention limit, copied from the
-// page (conformance run of 2026-12-09, Account 5da5d7af86).
+// The held-data statements Account's consent page renders for a request with no retention limit, copied from the page
+// of a kit run of the Personal Server's reworded sentences (conf/ps-words-1214), so they are the product's own words.
 const UNLIMITED = [
   "After this access ends, the app may keep using the data it received for the approved purpose, unless you ask for deletion.",
   "The app states no retention limit, so it may keep the data until it receives a deletion request.",
-  "You can decline a grant that states no retention limit.",
+  "You can decline a request that states no retention limit.",
   "You can ask for deletion at any time while the app may hold the data.",
-  "The app learns of a deletion request you make here only when it next gets an answer from your server. It tries at least once a day while it runs, retries hourly after a failed try, and at least daily during a long outage.",
-  "A try is not an answer, and there is no maximum delivery delay.",
-  "An app that is not running does not check, and learns of a deletion request only when it next runs and checks.",
+  "The app learns of a deletion request you make here only when it next gets an answer from your server. While it runs, it tries at least once a day. After a failed try it retries every hour, and during a long outage it still tries at least daily.",
+  "A try is not an answer, and there is no maximum delay.",
+  "An app that is not running does not check. It learns of a deletion request only when it next runs and checks.",
   "If your server stops answering for good, the app may keep using the data for the approved purpose with no time limit, because it states no retention limit.",
-  "A deletion covers all data the app received under this grant, everything derived from it, and copies held by parties acting for the app and in backups, except learned model parameters, data made non-identifiable before the request, copies the app acquired independently under another grant, and copies the law requires it to keep.",
-  "The app's stated retention limit, if any, bounds all of this.",
-  "If the app offers deletion, choosing it inside the app binds the app at once as an instruction, but it is not instant physical deletion.",
+  "A deletion covers all data the app received through this access, its derivatives (everything made from it), and copies held by parties acting for the app and in backups. The exceptions are data made non-identifiable before the request, copies the app got independently through other access, and copies the law requires it to keep.",
+  "Any retention limit the app stated still applies to all of this.",
+  "If the app offers deletion, deleting inside it binds the app at once. That is an instruction, not instant physical deletion.",
 ];
 const ONWARD =
-  "This access does not allow the app to give your data to an independent recipient, such as a lender, adviser or another company that would use it for itself. Parties that only process the data for the app, bound by the same duties, are not independent recipients. This is a duty of the app; your server cannot technically prevent onward disclosure of a copy the app already holds.";
+  "This access does not let the app give your data to an independent recipient, such as a lender, adviser or another company that would use it for itself. Companies that only process the data for the app, under the same rules, are not independent recipients. This is a rule the app must follow. Your server cannot stop the app from sharing a copy it already holds.";
 
 const observed = (overrides: Partial<PageObservation> = {}): PageObservation => ({
   accessMode: "Ongoing access until it ends on the date shown, unless you revoke it sooner",
@@ -69,8 +70,60 @@ it("reads the facet each rendered statement states, and none for a sentence that
     "independent-recipient-restriction",
     "processor-acting-for-client",
     undefined,
+    undefined,
   ]);
   assert.equal(facetOf("The app may keep each record for at most 30 days after it first received it, then must delete it."), "retention-limit-bounds");
+});
+
+it("reads a request that states no retention limit as declinable only in the product's words, and not a sentence that drops the fact", () => {
+  assert.equal(facetOf("You can decline a request that states no retention limit."), "owner-can-decline-unlimited");
+  // Near-misses: the sentence no longer says what may be declined, or says the request states a limit.
+  assert.equal(facetOf("You can decline a request."), undefined);
+  assert.equal(facetOf("You can decline a request that states a retention limit of 30 days."), undefined);
+  assert.equal(facetOf("You can decline a grant that states no retention limit."), undefined);
+});
+
+it("reads the independent-recipient restriction only in the product's words, and not a sentence that lifts or drops it", () => {
+  assert.equal(
+    facetOf("This access does not let the app give your data to an independent recipient, such as a lender, adviser or another company that would use it for itself."),
+    "independent-recipient-restriction"
+  );
+  // Near-misses: the restriction is dropped, turned round, or about someone other than an independent recipient.
+  assert.equal(facetOf("This access lets the app give your data to an independent recipient, such as a lender or adviser."), undefined);
+  assert.equal(facetOf("This access does not let the app give your data to the companies it works with."), undefined);
+  assert.equal(facetOf("This access does not allow the app to give your data to an independent recipient."), undefined);
+  // The processor sentence is a separate fact, and keeps its own facet.
+  assert.equal(facetOf("Companies that only process the data for the app are not independent recipients."), "processor-acting-for-client");
+  assert.equal(facetOf("Companies that only process the data for the app are independent recipients."), undefined);
+});
+
+it("every wording the template accepts for a facet is read as that facet, and the non-prevention claims are the product's current sentences", () => {
+  for (const [facet, wordings] of Object.entries(VANA_DISCLOSURE_TEMPLATE.accepted)) {
+    for (const wording of wordings) {
+      assert.equal(facetOf(wording), facet, `${facet}: ${wording}`);
+    }
+  }
+  assert.deepEqual(VANA_DISCLOSURE_TEMPLATE.nonPreventionClaims, [
+    "This is a rule the app must follow.",
+    "Your server cannot stop the app from sharing a copy it already holds.",
+    "Vana cannot enforce it once the data has been shared.",
+  ]);
+});
+
+const ENVELOPE_STATEMENT =
+  "Every record the app receives also carries its identifiers: the record key, the stream name and a code for the connected account it came from. If you leave a key field out of what you share, its value still arrives in the record key.";
+
+it("reads the envelope statement as saying a withheld key field still arrives, and not a statement that drops or reverses that", () => {
+  assert.equal(envelopeKeyStillArrives(ENVELOPE_STATEMENT), true);
+  // Near-misses: only the first half, only the second half, the value said to be hidden, no statement at all.
+  assert.equal(envelopeKeyStillArrives("Every record the app receives also carries its identifiers: the record key, the stream name and a code for the connected account it came from."), false);
+  assert.equal(envelopeKeyStillArrives("If you leave a key field out of what you share, its value still arrives in the record key."), false);
+  assert.equal(
+    envelopeKeyStillArrives("Every record the app receives also carries its identifiers: the record key, the stream name and a code for the connected account it came from. If you leave a key field out of what you share, its value is hidden."),
+    false
+  );
+  assert.equal(envelopeKeyStillArrives(null), false);
+  assert.equal(envelopeKeyStillArrives(undefined), false);
 });
 
 it("a page with the held-data section removed states no held-data facet", () => {
@@ -104,7 +157,7 @@ it("lays what the page shows over the review model and names every difference", 
   assert.equal(same.terms.purposeCode, "https://pdpp.dev/purpose/personalization");
   assert.equal(same.terms.timeExplanation, null);
   assert.equal(same.terms.timeExplanationLanguage, "en");
-  assert.equal(same.terms.disclosureStatements?.length, 14);
+  assert.equal(same.terms.disclosureStatements?.length, 15);
 
   const differs = termsFromPage(
     model({ accessMode: "single_use", requesterLabel: "Other" }),

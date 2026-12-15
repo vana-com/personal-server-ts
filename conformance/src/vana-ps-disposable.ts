@@ -132,6 +132,9 @@ export const DISPOSABLE_OBSERVATION_CASES: ReadonlySet<string> = new Set([
   ...GRANT_INTEGRITY_CASES,
   // The stopped server's record store damaged from outside, then read with the same bearer (vana-ps-record-store-fault.ts).
   "8.L2432a/instrumented-internal-read-fault",
+  // Core 6.11-12: the approval's consent record is read again after the server was stopped and started on its stored state,
+  // which only a throwaway server may be (vana-ps-families.ts retainedBindingAfterRestart).
+  "AS-51a/authorization-family-required-fields-in-review-and-results",
   // The release's contract inventory (Core 8.L2498c, 8.17-9) is captured only where the server's seeded source is its own.
   "RS-11a/version-selection-and-rejection",
   // A stored value the product reports to the operator when a time-bounded read leaves its record out (Core 1512).

@@ -67,7 +67,7 @@ const FACET_PATTERNS: readonly (readonly [DisclosureFacet, RegExp])[] = [
   ["keep-use-for-purpose", /\bmay keep using the data it received for the approved purpose, unless you ask for deletion/iu],
   ["retention-limit-bounds", /\bmay keep each record for at most\b.*\bthen must (?:delete|anonymi[sz]e)\b/iu],
   ["no-retention-limit", /\bstates no retention limit\b.*\bmay keep the data until\b/iu],
-  ["owner-can-decline-unlimited", /\bcan decline a grant that states no retention limit\b/iu],
+  ["owner-can-decline-unlimited", /\bcan decline a request that states no retention limit\b/iu],
   ["deletion-any-time", /\bask for deletion at any time\b/iu],
   ["learns-on-answer", /\blearns of a deletion request\b.*\bonly when it next gets an answer\b/iu],
   ["attempt-not-answer", /\b(?:try|attempt) is not an answer\b/iu],
@@ -75,9 +75,23 @@ const FACET_PATTERNS: readonly (readonly [DisclosureFacet, RegExp])[] = [
   ["outage-keeps-indefinitely", /\bserver stops answering for good\b.*\bmay keep using the data\b/iu],
   ["erasure-scope", /\bA deletion covers all data\b/iu],
   ["offered-deletion-instruction", /\bIf the app offers deletion\b/iu],
-  ["independent-recipient-restriction", /\bdoes not allow the app to give your data to an independent recipient\b/iu],
+  ["independent-recipient-restriction", /\bdoes not let the app give your data to an independent recipient\b/iu],
   ["processor-acting-for-client", /\bonly process the data for the (?:app|client)\b.*\bnot independent recipients\b/iu],
 ];
+
+/**
+ * Whether the envelope statement the page shows says what Core 4.3-5 asks: every record carries its identifiers, and
+ * leaving a key field out of what the owner shares does not hide its value (it still arrives in the record key). Both
+ * halves must be in the page's words; a statement that says only one, or says the value is hidden, is not read as saying it.
+ * The wording is the Personal Server's `ENVELOPE_DISCLOSURE_STATEMENT` (packages/core/src/pdpp/review.ts).
+ */
+export function envelopeKeyStillArrives(statement: string | null | undefined): boolean {
+  const text = (statement ?? "").replace(/\s+/gu, " ");
+  return (
+    /\bevery record the app receives also carries its identifiers\b/iu.test(text) &&
+    /\bleave a key field out of what you share, its value still arrives in the record key\b/iu.test(text)
+  );
+}
 
 type DeclarationLabel = NonNullable<AuthorizationReviewTerms["declarationLabel"]>;
 
@@ -254,8 +268,9 @@ function retentionSentence(days: number, onExpiry: "anonymize" | "delete"): stri
  * (packages/core/src/pdpp/held-data-statements.ts, `finalReviewHeldDataStatements`, English). The sentences are the
  * ones the page renders: the page shows the catalog's text and nothing else on these facets (see `FACET_PATTERNS`).
  * Vana ships one language, so this is the only template. Wording that equates the duty with technical prevention does
- * not exist in the catalog, so `preventionClaims` and `contradicting` are empty; the catalog's own sentence says the
- * server cannot technically prevent onward disclosure and is listed as a non-prevention claim. The wording of the
+ * not exist in the catalog, so `preventionClaims` and `contradicting` are empty; the catalog's own sentences say the
+ * restriction is a rule the app must follow and the server cannot stop the app sharing a copy it holds; both are listed as
+ * non-prevention claims. The wording of the
  * whole final review, not only of these sections, is read for prevention claims (`otherDisclosureWording`).
  */
 export const VANA_DISCLOSURE_TEMPLATE: DisclosureTemplate = {
@@ -267,30 +282,30 @@ export const VANA_DISCLOSURE_TEMPLATE: DisclosureTemplate = {
     "no-retention-limit": [
       "The app states no retention limit, so it may keep the data until it receives a deletion request.",
     ],
-    "owner-can-decline-unlimited": ["You can decline a grant that states no retention limit."],
+    "owner-can-decline-unlimited": ["You can decline a request that states no retention limit."],
     "deletion-any-time": ["You can ask for deletion at any time while the app may hold the data."],
     "learns-on-answer": [
-      "The app learns of a deletion request you make here only when it next gets an answer from your server. It tries at least once a day while it runs, retries hourly after a failed try, and at least daily during a long outage.",
+      "The app learns of a deletion request you make here only when it next gets an answer from your server. While it runs, it tries at least once a day. After a failed try it retries every hour, and during a long outage it still tries at least daily.",
     ],
-    "attempt-not-answer": ["A try is not an answer, and there is no maximum delivery delay."],
+    "attempt-not-answer": ["A try is not an answer, and there is no maximum delay."],
     "not-running-does-not-check": [
-      "An app that is not running does not check, and learns of a deletion request only when it next runs and checks.",
+      "An app that is not running does not check. It learns of a deletion request only when it next runs and checks.",
     ],
     "outage-keeps-indefinitely": [
       "If your server stops answering for good, the app may keep using the data for the approved purpose until its retention limit.",
       "If your server stops answering for good, the app may keep using the data for the approved purpose with no time limit, because it states no retention limit.",
     ],
     "erasure-scope": [
-      "A deletion covers all data the app received under this grant, everything derived from it, and copies held by parties acting for the app and in backups, except learned model parameters, data made non-identifiable before the request, copies the app acquired independently under another grant, and copies the law requires it to keep.",
+      "A deletion covers all data the app received through this access, its derivatives (everything made from it), and copies held by parties acting for the app and in backups. The exceptions are data made non-identifiable before the request, copies the app got independently through other access, and copies the law requires it to keep.",
     ],
     "offered-deletion-instruction": [
-      "If the app offers deletion, choosing it inside the app binds the app at once as an instruction, but it is not instant physical deletion.",
+      "If the app offers deletion, deleting inside it binds the app at once. That is an instruction, not instant physical deletion.",
     ],
     "independent-recipient-restriction": [
-      "This access does not allow the app to give your data to an independent recipient, such as a lender, adviser or another company that would use it for itself.",
+      "This access does not let the app give your data to an independent recipient, such as a lender, adviser or another company that would use it for itself.",
     ],
     "processor-acting-for-client": [
-      "Parties that only process the data for the app, bound by the same duties, are not independent recipients.",
+      "Companies that only process the data for the app, under the same rules, are not independent recipients.",
     ],
   },
   contradicting: {},
@@ -299,7 +314,8 @@ export const VANA_DISCLOSURE_TEMPLATE: DisclosureTemplate = {
   // page is read as a statement (`otherDisclosureWording`) and left to review.
   preventionClaims: [],
   nonPreventionClaims: [
-    "This is a duty of the app; your server cannot technically prevent onward disclosure of a copy the app already holds.",
+    "This is a rule the app must follow.",
+    "Your server cannot stop the app from sharing a copy it already holds.",
     // Under the retention line of the summary: it denies that the server enforces what the app declared.
     "Vana cannot enforce it once the data has been shared.",
   ],

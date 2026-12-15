@@ -280,14 +280,16 @@ describe("AS item 45 — final review shows what happens to held data", () => {
     );
     expect(text).toMatch(/no retention limit/);
     expect(text).toMatch(
-      /A try is not an answer, and there is no maximum delivery delay/,
+      /A try is not an answer, and there is no maximum delay/,
     );
     expect(text).toMatch(/not running does not check/);
     expect(text).toMatch(
-      /binds the app at once as an instruction, but it is not instant physical deletion/,
+      /binds the app at once\. That is an instruction, not instant physical deletion/,
     );
     expect(held.onward_disclosure).toMatch(/independent recipient/);
-    expect(held.onward_disclosure).toMatch(/cannot technically prevent/);
+    expect(held.onward_disclosure).toMatch(
+      /cannot stop the app from sharing a copy it already holds/,
+    );
   });
 });
 
@@ -846,7 +848,9 @@ describe("AS item 47 / D3 — lifecycle recovery over HTTP", () => {
       auth(ownerToken()),
     );
     const { recovery, redeemed, body } = await recover([g.grantId]);
-    expect(recovery.statement).toMatch(/no access to read your data/);
+    expect(recovery.statement).toMatch(
+      /does not let the app read your data, and it gives the app no permission to process it/,
+    );
     expect(recovery.grants).toHaveLength(1);
     expect(redeemed.status).toBe(200);
     expect(body.refresh_token).toBeUndefined();
@@ -1189,12 +1193,14 @@ describe("AS item 44 / D4 — routes while the history is not current", () => {
 
 describe("AS item 44 — durability statement served to the owner", () => {
   const required = [
-    /hash-chained history log/,
+    /history log/,
+    /checkpoint file outside the database/,
     /one disk/,
-    /not detected/,
-    /revive consumed single_use/,
-    /revive redeemed authorization codes/,
-    /revive superseded refresh tokens/,
+    /cannot notice a rollback/,
+    /bring back access you had revoked/,
+    /single-use approvals that were already used/,
+    /one-time codes that apps had already used to get access, if those codes have not yet expired/,
+    /refresh tokens that were already replaced/,
     /restored alone from an older copy/,
   ];
 

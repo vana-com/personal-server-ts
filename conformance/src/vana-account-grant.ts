@@ -17,6 +17,7 @@
  * Shared by the token family (n-lifekit), the fixture grant issuer (n-separated) and the authorization family.
  */
 import type { AuthorizationOwnerChoice } from "@pdpp/conformance-suite";
+import { recordOwnerAction } from "./vana-owner-action-path.ts";
 import type { OwnerPage, PageDecision, PageOutcome, PageRefusal, PageReview } from "./vana-ps-page.ts";
 
 type Json = Record<string, unknown>;
@@ -91,6 +92,7 @@ export async function accountGrant(deps: AccountGrantDeps, input: AccountGrantIn
       reason: `the Account page fronts ${fronted}, not ${input.server}: pass the OwnerPage of that server's own adapter`,
     };
   }
+  recordOwnerAction({ action: "approve-grant", path: "screen", route: "Account's authorize page", site: "vana-account-grant.accountGrant" });
   const opened: PageOutcome =
     input.requestUri === undefined
       ? await deps.page.open(input.parameters, input.choice)

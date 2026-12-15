@@ -46,7 +46,8 @@ import type { PdppResponse, ResourceGrant, ResourceIntrospectionFacet, ResourceP
 import { pdppRequest, stop } from "@pdpp/conformance-suite";
 import type { DisposableHandle } from "./vana-ps-operator-log.ts";
 import { editStoredGrant, readStoredGrantDocument, withVersion, type GrantDocumentEdit } from "./vana-ps-stored-grant.ts";
-import { setStoredTokenKind } from "./vana-ps-stored-token.ts";
+import { setStoredKindOfToken, setStoredTokenKind } from "./vana-ps-stored-token.ts";
+import { digestOf } from "./vana-ps-token-storage.ts";
 
 const FORM = { "content-type": "application/x-www-form-urlencoded" } as const;
 
@@ -211,11 +212,42 @@ export function vanaResourceIntrospection(
       if (!stored) throw new Error("The stopped server's store was not changed");
       return stored;
     };
-  const tokenKind = (change: string, kind: string) => (token: string) =>
-    changeStored(token, change, (stateDir, grantId) => {
-      const stored = setStoredTokenKind(stateDir, grantId, kind);
-      if (stored.kinds.some((value) => value !== kind)) throw new Error("The stored token kind did not read back as written");
+  /**
+   * The kind the server's own introspection names for a bearer, with the grant when it has one: an owner bearer has none, and
+   * is found in the stored tokens by its digest instead.
+   */
+  const introspectedKind = async (token: string, change: string): Promise<{ kind: "client" | "owner"; grantId?: string }> => {
+    const owner = await ownerBearer();
+    const reply = owner === undefined ? undefined : await introspect(token, owner);
+    const body = reply?.status === 200 && typeof reply.json === "object" && reply.json !== null ? (reply.json as Record<string, unknown>) : {};
+    if (body.active === true && body.pdpp_token_kind === "owner") return { kind: "owner" };
+    if (body.active === true && body.pdpp_token_kind === "client" && typeof body.grant_id === "string") {
+      return { kind: "client", grantId: body.grant_id };
+    }
+    throw stop.control(
+      `resources.introspection.answer.${change}`,
+      "A bearer the server's own introspection reports active as an owner token, or as a client token with the grant it was issued under"
+    );
+  };
+  const tokenKind = (change: string, kind: string) => async (token: string) => {
+    if (!observe) {
+      throw stop.control(
+        `resources.introspection.answer.${change}`,
+        "A throwaway server whose stored authorization state the operator may change from outside while it is stopped"
+      );
+    }
+    const named = await introspectedKind(token, change);
+    await observe.restart(async (stateDir) => {
+      if (named.grantId !== undefined) {
+        const stored = setStoredTokenKind(stateDir, named.grantId, kind);
+        if (stored.kinds.some((value) => value !== kind)) throw new Error("The stored token kind did not read back as written");
+        return;
+      }
+      if (setStoredKindOfToken(stateDir, digestOf(token), kind) !== kind) {
+        throw new Error("The stored token kind did not read back as written");
+      }
     });
+  };
   const UNGRANTED_FIELD = "fixture_field_the_grant_does_not_list";
   /** One malformed `required_fields` on the named StreamGrant (every StreamGrant when none is named), read back as written. */
   const floorEdit =

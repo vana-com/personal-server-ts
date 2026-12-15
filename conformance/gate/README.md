@@ -29,7 +29,7 @@ The suite outcome rows run single suite test files (`node --import tsx --test FI
 | `PDPP_GATE_V` | all | none: unset refuses (the official run folder) |
 | `PDPP_GATE_PLAN` | gate.py | none: unset refuses (folder with `cshard-RUN-I.txt`) |
 | `PDPP_GATE_CACHE` | all | none: unset refuses (kit and suite caches) |
-| `PDPP_GATE_SIGNED`, `_PUB`, `_SIGNED_AT`, `_UNSTABLE`, `_PSR`, `_PDPP`, `_DEPS` | gate.py | fixed defaults, under the passwd entry's home (`~/.config/pdpp-conformance/...`, `~/.local/state/pdpp-conformance/lead/...`, the kit checkout this folder is in, `~/code/pdpp`, `~/.local/state/pdpp-conformance/pagejoin-deps`). **Setting any of them, or a `$HOME` other than the passwd entry's, needs `PDPP_GATE_TEST_MODE=1`** and makes every answer a test run that no consumer counts; without the flag the gate refuses |
+| `PDPP_GATE_SIGNED`, `_PUB`, `_SIGNED_AT`, `_UNSTABLE`, `_PSR`, `_PDPP`, `_DEPS` | gate.py | fixed defaults, under the passwd entry's home (`~/.config/pdpp-conformance/...`, `~/.local/state/pdpp-conformance/lead/...`, the kit checkout this folder is in, `~/code/pdpp`, `~/.local/state/pdpp-conformance/pagejoin-deps-r7`, built by `build-deps-tree.sh`). **Setting any of them, or a `$HOME` other than the passwd entry's, needs `PDPP_GATE_TEST_MODE=1`** and makes every answer a test run that no consumer counts; without the flag the gate refuses |
 | `PDPP_GATE_TEST_MODE` | gate.py | unset. `1` allows the overrides above; the answer is then marked `testRun` |
 | `PDPP_GATE_CONTROLS_TSV` | isolated-controls.mts (judge tests, table) | `~/.local/state/pdpp-conformance/lead/isolated-controls.tsv`. The admission child (`run.sh`) never inherits it: it always reads the default |
 
@@ -37,6 +37,17 @@ All paths must be absolute and hold no whitespace. The run, plan and cache folde
 is not a setting. Node children of the gate run under the allow-listed environment of `node-env.sh`.
 
 The threat model, the state table and every finding are in `GUARANTEE.md`.
+
+## The deps tree
+
+`PDPP_GATE_DEPS` (the fixed `DEPS` path) is a pnpm isolated install of the suite, built by one script and nothing else:
+
+    bash conformance/gate/build-deps-tree.sh SUITE_COMMIT /absolute/path/of/a/new/folder
+
+It needs the pdpp checkout (`PDPP`, default `~/code/pdpp`) and pnpm of the version the suite commit names; it installs offline from the pnpm store
+(`--frozen-lockfile --offline --ignore-scripts`, filtered to the conformance suite and the workspace packages it depends on) and stops, leaving the folder, when pnpm fails or a
+link would dangle. It writes `built-from.json` and prints the deps digest. The gate refuses a tree whose `built-from.json` is missing or names another lockfile than
+the run's suite commit. The one file of this folder that holds the path of the tree is `gate.py` (`official`, the `DEPS` default); `pagejoin.sh` reads it from `gate.py --heads`.
 
 ## Mode
 

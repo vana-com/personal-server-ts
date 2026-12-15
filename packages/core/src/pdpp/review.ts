@@ -288,9 +288,9 @@ export function isRegisteredPurposeCode(code: string): boolean {
 
 /** AS item 31 envelope disclosure text, constant across reviews. */
 export const ENVELOPE_DISCLOSURE_STATEMENT =
-  "Every record this app receives carries its identifiers outside the shared " +
-  "fields: the record key, the stream name and the connection handle. " +
-  "Leaving a key field out of the shared fields does not hide its value.";
+  "Every record the app receives also carries its identifiers: the record " +
+  "key, the stream name and a code for the connected account it came from. If you leave a key " +
+  "field out of what you share, its value still arrives in the record key.";
 
 /**
  * Normalize client claims before binding. §6 requires the *normalized exact*

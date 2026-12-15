@@ -696,8 +696,8 @@ const MAIN_GRANT_LIFETIME_SECONDS = $MAIN_GRANT_LIFETIME_SECONDS;
 // as real apps are (src/vana-ps-hosted-apps.ts). Production registers no app, so this server then registers none of
 // the kit's ordinary ones: no grant lifetime on the main app, no second app. Grant lifetime is a product feature that
 // Vana's deployment leaves off, so it is measured in a second configuration: CLIENT_ID stays registered WITH its
-// lifetime and is offered to the cases whose subject is the expiry the product assigns (suite `lifetimeClient`,
-// `withGrantLifetime`), and the two dedicated expiry clients stay registered too. It is also the seed step's client
+// lifetime and is offered to the cases whose subject is the expiry the product assigns (suite \`lifetimeClient\`,
+// \`withGrantLifetime\`), and the two dedicated expiry clients stay registered too. It is also the seed step's client
 // (the owner's own authorize call that reads the instance handle). A disposable server is not changed here.
 // PDPP_VANA_APPS=registered keeps every registered app.
 const HOSTED_APPS = !clockState && ACCOUNT_ENTRY_ORIGIN !== null && Boolean(process.env.PDPP_VANA_CLIENT_DOCUMENT_TUNNEL) && process.env.PDPP_VANA_APPS !== "registered";

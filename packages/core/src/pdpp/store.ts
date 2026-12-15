@@ -74,15 +74,30 @@ function loadOrCreatePairwiseKey(path: string): Uint8Array | undefined {
   return readValid();
 }
 
+/**
+ * The connection settings that make a confirmed commit survive power loss.
+ *
+ * Transactions here express atomicity guarantees; a torn write would defeat
+ * exactly the single-use and code-consumption invariants they protect, so
+ * `synchronous = FULL`. SQLite's `synchronous` only decides when it asks the
+ * operating system to flush. On macOS an ordinary `fsync()` does not make the
+ * drive write its own cache; SQLite does that only through `F_FULLFSYNC`, which
+ * it uses when the `fullfsync` flag is on, and the flag is off by default
+ * (https://www.sqlite.org/pragma.html#pragma_fullfsync). better-sqlite3 does not
+ * turn it on. The flag has no effect on other platforms.
+ */
+export function applyDurabilityPragmas(db: Database.Database): void {
+  db.pragma("journal_mode = WAL");
+  db.pragma("synchronous = FULL");
+  db.pragma("fullfsync = ON");
+}
+
 export function openPdppAuthStore(
   dbPath: string,
   options: OpenPdppAuthStoreOptions = {},
 ): PdppAuthStore {
   const db = new Database(dbPath);
-  db.pragma("journal_mode = WAL");
-  // Transactions here express atomicity guarantees; a torn write would defeat
-  // exactly the single-use and code-consumption invariants they protect.
-  db.pragma("synchronous = FULL");
+  applyDurabilityPragmas(db);
   db.pragma("foreign_keys = ON");
   const inMemory = dbPath === ":memory:" || dbPath === "";
   const anchorPath =

@@ -55,6 +55,7 @@ import { accountGrant } from "./vana-account-grant.ts";
 import { inAccountEntry } from "./vana-account-routes.ts";
 import { openVanaOwnerLifecycle } from "./vana-ps-lifecycle.ts";
 import { LIFECYCLE_EXPIRY_CLIENT_ID } from "./vana-ps-lifecycle-reads.ts";
+import { recordOwnerAction, viaServerRoute, WHY } from "./vana-owner-action-path.ts";
 import { vanaErasureConfirmation, vanaNarrowing, vanaOwnerReceiptView, type OwnerEndingRoutes } from "./vana-ps-owner-ending.ts";
 import type { DisposableResources } from "./vana-wrva.ts";
 import { vanaResources } from "./vana-ps-resources.ts";
@@ -1301,6 +1302,22 @@ function ownerReviewOrReturn(
     const lockedHere = shownByPage.locked ?? [];
     const pageClient = text(opened.parameters.client_id);
     const pageRecord = pageClient === undefined ? undefined : consentRecordOf(config, http, { clientId: pageClient, sourceId: opened.source });
+    const retainedBindingOf = async (grantId: string | undefined, read: Fetch): ReturnType<NonNullable<AuthorizationReview["retainedBinding"]>> => {
+      if (grantId === undefined) return null;
+      const evidence = await readRetainedEvidence(config, read, { grantId, sourceId: opened.source });
+      const revision = text(evidence?.review_digest);
+      if (!evidence || revision === undefined) return null;
+      const kept = rows(evidence.streams).map(object).find((stream) => stream.name === FIXTURE.stream);
+      const required = kept?.required_fields;
+      return {
+        provenance: "independent-owner-readback" as const,
+        grantId,
+        subjectAlias: "vana-owner",
+        revision,
+        floor: kept !== undefined && Array.isArray(required) ? { stream: FIXTURE.stream, requiredFields: required.map(String) } : null,
+        terms: null,
+      };
+    };
     const pageReviewResult: AuthorizationReview = {
       // The review the server served for the approved digest (the one the owner approved, else the one the page showed)
       // states the label and floors the artifact binds; the page's own reading of them is the shown side.
@@ -1333,23 +1350,19 @@ function ownerReviewOrReturn(
       // A separate owner read of the consent record the approval wrote (the owner's consent route for the grant the callback
       // named): the approved revision, and the required-field floor the record kept for the fixture stream. Nothing here reads
       // the page, the artifact or the grant. The record keeps no purpose or retention of its own, so no terms are claimed.
-      retainedBinding: async () => {
-        const grantId = shownByPage.completedGrantId;
-        if (grantId === undefined) return null;
-        const evidence = await readRetainedEvidence(config, http, { grantId, sourceId: opened.source });
-        const revision = text(evidence?.review_digest);
-        if (!evidence || revision === undefined) return null;
-        const kept = rows(evidence.streams).map(object).find((stream) => stream.name === FIXTURE.stream);
-        const required = kept?.required_fields;
-        return {
-          provenance: "independent-owner-readback" as const,
-          grantId,
-          subjectAlias: "vana-owner",
-          revision,
-          floor: kept !== undefined && Array.isArray(required) ? { stream: FIXTURE.stream, requiredFields: required.map(String) } : null,
-          terms: null,
-        };
-      },
+      retainedBinding: () => retainedBindingOf(shownByPage.completedGrantId, http),
+      // The same owner read once the server was stopped and started on its stored state, so nothing it answers comes from what
+      // it held in memory at the approval. Only a throwaway server may be restarted; the measured one gives no such read.
+      ...(config.disposableOwnerPage === true && disposableAt(config.baseUrl) !== undefined ? {
+        retainedBindingAfterRestart: async () => {
+          const handle = disposableAt(config.baseUrl);
+          const grantId = shownByPage.completedGrantId;
+          if (handle === undefined || grantId === undefined) return null;
+          await handle.restart();
+          // The process-wide fetch swaps the boot credential the restart replaced; the reads above used the first one.
+          return retainedBindingOf(grantId, globalThis.fetch.bind(globalThis));
+        },
+      } : {}),
       ...(config.disposableOwnerPage === true && config.operatorToken && opened.source === FIXTURE.source ? {
         declarationDisplayBinding: async () => {
           const grantId = shownByPage.completedGrantId;
@@ -1903,11 +1916,15 @@ async function disableLifecycleToken(config: VanaFamilyConfig, http: Fetch, sess
   }
   const owner = await ownerBearer(config, http);
   const url = `${config.baseUrl}/pdpp/v1/owner/lifecycle/disable-tokens`;
-  const response = await http(url, {
-    method: "POST",
-    headers: { authorization: `Bearer ${owner}`, "content-type": "application/json" },
-    body: JSON.stringify({ client_id: inspection.client_id, grant_ids: [inspection.grant_id] }),
-  });
+  const response = await viaServerRoute(
+    { action: "operator", route: "POST /pdpp/v1/owner/lifecycle/disable-tokens", site: "vana-ps-families.disableLifecycleToken", grants: 1, why: WHY.operator },
+    () =>
+      http(url, {
+        method: "POST",
+        headers: { authorization: `Bearer ${owner}`, "content-type": "application/json" },
+        body: JSON.stringify({ client_id: inspection.client_id, grant_ids: [inspection.grant_id] }),
+      })
+  );
   if (!response.ok) {
     throw new ProductAnswer("disableLifecycleToken", {
       status: response.status,
@@ -1941,11 +1958,15 @@ async function endGrants(
       ? undefined
       : await ownerSourceServing(config.baseUrl, http, first, known, (id) => ownerBearer(config, http, id));
   const owner = await ownerBearer(config, http, serving);
-  const response = await http(`${config.baseUrl}/pdpp/v1/owner/grants/end`, {
-    method: "POST",
-    headers: { authorization: `Bearer ${owner}`, "content-type": "application/json" },
-    body: JSON.stringify({ action: "revoke", grant_ids: grantIds, disposition }),
-  });
+  const response = await viaServerRoute(
+    { action: grantIds.length === 1 ? "end-grant" : "end-grants", route: "POST /pdpp/v1/owner/grants/end", site: "vana-ps-families.endGrants", grants: grantIds.length, why: WHY.notConverted },
+    () =>
+      http(`${config.baseUrl}/pdpp/v1/owner/grants/end`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${owner}`, "content-type": "application/json" },
+        body: JSON.stringify({ action: "revoke", grant_ids: grantIds, disposition }),
+      })
+  );
   return { status: response.status, body: await response.json().catch(() => undefined) };
 }
 
@@ -1963,6 +1984,7 @@ async function endGrant(
   // A review the owner route already served for this grant names the source; otherwise the product answers a grant
   // outside a token's source 404, so the source is found with a read first (vana-fan-f34.ts).
   const serving = servedBy ?? (await ownerSourceServing(config.baseUrl, http, grantId, known, (id) => ownerBearer(config, http, id)));
+  recordOwnerAction({ action: "end-grant", path: "server-route", route: "POST /pdpp/v1/revoke", site: "vana-ps-families.endGrant", grants: 1, why: WHY.notConverted });
   for (const sourceId of serving === undefined ? known : [serving]) {
     // biome-ignore lint/performance/noAwaitInLoops: the next source is tried only when this one's token is refused
     const owner = await ownerBearer(config, http, sourceId);

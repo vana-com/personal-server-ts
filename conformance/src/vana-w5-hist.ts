@@ -28,6 +28,7 @@ import type {
   PdppResponse,
 } from "@pdpp/conformance-suite";
 import { requestCore, stop } from "@pdpp/conformance-suite";
+import { viaServerRoute, WHY } from "./vana-owner-action-path.ts";
 import { SECURITY_ENDING_PATH } from "./vana-ps-security-ending.ts";
 
 const ROUTES =
@@ -172,11 +173,15 @@ function ownerEndingSurface(config: VanaOwnerHistoryConfig) {
     return config.ownerGet(`${AFFECTED_PATH}?${query.toString()}`);
   };
   const submit = (scope: OwnerEndingScope, choices: Readonly<Record<string, LifecycleDisposition>>) =>
-    config.ownerPost(
-      END_PATH,
-      "clientId" in scope
-        ? { action: "disconnect_client", client_id: scope.clientId, dispositions: choices }
-        : { action: "revoke", grant_ids: [scope.grantId], dispositions: choices }
+    viaServerRoute(
+      { action: "clientId" in scope ? "end-app" : "end-grant", route: `POST ${END_PATH}`, site: "vana-w5-hist.ownerEndingSurface.submit", why: WHY.notConverted },
+      () =>
+        config.ownerPost(
+          END_PATH,
+          "clientId" in scope
+            ? { action: "disconnect_client", client_id: scope.clientId, dispositions: choices }
+            : { action: "revoke", grant_ids: [scope.grantId], dispositions: choices }
+        )
     );
   return {
     endpoint: `${config.baseUrl}${AFFECTED_PATH}`,

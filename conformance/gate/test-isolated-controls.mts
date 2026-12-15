@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { type ControlBound, controlBound, controlInputs, countedRunPins, isolatedControls, judgeControl, parseControls, parseShardList } from "./isolated-controls.mts";
+import { type ControlBound, controlBound, controlInputs, countedRunPins, isolatedControls, judgeControl, parseControls, parseShardList, stampSeconds } from "./isolated-controls.mts";
 
 const H = (c: string) => c.repeat(64);
 const PINS = [H("a"), H("b")];
@@ -19,7 +19,7 @@ const BEGAN = Date.UTC(2026, 11, 12, 6, 0, 0) / 1000; // the counted run started
 // the counted run is at the control's heads, so nothing needs the carry rule unless a test moves a head
 const BOUND: ControlBound = { began: BEGAN, windowSeconds: 72 * 3600, suite: SUITE, kit: COMMIT, carries: () => false };
 
-function fixture(opts: { record?: object; controlPins?: string[]; runId?: string; countedPins?: string[][]; revision?: string } = {}) {
+function fixture(opts: { record?: object; controlPins?: string[]; runId?: string; rowRunId?: string; countedPins?: string[][]; revision?: string } = {}) {
   const t = mkdtempSync(join(tmpdir(), "isotest-"));
   const w = (rel: string, body: unknown) => {
     mkdirSync(join(t, rel, ".."), { recursive: true });
@@ -40,7 +40,7 @@ function fixture(opts: { record?: object; controlPins?: string[]; runId?: string
   );
   // the row binds its three files by sha256, as the operator's controls file does: assessment, remote.log, subject-pins.json
   const sha = (rel: string) => createHash("sha256").update(readFileSync(join(t, rel))).digest("hex");
-  const cells = [RULE, join(t, "control/run/assessment.json"), RUN, sha("control/run/assessment.json"), sha("control/remote.log"), sha("control/run/subject-pins.json")];
+  const cells = [RULE, join(t, "control/run/assessment.json"), opts.rowRunId ?? RUN, sha("control/run/assessment.json"), sha("control/remote.log"), sha("control/run/subject-pins.json")];
   w("controls.tsv", `# rule\tassessment\trun id\tdigests\n${cells.join("\t")}\n`);
   // the counted shards are the list gate.py accepted (every one, in order)
   const shards = (opts.countedPins ?? [PINS, PINS]).map((_, i) => join(t, `counted-s${i}`));
@@ -129,6 +129,18 @@ test("a row whose run id is not the control's run is refused", () => {
   const [v] = isolatedControls(f.shards, counted(), new Set([RULE]), f.tsv, BOUND);
   assert.equal(v?.admitted, false);
   assert.match(v?.reason ?? "", /does not report into runs/u);
+});
+
+test("a run id stamp that is not a real date is refused, though Date.UTC would roll it into the window (hour 25 of 11 December is 01:07 on 12 December)", () => {
+  const impossible = "20261211T250702-814967-b1b50270";
+  assert.ok(Number.isNaN(stampSeconds([2026, 12, 11, 25, 7, 2])));
+  assert.ok(Number.isNaN(stampSeconds([2026, 2, 30, 0, 0, 0])));
+  assert.ok(Number.isNaN(stampSeconds([2026, 13, 1, 0, 0, 0])));
+  assert.equal(stampSeconds([2026, 12, 12, 5, 7, 2]), Date.UTC(2026, 11, 12, 5, 7, 2) / 1000);
+  const f = fixture({ runId: impossible, rowRunId: impossible });
+  const [v] = isolatedControls(f.shards, counted(), new Set([RULE]), f.tsv, BOUND);
+  assert.equal(v?.admitted, false);
+  assert.match(v?.reason ?? "", /not a real date and time/u);
 });
 
 test("counted shards that disagree on product pins admit nothing", () => {

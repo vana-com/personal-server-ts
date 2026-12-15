@@ -10,16 +10,22 @@
 
 import type { PdppResponse } from "@pdpp/conformance-suite";
 import { pdppRequest } from "@pdpp/conformance-suite";
+import { viaServerRoute, WHY } from "./vana-owner-action-path.ts";
 
 export const SECURITY_ENDING_PATH = "/pdpp/security-endings";
 
 /** End one grant for a security reason with the operator's credential. */
 export function operatorSecurityEnd(baseUrl: string, operatorToken: string) {
   return (grantId: string, reason: string): Promise<PdppResponse> =>
-    pdppRequest(baseUrl, SECURITY_ENDING_PATH, {
-      method: "POST",
-      token: operatorToken,
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ grant_ids: [grantId], reason }),
-    });
+    // The operator acts, with no owner present: the ledger names it as the operator's route, never a screen action.
+    viaServerRoute(
+      { action: "operator", route: `POST ${SECURITY_ENDING_PATH}`, site: "vana-ps-security-ending.operatorSecurityEnd", grants: 1, why: WHY.operator },
+      () =>
+        pdppRequest(baseUrl, SECURITY_ENDING_PATH, {
+          method: "POST",
+          token: operatorToken,
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ grant_ids: [grantId], reason }),
+        })
+    );
 }

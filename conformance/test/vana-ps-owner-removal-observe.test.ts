@@ -88,7 +88,9 @@ async function observeFixture(variant: Variant = {}) {
         return Response.json({ name: "notes", schema: {}, query: { range_filters: variant.rangeFilter ? { title: ["gte"] } : {} } });
       }
       assert.equal(url.pathname, listPath, "no request escapes the fake's explicit allow-list");
-      assert.equal(url.searchParams.get("limit"), "100");
+      // The sync reads take a page of 100; the one-row probe of a declared range filter asks for a single record.
+      const rangeFilterProbe = [...url.searchParams.keys()].some((key) => key.startsWith("filter["));
+      assert.equal(url.searchParams.get("limit"), rangeFilterProbe ? "1" : "100");
       const checkpoint = url.searchParams.get("changes_since");
       if (checkpoint === "beginning") {
         order.push("opening");

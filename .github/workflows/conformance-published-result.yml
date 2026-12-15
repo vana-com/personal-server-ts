@@ -1,0 +1,53 @@
+name: Published conformance result
+
+# Does the published conformance result still describe this code? Answered from files in this repository
+# (conformance/scripts/published-result.mjs, which conformance/MAINTAINING.md explains).
+#
+# On a pull request into main it only warns: a change to the server is expected, and the warning says the release must not
+# claim conformance until the result is measured and published again. On a release tag pushed by a person, and when started
+# by hand with strict set, it fails when the result does not describe this code.
+#
+# A tag that semantic-release pushes with GITHUB_TOKEN does not start this workflow (GitHub does not run workflows for
+# events a workflow's own token causes). To make a release depend on the check, add
+#   node conformance/scripts/published-result.mjs --strict --annotate
+# to the Release job before `npx semantic-release`.
+on:
+  pull_request:
+    branches: [main]
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      strict:
+        description: "Fail when the published result does not describe this code"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: conformance-published-result-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  published-result:
+    name: Published result describes this code
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The check compares the Personal Server commit the result describes with this one.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: Check
+        env:
+          STRICT_INPUT: ${{ inputs.strict }}
+        run: |
+          strict=()
+          if [ "$GITHUB_EVENT_NAME" = push ] || [ "$STRICT_INPUT" = true ]; then strict=(--strict); fi
+          node conformance/scripts/published-result.mjs --annotate "${strict[@]}"
