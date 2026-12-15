@@ -29,7 +29,7 @@ import type {
 } from "@pdpp/conformance-suite";
 import { requestCore, stop } from "@pdpp/conformance-suite";
 import { viaServerRoute, WHY } from "./vana-owner-action-path.ts";
-import { SECURITY_ENDING_PATH } from "./vana-ps-security-ending.ts";
+import { ownerViewDeclarations, SECURITY_ENDING_PATH } from "./vana-owner-routes.ts";
 
 const ROUTES =
   "The server shows the owner this at GET /pdpp/v1/grants (packages/core/src/pdpp-http/pdpp-auth.ts:2089, ErasureOwnerView in packages/core/src/pdpp/lifecycle.ts:179) in the product's own wire shape (snake_case grant_id, lifecycle.erasure.stages); the suite reads only its own projection from the exact reply of a configured route, and the kit may not rebuild one reply from another.";
@@ -49,7 +49,7 @@ export interface VanaOwnerHistoryConfig {
   /** The server's co-located introspection route (POST /pdpp/v1/introspect), as the suite recorded it. */
   readonly introspect: (token: string) => Promise<PdppResponse | null>;
   /**
-   * The operator's security ending (POST /pdpp/security-endings, vana-ps-security-ending.ts). Absent when the server was
+   * The operator's security ending (POST /pdpp/security-endings, vana-owner-routes.ts). Absent when the server was
    * not given an operator credential: the route is then not mounted and the suite stops naming the control.
    */
   readonly securityEnd?: (grantId: string, reason: string) => Promise<PdppResponse>;
@@ -75,91 +75,9 @@ const AFFECTED_PATH = "/pdpp/v1/owner/grants/affected";
 const END_PATH = "/pdpp/v1/owner/grants/end";
 const DECOMMISSION_PATH = "/pdpp/v1/owner/decommission";
 
-/**
- * Where each fact the cases judge sits in the answers the server gives the owner (the suite's `ownerLifecycleView`
- * declarations). The paths come from the server's own types: ErasureOwnerView and OwnerGrantLifecycleView
- * (packages/core/src/pdpp/lifecycle.ts:179-229), AffectedGrant (:144) and OwnerActionResult (:166); the handlers are
- * GET /grants (pdpp-auth.ts:2089), GET /owner/grants/affected (:2242) and POST /owner/grants/end (:2307, replying
- * `{ result: OwnerActionResult }` through ownerActionResponse, :2776).
- */
-export function vanaOwnerViewDeclarations(
-  baseUrl: string,
-  decommissionUrl: string = `${baseUrl}${DECOMMISSION_PATH}`
-): readonly OwnerViewDeclaration[] {
-  return [
-    {
-      url: `${baseUrl}${GRANTS_PATH}`,
-      grants: {
-        path: "grants",
-        facts: {
-          grantId: "grant_id",
-          readState: "lifecycle.read_state",
-          // Why a grant ended: OwnerGrantLifecycleView.ending (lifecycle.ts:1525-1565), present when read_state is revoked.
-          reason: { path: "lifecycle.ending.reason", optional: true },
-          // The text the operator gave for a security ending (OwnerGrantLifecycleView.ending.detail, lifecycle.ts): the
-          // owner is shown it beside the ending. Other endings carry no such text (an owner's own ending names its action).
-          reasonDetail: { path: "lifecycle.ending.detail", optional: true },
-          stage: { path: "lifecycle.erasure.latest_stage", optional: true },
-          // The instruction's identity and recorded times as the owner sees them (ErasureOwnerView, lifecycle.ts:179-215):
-          // acceptance, first return in a lifecycle answer, and each client report's own and recording times (Core 1652).
-          instructionId: { path: "lifecycle.erasure.instruction_id", optional: true },
-          acceptedAt: { path: "lifecycle.erasure.stages.requested_at", optional: true },
-          effectiveAt: { path: "lifecycle.erasure.effective_at", optional: true },
-          firstReturnedAt: { path: "lifecycle.erasure.stages.sent_at", optional: true },
-          receiptRecordedAt: { path: "lifecycle.erasure.stages.receipt_reported.recorded_at", optional: true },
-          completionReportedAt: { path: "lifecycle.erasure.stages.completion_reported.reported_at", optional: true },
-          completionRecordedAt: { path: "lifecycle.erasure.stages.completion_reported.recorded_at", optional: true },
-          receipt: { path: "lifecycle.erasure.stages.receipt_reported.reported_at", optional: true },
-          // Core 1661: from a reported receipt time only, so absent until one is reported.
-          deletionDate: { path: "lifecycle.erasure.deletion_due_by", optional: true },
-          processingStopsBy: { path: "lifecycle.erasure.stop_use_by", optional: true },
-          // Every retained report, in the order the server received them (ErasureOwnerView.stages.exceptions). Each
-          // report carries its own retained_until ({ kind, value }, not a string) and basis and scope. A separate fact
-          // for the first report's retained_until would read the same captured subtree twice, and the decoder refuses
-          // a declaration whose facts share a source (owner-view-decoder.ts uniqueBindings), so it is not declared.
-          exceptions: { path: "lifecycle.erasure.stages.exceptions", optional: true },
-        },
-      },
-    },
-    {
-      url: `${baseUrl}${AFFECTED_PATH}`,
-      grants: {
-        path: "grants",
-        facts: {
-          grantId: "grant_id",
-          choices: "options",
-          selected: "preselected",
-          readState: "read_state",
-          effect: { path: "effect", map: { end: "end-grant", record: "record-disposition" } },
-          delete: "options.delete",
-          "keep.purpose": "purpose_code",
-          "keep.ordinarySurvivingUse": "options.keep.surviving_use",
-          "keep.retention": "options.keep.retention_limit",
-        },
-      },
-    },
-    {
-      // GET /owner/decommission (pdpp-auth.ts:2440): every grant whose held data may remain, with its disposition stage
-      // (offered, recorded, sent, receipt_reported; GrantLifecycleService.decommissionView, lifecycle.ts:1451).
-      url: decommissionUrl,
-      grants: {
-        path: "grants",
-        facts: {
-          grantId: "grant_id",
-          readState: "read_state",
-          stage: "stage",
-          choices: "options",
-          selected: "preselected",
-          deliveryWarning: { path: "warning", optional: true },
-        },
-      },
-    },
-    {
-      url: `${baseUrl}${END_PATH}`,
-      top: { complete: "result.complete" },
-      grants: { path: "result.grants", facts: { grantId: "grant_id", stage: "state" } },
-    },
-  ];
+/** Where each fact the cases judge sits in the answers the server gives the owner: the data in owner-routes.parameters.json. */
+export function vanaOwnerViewDeclarations(baseUrl: string, decommissionUrl?: string): readonly OwnerViewDeclaration[] {
+  return ownerViewDeclarations(baseUrl, decommissionUrl) as readonly OwnerViewDeclaration[];
 }
 
 /** The owner's review and ending as the server's own owner routes serve them. */
