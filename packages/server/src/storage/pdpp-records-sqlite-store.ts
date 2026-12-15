@@ -17,6 +17,7 @@ import type { ReplicaCanonicalPort } from "./pdpp-replica-canonical-port.js";
 import {
   binaryLength,
   readBinary,
+  readBinaryRange,
   verifyBinary,
 } from "./pdpp-binary-chunks.js";
 import type { DeclarationBinding } from "@opendatalabs/personal-server-ts-core/replication/envelope";
@@ -667,6 +668,16 @@ export interface CanonicalBlobBytes {
   has(blobId: string): boolean;
   /** The stored bytes, only when they match `meta`'s size and hash. */
   readVerified(meta: PdppBlobMeta): Uint8Array<ArrayBuffer> | undefined;
+  /**
+   * Bytes `start..endInclusive`, size-checked against `meta` but not hashed:
+   * for a blob a caller already read whole through `readVerified`. Same
+   * source order as `readVerified`.
+   */
+  readRange(
+    meta: PdppBlobMeta,
+    start: number,
+    endInclusive: number,
+  ): Uint8Array<ArrayBuffer> | undefined;
   /** Run first in a blob write transaction. */
   clearMalformed(blobId: string): void;
   write(blobId: string, bytes: Uint8Array): void;
@@ -2434,6 +2445,37 @@ export function createSqliteRecordStore(
         ? (stored as Uint8Array<ArrayBuffer>)
         : undefined;
     },
+    readRange(meta, start, endInclusive) {
+      if (
+        !Number.isSafeInteger(start) ||
+        !Number.isSafeInteger(endInclusive) ||
+        start < 0 ||
+        endInclusive < start ||
+        endInclusive >= meta.sizeBytes
+      )
+        return undefined;
+      const length = endInclusive - start + 1;
+      const row = db
+        .prepare(
+          "SELECT length(bytes) AS size, substr(bytes, ?, ?) AS bytes FROM pdpp_blob_bytes WHERE blob_id = ?",
+        )
+        .get(start + 1, length, meta.blobId) as
+        { size: number; bytes: Buffer } | undefined;
+      if (row)
+        return row.size === meta.sizeBytes && row.bytes.length === length
+          ? (new Uint8Array(row.bytes) as Uint8Array<ArrayBuffer>)
+          : undefined;
+      return chunkStore()
+        ? readBinaryRange(
+            db,
+            "canonical",
+            meta.blobId,
+            meta.sizeBytes,
+            start,
+            endInclusive,
+          )
+        : undefined;
+    },
     clearMalformed: () => {},
     write: (blobId, bytes) =>
       insertBlobBytesStmt.run({ blob_id: blobId, bytes: Buffer.from(bytes) }),
@@ -2548,6 +2590,17 @@ export function createSqliteRecordStore(
     });
   }
 
+  function getBlobRange(
+    blobId: string,
+    start: number,
+    endInclusive: number,
+  ): Uint8Array<ArrayBuffer> | undefined {
+    return inReadSnapshot(() => {
+      const meta = getBlobMeta(blobId);
+      return meta ? blobBytes.readRange(meta, start, endInclusive) : undefined;
+    });
+  }
+
   return {
     writeClock,
     listConnections,
@@ -2634,6 +2687,7 @@ export function createSqliteRecordStore(
     getBlobMeta,
     storeBlobBytes,
     getBlobBytes,
+    getBlobRange,
     findBlobReferences: (blobId: string) => {
       const rows = findBlobRefsStmt.all(blobId) as Array<{
         instance: string;

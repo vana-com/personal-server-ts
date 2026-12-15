@@ -591,6 +591,78 @@ describe("§7 / §9 AS item 15 — stale approvals are rejected", () => {
   });
 });
 
+describe("approval refuses access whose end date has already passed", () => {
+  const sessionEndingAt = (grantExpiresAt: string) => {
+    const session = sessions.create({
+      subjectId: OWNER,
+      request: selection(),
+      snapshot,
+      requester,
+      redirectUri: "https://app.example.com/callback",
+      grantExpiresAt,
+    });
+    const ownerToken = tokens.issueOwnerToken({
+      subjectId: OWNER,
+    }).access_token;
+    const review = (now?: Date) => {
+      const fetched = fetchReview({
+        sessions,
+        tokens,
+        sessionId: session.session_id,
+        ownerToken,
+        inventory: oneInstance,
+        ...(now && { now }),
+      });
+      if (!fetched.ok || !fetched.result.review)
+        throw new Error("fixture: review fetch failed");
+      return fetched.result.review;
+    };
+    const approve = (digest: string, now?: Date) =>
+      approveAuthorization({
+        sessions,
+        tokens,
+        sessionId: session.session_id,
+        ownerToken,
+        reviewDigest: digest,
+        inventory: oneInstance,
+        ...(now && { now }),
+      });
+    return { session, review, approve };
+  };
+
+  it("answers stale_review once grant_expires_at is no longer in the future", () => {
+    const endsAt = new Date(Date.now() + 5_000).toISOString();
+    const { session, review, approve } = sessionEndingAt(endsAt);
+    const digest = review().review_digest;
+    const later = new Date(Date.parse(endsAt) + 1);
+    const result = approve(digest, later);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.failure.code).toBe("stale_review");
+    // Nothing was decided: the session is still open for a fresh review.
+    expect(session.status).toBe("pending");
+  });
+
+  it("issues once the review carries a fresh end date", () => {
+    const endsAt = new Date(Date.now() + 5_000).toISOString();
+    const { session, review, approve } = sessionEndingAt(endsAt);
+    review();
+    const later = new Date(Date.parse(endsAt) + 1);
+    const fresh = new Date(later.getTime() + 60_000).toISOString();
+    sessions.setGrantExpiry(session.session_id, fresh);
+    const result = approve(review(later).review_digest, later);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.grant.expires_at).toBe(fresh);
+  });
+
+  it("still approves while the end date is in the future", () => {
+    const endsAt = new Date(Date.now() + 60_000).toISOString();
+    const { review, approve } = sessionEndingAt(endsAt);
+    expect(approve(review().review_digest).ok).toBe(true);
+  });
+});
+
 describe("§6 / §9 AS item 14 — AI training consent", () => {
   const aiRequest = selection({ purpose_code: AI_TRAINING_PURPOSE });
 

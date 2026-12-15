@@ -32,7 +32,11 @@ import {
 
 export type BlobReadStore = Pick<
   PdppReplicaReadStore,
-  "getBlobMeta" | "findBlobReferences" | "getRecord" | "getBlobBytes"
+  | "getBlobMeta"
+  | "findBlobReferences"
+  | "getRecord"
+  | "getBlobBytes"
+  | "getBlobRange"
 > & {
   validate?: () => Promise<boolean>;
   withReadSnapshot?<T>(read: () => T): T;
@@ -128,8 +132,32 @@ function jsonErrorFor(
   return c.json(err.toJSON(reqId), err.status as never, headers);
 }
 
+/**
+ * How many blob ids one route instance remembers as "read whole and verified
+ * in this process". The oldest id is forgotten first; a forgotten blob is just
+ * read whole again on its next ranged request.
+ */
+const VERIFIED_BLOB_IDS_MAX = 4096;
+
 export function pdppBlobsRoutes(deps: PdppBlobsRouteDeps): Hono {
   const app = new Hono();
+  /**
+   * Blob ids this process has read whole and seen verify (size and SHA-256,
+   * done inside getBlobBytes). A blob id is the SHA-256 of its bytes, so the
+   * bytes under an id never legitimately change; a ranged read of such an id
+   * reads only its window, after the store's O(1) size check, and does not
+   * hash again. Remaining limit: bytes that rot at rest after the id was
+   * verified are not caught by a ranged read until the next whole read of that
+   * blob (a GET without Range) or a restart. An id is dropped as soon as a
+   * windowed read finds the blob absent or its size changed.
+   */
+  const verifiedBlobIds = new Set<string>();
+  const markVerified = (blobId: string) => {
+    verifiedBlobIds.delete(blobId);
+    verifiedBlobIds.add(blobId);
+    if (verifiedBlobIds.size > VERIFIED_BLOB_IDS_MAX)
+      verifiedBlobIds.delete(verifiedBlobIds.values().next().value as string);
+  };
   const jsonError = (
     c: Context,
     err: PdppError,
@@ -174,6 +202,14 @@ export function pdppBlobsRoutes(deps: PdppBlobsRouteDeps): Hono {
         meta: NonNullable<ReturnType<BlobReadStore["getBlobMeta"]>>;
         runIfReadable(read: () => void): Promise<boolean>;
         readBytes(): Uint8Array | undefined | Promise<Uint8Array | undefined>;
+        /**
+         * A window of the bytes, behind the same authorization as readBytes
+         * and not re-hashed. Absent when the reader has no window source.
+         */
+        readRange?: (
+          start: number,
+          endInclusive: number,
+        ) => Uint8Array | undefined;
       }
   > {
     const reqId = requestId();
@@ -260,24 +296,6 @@ export function pdppBlobsRoutes(deps: PdppBlobsRouteDeps): Hono {
             c,
             new PdppError("grant_revoked", decision.reason),
             reqId,
-          ),
-        };
-      }
-    }
-
-    if (
-      context.tokenKind === "client" &&
-      (c.req.method === "GET" || c.req.method === "HEAD")
-    ) {
-      const grantId = context.grant?.grant_id;
-      const retryAfter = grantId ? deps.readRateLimit?.(grantId) : null;
-      if (retryAfter != null) {
-        return {
-          error: jsonError(
-            c,
-            new PdppError("rate_limit_exceeded", "Too many reads for this grant"),
-            reqId,
-            { "Retry-After": String(retryAfter) },
           ),
         };
       }
@@ -397,6 +415,38 @@ export function pdppBlobsRoutes(deps: PdppBlobsRouteDeps): Hono {
         reqId,
       );
     if (!meta) return { error: notFound() };
+    // The budget is charged last: only a read the grant is allowed to make
+    // spends it, so an unknown or ungranted blob answers 404 whatever the
+    // grant's budget, and a depleted budget answers 429 before any bytes
+    // are read.
+    if (
+      deps.readRateLimit &&
+      context.tokenKind === "client" &&
+      (c.req.method === "GET" || c.req.method === "HEAD")
+    ) {
+      const grantId = context.grant?.grant_id;
+      // Fail closed: an active client token with no grant has no budget to
+      // charge, so it must not read unmetered.
+      if (!grantId)
+        return {
+          error: jsonError(
+            c,
+            new PdppError("grant_revoked", "Token carries no grant to charge"),
+            reqId,
+          ),
+        };
+      const retryAfter = deps.readRateLimit(grantId);
+      if (retryAfter != null) {
+        return {
+          error: jsonError(
+            c,
+            new PdppError("rate_limit_exceeded", "Too many reads for this grant"),
+            reqId,
+            { "Retry-After": String(retryAfter) },
+          ),
+        };
+      }
+    }
     return {
       ok: true,
       store,
@@ -416,6 +466,15 @@ export function pdppBlobsRoutes(deps: PdppBlobsRouteDeps): Hono {
           authorizedMeta() ? store.getBlobBytes(blobId) : undefined,
         );
       },
+      ...(store.getBlobRange &&
+        !(!deps.reads && deps.readBlobBytes) && {
+          readRange: (start: number, endInclusive: number) =>
+            inSnapshot(() =>
+              authorizedMeta()
+                ? store.getBlobRange!(blobId, start, endInclusive)
+                : undefined,
+            ),
+        }),
     };
   }
 
@@ -443,6 +502,8 @@ export function pdppBlobsRoutes(deps: PdppBlobsRouteDeps): Hono {
     if (etag) headers.ETag = etag;
 
     // RFC 9110 §14.2: Range is defined for GET only, so HEAD ignores it.
+    // HEAD answers from metadata alone: it reads no blob bytes and never
+    // checks that the stored bytes are intact. Only a GET does that.
     if (c.req.method === "HEAD") {
       return c.body(null, 200, headers);
     }
@@ -462,7 +523,12 @@ export function pdppBlobsRoutes(deps: PdppBlobsRouteDeps): Hono {
           "The requested range cannot be satisfied",
         ),
         reqId,
-        { "Content-Range": `bytes */${meta.sizeBytes}` },
+        {
+          "Content-Range": `bytes */${meta.sizeBytes}`,
+          // RFC 9110 §15.5.17: the 416 describes the same representation.
+          "Accept-Ranges": "bytes",
+          ...(etag ? { ETag: etag } : {}),
+        },
       );
     }
     const start = range.kind === "partial" ? range.first : 0;
@@ -473,9 +539,30 @@ export function pdppBlobsRoutes(deps: PdppBlobsRouteDeps): Hono {
       headers["Content-Length"] = String(stop - start);
     }
 
+    // A ranged request for a blob this process already verified reads only
+    // its window. Anything unexpected (no window source, a missing or resized
+    // blob, a wrong-length window, a throw) drops the id and falls through to
+    // the whole read below, which verifies and answers as it always did.
+    let windowed: Uint8Array | undefined;
+    if (
+      range.kind === "partial" &&
+      authz.readRange &&
+      verifiedBlobIds.has(blobId)
+    ) {
+      try {
+        windowed = authz.readRange(start, stop - 1);
+      } catch {
+        windowed = undefined;
+      }
+      if (windowed?.byteLength !== stop - start) {
+        windowed = undefined;
+        verifiedBlobIds.delete(blobId);
+      }
+    }
+
     let bytes: Uint8Array | undefined;
     try {
-      bytes = await authz.readBytes();
+      bytes = windowed ?? (await authz.readBytes());
     } catch {
       // A throwing reader must not leak past this route to app.ts's generic
       // handler, which returns a different (legacy) error shape. Map it to
@@ -495,7 +582,7 @@ export function pdppBlobsRoutes(deps: PdppBlobsRouteDeps): Hono {
         reqId,
       );
     }
-    if (bytes.byteLength !== meta.sizeBytes) {
+    if (!windowed && bytes.byteLength !== meta.sizeBytes) {
       // The declared Content-Length must never silently misrepresent the
       // returned body. Fail closed rather than let a stale/corrupt
       // sizeBytes lie to the client about how much data follows.
@@ -505,6 +592,9 @@ export function pdppBlobsRoutes(deps: PdppBlobsRouteDeps): Hono {
         reqId,
       );
     }
+    if (!windowed) markVerified(blobId);
+    // `bytes` holds the whole blob, or only the window when `windowed`.
+    const base = windowed ? start : 0;
     const chunkSize = 64 * 1024;
     let offset = start;
     const body = new ReadableStream<Uint8Array>(
@@ -515,7 +605,7 @@ export function pdppBlobsRoutes(deps: PdppBlobsRouteDeps): Hono {
             return;
           }
           const end = Math.min(offset + chunkSize, stop);
-          const chunk = bytes.subarray(offset, end);
+          const chunk = bytes.subarray(offset - base, end - base);
           if (!(await authz.runIfReadable(() => controller.enqueue(chunk)))) {
             controller.error(new Error("blob visibility changed during read"));
             return;

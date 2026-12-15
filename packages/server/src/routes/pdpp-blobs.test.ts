@@ -1633,6 +1633,44 @@ describe.each(backends)(
       },
     );
 
+    it("answers 416 with the validator and the range advertisement", async () => {
+      const { meta, get } = setup(payload(10));
+      const res = await get({ Range: "bytes=10-" });
+      expect(res.status).toBe(416);
+      expect(res.headers.get("Accept-Ranges")).toBe("bytes");
+      expect(res.headers.get("ETag")).toBe(`"${meta.sha256}"`);
+    });
+
+    it.each(["bytes=0-0", "bytes=0-", "bytes=-1", "bytes=-0"])(
+      "answers 416 to the valid range %j of a zero-length file",
+      async (header) => {
+        const { get } = setup(new Uint8Array(0));
+        const res = await get({ Range: header });
+        expect(res.status).toBe(416);
+        expect(res.headers.get("Content-Range")).toBe("bytes */0");
+        expect((await res.json()).error.code).toBe("range_not_satisfiable");
+      },
+    );
+
+    it("still answers a zero-length file whole when no valid range is asked", async () => {
+      const { get } = setup(new Uint8Array(0));
+      const res = await get({ Range: "bytes=abc" });
+      expect(res.status).toBe(200);
+      expect(await bytesOf(res)).toEqual([]);
+    });
+
+    it.each(["bytes=,2-3", "bytes=2-3,", "bytes=,,2-3,,", "bytes= , 2-3"])(
+      "ignores empty list elements in %j and serves the one range (RFC 9110 5.6.1.2)",
+      async (header) => {
+        const bytes = payload(10);
+        const { get } = setup(bytes);
+        const res = await get({ Range: header });
+        expect(res.status).toBe(206);
+        expect(res.headers.get("Content-Range")).toBe("bytes 2-3/10");
+        expect(await bytesOf(res)).toEqual(Array.from(bytes.subarray(2, 4)));
+      },
+    );
+
     it("answers a start beyond the end with 416 and the current size", async () => {
       const { get } = setup(payload(10));
       for (const header of ["bytes=10-", "bytes=50-60", "bytes=-0"]) {
@@ -1706,6 +1744,13 @@ describe.each(backends)(
       expect(res.headers.get("Content-Range")).toBeNull();
       expect(res.headers.get("ETag")).toBe(`"${meta.sha256}"`);
       expect(await res.text()).toBe("");
+    });
+
+    it("HEAD is metadata-only: it reads no bytes from storage", async () => {
+      const { get, readBlobBytes } = setup(payload(10));
+      const res = await get({}, { method: "HEAD" });
+      expect(res.status).toBe(200);
+      expect(readBlobBytes).not.toHaveBeenCalled();
     });
 
     it("serves a client token's ranged read when its grant covers the blob", async () => {

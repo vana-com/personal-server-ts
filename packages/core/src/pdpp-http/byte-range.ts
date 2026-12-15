@@ -31,6 +31,8 @@ export function selectByteRange(
   // §14.1: range unit names are case-insensitive.
   const unit = /^bytes=(.*)$/is.exec(range.trim());
   if (!unit) return { kind: "whole" };
+  // §5.6.1.2: a recipient MUST parse and ignore empty list elements, so
+  // "bytes=,0-1" and "bytes=0-1,," each hold one range-spec.
   const specs = unit[1]!
     .split(",")
     .map((spec) => spec.trim())
@@ -55,8 +57,10 @@ export function selectByteRange(
     // the representation selects all of it.
     if (length === 0)
       return conditional(ifRange, etag, { kind: "unsatisfiable" });
-    // A suffix of an empty representation selects no byte a 206 can carry.
-    if (size === 0) return { kind: "whole" };
+    // A suffix of an empty representation selects no byte a 206 can carry,
+    // so it is unsatisfiable, like every other range of an empty file.
+    if (size === 0)
+      return conditional(ifRange, etag, { kind: "unsatisfiable" });
     first = Math.max(size - length, 0);
     last = size - 1;
   } else {

@@ -8,6 +8,7 @@
  * called.
  */
 
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -38,12 +39,15 @@ let tokens: PdppTokenService;
 let lifecycle: GrantLifecycleService;
 let seq = 0;
 
-function build(operatorToken: string | null = OPERATOR) {
+function build(
+  operatorToken: string | null = OPERATOR,
+  log: typeof logger = logger,
+) {
   const app = new Hono();
   app.route(
     "/pdpp",
     pdppSecurityEndingRoutes({
-      logger,
+      logger: log,
       lifecycle,
       ...(operatorToken !== null && { operatorToken }),
     }),
@@ -303,5 +307,109 @@ describe("POST /pdpp/security-endings — request validation", () => {
       reason: "security",
       detail: reason,
     });
+  });
+});
+
+describe("POST /pdpp/security-endings — audit log", () => {
+  function capture() {
+    const lines: Record<string, unknown>[] = [];
+    const log = pino(
+      { level: "info" },
+      { write: (line: string) => lines.push(JSON.parse(line)) },
+    );
+    return { lines, log };
+  }
+  const audits = (lines: Record<string, unknown>[]) =>
+    lines.filter((line) => line.audit === "pdpp.security_ending");
+
+  it("records who acted, on what, why and what changed, without the secret", async () => {
+    const { lines, log } = capture();
+    const a = issue("app-audit");
+    const res = await build(OPERATOR, log).request("/pdpp/security-endings", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${OPERATOR}`,
+        "x-forwarded-for": "203.0.113.9, 10.0.0.1",
+        "user-agent": "ops-cli/1.2",
+      },
+      body: JSON.stringify({ client_id: "app-audit", reason: "key leaked" }),
+    });
+    expect(res.status).toBe(200);
+    const [line, ...rest] = audits(lines);
+    expect(rest).toEqual([]);
+    expect(line).toMatchObject({
+      audit: "pdpp.security_ending",
+      level: 30,
+      actor: "operator",
+      outcome: "applied",
+      credential_id: createHash("sha256")
+        .update(OPERATOR)
+        .digest("hex")
+        .slice(0, 8),
+      source_ip: "203.0.113.9",
+      user_agent: "ops-cli/1.2",
+      reason: "key leaked",
+      target: { client_id: "app-audit" },
+      ended: { count: 1, ids: [a.grantId] },
+      already_ended: { count: 0, ids: [] },
+      not_found: { count: 0, ids: [] },
+    });
+    expect(JSON.stringify(lines)).not.toContain(OPERATOR);
+  });
+
+  it("lists grant ids named by the caller, and those that matched nothing", async () => {
+    const { lines, log } = capture();
+    const a = issue("app-audit-ids");
+    await post(build(OPERATOR, log), {
+      grant_ids: [a.grantId, "grt_nope"],
+      reason: "r",
+    });
+    expect(audits(lines)[0]).toMatchObject({
+      target: { grant_ids: { count: 2, ids: [a.grantId, "grt_nope"] } },
+      ended: { count: 1, ids: [a.grantId] },
+      not_found: { count: 1, ids: ["grt_nope"] },
+    });
+  });
+
+  it("records a refused call: no credential, a wrong one, none configured", async () => {
+    const { lines, log } = capture();
+    const body = { client_id: "app", reason: "r" };
+    await post(build(OPERATOR, log), body, { token: null });
+    await post(build(OPERATOR, log), body, { token: "guess-12345" });
+    await post(build(null, log), body);
+    const refused = audits(lines);
+    expect(refused.map((l) => [l.outcome, l.failure, l.level])).toEqual([
+      ["unauthorized", "missing_credential", 40],
+      ["unauthorized", "invalid_credential", 40],
+      ["unauthorized", "no_operator_credential", 40],
+    ]);
+    expect(refused[2]).not.toHaveProperty("credential_id");
+    const text = JSON.stringify(lines);
+    expect(text).not.toContain("guess-12345");
+    expect(text).not.toContain(OPERATOR);
+  });
+
+  it("records a malformed request from the operator", async () => {
+    const { lines, log } = capture();
+    const res = await post(build(OPERATOR, log), { reason: "no target" });
+    expect(res.status).toBe(400);
+    expect(audits(lines)[0]).toMatchObject({
+      outcome: "invalid_request",
+      level: 40,
+    });
+  });
+
+  it("caps the ids in one line and keeps the real count", async () => {
+    const { lines, log } = capture();
+    const ids = Array.from({ length: 150 }, (_, i) => `grt_missing_${i}`);
+    await post(build(OPERATOR, log), { grant_ids: ids, reason: "r" });
+    const [line] = audits(lines) as Array<{
+      target: { grant_ids: { count: number; ids: string[] } };
+      not_found: { count: number; ids: string[] };
+    }>;
+    expect(line!.target.grant_ids.count).toBe(150);
+    expect(line!.target.grant_ids.ids).toHaveLength(100);
+    expect(line!.not_found.count).toBe(150);
   });
 });

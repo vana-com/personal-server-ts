@@ -1604,6 +1604,21 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
         return errorResponse(c, 400, "invalid_owner_choices", invalid);
     }
 
+    // The end date was fixed when the app asked. If this review opens after
+    // it has passed (a short configured lifetime, or a long-open tab), the
+    // owner would be shown access that has already ended; give it a fresh one.
+    if (
+      session &&
+      session.status === "pending" &&
+      session.grant_expires_at &&
+      Date.parse(session.grant_expires_at) <= Date.now()
+    ) {
+      deps.sessions.setGrantExpiry(
+        sessionId,
+        deps.grantExpiryFor?.(session.request, session.requester.client_id),
+      );
+    }
+
     const result = fetchReview({
       sessions: deps.sessions,
       tokens: deps.tokens,

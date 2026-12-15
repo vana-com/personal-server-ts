@@ -386,6 +386,20 @@ export class PdppTokenService {
         failure: { code: "invalid_grant", message: "grant is revoked" },
       };
     }
+    // A token response reports whole seconds in `expires_in`. With under one
+    // second left on the grant that figure would be 0, and rounding it up to 1
+    // would claim a second the grant does not have. Nothing useful can be done
+    // with a token that short, so refuse before any state changes (a refresh
+    // family, a consumed single-use grant) and report the grant as expired.
+    if (
+      grant.expires_at &&
+      Date.parse(grant.expires_at) - now.getTime() < 1000
+    ) {
+      return {
+        ok: false,
+        failure: { code: "invalid_grant", message: "grant is expired" },
+      };
+    }
     const continuous = mayIssueRefreshToken([grant.access_mode]);
 
     let familyId: string | null = existingFamilyId ?? null;
@@ -428,9 +442,9 @@ export class PdppTokenService {
       };
     }
 
-    const expiresIn = Math.max(
-      1,
-      Math.floor((effectiveExpiry.getTime() - now.getTime()) / 1000),
+    // At least one second remains (checked above), so this is never 0.
+    const expiresIn = Math.floor(
+      (effectiveExpiry.getTime() - now.getTime()) / 1000,
     );
 
     let refreshToken: string | undefined;

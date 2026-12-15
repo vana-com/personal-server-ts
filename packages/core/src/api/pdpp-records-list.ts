@@ -482,6 +482,12 @@ export interface PdppRecordListPorts {
    * opens every one it receives. Hosts pass one keyed by a persisted secret.
    */
   cursorSeal?: CursorSeal;
+  /**
+   * Called once the request's query, scope, instances and cursors have all
+   * been accepted and before any storage read. A host charges its read
+   * budget here; throwing refuses the read.
+   */
+  admit?(): void;
 }
 
 export interface RecordListResult {
@@ -653,6 +659,8 @@ export async function listPdppRecords(
     : scope.streamGrant?.sort_field
       ? { by: "field", field: scope.streamGrant.sort_field }
       : { by: "key" };
+
+  ports.admit?.();
 
   const candidate = grantUsesLockedRules(context.grant);
   const warnings: { code: string; message: string; param?: string }[] = [];

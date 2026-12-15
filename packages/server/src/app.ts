@@ -140,7 +140,10 @@ import {
   type PdppConnectionRouteDeps,
 } from "./routes/pdpp-connections.js";
 import { pdppBlobsRoutes } from "./routes/pdpp-blobs.js";
-import { recordReadGrantLimiter } from "./pdpp/record-read-rate.js";
+import {
+  pdppAccessLogFor,
+  recordReadGrantLimiter,
+} from "@opendatalabs/personal-server-ts-core/pdpp-http";
 import { pdppWellKnownRoutes } from "./routes/pdpp-well-known.js";
 import type { createPdppLookupRecorder } from "@opendatalabs/personal-server-ts-core/pdpp-http/pdpp-lookup-trace";
 import { traceLookups } from "@opendatalabs/personal-server-ts-core/pdpp-http/pdpp-lookup-trace-context";
@@ -699,31 +702,8 @@ export function createApp(deps: AppDeps): Hono {
         // global onError below, because it maps its own errors.
         logger: deps.logger,
         // PDPP reads land in the SAME owner access feed as legacy
-        // `/v1/data/{scope}` reads. Adopting PDPP must not make an owner's
-        // access history less complete than it was before.
-        //
-        // The legacy entry shape is per-scope and per-builder, so the PDPP
-        // fields map on rather than extend it: `grantId` is the PDPP grant,
-        // `builder` is the PDPP client, and `scope` carries the stream. A
-        // denied or failed read is recorded too, which the legacy middleware
-        // cannot do — it only fires on 2xx.
-        accessLog: {
-          record: async (entry) => {
-            await deps.accessLogWriter.write({
-              logId: randomUUID(),
-              grantId: entry.grantId,
-              builder: entry.clientId,
-              action: "read",
-              scope: entry.stream,
-              timestamp: new Date().toISOString(),
-              ipAddress: entry.ipAddress,
-              userAgent: entry.userAgent,
-              ...(entry.outcome !== "completed" && {
-                outcome: entry.outcome,
-              }),
-            } as Parameters<typeof deps.accessLogWriter.write>[0]);
-          },
-        },
+        // `/v1/data/{scope}` reads (see `pdppAccessLogFor`).
+        accessLog: pdppAccessLogFor(deps.accessLogWriter),
       }),
     );
     app.route(
@@ -1290,6 +1270,14 @@ export function createApp(deps: AppDeps): Hono {
             }),
           operatorToken: deps.pdppDeclarations.operatorToken,
         }),
+      );
+    } else {
+      // Fail closed, but not silently: with no operator credential an
+      // operator cannot end a compromised app's access, and would learn that
+      // only when they needed to.
+      deps.logger.warn(
+        { routes: ["/pdpp/security-endings", "/pdpp/declarations"] },
+        "PDPP operator routes are not mounted: no operator credential is configured",
       );
     }
   }

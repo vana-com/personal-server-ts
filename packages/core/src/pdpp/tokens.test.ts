@@ -534,6 +534,29 @@ describe("§7 — token expiry never outlives grant expiry", () => {
     expect(result.issued.expires_in).toBeLessThanOrEqual(30);
   });
 
+  it("refuses to mint when under a second of the grant remains", () => {
+    const { code } = seedGrant("continuous", {
+      expires_at: new Date(Date.now() + 500).toISOString(),
+    });
+    const result = redeem(code);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.failure).toMatchObject({
+      code: "invalid_grant",
+      message: "grant is expired",
+    });
+  });
+
+  it("reports the whole seconds that remain, never more", () => {
+    const { code } = seedGrant("continuous", {
+      expires_at: new Date(Date.now() + 1_500).toISOString(),
+    });
+    const result = redeem(code);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.issued.expires_in).toBe(1);
+  });
+
   it("treats an expired grant as inactive for an unexpired token", () => {
     const { grant, code } = seedGrant("continuous");
     const issued = redeem(code);

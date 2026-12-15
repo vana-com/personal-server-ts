@@ -8,6 +8,7 @@ import {
   copyBinaryToCanonical,
   deleteBinary,
   readBinaryChunks,
+  readBinaryRange,
   type BinaryNamespace,
 } from "./pdpp-binary-chunks.js";
 import type { Database } from "better-sqlite3";
@@ -511,7 +512,12 @@ export function createReplicaReceiver(deps: {
     return rows;
   }
   /** One stored copy of a blob's bytes: a legacy whole row or #439 chunks. */
-  type ByteCopy = { size: number; chunks: () => Iterable<Uint8Array> };
+  type ByteCopy = {
+    size: number;
+    chunks: () => Iterable<Uint8Array>;
+    /** Bytes start..endInclusive without reading or hashing the rest. */
+    window?: (start: number, endInclusive: number) => Uint8Array | undefined;
+  };
   /**
    * A stored copy, "absent", or "invalid": a published manifest whose size is
    * not a safe non-negative integer. The manifest is checked on its own,
@@ -539,7 +545,12 @@ export function createReplicaReceiver(deps: {
     const size = binaryLength(db, namespace, id);
     return size === undefined
       ? "absent"
-      : { size, chunks: () => readBinaryChunks(db, namespace, id) };
+      : {
+          size,
+          chunks: () => readBinaryChunks(db, namespace, id),
+          window: (start, endInclusive) =>
+            readBinaryRange(db, namespace, id, size, start, endInclusive),
+        };
   }
   /** Custody of batches still pending: legacy rows, then chunks, by batch. */
   function* pendingCopies(blobId: string): Generator<ByteCopy> {
@@ -585,6 +596,12 @@ export function createReplicaReceiver(deps: {
     }
     return length === size && `sha256:${sha.digest("hex")}` === digest;
   }
+  /** Every retained copy (canonical, then received) a blob has. */
+  function retainedCopies(blobId: string) {
+    return (["canonical", "received"] as const)
+      .map((namespace) => namespaceCopy(namespace, blobId))
+      .filter((copy) => copy !== "absent");
+  }
   /**
    * The one verified copy a blob is served from, or undefined. It accepts what
    * import and promotion accept: every retained copy (canonical, received)
@@ -597,9 +614,7 @@ export function createReplicaReceiver(deps: {
     size: number,
   ): ByteCopy | undefined {
     if (blobId !== digest) return undefined;
-    const retained = (["canonical", "received"] as const)
-      .map((namespace) => namespaceCopy(namespace, blobId))
-      .filter((copy) => copy !== "absent");
+    const retained = retainedCopies(blobId);
     if (retained.length)
       return retained.every(
         (copy) => copy !== "invalid" && copyVerifies(copy, digest, size),
@@ -627,6 +642,31 @@ export function createReplicaReceiver(deps: {
       offset += chunk.length;
     }
     return bytes;
+  }
+  /**
+   * Bytes start..endInclusive of the retained copy a verified read serves
+   * from, size-checked against the blob's metadata but not hashed. For a
+   * caller that already read this blob whole through verifiedVisibleBlob.
+   * Pending custody copies are not windowed: the caller reads those whole.
+   */
+  function visibleBlobRange(
+    id: string,
+    start: number,
+    endInclusive: number,
+  ): Uint8Array | undefined {
+    const meta = store.getBlobMeta(id) ?? view.getBlobMeta(id);
+    const retained = retainedCopies(id);
+    const copy = retained[0];
+    if (
+      !meta ||
+      id !== `sha256:${meta.sha256}` ||
+      !copy ||
+      retained.includes("invalid") ||
+      typeof copy !== "object" ||
+      copy.size !== meta.sizeBytes
+    )
+      return undefined;
+    return copy.window?.(start, endInclusive);
   }
   function readSnapshot<T>(read: () => T): T {
     return view.snapshot(read);
@@ -1240,6 +1280,17 @@ export function createReplicaReceiver(deps: {
               ? store.getBlobBytes(id)
               : canReadBlob(id)
                 ? verifiedVisibleBlob(id)
+                : undefined;
+          }),
+        // A window of what getBlobBytes serves, behind the same reference
+        // gate. Undefined means "read it whole": no window source here, or a
+        // pending custody copy.
+        getBlobRange: (id: string, start: number, endInclusive: number) =>
+          readSnapshot(() => {
+            return !needsReferenceGate()
+              ? store.getBlobRange?.(id, start, endInclusive)
+              : canReadBlob(id)
+                ? visibleBlobRange(id, start, endInclusive)
                 : undefined;
           }),
         getBlobMeta: (id: string) =>

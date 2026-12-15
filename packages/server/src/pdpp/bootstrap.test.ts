@@ -1308,11 +1308,8 @@ describe("deployment default grant lifetime", () => {
     );
   }
 
-  /** authorize -> review -> approve; stops before the code is redeemed. */
-  async function approve(clientId: string) {
-    const app = ctx!.app;
-    const token = await ownerToken();
-    const authorized = await app.request("/pdpp/v1/authorize", {
+  async function open(clientId: string, token: string) {
+    const authorized = await ctx!.app.request("/pdpp/v1/authorize", {
       method: "POST",
       headers: {
         "content-type": "application/json",
@@ -1335,25 +1332,38 @@ describe("deployment default grant lifetime", () => {
       }),
     });
     expect(authorized.status).toBe(201);
-    const { session_id } = (await authorized.json()) as { session_id: string };
-    const reviewed = await app.request(
-      `/pdpp/v1/authorize/${session_id}/review`,
+    return ((await authorized.json()) as { session_id: string }).session_id;
+  }
+
+  async function review(sessionId: string, token: string) {
+    const reviewed = await ctx!.app.request(
+      `/pdpp/v1/authorize/${sessionId}/review`,
       { headers: { authorization: `Bearer ${token}` } },
     );
-    const { review } = (await reviewed.json()) as {
-      review: { review_digest: string; data: { expires_at?: string } };
-    };
-    const approved = await app.request(
-      `/pdpp/v1/authorize/${session_id}/approve`,
-      {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ review_digest: review.review_digest }),
+    expect(reviewed.status).toBe(200);
+    return (
+      (await reviewed.json()) as {
+        review: { review_digest: string; data: { expires_at?: string } };
+      }
+    ).review;
+  }
+
+  const decide = (sessionId: string, token: string, digest: string) =>
+    ctx!.app.request(`/pdpp/v1/authorize/${sessionId}/approve`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${token}`,
       },
-    );
+      body: JSON.stringify({ review_digest: digest }),
+    });
+
+  /** authorize -> review -> approve; stops before the code is redeemed. */
+  async function approve(clientId: string) {
+    const token = await ownerToken();
+    const sessionId = await open(clientId, token);
+    const shown = await review(sessionId, token);
+    const approved = await decide(sessionId, token, shown.review_digest);
     expect(approved.status).toBe(200);
     const { redirect_uri, grant_id } = (await approved.json()) as {
       redirect_uri: string;
@@ -1362,7 +1372,7 @@ describe("deployment default grant lifetime", () => {
     return {
       ownerToken: token,
       grantId: grant_id,
-      reviewExpiresAt: review.data.expires_at,
+      reviewExpiresAt: shown.data.expires_at,
       code: new URL(redirect_uri).searchParams.get("code")!,
     };
   }
@@ -1424,6 +1434,47 @@ describe("deployment default grant lifetime", () => {
     expect(none.reviewExpiresAt).toBeUndefined();
     // null removes only the default; the client's own lifetime still applies.
     expect((await approve(OWN_LIFETIME_CLIENT)).reviewExpiresAt).toBeTruthy();
+  });
+
+  it("the default is a fallback, not a maximum: a client's own lifetime is kept even when it is longer", async () => {
+    await seedScope("spotify.top_artists");
+    // Default 600 s; the client's own lifetime is 3600 s.
+    ctx = await bootConfig(600);
+    const before = Date.now();
+    const listed = await approve(LISTED_CLIENT);
+    const own = await approve(OWN_LIFETIME_CLIENT);
+    const after = Date.now();
+    expect(Date.parse(listed.reviewExpiresAt!)).toBeLessThanOrEqual(
+      after + 600 * 1000,
+    );
+    const ownExpiresAt = Date.parse(own.reviewExpiresAt!);
+    expect(ownExpiresAt).toBeGreaterThanOrEqual(
+      before + OWN_LIFETIME_SECONDS * 1000,
+    );
+    expect(ownExpiresAt).toBeLessThanOrEqual(
+      after + OWN_LIFETIME_SECONDS * 1000,
+    );
+  });
+
+  it("an approval that would issue access already ended is refused, and the owner's next review carries a fresh end date", async () => {
+    await seedScope("spotify.top_artists");
+    // One second: the end date is fixed when the app asks, so it passes
+    // while the owner has the review open.
+    ctx = await bootConfig(1);
+    const token = await ownerToken();
+    const sessionId = await open(LISTED_CLIENT, token);
+    const shown = await review(sessionId, token);
+    await new Promise((resolve) => setTimeout(resolve, 1_200));
+
+    const dead = await decide(sessionId, token, shown.review_digest);
+    expect(dead.status).toBe(409);
+    expect(await dead.json()).toMatchObject({ error: "stale_review" });
+
+    const fresh = await review(sessionId, token);
+    expect(Date.parse(fresh.data.expires_at!)).toBeGreaterThan(Date.now());
+    expect(fresh.data.expires_at).not.toBe(shown.data.expires_at);
+    const approved = await decide(sessionId, token, fresh.review_digest);
+    expect(approved.status).toBe(200);
   });
 
   it(

@@ -15,7 +15,7 @@
  */
 
 import { Hono } from "hono";
-import { timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import type { Logger } from "pino";
 import { z } from "zod";
 import type { GrantLifecycleService } from "@opendatalabs/personal-server-ts-core/pdpp";
@@ -48,14 +48,56 @@ const Body = z.union([
   }),
 ]);
 
+/** Ids listed in one audit line; the line also carries the full count. */
+const AUDIT_ID_CAP = 100;
+
 export function pdppSecurityEndingRoutes(
   deps: PdppSecurityEndingRouteDeps,
 ): Hono {
   const app = new Hono();
   const headers = { "Cache-Control": "no-store" };
+  // A short fingerprint of the configured operator credential, so a log
+  // reader can tell which credential acted (and see it change on rotation)
+  // without the secret. Only the configured token is fingerprinted, never a
+  // value a caller presented.
+  const credentialId = deps.operatorToken
+    ? createHash("sha256").update(deps.operatorToken).digest("hex").slice(0, 8)
+    : undefined;
 
   app.post("/security-endings", async (c) => {
-    if (!authorized(c.req.header("authorization"), deps.operatorToken)) {
+    /**
+     * One structured line for every call, whatever its outcome. The route is
+     * an emergency action behind one shared credential, so a dispute or a
+     * probing attempt must be reconstructable from these lines alone. Never
+     * carries the credential or the presented header.
+     */
+    const audit = (
+      level: "info" | "warn",
+      fields: Record<string, unknown>,
+    ) =>
+      deps.logger[level](
+        {
+          audit: "pdpp.security_ending",
+          actor: "operator",
+          credential_id: credentialId,
+          source_ip: c.req.header("x-forwarded-for")?.split(",")[0]?.trim(),
+          user_agent: c.req.header("user-agent"),
+          ...fields,
+        },
+        fields.outcome === "applied"
+          ? "PDPP security ending applied"
+          : "PDPP security ending refused",
+      );
+    const presented = c.req.header("authorization");
+    if (!authorized(presented, deps.operatorToken)) {
+      audit("warn", {
+        outcome: "unauthorized",
+        failure: !deps.operatorToken
+          ? "no_operator_credential"
+          : !presented
+            ? "missing_credential"
+            : "invalid_credential",
+      });
       return c.json(
         {
           error: "unauthorized",
@@ -74,6 +116,7 @@ export function pdppSecurityEndingRoutes(
     }
     const parsed = Body.safeParse(raw);
     if (!parsed.success) {
+      audit("warn", { outcome: "invalid_request" });
       return c.json(
         {
           error: "invalid_request",
@@ -92,14 +135,21 @@ export function pdppSecurityEndingRoutes(
         ? { clientId: body.client_id }
         : { grantIds: body.grant_ids }),
     });
-    deps.logger.info(
-      {
-        ended: result.ended.length,
-        alreadyEnded: result.already_ended.length,
-        notFound: result.not_found.length,
-      },
-      "PDPP security ending applied",
-    );
+    const ids = (list: readonly string[]) => ({
+      count: list.length,
+      ids: list.slice(0, AUDIT_ID_CAP),
+    });
+    audit("info", {
+      outcome: "applied",
+      reason: body.reason,
+      target:
+        "client_id" in body
+          ? { client_id: body.client_id }
+          : { grant_ids: ids(body.grant_ids) },
+      ended: ids(result.ended),
+      already_ended: ids(result.already_ended),
+      not_found: ids(result.not_found),
+    });
     return c.json(result, 200, headers);
   });
 

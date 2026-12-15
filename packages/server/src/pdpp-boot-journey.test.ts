@@ -620,4 +620,53 @@ describe("PDPP boot journey: real createServer", () => {
     // RFC 7662 §2.2: an inactive token reveals nothing else.
     expect((await introspected.json()) as unknown).toEqual({ active: false });
   });
+
+  describe("operator security endings on a real boot", () => {
+    const OPERATOR = "boot-journey-operator-credential";
+    const endGrants = (
+      context: ServerContext,
+      body: unknown,
+      token: string | null = OPERATOR,
+    ) =>
+      context.app.request("/pdpp/security-endings", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          ...(token === null ? {} : { authorization: `Bearer ${token}` }),
+        },
+        body: JSON.stringify(body),
+      });
+
+    it("ends a real grant's access when the operator credential is configured, and refuses any other", async () => {
+      vi.stubEnv("PS_ACCESS_TOKEN", OPERATOR);
+      ctx = await boot();
+      const { grantId, accessToken } = await obtainGrantBoundToken(ctx);
+      const read = () =>
+        ctx!.app.request("/v1/streams/top_artists/records", {
+          headers: { authorization: `Bearer ${accessToken}` },
+        });
+      expect((await read()).status).toBe(200);
+
+      expect(
+        (await endGrants(ctx, { grant_ids: [grantId], reason: "r" }, "wrong"))
+          .status,
+      ).toBe(401);
+      expect((await read()).status).toBe(200);
+
+      const res = await endGrants(ctx, {
+        grant_ids: [grantId],
+        reason: "App key was leaked",
+      });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({ ended: [grantId] });
+      expect((await read()).status).toBe(401);
+    });
+
+    it("does not mount the route when no operator credential is configured", async () => {
+      vi.stubEnv("PS_ACCESS_TOKEN", "");
+      ctx = await boot();
+      const res = await endGrants(ctx, { grant_ids: ["grt_x"], reason: "r" });
+      expect(res.status).toBe(404);
+    });
+  });
 });

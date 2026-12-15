@@ -11,6 +11,7 @@ import {
 import { PdppError } from "@opendatalabs/personal-server-ts-core/errors/pdpp";
 import type { OwnedAccountStorageMode } from "@opendatalabs/personal-server-ts-core/api";
 import type { LocalSync } from "@opendatalabs/personal-server-ts-core/localdb";
+import type { AccessLogWriter } from "@opendatalabs/personal-server-ts-core/logging/access-log";
 import {
   AuthorizationSessionStore,
   declaredSourceId,
@@ -30,9 +31,12 @@ import {
   pdppIssuerIdentifier,
   pdppRecordsRoutes,
   pdppProtectedResourceMetadata,
+  pdppAccessLogFor,
+  recordReadGrantLimiter,
   resolveRetainedSourceId,
   toStreamDeclarations,
 } from "@opendatalabs/personal-server-ts-core/pdpp-http";
+import { DEFAULTS } from "@opendatalabs/personal-server-ts-core/schemas";
 import type { PdppTokenContext } from "@opendatalabs/personal-server-ts-core/ports/pdpp-auth";
 import type {
   PdppBlobMeta,
@@ -72,7 +76,28 @@ export interface LitePdppOptions {
   publicOrigin?: string | (() => string);
   /** createIndexedDbPsLiteRuntime supplies per-owner IndexedDB by default. */
   persistence?: LitePdppPersistence;
+  /**
+   * How long access an owner approves lasts, in seconds from approval, for
+   * every app. Unset means 180 days, the same default as the server's
+   * `pdpp.defaultGrantLifetimeSeconds`; null means access never ends. Lite
+   * registers no per-app lifetime, so this is the only lifetime.
+   */
+  defaultGrantLifetimeSeconds?: number | null;
+  /**
+   * How fast each app grant may read records and files. Same meaning and
+   * defaults as the server's `pdpp.recordReadRate` (on, a burst of 1000
+   * reads, then 100 a second); `enabled: false` turns the limit off. The
+   * owner's own reads are never limited.
+   */
+  recordReadRate?: Partial<{
+    enabled: boolean;
+    burstRequests: number;
+    requestsPerSecond: number;
+  }>;
 }
+
+/** Same value as `DEFAULTS.pdpp.defaultGrantLifetimeSeconds` in the server config (pinned by a test). */
+export const LITE_DEFAULT_GRANT_LIFETIME_SECONDS = 180 * 24 * 60 * 60;
 
 export interface LitePdppReplaceInput {
   instanceId: string;
@@ -104,6 +129,8 @@ type HostOptions = {
   accountStorageMode: OwnedAccountStorageMode;
   localSync?: () => Promise<LocalSync>;
   legacyRecordList?(request: Request, stream: string): Promise<Response>;
+  /** Where the owner's access feed is kept; app reads are recorded here. */
+  accessLogWriter?: AccessLogWriter;
   logger?: {
     info?(fields: object, message: string): void;
     warn?(fields: object, message: string): void;
@@ -170,6 +197,16 @@ export function createLitePdpp(options: LitePdppOptions, host: HostOptions) {
     error: (fields: object, message: string) =>
       host.logger?.error?.(fields, message),
   };
+
+  // One limiter for the host's lifetime: stored state can be reloaded under
+  // it, and its counters must outlive a reload. Throws on an invalid policy.
+  const readRatePolicy = {
+    ...DEFAULTS.pdpp.recordReadRate,
+    ...options.recordReadRate,
+  };
+  const readRateLimit = readRatePolicy.enabled
+    ? recordReadGrantLimiter(readRatePolicy, () => host.now().getTime())
+    : undefined;
 
   const app = new Hono();
   app.use(
@@ -411,6 +448,17 @@ export function createLitePdpp(options: LitePdppOptions, host: HostOptions) {
         sessions,
         lifecycle,
         tokens,
+        // Approved access ends after the configured lifetime. The lifetime is
+        // deployment policy read from options, never from the request.
+        grantExpiryFor: () => {
+          const seconds =
+            options.defaultGrantLifetimeSeconds === undefined
+              ? LITE_DEFAULT_GRANT_LIFETIME_SECONDS
+              : options.defaultGrantLifetimeSeconds;
+          return seconds
+            ? new Date(host.now().getTime() + seconds * 1000).toISOString()
+            : undefined;
+        },
         ownerProof: [
           async (c, next) => {
             try {
@@ -496,6 +544,7 @@ export function createLitePdpp(options: LitePdppOptions, host: HostOptions) {
     // The shared router resolves grants exactly once and uses the same scope
     // for list, record and blob reads. Legacy owner credentials remain separate.
     const resourceOptions = {
+      readRateLimit,
       ownerSubjectId: owner,
       instancesForSubject,
       instancesForSource,
@@ -526,6 +575,11 @@ export function createLitePdpp(options: LitePdppOptions, host: HostOptions) {
       "/v1",
       pdppRecordsRoutes({
         ...resourceOptions,
+        logger,
+        // An app's reads reach the owner's access feed, as on the server.
+        ...(host.accessLogWriter && {
+          accessLog: pdppAccessLogFor(host.accessLogWriter),
+        }),
         accountStorageMode: { owner: owner ?? "", read: () => "unswitched" },
         async grantRecordReader({ sourceId, stream, instanceIds }) {
           if (!host.localSync || host.accountStorageMode.read() !== "switched")

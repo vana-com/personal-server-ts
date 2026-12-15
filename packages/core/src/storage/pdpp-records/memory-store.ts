@@ -744,6 +744,26 @@ export function createMemoryRecordStore(
     return bytes.slice() as Uint8Array<ArrayBuffer>;
   }
 
+  function getBlobRange(
+    blobId: string,
+    start: number,
+    endInclusive: number,
+  ): Uint8Array<ArrayBuffer> | undefined {
+    const meta = blobs.get(blobId);
+    const bytes = blobBytes.get(blobId);
+    if (!meta || !bytes || bytes.byteLength !== meta.sizeBytes)
+      return undefined;
+    if (
+      !Number.isSafeInteger(start) ||
+      !Number.isSafeInteger(endInclusive) ||
+      start < 0 ||
+      endInclusive < start ||
+      endInclusive >= bytes.byteLength
+    )
+      return undefined;
+    return bytes.slice(start, endInclusive + 1) as Uint8Array<ArrayBuffer>;
+  }
+
   return {
     snapshot: () =>
       structuredClone({
@@ -768,6 +788,7 @@ export function createMemoryRecordStore(
     getBlobMeta: (blobId: string) => blobs.get(blobId),
     storeBlobBytes,
     getBlobBytes,
+    getBlobRange,
     findBlobReferences,
     close: () => {
       current.clear();
