@@ -1187,6 +1187,7 @@ export function createReplicaReceiver(deps: {
       });
     },
     readStore(input: { reader?: ReplicaReader } = {}): PdppReplicaReadStore & {
+      windowIdentity: object;
       connectionVisibility: typeof view.connectionVisibility;
       withReadSnapshot: typeof readSnapshot;
     } {
@@ -1204,6 +1205,7 @@ export function createReplicaReceiver(deps: {
       const canReadBlob = (id: string) =>
         view.hasBlobReference(id, reader, hasPreview());
       return {
+        windowIdentity: store,
         connectionVisibility: view.connectionVisibility,
         withReadSnapshot: readSnapshot,
         getRecord: (instance: string, stream: string, key: string) =>
