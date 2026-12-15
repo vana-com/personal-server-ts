@@ -37,7 +37,7 @@ import type {
   DataPortabilityGatewayConfig,
   GatewayClient,
 } from "@opendatalabs/vana-sdk/node";
-import type { ServerConfig } from "@opendatalabs/personal-server-ts-core/schemas";
+import { DEFAULTS, type ServerConfig } from "@opendatalabs/personal-server-ts-core/schemas";
 import type { AccessLogWriter } from "@opendatalabs/personal-server-ts-core/logging/access-log";
 import type { AccessLogReader } from "@opendatalabs/personal-server-ts-core/logging/access-reader";
 import type {
@@ -140,6 +140,7 @@ import {
   type PdppConnectionRouteDeps,
 } from "./routes/pdpp-connections.js";
 import { pdppBlobsRoutes } from "./routes/pdpp-blobs.js";
+import { recordReadGrantLimiter } from "./pdpp/record-read-rate.js";
 import { pdppWellKnownRoutes } from "./routes/pdpp-well-known.js";
 import type { createPdppLookupRecorder } from "@opendatalabs/personal-server-ts-core/pdpp-http/pdpp-lookup-trace";
 import { traceLookups } from "@opendatalabs/personal-server-ts-core/pdpp-http/pdpp-lookup-trace-context";
@@ -181,6 +182,8 @@ export interface AppDeps {
   gateway: GatewayClient;
   gatewayConfig?: DataPortabilityGatewayConfig & { url?: string };
   config?: ServerConfig;
+  /** Monotonic clock override for the per-grant PDPP read budget. */
+  recordReadRateNowMs?: () => number;
   accessLogWriter: AccessLogWriter;
   accessLogReader: AccessLogReader;
   readFulfillmentReporter?: PersonalServerReadFulfillmentReporter;
@@ -615,6 +618,14 @@ export function createApp(deps: AppDeps): Hono {
   }
 
   if (deps.pdpp) {
+    const readRatePolicy =
+      deps.config?.pdpp?.recordReadRate ?? DEFAULTS.pdpp.recordReadRate;
+    const readRateLimit = readRatePolicy.enabled
+      ? recordReadGrantLimiter(
+          readRatePolicy,
+          deps.recordReadRateNowMs ?? (() => performance.now()),
+        )
+      : undefined;
     // With the opt-in lookup trace on, each call into a storage or
     // authorization-state dependency is one lookup of that kind for the
     // request being served; off, the dependency is passed through unchanged.
@@ -650,6 +661,7 @@ export function createApp(deps: AppDeps): Hono {
     app.route(
       "/v1",
       pdppRecordsRoutes({
+        readRateLimit,
         store: traced(deps.pdpp.store, "record"),
         accountStorageMode,
         recordQuery: traced(recordQuery, "record"),
@@ -717,6 +729,7 @@ export function createApp(deps: AppDeps): Hono {
     app.route(
       "/v1/blobs",
       pdppBlobsRoutes({
+        readRateLimit,
         store: traced(deps.pdpp.store, "blob"),
         prepareReads: async (context, blobId) => {
           const mode = accountStorageMode.read();
