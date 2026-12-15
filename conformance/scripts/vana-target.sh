@@ -1498,7 +1498,7 @@ cmd_up() {
   if recorded_process_alive; then
     launch_manifest_matches || die "PID $(cat "$PID_FILE") is a live server in $STATE_DIR that does not match the requested build (a different build or ref, or no launch record). Run \`$0 stop\` first, or choose another PDPP_VANA_STATE_DIR."
     log "already running as PID $(cat "$PID_FILE"); reusing it."
-    wait_until_ready && cmd_seed_unlocked
+    wait_until_ready && seed_or_mode_only
     return
   fi
 
@@ -1552,7 +1552,7 @@ cmd_up() {
   fi
   write_target_env "$dev_token" "$target_version" "$owner_address" "$derived_address"
 
-  cmd_seed_unlocked
+  seed_or_mode_only
   log "run:  eval \"\$($0 env)\" && PDPP_VANA_CONFIG=$CONFORMANCE_DIR/vana-personal-server.target.json node --import tsx <suite>/src/cli.ts --target $CONFORMANCE_DIR/src/vana-personal-server.ts --assessment-json <out>.json --assessment-markdown <out>.md"
 }
 
@@ -1691,6 +1691,19 @@ PY
 # A standalone seed mutates target.env and the server's data, so it shares the
 # run lock and proves that this state directory still belongs to this launch.
 # `up` already holds the lock and calls cmd_seed_unlocked directly.
+# PDPP_VANA_SEED=none: the version 3 adapter (conformance/v3/launch). The suite seeds its own records through the
+# ingest route, so `up` only tells the server the owner's storage mode, without which every record route answers 503.
+seed_or_mode_only() {
+  if [ "${PDPP_VANA_SEED:-}" = none ]; then
+    # shellcheck disable=SC1090
+    . "$ENV_FILE"
+    BASE_URL="$PDPP_VANA_BASE_URL"
+    give_account_mode
+  else
+    cmd_seed_unlocked
+  fi
+}
+
 cmd_seed() {
   require_checkout
   lock_state_dir
