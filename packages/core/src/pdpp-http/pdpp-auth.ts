@@ -1435,12 +1435,19 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
       requestDigest,
       instanceIds: owner.instanceIds ? [...owner.instanceIds] : null,
     };
-    deps.store.recordAuthorizationAttempt({
-      attempt: authorizationAttempt,
-      subjectId: owner.subjectId,
-      sourceId: request.source.id,
-      receivedAt,
-    });
+    try {
+      deps.store.recordAuthorizationAttempt({
+        attempt: authorizationAttempt,
+        subjectId: owner.subjectId,
+        sourceId: request.source.id,
+        receivedAt,
+      });
+    } catch (err) {
+      // Nothing was opened yet, so a retry starts clean. The detail stays in
+      // the log; the client sees only the retryable envelope.
+      deps.logger.error({ err }, "PDPP authorization attempt not recorded");
+      return unavailable(c, "the request could not be recorded; retry", 5);
+    }
 
     const ineligibleReason = !retained
       ? "this server holds no accepted declaration for the requested source"

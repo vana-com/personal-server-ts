@@ -183,6 +183,7 @@ export {
   PDPP_AUTH_STATE_VERSION,
   translateGrantInstances,
   AUTHORIZATION_ATTEMPT_RETENTION_MS,
+  MAX_UNBOUND_AUTHORIZATION_ATTEMPTS,
   AuthorizationAttemptAlreadyApprovedError,
   PairwiseKeyUnavailableError,
   UnsupportedAuthStateError,

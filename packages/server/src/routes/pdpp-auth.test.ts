@@ -826,6 +826,42 @@ describe("approval persistence failure (session/grant/code atomicity)", () => {
   });
 });
 
+describe("recording the authorization attempt", () => {
+  it("answers a body canonical JSON cannot represent with the standard invalid-request reply", async () => {
+    // JSON.parse turns 1e999 into Infinity, which has no canonical form.
+    const raw = `${JSON.stringify(selectionBody()).slice(0, -1)},"extra":1e999}`;
+    const response = await app.request("/pdpp/v1/authorize", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        ...ownerAuth(scopedOwnerToken()),
+      },
+      body: raw,
+    });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: "invalid_request" });
+  });
+
+  it("answers a failed attempt write with a retryable error, not an unhandled 500", async () => {
+    store.recordAuthorizationAttempt = (() => {
+      throw new Error("simulated disk failure at /secret/path/auth.db");
+    }) as typeof store.recordAuthorizationAttempt;
+    const response = await post(
+      "/pdpp/v1/authorize",
+      selectionBody(),
+      ownerAuth(scopedOwnerToken()),
+    );
+    expect(response.status).toBe(503);
+    expect(response.headers.get("retry-after")).not.toBeNull();
+    const text = await response.text();
+    expect(JSON.parse(text)).toMatchObject({
+      error: "temporarily_unavailable",
+    });
+    expect(text).not.toContain("secret");
+    expect(text).not.toContain("simulated");
+  });
+});
+
 describe("the consent review model the UI renders", () => {
   it("emits the four semantic categories separately", async () => {
     const ownerToken = scopedOwnerToken();
