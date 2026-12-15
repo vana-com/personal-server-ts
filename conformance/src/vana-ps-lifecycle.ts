@@ -25,7 +25,12 @@ import type {
 } from "@pdpp/conformance-suite";
 import { decidingRun, pdppRequest, ProductAnswer, requestCore, stop } from "@pdpp/conformance-suite";
 import { VanaPsAdapter, type VanaPsConfig } from "./vana-ps-adapter.ts";
-import { vanaOwnerHistory as vanaProgrammaticEndingHistory } from "./vana-ps-owner-history-ending.ts";
+import {
+  endedGrantsInScope,
+  keepEndedGrantsOf,
+  PS_OWNER_REVIEW_ID,
+  vanaOwnerHistory as vanaProgrammaticEndingHistory,
+} from "./vana-ps-owner-history-ending.ts";
 import { appendFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { rm } from "node:fs/promises";
@@ -1361,6 +1366,17 @@ function fixtureFor(
     baseUrl: process.baseUrl,
     ownerToken: () => adapter.ownerToken(),
     stream: stream.name,
+    // Decommission confirm acts on the whole server: the server asks the owner's own proof there, which the boot credential is.
+    wholeServerOwnerToken: () => process.ownerBootstrapToken,
+    // Account entry: Account's own ending route is one more interface of the deployment, reached with the owner's session.
+    ...(accountOrigin &&
+      accountSession && {
+        account: {
+          origin: accountOrigin.replace(/\/$/u, ""),
+          sessionCookie: accountSession,
+          personalServerOrigin: new URL(process.baseUrl).origin,
+        },
+      }),
   });
   // The grant's own client revokes its credential with no disposition (RFC 7009 on /pdp/v1/token/revoke). Revoking a refresh
   // token ends the grant (packages/core/src/pdpp/tokens.ts:740-840, endGrantInTx reason client_revocation): an ending the
@@ -1383,13 +1399,31 @@ function fixtureFor(
     databaseOnlyRestore: vanaDatabaseOnlyRestore({ ownerGet, process }),
     // The owner's own read of whether history is current (GET /pdpp/v1/owner/lifecycle/history).
     ...(programmatic.historyCurrency && { historyCurrency: programmatic.historyCurrency }),
-    captures: { ...history.captures, endpoints: { ...programmatic.captures?.endpoints, ...history.captures?.endpoints } },
+    // The ending-interface inventory is the programmatic module's (the server serves none): it lists every surface below.
+    captures: {
+      ...history.captures,
+      ...(programmatic.captures?.endingInventory && { endingInventory: programmatic.captures.endingInventory }),
+      ownerLifecycleView: [
+        ...(history.captures?.ownerLifecycleView ?? []),
+        ...(programmatic.captures?.ownerLifecycleView ?? []),
+      ],
+      endpoints: { ...programmatic.captures?.endpoints, ...history.captures?.endpoints },
+    },
     // Account entry: the interactive review is read on Account's end-access choice (vana-account-owner-screens.ts).
+    // The interactive surface carries the id the inventory lists it under.
     endingSurfaces: [
       ...programmatic.endingSurfaces,
       ...history.endingSurfaces.map((surface) =>
-        surface.kind === "interactive" && surface.review
-          ? { ...surface, review: endingReviewThroughAccount({ baseUrl: process.baseUrl, sourceId: process.sourceId }, surface.review) }
+        surface.kind === "interactive"
+          ? {
+              ...surface,
+              id: PS_OWNER_REVIEW_ID,
+              // A client-wide ending also names grants that already ended (see keepEndedGrantsOf).
+              submit: keepEndedGrantsOf(endedGrantsInScope(process.baseUrl, () => adapter.ownerToken()))(surface.submit),
+              ...(surface.review && {
+                review: endingReviewThroughAccount({ baseUrl: process.baseUrl, sourceId: process.sourceId }, surface.review),
+              }),
+            }
           : surface
       ),
     ],
