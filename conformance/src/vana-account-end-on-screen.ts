@@ -389,6 +389,7 @@ export async function endThroughAccount(deps: EndingDeps, ask: EndingAsk, choice
     return { route: plan.why };
   }
   if (deps.endsSoon && (await deps.endsSoon([...plan.rows.keys()]))) return { route: WHY.timed };
+  const startedAt = Date.now();
   const done = await page.readScreen(
     "/apps",
     async (screen) => {
@@ -398,7 +399,7 @@ export async function endThroughAccount(deps: EndingDeps, ask: EndingAsk, choice
     deps.artifact ?? "end-access-pressed"
   );
   if (done.pressed === null) return { route: WHY.wider };
-  recordOwnerAction({ action: plan.action, path: "screen", route: ENDING_SCREEN.confirm, site, grants: plan.rows.size });
+  recordOwnerAction({ action: plan.action, path: "screen", route: ENDING_SCREEN.confirm, site, grants: plan.rows.size, ms: Date.now() - startedAt });
   recordProductExchange({
     method: "POST",
     url: `${(globalThis.process.env.PDPP_VANA_ACCOUNT_URL ?? "").replace(/\/$/u, "")}/apps#${ENDING_SCREEN.confirm}`,

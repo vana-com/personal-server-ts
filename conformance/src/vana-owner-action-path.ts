@@ -85,6 +85,8 @@ export interface OwnerActionEntry {
   readonly why?: OwnerActionWhy;
   /** What the owner's review said of the grant when the action was made ("active" or "ended"), for an action whose meaning depends on it. */
   readonly grantState?: "active" | "ended" | "unlisted";
+  /** How long the owner action took in the case, in milliseconds, for a screen ending (what a timed case has to wait for). */
+  readonly ms?: number;
 }
 
 /** The ledger file, when this process writes one. */
