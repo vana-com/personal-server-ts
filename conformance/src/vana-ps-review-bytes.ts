@@ -91,8 +91,14 @@ export async function handleReviewRoute(route: PageRoute, bodies: CapturedBodies
     fetched = await route.fetch({ maxRedirects: 0 });
     body = await fetched.text();
   } catch {
-    return route.continue();
+    // A page that is closing has no one left to answer: a rejection here must not leave the handler.
+    return route.continue().catch(() => undefined);
   }
-  bodies.set(route.request(), body);
-  return route.fulfill({ body, response: fetched });
+  // Filed before the browser has the answer, because the page's response event can run before fulfill() resolves; taken back
+  // if the browser was not given these bytes, so the log and the model never hold a review the page did not receive.
+  const sent = route.request();
+  bodies.set(sent, body);
+  return route.fulfill({ body, response: fetched }).catch(() => {
+    bodies.delete(sent);
+  });
 }

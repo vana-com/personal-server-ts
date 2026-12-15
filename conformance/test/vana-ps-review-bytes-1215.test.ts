@@ -110,3 +110,39 @@ describe("the review the model used is in the exchange log", () => {
     assert.equal(read.length, 1, "a review the page could not read and the log does not hold is not used");
   });
 });
+
+describe("a page that is closing while the review route answers", () => {
+  const routeOf = (over: Record<string, unknown>) => {
+    const sent = request();
+    return {
+      sent,
+      route: {
+        request: () => sent,
+        continue: async () => undefined,
+        fetch: async (_options?: unknown) => ({ text: async () => reviewWith("v1") }),
+        fulfill: async (_options: unknown) => undefined,
+        ...over,
+      },
+    };
+  };
+
+  it("does not let a rejected continue() leave the handler when the fetch failed", async () => {
+    const { route } = routeOf({ fetch: async () => Promise.reject(new Error("closed")), continue: async () => Promise.reject(new Error("Target closed")) });
+    await handleReviewRoute(route as never, new WeakMap());
+  });
+
+  it("does not let a rejected fulfill() leave the handler, and keeps no body the browser was not given", async () => {
+    const bodies: CapturedBodies = new WeakMap();
+    const { route, sent } = routeOf({ fulfill: async () => Promise.reject(new Error("Target closed")) });
+    await handleReviewRoute(route as never, bodies);
+    assert.equal(bodies.has(sent), false);
+  });
+
+  it("keeps the body once fulfill() succeeded", async () => {
+    const bodies: CapturedBodies = new WeakMap();
+    const { route, sent } = routeOf({});
+    await handleReviewRoute(route as never, bodies);
+    assert.equal(bodies.get(sent), reviewWith("v1"));
+  });
+});
+

@@ -580,6 +580,7 @@ interface Page {
   on(event: "requestfinished" | "requestfailed", handler: (request: PwRequest) => void): void;
   screenshot(options: { fullPage: boolean; path: string }): Promise<unknown>;
   url(): string;
+  waitForFunction<A>(fn: (arg: A) => unknown, arg: A, options?: { timeout?: number }): Promise<unknown>;
   waitForSelector(selector: string, options?: { state?: string; timeout?: number }): Promise<unknown>;
   waitForTimeout(ms: number): Promise<void>;
 }
@@ -859,6 +860,13 @@ export interface ScreenPage {
    * the control is waited for first, so a request the page makes by itself while the kit waits is before the position.
    */
   pressMarked?(testId: string): Promise<number>;
+  /**
+   * True once the page's own script has taken over the element with this test id (a press on it is handled by the page, not
+   * by the browser's default), false when `ms` pass first. Account's pages are React: React attaches `__reactProps$<id>` to
+   * every element it renders, and that is the only signal there is that a press will be handled; it is a framework internal,
+   * so a change in Account that removes it ends here as a stop that says the page did not become interactive, never as a pass.
+   */
+  interactive?(testId: string, ms: number): Promise<boolean>;
   /** True when the element with this test id is on the page and shown (not hidden); false when absent or hidden. */
   visible?(testId: string): Promise<boolean>;
   readonly url: string;
@@ -1033,6 +1041,20 @@ function screenOf(page: Page, url: string): ScreenPage {
         const element = document.querySelector(`[data-testid="${id}"]`);
         return element ? (element.textContent ?? "").replace(/\s+/gu, " ").trim() : null;
       }, testId),
+    interactive: (testId, ms) =>
+      page
+        .waitForFunction(
+          (id: string) => {
+            const element = document.querySelector(`[data-testid="${id}"]`);
+            return element !== null && Object.keys(element).some((key) => key.startsWith("__reactProps$"));
+          },
+          testId,
+          { timeout: ms }
+        )
+        .then(
+          () => true,
+          () => false
+        ),
     waitFor: (testId, ms) =>
       page.waitForSelector(selector(testId), { timeout: ms }).then(
         () => true,
@@ -1538,7 +1560,7 @@ export class OwnerPage {
     page.on("response", (response) => {
       const path = new URL(response.url()).pathname;
       // A review the page was answered with is kept too: a page that shows none may have been sent one it cannot read.
-      if (response.status() < 400 && !/^\/api\/pdpp-(?:consent|recovery)\/[^/]+\/review$/u.test(path)) {
+      if (response.status() < 400 && !REVIEW_PATH.test(path)) {
         return;
       }
       keeping.push(
@@ -1632,7 +1654,7 @@ export class OwnerPage {
           decisionAnswer = { body, request: requestOf(response), status: response.status() };
         }, () => undefined);
       }
-      if (response.request().method() === "GET" && /^\/api\/pdpp-(?:consent|recovery)\/[^/]+\/review$/u.test(url.pathname)) {
+      if (response.request().method() === "GET" && REVIEW_PATH.test(url.pathname)) {
         session = decodeURIComponent(url.pathname.split("/")[3] ?? "");
         reviewFetches += 1;
         if (response.status() >= 400 && !decisionClicked) {

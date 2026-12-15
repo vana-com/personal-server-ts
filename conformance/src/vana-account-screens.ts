@@ -115,29 +115,68 @@ const GRANT_PREFIX = "pdpp-decommission-grant-";
 /** How long the grants screen is given to show a source's row and list: the same answer limit as the screen endings' other waits. */
 export const GRANTS_PAGE_WAIT_MS = 60_000;
 
+/** How long the page is given to take over (its script to attach) across all presses on Add, reloads included. */
+export const GRANTS_PAGE_INTERACTIVE_MS = 120_000;
+
 /**
  * Open the owner's grants for one source on Account's "Apps with access to your data" screen (adding the source if it is not
  * listed). Account renders the configured sources and the add-source field in the same first page, so the field showing means
- * the list is complete: a source not in it is added at once, and not waited for. A press before the page's script has taken
- * over is lost, so the add is repeated, but never while the row exists; a row that has not shown after `limitMs` is a finding.
+ * the list is complete: a source not in it is added at once, and not waited for.
+ *
+ * The Add form's handler only updates the page's own state (no request). A press before the page's script has taken over is a
+ * native form submit: the page reloads, no row appears, and the script has to start over, so pressing again at once keeps a
+ * slow page from ever finishing. So each press waits until the page is interactive (`screen.interactive`), and each press
+ * checks its own effect: the row is there (done), or the page reloaded (a request for the page itself was made after the
+ * press: wait for it to be interactive again, then press again), or neither (an interactive page that did not list the source:
+ * a finding). The two ways to stop are told apart in their reasons: a page that did not become interactive within
+ * `interactiveMs` is setup (the measurement machine was too slow; a press reloaded it N times); an interactive page that did
+ * not list the source within `limitMs` can be a product fault. A screen that cannot say whether the page is interactive keeps
+ * the older way: press, wait longer after each press.
  */
-export async function openGrantsList(screen: ScreenPage, sourceId: string, limitMs = GRANTS_PAGE_WAIT_MS): Promise<void> {
+export async function openGrantsList(screen: ScreenPage, sourceId: string, limitMs = GRANTS_PAGE_WAIT_MS, interactiveMs = GRANTS_PAGE_INTERACTIVE_MS): Promise<void> {
   const row = `pdpp-grants-source-${sourceId}`;
-  const field = await screen.waitFor("pdpp-grants-add-source", limitMs);
+  const addField = "pdpp-grants-add-source";
+  const field = await screen.waitFor(addField, limitMs);
   if ((await screen.count(row)) === 0) {
     if (!field) throw stop.control("account-screen.grants", `Account's grants screen showed neither ${sourceId} nor a field to add it`);
+    const interactive = screen.interactive;
     const deadline = Date.now() + limitMs;
-    // A press that comes before the page's script took over reloads the page, and a page that is slow to take over (a loaded
-    // machine) never finishes if it is pressed again every two seconds. So each press waits longer than the one before.
+    const interactiveDeadline = Date.now() + interactiveMs;
+    const secondsOf = (ms: number) => Math.round(ms / 1000);
+    let reloads = 0;
     let pressWaitMs = 2_000;
     for (;;) {
       // biome-ignore lint/performance/noAwaitInLoops: each press is made only after the row was counted again
       if ((await screen.count(row)) > 0) break;
-      await screen.fill("pdpp-grants-add-source", sourceId);
+      if (interactive !== undefined) {
+        // Wait for the page's script, in slices so that a page that reloads in the meantime is waited for again.
+        while (!(await interactive.call(screen, addField, Math.max(1, Math.min(10_000, interactiveDeadline - Date.now()))))) {
+          if (Date.now() >= interactiveDeadline) {
+            throw stop.control(
+              "account-screen.grants",
+              `Account's grants page did not become interactive in ${secondsOf(interactiveMs)} seconds${reloads > 0 ? ` (a press on Add reloaded the page ${reloads} time${reloads === 1 ? "" : "s"})` : ""}`
+            );
+          }
+        }
+      }
+      const mark = screen.mark?.();
+      await screen.fill(addField, sourceId);
       await screen.click("pdpp-grants-add-source-submit");
       if (await screen.waitFor(row, pressWaitMs)) break;
+      if (interactive !== undefined) {
+        // The press had no effect. If the page itself was requested again, it reloaded: a native submit, not a press the page
+        // handled. Then it is waited for again above, and the clock that counts is the interactive one.
+        const loaded = mark === undefined ? null : await screen.observed?.(new URL(screen.url).pathname, { since: mark, method: "GET" });
+        if (loaded) {
+          reloads += 1;
+          if (Date.now() >= interactiveDeadline) {
+            throw stop.control("account-screen.grants", `Account's grants page did not become interactive in ${secondsOf(interactiveMs)} seconds (a press on Add reloaded the page ${reloads} time${reloads === 1 ? "" : "s"})`);
+          }
+          continue;
+        }
+      }
       pressWaitMs = Math.min(pressWaitMs * 2, 10_000);
-      if (Date.now() >= deadline) throw stop.control("account-screen.grants", `Account's grants screen did not list ${sourceId} within ${Math.round(limitMs / 1000)} seconds of adding it`);
+      if (Date.now() >= deadline) throw stop.control("account-screen.grants", `Account's grants screen did not list ${sourceId} within ${secondsOf(limitMs)} seconds of adding it`);
     }
   }
   await showList(screen, sourceId, limitMs);

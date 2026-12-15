@@ -345,3 +345,86 @@ describe("getting the list: what counts is what is shown", () => {
     assert.ok(Date.now() - started < 5_000);
   });
 });
+
+describe("opening the grants list on a page that takes a while to take over", () => {
+  /**
+   * Account's grants page as a browser sees it. A press on Add before the page's script took over is a native submit: the
+   * page reloads (a request for the page itself) and the script starts over, so `quiet` asks (no press in between) are what
+   * it needs. After `slow` such asks the script has taken over and a press adds the row with no request.
+   */
+  function page(options: { slow: number; neverTakesOver?: boolean; neverLists?: boolean; reloadsEvenWhenReady?: boolean }) {
+    let quietAsks = 0;
+    let pressedSinceAsk = false;
+    let ready = false;
+    let added = false;
+    let reloads = 0;
+    let marks = 0;
+    const started: number[] = [];
+    const presses: number[] = [];
+    const interactiveAsks: number[] = [];
+    const base = fakeScreen({ "pdpp-grants-add-source": "", "pdpp-grants-list-ynab": "" }, []);
+    const screen: ScreenPage = {
+      ...base,
+      mark: () => marks,
+      interactive: async (_id, ms) => {
+        interactiveAsks.push(ms);
+        if (options.neverTakesOver) return false;
+        if (pressedSinceAsk) quietAsks = 0;
+        pressedSinceAsk = false;
+        quietAsks += 1;
+        if (quietAsks > options.slow) ready = true;
+        return ready;
+      },
+      click: async (id) => {
+        if (id !== "pdpp-grants-add-source-submit") return;
+        presses.push(marks);
+        pressedSinceAsk = true;
+        if (!ready || options.reloadsEvenWhenReady) {
+          ready = false;
+          reloads += 1;
+          started.push(marks++);
+        } else if (!options.neverLists) added = true;
+      },
+      count: async (id) => (id === "pdpp-grants-source-ynab" ? (added ? 1 : 0) : id === "pdpp-grants-add-source" || id === "pdpp-grants-show-ynab" ? 1 : 0),
+      observed: async (_path, filter) => (started.some((seq) => seq >= (filter?.since ?? 0)) ? ({ status: 200 } as never) : null),
+      waitFor: async (id) => id === "pdpp-grants-add-source" || id === "pdpp-grants-list-ynab" || (id === "pdpp-grants-source-ynab" && added),
+    };
+    return { screen, presses: () => presses.length, reloads: () => reloads, asks: () => interactiveAsks };
+  }
+
+  it("does not press Add until the page is interactive, and lists the source once it is", async () => {
+    const { screen, presses, reloads } = page({ slow: 3 });
+    await openGrantsList(screen, "ynab");
+    assert.equal(presses(), 1, "one press, made when the page was ready");
+    assert.equal(reloads(), 0, "no press was lost to a reload");
+  });
+
+  it("when the page is ready at once, presses once with no extra wait", async () => {
+    const { screen, presses, asks } = page({ slow: 0 });
+    await openGrantsList(screen, "ynab");
+    assert.equal(presses(), 1);
+    assert.equal(asks().length, 1);
+  });
+
+  it("a page that reloads on every press ends in the interactive stop, with the number of reloads", async () => {
+    const { screen, reloads } = page({ slow: 0, reloadsEvenWhenReady: true });
+    await assert.rejects(
+      () => openGrantsList(screen, "ynab", 60_000, 50),
+      /Account's grants page did not become interactive in 0 seconds \(a press on Add reloaded the page \d+ times?\)/u
+    );
+    assert.ok(reloads() >= 1);
+  });
+
+  it("a page whose script never takes over is the interactive stop, with no press made", async () => {
+    const { screen, presses } = page({ slow: 0, neverTakesOver: true });
+    await assert.rejects(() => openGrantsList(screen, "ynab", 60_000, 30), /did not become interactive in 0 seconds$/u);
+    assert.equal(presses(), 0);
+  });
+
+  it("an interactive page that never lists the source is the finding, not the interactive stop", async () => {
+    const { screen, presses, reloads } = page({ slow: 0, neverLists: true });
+    await assert.rejects(() => openGrantsList(screen, "ynab", 30), /did not list ynab within 0 seconds of adding it/u);
+    assert.ok(presses() >= 1);
+    assert.equal(reloads(), 0);
+  });
+});

@@ -271,7 +271,30 @@ cmd_up() {
   30[1278]\ *) die "/pdpp/authorize answered ${probe%% *} and redirected the owner to ${probe#* }: Account does not recognise the session row (a redirect to /login means the session was not accepted)." ;;
   *) die "/pdpp/authorize answered ${probe%% *}; see $STATE_DIR/account.log" ;;
   esac
+  # The owner's grants screen (also the decommission, narrowing and erasure choices: one page): the first screen a case
+  # presses on. The consent review page is the /pdpp/authorize page compiled just above.
+  log "warming Account's grants page (first request compiles it and its scripts)"
+  warm_page /apps "$token"
   log "ready: http://127.0.0.1:$ACCOUNT_PORT"
+}
+
+# Load an owner page once, as the signed-in owner, and every script and style sheet its HTML names, so `next dev` has
+# compiled them before the first case opens the page. Without this the first case that opens the grants screen in a shard
+# pays the compile (10 to 19 s, and 43 to 77 s with five shards compiling at once), and a press on the page's Add button
+# before its script has taken over is lost. Loads pages only: it signs nothing in and changes no stored state. The limit
+# is 180 s for each request; a page that does not load is a setup stop for the shard, never a case result.
+warm_page() {
+  local path="$1" token="$2" html="$STATE_DIR/warm-page.html" started=$SECONDS status asset count=0 assets
+  status="$(curl -s --max-time 180 -o "$html" -w '%{http_code}' -H "cookie: vana_account_session=$token" \
+    "http://127.0.0.1:$ACCOUNT_PORT$path")" || die "Account's $path page did not finish loading in 180 s during warm-up; see $STATE_DIR/account.log"
+  [ "$status" = 200 ] || die "Account's $path page answered $status during warm-up (expected 200); see $STATE_DIR/account.log"
+  assets="$(grep -oE '/_next/static/[^"\\ <>]+\.(js|css)' "$html" | sort -u || true)"
+  for asset in $assets; do
+    curl -s -f --max-time 180 -o /dev/null "http://127.0.0.1:$ACCOUNT_PORT$asset" ||
+      die "Account's $path page did not finish loading in 180 s during warm-up (its file $asset did not load); see $STATE_DIR/account.log"
+    count=$((count + 1))
+  done
+  log "warmed $path in $((SECONDS - started)) s ($count scripts and styles)"
 }
 
 # The address of a wallet key, from node's own secp256k1 and keccak-256, as vana-target.sh derives the first owner's.
