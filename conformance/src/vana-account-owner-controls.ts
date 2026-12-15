@@ -150,7 +150,7 @@ export async function pressNarrowing(screen: ScreenPage, sourceId: string, grant
   await screen.click(SCREEN.id.option(choice, grantId));
   if ((await screen.checked(SCREEN.id.option(choice, grantId))) !== true) throw stop.control("account-screen.owner-controls", `Account's reduce-access dialog did not show "${choice}" chosen for ${grantId} after it was pressed`);
   if ((await screen.attr(ENDING_SCREEN.confirm, "disabled")) !== null) throw stop.control("account-screen.owner-controls", "Account's reduce-access dialog kept its confirm control disabled with a choice made");
-  const done = await confirmAndRead(screen, undefined, guard, [grantId]);
+  const done = await confirmAndRead(screen, undefined, guard, { kind: "grants", grantIds: [grantId] });
   if (done.outcome === "complete") {
     for (const id of [CONTROL.id.narrowDone, CONTROL.id.narrowNext]) {
       if ((await screen.count(id)) === 0) throw stop.control("account-screen.owner-controls", `Account's reduce-access dialog showed a completed ending without ${id}`);
@@ -174,7 +174,7 @@ export async function pressErasure(screen: ScreenPage, sourceId: string, grantId
     throw stop.control("account-screen.owner-controls", `Account's erasure dialog states ${JSON.stringify(statements)}, the server's delete statements are ${JSON.stringify(served)}`);
   }
   if ((await screen.attr(ENDING_SCREEN.confirm, "disabled")) !== null) throw stop.control("account-screen.owner-controls", "Account's erasure dialog kept its confirm control disabled although opening it is the owner's choice");
-  return await confirmAndRead(screen, CONTROL.erasurePath, guard, [grantId]);
+  return await confirmAndRead(screen, CONTROL.erasurePath, guard, { kind: "erasure", grantId });
 }
 
 /** What a case's narrowing or erasure needs from the process. */
@@ -213,7 +213,7 @@ export async function narrowThroughAccount(deps: ControlDeps, grantId: string, d
     recordOwnerAction({ action: "narrow", path: "screen", route: ENDING_SCREEN.confirm, site, grants: 1, ms: Date.now() - startedAt, failed: `Account's grants screen shows no ${CONTROL.id.narrow(grantId)}` });
     return { route: WHY.noControl };
   }
-  recordOwnerAction({ action: "narrow", path: "screen", route: ENDING_SCREEN.confirm, site, grants: 1, ms: Date.now() - startedAt });
+  recordOwnerAction({ action: "narrow", path: "screen", route: ENDING_SCREEN.confirm, site, grants: 1, ms: Date.now() - startedAt, ...(done.pressed.sent?.matching !== undefined && { requests: done.pressed.sent.matching }) });
   recordProductExchange({
     method: "POST",
     url: `${(globalThis.process.env.PDPP_VANA_ACCOUNT_URL ?? "").replace(/\/$/u, "")}/apps#${CONTROL.id.narrow(grantId)}`,
@@ -259,7 +259,7 @@ export async function eraseThroughAccount(deps: ControlDeps, grantId: string, ti
     recordOwnerAction({ action: "erase", path: "screen", route: ENDING_SCREEN.confirm, site, grants: 1, grantState, ms: Date.now() - startedAt, failed: `Account's grants screen shows no ${control === "erase" ? CONTROL.id.erase(grantId) : CONTROL.id.advance(grantId)}` });
     return { route: WHY.noControl, grantState };
   }
-  recordOwnerAction({ action: "erase", path: "screen", route: ENDING_SCREEN.confirm, site, grants: 1, grantState, ms: Date.now() - startedAt });
+  recordOwnerAction({ action: "erase", path: "screen", route: ENDING_SCREEN.confirm, site, grants: 1, grantState, ms: Date.now() - startedAt, ...(done.pressed.sent?.matching !== undefined && { requests: done.pressed.sent.matching }) });
   recordProductExchange({
     method: "POST",
     url: `${(globalThis.process.env.PDPP_VANA_ACCOUNT_URL ?? "").replace(/\/$/u, "")}/apps#${control === "erase" ? CONTROL.id.erase(grantId) : CONTROL.id.advance(grantId)}`,

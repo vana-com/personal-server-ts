@@ -24,7 +24,7 @@ import { SCREEN, type EndDialogRow } from "./vana-account-owner-screens.ts";
 import { inAccountEntry, ownerPageFor } from "./vana-account-routes.ts";
 import { openGrantsList } from "./vana-account-screens.ts";
 import { recordOwnerAction, WHY, type OwnerAction, type OwnerActionWhy } from "./vana-owner-action-path.ts";
-import type { ObservedExchange, ScreenPage } from "./vana-ps-page.ts";
+import type { ObservedExchange, ObservedFilter, ScreenPage } from "./vana-ps-page.ts";
 
 type Json = Record<string, unknown>;
 const object = (value: unknown): Json => (typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Json) : {});
@@ -285,7 +285,8 @@ export async function pressEnding(screen: ScreenPage, sourceId: string, plan: Ex
   if ((await screen.attr(ENDING_SCREEN.confirm, "disabled")) !== null) {
     throw stop.control("account-screen.end-access", "Account's end-access choice kept its confirm control disabled with a choice made for every grant");
   }
-  return await confirmAndRead(screen, ACCOUNT_ENDING_PATH, guard, [...new Set([...plan.rows.keys(), ...[...plan.rows.values()].map((row) => row.clientId)])]);
+  const target: PressTarget = plan.control.kind === "app" ? { kind: "app", clientId: plan.control.clientId } : { kind: "grants", grantIds: [...plan.rows.keys()] };
+  return await confirmAndRead(screen, ACCOUNT_ENDING_PATH, guard, target);
 }
 
 /** How long the kit waits, after the press, for the product's answer to it and for the page to show it (a test shortens it). */
@@ -309,20 +310,48 @@ function agreeing(shown: readonly ScreenOutcome[], status: number): ScreenOutcom
 }
 
 /**
+ * What the press is for, in the member Account's control puts it in (apps/account lib/pdpp-consent/browser-grant-ending.ts):
+ * the app-level "End access" sends `client_id` and no `grant_ids`; a grant's own control sends `grant_ids` (its grants);
+ * "Ask the app to delete it" and "Delete when access ends" send `grant_id`.
+ */
+export type PressTarget =
+  | { readonly kind: "app"; readonly clientId: string }
+  | { readonly kind: "grants"; readonly grantIds: readonly string[] }
+  | { readonly kind: "erasure"; readonly grantId: string };
+
+/** The filter that picks the press's own request among the page's, from where the control puts its target. */
+export function filterFor(target: PressTarget, since: number): ObservedFilter {
+  return {
+    since,
+    method: "POST",
+    ...(target.kind === "app" && { bodyIs: { client_id: target.clientId }, bodyLacks: ["grant_ids"] }),
+    ...(target.kind === "grants" && { bodyIs: { grant_ids: target.grantIds } }),
+    ...(target.kind === "erasure" && { bodyIs: { grant_id: target.grantId } }),
+  };
+}
+
+/**
  * Press the open dialog's confirm control and read what it did. The proof that the press did something is the product's
- * reply to the request THAT press caused: the first request the page started after the press, a POST that names one of
- * `names` (the grants or the app the ending is for). The dialog's outcome element is the page's own statement and must be
+ * reply to the request THAT press caused: the first request the page started after the press, a POST to this path (and no
+ * longer one) on the page's own server, whose JSON body names the press's target in the member the control puts it in. Its reply
+ * is waited for; a later request that is answered sooner never replaces it. The dialog's outcome element is the page's own statement and must be
  * shown now and agree with that reply; an element that was already there, hidden or shown, proves nothing by itself. A
  * refusal, an unconfirmed answer, a reply the screen contradicts, or no reply in time is a finding naming what the page
  * showed; it never falls back to the route.
  */
-export async function confirmAndRead(screen: ScreenPage, path: string = ACCOUNT_ENDING_PATH, guard?: () => boolean, names: readonly string[] = []): Promise<ScreenEnding> {
+export async function confirmAndRead(screen: ScreenPage, path: string = ACCOUNT_ENDING_PATH, guard?: () => boolean, target?: PressTarget): Promise<ScreenEnding> {
   const before = (await screen.text(SCREEN.id.dialog)) ?? "";
   // The case's window may have opened while the page was being read: nothing has been sent, so the route takes it.
   if (guard?.()) throw new RouteInstead(WHY.timed);
-  const mark = screen.mark?.() ?? 0;
-  await screen.click(ENDING_SCREEN.confirm);
-  const filter = { since: mark, method: "POST", ...(names.length > 0 && { bodyIncludesAny: names }) };
+  // The control is waited for first and the position taken at the press, so a request the page makes by itself while the kit
+  // waits for the control is before it.
+  let mark = 0;
+  if (screen.pressMarked) mark = await screen.pressMarked(ENDING_SCREEN.confirm);
+  else {
+    mark = screen.mark?.() ?? 0;
+    await screen.click(ENDING_SCREEN.confirm);
+  }
+  const filter = target === undefined ? { since: mark, method: "POST" } : filterFor(target, mark);
   const deadline = Date.now() + ANSWER_WAIT.ms;
   let sent: ObservedExchange | null = null;
   let shown: ScreenOutcome[] = [];
@@ -488,7 +517,7 @@ export async function endThroughAccount(deps: EndingDeps, ask: EndingAsk, choice
     recordOwnerAction({ action: plan.action, path: "screen", route: ENDING_SCREEN.confirm, site, grants: plan.rows.size, ms: Date.now() - startedAt, failed: missing });
     throw stop.control("account-screen.end-access", missing);
   }
-  recordOwnerAction({ action: plan.action, path: "screen", route: ENDING_SCREEN.confirm, site, grants: plan.rows.size, ms: Date.now() - startedAt });
+  recordOwnerAction({ action: plan.action, path: "screen", route: ENDING_SCREEN.confirm, site, grants: plan.rows.size, ms: Date.now() - startedAt, ...(done.pressed.sent?.matching !== undefined && { requests: done.pressed.sent.matching }) });
   recordProductExchange({
     method: "POST",
     url: `${(globalThis.process.env.PDPP_VANA_ACCOUNT_URL ?? "").replace(/\/$/u, "")}/apps#${ENDING_SCREEN.confirm}`,

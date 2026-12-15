@@ -288,3 +288,41 @@ describe("getting the list of a source that is not locked", () => {
     assert.deepEqual(neither.clicks, []);
   });
 });
+
+describe("getting the list: what counts is what is shown", () => {
+  const withVisibility = (present: Record<string, string>, shown: Record<string, boolean>) => {
+    const clicks: string[] = [];
+    const base = fakeScreen({}, []);
+    const screen: ScreenPage = {
+      ...base,
+      click: async (id) => void clicks.push(id),
+      count: async (id) => (id in present ? 1 : 0),
+      text: async (id) => present[id] ?? null,
+      visible: async (id) => id in present && shown[id] !== false,
+      waitFor: async (id) => id in present && shown[id] !== false,
+    };
+    return { screen, clicks };
+  };
+  const row = "pdpp-grants-source-ynab";
+
+  it("does not take a hidden list for the list, nor press a hidden button", async () => {
+    const hiddenList = withVisibility({ "pdpp-grants-add-source": "", [row]: "", "pdpp-grants-list-ynab": "", "pdpp-grants-show-ynab": "" }, { "pdpp-grants-list-ynab": false });
+    await assert.rejects(() => openGrantsList(hiddenList.screen, "ynab", 0).then(() => assert.fail("took the hidden list")), /did not list the owner's grants within 0 seconds|AssertionError/);
+    assert.deepEqual(hiddenList.clicks, ["pdpp-grants-show-ynab"], "the shown button was pressed, then the hidden list was not accepted");
+    const hiddenButton = withVisibility({ "pdpp-grants-add-source": "", [row]: "x", "pdpp-grants-show-ynab": "" }, { "pdpp-grants-show-ynab": false });
+    await assert.rejects(() => openGrantsList(hiddenButton.screen, "ynab", 0), /showed neither its list nor "Show apps"/);
+    assert.deepEqual(hiddenButton.clicks, []);
+  });
+
+  it("a failed state that is shown wins over a list that is also on the page", async () => {
+    const both = withVisibility({ "pdpp-grants-add-source": "", [row]: "", "pdpp-grants-list-ynab": "", "pdpp-grants-failed-ynab": "We couldn't reach it." }, {});
+    await assert.rejects(() => openGrantsList(both.screen, "ynab"), /in its failed state.*couldn't reach/su);
+  });
+
+  it("the wait after the press is the step's limit, not a fixed minute", async () => {
+    const stuck = withVisibility({ "pdpp-grants-add-source": "", [row]: "", "pdpp-grants-show-ynab": "" }, {});
+    const started = Date.now();
+    await assert.rejects(() => openGrantsList({ ...stuck.screen, waitFor: async (id) => id === "pdpp-grants-add-source" }, "ynab", 50), /did not list the owner's grants within 0 seconds/);
+    assert.ok(Date.now() - started < 5_000);
+  });
+});

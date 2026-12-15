@@ -12,7 +12,7 @@ import { it } from "node:test";
 import { affectedGrantsOf, answerObserved, endingSoonReader, ANSWER_WAIT, type EndingDeps, endThroughAccount, forgetNoChoiceObservation, observeNoChoice, type AffectedGrant, type AffectedReader, ENDING_SCREEN, planEnding, pressEnding } from "../src/vana-account-end-on-screen.ts";
 import { WHY } from "../src/vana-owner-action-path.ts";
 import { registerOwnerPage, unregisterOwnerPage } from "../src/vana-account-routes.ts";
-import type { OwnerPage, ScreenPage } from "../src/vana-ps-page.ts";
+import { firstStartedMatch, type OwnerPage, type ScreenPage } from "../src/vana-ps-page.ts";
 
 const grant = (grantId: string, effect: "end" | "record", extra: Partial<AffectedGrant> = {}): AffectedGrant => ({ grantId, clientId: "app", sourceId: "s", effect, locked: null, ...extra });
 
@@ -106,8 +106,12 @@ function fakeScreen(options: { rows: readonly string[]; buttons: readonly string
   earlierReply?: number;
   /** A second request to the ending path after the press, answered with this status (a retry or refresh). */
   laterReply?: number;
-  /** The body of the press's own request (default: one that names grant a and app). */
+  /** The body of the press's own request (default: the app-level ending's, or a grant's own when `grantLevel`). */
   replyBody?: string;
+  /** The press is on one grant's own control: its request names `grant_ids`, not the app. */
+  grantLevel?: boolean;
+  /** A request the page starts after the mark and before the press's own, answered at once with 200. */
+  foreign?: "another-grant" | "longer-path" | "other-origin" | "other-method";
   /** The press's reply is on record only after this many looks for it (a slow product). */
   answerAfterLooks?: number;
   /** What is added besides `after` once confirm is pressed (default: nothing). */
@@ -127,11 +131,15 @@ function fakeScreen(options: { rows: readonly string[]; buttons: readonly string
   let confirmed = false;
   let looks = 0;
   let requests = 0;
-  const log: { seq: number; method: string; status: number; body: string; after: number }[] = [];
+  const ENDING = "http://account.test/api/pdpp-grants/end";
+  const log: { seq: number; method: string; url: string; postData: string; status: number; after: number }[] = [];
+  const appBody = '{"action":"disconnect_client","action_id":"x","dispositions":{"a":"keep"},"client_id":"app"}';
+  const grantBody = '{"action":"revoke","action_id":"x","dispositions":{"a":"keep"},"grant_ids":["a"]}';
+  const pressBody = () => options.replyBody ?? (options.grantLevel ? grantBody : appBody);
   const statusOf = () => options.reply ?? (options.after === "pdpp-end-grants-pending" ? 202 : options.after === "pdpp-end-grants-partial" ? 503 : 200);
-  if (options.earlierReply !== undefined) log.push({ seq: requests++, method: "POST", status: options.earlierReply, body: '{"grant_ids":["a"],"client_id":"app"}', after: -1 });
+  if (options.earlierReply !== undefined) log.push({ seq: requests++, method: "POST", url: ENDING, postData: pressBody(), status: options.earlierReply, after: -1 });
   const screen: ScreenPage = {
-    url: "x",
+    url: "http://account.test/apps",
     attr: async (id, name) => (id === ENDING_SCREEN.confirm && name === "disabled" && (options.confirmDisabledAfterChoices || (options.disabledUntilChosen && checked.size === 0)) ? "" : null),
     bodyText: async () => "",
     checked: async (id) => {
@@ -148,8 +156,13 @@ function fakeScreen(options: { rows: readonly string[]; buttons: readonly string
         hiddenNow.delete(options.after);
         if (options.alsoAfter) present.add(options.alsoAfter);
         confirmed = true;
-        if (options.reply !== null) log.push({ seq: requests++, method: "POST", status: statusOf(), body: options.replyBody ?? '{"action":"revoke","grant_ids":["a"],"client_id":"app"}', after: options.answerAfterLooks ?? 0 });
-        if (options.laterReply !== undefined) log.push({ seq: requests++, method: "POST", status: options.laterReply, body: '{"grant_ids":["a"],"client_id":"app"}', after: options.answerAfterLooks ?? 0 });
+        if (options.foreign === "another-grant") log.push({ seq: requests++, method: "POST", url: ENDING, postData: '{"action":"revoke","grant_ids":["zzz"],"client_id":"app"}', status: 200, after: -1 });
+        if (options.foreign === "longer-path") log.push({ seq: requests++, method: "POST", url: `${ENDING}/batch`, postData: pressBody(), status: 200, after: -1 });
+        if (options.foreign === "other-origin") log.push({ seq: requests++, method: "POST", url: "http://other.test/api/pdpp-grants/end", postData: pressBody(), status: 200, after: -1 });
+        if (options.foreign === "other-method") log.push({ seq: requests++, method: "PUT", url: ENDING, postData: pressBody(), status: 200, after: -1 });
+        // The press's own request starts first; a second one that starts later (a retry or refresh) is answered sooner when `laterReply` is given.
+        if (options.reply !== null) log.push({ seq: requests++, method: "POST", url: ENDING, postData: pressBody(), status: statusOf(), after: options.laterReply !== undefined ? 3 : (options.answerAfterLooks ?? 0) });
+        if (options.laterReply !== undefined) log.push({ seq: requests++, method: "POST", url: ENDING, postData: pressBody(), status: options.laterReply, after: 0 });
       }
     },
     count: async (id) => {
@@ -162,11 +175,18 @@ function fakeScreen(options: { rows: readonly string[]; buttons: readonly string
     prefixed: async (prefix) => (open && prefix === "pdpp-end-grant-" ? [...options.rows, ...(options.duplicate ? options.rows : [])].map((r) => ({ id: `${prefix}${r}`, text: "" })) : []),
     mark: () => requests,
     visible: async (id) => present.has(id) && !hiddenNow.has(id),
-    observed: async (_path, filter) => {
+    pressMarked: async (id) => {
+      const mark = requests;
+      await screen.click(id);
+      return mark;
+    },
+    observed: async (path, filter) => {
       if (confirmed) looks++;
-      const answered = log.filter((entry) => entry.after < looks && entry.seq >= (filter?.since ?? 0) && (filter?.method === undefined || entry.method === filter.method) && (filter?.bodyIncludesAny === undefined || filter.bodyIncludesAny.some((name) => entry.body.includes(JSON.stringify(name)))));
-      const entry = filter ? answered[0] : answered[answered.length - 1];
-      return entry ? { method: entry.method, url: "http://account.test/api/pdpp-grants/end", requestBody: entry.body, status: entry.status, headers: {}, body: "{}" } : null;
+      // The real reader's own matching: which request is the press's, by start order, path, server and body.
+      const found = filter ? firstStartedMatch(log, path, filter, "http://account.test/apps") : { first: log[log.length - 1], count: 1 };
+      const entry = found.first === undefined ? undefined : log.find((one) => one.seq === found.first?.seq);
+      if (!entry || entry.after >= looks) return null;
+      return { method: entry.method, url: entry.url, requestBody: entry.postData, status: entry.status, headers: {}, body: "{}", matching: found.count };
     },
     text: async (id) => (id === "pdpp-end-grants-dialog" ? (present.has(options.after) ? "Done." : "Choose.") : null),
     waitFor: async (id) => present.has(id) || id === "pdpp-end-grants-list" || id === "pdpp-grants-list-s",
@@ -452,4 +472,79 @@ it("the no-choice observation is not made while the case's window is open", asyn
   });
   assert.equal(fake.clicks.length, 0);
   forgetNoChoiceObservation();
+});
+
+// ── Which request is the press's own: the server under test, this path and no longer one, this press's target in its member ──
+
+const grantPlan = () => pressPlan({ a: grant("a", "end") }, { a: "keep" }, { kind: "active-grant", grantId: "a" });
+const grantFake = (extra: Partial<Parameters<typeof fakeScreen>[0]> = {}) => fakeScreen({ rows: ["a"], buttons: ["pdpp-grant-end-a"], after: "pdpp-end-grants-complete", grantLevel: true, ...extra });
+
+it("a request that is not this press's own is never its answer: another grant of the app, a longer path, another server, another method", async () => {
+  // Each starts after the mark and before the press's own request, and is answered 200; the press itself sends nothing.
+  await quickly(async () => {
+    for (const foreign of ["another-grant", "longer-path", "other-origin", "other-method"] as const) {
+      const app = fakeScreen({ rows: ["a"], buttons: ["pdpp-grants-end-app"], after: "pdpp-end-grants-complete", foreign, reply: null });
+      await assert.rejects(() => pressEnding(app.screen, "s", onePlan()), /sent no POST/, `app-level press, ${foreign}`);
+      const one = grantFake({ foreign, reply: null });
+      await assert.rejects(() => pressEnding(one.screen, "s", grantPlan()), /sent no POST/, `grant-level press, ${foreign}`);
+    }
+  });
+  // And a request that names the app is not a grant's own press, nor the other way round.
+  const appBodyOnGrant = grantFake({ replyBody: '{"action":"disconnect_client","client_id":"app"}' });
+  const grantBodyOnApp = fakeScreen({ rows: ["a"], buttons: ["pdpp-grants-end-app"], after: "pdpp-end-grants-complete", replyBody: '{"action":"revoke","grant_ids":["a"]}' });
+  await quickly(async () => {
+    await assert.rejects(() => pressEnding(appBodyOnGrant.screen, "s", grantPlan()), /sent no POST/);
+    await assert.rejects(() => pressEnding(grantBodyOnApp.screen, "s", onePlan()), /sent no POST/);
+  });
+});
+
+it("the press's own request is the one that started first: a second request answered sooner does not replace it, and is counted", async () => {
+  // The real request answers after three looks (200); a retry that started later answers at once with a refusal.
+  const fake = grantFake({ laterReply: 409 });
+  const got = await pressEnding(fake.screen, "s", grantPlan());
+  assert.deepEqual([got?.outcome, got?.status, got?.sent?.matching], ["complete", 200, 2]);
+});
+
+it("the request that is waited for is the one the press started, and its count reaches the ledger", async () => {
+  const fake = fakeScreen({ rows: ["a"], buttons: ["pdpp-grants-end-app"], after: "pdpp-end-grants-complete", laterReply: 409 });
+  await inAccount(fake, async () => {
+    const done = await endThroughAccount(depsFor([grant("a", "end")]), { grantIds: ["a"] }, { a: "keep" }, "test");
+    assert.ok("screen" in done);
+  });
+  const [line] = ledger();
+  assert.equal(line?.requests, 2);
+});
+
+it("the position is taken when the press is sent, after the control was waited for", async () => {
+  // A request the page starts by itself while the kit waits for the control is before the position, so it is not the press's.
+  const fake = fakeScreen({ rows: ["a"], buttons: ["pdpp-grants-end-app"], after: "pdpp-end-grants-complete", reply: null });
+  const press = fake.screen.pressMarked as (id: string) => Promise<number>;
+  let waited = 0;
+  fake.screen.pressMarked = async (id) => {
+    waited = fake.screen.mark?.() ?? 0;
+    return await press(id);
+  };
+  await quickly(async () => {
+    await assert.rejects(() => pressEnding(fake.screen, "s", onePlan()), /sent no POST/);
+  });
+  assert.equal(waited, 0);
+});
+
+it("a path matches when it equals the ending path, with a trailing slash or a query, and a body member must be the whole value", () => {
+  const at = (url: string, postData: string | null, seq = 1, method = "POST") => ({ seq, url, method, postData });
+  const page = "http://localhost:3000/apps";
+  const filter = { since: 1, method: "POST", bodyIs: { grant_ids: ["b", "a"] } } as const;
+  const path = "/api/pdpp-grants/end";
+  const ok = (request: ReturnType<typeof at>) => firstStartedMatch([request], path, filter, page).count === 1;
+  assert.equal(ok(at("http://localhost:3000/api/pdpp-grants/end", '{"grant_ids":["a","b"]}')), true);
+  assert.equal(ok(at("http://127.0.0.1:3000/api/pdpp-grants/end/?x=1", '{"grant_ids":["a","b"]}')), true, "the machine's own names are one server");
+  assert.equal(ok(at("http://localhost:3000/api/pdpp-grants/end/all", '{"grant_ids":["a","b"]}')), false);
+  assert.equal(ok(at("http://localhost:3000/api/pdpp-grants/ending", '{"grant_ids":["a","b"]}')), false);
+  assert.equal(ok(at("http://localhost:3001/api/pdpp-grants/end", '{"grant_ids":["a","b"]}')), false);
+  assert.equal(ok(at("http://localhost:3000/api/pdpp-grants/end", '{"grant_ids":["a"]}')), false, "a subset of the grants is not the press");
+  assert.equal(ok(at("http://localhost:3000/api/pdpp-grants/end", '{"note":"a b","grant_ids":["a","b","c"]}')), false);
+  assert.equal(ok(at("http://localhost:3000/api/pdpp-grants/end", '{"note":["grant_ids","a","b"]}')), false, "a quoted string elsewhere is not a name");
+  assert.equal(ok(at("http://localhost:3000/api/pdpp-grants/end", "not json")), false);
+  assert.equal(ok(at("http://localhost:3000/api/pdpp-grants/end", '{"grant_ids":["a","b"]}', 0)), false, "started before the position");
+  assert.equal(ok(at("http://localhost:3000/api/pdpp-grants/end", '{"grant_ids":["a","b"]}', 1, "PUT")), false);
 });

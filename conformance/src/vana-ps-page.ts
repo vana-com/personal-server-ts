@@ -21,6 +21,7 @@ import { createHash, randomBytes } from "node:crypto";
 import type { AuthorizationOwnerChoice, EnvelopeConsentFixture } from "@pdpp/conformance-suite";
 import { bindExchangeRecorder, CaseStop, type KeptExchange, recordProductExchange, stop } from "@pdpp/conformance-suite";
 import { isProductRoute, KeptByRequest, recordedOwnerDecision } from "./vana-ps-page-exchanges.ts";
+import { serverKey } from "./vana-timed-window.ts";
 import { envelopeKeyStillArrives, type PageObservation } from "./vana-ps-page-read.ts";
 import { completedApprovalGrant } from "./vana-ps-approved-grant.ts";
 import { type PageRender, renderInPage } from "./vana-ps-render.ts";
@@ -557,7 +558,7 @@ export function pushedRequestFrom(parameters: Json): { ok: true; body: Json } | 
 
 // The slice of Playwright this module uses, so the module needs no type dependency.
 interface Locator {
-  click(options?: { timeout?: number }): Promise<void>;
+  click(options?: { timeout?: number; trial?: boolean; force?: boolean }): Promise<void>;
   count(): Promise<number>;
   evaluate<T>(fn: (element: HTMLElement) => T): Promise<T>;
   fill(value: string, options?: { timeout?: number }): Promise<void>;
@@ -852,16 +853,75 @@ export interface ScreenPage {
   observed?(pathPart: string, filter?: ObservedFilter): Promise<ObservedExchange | null>;
   /** A position in the page's requests, in the order they started: a request made after this call has a later position. */
   mark?(): number;
+  /**
+   * Press a control and return the position in the page's requests taken the moment before the press is sent (see `mark`):
+   * the control is waited for first, so a request the page makes by itself while the kit waits is before the position.
+   */
+  pressMarked?(testId: string): Promise<number>;
   /** True when the element with this test id is on the page and shown (not hidden); false when absent or hidden. */
   visible?(testId: string): Promise<boolean>;
   readonly url: string;
 }
 
-/** Which of the page's requests a press's own is: started after `since`, with this method, naming one of these in its body. */
+/**
+ * Which of the page's requests a press's own is: started at or after `since`, made to the page's own server, with this method,
+ * to a pathname that EQUALS the path asked for (a trailing slash and a query are fine), and whose body, read as JSON, has
+ * each member of `bodyIs` equal to the value given (an array: the same set of strings) and none of `bodyLacks`.
+ */
 export interface ObservedFilter {
   readonly since?: number;
   readonly method?: string;
-  readonly bodyIncludesAny?: readonly string[];
+  readonly bodyIs?: Readonly<Record<string, string | readonly string[]>>;
+  readonly bodyLacks?: readonly string[];
+}
+
+/** A request the page started, in the order it started. */
+export interface StartedRequest {
+  readonly seq: number;
+  readonly url: string;
+  readonly method: string;
+  readonly postData: string | null;
+}
+
+/** True when the request is the one the filter describes (see `ObservedFilter`); `pageUrl` names the server under test. */
+export function pressRequestMatches(request: StartedRequest, path: string, filter: ObservedFilter, pageUrl: string): boolean {
+  if (request.seq < (filter.since ?? 0)) return false;
+  if (filter.method !== undefined && request.method !== filter.method) return false;
+  let url: URL;
+  try {
+    url = new URL(request.url);
+  } catch {
+    return false;
+  }
+  if (serverKey(request.url) !== serverKey(pageUrl)) return false;
+  if (url.pathname.replace(/\/+$/u, "") !== path.replace(/\/+$/u, "")) return false;
+  if (filter.bodyIs === undefined && filter.bodyLacks === undefined) return true;
+  let body: unknown;
+  try {
+    body = JSON.parse(request.postData ?? "");
+  } catch {
+    return false;
+  }
+  if (typeof body !== "object" || body === null || Array.isArray(body)) return false;
+  const members = body as Record<string, unknown>;
+  for (const [name, want] of Object.entries(filter.bodyIs ?? {})) {
+    const have = members[name];
+    if (typeof want === "string") {
+      if (have !== want) return false;
+    } else {
+      if (!Array.isArray(have) || have.some((one) => typeof one !== "string")) return false;
+      const got = [...new Set(have as string[])].sort();
+      const wanted = [...new Set(want)].sort();
+      if (got.length !== wanted.length || got.some((one, index) => one !== wanted[index])) return false;
+    }
+  }
+  return (filter.bodyLacks ?? []).every((name) => members[name] === undefined);
+}
+
+/** The matching request that STARTED first (not the one answered first), and how many requests matched. */
+export function firstStartedMatch(requests: readonly StartedRequest[], path: string, filter: ObservedFilter, pageUrl: string): { readonly first: StartedRequest | undefined; readonly count: number } {
+  const matching = requests.filter((request) => pressRequestMatches(request, path, filter, pageUrl)).sort((a, b) => a.seq - b.seq);
+  return { first: matching[0], count: matching.length };
 }
 
 /** One request the page made, and what it was answered. */
@@ -872,6 +932,8 @@ export interface ObservedExchange {
   readonly status: number;
   readonly headers: Readonly<Record<string, string>>;
   readonly body: string;
+  /** With a filter: how many requests matched it (the first-started one is this exchange); more than one is recorded, not judged. */
+  readonly matching?: number;
 }
 
 function screenOf(page: Page, url: string): ScreenPage {
@@ -880,26 +942,40 @@ function screenOf(page: Page, url: string): ScreenPage {
   const answers: PwResponse[] = [];
   // The order requests started in, so "after this press" is a position and not a guess from the answers' order.
   const started = new Map<unknown, number>();
+  const startedList: { seq: number; request: PwRequest }[] = [];
+  const answeredBy = new Map<unknown, PwResponse>();
   let requests = 0;
   page.on("request", (request) => {
-    started.set(request, requests++);
+    started.set(request, requests);
+    startedList.push({ seq: requests++, request });
   });
   page.on("response", (response) => {
     answers.push(response);
+    answeredBy.set(response.request(), response);
   });
   return {
     url,
     mark: () => requests,
     visible: (testId) => page.locator(selector(testId)).first().isVisible(),
     observed: async (pathPart, filter) => {
-      const named = answers.filter((one) => new URL(one.url()).pathname.includes(pathPart));
-      const response = filter
-        ? named
-            .filter((one) => (started.get(one.request()) ?? -1) >= (filter.since ?? 0))
-            .filter((one) => filter.method === undefined || one.request().method() === filter.method)
-            .filter((one) => filter.bodyIncludesAny === undefined || filter.bodyIncludesAny.some((name) => (one.request().postData?.() ?? "").includes(JSON.stringify(name))))
-            .sort((a, b) => (started.get(a.request()) ?? 0) - (started.get(b.request()) ?? 0))[0]
-        : named[named.length - 1];
+      let matching: number | undefined;
+      let response: PwResponse | undefined;
+      if (filter) {
+        // The press's request is the one that STARTED first among the matches; its reply is waited for, and a later request
+        // that is answered sooner never replaces it.
+        const found = firstStartedMatch(
+          startedList.map(({ seq, request }) => ({ seq, url: request.url(), method: request.method(), postData: request.postData?.() ?? null })),
+          pathPart,
+          filter,
+          url
+        );
+        matching = found.count;
+        const own = found.first === undefined ? undefined : startedList[found.first.seq]?.request;
+        response = own === undefined ? undefined : answeredBy.get(own);
+      } else {
+        const named = answers.filter((one) => new URL(one.url()).pathname.includes(pathPart));
+        response = named[named.length - 1];
+      }
       if (!response) return null;
       const request = response.request();
       return {
@@ -909,7 +985,17 @@ function screenOf(page: Page, url: string): ScreenPage {
         status: response.status(),
         headers: response.headers(),
         body: await response.text().catch(() => ""),
+        ...(matching !== undefined && { matching }),
       };
+    },
+    pressMarked: async (testId) => {
+      // Wait until the control can be pressed (a trial click does every check and presses nothing), then mark and press with no
+      // further wait: the window left is the time the browser takes to move to the control and send the click.
+      const control = page.locator(selector(testId)).first();
+      await control.click({ timeout: 30_000, trial: true });
+      const mark = requests;
+      await control.click({ timeout: 30_000, force: true });
+      return mark;
     },
     bodyText: () => page.evaluate(() => (document.body.innerText ?? "").replace(/[ \t]+/gu, " ").trim(), null),
     attr: (testId, name) =>

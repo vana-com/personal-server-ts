@@ -89,6 +89,8 @@ export interface OwnerActionEntry {
   readonly grantState?: "active" | "ended" | "unlisted";
   /** How long the owner action took in the case, in milliseconds, for a screen ending (what a timed case has to wait for). */
   readonly ms?: number;
+  /** For a screen action: how many requests the page started that match the press (more than one is recorded, not judged). */
+  readonly requests?: number;
   /** A screen attempt that did not complete: what stopped it (a refused or unconfirmed ending, a missing control, a page the kit could not read). */
   readonly failed?: string;
 }

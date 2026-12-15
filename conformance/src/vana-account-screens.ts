@@ -146,16 +146,19 @@ async function showList(screen: ScreenPage, sourceId: string, limitMs: number): 
   const list = `pdpp-grants-list-${sourceId}`;
   const show = `pdpp-grants-show-${sourceId}`;
   const states = [`pdpp-grants-failed-${sourceId}`, `pdpp-grants-declined-${sourceId}`];
+  // An element counts only when it is shown, so a hidden or left-over one is neither a list nor a button.
+  const shown = async (id: string) => (screen.visible ? await screen.visible(id) : (await screen.count(id)) > 0);
   const deadline = Date.now() + limitMs;
   for (;;) {
-    // biome-ignore lint/performance/noAwaitInLoops: the page's state is read again until it is one the kit can act on
-    if ((await screen.count(list)) > 0) return;
-    if ((await screen.count(show)) > 0) break;
+    // A failed or declined state that is shown wins over a list that is also on the page.
     for (const state of states) {
-      if ((await screen.count(state)) > 0) {
+      // biome-ignore lint/performance/noAwaitInLoops: the page's state is read again until it is one the kit can act on
+      if (await shown(state)) {
         throw stop.control("account-screen.grants", `Account's grants screen for ${sourceId} is in its ${state.includes("failed") ? "failed" : "declined"} state, not showing the owner's grants: ${(await screen.text(state)) ?? ""}`);
       }
     }
+    if (await shown(list)) return;
+    if (await shown(show)) break;
     if (Date.now() >= deadline) {
       const row = (await screen.text(`pdpp-grants-source-${sourceId}`)) ?? "no row for this source";
       throw stop.control("account-screen.grants", `Account's grants screen for ${sourceId} showed neither its list nor "Show apps" within ${Math.round(limitMs / 1000)} seconds; the source's row says: ${row.slice(0, 200)}`);
@@ -163,7 +166,7 @@ async function showList(screen: ScreenPage, sourceId: string, limitMs: number): 
     await new Promise<void>((resolve) => setTimeout(resolve, 250));
   }
   await screen.click(show);
-  if (!(await screen.waitFor(list, 60_000))) throw stop.control("account-screen.grants", `Account's grants screen for ${sourceId} did not list the owner's grants`);
+  if (!(await screen.waitFor(list, limitMs))) throw stop.control("account-screen.grants", `Account's grants screen for ${sourceId} did not list the owner's grants within ${Math.round(limitMs / 1000)} seconds`);
 }
 
 /** Read the decommission review on Account's "Apps with access to your data" screen. */
