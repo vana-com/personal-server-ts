@@ -155,10 +155,11 @@ describe("served PDPP contract discovery", () => {
     expect(rows(conflictingFlags).map((row) => row.contract)).toEqual(
       selectionTypes,
     );
-    expect(conflictingFlags.authorization_details_types_supported).toEqual([
-      ...selectionTypes,
-      PDPP_DATA_ACCESS_TYPE_CANDIDATE,
-    ]);
+    // Core-only wins over the candidate profile: the authorize route refuses
+    // the candidate type, so the metadata must not advertise it.
+    expect(conflictingFlags.authorization_details_types_supported).toEqual(
+      selectionTypes,
+    );
   });
 
   it("hashes the exact served public descriptor and changes the digest when it changes", async () => {
