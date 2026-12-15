@@ -23,7 +23,7 @@
   "signed-blob-redirect": {"label": "Signed-link redirect for file downloads"},
   "owner-narrowing": {"label": "Owner narrows a request before approving"},
   "owner-filter": {"label": "Owner filters on record reads", "note": "Exact and range filters are both refused, though range filters are advertised."},
-  "rate-limit": {"label": "Rate limit on record reads", "note": "Record reads only; grant-status queries are limited."},
+  "rate-limit": {"label": "Rate limit on record reads", "note": "Per grant, shared by record and file reads; owner reads are exempt."},
   "blob-range": {"label": "Partial download of large files"},
   "identifier-election": {"label": "Owner-chosen subject identifier for a client"},
   "history-compaction": {"label": "Compaction of resolved grant history"},

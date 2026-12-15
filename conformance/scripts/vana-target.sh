@@ -1117,6 +1117,16 @@ const config = ServerConfigSchema.parse({
     ...(clockState && process.env.PDPP_CLOCK_ACCESS_TOKEN_SECONDS && {
       accessTokenTtlSeconds: Number(process.env.PDPP_CLOCK_ACCESS_TOKEN_SECONDS),
     }),
+    // A disposable server a case asked to run with a small per-grant read budget (the launcher passes it only then): the
+    // server's own setting (pdpp.recordReadRate), so the case can spend the budget in a few reads. The measured server keeps
+    // the product's default (burst 1000, 100 a second); no other boot, and no other case, sees this.
+    ...(clockState && process.env.PDPP_CLOCK_RECORD_READ_BURST && process.env.PDPP_CLOCK_RECORD_READ_PER_SECOND && {
+      recordReadRate: {
+        enabled: true,
+        burstRequests: Number(process.env.PDPP_CLOCK_RECORD_READ_BURST),
+        requestsPerSecond: Number(process.env.PDPP_CLOCK_RECORD_READ_PER_SECOND),
+      },
+    }),
     // A disposable server a case asked to admit URL-hosted clients from named hosts only (the launcher passes it only then):
     // the server's own local admission policy (pdpp.urlHostedClientHosts). No other boot, and no other case, sees it.
     ...(clockState && process.env.PDPP_CLOCK_URL_HOSTED_CLIENT_HOSTS && {

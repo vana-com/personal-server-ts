@@ -260,6 +260,17 @@ export const DISPOSABLE_ACCESS_TOKEN_SECONDS: ReadonlyMap<string, number> = new 
   ["S10-token-security-5/separated-delayed-answers-expire-before-use", 100],
 ]);
 
+/**
+ * The per-grant read budget a case's throwaway server is started with (the server's own `pdpp.recordReadRate`; the product's
+ * default is a burst of 1000 and 100 a second). The rate-limit cases send at most 150 identical reads, so the product's
+ * default budget is never spent in them; this one is, and the product's own 429 is what they judge. The result says the
+ * default was not what was measured.
+ */
+export const DISPOSABLE_RECORD_READ_RATE: ReadonlyMap<string, { readonly burstRequests: number; readonly requestsPerSecond: number }> = new Map([
+  ["8.L2431a/rate-limit-exhaustion-refusal", { burstRequests: 20, requestsPerSecond: 5 }],
+  ["8.L2431b/rate-limit-refusal-retry-after", { burstRequests: 20, requestsPerSecond: 5 }],
+]);
+
 const urlOf = (input: Parameters<Fetch>[0]): string =>
   typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
 
@@ -687,6 +698,7 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
       ...DISPOSABLE_DECLARATION_CASES,
       ...CONFIDENTIAL_CLIENT_CASES,
       ...DISPOSABLE_OBSERVATION_CASES,
+      ...DISPOSABLE_RECORD_READ_RATE.keys(),
       ...DISPOSABLE_SECOND_OWNER_CASES,
       ...DISPOSABLE_HISTORY_LOSS_CASES,
       ...(options.env.PDPP_VANA_CLIENT_DOCUMENT_TUNNEL ? DISPOSABLE_HOSTED_IDENTITY_CASES : []),
@@ -706,6 +718,7 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
         options.env.PDPP_VANA_DEFAULT_TOKEN_LIFETIME === "1" && caseId.startsWith("S10-token-security-5/")
           ? undefined
           : DISPOSABLE_ACCESS_TOKEN_SECONDS.get(caseId);
+      const recordReadRate = DISPOSABLE_RECORD_READ_RATE.get(caseId);
       // A secret made for this server alone: it goes to the server's environment and the adapter, never to a report or log.
       const confidentialSecret = CONFIDENTIAL_CLIENT_CASES.has(caseId) ? randomBytes(24).toString("hex") : undefined;
       // The public host of the documents comes first: the server's admission policy names it when it starts.
@@ -718,6 +731,7 @@ export function vanaDisposableTarget(options: DisposableTargetOptions): Disposab
           ...(ownerKey ? { ownerKey } : {}),
           ...(ownerKey && inAccountEntry() ? { accountEntry: true } : {}),
           ...(accessTokenSeconds === undefined ? {} : { accessTokenSeconds }),
+          ...(recordReadRate === undefined ? {} : { recordReadRate }),
           ...(confidentialSecret === undefined ? {} : { confidentialClientSecret: confidentialSecret }),
           ...(MEASURED_COLOCATION_CASES.has(caseId) ? { traceConnects: true } : {}),
           ...(documents ? { urlHostedClientHosts: [hostOf(documents.publicOrigin)] } : {}),
