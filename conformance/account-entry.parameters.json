@@ -2,7 +2,7 @@
   "authorizationEntry": { "flow": "pushed-authorization-request" },
   "addresses": {
     "consentEntry": "{app}/pdpp/authorize?client_id={clientId}&request_uri={requestUri}",
-    "ownerSignIn": "{app}/login"
+    "signIn": "{app}/login"
   },
   "routes": {
     "pushedRequest": {
