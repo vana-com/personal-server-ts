@@ -604,6 +604,8 @@ interface PwRoute {
 interface Context {
   addCookies(cookies: { name: string; url: string; value: string }[]): Promise<void>;
   addInitScript<A>(script: string | ((arg: A) => void), arg?: A): Promise<void>;
+  /** Requests made here carry the context's own cookies. */
+  readonly request: { get(url: string): Promise<{ json(): Promise<unknown> }> };
   close(): Promise<void>;
   exposeFunction(name: string, fn: (...args: string[]) => unknown): Promise<void>;
   newPage(): Promise<Page>;

@@ -35,3 +35,23 @@ export function setStoredTokenKind(stateDir: string, grantId: string, kind: stri
     db.close();
   }
 }
+
+/**
+ * Write `kind` as the stored kind of the one access token whose digest is `tokenDigest` (a token with no grant, such as an
+ * owner's, has no grant to find it by), and return the kind the file now says. Only that token's row changes.
+ */
+export function setStoredKindOfToken(stateDir: string, tokenDigest: string, kind: string): string {
+  const db = new DatabaseSync(join(stateDir, STORE_FILE));
+  try {
+    db.exec("PRAGMA ignore_check_constraints = ON");
+    const changed = db.prepare("UPDATE pdpp_access_tokens SET token_kind = ? WHERE token_hash = ?").run(kind, tokenDigest).changes;
+    if (Number(changed) !== 1) throw new Error("The stopped server's store does not hold exactly one access token with that digest");
+    const row = db.prepare("SELECT token_kind FROM pdpp_access_tokens WHERE token_hash = ?").get(tokenDigest) as
+      | { token_kind: string }
+      | undefined;
+    if (row === undefined) throw new Error("The stored token did not read back");
+    return row.token_kind;
+  } finally {
+    db.close();
+  }
+}
