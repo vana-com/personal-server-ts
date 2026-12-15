@@ -219,6 +219,18 @@ export class AuthorizationSessionStore {
   }
 
   /**
+   * Replace the end date a pending session will issue. Used when the owner
+   * opens a review after the date fixed at `/authorize` has already passed:
+   * the review then shows, and the approval then issues, a fresh date.
+   */
+  setGrantExpiry(sessionId: string, grantExpiresAt: string | undefined): void {
+    const session = this.sessions.get(sessionId);
+    if (!session) return;
+    if (grantExpiresAt) session.grant_expires_at = grantExpiresAt;
+    else delete session.grant_expires_at;
+  }
+
+  /**
    * Retain the owner's reason for denying, beside the denial itself.
    *
    * Kept on the session rather than in the grant store because there is no
@@ -726,6 +738,24 @@ export function approveAuthorization(input: {
       failure: {
         code: "access_denied",
         message: "authorization session is already decided",
+      },
+    };
+  }
+
+  // The end date was fixed when the app asked, and the review may have sat
+  // open past it (a short configured lifetime). Approving would issue access
+  // that has already ended, so this is staleness: the owner re-fetches the
+  // review, which then carries a fresh end date.
+  if (
+    session.grant_expires_at &&
+    Date.parse(session.grant_expires_at) <= now.getTime()
+  ) {
+    return {
+      ok: false,
+      failure: {
+        code: "stale_review",
+        message:
+          "the access period shown on this review has already ended; review again",
       },
     };
   }
