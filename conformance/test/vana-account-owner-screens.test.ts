@@ -7,14 +7,17 @@ import {
   type EndDialog,
   type EndDialogRow,
   type PendingScreen,
+  type SecurityEndingScreen,
   SCREEN,
   compareEndDialog,
+  compareSecurityEndingScreen,
   effectShown,
   instantOf,
   parseErasure,
   readEndDialog,
   readErasureScreen,
   readNoticeScreen,
+  readSecurityEndingScreen,
   readPendingScreen,
   shownAsPending,
 } from "../src/vana-account-owner-screens.ts";
@@ -159,6 +162,62 @@ describe("reading the end-access choice on Account's screen", () => {
     const { "pdpp-grants-end-https://app.example": _gone, ...rest } = table;
     const read = await readEndDialog(fakeScreen(rest), "ynab", { clientId: "https://app.example", grantId: "g1" });
     assert.equal(read.opened, false);
+  });
+});
+
+describe("a security ending on Account's grants screen", () => {
+  const detail = "Client declared compromised";
+  const affected = { grants: [entry("g1", "record")] };
+  const screenRead = (over: Partial<SecurityEndingScreen> = {}): SecurityEndingScreen => ({
+    dialog: dialog({ g1: row("g1", { effect: "Access has already ended. This records your choice." }) }),
+    ending: `Ended for security: ${detail}`,
+    row: true,
+    state: "Ended",
+    ...over,
+  });
+
+  it("accepts a row that gives the operator's text and offers both choices unchosen", () => {
+    assert.deepEqual(compareSecurityEndingScreen(screenRead(), "g1", detail, affected), []);
+  });
+
+  it("reports a grant with no row, no state, no reason, or a reason that is not the operator's text", () => {
+    assert.deepEqual(compareSecurityEndingScreen(screenRead({ row: false }), "g1", detail, affected), ["the screen lists no row for grant g1"]);
+    assert.match(compareSecurityEndingScreen(screenRead({ state: null }), "g1", detail, affected).join(), /no state/u);
+    assert.match(compareSecurityEndingScreen(screenRead({ ending: null }), "g1", detail, affected).join(), /no reason for the ending/u);
+    assert.match(compareSecurityEndingScreen(screenRead({ ending: "Ended" }), "g1", detail, affected).join(), /does not give the operator's text/u);
+  });
+
+  it("reports a choice that is not offered, or that opens already chosen", () => {
+    const closed: EndDialog = { opened: false, rows: new Map(), text: "" };
+    assert.notDeepEqual(compareSecurityEndingScreen(screenRead({ dialog: closed }), "g1", detail, affected), []);
+    const chosen = dialog({ g1: row("g1", { deleteChecked: true }) });
+    assert.notDeepEqual(compareSecurityEndingScreen(screenRead({ dialog: chosen }), "g1", detail, affected), []);
+  });
+
+  it("reads the row, its state and its reason, and opens the grant's own Choose button", async () => {
+    const table = {
+      "pdpp-grants-source-ynab": "",
+      "pdpp-grants-list-ynab": "",
+      "pdpp-grant-g1": "row",
+      "pdpp-grant-state-g1": "Ended",
+      "pdpp-grant-ending-g1": `Ended for security: ${detail}`,
+      "pdpp-grant-choose-g1": "Choose…",
+      "pdpp-end-grants-list": "",
+      "pdpp-end-grants-dialog": "dialog text",
+      "pdpp-end-grant-g1": "purpose · ongoing access · approved Dec 3, 2026",
+      "pdpp-end-effect-g1": "Access has already ended.",
+      "disposition-keep-g1": false,
+      "disposition-delete-g1": false,
+      "disposition-keep-statements-g1": ["a"],
+      "disposition-delete-statements-g1": ["c"],
+    };
+    const screen = fakeScreen(table, { "pdpp-end-grant-": ["g1"] });
+    const read = await readSecurityEndingScreen(screen, "ynab", "g1");
+    assert.ok(screen.clicks.includes("pdpp-grant-choose-g1"));
+    assert.equal(read.row, true);
+    assert.equal(read.state, "Ended");
+    assert.equal(read.ending, `Ended for security: ${detail}`);
+    assert.equal(read.dialog.opened, true);
   });
 });
 

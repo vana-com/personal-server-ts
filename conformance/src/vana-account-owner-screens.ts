@@ -43,6 +43,8 @@ export const SCREEN = {
     grant: (grantId: string) => `pdpp-end-grant-${grantId}`,
     grantEnd: (grantId: string) => `pdpp-grant-end-${grantId}`,
     grantChoose: (grantId: string) => `pdpp-grant-choose-${grantId}`,
+    grantEnding: (grantId: string) => `pdpp-grant-ending-${grantId}`,
+    grantState: (grantId: string) => `pdpp-grant-state-${grantId}`,
     grantPrefix: "pdpp-end-grant-",
     grantRow: (grantId: string) => `pdpp-grant-${grantId}`,
     history: (source: string) => `pdpp-grants-history-${source}`,
@@ -388,5 +390,58 @@ export async function endDialogOnAccount(baseUrl: string, sourceId: string, open
   return await onAccount(baseUrl, "the end-access choice", "end-access-choice", async (screen) => {
     const read = await readEndDialog(screen, sourceId, open);
     return { value: read, text: read.text };
+  });
+}
+
+// ---- A security ending, as the owner reads it -------------------------------------------------------------------------
+
+/** One security-ended grant on Account's grants screen: its row, the text it gives for the ending, and the choice it offers. */
+export interface SecurityEndingScreen {
+  readonly dialog: EndDialog;
+  /** The text the row gives for the ending (the operator's reason), or null when the row shows none. */
+  readonly ending: string | null;
+  readonly row: boolean;
+  readonly state: string | null;
+}
+
+/** Read one ended grant's row and open the choice from the row's own button, as the owner would. */
+export async function readSecurityEndingScreen(screen: ScreenPage, sourceId: string, grantId: string): Promise<SecurityEndingScreen> {
+  // The choice is opened from the grant's own "Choose": no app is named, so the app's "End access" is not used in its place.
+  const dialog = await readEndDialog(screen, sourceId, { clientId: "", grantId });
+  return {
+    dialog,
+    row: (await screen.count(SCREEN.id.grantRow(grantId))) > 0,
+    state: await screen.text(SCREEN.id.grantState(grantId)),
+    ending: await screen.text(SCREEN.id.grantEnding(grantId)),
+  };
+}
+
+/**
+ * Where the screen differs from what the server holds for a security-ended grant: no row, the operator's reason not shown
+ * on it, or a choice that is not offered with keep and delete both unchosen. `detail` is the text the server keeps for the
+ * ending (`lifecycle.ending.detail`); `affected` is the server's review of the grant (GET /owner/grants/affected).
+ */
+export function compareSecurityEndingScreen(read: SecurityEndingScreen, grantId: string, detail: string, affected: unknown): string[] {
+  const differences: string[] = [];
+  if (!read.row) return [`the screen lists no row for grant ${grantId}`];
+  if (read.state === null) differences.push(`grant ${grantId}: the screen shows no state for the row`);
+  if (read.ending === null) differences.push(`grant ${grantId}: the screen shows no reason for the ending`);
+  else if (!read.ending.includes(detail)) differences.push(`grant ${grantId}: the screen's reason for the ending, ${JSON.stringify(read.ending)}, does not give the operator's text ${JSON.stringify(detail)}`);
+  differences.push(...compareEndDialog(read.dialog, affected, [grantId]));
+  return differences;
+}
+
+/** One security-ended grant as Account's grants screen shows it, with the server's own text for it. */
+export async function securityEndingOnAccount(
+  baseUrl: string,
+  sourceId: string,
+  grantId: string
+): Promise<SecurityEndingScreen> {
+  return await onAccount(baseUrl, "the security ending", "security-ending", async (screen) => {
+    const read = await readSecurityEndingScreen(screen, sourceId, grantId);
+    return {
+      value: read,
+      text: `state: ${read.state ?? "(none)"}\nreason: ${read.ending ?? "(none)"}\nchoice opened: ${read.dialog.opened}\n${read.dialog.text}`,
+    };
   });
 }

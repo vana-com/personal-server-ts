@@ -86,11 +86,6 @@ export const FEATURE_ITEMS = {
     "core-1446: before showing a prospective grantor any subject-specific information or accepting their approval",
     "core-1446: when verification fails",
   ],
-  // Only the security reason ties here. Core 1572 ("The AS ends a grant that the owner did not ask to end") covers any ending
-  // the owner did not ask for, whatever its reason, so 7.15-4 and 7.15-4b are not declarable under this feature: a declaration
-  // that the server never ends a grant for a security reason says nothing about a dropped chain entry or a client's own
-  // token revocation. Those two records are measured, or stay Not run.
-  "security-ending": ["security-ending"],
   "self-contained-jwt": ["core-2018: Self-contained JWTs (e.g., signed JWTs) are allowed as an optimization"],
   "separated-topology": [
     "core-1991: For separated AS/RS deployments",

@@ -38,6 +38,11 @@ describe("vanaOwnerHistory", () => {
       introspection: "https://ps.example/pdpp/v1/introspect",
       erasure: "https://ps.example/pdpp/v1/grants",
       decommission: "https://ps.example/pdpp/v1/owner/decommission",
+      unrequestedEnd: "https://ps.example/pdpp/v1/token/revoke",
+      unrequested: "https://ps.example/pdpp/v1/grants",
+      securityEnd: "https://ps.example/pdpp/security-endings",
+      security: "https://ps.example/pdpp/v1/grants",
+      offer: "https://ps.example/pdpp/v1/owner/grants/affected",
     });
   });
 
@@ -81,10 +86,40 @@ describe("vanaOwnerHistory", () => {
       () => built.securityEnd("grant", "reason"),
       stoppedWith("control:tokens.openOwnerLifecycle.ownerHistory.securityEnd")
     );
-    await assert.rejects(
-      async () => await built.view("security"),
-      stoppedWith("control:tokens.openOwnerLifecycle.ownerHistory.view.security")
-    );
+  });
+
+  it("starts a security ending through the operator route when the server holds the credential", async () => {
+    const sent: { grantId: string; reason: string }[] = [];
+    const reply = { status: 200 } as PdppResponse;
+    const built = history({
+      ...base,
+      securityEnd: async (grantId, reason) => {
+        sent.push({ grantId, reason });
+        return reply;
+      },
+    });
+    assert.equal(await built.securityEnd("grant", "key leaked"), reply);
+    assert.deepEqual(sent, [{ grantId: "grant", reason: "key leaked" }]);
+    assert.equal(built.captures.endpoints.securityEnd, "https://ps.example/pdpp/security-endings");
+    assert.equal(built.captures.endpoints.security, "https://ps.example/pdpp/v1/grants");
+  });
+
+  it("shows the owner the security ending in the grants list and lets Account's screen be checked on that list", async () => {
+    const listing = { status: 200 } as PdppResponse;
+    const asked: string[] = [];
+    const shown: PdppResponse[] = [];
+    const built = history({
+      ...base,
+      ownerGet: async (path) => {
+        asked.push(path);
+        return listing;
+      },
+      securityShown: async (reply) => void shown.push(reply),
+    });
+    assert.equal(await built.view("security"), listing);
+    assert.deepEqual(asked, ["/pdpp/v1/grants"]);
+    assert.deepEqual(shown, [listing]);
+    assert.equal(await history({ ...base, ownerGet: async () => listing }).view("security"), listing);
   });
 });
 
@@ -204,6 +239,23 @@ describe("owner view declarations", () => {
         processingStopsBy: "2026-12-11T00:00:00.000Z",
         exceptions: [{ reported_at: "t", received_at: "t", retained_until: { kind: "date", value: "2027-02-01" } }],
       },
+    ]);
+  });
+
+  it("reads a security ending's reason code and the operator's text beside it", () => {
+    const decoded = decodeOwnerView(declared("/pdpp/v1/grants"), {
+      grants: [
+        {
+          grant_id: "g1",
+          lifecycle: { read_state: "revoked", ending: { reason: "security", detail: "the client's key leaked" } },
+        },
+        { grant_id: "g2", lifecycle: { read_state: "revoked", ending: { reason: "owner" } } },
+      ],
+    });
+    assert.deepEqual(decoded.missing, []);
+    assert.deepEqual(decoded.json.grants, [
+      { grantId: "g1", readState: "revoked", reason: "security", reasonDetail: "the client's key leaked" },
+      { grantId: "g2", readState: "revoked", reason: "owner" },
     ]);
   });
 
@@ -337,9 +389,39 @@ describe("owner ending surface", () => {
     assert.deepEqual(calls, [{ method: "GET", path: "/pdpp/v1/owner/decommission" }]);
     assert.equal(built.captures.endpoints.decommission, "https://ps.example/pdpp/v1/owner/decommission");
     assert.equal(built.captures.endpoints.erasure, "https://ps.example/pdpp/v1/grants");
-    await assert.rejects(
-      async () => await built.view("security"),
-      stoppedWith("control:tokens.openOwnerLifecycle.ownerHistory.view.security")
-    );
+  });
+
+  it("starts a security ending through the operator route when the server holds the credential", async () => {
+    const sent: { grantId: string; reason: string }[] = [];
+    const reply = { status: 200 } as PdppResponse;
+    const built = history({
+      ...base,
+      securityEnd: async (grantId, reason) => {
+        sent.push({ grantId, reason });
+        return reply;
+      },
+    });
+    assert.equal(await built.securityEnd("grant", "key leaked"), reply);
+    assert.deepEqual(sent, [{ grantId: "grant", reason: "key leaked" }]);
+    assert.equal(built.captures.endpoints.securityEnd, "https://ps.example/pdpp/security-endings");
+    assert.equal(built.captures.endpoints.security, "https://ps.example/pdpp/v1/grants");
+  });
+
+  it("shows the owner the security ending in the grants list and lets Account's screen be checked on that list", async () => {
+    const listing = { status: 200 } as PdppResponse;
+    const asked: string[] = [];
+    const shown: PdppResponse[] = [];
+    const built = history({
+      ...base,
+      ownerGet: async (path) => {
+        asked.push(path);
+        return listing;
+      },
+      securityShown: async (reply) => void shown.push(reply),
+    });
+    assert.equal(await built.view("security"), listing);
+    assert.deepEqual(asked, ["/pdpp/v1/grants"]);
+    assert.deepEqual(shown, [listing]);
+    assert.equal(await history({ ...base, ownerGet: async () => listing }).view("security"), listing);
   });
 });
