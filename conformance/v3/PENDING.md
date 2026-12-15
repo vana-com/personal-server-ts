@@ -19,9 +19,10 @@ The items below are written as the contract says but do not work yet. Each names
 5. **Owner on the consent page.** Account's page needs the owner's Account session cookie
    (`vana_account_session`) and signs the approval with the owner's wallet. An actor has one presentation, and the
    owner's is the bearer used on the routes. Closes with plan ability M2.
-6. **Client redirect.** `music_recommendations` and `music_recommendations_other` are registered at boot with the
-   kit's fixed redirect URI. The contract puts redirect URIs on the suite's client peer (`PDPP_PEER_CLIENT_URL`).
-   Closes when the boot registers the peer's redirect URI.
+6. **Client redirect.** Kit side closed: when the run names a client peer (`PDPP_PEER_CLIENT_URL`), the boot registers
+   `<peer>/callback` for `music_recommendations` and `music_recommendations_other` beside the fixed redirect URI. The
+   suite does not start a client peer for a launcher yet (its authorization journey listens on its own port), and the
+   contract names no callback path; `/callback` is the path the suite's journey uses.
 7. **The `narrow` page task** clicks `input[type=checkbox][value='{decision.dropStream}']` after the customize
    button. The selector has not been checked against the Account page.
 8. **Account checkout.** Closed: `launch prepare` installs Account at `ACCOUNT_COMMIT` (`scripts/vana-account.sh
@@ -33,11 +34,14 @@ The items below are written as the contract says but do not work yet. Each names
 
 **Interim, until the suite's trunk step 4.** The trunk sets no `PDPP_ENV_FILE`, judges `up` by its exit, and gives a
 target module only `PDPP_RUN_CONTEXT`. With no `PDPP_ENV_FILE`, `up` returns once both answer and writes the boot's
-`PDPP_VANA_*` values to `$PDPP_VANA_RUN_BRIDGE/<HTTP port>.json`; `src/vana-run-context.ts` reads them and builds the
+`PDPP_VANA_*` values to `$VANA_RUN_BRIDGE/<HTTP port>.json`; `src/vana-run-context.ts` reads them and builds the
 target `run.sh` runs. A run started from this folder:
 
     pdpp-conformance run --product conformance/v3 --out OUT --executor suite \
-      --target conformance/src/vana-run-context.ts --pass-env PDPP_VANA_RUN_BRIDGE --pass-env PDPP_SUITE_CACHE ...
+      --target conformance/src/vana-run-context.ts --pass-env VANA_RUN_BRIDGE ...
+
+The suite passes no runner variable named `PDPP_*`, so an operator's settings for one run (`PDPP_VANA_REF`,
+`PDPP_SUITE_CACHE`, Account's slot, the page folder) go in `$VANA_RUN_BRIDGE/operator.json`, which `launch` reads.
 
 `pushedRequest` sends RFC 9126's form body: the contract gives the flow routes `{authorizationDetailsJson}` but no path
 into it, and Account's form parser reads the source from `authorization_details[0].source.id`. The values go into the

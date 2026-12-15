@@ -19,7 +19,7 @@
 #
 # Interim, until the suite writes the env file (its trunk step 4): a suite that sets no PDPP_ENV_FILE judges `up` by its
 # exit and hands its target module only the run context. Then `up` returns once both answer, and writes what the kit's
-# target module needs (the boot's PDPP_VANA_* values) to $PDPP_VANA_RUN_BRIDGE/<HTTP port>.json, which
+# target module needs (the boot's PDPP_VANA_* values) to $VANA_RUN_BRIDGE/<HTTP port>.json, which
 # src/vana-run-context.ts reads. PDPP_VANA_REF, when set, overrides the product pin for one run, as run.sh does.
 set -euo pipefail
 
@@ -55,6 +55,15 @@ done
 : "${PDPP_STATE_DIR:?the suite sets PDPP_STATE_DIR}"
 # shellcheck disable=SC1091
 . "$KIT/suite.env"
+# Interim: the suite passes no runner variable whose name starts with PDPP_, so an operator's settings for one run
+# (PDPP_VANA_REF, Account's slot, the page folder...) come from $VANA_RUN_BRIDGE/operator.json when it exists.
+if [ -n "${VANA_RUN_BRIDGE:-}" ] && [ -f "$VANA_RUN_BRIDGE/operator.json" ]; then
+  eval "$(python3 -I -c '
+import json, re, shlex, sys
+for name, value in json.load(open(sys.argv[1])).items():
+    if re.fullmatch(r"PDPP_(VANA_[A-Z0-9_]+|SUITE_CACHE)", name) and isinstance(value, str):
+        print("export %s=%s" % (name, shlex.quote(value)))' "$VANA_RUN_BRIDGE/operator.json")"
+fi
 export PDPP_VANA_PS="$REPO" PDPP_VANA_REF="${PDPP_VANA_REF:-$PERSONAL_SERVER_COMMIT}"
 export PDPP_VANA_STATE_DIR="$PDPP_STATE_DIR/server" PDPP_VANA_ACCOUNT_STATE_DIR="$PDPP_STATE_DIR/account"
 export PDPP_VANA_SEED=none
@@ -69,7 +78,7 @@ prepare) "$KIT/scripts/vana-account.sh" install >&2 ;;
 up)
   env_file="${PDPP_ENV_FILE:-}"
   if [ -z "$env_file" ]; then
-    : "${PDPP_VANA_RUN_BRIDGE:?a suite that sets no PDPP_ENV_FILE needs PDPP_VANA_RUN_BRIDGE (pass it with --pass-env)}"
+    : "${VANA_RUN_BRIDGE:?a suite that sets no PDPP_ENV_FILE needs VANA_RUN_BRIDGE (pass it with --pass-env)}"
     env_file="$PDPP_STATE_DIR/env.json"
   fi
   # The configuration the case needs (contract section 4.1), as typed values. The default is {}.
@@ -119,8 +128,8 @@ print(json.dumps({n: os.environ[n] for n in names if os.environ.get(n)}))'
   mv -- "$env_file.tmp" "$env_file"
 
   if [ -z "${PDPP_ENV_FILE:-}" ]; then
-    bridge="$PDPP_VANA_RUN_BRIDGE/$PDPP_VANA_PORT.json"
-    mkdir -p -- "$PDPP_VANA_RUN_BRIDGE"
+    bridge="$VANA_RUN_BRIDGE/$PDPP_VANA_PORT.json"
+    mkdir -p -- "$VANA_RUN_BRIDGE"
     (
       eval "$target_env"
       eval "$account_env"

@@ -684,6 +684,9 @@ const CLIENT_ID = "$CLIENT_ID";
 const OTHER_CLIENT_ID = "$OTHER_CLIENT_ID";
 const REDIRECT = "$REDIRECT_URI";
 const OTHER_REDIRECT = "$OTHER_REDIRECT_URI";
+// The suite's client peer (adapter contract /3 section 4.1), when the run starts one: the two kit clients accept its
+// callback as well, so the suite's own client can complete an authorization against them.
+const PEER_REDIRECTS = process.env.PDPP_PEER_CLIENT_URL ? [new URL("/callback", process.env.PDPP_PEER_CLIENT_URL).href] : [];
 const EXPIRY_CLIENT_ID = "$EXPIRY_CLIENT_ID";
 const EXPIRY_GRANT_LIFETIME_SECONDS = $EXPIRY_GRANT_LIFETIME_SECONDS;
 const LIFECYCLE_EXPIRY_CLIENT_ID = "$LIFECYCLE_EXPIRY_CLIENT_ID";
@@ -1168,7 +1171,7 @@ const config = ServerConfigSchema.parse({
       // client below, for the reason recorded there.
       ...(HOSTED_APPS
         ? [
-            { clientId: CLIENT_ID, redirectUris: [REDIRECT], grantLifetimeSeconds: MAIN_GRANT_LIFETIME_SECONDS },
+            { clientId: CLIENT_ID, redirectUris: [REDIRECT, ...PEER_REDIRECTS], grantLifetimeSeconds: MAIN_GRANT_LIFETIME_SECONDS },
             { clientId: EXPIRY_CLIENT_ID, redirectUris: [REDIRECT], grantLifetimeSeconds: EXPIRY_GRANT_LIFETIME_SECONDS },
             {
               clientId: LIFECYCLE_EXPIRY_CLIENT_ID,
@@ -1177,8 +1180,8 @@ const config = ServerConfigSchema.parse({
             },
           ]
         : [
-            { clientId: CLIENT_ID, redirectUris: [REDIRECT], grantLifetimeSeconds: MAIN_GRANT_LIFETIME_SECONDS },
-            { clientId: OTHER_CLIENT_ID, redirectUris: [REDIRECT, OTHER_REDIRECT], grantLifetimeSeconds: MAIN_GRANT_LIFETIME_SECONDS },
+            { clientId: CLIENT_ID, redirectUris: [REDIRECT, ...PEER_REDIRECTS], grantLifetimeSeconds: MAIN_GRANT_LIFETIME_SECONDS },
+            { clientId: OTHER_CLIENT_ID, redirectUris: [REDIRECT, OTHER_REDIRECT, ...PEER_REDIRECTS], grantLifetimeSeconds: MAIN_GRANT_LIFETIME_SECONDS },
             {
               clientId: EXPIRY_CLIENT_ID,
               redirectUris: [REDIRECT],
