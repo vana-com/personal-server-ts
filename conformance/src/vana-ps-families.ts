@@ -55,6 +55,7 @@ import { accountGrant } from "./vana-account-grant.ts";
 import { inAccountEntry } from "./vana-account-routes.ts";
 import { openVanaOwnerLifecycle } from "./vana-ps-lifecycle.ts";
 import { LIFECYCLE_EXPIRY_CLIENT_ID } from "./vana-ps-lifecycle-reads.ts";
+import { narrowThroughAccount } from "./vana-account-owner-controls.ts";
 import { affectedReader, endThroughAccount } from "./vana-account-end-on-screen.ts";
 import { type OwnerActionWhy, recordOwnerAction, viaServerRoute, WHY } from "./vana-owner-action-path.ts";
 import { vanaErasureConfirmation, vanaNarrowing, vanaOwnerReceiptView, type OwnerEndingRoutes } from "./vana-ps-owner-ending.ts";
@@ -1896,6 +1897,28 @@ function ownerEndingRoutes(config: VanaFamilyConfig, http: Fetch, sessions: Sess
   return {
     baseUrl: config.baseUrl,
     end: (grantId, disposition, servedBy) => endGrant(config, http, sessions, grantId, disposition, servedBy),
+    narrow: async (grantId, disposition, servedBy) => {
+      const serving = servedBy ?? runSources(config, sessions)[0];
+      const asOwner = async (path: string) => {
+        const reply = await http(`${config.baseUrl}${path}`, { headers: { authorization: `Bearer ${await ownerBearer(config, http, serving)}` } });
+        return { status: reply.status, json: await reply.json().catch(() => undefined) };
+      };
+      const pressed = await narrowThroughAccount(
+        { baseUrl: config.baseUrl, sourceId: serving ?? config.sourceId, affected: affectedReader(asOwner), timed: () => false },
+        grantId,
+        disposition,
+        "vana-ps-families.narrowFinish"
+      );
+      // Nothing was sent: the grant's ending on its route (a ledger line of its own) follows.
+      if ("route" in pressed) return false;
+      // The route's own answer is a revoked grant; a screen that shows the ending pending or partly saved is not that.
+      if (pressed.screen.outcome === "complete") return true;
+      throw new ProductAnswer("revokeGrant", {
+        status: pressed.screen.status,
+        body: undefined,
+        request: { method: "POST", url: "Account's reduce-access choice (pdpp-end-grants-confirm)" },
+      });
+    },
     http,
     ownerFor: (sourceId) => ownerBearer(config, http, sourceId),
     sources: () => runSources(config, sessions),

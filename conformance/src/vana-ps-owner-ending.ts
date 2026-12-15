@@ -13,7 +13,8 @@
 // and which source the screen is read for, and for the statements the signed readings are bound to.
 
 import { ProductAnswer, stop } from "@pdpp/conformance-suite";
-import { compareEndDialog, endDialogOnAccount, erasureOnAccount, instantOf } from "./vana-account-owner-screens.ts";
+import { compareNarrowing, narrowingOnAccount } from "./vana-account-owner-controls.ts";
+import { erasureOnAccount, instantOf } from "./vana-account-owner-screens.ts";
 import { inAccountEntry } from "./vana-account-routes.ts";
 
 type Json = Record<string, unknown>;
@@ -26,6 +27,8 @@ const strings = (value: unknown): string[] =>
 export interface OwnerEndingRoutes {
   readonly baseUrl: string;
   readonly end: (grantId: string, disposition: "keep" | "delete", servedBy?: string) => Promise<void>;
+  /** Narrow the grant on Account's screen; false (nothing sent) when no Account screen is in front of the server. */
+  readonly narrow?: (grantId: string, disposition: "keep" | "delete", servedBy?: string) => Promise<boolean>;
   readonly http: typeof fetch;
   /** The owner's bearer for one source; the server scopes an owner token to one source. */
   readonly ownerFor: (sourceId: string) => Promise<string>;
@@ -79,9 +82,9 @@ export function vanaNarrowing(routes: OwnerEndingRoutes) {
     }
     const onScreen = inAccountEntry() ? await narrowingOnScreen(routes, answer, grantId) : undefined;
     return {
-      // On Account's screen, an option the owner is not shown has no statement: the review then does not offer it.
-      keep: onScreen && !onScreen.keep ? "" : keep,
-      delete: onScreen && !onScreen.delete ? "" : remove,
+      // On Account's screen the statements are the ones the screen states (checked against the server's above).
+      keep: onScreen ? onScreen.keep : keep,
+      delete: onScreen ? onScreen.delete : remove,
       // The read state this view states for the grant (the server's `read_state`), so the case need not observe it twice.
       readState: typeof entry.read_state === "string" ? entry.read_state : null,
       // What the owner is shown is what is checked on the screen; the server's own `preselected` is not the owner's view.
@@ -91,39 +94,34 @@ export function vanaNarrowing(routes: OwnerEndingRoutes) {
           ? entry.preselected
           : null) as "keep" | "delete" | null,
       // The ending uses the token of the source whose owner route served this grant's review (a 200 on this read).
-      finish: (disposition: "keep" | "delete") => routes.end(grantId, disposition, answer.source),
+      finish: async (disposition: "keep" | "delete") => {
+        // Account entry: the owner presses "End and ask for less" the dialog just read, when the screen has it.
+        if (onScreen && routes.narrow && (await routes.narrow(grantId, disposition, answer.source))) return;
+        await routes.end(grantId, disposition, answer.source);
+      },
     };
   };
 }
 
 /**
- * Account's end-access choice for the app the grant belongs to: which options the owner is shown for the grant and
- * which, if any, is already chosen. A screen that differs from the server's review of that ending in anything else (the
- * grants, the effect, the statements' numbers) ends the case as "not run" naming the difference.
+ * Account's "End and ask for less" for the grant: the two steps the owner is shown, read as text. The keep and delete
+ * statements are what the screen states (the readings of the narrowing sentences are made from them, not from the server's
+ * reply); the screen is also compared, word for word, with the server's own narrowing review of the same grant, and a
+ * screen that differs, or has no such control, ends the case naming the difference.
  */
 async function narrowingOnScreen(
   routes: OwnerEndingRoutes,
   answer: { readonly body: unknown; readonly source: string },
   grantId: string
-): Promise<{ keep: boolean; delete: boolean; preselected: "keep" | "delete" | null }> {
-  // Which app the grant belongs to: the owner's grant list names it. The screen's "End access" is the app's.
-  const listing = await ownerRead(routes, "/pdpp/v1/grants", "ownerReview", answer.source);
-  const row = object((Array.isArray(object(listing.body).grants) ? (object(listing.body).grants as unknown[]) : []).find((grant) => object(grant).grant_id === grantId));
-  const clientId = typeof row.client_id === "string" ? row.client_id : undefined;
-  if (clientId === undefined) throw stop.fixture("owner-narrowing-review", `The owner's grant list names no app for grant ${grantId}, so Account's "End access" for it cannot be opened.`);
-  const dialog = await endDialogOnAccount(routes.baseUrl, answer.source, { clientId, grantId });
-  const row2 = dialog.rows.get(grantId);
-  if (!dialog.opened || !row2) return { keep: false, delete: false, preselected: null };
-  // Account offers no "narrowing"; its interactive ending is the app's "End access", which the server reviews as
-  // `disconnect_client`. The screen is compared with that review (the narrowing review states one more delete statement).
-  const query = new URLSearchParams({ action: "disconnect_client", client_id: clientId });
-  const served = await ownerRead(routes, `/pdpp/v1/owner/grants/affected?${query.toString()}`, "ownerReview", answer.source);
-  const found = compareEndDialog(dialog, served.body, [grantId], false);
-  if (found.length > 0) throw stop.control("account-screen.end-access", `Account's end-access choice differs from the server's review for grant ${grantId}: ${found.join("; ")}`);
+): Promise<{ keep: string; delete: string; preselected: "keep" | "delete" | null }> {
+  const shown = await narrowingOnAccount(routes.baseUrl, answer.source, grantId);
+  if (!shown.opened || !shown.row) throw stop.control("account-screen.narrowing", `Account's grants screen shows no "End and ask for less" for grant ${grantId}`);
+  const found = compareNarrowing(shown, answer.body, grantId);
+  if (found.length > 0) throw stop.control("account-screen.narrowing", `Account's reduce-access choice differs from the server's narrowing review for grant ${grantId}: ${found.join("; ")}`);
   return {
-    keep: row2.keepChecked !== null && (row2.keepLines?.length ?? 0) > 0,
-    delete: row2.deleteChecked !== null && (row2.deleteLines?.length ?? 0) > 0,
-    preselected: row2.keepChecked ? "keep" : row2.deleteChecked ? "delete" : null,
+    keep: (shown.row.keepLines ?? []).join("\n"),
+    delete: (shown.row.deleteLines ?? []).join("\n"),
+    preselected: shown.row.keepChecked ? "keep" : shown.row.deleteChecked ? "delete" : null,
   };
 }
 

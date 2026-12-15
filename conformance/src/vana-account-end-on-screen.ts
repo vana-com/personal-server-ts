@@ -57,10 +57,17 @@ export interface AffectedGrant {
   readonly effect: string;
   /** The choice the server has locked for the grant, if any. */
   readonly locked: "keep" | "delete" | null;
+  /** The statements the review gives for deleting, in the server's order. */
+  readonly deleteStatements?: readonly string[];
 }
 
 /** An owner's review of an ending, as the kit reads it from the server: null when the server did not list it (not a 200). */
 export type AffectedReader = (query: Readonly<Record<string, string | readonly string[]>>) => Promise<readonly AffectedGrant[] | null>;
+
+const statementsOf = (grant: Json): string[] => {
+  const statements = object(object(grant.options).delete).statements;
+  return Array.isArray(statements) ? statements.filter((line): line is string => typeof line === "string" && line.trim() !== "") : [];
+};
 
 export function affectedGrantsOf(body: unknown): AffectedGrant[] {
   return list(object(body).grants).map((grant) => {
@@ -71,6 +78,7 @@ export function affectedGrantsOf(body: unknown): AffectedGrant[] {
       sourceId: typeof grant.source_id === "string" ? grant.source_id : "",
       effect: String(grant.effect),
       locked: locked === "keep" || locked === "delete" ? locked : null,
+      deleteStatements: statementsOf(grant),
     };
   });
 }
@@ -253,6 +261,15 @@ export async function pressEnding(screen: ScreenPage, sourceId: string, plan: Ex
   if ((await screen.attr(ENDING_SCREEN.confirm, "disabled")) !== null) {
     throw stop.control("account-screen.end-access", "Account's end-access choice kept its confirm control disabled with a choice made for every grant");
   }
+  return await confirmAndRead(screen);
+}
+
+/**
+ * Press the open dialog's confirm control and read the state the screen then shows: the outcome, the dialog's text
+ * before and after, and the request the page sent to Account with Account's answer. A refusal, an unconfirmed answer or no
+ * answer in time is a finding naming what the screen showed; it never falls back to the route.
+ */
+export async function confirmAndRead(screen: ScreenPage, path: string = ACCOUNT_ENDING_PATH): Promise<ScreenEnding> {
   const before = (await screen.text(SCREEN.id.dialog)) ?? "";
   await screen.click(ENDING_SCREEN.confirm);
   const deadline = Date.now() + ENDING_SCREEN.answerMs;
@@ -271,9 +288,9 @@ export async function pressEnding(screen: ScreenPage, sourceId: string, plan: Ex
   const text = `Before confirm:\n${before}\nAfter confirm:\n${after}`;
   if (outcome === undefined) throw stop.control("account-screen.end-access", "Account's end-access choice showed no outcome after confirm was pressed");
   if (outcome === "refused" || outcome === "unconfirmed") {
-    throw stop.control("account-screen.end-access", `Account's end-access choice showed "${outcome}" after confirm was pressed with a choice for every grant: ${after}`);
+    throw stop.control("account-screen.end-access", `Account's end-access choice showed "${outcome}" after confirm was pressed with a choice made: ${after}`);
   }
-  const sent = (await screen.observed?.(ACCOUNT_ENDING_PATH)) ?? null;
+  const sent = (await screen.observed?.(path)) ?? null;
   return { outcome, status: STATUS[outcome], acknowledged: outcome === "complete", text, sent };
 }
 

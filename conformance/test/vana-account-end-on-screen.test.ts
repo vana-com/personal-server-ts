@@ -88,8 +88,8 @@ it("an ending asked for a whole app lists every grant and needs a choice for eac
 
 it("affectedGrantsOf reads the review's grants", () => {
   assert.deepEqual(affectedGrantsOf({ grants: [{ grant_id: "g", client_id: "c", source_id: "src", effect: "end", disposition_locked: "delete" }, { grant_id: "h", client_id: "c", effect: "record" }] }), [
-    { grantId: "g", clientId: "c", sourceId: "src", effect: "end", locked: "delete" },
-    { grantId: "h", clientId: "c", sourceId: "", effect: "record", locked: null },
+    { grantId: "g", clientId: "c", sourceId: "src", effect: "end", locked: "delete", deleteStatements: [] },
+    { grantId: "h", clientId: "c", sourceId: "", effect: "record", locked: null, deleteStatements: [] },
   ]);
 });
 
