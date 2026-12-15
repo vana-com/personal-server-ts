@@ -290,11 +290,6 @@
     "comment": "Interactive owner ending review"
   },
   {
-    "test": "family:7.15-9b/owner-ending-requires-per-grant-choices",
-    "expected-result": "not-run",
-    "comment": "Owner action, disclosure and stored instruction readback on the target"
-  },
-  {
     "test": "family:7.18-29/token-family-owner-erasure-confirmation",
     "expected-result": "not-run",
     "comment": "Owner-facing erasure confirmation capture"
