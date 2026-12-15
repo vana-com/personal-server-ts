@@ -276,6 +276,15 @@ describe.each(backends)(
         );
       });
 
+      it("a record that does not exist answers 404 even with the budget spent, and spends none", async () => {
+        const { request } = setup();
+        expect((await request("client-a", `${LIST}/missing`)).status).toBe(404);
+        // The 404 spent nothing, so the one read of the budget is still there.
+        expect((await request("client-a", `${LIST}/media_1`)).status).toBe(200);
+        expect((await request("client-a", `${LIST}/media_1`)).status).toBe(429);
+        expect((await request("client-a", `${LIST}/missing`)).status).toBe(404);
+      });
+
       it("a blob request without instance_id answers 400 and spends none", async () => {
         const { request, blobPath } = setup();
         const noInstance = blobPath.split("?")[0]!;
