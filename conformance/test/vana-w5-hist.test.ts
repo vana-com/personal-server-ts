@@ -38,6 +38,10 @@ describe("vanaOwnerHistory", () => {
       introspection: "https://ps.example/pdpp/v1/introspect",
       erasure: "https://ps.example/pdpp/v1/grants",
       decommission: "https://ps.example/pdpp/v1/owner/decommission",
+      // The client revoking its own credential, the owner's list of grants it left, and the affected set that offers the disposition.
+      unrequestedEnd: "https://ps.example/pdpp/v1/token/revoke",
+      unrequested: "https://ps.example/pdpp/v1/grants",
+      offer: "https://ps.example/pdpp/v1/owner/grants/affected",
     });
   });
 
