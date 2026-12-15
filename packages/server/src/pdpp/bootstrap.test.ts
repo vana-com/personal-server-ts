@@ -1458,13 +1458,14 @@ describe("deployment default grant lifetime", () => {
 
   it("an approval that would issue access already ended is refused, and the owner's next review carries a fresh end date", async () => {
     await seedScope("spotify.top_artists");
-    // One second: the end date is fixed when the app asks, so it passes
-    // while the owner has the review open.
-    ctx = await bootConfig(1);
+    // Two seconds: the end date is fixed when the app asks, so it passes
+    // while the owner has the review open. (Under about a second the fresh
+    // review would itself be too short to approve.)
+    ctx = await bootConfig(2);
     const token = await ownerToken();
     const sessionId = await open(LISTED_CLIENT, token);
     const shown = await review(sessionId, token);
-    await new Promise((resolve) => setTimeout(resolve, 1_200));
+    await new Promise((resolve) => setTimeout(resolve, 2_200));
 
     const dead = await decide(sessionId, token, shown.review_digest);
     expect(dead.status).toBe(409);
