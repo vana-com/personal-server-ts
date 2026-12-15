@@ -74,7 +74,10 @@ tokens keep their own 15-minute lifetime). The default is `3600` (one hour).
 Use a whole number from `60` through `86400` seconds. Each access token
 still expires no later than its grant. Set an individual client's
 `pdpp.clients[].grantLifetimeSeconds` separately to configure that grant
-deadline. Changes take effect after the server restarts and do not extend
+deadline. Grants approved from now on end `pdpp.defaultGrantLifetimeSeconds`
+after approval (default `15552000`, 180 days) for every client without its own
+`grantLifetimeSeconds`; set it to `null` for no expiry. Grants already stored
+keep the expiry they were issued with. Changes take effect after the server restarts and do not extend
 previously issued tokens.
 
 ### Server Registration
