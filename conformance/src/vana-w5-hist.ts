@@ -28,6 +28,7 @@ import type {
   PdppResponse,
 } from "@pdpp/conformance-suite";
 import { requestCore, stop } from "@pdpp/conformance-suite";
+import { viaServerRoute, WHY } from "./vana-owner-action-path.ts";
 
 const ROUTES =
   "The server shows the owner this at GET /pdpp/v1/grants (packages/core/src/pdpp-http/pdpp-auth.ts:2089, ErasureOwnerView in packages/core/src/pdpp/lifecycle.ts:179) in the product's own wire shape (snake_case grant_id, lifecycle.erasure.stages); the suite reads only its own projection from the exact reply of a configured route, and the kit may not rebuild one reply from another.";
@@ -161,11 +162,15 @@ function ownerEndingSurface(config: VanaOwnerHistoryConfig) {
     return config.ownerGet(`${AFFECTED_PATH}?${query.toString()}`);
   };
   const submit = (scope: OwnerEndingScope, choices: Readonly<Record<string, LifecycleDisposition>>) =>
-    config.ownerPost(
-      END_PATH,
-      "clientId" in scope
-        ? { action: "disconnect_client", client_id: scope.clientId, dispositions: choices }
-        : { action: "revoke", grant_ids: [scope.grantId], dispositions: choices }
+    viaServerRoute(
+      { action: "clientId" in scope ? "end-app" : "end-grant", route: `POST ${END_PATH}`, site: "vana-w5-hist.ownerEndingSurface.submit", why: WHY.notConverted },
+      () =>
+        config.ownerPost(
+          END_PATH,
+          "clientId" in scope
+            ? { action: "disconnect_client", client_id: scope.clientId, dispositions: choices }
+            : { action: "revoke", grant_ids: [scope.grantId], dispositions: choices }
+        )
     );
   return {
     endpoint: `${config.baseUrl}${AFFECTED_PATH}`,

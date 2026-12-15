@@ -55,6 +55,7 @@ import { accountGrant } from "./vana-account-grant.ts";
 import { inAccountEntry } from "./vana-account-routes.ts";
 import { openVanaOwnerLifecycle } from "./vana-ps-lifecycle.ts";
 import { LIFECYCLE_EXPIRY_CLIENT_ID } from "./vana-ps-lifecycle-reads.ts";
+import { recordOwnerAction, viaServerRoute, WHY } from "./vana-owner-action-path.ts";
 import { vanaErasureConfirmation, vanaNarrowing, vanaOwnerReceiptView, type OwnerEndingRoutes } from "./vana-ps-owner-ending.ts";
 import type { DisposableResources } from "./vana-wrva.ts";
 import { vanaResources } from "./vana-ps-resources.ts";
@@ -1903,11 +1904,15 @@ async function disableLifecycleToken(config: VanaFamilyConfig, http: Fetch, sess
   }
   const owner = await ownerBearer(config, http);
   const url = `${config.baseUrl}/pdpp/v1/owner/lifecycle/disable-tokens`;
-  const response = await http(url, {
-    method: "POST",
-    headers: { authorization: `Bearer ${owner}`, "content-type": "application/json" },
-    body: JSON.stringify({ client_id: inspection.client_id, grant_ids: [inspection.grant_id] }),
-  });
+  const response = await viaServerRoute(
+    { action: "operator", route: "POST /pdpp/v1/owner/lifecycle/disable-tokens", site: "vana-ps-families.disableLifecycleToken", grants: 1, why: WHY.operator },
+    () =>
+      http(url, {
+        method: "POST",
+        headers: { authorization: `Bearer ${owner}`, "content-type": "application/json" },
+        body: JSON.stringify({ client_id: inspection.client_id, grant_ids: [inspection.grant_id] }),
+      })
+  );
   if (!response.ok) {
     throw new ProductAnswer("disableLifecycleToken", {
       status: response.status,
@@ -1941,11 +1946,15 @@ async function endGrants(
       ? undefined
       : await ownerSourceServing(config.baseUrl, http, first, known, (id) => ownerBearer(config, http, id));
   const owner = await ownerBearer(config, http, serving);
-  const response = await http(`${config.baseUrl}/pdpp/v1/owner/grants/end`, {
-    method: "POST",
-    headers: { authorization: `Bearer ${owner}`, "content-type": "application/json" },
-    body: JSON.stringify({ action: "revoke", grant_ids: grantIds, disposition }),
-  });
+  const response = await viaServerRoute(
+    { action: grantIds.length === 1 ? "end-grant" : "end-grants", route: "POST /pdpp/v1/owner/grants/end", site: "vana-ps-families.endGrants", grants: grantIds.length, why: WHY.notConverted },
+    () =>
+      http(`${config.baseUrl}/pdpp/v1/owner/grants/end`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${owner}`, "content-type": "application/json" },
+        body: JSON.stringify({ action: "revoke", grant_ids: grantIds, disposition }),
+      })
+  );
   return { status: response.status, body: await response.json().catch(() => undefined) };
 }
 
@@ -1963,6 +1972,7 @@ async function endGrant(
   // A review the owner route already served for this grant names the source; otherwise the product answers a grant
   // outside a token's source 404, so the source is found with a read first (vana-fan-f34.ts).
   const serving = servedBy ?? (await ownerSourceServing(config.baseUrl, http, grantId, known, (id) => ownerBearer(config, http, id)));
+  recordOwnerAction({ action: "end-grant", path: "server-route", route: "POST /pdpp/v1/revoke", site: "vana-ps-families.endGrant", grants: 1, why: WHY.notConverted });
   for (const sourceId of serving === undefined ? known : [serving]) {
     // biome-ignore lint/performance/noAwaitInLoops: the next source is tried only when this one's token is refused
     const owner = await ownerBearer(config, http, sourceId);
