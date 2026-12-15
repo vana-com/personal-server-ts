@@ -114,6 +114,17 @@ describe("PDPP lookup trace (boot flag PDPP_LOOKUP_TRACE=1)", () => {
     expect((await read(app, "x", `Bearer ${OPERATOR}`)).status).toBe(404);
   });
 
+  it("traces only the PDPP routes: another route carries no request id", async () => {
+    const app = makeApp(true);
+    const other = await app.request("/health");
+    expect(other.status).toBe(200);
+    expect(other.headers.get("x-pdpp-request-id")).toBeNull();
+    const pdpp = await app.request("/v1/streams", {
+      headers: { Authorization: "Bearer owner-tok" },
+    });
+    expect(pdpp.headers.get("x-pdpp-request-id")).not.toBeNull();
+  });
+
   it("tracing changes no answer: the same requests get the same status, body and headers, plus the request id", async () => {
     const requests: Array<[string, Record<string, string>]> = [
       ["/v1/streams", { Authorization: "Bearer owner-tok" }],
