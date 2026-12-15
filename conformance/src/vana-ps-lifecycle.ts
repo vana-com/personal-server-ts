@@ -1324,7 +1324,7 @@ function fixtureFor(
         };
       }
       const result = await viaServerRoute(
-        { action: "erase", route: "POST /pdpp/v1/owner/grants/erasure", site: `vana-ps-lifecycle.ownerErase(${timing})`, grants: 1, why: pressed.route, ...(pressed.grantState !== undefined && { grantState: pressed.grantState }) },
+        { action: "erase", route: "POST /pdpp/v1/owner/grants/erasure", site: `vana-ps-lifecycle.ownerErase(${timing})`, grants: 1, why: pressed.route, ...(pressed.grantState !== undefined && { grantState: pressed.grantState }), ...(pressed.state !== undefined && { state: pressed.state }) },
         () => ownerPost("/pdpp/v1/owner/grants/erasure", { grant_id: grantId, advance: timing === "at-end" })
       );
       const acknowledged = result.status === 200 && object(object(result.json).result).complete === true;

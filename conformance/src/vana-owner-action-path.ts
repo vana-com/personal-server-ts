@@ -69,6 +69,8 @@ export const WHY = {
   noPage: "no-account-page-in-front-of-this-server",
   /** The server's grant list did not answer, so when the grant ends is unknown and the screen's window cannot be judged. */
   expiryUnknown: "grant-expiry-unknown-server-grant-list-unanswered",
+  /** Account, as built, does not offer this control on the screen for the state the grant is in (the ledger line's `state` names it). */
+  notOffered: "account-does-not-offer-this-on-screen-for-the-grants-state",
   /** The kit has not converted this action yet. */
   notConverted: "kit-has-not-converted-this",
 } as const;
@@ -89,6 +91,8 @@ export interface OwnerActionEntry {
   readonly grantState?: "active" | "ended" | "unlisted";
   /** How long the owner action took in the case, in milliseconds, for a screen ending (what a timed case has to wait for). */
   readonly ms?: number;
+  /** For an action kept on its route because the page does not offer the control: what the page showed for the grant. */
+  readonly state?: string;
   /** For a screen action: how many requests the page started that match the press (more than one is recorded, not judged). */
   readonly requests?: number;
   /** A screen attempt that did not complete: what stopped it (a refused or unconfirmed ending, a missing control, a page the kit could not read). */

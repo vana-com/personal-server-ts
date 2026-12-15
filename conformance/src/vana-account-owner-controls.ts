@@ -93,6 +93,25 @@ async function onlyThisGrant(screen: ScreenPage, grantId: string, what: string):
   }
 }
 
+/**
+ * What the grants screen shows for a grant's row when the control the kit looked for is not there: the facts of the row that
+ * decide which actions Account offers (an ending or choice still pending, a deletion request or election already on record,
+ * the keep-or-delete choice still offered, the grant still active), named in words. Read from the page, never from the server.
+ */
+export async function rowStateOf(screen: ScreenPage, grantId: string): Promise<string> {
+  const shown = async (id: string) => (screen.visible ? await screen.visible(id) : (await screen.count(id)) > 0);
+  if (!(await shown(SCREEN.id.grantRow(grantId)))) return "the grant's row is not on the screen";
+  const facts: string[] = [];
+  if (await shown(SCREEN.id.pendingMark(grantId))) facts.push("its ending or choice is pending, and a pending row offers no action");
+  const row = (await screen.text(SCREEN.id.grantRow(grantId))) ?? "";
+  // Account writes a recorded request in the row's own words too ("Deletion request: ..."), not only in its own block.
+  if ((await shown(SCREEN.id.erasure(grantId))) || /Deletion request:/u.test(row)) facts.push("a deletion request or election is already on record");
+  if (await shown(SCREEN.id.grantChoose(grantId))) facts.push("the keep-or-delete choice for the held data is still offered");
+  if (await shown(SCREEN.id.grantEnd(grantId))) facts.push("the grant is still active");
+  if (facts.length > 0) return facts.join("; ");
+  return `the row shows no further action: ${row.replace(/\s+/gu, " ").slice(0, 160)}`;
+}
+
 /** Open "End and ask for less" for a grant, read both steps, and cancel. */
 export async function readNarrowing(screen: ScreenPage, sourceId: string, grantId: string): Promise<NarrowingScreen> {
   if (!(await openFrom(screen, sourceId, CONTROL.id.narrow(grantId), CONTROL.mode.narrow))) return closed();
@@ -181,7 +200,7 @@ export async function pressErasure(screen: ScreenPage, sourceId: string, grantId
 export type ControlDeps = EndingDeps;
 
 /** The screen result of a control, or why the case's action stays on its route. */
-export type ControlResult = { readonly screen: ScreenEnding } | { readonly route: OwnerActionWhy };
+export type ControlResult = { readonly screen: ScreenEnding } | { readonly route: OwnerActionWhy; readonly state?: string };
 
 const sourceOf = (grant: AffectedGrant | undefined, deps: ControlDeps) => grant?.sourceId || deps.sourceId;
 
@@ -201,18 +220,19 @@ export async function narrowThroughAccount(deps: ControlDeps, grantId: string, d
   const unsure = deps.endsSoon ? await deps.endsSoon([grantId]) : null;
   if (unsure !== null) return { route: unsure };
   const startedAt = Date.now();
-  let done: { pressed: ScreenEnding | null };
+  let done: { pressed: ScreenEnding | null; state?: string };
   try {
-    done = await page.readScreen("/apps", async (screen) => ({ pressed: await pressNarrowing(screen, sourceOf(grant, deps), grantId, disposition, deps.timed) }), "narrowing-pressed");
+    done = await page.readScreen("/apps", async (screen) => {
+      const pressed = await pressNarrowing(screen, sourceOf(grant, deps), grantId, disposition, deps.timed);
+      return pressed === null ? { pressed, state: await rowStateOf(screen, grantId) } : { pressed };
+    }, "narrowing-pressed");
   } catch (error) {
     if (error instanceof RouteInstead) return { route: error.why };
     recordOwnerAction({ action: "narrow", path: "screen", route: ENDING_SCREEN.confirm, site, grants: 1, ms: Date.now() - startedAt, failed: failureOf(error) });
     throw error;
   }
-  if (done.pressed === null) {
-    recordOwnerAction({ action: "narrow", path: "screen", route: ENDING_SCREEN.confirm, site, grants: 1, ms: Date.now() - startedAt, failed: `Account's grants screen shows no ${CONTROL.id.narrow(grantId)}` });
-    return { route: WHY.noControl };
-  }
+  // The page does not offer the control: nothing was tried, so this is a route with its reason, not a failed press.
+  if (done.pressed === null) return { route: WHY.notOffered, ...(done.state !== undefined && { state: done.state }) };
   recordOwnerAction({ action: "narrow", path: "screen", route: ENDING_SCREEN.confirm, site, grants: 1, ms: Date.now() - startedAt, ...(done.pressed.sent?.matching !== undefined && { requests: done.pressed.sent.matching }) });
   recordProductExchange({
     method: "POST",
@@ -247,18 +267,20 @@ export async function eraseThroughAccount(deps: ControlDeps, grantId: string, ti
   if (unsure !== null) return { route: unsure, grantState };
   const statements = grant.deleteStatements ?? [];
   const startedAt = Date.now();
-  let done: { pressed: ScreenEnding | null };
+  let done: { pressed: ScreenEnding | null; state?: string };
   try {
-    done = await page.readScreen("/apps", async (screen) => ({ pressed: await pressErasure(screen, sourceOf(grant, deps), grantId, control, statements, deps.timed) }), control === "erase" ? "erasure-pressed" : "advance-pressed");
+    done = await page.readScreen("/apps", async (screen) => {
+      const pressed = await pressErasure(screen, sourceOf(grant, deps), grantId, control, statements, deps.timed);
+      return pressed === null ? { pressed, state: await rowStateOf(screen, grantId) } : { pressed };
+    }, control === "erase" ? "erasure-pressed" : "advance-pressed");
   } catch (error) {
     if (error instanceof RouteInstead) return { route: error.why, grantState };
     recordOwnerAction({ action: "erase", path: "screen", route: ENDING_SCREEN.confirm, site, grants: 1, grantState, ms: Date.now() - startedAt, failed: failureOf(error) });
     throw error;
   }
-  if (done.pressed === null) {
-    recordOwnerAction({ action: "erase", path: "screen", route: ENDING_SCREEN.confirm, site, grants: 1, grantState, ms: Date.now() - startedAt, failed: `Account's grants screen shows no ${control === "erase" ? CONTROL.id.erase(grantId) : CONTROL.id.advance(grantId)}` });
-    return { route: WHY.noControl, grantState };
-  }
+  // The page, as built, does not offer the control for the state the grant is in: nothing was tried, so this is a route with the
+  // state named, not a failed press.
+  if (done.pressed === null) return { route: WHY.notOffered, grantState, ...(done.state !== undefined && { state: done.state }) };
   recordOwnerAction({ action: "erase", path: "screen", route: ENDING_SCREEN.confirm, site, grants: 1, grantState, ms: Date.now() - startedAt, ...(done.pressed.sent?.matching !== undefined && { requests: done.pressed.sent.matching }) });
   recordProductExchange({
     method: "POST",

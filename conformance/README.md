@@ -122,7 +122,7 @@ long it took (`ms`, which includes opening the page) or what stopped it (`failed
 - **Grants that end soon, or at an unknown time.** A grant that ends within 180 s (`SCREEN_WINDOW_MS`) stays on the route. So does an
   ending whose grant list does not answer 200, does not list the grant, or gives an end time that cannot be read (`expiryUnknown`).
 - **Missing controls.** For "End access" a missing control is a finding (the page is built to have it). For "End and ask for less"
-  and the two erasure controls it is not: an Account build without them keeps the action on its route, labelled `account-has-no-control`.
+  and the two erasure controls it is not: when Account does not offer a control on its grants screen for the state the grant is in (for example the keep-or-delete choice is still offered, or a deletion is already on record), the action stays on its route, labelled `account-does-not-offer-this-on-screen-for-the-grants-state`, with the state the page showed in the ledger line's `state`. That is not a failed press and writes no `failed` line.
 - **Races the kit does not close.** (1) The press's position is taken after the control is waited for and just before the click
   is sent; a request the page starts by itself in the few milliseconds between that position and the click being dispatched
   (moving the pointer, scrolling the control into view) still qualifies if it is a POST to the ending path naming this press's

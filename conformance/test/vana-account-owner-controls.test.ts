@@ -216,11 +216,40 @@ it("a narrowing and a deletion write their duration, and a refused one writes a 
   assert.equal(refused[0]?.path, "screen");
 });
 
-it("a missing control keeps the route with the label no-control, and the attempt is on the ledger", async () => {
+it("a control the page does not offer keeps the route, names the grant's state, and writes no failed line", async () => {
   const lines = await withLedger(() => fakeScreen({ buttons: [], mode: "auto", after: "pdpp-end-grants-complete" }), async () => {
-    assert.deepEqual(await narrowThroughAccount(deps(), "act", "keep", "t"), { route: WHY.noControl });
+    assert.deepEqual(await narrowThroughAccount(deps(), "act", "keep", "t"), { route: WHY.notOffered, state: "the grant's row is not on the screen" });
   });
-  assert.match(String(lines[0]?.failed), /shows no pdpp-grant-narrow-act/);
+  assert.equal(lines.filter((line) => line.failed !== undefined).length, 0);
+});
+
+it("an ended grant whose row shows the keep-or-delete choice, a deletion on record, or a pending mark is named, not failed", async () => {
+  for (const [shown, state] of [
+    ["pdpp-grant-choose-old", "the keep-or-delete choice for the held data is still offered"],
+    ["pdpp-grant-erasure-old", "a deletion request or election is already on record"],
+    ["pdpp-grant-pending-old", "its ending or choice is pending, and a pending row offers no action"],
+  ] as const) {
+    const lines = await withLedger(
+      () => {
+        const made = fakeScreen({ buttons: [], mode: "auto", after: "pdpp-end-grants-complete" });
+        return { ...made, screen: { ...made.screen, count: async (id: string) => (id === "pdpp-grant-old" || id === shown ? 1 : await made.screen.count(id)) } };
+      },
+      async () => {
+        assert.deepEqual(await eraseThroughAccount(deps(), "old", "now", "t"), { route: WHY.notOffered, grantState: "ended", state });
+      },
+    );
+    assert.equal(lines.filter((line) => line.failed !== undefined).length, 0);
+  }
+  // The deletion request is also written in the row's own words.
+  await withLedger(
+    () => {
+      const made = fakeScreen({ buttons: [], mode: "auto", after: "pdpp-end-grants-complete" });
+      return { ...made, screen: { ...made.screen, count: async (id: string) => (id === "pdpp-grant-old" ? 1 : await made.screen.count(id)), text: async (id: string) => (id === "pdpp-grant-old" ? "Ended. Deletion request: requested on Dec 15." : await made.screen.text(id)) } };
+    },
+    async () => {
+      assert.deepEqual(await eraseThroughAccount(deps(), "old", "now", "t"), { route: WHY.notOffered, grantState: "ended", state: "a deletion request or election is already on record" });
+    },
+  );
 });
 
 it("the case's window decides before the absence of a page, and a window that opens before confirm keeps the press unsent", async () => {
