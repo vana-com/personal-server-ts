@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { acceptAnyGrantAuthenticityForTests } from "../test-utils/grant-authenticity.js";
 import { createMemoryDataStorage } from "../test-utils/memory-storage.js";
 import { computeDataPointId } from "../sync/data-point-id.js";
 import { readStoredLineage } from "../lineage/lineage.js";
@@ -107,6 +108,7 @@ function policyPorts(
       expiresAt: null,
     }));
   return {
+    grantAuthenticity: acceptAnyGrantAuthenticityForTests,
     authSessionVerifier: {
       getBuilder: async () => ({ id: "b", granteeAddress: BUILDER }) as never,
     },

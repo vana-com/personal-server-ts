@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
+import { acceptAnyGrantAuthenticityForTests } from "../test-utils/grant-authenticity.js";
 import {
   buildMcpSessionConnection,
   createInMemoryMcpProofReplayStore,
@@ -48,6 +49,7 @@ describe("createMcpSession", () => {
       { builderAddress: BUILDER, grantId: "grant_1" },
       {
         store,
+        grantAuthenticity: acceptAnyGrantAuthenticityForTests,
         authSessionVerifier: gw,
         grantVerifier: gw,
         serverOwner: OWNER,
@@ -71,6 +73,7 @@ describe("createMcpSession", () => {
         { builderAddress: BUILDER, grantId: "grant_1" },
         {
           store: createInMemoryMcpSessionStore(),
+          grantAuthenticity: acceptAnyGrantAuthenticityForTests,
           authSessionVerifier: gw,
           grantVerifier: gw,
           serverOwner: OWNER,
@@ -87,6 +90,7 @@ describe("createMcpSession", () => {
         { builderAddress: BUILDER, grantId: "grant_1" },
         {
           store: createInMemoryMcpSessionStore(),
+          grantAuthenticity: acceptAnyGrantAuthenticityForTests,
           authSessionVerifier: gw,
           grantVerifier: gw,
           serverOwner: OWNER,
@@ -106,6 +110,7 @@ describe("createMcpSession", () => {
         { builderAddress: BUILDER, grantId: "grant_1", proof },
         {
           store,
+          grantAuthenticity: acceptAnyGrantAuthenticityForTests,
           authSessionVerifier: gw,
           grantVerifier: gw,
           serverOwner: OWNER,
@@ -135,6 +140,7 @@ describe("createMcpSession", () => {
         { builderAddress: BUILDER, grantId: "grant_1", proof },
         {
           store,
+          grantAuthenticity: acceptAnyGrantAuthenticityForTests,
           authSessionVerifier: gw,
           grantVerifier: gw,
           serverOwner: OWNER,
@@ -166,6 +172,7 @@ describe("createMcpSession", () => {
           { builderAddress: BUILDER, grantId: "grant_1", proof },
           {
             store,
+            grantAuthenticity: acceptAnyGrantAuthenticityForTests,
             authSessionVerifier: gw,
             grantVerifier: gw,
             serverOwner: OWNER,
@@ -194,6 +201,7 @@ describe("createMcpSession", () => {
         { builderAddress: BUILDER, grantId: "grant_1" },
         {
           store: createInMemoryMcpSessionStore(),
+          grantAuthenticity: acceptAnyGrantAuthenticityForTests,
           authSessionVerifier: gateway,
           grantVerifier: gateway,
           serverOwner: OWNER,
@@ -212,6 +220,7 @@ describe("createMcpSession", () => {
         { builderAddress: BUILDER, grantId: "grant_1" },
         {
           store: createInMemoryMcpSessionStore(),
+          grantAuthenticity: acceptAnyGrantAuthenticityForTests,
           authSessionVerifier: gateway,
           grantVerifier: gateway,
           serverOwner: OWNER,
@@ -235,6 +244,7 @@ describe("createMcpSession", () => {
         { builderAddress: BUILDER, grantId: "grant_1", proof },
         {
           store,
+          grantAuthenticity: acceptAnyGrantAuthenticityForTests,
           authSessionVerifier: gw,
           grantVerifier: gw,
           serverOwner: OWNER,
@@ -262,6 +272,7 @@ describe("createMcpSession", () => {
         { builderAddress: BUILDER, grantId: "grant_1" },
         {
           store: createInMemoryMcpSessionStore(),
+          grantAuthenticity: acceptAnyGrantAuthenticityForTests,
           authSessionVerifier: gw,
           grantVerifier: gw,
           serverOwner: OWNER,
@@ -275,6 +286,7 @@ describe("createMcpSession", () => {
     const gw = fakeGateway(grant());
     const opts = {
       store: createInMemoryMcpSessionStore(),
+      grantAuthenticity: acceptAnyGrantAuthenticityForTests,
       authSessionVerifier: gw,
       grantVerifier: gw,
       serverOwner: OWNER,
@@ -309,6 +321,7 @@ describe("createMcpSession", () => {
     } as unknown as AuthSessionVerifierPort & GrantVerifierPort;
     const opts = {
       store: createInMemoryMcpSessionStore(),
+      grantAuthenticity: acceptAnyGrantAuthenticityForTests,
       authSessionVerifier: gw,
       grantVerifier: gw,
       serverOwner: OWNER,
@@ -344,6 +357,7 @@ describe("createMcpSession", () => {
     const realStore = createInMemoryMcpSessionStore();
     const opts = {
       store: store as never,
+      grantAuthenticity: acceptAnyGrantAuthenticityForTests,
       authSessionVerifier: gw,
       grantVerifier: gw,
       serverOwner: OWNER,
@@ -375,6 +389,7 @@ describe("createMcpSession", () => {
     const replayStore = createInMemoryMcpProofReplayStore();
     const base = {
       store: createInMemoryMcpSessionStore(),
+      grantAuthenticity: acceptAnyGrantAuthenticityForTests,
       authSessionVerifier: gw,
       grantVerifier: gw,
       serverOwner: OWNER,
@@ -408,6 +423,7 @@ describe("createMcpSession", () => {
         { builderAddress: BUILDER, grantId: "grant_1" },
         {
           store: createInMemoryMcpSessionStore(),
+          grantAuthenticity: acceptAnyGrantAuthenticityForTests,
           authSessionVerifier: gw,
           grantVerifier: gw,
           serverOwner: OWNER,
@@ -424,6 +440,7 @@ describe("createMcpSession", () => {
         { builderAddress: BUILDER, grantId: "grant_1" },
         {
           store: createInMemoryMcpSessionStore(),
+          grantAuthenticity: acceptAnyGrantAuthenticityForTests,
           authSessionVerifier: gw,
           grantVerifier: gw,
           serverOwner: OWNER,
@@ -505,6 +522,7 @@ describe("createMcpSessionAuthPort", () => {
       const port = createMcpSessionAuthPort({
         builderAddress: BUILDER,
         grantId: "grant_1",
+        grantAuthenticity: acceptAnyGrantAuthenticityForTests,
         authSessionVerifier: gw,
         grantVerifier: gw,
         serverOwner: OWNER,
@@ -570,6 +588,7 @@ describe("createMcpSessionAuthPort", () => {
     const port = createMcpSessionAuthPort({
       builderAddress: BUILDER,
       grantId: "grant_1",
+      grantAuthenticity: acceptAnyGrantAuthenticityForTests,
       authSessionVerifier: gw,
       grantVerifier: gw,
       serverOwner: OWNER,
@@ -586,6 +605,7 @@ describe("createMcpSessionAuthPort", () => {
     const port = createMcpSessionAuthPort({
       builderAddress: BUILDER,
       grantId: "grant_1",
+      grantAuthenticity: acceptAnyGrantAuthenticityForTests,
       authSessionVerifier: gw,
       grantVerifier: gw,
       serverOwner: OWNER,
@@ -603,6 +623,7 @@ describe("createMcpSessionAuthPort", () => {
     const port = createMcpSessionAuthPort({
       builderAddress: BUILDER,
       grantId: "grant_1",
+      grantAuthenticity: acceptAnyGrantAuthenticityForTests,
       authSessionVerifier: gw,
       grantVerifier: gw,
       serverOwner: OWNER,
@@ -619,6 +640,7 @@ describe("createMcpSessionAuthPort", () => {
     const port = createMcpSessionAuthPort({
       builderAddress: BUILDER,
       grantId: "grant_1",
+      grantAuthenticity: acceptAnyGrantAuthenticityForTests,
       authSessionVerifier: fakeGateway(grant()),
       grantVerifier: fakeGateway(grant()),
       serverOwner: OWNER,
@@ -632,6 +654,7 @@ describe("createMcpSessionAuthPort", () => {
       createMcpSessionAuthPort({
         builderAddress: BUILDER,
         grantId: "grant_1",
+        grantAuthenticity: acceptAnyGrantAuthenticityForTests,
         authSessionVerifier: foreign,
         grantVerifier: foreign,
         serverOwner: OWNER,
@@ -644,6 +667,7 @@ describe("createMcpSessionAuthPort", () => {
     const port = createMcpSessionAuthPort({
       builderAddress: BUILDER,
       grantId: "grant_1",
+      grantAuthenticity: acceptAnyGrantAuthenticityForTests,
       authSessionVerifier: gw,
       grantVerifier: gw,
       serverOwner: OWNER,
@@ -679,6 +703,7 @@ describe("createMcpSessionAuthPort", () => {
     const port = createMcpSessionAuthPort({
       builderAddress: BUILDER,
       grantId: "grant_1",
+      grantAuthenticity: acceptAnyGrantAuthenticityForTests,
       authSessionVerifier: gw,
       grantVerifier: gw,
       serverOwner: OWNER,
@@ -749,6 +774,7 @@ describe("createMcpSessionAuthPort", () => {
     const port = createMcpSessionAuthPort({
       builderAddress: BUILDER,
       grantId: "grant_1",
+      grantAuthenticity: acceptAnyGrantAuthenticityForTests,
       authSessionVerifier: gw,
       grantVerifier: gw,
       serverOwner: OWNER,
@@ -815,6 +841,7 @@ describe("createMcpSessionAuthPort", () => {
     const port = createMcpSessionAuthPort({
       builderAddress: BUILDER,
       grantId: "grant_1",
+      grantAuthenticity: acceptAnyGrantAuthenticityForTests,
       authSessionVerifier: gw,
       grantVerifier: gw,
       serverOwner: OWNER,

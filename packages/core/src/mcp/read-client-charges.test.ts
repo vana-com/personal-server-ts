@@ -2,6 +2,7 @@ import {
   databaseReadFixture,
   type DatabaseReadFixture,
 } from "../../../server/src/localdb/read-fixture.test-utils.js";
+import { acceptAnyGrantAuthenticityForTests } from "../test-utils/grant-authenticity.js";
 import { describe, expect, it, vi } from "vitest";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import {
@@ -222,6 +223,7 @@ async function harness(options: HarnessOptions = {}) {
   const port = createMcpSessionAuthPort({
     builderAddress: builder.address,
     grantId: GRANT_ID,
+    grantAuthenticity: acceptAnyGrantAuthenticityForTests,
     authSessionVerifier: gateway as never,
     grantVerifier: gateway as never,
     serverOwner: OWNER,

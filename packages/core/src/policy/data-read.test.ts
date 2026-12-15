@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { acceptAnyGrantAuthenticityForTests } from "../test-utils/grant-authenticity.js";
 import type {
   Builder,
   GatewayGrantResponse,
@@ -70,6 +71,7 @@ describe("verifyDataReadPolicy", () => {
         serverOwner: "0xOwner",
       },
       {
+        grantAuthenticity: acceptAnyGrantAuthenticityForTests,
         authSessionVerifier: { getBuilder: async () => builder },
         grantVerifier: { getGrant: async () => grant },
       },
@@ -120,6 +122,7 @@ describe("verifyDataReadPolicy", () => {
         serverOwner: "0xOwner",
       },
       {
+        grantAuthenticity: acceptAnyGrantAuthenticityForTests,
         authSessionVerifier: { getBuilder: vi.fn().mockResolvedValue(builder) },
         grantVerifier: { getGrant: vi.fn().mockResolvedValue(grant) },
       },
@@ -138,6 +141,7 @@ describe("verifyDataReadPolicy", () => {
         serverOwner: "0xOwner",
       },
       {
+        grantAuthenticity: acceptAnyGrantAuthenticityForTests,
         authSessionVerifier: { getBuilder: vi.fn().mockResolvedValue(builder) },
         grantVerifier: { getGrant: vi.fn().mockResolvedValue(grant) },
       },
@@ -158,6 +162,7 @@ describe("verifyDataReadPolicy", () => {
           serverOwner: "0xSomeoneElse",
         },
         {
+          grantAuthenticity: acceptAnyGrantAuthenticityForTests,
           authSessionVerifier: {
             getBuilder: vi.fn().mockResolvedValue(builder),
           },
@@ -182,6 +187,7 @@ describe("verifyDataReadPolicy", () => {
           serverOwner: undefined as unknown as `0x${string}`,
         },
         {
+          grantAuthenticity: acceptAnyGrantAuthenticityForTests,
           authSessionVerifier: {
             getBuilder: vi.fn().mockResolvedValue(builder),
           },
@@ -204,6 +210,7 @@ describe("verifyDataReadPolicy", () => {
           serverOwner: "0xOwner",
         },
         {
+          grantAuthenticity: acceptAnyGrantAuthenticityForTests,
           authSessionVerifier: {
             getBuilder: vi.fn().mockResolvedValue(builder),
           },
@@ -223,6 +230,7 @@ describe("verifyDataReadPolicy", () => {
           serverOwner: "0xOwner",
         },
         {
+          grantAuthenticity: acceptAnyGrantAuthenticityForTests,
           authSessionVerifier: {
             getBuilder: vi.fn().mockResolvedValue(builder),
           },
@@ -248,6 +256,7 @@ describe("verifyDataReadPolicy", () => {
           serverOwner: "0xOwner",
         },
         {
+          grantAuthenticity: acceptAnyGrantAuthenticityForTests,
           authSessionVerifier: {
             getBuilder: vi.fn().mockResolvedValue(builder),
           },
@@ -276,6 +285,7 @@ describe("verifyDataReadPolicy", () => {
           serverOwner: "0xOwner",
         },
         {
+          grantAuthenticity: acceptAnyGrantAuthenticityForTests,
           authSessionVerifier: {
             getBuilder: vi.fn().mockResolvedValue(builder),
           },
@@ -297,6 +307,7 @@ describe("verifyDataReadPolicy", () => {
         serverOwner: "0xOwner",
       },
       {
+        grantAuthenticity: acceptAnyGrantAuthenticityForTests,
         authSessionVerifier: { getBuilder: vi.fn().mockResolvedValue(builder) },
         grantVerifier: { getGrant: vi.fn().mockResolvedValue(grant) },
       },
@@ -315,6 +326,7 @@ describe("verifyDataReadPolicy", () => {
         serverOwner: "0xOwner",
       },
       {
+        grantAuthenticity: acceptAnyGrantAuthenticityForTests,
         authSessionVerifier: { getBuilder: vi.fn().mockResolvedValue(builder) },
         grantVerifier: { getGrant: vi.fn().mockResolvedValue(grant) },
       },
@@ -332,6 +344,7 @@ describe("verifyDataReadPolicy", () => {
         serverOwner: "0xOwner",
       },
       {
+        grantAuthenticity: acceptAnyGrantAuthenticityForTests,
         authSessionVerifier: { getBuilder: vi.fn().mockResolvedValue(builder) },
         grantVerifier: { getGrant: vi.fn().mockResolvedValue(grant) },
       },
@@ -349,6 +362,7 @@ describe("verifyDataReadPolicy", () => {
           serverOwner: "0xOwner",
         },
         {
+          grantAuthenticity: acceptAnyGrantAuthenticityForTests,
           authSessionVerifier: {
             getBuilder: vi.fn().mockResolvedValue(builder),
           },
@@ -372,6 +386,7 @@ describe("verifyDataReadPolicy", () => {
           serverOwner: "0xOwner",
         },
         {
+          grantAuthenticity: acceptAnyGrantAuthenticityForTests,
           authSessionVerifier: {
             getBuilder: vi.fn().mockResolvedValue(builder),
           },
@@ -393,6 +408,7 @@ describe("verifyDataReadPolicy", () => {
           serverOwner: "0xOwner",
         },
         {
+          grantAuthenticity: acceptAnyGrantAuthenticityForTests,
           authSessionVerifier: {
             getBuilder: vi.fn().mockResolvedValue(builder),
           },
@@ -416,6 +432,7 @@ describe("verifyDataReadPolicy", () => {
           serverOwner: "0xOwner",
         },
         {
+          grantAuthenticity: acceptAnyGrantAuthenticityForTests,
           authSessionVerifier: { getBuilder: vi.fn().mockResolvedValue(null) },
           grantVerifier: { getGrant: vi.fn() },
         },
@@ -432,6 +449,7 @@ describe("verifyDataReadPolicy", () => {
           serverOwner: "0xOwner",
         },
         {
+          grantAuthenticity: acceptAnyGrantAuthenticityForTests,
           authSessionVerifier: {
             getBuilder: vi.fn().mockResolvedValue(builder),
           },
@@ -451,6 +469,7 @@ describe("verifyDataReadPolicy", () => {
           serverOwner: "0xOwner",
         },
         {
+          grantAuthenticity: acceptAnyGrantAuthenticityForTests,
           authSessionVerifier: {
             getBuilder: vi.fn().mockResolvedValue(builder),
           },
@@ -470,6 +489,7 @@ describe("verifyDataReadPolicy", () => {
           serverOwner: "0xOwner",
         },
         {
+          grantAuthenticity: acceptAnyGrantAuthenticityForTests,
           authSessionVerifier: {
             getBuilder: vi.fn().mockResolvedValue(builder),
           },
@@ -492,6 +512,7 @@ describe("verifyDataReadPolicy", () => {
             serverOwner: "0xOwner",
           },
           {
+            grantAuthenticity: acceptAnyGrantAuthenticityForTests,
             authSessionVerifier: {
               getBuilder: vi.fn().mockResolvedValue(builder),
             },
@@ -514,6 +535,7 @@ describe("verifyDataReadPolicy", () => {
           serverOwner: "0xOwner",
         },
         {
+          grantAuthenticity: acceptAnyGrantAuthenticityForTests,
           authSessionVerifier: {
             getBuilder: vi.fn().mockResolvedValue(builder),
           },
@@ -534,6 +556,7 @@ describe("derivative grants never leak across a lineage edge", () => {
 
   function ports(grant: GatewayGrantResponse) {
     return {
+      grantAuthenticity: acceptAnyGrantAuthenticityForTests,
       authSessionVerifier: { getBuilder: vi.fn().mockResolvedValue(builder) },
       grantVerifier: { getGrant: vi.fn().mockResolvedValue(grant) },
     };
@@ -615,6 +638,7 @@ describe("reserved system scopes", () => {
             serverOwner: "0xOwner",
           },
           {
+            grantAuthenticity: acceptAnyGrantAuthenticityForTests,
             authSessionVerifier: {
               getBuilder: vi.fn().mockResolvedValue(builder),
             },
@@ -629,6 +653,7 @@ describe("reserved system scopes", () => {
 describe("resolveDataListGrantScopes", () => {
   const input = { signer: BUILDER_ADDRESS, serverOwner: "0xOwner" } as const;
   const portsWith = (response: unknown) => ({
+    grantAuthenticity: acceptAnyGrantAuthenticityForTests,
     authSessionVerifier: { getBuilder: vi.fn().mockResolvedValue(builder) },
     grantVerifier: { getGrant: vi.fn() },
     grantLister: { listGrantsByUser: vi.fn().mockResolvedValue(response) },
@@ -673,6 +698,7 @@ describe("verifyDataReadPolicy under a design-2 slot (N2)", () => {
           serverOwner: "0xOwner",
         },
         {
+          grantAuthenticity: acceptAnyGrantAuthenticityForTests,
           authSessionVerifier: {
             getBuilder: vi.fn().mockResolvedValue(builder),
           },

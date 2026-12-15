@@ -2,6 +2,8 @@ import {
   createLegacyRetireRemote,
   type LegacyRetirePipelinePorts,
 } from "@opendatalabs/personal-server-ts-core/localdb";
+import { createGrantAuthenticity } from "@opendatalabs/personal-server-ts-core/grants";
+import { createSqliteGrantFloorStore } from "./storage/grant-floor-store.js";
 import { createLegacyRetireRows } from "./storage/legacy-retire-rows.js";
 import {
   createViewChanges,
@@ -1771,6 +1773,20 @@ async function bootstrapServer(
     }
   };
 
+  // The PS checks the owner's EIP-712 signature on every gateway grant row
+  // it serves a builder read under, plus a durable version floor, instead of
+  // trusting the gateway database (spec/grant-read/). Accepted signers: the
+  // owner, and this server's own key (it signs grants it creates for MCP and
+  // API approvals, contracts/grants.ts createGrantContract).
+  const grantAuthenticity = createGrantAuthenticity({
+    gatewayConfig: {
+      chainId: config.gateway.chainId,
+      contracts: config.gateway.contracts,
+    },
+    delegates: serverAccount ? [serverAccount.address] : [],
+    floors: createSqliteGrantFloorStore(db),
+  });
+
   const ecies = new NodeECIESProvider();
   const resultUpload = options?.jobResultUpload;
   const jobSyncManager = syncManager;
@@ -1783,6 +1799,7 @@ async function bootstrapServer(
             serverPublicKey: serverAccount.publicKey,
             authAudience: config.gateway.url.replace(TRAILING_SLASHES, ""),
             gateway: gatewayClient,
+            grantAuthenticity,
             gatewayConfig: config.gateway,
             storage: dataStorage,
             ecies,
@@ -2232,6 +2249,7 @@ async function bootstrapServer(
   };
 
   const app = createApp({
+    grantAuthenticity,
     accountModeAuthority,
     legacyWriteSeal,
     pdppAuth,

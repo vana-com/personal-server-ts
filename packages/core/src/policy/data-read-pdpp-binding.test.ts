@@ -17,6 +17,7 @@
  */
 
 import { describe, expect, it } from "vitest";
+import { acceptAnyGrantAuthenticityForTests } from "../test-utils/grant-authenticity.js";
 import type {
   Builder,
   GatewayGrantResponse,
@@ -145,6 +146,7 @@ function harness(
     binding,
     grants,
     ports: {
+      grantAuthenticity: acceptAnyGrantAuthenticityForTests,
       authSessionVerifier: {
         async getBuilder(address: string) {
           const match = builders.find(
@@ -331,6 +333,7 @@ describe("verifyDataReadPolicy — PDPP §6 grant binding", () => {
           serverOwner: OWNER,
         },
         {
+          grantAuthenticity: acceptAnyGrantAuthenticityForTests,
           authSessionVerifier: h.ports.authSessionVerifier,
           grantVerifier: h.ports.grantVerifier,
         },

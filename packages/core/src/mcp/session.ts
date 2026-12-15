@@ -30,6 +30,7 @@ import type { ServerAccount } from "../keys/server-account.js";
 import {
   resolveDataListGrantScopes,
   verifyDataReadPolicy,
+  type DataReadPolicyPorts,
 } from "../policy/data-read.js";
 import type {
   AuthSessionVerifierPort,
@@ -338,6 +339,8 @@ export function createMcpSessionAuthPort(params: {
   grantId: string;
   authSessionVerifier: AuthSessionVerifierPort;
   grantVerifier: GrantVerifierPort;
+  /** Owner-signature + version-floor check on the gateway row. */
+  grantAuthenticity: DataReadPolicyPorts["grantAuthenticity"];
   /**
    * This server's owner address, required by `verifyDataReadPolicy` to bind
    * every session read to a grant issued by THIS server's owner.
@@ -364,6 +367,7 @@ export function createMcpSessionAuthPort(params: {
         {
           authSessionVerifier: params.authSessionVerifier,
           grantVerifier: params.grantVerifier,
+          grantAuthenticity: params.grantAuthenticity,
           runtimeAvailability: params.runtimeAvailability,
         },
       );
@@ -381,6 +385,7 @@ export function createMcpSessionAuthPort(params: {
         {
           authSessionVerifier: params.authSessionVerifier,
           grantVerifier: params.grantVerifier,
+          grantAuthenticity: params.grantAuthenticity,
           runtimeAvailability: params.runtimeAvailability,
         },
       );

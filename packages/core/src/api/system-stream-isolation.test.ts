@@ -1,4 +1,5 @@
 import { ScopeMismatchError } from "../errors/catalog.js";
+import { acceptAnyGrantAuthenticityForTests } from "../test-utils/grant-authenticity.js";
 import { expect, it, vi } from "vitest";
 import { createGrantContract } from "../contracts/grants.js";
 import { verifyDataReadPolicy } from "../policy/data-read.js";
@@ -39,6 +40,7 @@ it("refuses reserved reads before consulting even a wildcard grant", async () =>
         grantId: "wildcard",
       },
       {
+        grantAuthenticity: acceptAnyGrantAuthenticityForTests,
         authSessionVerifier: { getBuilder: vi.fn() },
         grantVerifier: { getGrant },
       } as never,

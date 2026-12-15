@@ -2,40 +2,40 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { startTestServer, type TestServer } from "./helpers/server.js";
 import { startMockGateway, type MockGateway } from "./helpers/mock-gateway.js";
 import {
+  e2eBuilderRow,
+  e2eOwnerMasterKeySignature,
+  signedGrantRow,
+} from "./helpers/signed-grant.js";
+import {
   createTestWallet,
   buildWeb3SignedHeader,
 } from "@opendatalabs/personal-server-ts-core/test-utils";
 
+let builderRow: Awaited<ReturnType<typeof e2eBuilderRow>>;
 const wallet = createTestWallet(0);
 const LIST_GRANT_ID = "e2e-list-grant";
-const KNOWN_SIG =
-  "0xedbb7743cce459345238442dcfb291f234a321d253485eaa58251aa0f28ea8f1410ab988bae2657b689cd24417b41e315efc22ba333024f4a6269c424ded8d361b";
 
 describe("Data read endpoint (e2e)", () => {
   let server: TestServer;
   let gateway: MockGateway;
 
   beforeAll(async () => {
-    gateway = await startMockGateway();
+    builderRow = await e2eBuilderRow(wallet.privateKey);
+    gateway = await startMockGateway({ builders: [builderRow] });
     server = await startTestServer({
       gatewayUrl: gateway.url,
-      masterKeySignature: KNOWN_SIG,
+      masterKeySignature: await e2eOwnerMasterKeySignature(),
     });
 
     // A builder lists only the scopes its grant from the owner covers.
-    const health = await fetch(`${server.url}/health`);
-    const owner = (await health.json()).owner as string;
-    gateway.setGrant(LIST_GRANT_ID, {
-      id: LIST_GRANT_ID,
-      grantorAddress: owner,
-      granteeId: "0xbuilder1",
-      scopes: ["instagram.*", "twitter.*", "reddit.*"],
-      status: "confirmed",
-      addedAt: new Date().toISOString(),
-      expiresAt: null,
-      expired: false,
-      revokedAt: null,
-    });
+    gateway.setGrant(
+      LIST_GRANT_ID,
+      await signedGrantRow({
+        granteeId: builderRow.id,
+        id: LIST_GRANT_ID,
+        scopes: ["instagram.*", "twitter.*", "reddit.*"],
+      }),
+    );
   });
 
   afterAll(async () => {

@@ -6,6 +6,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { acceptAnyGrantAuthenticityForTests } from "../../../core/src/test-utils/grant-authenticity.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -124,6 +125,7 @@ describe("/v1/derivatives/questions (composed app)", () => {
           storage: dataStorage,
           store,
           provider,
+          grantAuthenticity: acceptAnyGrantAuthenticityForTests,
           serverOwner: ownerWallet.address,
           writePolicyPorts: {
             authSessionVerifier: gateway,
@@ -148,6 +150,7 @@ describe("/v1/derivatives/questions (composed app)", () => {
       indexManager,
       hierarchyOptions,
       serverOrigin: SERVER_ORIGIN,
+      grantAuthenticity: acceptAnyGrantAuthenticityForTests,
       serverOwner: ownerWallet.address,
       gateway,
       accessLogWriter: { write: vi.fn().mockResolvedValue(undefined) },
@@ -366,6 +369,7 @@ describe("/v1/derivatives/questions (composed app)", () => {
           storage: baseDeps.dataStorage!,
           store,
           provider,
+          grantAuthenticity: acceptAnyGrantAuthenticityForTests,
           serverOwner: ownerWallet.address,
         }),
     });

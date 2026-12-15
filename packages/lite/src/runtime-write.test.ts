@@ -11,6 +11,7 @@
  */
 
 import { describe, expect, it, vi } from "vitest";
+import { acceptAnyGrantAuthenticityForTests } from "../../core/src/test-utils/grant-authenticity.js";
 import type { GatewayGrantResponse } from "@opendatalabs/vana-sdk/browser";
 import { fixedModeAuthority } from "@opendatalabs/personal-server-ts-core/test-utils";
 import type { DataStoragePort } from "@opendatalabs/personal-server-ts-core/ports";
@@ -124,7 +125,11 @@ function setup(
   const replayStore = createInMemoryWriteProofReplayStore();
   const accessLog = createMemoryPsLiteAccessLogStore();
   const enabled = options.writeSessions !== false;
-  const policyPorts = { authSessionVerifier: gateway, grantVerifier: gateway };
+  const policyPorts = {
+    authSessionVerifier: gateway,
+    grantVerifier: gateway,
+    grantAuthenticity: acceptAnyGrantAuthenticityForTests,
+  };
   const storage = createMemoryPsLiteStorage();
   const runtime = createPsLiteRuntime({
     storage,
@@ -720,6 +725,7 @@ describe("PS-Lite write sessions on the bearer-token auth adapter", () => {
           store: sessionStore,
           replayStore,
           policyPorts: {
+            grantAuthenticity: acceptAnyGrantAuthenticityForTests,
             authSessionVerifier: gateway,
             grantVerifier: gateway,
           },

@@ -4,6 +4,7 @@
  * (write-session token + signed proof), owner auth is the usual owner gate.
  */
 
+import type { GrantAuthenticityPort } from "@opendatalabs/personal-server-ts-core/grants";
 import { Hono } from "hono";
 import type { Logger } from "pino";
 import type { GatewayClient } from "@opendatalabs/vana-sdk/node";
@@ -26,6 +27,8 @@ import { createBodyLimit } from "../middleware/body-limit.js";
 import { createServerApiAuth } from "../api-auth.js";
 
 export interface DerivativesRouteDeps {
+  /** Owner-signature check on gateway grant rows (spec/grant-read/). */
+  grantAuthenticity?: GrantAuthenticityPort;
   logger: Logger;
   serverOrigin: string | (() => string);
   serverOwner?: `0x${string}`;
@@ -50,6 +53,7 @@ export function derivativesRoutes(deps: DerivativesRouteDeps): Hono {
     serverOrigin: deps.serverOrigin,
     serverOwner: deps.serverOwner,
     gateway: deps.gateway,
+    grantAuthenticity: deps.grantAuthenticity,
     devToken: deps.devToken,
     accessToken: deps.accessToken,
     tokenStore: deps.tokenStore,

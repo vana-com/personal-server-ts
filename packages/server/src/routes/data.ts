@@ -1,4 +1,5 @@
 import type { LocalHistory } from "@opendatalabs/personal-server-ts-core/localdb";
+import type { GrantAuthenticityPort } from "@opendatalabs/personal-server-ts-core/grants";
 import { parseScope } from "@opendatalabs/personal-server-ts-stream-sync";
 import type { DurableAdditionsService } from "@opendatalabs/personal-server-ts-core/additions";
 import { Hono, type Context, type MiddlewareHandler } from "hono";
@@ -64,6 +65,8 @@ import {
 } from "./chunked-scope-import.js";
 
 export interface DataRouteDeps {
+  /** Owner-signature check on gateway grant rows (spec/grant-read/). */
+  grantAuthenticity?: GrantAuthenticityPort;
   additions?: DurableAdditionsService;
   indexManager: IndexManager;
   hierarchyOptions: HierarchyManagerOptions;
@@ -199,6 +202,7 @@ export function dataRoutes(deps: DataRouteDeps): Hono {
     serverOrigin: deps.serverOrigin,
     serverOwner: deps.serverOwner,
     gateway: deps.gateway,
+    grantAuthenticity: deps.grantAuthenticity,
     devToken: deps.devToken,
     accessToken: deps.accessToken,
     tokenStore: deps.tokenStore,

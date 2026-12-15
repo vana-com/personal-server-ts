@@ -1,11 +1,13 @@
 // Copyright The Personal Server Contributors
 import { expect, test } from "vitest";
+import { acceptAnyGrantAuthenticityForTests } from "../test-utils/grant-authenticity.js";
 import { resolveDataListGrantScopes } from "./data-read.js";
 
 test("a malformed looked-up grant reports a gateway response error", async () => {
   const owner = "0x0000000000000000000000000000000000000001";
   const signer = "0x0000000000000000000000000000000000000002";
   const ports = {
+    grantAuthenticity: acceptAnyGrantAuthenticityForTests,
     authSessionVerifier: { getBuilder: async () => ({ id: signer }) },
     grantVerifier: {
       getGrant: async () => ({

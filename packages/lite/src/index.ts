@@ -5,6 +5,10 @@ export type {
   ViewChangeListener,
 } from "@opendatalabs/personal-server-ts-core/localdb";
 export {
+  createPsLiteGrantAuthenticity,
+  createStateStoreGrantFloorStore,
+} from "./grant-floor-store.js";
+export {
   createIndexedDbPsLiteRuntime,
   type IndexedDbPsLiteRuntime,
   type IndexedDbPsLiteRuntimeOptions,

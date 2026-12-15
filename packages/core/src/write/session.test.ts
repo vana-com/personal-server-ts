@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
+import { acceptAnyGrantAuthenticityForTests } from "../test-utils/grant-authenticity.js";
 import {
   createInMemoryWriteProofReplayStore,
   createInMemoryWriteSessionStore,
@@ -44,6 +45,7 @@ describe("createWriteSession", () => {
       { builderAddress: BUILDER, grantId: "grant_w1" },
       {
         store,
+        grantAuthenticity: acceptAnyGrantAuthenticityForTests,
         authSessionVerifier: gw,
         grantVerifier: gw,
         serverOwner: OWNER,
@@ -68,6 +70,7 @@ describe("createWriteSession", () => {
         { builderAddress: BUILDER, grantId: "grant_w1" },
         {
           store: createInMemoryWriteSessionStore(),
+          grantAuthenticity: acceptAnyGrantAuthenticityForTests,
           authSessionVerifier: gw,
           grantVerifier: gw,
           serverOwner: OWNER,
@@ -84,6 +87,7 @@ describe("createWriteSession", () => {
         { builderAddress: BUILDER, grantId: "owner" },
         {
           store: createInMemoryWriteSessionStore(),
+          grantAuthenticity: acceptAnyGrantAuthenticityForTests,
           authSessionVerifier: gw,
           grantVerifier: gw,
           serverOwner: OWNER,
@@ -100,6 +104,7 @@ describe("createWriteSession", () => {
         { builderAddress: BUILDER, grantId: "grant_w1" },
         {
           store: createInMemoryWriteSessionStore(),
+          grantAuthenticity: acceptAnyGrantAuthenticityForTests,
           authSessionVerifier: gw,
           grantVerifier: gw,
           serverOwner: OWNER,
@@ -116,6 +121,7 @@ describe("createWriteSession", () => {
         { builderAddress: BUILDER, grantId: "grant_missing" },
         {
           store: createInMemoryWriteSessionStore(),
+          grantAuthenticity: acceptAnyGrantAuthenticityForTests,
           authSessionVerifier: gw,
           grantVerifier: gw,
           serverOwner: OWNER,
@@ -132,6 +138,7 @@ describe("createWriteSession", () => {
         { builderAddress: BUILDER, grantId: "grant_w1" },
         {
           store: createInMemoryWriteSessionStore(),
+          grantAuthenticity: acceptAnyGrantAuthenticityForTests,
           authSessionVerifier: gw,
           grantVerifier: gw,
           serverOwner: OWNER,
@@ -148,6 +155,7 @@ describe("createWriteSession", () => {
         { builderAddress: BUILDER, grantId: "grant_w1" },
         {
           store: createInMemoryWriteSessionStore(),
+          grantAuthenticity: acceptAnyGrantAuthenticityForTests,
           authSessionVerifier: gw,
           grantVerifier: gw,
           serverOwner: OWNER,
@@ -164,6 +172,7 @@ describe("createWriteSession", () => {
         { builderAddress: BUILDER, grantId: "grant_w1" },
         {
           store: createInMemoryWriteSessionStore(),
+          grantAuthenticity: acceptAnyGrantAuthenticityForTests,
           authSessionVerifier: gw,
           grantVerifier: gw,
           serverOwner: OWNER,
@@ -180,6 +189,7 @@ describe("createWriteSession", () => {
         { builderAddress: BUILDER, grantId: "grant_w1" },
         {
           store: createInMemoryWriteSessionStore(),
+          grantAuthenticity: acceptAnyGrantAuthenticityForTests,
           authSessionVerifier: gw,
           grantVerifier: gw,
           serverOwner: OWNER,
@@ -194,6 +204,7 @@ describe("createWriteSession", () => {
     const replayStore = createInMemoryWriteProofReplayStore();
     const options = {
       store: createInMemoryWriteSessionStore(),
+      grantAuthenticity: acceptAnyGrantAuthenticityForTests,
       authSessionVerifier: gw,
       grantVerifier: gw,
       serverOwner: OWNER,
@@ -223,6 +234,7 @@ describe("createWriteSession", () => {
     const proof = { id: "proof-2", expiresAtMs: Date.now() + 60_000 };
     const options = {
       store: failingStore,
+      grantAuthenticity: acceptAnyGrantAuthenticityForTests,
       authSessionVerifier: gw,
       grantVerifier: gw,
       serverOwner: OWNER,
@@ -291,6 +303,7 @@ describe("createWriteSession", () => {
       { builderAddress: BUILDER, grantId: "grant_w1" },
       {
         store,
+        grantAuthenticity: acceptAnyGrantAuthenticityForTests,
         authSessionVerifier: gw,
         grantVerifier: gw,
         serverOwner: OWNER,

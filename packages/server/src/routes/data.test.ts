@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { acceptAnyGrantAuthenticityForTests } from "../../../core/src/test-utils/grant-authenticity.js";
 import { mkdtemp, rm, readFile, readdir } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
@@ -209,6 +210,7 @@ describe("POST /v1/data/:scope", () => {
       hierarchyOptions,
       logger,
       serverOrigin: SERVER_ORIGIN,
+      grantAuthenticity: acceptAnyGrantAuthenticityForTests,
       serverOwner: ownerWallet.address,
       gateway: createMockGateway(),
       accessLogWriter: createMockAccessLogWriter(),
@@ -265,6 +267,7 @@ describe("POST /v1/data/:scope", () => {
       hierarchyOptions,
       logger,
       serverOrigin: SERVER_ORIGIN,
+      grantAuthenticity: acceptAnyGrantAuthenticityForTests,
       serverOwner: ownerWallet.address,
       gateway: createMockGateway(),
       accessLogWriter: createMockAccessLogWriter(),
@@ -295,6 +298,7 @@ describe("POST /v1/data/:scope", () => {
       hierarchyOptions,
       logger,
       serverOrigin: SERVER_ORIGIN,
+      grantAuthenticity: acceptAnyGrantAuthenticityForTests,
       serverOwner: ownerWallet.address,
       gateway: createMockGateway(),
       accessLogWriter: createMockAccessLogWriter(),
@@ -361,6 +365,7 @@ describe("POST /v1/data/:scope", () => {
       hierarchyOptions,
       logger,
       serverOrigin: SERVER_ORIGIN,
+      grantAuthenticity: acceptAnyGrantAuthenticityForTests,
       serverOwner: ownerWallet.address,
       gateway: createMockGateway(),
       accessLogWriter: createMockAccessLogWriter(),
@@ -448,6 +453,7 @@ describe("POST /v1/data/:scope", () => {
       hierarchyOptions,
       logger,
       serverOrigin: SERVER_ORIGIN,
+      grantAuthenticity: acceptAnyGrantAuthenticityForTests,
       serverOwner: ownerWallet.address,
       gateway,
       accessLogWriter: createMockAccessLogWriter(),
@@ -490,6 +496,7 @@ describe("POST /v1/data/:scope", () => {
       hierarchyOptions,
       logger,
       serverOrigin: SERVER_ORIGIN,
+      grantAuthenticity: acceptAnyGrantAuthenticityForTests,
       serverOwner: ownerWallet.address,
       gateway: createMockGateway(),
       accessLogWriter: createMockAccessLogWriter(),
@@ -518,6 +525,7 @@ describe("POST /v1/data/:scope", () => {
       hierarchyOptions,
       logger,
       serverOrigin: SERVER_ORIGIN,
+      grantAuthenticity: acceptAnyGrantAuthenticityForTests,
       serverOwner: ownerWallet.address,
       gateway: createMockGateway(),
       accessLogWriter: createMockAccessLogWriter(),
@@ -554,6 +562,7 @@ describe("POST /v1/data/:scope", () => {
       hierarchyOptions,
       logger,
       serverOrigin: SERVER_ORIGIN,
+      grantAuthenticity: acceptAnyGrantAuthenticityForTests,
       serverOwner: ownerWallet.address,
       gateway: createMockGateway(),
       accessLogWriter: createMockAccessLogWriter(),
@@ -615,6 +624,7 @@ describe("GET /v1/data (list scopes)", () => {
       hierarchyOptions,
       logger,
       serverOrigin: SERVER_ORIGIN,
+      grantAuthenticity: acceptAnyGrantAuthenticityForTests,
       serverOwner: ownerWallet.address,
       gateway: createMockGateway(),
       accessLogWriter: createMockAccessLogWriter(),
@@ -787,6 +797,7 @@ describe("GET /v1/data listings are scoped to the builder's grants", () => {
       hierarchyOptions,
       logger,
       serverOrigin: SERVER_ORIGIN,
+      grantAuthenticity: acceptAnyGrantAuthenticityForTests,
       serverOwner: ownerWallet.address,
       gateway: createMockGateway(gatewayOverrides),
       accessLogWriter: createMockAccessLogWriter(),
@@ -1115,6 +1126,7 @@ describe("GET /v1/data/additions", () => {
       hierarchyOptions,
       logger,
       serverOrigin: SERVER_ORIGIN,
+      grantAuthenticity: acceptAnyGrantAuthenticityForTests,
       serverOwner: ownerWallet.address,
       gateway,
       accessLogWriter: createMockAccessLogWriter(),
@@ -1320,6 +1332,7 @@ describe("GET /v1/data/:scope/versions", () => {
       hierarchyOptions,
       logger,
       serverOrigin: SERVER_ORIGIN,
+      grantAuthenticity: acceptAnyGrantAuthenticityForTests,
       serverOwner: ownerWallet.address,
       gateway: createMockGateway(),
       accessLogWriter: createMockAccessLogWriter(),
@@ -1479,6 +1492,7 @@ describe("GET /v1/data/:scope", () => {
       hierarchyOptions,
       logger,
       serverOrigin: SERVER_ORIGIN,
+      grantAuthenticity: acceptAnyGrantAuthenticityForTests,
       serverOwner: ownerWallet.address,
       gateway,
       accessLogWriter: createMockAccessLogWriter(),
@@ -2409,6 +2423,7 @@ describe("DELETE /v1/data/:scope", () => {
       hierarchyOptions,
       logger,
       serverOrigin: SERVER_ORIGIN,
+      grantAuthenticity: acceptAnyGrantAuthenticityForTests,
       serverOwner: deleteOwnerWallet.address,
       gateway: createMockGateway(),
       accessLogWriter: createMockAccessLogWriter(),
@@ -2764,6 +2779,7 @@ describe("DELETE /v1/data/:scope", () => {
       gateway,
       scopeDeletions: createScopeDeletionTracker({
         feed: { getDataPoint, listDataPointsByOwner: vi.fn() },
+        grantAuthenticity: acceptAnyGrantAuthenticityForTests,
         serverOwner: deleteOwnerWallet.address,
       }),
     });
@@ -2834,6 +2850,7 @@ describe("DELETE /v1/data/:scope", () => {
         }),
         scopeDeletions: createScopeDeletionTracker({
           feed,
+          grantAuthenticity: acceptAnyGrantAuthenticityForTests,
           serverOwner: deleteOwnerWallet.address,
         }),
       });
@@ -2871,6 +2888,7 @@ describe("DELETE /v1/data/:scope", () => {
       const feed = tombstoneFeed(null);
       const tracker = createScopeDeletionTracker({
         feed,
+        grantAuthenticity: acceptAnyGrantAuthenticityForTests,
         serverOwner: deleteOwnerWallet.address,
       });
       const app = createApp({
@@ -2900,6 +2918,7 @@ describe("DELETE /v1/data/:scope", () => {
         }),
         scopeDeletions: createScopeDeletionTracker({
           feed,
+          grantAuthenticity: acceptAnyGrantAuthenticityForTests,
           serverOwner: deleteOwnerWallet.address,
         }),
       });
@@ -2933,6 +2952,7 @@ describe("DELETE /v1/data/:scope", () => {
         }),
         scopeDeletions: createScopeDeletionTracker({
           feed,
+          grantAuthenticity: acceptAnyGrantAuthenticityForTests,
           serverOwner: deleteOwnerWallet.address,
           maxStalenessMs: 0,
         }),
@@ -2948,6 +2968,7 @@ describe("DELETE /v1/data/:scope", () => {
       const feed = tombstoneFeed(null);
       const tracker = createScopeDeletionTracker({
         feed,
+        grantAuthenticity: acceptAnyGrantAuthenticityForTests,
         serverOwner: deleteOwnerWallet.address,
       });
       const app = createApp({
@@ -2998,6 +3019,7 @@ describe("DELETE /v1/data/:scope", () => {
       const feed = tombstoneFeed("2020-01-01T00:00:00.000Z");
       const tracker = createScopeDeletionTracker({
         feed,
+        grantAuthenticity: acceptAnyGrantAuthenticityForTests,
         serverOwner: deleteOwnerWallet.address,
       });
       const app = createApp({
@@ -3052,6 +3074,7 @@ describe("DELETE /v1/data/:scope", () => {
       const feed = tombstoneFeed("2099-01-01T00:00:00.000Z");
       const tracker = createScopeDeletionTracker({
         feed,
+        grantAuthenticity: acceptAnyGrantAuthenticityForTests,
         serverOwner: deleteOwnerWallet.address,
       });
       const app = createApp({
@@ -3080,6 +3103,7 @@ describe("DELETE /v1/data/:scope", () => {
         }),
         scopeDeletions: createScopeDeletionTracker({
           feed: { getDataPoint, listDataPointsByOwner: vi.fn() },
+          grantAuthenticity: acceptAnyGrantAuthenticityForTests,
           serverOwner: deleteOwnerWallet.address,
         }),
       });
@@ -3103,6 +3127,7 @@ describe("DELETE /v1/data/:scope", () => {
         }),
         scopeDeletions: createScopeDeletionTracker({
           feed: { getDataPoint, listDataPointsByOwner: vi.fn() },
+          grantAuthenticity: acceptAnyGrantAuthenticityForTests,
           serverOwner: deleteOwnerWallet.address,
         }),
       });
@@ -3237,6 +3262,7 @@ describe("X402 payment on GET /v1/data/:scope", () => {
       hierarchyOptions,
       logger,
       serverOrigin: SERVER_ORIGIN,
+      grantAuthenticity: acceptAnyGrantAuthenticityForTests,
       serverOwner: ownerForX402.address,
       gateway,
       gatewayConfig,
@@ -3508,6 +3534,7 @@ describe("X402 payment on GET /v1/data/:scope", () => {
     // Deletion is checked ahead of the x402 cycle so a builder is never
     // charged (or even challenged) for data the owner deleted.
     const tracker = createScopeDeletionTracker({
+      grantAuthenticity: acceptAnyGrantAuthenticityForTests,
       serverOwner: ownerForX402.address,
     });
     const app = createX402App({ scopeDeletions: tracker });

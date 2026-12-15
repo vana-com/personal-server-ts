@@ -28,6 +28,7 @@ import {
   gatewayGrantLiveness,
 } from "../grants/gateway-grant.js";
 import type { PdppGrantBindingStore } from "../grants/pdpp-binding-store.js";
+import type { GrantAuthenticityPort } from "../grants/owner-signed-grant.js";
 
 export interface DataReadPolicyInput {
   signer: `0x${string}`;
@@ -57,6 +58,13 @@ export interface DataReadPolicyInput {
 export interface DataReadPolicyPorts {
   authSessionVerifier: AuthSessionVerifierPort;
   grantVerifier: GrantVerifierPort;
+  /**
+   * Checks the owner's EIP-712 signature on the gateway row and this
+   * server's local version floor (spec/grant-read/). Required: without it a
+   * gateway or database row alone would decide who may read. A caller that
+   * omits it at runtime (untyped JS) is refused, never waved through.
+   */
+  grantAuthenticity: GrantAuthenticityPort;
   /**
    * Retained PDPP↔chain grant bindings. Required only to serve reads that
    * present a `pdppGrantId`; a PS with no PDPP surface omits it.
@@ -120,6 +128,7 @@ export async function verifyDataReadPolicy(
   if (!builder) {
     throw new UnregisteredBuilderError();
   }
+  await assertBuilderAuthentic(builder, input.signer, ports);
 
   if (!input.grantId) {
     throw new GrantRequiredError({
@@ -145,6 +154,7 @@ export async function verifyDataReadPolicy(
     });
   }
 
+  await assertGrantAuthentic(grant, input, ports);
   assertGrantAuthorizesBuilder(grant, builder, input);
 
   // §6 — PDPP↔chain binding. Runs last, so it strengthens the chain-grant
@@ -199,6 +209,51 @@ export async function verifyDataReadPolicy(
   }
 
   return grant;
+}
+
+/**
+ * The gateway's builder row is untrusted too: without this check the gateway
+ * alone would decide that the request signer IS the grantee, and could pair
+ * any key with a genuine owner-signed grant.
+ */
+async function assertBuilderAuthentic(
+  builder: Builder,
+  signer: string,
+  ports: Pick<DataReadPolicyPorts, "grantAuthenticity">,
+): Promise<void> {
+  if (!ports.grantAuthenticity) {
+    throw new ServerNotConfiguredError({
+      reason:
+        "grantAuthenticity is required to verify the builder registration",
+    });
+  }
+  await ports.grantAuthenticity.assertBuilderSigned(builder, signer);
+}
+
+/**
+ * The gateway row is untrusted. Before any field of it is believed, the
+ * owner's signature over it must check, and its version must not be older
+ * than what this server has already seen. Runs before the liveness check so
+ * that a revoked row still teaches the server its revocation version.
+ */
+async function assertGrantAuthentic(
+  grant: GatewayGrantResponse,
+  input: { grantId?: string; serverOwner: `0x${string}` },
+  ports: Pick<DataReadPolicyPorts, "grantAuthenticity">,
+): Promise<void> {
+  assertGatewayGrantShape(grant);
+  if (!input.serverOwner) {
+    throw new ServerNotConfiguredError({
+      reason: "serverOwner is required to verify grant ownership",
+    });
+  }
+  if (!ports.grantAuthenticity) {
+    throw new ServerNotConfiguredError({
+      reason:
+        "grantAuthenticity is required to verify the owner's grant signature",
+    });
+  }
+  await ports.grantAuthenticity.assertOwnerSigned(grant, input.serverOwner);
 }
 
 /**
@@ -321,10 +376,20 @@ export async function resolveDataListGrantScopes(
     });
   }
 
+  // A misconfigured server must fail loudly here, not by silently skipping
+  // every row in the loop below.
+  if (!ports.grantAuthenticity) {
+    throw new ServerNotConfiguredError({
+      reason:
+        "grantAuthenticity is required to verify the owner's grant signature",
+    });
+  }
+
   const builder = await ports.authSessionVerifier.getBuilder(input.signer);
   if (!builder) {
     throw new UnregisteredBuilderError();
   }
+  await assertBuilderAuthentic(builder, input.signer, ports);
 
   if (input.grantId) {
     if (SENTINEL_GRANT_IDS.has(input.grantId)) {
@@ -340,6 +405,7 @@ export async function resolveDataListGrantScopes(
         grantId: input.grantId,
       });
     }
+    await assertGrantAuthentic(grant, input, ports);
     assertGrantAuthorizesBuilder(grant, builder, input);
     return grant.scopes.filter((scope) => !isSystemScope(scope));
   }
@@ -357,10 +423,19 @@ export async function resolveDataListGrantScopes(
   }
   const scopes = new Set<string>();
   for (const grant of grants) {
+    // Rows for other grantees can never authorize this builder; skip them
+    // before the signature check (one ecrecover and one floor update each).
+    if (
+      typeof (grant as { granteeId?: unknown })?.granteeId === "string" &&
+      grant.granteeId.toLowerCase() !== builder.id.toLowerCase()
+    ) {
+      continue;
+    }
     // Gateway rows are untrusted runtime data. One that lacks the fields the
     // checks below read can't authorize anything, so it is skipped like any
     // other non-matching grant instead of aborting the whole listing.
     try {
+      await assertGrantAuthentic(grant, input, ports);
       assertGrantAuthorizesBuilder(grant, builder, input);
     } catch (err) {
       if (err instanceof ProtocolError) continue;

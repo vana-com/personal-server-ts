@@ -23,6 +23,7 @@ import {
 import {
   NotOwnerError,
   ProtocolError,
+  ServerNotConfiguredError,
 } from "@opendatalabs/personal-server-ts-core/errors";
 import type {
   DataStoragePort,
@@ -33,11 +34,17 @@ import type {
   PdppTokenContext,
 } from "@opendatalabs/personal-server-ts-core/ports/pdpp-auth";
 import type { GatewayClient } from "@opendatalabs/vana-sdk/node";
+import type { GrantAuthenticityPort } from "@opendatalabs/personal-server-ts-core/grants";
 
 export interface ServerApiAuthDeps {
   serverOrigin: string | (() => string);
   serverOwner?: `0x${string}`;
   gateway: GatewayClient;
+  /**
+   * Checks the owner's signature on gateway grant rows (spec/grant-read/).
+   * Absent = every builder read and listing is refused as misconfigured.
+   */
+  grantAuthenticity?: GrantAuthenticityPort;
   devToken?: string;
   accessToken?: string;
   tokenStore?: SessionTokenVerifierPort;
@@ -120,6 +127,19 @@ function pdppBridgeError(
   details?: Record<string, unknown>,
 ): ProtocolError {
   return new ProtocolError(403, errorCode, message, details);
+}
+
+/** Fail closed: a server without the signature check serves no builder read. */
+function requireGrantAuthenticity(
+  deps: Pick<ServerApiAuthDeps, "grantAuthenticity">,
+): GrantAuthenticityPort {
+  if (!deps.grantAuthenticity) {
+    throw new ServerNotConfiguredError({
+      reason:
+        "grantAuthenticity is required to verify the owner's grant signature",
+    });
+  }
+  return deps.grantAuthenticity;
 }
 
 export function createServerApiAuth(
@@ -329,6 +349,7 @@ export function createServerApiAuth(
         authSessionVerifier: deps.gateway,
         grantVerifier: deps.gateway,
         grantLister: deps.gateway,
+        grantAuthenticity: requireGrantAuthenticity(deps),
         runtimeAvailability: deps.runtimeAvailability,
       },
     );
@@ -404,6 +425,7 @@ export function createServerApiAuth(
         {
           authSessionVerifier: deps.gateway,
           grantVerifier: deps.gateway,
+          grantAuthenticity: requireGrantAuthenticity(deps),
           runtimeAvailability: deps.runtimeAvailability,
         },
       );

@@ -1,3 +1,8 @@
+import {
+  signTestBuilderRow,
+  signTestGrantRow,
+} from "../../core/src/test-utils/signed-grant-fixtures.js";
+import { privateKeyToAccount } from "viem/accounts";
 /**
  * The owner's legacy Oura file stays authoritative over an `oura-browser`
  * connection until the owner chooses otherwise.
@@ -31,7 +36,6 @@ import {
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import type {
-  Builder,
   GatewayClient,
   GatewayGrantResponse,
 } from "@opendatalabs/vana-sdk/node";
@@ -82,15 +86,24 @@ vi.mock(
 // Each case boots a real server (some boot twice); the 5s default flakes under load.
 vi.setConfig({ testTimeout: 60_000 });
 
-const KNOWN_SIG =
-  "0xedbb7743cce459345238442dcfb291f234a321d253485eaa58251aa0f28ea8f1410ab988bae2657b689cd24417b41e315efc22ba333024f4a6269c424ded8d361b";
+// The server owner is a key this test holds, so it can sign the grant row
+// the PS now verifies (spec/grant-read/).
+const JOURNEY_OWNER = privateKeyToAccount(`0x${"a2".repeat(32)}`);
+const KNOWN_SIG = await JOURNEY_OWNER.signMessage({
+  message: "vana-master-key-v1",
+});
 const CONTROL_PLANE_TOKEN = "oura-legacy-first-control-plane";
 const OURA = "https://registry.pdpp.dev/sources/oura";
 const SECOND_ACCOUNT = "conn_123e4567-e89b-42d3-a456-426614174000";
 const PAT_ACCOUNT = "conn_323e4567-e89b-42d3-a456-426614174002";
 const GRANT_ID = `0x${"11".repeat(32)}`;
-const BUILDER_ID = "builder-openpet";
 const builder = createTestWallet(0);
+const BUILDER_ROW = await signTestBuilderRow({
+  builderOwner: privateKeyToAccount(`0x${"77".repeat(32)}`),
+  appKey: privateKeyToAccount(builder.privateKey),
+  appUrl: "https://app.example.com",
+});
+const BUILDER_ID = BUILDER_ROW.id;
 
 const SCOPES = ["oura.sleep", "oura.readiness", "oura.activity"] as const;
 type Scope = (typeof SCOPES)[number];
@@ -151,8 +164,10 @@ let ctx: ServerContext | undefined;
 let owner: string;
 let accountOne: string;
 
+let GRANT_SIG: `0x${string}` | undefined;
 function grant(): GatewayGrantResponse {
   return {
+    ...(GRANT_SIG ? { signature: GRANT_SIG } : {}),
     id: GRANT_ID,
     grantorAddress: owner,
     granteeId: BUILDER_ID,
@@ -199,14 +214,7 @@ async function boot(
     paths.set(method, path);
   }
   const gateway = {
-    getBuilder: vi.fn().mockResolvedValue({
-      id: BUILDER_ID,
-      ownerAddress: owner,
-      granteeAddress: builder.address,
-      publicKey: "0x04key",
-      appUrl: "https://app.example.com",
-      addedAt: "2026-01-21T10:00:00.000Z",
-    } satisfies Builder),
+    getBuilder: vi.fn().mockResolvedValue(BUILDER_ROW),
     getGrant: vi.fn().mockResolvedValue(grant()),
   } as unknown as GatewayClient;
   return createUnswitchedServer(
@@ -652,6 +660,7 @@ beforeEach(async () => {
   vi.stubEnv("VANA_MASTER_KEY_SIGNATURE", KNOWN_SIG);
   vi.stubEnv("PS_ACCESS_TOKEN", CONTROL_PLANE_TOKEN);
   owner = (await recoverServerOwner(KNOWN_SIG)).toLowerCase();
+  GRANT_SIG = (await signTestGrantRow(grant(), JOURNEY_OWNER)).signature;
   accountOne = `oura:${owner}`;
   ctx = await boot();
 });
@@ -2248,6 +2257,9 @@ describe("Oura collection requirements", () => {
       await signer.signMessage("vana-master-key-v1"),
     );
     owner = signer.address.toLowerCase();
+    GRANT_SIG = (
+      await signTestGrantRow(grant(), privateKeyToAccount(signer.privateKey))
+    ).signature;
     accountOne = `oura:${owner}`;
     await freshBoot(["oura-browser"], []);
     await writeLegacy(DAYS, T_LEGACY);
@@ -2308,6 +2320,9 @@ describe("Oura collection requirements", () => {
       await signer.signMessage("vana-master-key-v1"),
     );
     owner = signer.address.toLowerCase();
+    GRANT_SIG = (
+      await signTestGrantRow(grant(), privateKeyToAccount(signer.privateKey))
+    ).signature;
     accountOne = `oura:${owner}`;
     await freshBoot(["oura-browser"], []);
     await writeLegacy(DAYS, T_LEGACY);
@@ -2590,6 +2605,9 @@ describe("Oura collection requirements", () => {
       await signer.signMessage("vana-master-key-v1"),
     );
     owner = signer.address.toLowerCase();
+    GRANT_SIG = (
+      await signTestGrantRow(grant(), privateKeyToAccount(signer.privateKey))
+    ).signature;
     accountOne = `oura:${owner}`;
     await freshBoot(["oura-browser"], []);
     await writeLegacy(DAYS, T_LEGACY);
@@ -2839,6 +2857,12 @@ describe("complete signed replacement", () => {
           await signer.signMessage("vana-master-key-v1"),
         );
         owner = signer.address.toLowerCase();
+        GRANT_SIG = (
+          await signTestGrantRow(
+            grant(),
+            privateKeyToAccount(signer.privateKey),
+          )
+        ).signature;
         accountOne = "oura:" + owner;
         await freshBoot(["oura-browser"], []);
         await writeLegacy(DAYS, T_LEGACY);

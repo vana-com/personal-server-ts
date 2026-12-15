@@ -10,47 +10,21 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { startTestServer, type TestServer } from "./helpers/server.js";
 import { startMockGateway, type MockGateway } from "./helpers/mock-gateway.js";
 import {
+  e2eBuilderRow,
+  e2eOwnerMasterKeySignature,
+  signedGrantRow,
+} from "./helpers/signed-grant.js";
+import {
   createTestWallet,
   buildWeb3SignedHeader,
 } from "../../packages/core/src/test-utils/index.js";
 
-const KNOWN_SIG =
-  "0xedbb7743cce459345238442dcfb291f234a321d253485eaa58251aa0f28ea8f1410ab988bae2657b689cd24417b41e315efc22ba333024f4a6269c424ded8d361b";
-
-// The mock gateway registers every builder under this id (see helpers).
-const BUILDER_ID = "0xbuilder1";
 const WRITE_GRANT_ID = "0xwritegrant1";
 const READ_GRANT_ID = "0xreadgrant1";
 const SCOPE = "notes.entries";
 
+let builderRow: Awaited<ReturnType<typeof e2eBuilderRow>>;
 const builderWallet = createTestWallet(3);
-
-function grantBase(owner: string): Record<string, unknown> {
-  return {
-    grantorAddress: owner,
-    granteeId: BUILDER_ID,
-    status: "confirmed",
-    addedAt: new Date().toISOString(),
-    expiresAt: null,
-    expired: false,
-    revokedAt: null,
-    revocationSignature: null,
-    paymentStatus: "paid",
-    paidAt: null,
-    paidBy: null,
-    grantVersion: "1",
-    settleTxHash: null,
-    settleSubmittedAt: null,
-    revocationTxHash: null,
-    revocationSubmittedAt: null,
-    fee: {
-      asset: "0x0000000000000000000000000000000000000000",
-      registrationFee: "0",
-      dataAccessFee: "0",
-      totalDue: "0",
-    },
-  };
-}
 
 describe("Write API (e2e)", () => {
   let server: TestServer;
@@ -58,10 +32,11 @@ describe("Write API (e2e)", () => {
   let owner: string;
 
   beforeAll(async () => {
-    gateway = await startMockGateway();
+    builderRow = await e2eBuilderRow(builderWallet.privateKey);
+    gateway = await startMockGateway({ builders: [builderRow] });
     server = await startTestServer({
       gatewayUrl: gateway.url,
-      masterKeySignature: KNOWN_SIG,
+      masterKeySignature: await e2eOwnerMasterKeySignature(),
     });
 
     const health = await fetch(`${server.url}/health`);
@@ -71,11 +46,14 @@ describe("Write API (e2e)", () => {
     // The owner has issued the builder a WRITE-grant on the scope. (Grant
     // registration itself reuses the existing POST /v1/grants surface; here
     // the gateway is mocked so we seed the stored grant directly.)
-    gateway.setGrant(WRITE_GRANT_ID, {
-      id: WRITE_GRANT_ID,
-      scopes: [`write:${SCOPE}`],
-      ...grantBase(owner),
-    });
+    gateway.setGrant(
+      WRITE_GRANT_ID,
+      await signedGrantRow({
+        granteeId: builderRow.id,
+        id: WRITE_GRANT_ID,
+        scopes: [`write:${SCOPE}`],
+      }),
+    );
   }, 30000);
 
   afterAll(async () => {
@@ -173,11 +151,17 @@ describe("Write API (e2e)", () => {
   });
 
   it("read-back with a SEPARATE read-grant succeeds without the server-stamped attribution", async () => {
-    gateway.setGrant(READ_GRANT_ID, {
-      id: READ_GRANT_ID,
-      scopes: [SCOPE],
-      ...grantBase(owner),
-    });
+    gateway.setGrant(
+      READ_GRANT_ID,
+      await signedGrantRow({
+        granteeId: builderRow.id,
+        id: READ_GRANT_ID,
+        scopes: [SCOPE],
+        // One grant record per (owner, builder) with one version counter: a
+        // separate read approval is a LATER version, never a second v1.
+        grantVersion: 2n,
+      }),
+    );
 
     const auth = await buildWeb3SignedHeader({
       wallet: builderWallet,
