@@ -26,8 +26,9 @@ describe("owner-facing held-data disclosures", () => {
     expect(PENDING_HISTORY_STATEMENT).toContain(
       "Read access ends within 60 seconds",
     );
+    // The two bounds on an earlier answer: its own cache lifetime, and the read deadline.
     expect(PENDING_HISTORY_STATEMENT).toContain(
-      "only for as long as the answer was valid",
+      "only within that answer's original cache lifetime and the read deadline that applies to it",
     );
   });
 
