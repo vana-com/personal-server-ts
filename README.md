@@ -75,7 +75,10 @@ Use a whole number from `60` through `86400` seconds. Each access token
 still expires no later than its grant. Set an individual client's
 `pdpp.clients[].grantLifetimeSeconds` separately to configure that grant
 deadline. Grants approved from now on end `pdpp.defaultGrantLifetimeSeconds`
-after approval (default `15552000`, 180 days) for every client without its own
+after the app asks to be authorized (default `15552000`, 180 days; the end is
+fixed then, and refreshed only if the owner opens the review after it has
+passed, so time the owner spends on the review shortens the access, and
+an owner cannot approve access with less than one second left) for every client without its own
 `grantLifetimeSeconds`; set it to `null` for no expiry. The default is a
 fallback, not a maximum: a client's own `grantLifetimeSeconds` is kept even
 when it is longer than the default. Grants already stored

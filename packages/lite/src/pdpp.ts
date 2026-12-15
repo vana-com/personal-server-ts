@@ -78,8 +78,11 @@ export interface LitePdppOptions {
   /** createIndexedDbPsLiteRuntime supplies per-owner IndexedDB by default. */
   persistence?: LitePdppPersistence;
   /**
-   * How long access an owner approves lasts, in seconds from approval, for
-   * every app. Unset means 180 days, the same default as the server's
+   * How long access an owner approves lasts, in seconds, counted from the
+   * moment the app asks to be authorized (the end is fixed then, and renewed
+   * only if the owner opens the review after it has passed), for every app.
+   * Must be a positive whole number up to 100 years, or null; anything else
+   * refuses to start. Unset means 180 days, the same default as the server's
    * `pdpp.defaultGrantLifetimeSeconds`; null means access never ends. Lite
    * registers no per-app lifetime, so this is the only lifetime.
    */

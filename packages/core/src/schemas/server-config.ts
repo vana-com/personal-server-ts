@@ -150,8 +150,9 @@ export const DEFAULTS = {
     // refresh path renews continuous grants) sets this; the default matches
     // the token service's own default, so an unset value changes nothing.
     accessTokenTtlSeconds: 60 * 60,
-    // How long a newly approved grant stays active, in seconds from approval,
-    // for every client that has no `grantLifetimeSeconds` of its own. This is
+    // How long a newly approved grant stays active, in seconds counted from
+    // the moment the app asks to be authorized (the end is fixed then, and
+    // renewed only if the owner opens the review after it has passed), for every client that has no `grantLifetimeSeconds` of its own. This is
     // a fallback, not a maximum: a client's own `grantLifetimeSeconds` is kept
     // even when it is longer. Null means no AS-imposed expiry for those
     // clients. Applies only to grants approved after it is set; a stored grant
