@@ -701,7 +701,8 @@ const LIFECYCLE_EXPIRY_GRANT_LIFETIME_SECONDS = $LIFECYCLE_EXPIRY_GRANT_LIFETIME
 const IDENTITY_NAMED_CLIENT_ID = "$IDENTITY_NAMED_CLIENT_ID";
 const IDENTITY_APPROVED_CLIENT_ID = "$IDENTITY_APPROVED_CLIENT_ID";
 const IDENTITY_REGISTERED_NAME = "$IDENTITY_REGISTERED_NAME";
-const MAIN_GRANT_LIFETIME_SECONDS = $MAIN_GRANT_LIFETIME_SECONDS;
+// A grant lifetime the run's configuration asks for (conformance/v3/launch, \`lifetimes\`), else a year.
+const MAIN_GRANT_LIFETIME_SECONDS = process.env.PDPP_VANA_GRANT_SECONDS ? Number(process.env.PDPP_VANA_GRANT_SECONDS) : $MAIN_GRANT_LIFETIME_SECONDS;
 // Account entry with the machine's document host: the main server's cases act as apps identified by a client document,
 // as real apps are (src/vana-ps-hosted-apps.ts). Production registers no app, so this server then registers none of
 // the kit's ordinary ones: no grant lifetime on the main app, no second app. Grant lifetime is a product feature that
@@ -1126,6 +1127,10 @@ const config = ServerConfigSchema.parse({
     // then). The server's own setting; no other boot, and no other case, sees it.
     ...(clockState && process.env.PDPP_CLOCK_ACCESS_TOKEN_SECONDS && {
       accessTokenTtlSeconds: Number(process.env.PDPP_CLOCK_ACCESS_TOKEN_SECONDS),
+    }),
+    // The main server under a run configuration with an access-token lifetime (conformance/v3/launch, \`lifetimes\`).
+    ...(!clockState && process.env.PDPP_VANA_ACCESS_TOKEN_SECONDS && {
+      accessTokenTtlSeconds: Number(process.env.PDPP_VANA_ACCESS_TOKEN_SECONDS),
     }),
     // A disposable server a case asked to run with a small per-grant read budget (the launcher passes it only then): the
     // server's own setting (pdpp.recordReadRate), so the case can spend the budget in a few reads. The measured server keeps

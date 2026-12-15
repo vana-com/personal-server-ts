@@ -1,7 +1,7 @@
 # Version 3 kit: what is written but not yet in effect
 
 `declaration.json` and `parameters.json` are valid against the suite's `adapter-declaration-3` and
-`adapter-parameters-3` schemas and pass the suite's kit-form check (`validateKit`), at suite commit f0c8669e62 (its intake reads them with conditions C1, C2, C3 and C5 and no gap).
+`adapter-parameters-3` schemas and pass the suite's kit-form check (`validateKit`), at suite commit feedf320d9 (its intake reads them with conditions C1, C2, C3 and C5 and no gap).
 They are the target of the kit-thinning plan (`~/.local/state/pdpp-conformance/after-vana/GREEDY-PLAN-1215.md`).
 The items below are written as the contract says but do not work yet. Each names what closes it.
 
@@ -9,9 +9,12 @@ The items below are written as the contract says but do not work yet. Each names
    and `vana-target.sh` starts the server in `up`'s process group, so killing that group crashes it. Under the suite
    as it is today `up` must return, so the server still starts in a session of its own. Unproved until the suite's
    step 4 runs a crash case.
-2. **Lifetimes.** `launch up` exits 3 for `lifetimes`: the boot applies token and grant lifetimes only on its
-   clock-process path. Closes when the main boot reads them (plan row 42). Until then the expiry cases are `not-run`.
-   `clock` is not bound for the same reason.
+2. **Lifetimes.** Closed for what the product can set: the main boot reads an access-token lifetime
+   (`pdpp.accessTokenTtlSeconds`) and a grant lifetime for `music_recommendations` and `music_recommendations_other`.
+   `launch` answers exit 3 for a `lifetimes` value the product has no setting for: the authorization code lives 60 s
+   (`AUTHORIZATION_CODE_TTL_SECONDS`), Account keeps a pending request 1200 s (`PAR_TTL_SECONDS`), and a refresh token
+   lives as long as its grant. The suite's default configuration asks 60 s for a pending request, so its lifetimes
+   cases stay not-offered until Account's pending-request lifetime can be set. `clock` is still not bound.
 3. **Owner credential on owner routes.** `identities.owner` is the boot's owner credential. The server issues
    record-write tokens per source (`POST /pdpp/v1/owner/token`), so `ingest`, `ingestDelete` and `ownerGrants` may be
    refused with it. Closes with the trunk's source-scoped owner token; `ownerTokenMint` is already bound for it.

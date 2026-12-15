@@ -47,7 +47,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
   --config) config="${2:?--config needs a value}"; shift 2 ;;
   # The suite before its step 4 passes the case's lifetimes as a file; read as the `lifetimes` configuration.
-  --lifetimes) config='{"lifetimes":true}'; shift 2 ;;
+  --lifetimes) config="{\"lifetimes\":$(cat -- "${2:?--lifetimes needs a file}")}"; shift 2 ;;
   *) die "unknown option $1" ;;
   esac
 done
@@ -86,22 +86,36 @@ up)
   fi
   # The configuration the case needs (contract section 4.1), as typed values. The default is {}.
   confidential_secret=""
+  # What the product can set (PENDING.md item 2): the access-token lifetime (pdpp.accessTokenTtlSeconds) and the grant
+  # lifetime of the two kit clients, read by the main boot. The authorization code lives 60 s
+  # (AUTHORIZATION_CODE_TTL_SECONDS), Account keeps a pending request 1200 s (PAR_TTL_SECONDS) and a refresh token lives
+  # as long as its grant; another value for one of those is not offered.
   applied="$(CONFIG="$config" python3 -I -c '
-import json, os, sys
+import json, os, shlex, sys
 c = json.loads(os.environ["CONFIG"] or "{}")
 unknown = sorted(set(c) - {"durable", "confidentialClient", "lifetimes"})
 if unknown: print("unknown:" + ",".join(unknown)); sys.exit()
-if c.get("lifetimes"): print("lifetimes"); sys.exit()
-print("confidential" if c.get("confidentialClient") else "default")')"
+lifetimes = c.get("lifetimes")
+if lifetimes is not None:
+    if not isinstance(lifetimes, dict): print("unknown:lifetimes"); sys.exit()
+    fixed = {"authorizationCode": 60, "pendingRequest": 1200}
+    if "refreshToken" in lifetimes: fixed["refreshToken"] = lifetimes.get("grant")
+    unset = sorted(n for n, v in fixed.items() if n in lifetimes and lifetimes[n] != v)
+    unset += sorted(set(lifetimes) - {"accessToken", "refreshToken", "authorizationCode", "pendingRequest", "grant"})
+    if unset: print("lifetimes:" + ",".join(unset)); sys.exit()
+    for name, var in (("accessToken", "PDPP_VANA_ACCESS_TOKEN_SECONDS"), ("grant", "PDPP_VANA_GRANT_SECONDS")):
+        if name in lifetimes:
+            print("export %s=%s" % (var, shlex.quote(str(int(lifetimes[name])))))
+if c.get("confidentialClient"): print("confidential")')"
   case "$applied" in
   unknown:*) not_offered "configuration ${applied#unknown:}" ;;
-  # The boot sets token and grant lifetimes only on its clock-process path; the main boot does not read them yet.
-  lifetimes) not_offered "lifetimes on the main boot" ;;
-  confidential)
+  lifetimes:*) not_offered "lifetimes the product cannot set: ${applied#lifetimes:}" ;;
+  esac
+  eval "$(printf '%s\n' "$applied" | grep '^export ' || true)"
+  if printf '%s\n' "$applied" | grep -qx confidential; then
     confidential_secret="$(openssl rand -hex 32)"
     export PDPP_VANA_CONFIDENTIAL_CLIENT_SECRET="$confidential_secret"
-    ;;
-  esac
+  fi
   PDPP_VANA_ACCOUNT_CHECKOUT="$("$KIT/scripts/vana-account.sh" checkout)"
   export PDPP_VANA_ACCOUNT_CHECKOUT
   PDPP_VANA_PORT="$(port HTTP)"
@@ -117,6 +131,22 @@ print("confidential" if c.get("confidentialClient") else "default")')"
   (eval "$target_env" && "$KIT/scripts/vana-account.sh" up) >&2
   account_env="$("$KIT/scripts/vana-account.sh" env)"
 
+  # Interim, until the suite builds the target from the kit's files: the kit's target module needs the boot's values
+  # beyond the env file's credentials (src/vana-run-context.ts). Written before the env file, which the suite waits on.
+  if [ -n "${VANA_RUN_BRIDGE:-}" ]; then
+    bridge="$VANA_RUN_BRIDGE/$PDPP_VANA_PORT.json"
+    mkdir -p -- "$VANA_RUN_BRIDGE"
+    (
+      eval "$target_env"
+      eval "$account_env"
+      umask 077
+      python3 -I -c '
+import json, os
+print(json.dumps({n: v for n, v in os.environ.items() if n.startswith("PDPP_VANA_")}))' > "$bridge.tmp"
+    )
+    mv -- "$bridge.tmp" "$bridge"
+  fi
+
   # The env file holds only the names in parameters.json launcher.envNames (contract section 6.4).
   (
     eval "$target_env"
@@ -131,17 +161,6 @@ print(json.dumps({n: os.environ[n] for n in names if os.environ.get(n)}))'
   mv -- "$env_file.tmp" "$env_file"
 
   if [ -z "${PDPP_ENV_FILE:-}" ]; then
-    bridge="$VANA_RUN_BRIDGE/$PDPP_VANA_PORT.json"
-    mkdir -p -- "$VANA_RUN_BRIDGE"
-    (
-      eval "$target_env"
-      eval "$account_env"
-      umask 077
-      python3 -I -c '
-import json, os
-print(json.dumps({n: v for n, v in os.environ.items() if n.startswith("PDPP_VANA_")}))' > "$bridge.tmp"
-    )
-    mv -- "$bridge.tmp" "$bridge"
     trap - TERM INT
     exit 0
   fi
