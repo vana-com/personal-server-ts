@@ -185,6 +185,7 @@ export async function narrowThroughAccount(deps: ControlDeps, grantId: string, d
   const listed = await deps.affected({ action: "narrowing", grant_id: grantId });
   const grant = listed?.find((one) => one.grantId === grantId);
   if (!grant) return { route: WHY.unlisted };
+  if (deps.endsSoon && (await deps.endsSoon([grantId]))) return { route: WHY.timed };
   const done = await page.readScreen("/apps", async (screen) => {
     const pressed = await pressNarrowing(screen, sourceOf(grant, deps), grantId, disposition);
     return { pressed, text: pressed?.text ?? "" };
@@ -218,6 +219,8 @@ export async function eraseThroughAccount(deps: ControlDeps, grantId: string, ti
   if (!grant) return { route: WHY.unlisted, grantState };
   const control: ErasureControl | null = grantState === "ended" && timing === "now" ? "erase" : grantState === "active" && timing === "at-end" ? "advance" : null;
   if (control === null) return { route: WHY.noControl, grantState };
+  // A grant that ends by itself within what the screen takes is not asked on the screen: it would be an ended grant by then.
+  if (grantState === "active" && deps.endsSoon && (await deps.endsSoon([grantId]))) return { route: WHY.timed, grantState };
   const statements = grant.deleteStatements ?? [];
   const done = await page.readScreen("/apps", async (screen) => {
     const pressed = await pressErasure(screen, sourceOf(grant, deps), grantId, control, statements);

@@ -302,6 +302,23 @@ export interface EndingDeps {
   readonly timed: () => boolean;
   /** The artifact name the screen's text and picture are kept under. */
   readonly artifact?: string;
+  /** True when any of these grants ends within what pressing the screen takes (see `endingSoonReader`). Absent: not asked. */
+  readonly endsSoon?: (grantIds: readonly string[]) => Promise<boolean>;
+}
+
+/** How long opening Account's page and pressing a control takes at most; a grant that ends sooner is ended on its route. */
+export const SCREEN_WINDOW_MS = 180_000;
+
+/** Whether a grant ends (its own expiry) within the screen's window, from the owner's grant list (GET /pdpp/v1/grants, each grant's `expires_at`). */
+export function endingSoonReader(read: (path: string) => Promise<{ readonly status: number; readonly json: unknown }>, now: () => number = Date.now): (grantIds: readonly string[]) => Promise<boolean> {
+  return async (grantIds) => {
+    const reply = await read("/pdpp/v1/grants");
+    if (reply.status !== 200) return false;
+    return list(object(reply.json).grants).some((grant) => {
+      const expires = typeof grant.expires_at === "string" ? Date.parse(grant.expires_at) : Number.NaN;
+      return grantIds.includes(String(grant.grant_id)) && Number.isFinite(expires) && expires - now() < SCREEN_WINDOW_MS;
+    });
+  };
 }
 
 /** The screen ending the owner's action became, or why it stays on its route. */
@@ -371,6 +388,7 @@ export async function endThroughAccount(deps: EndingDeps, ask: EndingAsk, choice
     if (plan.why === WHY.choiceProbe) await observeNoChoice(deps, ask);
     return { route: plan.why };
   }
+  if (deps.endsSoon && (await deps.endsSoon([...plan.rows.keys()]))) return { route: WHY.timed };
   const done = await page.readScreen(
     "/apps",
     async (screen) => {

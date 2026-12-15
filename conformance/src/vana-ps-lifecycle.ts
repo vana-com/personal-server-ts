@@ -55,7 +55,7 @@ import { vanaOwnerHistory } from "./vana-w5-hist.ts";
 import { viaServerRoute, WHY } from "./vana-owner-action-path.ts";
 import { ACCOUNT_DECOMMISSION_PATH, accountDecommissionReply } from "./vana-account-screens.ts";
 import { endingReviewThroughAccount, noticeOnAccount, pendingShownOnAccount } from "./vana-account-owner-screens.ts";
-import { affectedReader, type EndingDeps, endThroughAccount } from "./vana-account-end-on-screen.ts";
+import { affectedReader, type EndingDeps, endingSoonReader, endThroughAccount } from "./vana-account-end-on-screen.ts";
 import { eraseThroughAccount, narrowThroughAccount } from "./vana-account-owner-controls.ts";
 import { runProseReadings } from "./vana-ps-readings.ts";
 import { wholeStoreBackup, wholeStoreCopies } from "./vana-ps-whole-store.ts";
@@ -404,6 +404,7 @@ function fixtureFor(
     sourceId: process.sourceId,
     affected: affectedReader((path) => ownerGet(path)),
     timed: () => childWrites.heldOwnerToken() !== undefined,
+    endsSoon: endingSoonReader((path) => ownerGet(path)),
   };
 
   const parsedOrText = (text: string): unknown => {

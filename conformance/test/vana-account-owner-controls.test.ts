@@ -5,7 +5,7 @@
 
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import type { AffectedGrant, AffectedReader } from "../src/vana-account-end-on-screen.ts";
+import { endingSoonReader, type AffectedGrant, type AffectedReader } from "../src/vana-account-end-on-screen.ts";
 import { compareNarrowing, CONTROL, eraseThroughAccount, narrowThroughAccount, pressErasure, pressNarrowing, readNarrowing } from "../src/vana-account-owner-controls.ts";
 import { registerOwnerPage, unregisterOwnerPage } from "../src/vana-account-routes.ts";
 import { WHY } from "../src/vana-owner-action-path.ts";
@@ -128,6 +128,29 @@ it("erase and narrow press their controls on the page, and every other ask stays
     assert.ok("screen" in advanced);
     assert.deepEqual(await narrowThroughAccount(deps, "act", "maybe", "t"), { route: WHY.choiceProbe });
     assert.deepEqual(await narrowThroughAccount({ ...deps, timed: () => true }, "act", "keep", "t"), { route: WHY.timed });
+  } finally {
+    unregisterOwnerPage(SERVER);
+    if (before === undefined) delete process.env.PDPP_VANA_ENTRY;
+    else process.env.PDPP_VANA_ENTRY = before;
+  }
+});
+
+it("a grant that ends by itself within what the screen takes stays on its route (labelled timed), and a long one does not", async () => {
+  const now = Date.UTC(2026, 11, 15, 2, 0, 0);
+  const soon = endingSoonReader(async () => ({ status: 200, json: { grants: [{ grant_id: "short", expires_at: new Date(now + 10_000).toISOString() }, { grant_id: "long", expires_at: new Date(now + 3_600_000).toISOString() }, { grant_id: "none" }] } }), () => now);
+  assert.equal(await soon(["short"]), true);
+  assert.equal(await soon(["long", "none"]), false);
+  assert.equal(await soon(["long", "short"]), true);
+  assert.equal(await endingSoonReader(async () => ({ status: 503, json: undefined }), () => now)(["short"]), false);
+  const before = process.env.PDPP_VANA_ENTRY;
+  process.env.PDPP_VANA_ENTRY = "account";
+  const fake = fakeScreen({ buttons: [CONTROL.id.advance("act")], mode: "auto", after: "pdpp-end-grants-complete", statements: ["The app deletes it."] });
+  registerOwnerPage({ personalServerOrigin: SERVER, readScreen: async (_path: string, read: (screen: ScreenPage) => Promise<unknown>) => await read(fake.screen) } as unknown as OwnerPage);
+  try {
+    const deps = { baseUrl: SERVER, sourceId: "s", affected: review([grant("act", "end")]), timed: () => false, endsSoon: async () => true };
+    assert.deepEqual(await eraseThroughAccount(deps, "act", "at-end", "t"), { route: WHY.timed, grantState: "active" });
+    assert.deepEqual(await narrowThroughAccount(deps, "act", "keep", "t"), { route: WHY.timed });
+    assert.equal(fake.clicks.length, 0, "nothing was pressed");
   } finally {
     unregisterOwnerPage(SERVER);
     if (before === undefined) delete process.env.PDPP_VANA_ENTRY;
