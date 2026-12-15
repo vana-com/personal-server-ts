@@ -14,6 +14,19 @@
    or press "Show apps" only when the page needs it (openGrantsList in vana-account-screens.ts did both).
 4. Make the Gateway fake name the measured server for the owner (selectGatewayServer), since the suite has no `select` step.
 
+For the flip builder (assemble.mjs): this part carries the WHOLE `pages` list, the consent tasks (`show`, `approve`,
+`deny`, `narrow`) included, because the `show` task changed (package auth's `eligibility` capture). Parts concatenate
+arrays and the contract allows one task per name, so drop `pages` from the base parameters.json when assembling, or the
+assembled document has two `show` tasks and fails the schema.
+
+For package auth: `show` now waits for the review or Account's terminal error panel and captures that panel as
+`eligibility`. Account at the checkout read for this (unity-surfaces dd18fd5b7) shows an ineligible or refused request
+as that panel (`pdpp-consent-fatal`, with `data-error-code`) and offers no control on it that returns the owner to the
+app, so the `deny` task has nothing more to click there; it stays `pdpp-deny`. Check the pinned Account for a return
+control. The owner-token header Account's consent routes need cannot come from this binding: the page session is a
+cookie in the suite's browser only, and the token is one the page gets from a wallet signature at run time. A route
+that needs it needs a second presentation for the owner (the contract has one per identity).
+
 Not covered by the part (stay with the kit or not run until the contract has a place): the end-access dialog's
 contents before confirm (affected set, keep/delete statements), the narrowing steps, pending and security-ending rows on
 the grants screen, and the erasure stage lines. See pdpp `packages/conformance-suite/docs/flip-needs/pages.md`.
