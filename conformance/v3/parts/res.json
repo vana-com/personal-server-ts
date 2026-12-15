@@ -25,7 +25,7 @@
           "kind": "connector",
           "id": "{sourceAlias}"
         },
-        "declaration_version": "{version}",
+        "declaration_version": "{declaration.source.version?}",
         "publisher": {
           "id": "https://pdpp.dev/conformance-suite"
         },
