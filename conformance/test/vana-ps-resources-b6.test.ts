@@ -62,7 +62,7 @@ test("advance waits that long in real time and sends nothing to the server", asy
   const facet = vanaResourceIntrospection("http://ps.test", "client", s.http, owner);
   const began = Date.now();
   await facet.advance(0.2);
-  assert.ok(Date.now() - began >= 200);
+  assert.ok(Date.now() - began >= 190, "a 0.2 s advance waited in real time (timers may fire a few ms early)");
   assert.deepEqual(s.paths, []);
 });
 
