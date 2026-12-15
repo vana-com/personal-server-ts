@@ -656,6 +656,49 @@ describe("approval refuses access whose end date has already passed", () => {
     expect(result.grant.expires_at).toBe(fresh);
   });
 
+  it.each([
+    ["exactly now", 0],
+    ["500 ms from now", 500],
+    ["999 ms from now", 999],
+  ])(
+    "refuses to approve an end date %s, as the token mint does",
+    (_label, ms) => {
+      const now = new Date();
+      const { session, review, approve } = sessionEndingAt(
+        new Date(now.getTime() + ms).toISOString(),
+      );
+      const result = approve(review(now).review_digest, now);
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.failure.code).toBe("stale_review");
+      expect(session.status).toBe("pending");
+    },
+  );
+
+  it("approves an end date of exactly one second from now", () => {
+    const now = new Date();
+    const { review, approve } = sessionEndingAt(
+      new Date(now.getTime() + 1000).toISOString(),
+    );
+    expect(approve(review(now).review_digest, now).ok).toBe(true);
+  });
+
+  it.each([
+    ["garbage", "not-a-date"],
+    ["an empty string", ""],
+    ["a date without a time", "2099-01-01"],
+  ])(
+    "refuses to approve an end date that is %s, never reads it as no end",
+    (_label, end) => {
+      const { session, review, approve } = sessionEndingAt(end);
+      const result = approve(review().review_digest);
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.failure.code).toBe("stale_review");
+      expect(session.status).toBe("pending");
+    },
+  );
+
   it("still approves while the end date is in the future", () => {
     const endsAt = new Date(Date.now() + 60_000).toISOString();
     const { review, approve } = sessionEndingAt(endsAt);

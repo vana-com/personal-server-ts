@@ -26,6 +26,7 @@
  *      excuse approving something other than what they reviewed.
  */
 
+import { grantEndAllowsIssuing } from "./grant-end.js";
 import { randomHex } from "./crypto.js";
 import {
   buildConsentReview,
@@ -192,7 +193,9 @@ export class AuthorizationSessionStore {
         now.getTime() + REVIEW_SESSION_TTL_SECONDS * 1000,
       ).toISOString(),
       status: "pending",
-      ...(input.grantExpiresAt && { grant_expires_at: input.grantExpiresAt }),
+      ...(input.grantExpiresAt !== undefined && {
+        grant_expires_at: input.grantExpiresAt,
+      }),
       ...(input.streamDescriptions && {
         stream_descriptions: input.streamDescriptions,
       }),
@@ -226,7 +229,7 @@ export class AuthorizationSessionStore {
   setGrantExpiry(sessionId: string, grantExpiresAt: string | undefined): void {
     const session = this.sessions.get(sessionId);
     if (!session) return;
-    if (grantExpiresAt) session.grant_expires_at = grantExpiresAt;
+    if (grantExpiresAt !== undefined) session.grant_expires_at = grantExpiresAt;
     else delete session.grant_expires_at;
   }
 
@@ -746,9 +749,13 @@ export function approveAuthorization(input: {
   // open past it (a short configured lifetime). Approving would issue access
   // that has already ended, so this is staleness: the owner re-fetches the
   // review, which then carries a fresh end date.
+  // The same threshold as the token mint (MIN_ACCESS_REMAINING_MS): access
+  // the mint would refuse is not approved. An end that is present but not a
+  // valid instant (a restored or damaged session) is refused too, never read
+  // as "no end".
   if (
-    session.grant_expires_at &&
-    Date.parse(session.grant_expires_at) <= now.getTime()
+    session.grant_expires_at !== undefined &&
+    !grantEndAllowsIssuing(session.grant_expires_at, now.getTime())
   ) {
     return {
       ok: false,

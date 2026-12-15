@@ -547,6 +547,44 @@ describe("§7 — token expiry never outlives grant expiry", () => {
     });
   });
 
+  it.each([
+    ["garbage", "not-a-date"],
+    ["an empty string", ""],
+    ["a date without a time", "2099-01-01"],
+  ])(
+    "refuses to mint for a grant whose end is %s, never reads it as no end",
+    (_label, end) => {
+      const { grant, code } = seedGrant("continuous", { expires_at: end });
+      // The grant itself reads as ended, so nothing resolves against it either.
+      expect(store.grantStatus(store.getGrant(grant.grant_id)!)).toBe(
+        "expired",
+      );
+      const result = redeem(code);
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.failure.code).toBe("invalid_grant");
+    },
+  );
+
+  it("stops serving a live token when the grant's stored end becomes unreadable", () => {
+    const { grant, code } = seedGrant("continuous", {
+      expires_at: new Date(Date.now() + 60_000).toISOString(),
+    });
+    const issued = redeem(code);
+    if (!issued.ok) throw new Error("fixture: redeem failed");
+    expect(tokens.resolveToken(issued.issued.access_token).active).toBe(true);
+    // A damaged row: the end is present but is not a time.
+    (
+      store as unknown as {
+        db: { prepare(sql: string): { run(...a: unknown[]): void } };
+      }
+    ).db
+      .prepare("UPDATE pdpp_grants SET expires_at = ? WHERE grant_id = ?")
+      .run("not-a-date", grant.grant_id);
+    const context = tokens.resolveToken(issued.issued.access_token);
+    expect(context.active).toBe(false);
+  });
+
   it("reports the whole seconds that remain, never more", () => {
     const { code } = seedGrant("continuous", {
       expires_at: new Date(Date.now() + 1_500).toISOString(),

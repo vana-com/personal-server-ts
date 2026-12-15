@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { MAX_GRANT_LIFETIME_SECONDS } from "../pdpp/grant-end.js";
 
 export const DEFAULTS = {
   server: {
@@ -108,7 +109,11 @@ export const DEFAULTS = {
     protocolProfile: "current" as "current" | "candidate-0.1.0",
     // One token per authorized client-grant read, across record and blob
     // endpoints. Owner reads are exempt. A missing override keeps this default.
-    recordReadRate: { enabled: true, burstRequests: 1000, requestsPerSecond: 100 },
+    recordReadRate: {
+      enabled: true,
+      burstRequests: 1000,
+      requestsPerSecond: 100,
+    },
     // Absolute file paths of retained SourceDeclaration documents. There is
     // deliberately no trust-all option and no default: an AS that accepts any
     // declaration it can reach will issue grants over data it was never meant
@@ -414,10 +419,16 @@ export const ServerConfigSchema = z
             // false turns the per-grant read budget off.
             enabled: z.boolean().default(DEFAULTS.pdpp.recordReadRate.enabled),
             burstRequests: z
-              .number().int().min(1).max(1_000_000)
+              .number()
+              .int()
+              .min(1)
+              .max(1_000_000)
               .default(DEFAULTS.pdpp.recordReadRate.burstRequests),
             requestsPerSecond: z
-              .number().int().min(1).max(1_000_000)
+              .number()
+              .int()
+              .min(1)
+              .max(1_000_000)
               .default(DEFAULTS.pdpp.recordReadRate.requestsPerSecond),
           })
           .optional(),
@@ -482,7 +493,7 @@ export const ServerConfigSchema = z
           .number()
           .int()
           .positive()
-          .max(100 * 365 * 24 * 60 * 60)
+          .max(MAX_GRANT_LIFETIME_SECONDS)
           .nullable()
           .default(DEFAULTS.pdpp.defaultGrantLifetimeSeconds),
         clients: z
@@ -506,7 +517,7 @@ export const ServerConfigSchema = z
                 .number()
                 .int()
                 .positive()
-                .max(100 * 365 * 24 * 60 * 60)
+                .max(MAX_GRANT_LIFETIME_SECONDS)
                 .optional(),
               clientSecret: z.string().min(1).optional(),
               granteeAddress: z

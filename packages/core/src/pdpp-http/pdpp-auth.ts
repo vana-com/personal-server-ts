@@ -59,6 +59,7 @@
  *     an instance to pick.
  */
 
+import { grantEndAllowsIssuing } from "../pdpp/grant-end.js";
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { readNamedQueryValues } from "./pdpp-auth-query-keys.js";
 import { canonicalJsonBytes } from "../derivatives/e2ee/jcs.js";
@@ -1610,8 +1611,8 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
     if (
       session &&
       session.status === "pending" &&
-      session.grant_expires_at &&
-      Date.parse(session.grant_expires_at) <= Date.now()
+      session.grant_expires_at !== undefined &&
+      !grantEndAllowsIssuing(session.grant_expires_at, Date.now())
     ) {
       deps.sessions.setGrantExpiry(
         sessionId,
