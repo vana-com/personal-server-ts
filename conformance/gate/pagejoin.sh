@@ -17,11 +17,14 @@ GATE_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 GATE=$GATE_DIR/gate.py
 JOIN=$GATE_DIR/join-group-packs.mts
 source "$GATE_DIR/node-env.sh"
-unset GATE_PY; gate_py_once || exit 66   # python3 is resolved once, here; every later launch of it is "$GATE_PY" -I
+PRESET_NODE=${GATE_NODE:-} PRESET_GIT=${GATE_GIT:-}   # round 11: gate.py decides which node and git; a preset that differs from the answer's refuses (75)
+unset GATE_PY GATE_NODE GATE_GIT
+gate_py_once || exit 66   # python3 is resolved once, here; every later launch of it is "$GATE_PY" -I
 # the shard checks first: the heads to build caches for, and the repos, cache and deps folders to build them from
 HEADS=$("$GATE_PY" -I "$GATE" "$n" --heads) || { echo "pagejoin: REFUSED by gate.py (heads)" >&2; exit 75; }
 read -r SUITE_SHA KIT_SHA PDPP PSR CACHE DEPS TEST_FLAG GIT <<< "$HEADS"
 [[ -n ${GIT:-} ]] || { echo "pagejoin: REFUSED by gate.py (heads): no heads printed" >&2; exit 75; }
+GATE_GIT=$GIT   # the git gate.py resolved (it is checked against the answer's below); gate_git runs it with its own environment
 [[ $TEST_FLAG == 0 ]] || { echo "pagejoin: REFUSED: a test run (PDPP_GATE_TEST_MODE); nothing is joined" >&2; exit 75; }
 mkdir -p "${CACHE:?}"
 SD=$CACHE/suite-${SUITE_SHA:0:12}; KD=$CACHE/kit-${KIT_SHA:0:12}
@@ -29,14 +32,14 @@ SD=$CACHE/suite-${SUITE_SHA:0:12}; KD=$CACHE/kit-${KIT_SHA:0:12}
 cache_ok() { [[ -e $2/.ok ]] && "$GATE_PY" -I "$GATE" --verify-cache "$@" 2>/dev/null; }
 if ! cache_ok suite "$SUITE_SHA"; then
   rm -rf "${SD:?}.tmp"; mkdir -p "$SD.tmp"
-  "$GIT" -C "$PDPP" archive "$SUITE_SHA" packages/conformance-suite packages/reference-contract packages/list-envelope package.json pnpm-lock.yaml | tar -x -C "$SD.tmp" || exit 67
+  gate_git -C "$PDPP" archive "$SUITE_SHA" packages/conformance-suite packages/reference-contract packages/list-envelope package.json pnpm-lock.yaml | tar -x -C "$SD.tmp" || exit 67
   ln -s "$(readlink -f "$DEPS/packages/conformance-suite/node_modules")" "$SD.tmp/packages/conformance-suite/node_modules"
   ln -s "$(readlink -f "$DEPS/node_modules")" "$SD.tmp/node_modules"
   touch "$SD.tmp/.ok"; rm -rf "${SD:?}"; mv "$SD.tmp" "$SD"
 fi
 if ! cache_ok kit "$KIT_SHA" "$SUITE_SHA"; then
   rm -rf "${KD:?}.tmp"; mkdir -p "$KD.tmp"
-  "$GIT" -C "$PSR" archive "$KIT_SHA" conformance | tar -x -C "$KD.tmp" || exit 68
+  gate_git -C "$PSR" archive "$KIT_SHA" conformance | tar -x -C "$KD.tmp" || exit 68
   mkdir -p "$KD.tmp/conformance/node_modules/@pdpp"
   ln -s "$SD/packages/conformance-suite" "$KD.tmp/conformance/node_modules/@pdpp/conformance-suite"
   ln -s "$(readlink -f "$DEPS/node_modules")/.pnpm/node_modules/@types" "$KD.tmp/conformance/node_modules/@types" 2>/dev/null || true
@@ -46,6 +49,9 @@ fi
 GATE_ENV=$("$GATE_PY" -I "$GATE" "$n" --env) || { echo "pagejoin: REFUSED by gate.py; nothing joined" >&2; exit 75; }
 eval "$GATE_ENV"
 [[ -z $GATE_TEST ]] || { echo "pagejoin: REFUSED: the gate answered a test run (PDPP_GATE_TEST_MODE); nothing is counted" >&2; exit 75; }
+[[ -z $PRESET_NODE || $PRESET_NODE == "$GATE_NODE" ]] || { echo "pagejoin: REFUSED: GATE_NODE was preset to $PRESET_NODE, the gate recorded $GATE_NODE" >&2; exit 75; }
+[[ -z $PRESET_GIT || $PRESET_GIT == "$GATE_GIT" ]] || { echo "pagejoin: REFUSED: GATE_GIT was preset to $PRESET_GIT, the gate recorded $GATE_GIT" >&2; exit 75; }
+[[ $GATE_GIT == "$GIT" ]] || { echo "pagejoin: REFUSED: the gate answered with git $GATE_GIT, the caches were made with $GIT" >&2; exit 75; }
 [[ $GATE_PYTHON == "$GATE_PY" ]] || { echo "pagejoin: REFUSED: the gate ran under $GATE_PYTHON, this script resolved $GATE_PY" >&2; exit 75; }
 [[ $GATE_SUITE == "$SUITE_SHA" && $GATE_KIT == "$KIT_SHA" && $GATE_KIT_CONFORMANCE == "$KD/conformance" && $GATE_CACHE == "$CACHE" ]] || { echo "pagejoin: REFUSED: the gate's heads changed between calls" >&2; exit 75; }
 mapfile -t dirs < <("$GATE_PY" -I -c 'import json,sys; print("\n".join(json.loads(sys.argv[1])))' "$GATE_SHARDS_JSON")
@@ -57,7 +63,7 @@ PS_COMMIT=$GATE_PS_COMMIT PS_TREE=$GATE_PS_TREE SIGNED_DIR=$GATE_SIGNED_DIR SUBJ
 gate_node_env "JOIN_SUITE_REVISION=$SUITE_SHA" "JOIN_STATEMENTS_DIR=$GATE_SIGNED_DIR" "PDPP_VANA_CONFIG=$GATE_TARGET_JSON" || exit 66
 # round 9, deny by default: the join can read the deps tree, the gate folder, the two caches, the shards, the signed folder and the pins
 # the gate named, and its own empty temp folder, and write the three page files: nothing else (node-env.sh gate_node_perm)
-gate_node_perm "$DEPS" "$GATE_DIR" "$SD" "$KD" "${dirs[@]}" "$GATE_SIGNED_DIR" "$GATE_SUBJECT_PINS" -- "$OUT" "$OUT.private.json" "$OUT.unrun-family.json" || exit 66
+gate_node_perm "$DEPS" "$GATE_DIR/join-group-packs.mts" "$GATE_DIR/page-observations.mts" "$GATE_DIR/package.json" "$SD" "$KD" "${dirs[@]}" "$GATE_SIGNED_DIR" "$GATE_SUBJECT_PINS" -- "$OUT" "$OUT.private.json" "$OUT.unrun-family.json" || exit 66
 # nothing a failed join wrote stays: the page files go unless the join ran to its end and the answer still held
 DONE=
 cleanup() { gate_node_done; [[ -n $DONE ]] || rm -f -- "${OUT:?}" "${OUT:?}.private.json" "${OUT:?}.unrun-family.json" "${OD:?}/${n:?}.page.txt"; }

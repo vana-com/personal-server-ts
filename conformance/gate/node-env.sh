@@ -12,6 +12,10 @@
 # The child's HOME and TMPDIR are a fresh, empty folder made for that one process (GATE_RUN_TMP: the operator's HOME, its npm and
 # node settings and its ~/.node_modules are not there, and the transform cache starts empty), and its working folder is the empty
 # folder GATE_RUN_TMP/cwd (round 10: nothing of the kit checkout is the working folder). gate_node_done removes it all.
+# Round 11: GATE_RUN_TMP holds five folders and node may write only three of them. home and tmp (HOME and TMPDIR) and ask (GATE_ASK:
+# the questions a pass could not answer, and nothing else) are node's to write. cwd is empty and read-only to it. ans (GATE_ANS) holds
+# what the wrapper's own python wrote from the questions, the answers file and the git book: node may only READ it. A node process
+# never has write access to anything a later step trusts, so it cannot write its own answers.
 #
 # gate_node_perm builds NODE_PERM, the flags that make the child unable to read anything but the folders the gate hashed (see
 # GUARANTEE.md, "Deny by default"). gate_node_launch runs node with them: it is the only place the gate starts node.
@@ -52,7 +56,8 @@ gate_node_env() {
   if ! [[ $GATE_RUN_TMP =~ ^/[A-Za-z0-9/._+-]+$ ]]; then
     echo "node-env: REFUSED: the temp folder path $GATE_RUN_TMP has characters other than letters, digits and /._+-" >&2; gate_node_done; return 1
   fi
-  mkdir "$GATE_RUN_TMP/home" "$GATE_RUN_TMP/tmp" "$GATE_RUN_TMP/cwd" || { gate_node_done; return 1; }
+  mkdir "$GATE_RUN_TMP/home" "$GATE_RUN_TMP/tmp" "$GATE_RUN_TMP/cwd" "$GATE_RUN_TMP/ask" "$GATE_RUN_TMP/ans" || { gate_node_done; return 1; }
+  GATE_ASK=$GATE_RUN_TMP/ask GATE_ANS=$GATE_RUN_TMP/ans
   gate_case_clear "$GATE_RUN_TMP/cwd" || { gate_node_done; return 1; }
   NODE_ENV=("PATH=/usr/bin:/bin" "HOME=$GATE_RUN_TMP/home" "LANG=C" "TMPDIR=$GATE_RUN_TMP/tmp")
   # tsx reads the tsconfig of its working folder, which is now the empty one: it is told the kit's own (the same file it found when the
@@ -60,6 +65,10 @@ gate_node_env() {
   [[ ! -f ${GATE_TARGET_JSON%/*}/tsconfig.json ]] || NODE_ENV+=("TSX_TSCONFIG_PATH=${GATE_TARGET_JSON%/*}/tsconfig.json")
   local v d
   for v in $(grep -o '\${[A-Z][A-Z0-9_]*}' "$GATE_TARGET_JSON" 2>/dev/null | tr -d '${}' | sort -u); do
+    # round 11: a target file may not name a variable the gate sets itself, or one node or git read for their own behaviour
+    if [[ $v == HOME || $v == TMPDIR || $v == PATH || $v == GIT_* || $v == NODE_* || $v == LANG || $v == TSX_* ]]; then
+      echo "node-env: REFUSED: $GATE_TARGET_JSON names \${$v}: the gate sets that variable itself" >&2; gate_node_done; return 1
+    fi
     d=1; [[ $v == *URL* || $v == *TUNNEL* ]] && d=http://127.0.0.1:1
     NODE_ENV+=("$v=$d")
   done
@@ -82,7 +91,11 @@ gate_node_done() { [[ -z ${GATE_RUN_TMP:-} ]] || rm -rf -- "${GATE_RUN_TMP:?}"; 
 gate_node_perm() {
   local p
   [[ -n ${GATE_CASE:-} && -n ${GATE_RUN_TMP:-} ]] || { echo "node-env: REFUSED: gate_node_perm before gate_node_env" >&2; return 1; }
-  NODE_PERM=(--permission --allow-worker --disable-warning=PERM0002 --disable-warning=PERM0006 "--allow-fs-read=$GATE_RUN_TMP" "--allow-fs-write=$GATE_RUN_TMP" "--allow-fs-read=$GATE_CASE")
+  NODE_PERM=(--permission --allow-worker --disable-warning=PERM0002 --disable-warning=PERM0006)
+  # read: the five folders of this launch (ans read-only) and the spelling above; write: home, tmp and ask only (round 11)
+  for p in home tmp cwd ask ans; do NODE_PERM+=("--allow-fs-read=$GATE_RUN_TMP/$p"); done
+  for p in home tmp ask; do NODE_PERM+=("--allow-fs-write=$GATE_RUN_TMP/$p"); done
+  NODE_PERM+=("--allow-fs-read=$GATE_CASE")
   for p in "$GATE_RUN_TMP" "$@"; do
     [[ -z $p || $p == -- ]] && continue
     [[ $p == /* && $p != *,* && $p != *\** && $p != / ]] || { echo "node-env: REFUSED: not an allow-list entry: $p" >&2; return 1; }
@@ -90,6 +103,12 @@ gate_node_perm() {
   while [[ $# -gt 0 && $1 != -- ]]; do [[ -z $1 ]] || NODE_PERM+=("--allow-fs-read=$1"); shift; done
   [[ ${1:-} != -- ]] || shift
   while [[ $# -gt 0 ]]; do NODE_PERM+=("--allow-fs-write=$1"); shift; done
+}
+
+# gate_git ARGS...: the git the gate resolved (GATE_GIT, an absolute path from gate.py), with no GIT_* variable of the caller, a fixed
+# PATH, no global or system configuration, no pager and no optional lock (a status does not refresh the index).
+gate_git() {
+  env -i PATH=/usr/bin:/bin LANG=C HOME=/ GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 "$GATE_GIT" --no-pager --no-optional-locks "$@"
 }
 
 # gate_node_launch TIMEOUT NODE_ARGS...: the one node launch of the gate: from the empty working folder, with the environment and

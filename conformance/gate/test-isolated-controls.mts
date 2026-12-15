@@ -105,7 +105,12 @@ test("without the counted run's start and heads no control is admitted; the gate
   assert.deepEqual([b?.carries("kit", t, n), b?.carries("suite", t, n)], [true, false], "an answered question is the file's answer");
   assert.equal(b?.carries("kit", n, t), false, "an unanswered question is false");
   assert.equal(b?.carries("suite", "x", "y"), false, "a malformed question is false and is not listed");
-  assert.equal(readFileSync(join(dir, "needs.txt"), "utf8"), `kit ${n} ${t}\n`, "the unanswered, well-formed question is listed for run.sh to answer");
+  assert.equal(b?.carries("kit", t, n), true, "asked again: the same answer");
+  assert.equal(
+    readFileSync(join(dir, "needs.txt"), "utf8"),
+    `kit ${t} ${n}\nsuite ${t} ${n}\nkit ${n} ${t}\n`,
+    "every well-formed question asked, answered or not, is listed once, in the order first asked (run.sh's python answers exactly this list from scratch)"
+  );
 });
 
 test("a control whose log and assessment name different suite heads is refused", () => {

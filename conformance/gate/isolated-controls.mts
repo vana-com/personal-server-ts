@@ -81,8 +81,9 @@ export interface ControlBound {
 /**
  * What the gate handed over (ADMIT_BEGAN, ADMIT_SUITE_HEAD, ADMIT_KIT_HEAD, ADMIT_CARRY_WINDOW, ADMIT_CARRIES); undefined when any is
  * missing. This process starts no child process (round 10): the carry rule (gate.py --carries) is answered outside it. ADMIT_CARRIES
- * is a JSON file {suite, kit, answers: {"<kind> <then> <now>": boolean}}, written by run.sh; it must name this run's two heads. A
- * question it does not answer is false, and is appended to ADMIT_CARRY_NEEDS, which run.sh answers before its next pass.
+ * is a JSON file {suite, kit, qhash, answers: {"<kind> <then> <now>": boolean}}, written by run.sh's python in a folder this process
+ * can only read; it must name this run's two heads. Every question asked is appended to ADMIT_CARRY_NEEDS (a folder this process may
+ * write, holding nothing else) once; a question the file does not answer is false, and run.sh answers the whole list before its next pass.
  */
 export function controlBound(env: NodeJS.ProcessEnv = process.env): ControlBound | undefined {
   const { ADMIT_BEGAN: began, ADMIT_SUITE_HEAD: suite, ADMIT_KIT_HEAD: kit, ADMIT_CARRY_WINDOW: window, ADMIT_CARRIES: file, ADMIT_CARRY_NEEDS: needs } = env;
@@ -102,15 +103,16 @@ export function controlBound(env: NodeJS.ProcessEnv = process.env): ControlBound
   if (answers === undefined) {
     return undefined;
   }
+  // every well-formed question is written to ADMIT_CARRY_NEEDS once, in the order it is first asked, answered or not (round 11: the
+  // wrapper's python answers exactly this list from scratch, and a pass is final only when the answers it read cover exactly it)
+  const asked = new Set<string>();
   const carries = (kind: "suite" | "kit", then: string, now: string) => {
     const key = `${kind} ${then} ${now}`;
-    if (Object.hasOwn(answers, key)) {
-      return answers[key] === true;
-    }
-    if (needs && /^(suite|kit) [0-9a-f]{40} [0-9a-f]{40}$/u.test(key)) {
+    if (needs && !asked.has(key) && /^(suite|kit) [0-9a-f]{40} [0-9a-f]{40}$/u.test(key)) {
+      asked.add(key);
       appendFileSync(needs, `${key}\n`);
     }
-    return false;
+    return Object.hasOwn(answers, key) && answers[key] === true;
   };
   return { began: Number(began), windowSeconds: Number(window), suite, kit, carries };
 }

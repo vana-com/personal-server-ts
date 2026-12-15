@@ -23,8 +23,12 @@ SHARD=${SR%/run/evidence/private/results.json}
 [[ $SHARD != "$SR" ]] || { echo "admit-gate: REFUSED: $SR is not a shard's run/evidence/private/results.json" >&2; return 12; }
 SHARD=$(realpath -- "$SHARD" 2>/dev/null) || { echo "admit-gate: REFUSED: $SR has no shard folder" >&2; return 12; }
 RUN=$(basename -- "$SHARD"); RUN=${RUN%-s[0-9]*}
+# round 11: gate.py decides which node and git; a caller's preset GATE_NODE or GATE_GIT that differs from the answer's refuses (15)
+PRESET_NODE=${GATE_NODE:-} PRESET_GIT=${GATE_GIT:-}
 GATE_ENV=$("$GATE_PY" -I "$GATE" "$RUN" --env) || { echo "admit-gate: REFUSED: gate.py refused $RUN" >&2; return 11; }
 eval "$GATE_ENV"
+[[ -z $PRESET_NODE || $PRESET_NODE == "$GATE_NODE" ]] || { echo "admit-gate: REFUSED: GATE_NODE was preset to $PRESET_NODE, the gate recorded $GATE_NODE" >&2; return 15; }
+[[ -z $PRESET_GIT || $PRESET_GIT == "$GATE_GIT" ]] || { echo "admit-gate: REFUSED: GATE_GIT was preset to $PRESET_GIT, the gate recorded $GATE_GIT" >&2; return 15; }
 [[ $GATE_PYTHON == "$GATE_PY" ]] || { echo "admit-gate: REFUSED: the gate ran under $GATE_PYTHON, this admission resolved $GATE_PY" >&2; return 15; }
 [[ -z $GATE_TEST ]] || { echo "admit-gate: REFUSED: the gate answered a test run (PDPP_GATE_TEST_MODE); nothing is counted" >&2; return 15; }
 # a caller that already holds a gate answer (admit_write.py) names its digest: this run must be judged the same way now
