@@ -2220,11 +2220,6 @@
     "comment": "A capture of the local equivalent that decides this duty; the verified co-located topology only rules out the separated exchange."
   },
   {
-    "test": "legacy:RS-1/blob-range-support-is-advertised",
-    "expected-result": "inconclusive",
-    "comment": "The target answered a Range request with 200, so it does not demonstrate range support and the Accept-Ranges obligation does not arise."
-  },
-  {
     "test": "legacy:RS-1/blob-redirect-response-valid",
     "expected-result": "not-run",
     "comment": "The target served the blob directly (200), so the redirect-only obligations of Section 8 do not apply; RS-1/get-blob-bytes covers the direct response."
