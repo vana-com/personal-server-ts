@@ -4,7 +4,7 @@
 #
 # Bring up Vana Account as the owner consent surface in front of a running
 # Vana Personal Server (scripts/vana-target.sh), and tear it down.
-# conformance/run.sh runs both; the steps below are what it does.
+# conformance/v3/launch runs both; the steps below are what it does.
 #
 # The Vana target is the composed deployment: the Personal Server is the
 # authorization server and the resource server, and Account is the owner's
@@ -18,8 +18,6 @@
 #   export PDPP_VANA_ACCOUNT_CHECKOUT=/path/to/unity-surfaces   # installed, at ACCOUNT_COMMIT in ../suite.env
 #   scripts/vana-account.sh up
 #   eval "$(scripts/vana-target.sh env)"; eval "$(scripts/vana-account.sh env)"
-#   PDPP_VANA_CONFIG=conformance/vana-personal-server.target.json \
-#     node --import tsx <suite>/src/cli.ts --target conformance/src/vana-personal-server.ts ...
 #   scripts/vana-account.sh stop
 #
 # What it does, and what it does not exercise:
@@ -56,7 +54,7 @@
 #                                   wallet the Personal Server booted with, else a fixed placeholder)
 #   PDPP_VANA_PORT                  the Personal Server port vana-target.sh uses (default 8420, as there)
 #   PDPP_VANA_ACCOUNT_STATE_DIR     private state directory (default ~/.cache/pdpp-vana-account)
-#   PDPP_VANA_ACCOUNT_SLOT          set by conformance/measure-par.sh when several Accounts run from one checkout: `next dev`
+#   PDPP_VANA_ACCOUNT_SLOT          set when several Accounts run from one checkout: `next dev`
 #                                   then runs from apps/account-slot-<SLOT>, a copy of apps/account's files (node_modules
 #                                   linked) with its own .next, so two servers do not share one `.next`
 #   PDPP_VANA_ACCOUNT_NEXT_DIR      optional, with a slot: a directory on tmpfs (for example /dev/shm). The slot's `.next`
@@ -313,7 +311,7 @@ owner_address_of() {
 cmd_env() {
   [ -s "$STATE_DIR/session-token" ] || die "no Account session; run \`scripts/vana-account.sh up\` first."
   # Account's origin by the name Account gives itself: a dev server started with `-H 127.0.0.1` names itself
-  # `localhost` (src/vana-ps-page.ts), so the server's metadata, the client and the owner's page all use that one origin.
+  # `localhost`, so the server's metadata, the client and the owner's page all use that one origin.
   printf 'export PDPP_VANA_ACCOUNT_URL=%q\n' "http://localhost:$ACCOUNT_PORT"
   printf 'export PDPP_VANA_ACCOUNT_SESSION=%q\n' "$(cat "$STATE_DIR/session-token")"
   printf 'export PDPP_VANA_GATEWAY_ORIGINS_FILE=%q\n' "$STATE_DIR/gateway-origins"

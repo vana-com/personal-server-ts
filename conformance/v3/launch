@@ -14,6 +14,12 @@
 # (PDPP_VANA_SEED=none); it only sets the owner's storage mode, without which every record route answers 503.
 # Exit 3 means "not offered" (contract section 3.2): a configuration this launcher cannot apply yet.
 #
+# The run command passes the launcher only a short list of the runner's environment, and never a PDPP_ name, so
+# ../run.sh hands over two values by --pass-env:
+#   VANA_ACCOUNT_CHECKOUT  an installed unity-surfaces checkout at ACCOUNT_COMMIT (default: run.sh's cache,
+#                          ~/.cache/pdpp-conformance/unity-surfaces-<ACCOUNT_COMMIT>)
+#   VANA_PS_COMMIT         the Personal Server commit to build, when not suite.env's PERSONAL_SERVER_COMMIT
+#
 # Until the bring-up moves into this folder (GREEDY-PLAN-1215 row 44), `up` runs the existing launchers one folder up.
 set -euo pipefail
 
@@ -47,7 +53,7 @@ done
 : "${PDPP_STATE_DIR:?the suite sets PDPP_STATE_DIR}"
 # shellcheck disable=SC1091
 . "$KIT/suite.env"
-export PDPP_VANA_PS="$REPO" PDPP_VANA_REF="$PERSONAL_SERVER_COMMIT"
+export PDPP_VANA_PS="$REPO" PDPP_VANA_REF="${VANA_PS_COMMIT:-$PERSONAL_SERVER_COMMIT}"
 export PDPP_VANA_STATE_DIR="$PDPP_STATE_DIR/server" PDPP_VANA_ACCOUNT_STATE_DIR="$PDPP_STATE_DIR/account"
 export PDPP_VANA_SEED=none
 
@@ -64,10 +70,19 @@ up)
   applied="$(CONFIG="$config" python3 -I -c '
 import json, os, sys
 c = json.loads(os.environ["CONFIG"] or "{}")
-unknown = sorted(set(c) - {"durable", "confidentialClient", "lifetimes"})
+unknown = sorted(set(c) - {"durable", "confidentialClient", "lifetimes", "historyLoss", "storeFault"})
 if unknown: print("unknown:" + ",".join(unknown)); sys.exit()
 if c.get("lifetimes"): print("lifetimes"); sys.exit()
 print("confidential" if c.get("confidentialClient") else "default")')"
+  # A stored-state build (historyLoss, storeFault): boot once, stop, make the fault on the stopped server's files with
+  # hooks/life/state-fault.mjs, boot again on them. The fault name, or empty.
+  fault="$(CONFIG="$config" python3 -I -c '
+import json, os
+c = json.loads(os.environ["CONFIG"] or "{}")
+f = c.get("storeFault")
+print("history-loss" if c.get("historyLoss") else f if isinstance(f, str) else "")')"
+  state_fault="$HERE/hooks/life/state-fault.mjs"
+  [ -z "$fault" ] || [ -f "$state_fault" ] || not_offered "configuration with stored-state fault $fault (no hooks/life/state-fault.mjs)"
   case "$applied" in
   unknown:*) not_offered "configuration ${applied#unknown:}" ;;
   # The boot sets token and grant lifetimes only on its clock-process path; the main boot does not read them yet.
@@ -77,7 +92,10 @@ print("confidential" if c.get("confidentialClient") else "default")')"
     export PDPP_VANA_CONFIDENTIAL_CLIENT_SECRET="$confidential_secret"
     ;;
   esac
-  : "${PDPP_VANA_ACCOUNT_CHECKOUT:?Account needs an installed checkout at ACCOUNT_COMMIT (PDPP_VANA_ACCOUNT_CHECKOUT)}"
+  PDPP_VANA_ACCOUNT_CHECKOUT="${PDPP_VANA_ACCOUNT_CHECKOUT:-${VANA_ACCOUNT_CHECKOUT:-$HOME/.cache/pdpp-conformance/unity-surfaces-$ACCOUNT_COMMIT}}"
+  [ -f "$PDPP_VANA_ACCOUNT_CHECKOUT/apps/account/package.json" ] ||
+    die "no installed Account checkout at $PDPP_VANA_ACCOUNT_CHECKOUT (conformance/run.sh fetches one at ACCOUNT_COMMIT)"
+  export PDPP_VANA_ACCOUNT_CHECKOUT
   PDPP_VANA_PORT="$(port HTTP)"
   PDPP_VANA_ACCOUNT_PORT="$(port APP)"
   PDPP_VANA_ACCOUNT_DB_PORT="$(port ACCOUNT_DB)"
@@ -87,6 +105,17 @@ print("confidential" if c.get("confidentialClient") else "default")')"
 
   trap 'stop_all; exit 0' TERM INT
   "$KIT/scripts/vana-target.sh" up >&2
+  if [ -n "$fault" ]; then
+    "$KIT/scripts/vana-target.sh" halt >&2
+    fault_rc=0
+    node "$state_fault" "$fault" "$PDPP_VANA_STATE_DIR" >&2 || fault_rc=$?
+    case "$fault_rc" in
+    0) ;;
+    3) stop_all; not_offered "stored-state fault $fault" ;;
+    *) stop_all; die "the stored-state fault $fault failed (exit $fault_rc)" ;;
+    esac
+    "$KIT/scripts/vana-target.sh" reboot >&2
+  fi
   target_env="$("$KIT/scripts/vana-target.sh" env)"
   (eval "$target_env" && "$KIT/scripts/vana-account.sh" up) >&2
   account_env="$("$KIT/scripts/vana-account.sh" env)"

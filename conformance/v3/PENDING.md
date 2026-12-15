@@ -24,8 +24,8 @@ The items below are written as the contract says but do not work yet. Each names
    Closes when the boot registers the peer's redirect URI.
 7. **The `narrow` page task** clicks `input[type=checkbox][value='{decision.dropStream}']` after the customize
    button. The selector has not been checked against the Account page.
-8. **Account checkout.** `launch up` needs `PDPP_VANA_ACCOUNT_CHECKOUT` from the operator's environment. Closes
-   when `prepare` fetches and installs Account at `ACCOUNT_COMMIT`, as `run.sh` does today.
+8. **Account checkout.** `launch up` takes the installed Account checkout from `VANA_ACCOUNT_CHECKOUT` (passed by
+   `run.sh` with `--pass-env`) or run.sh's cache. Closes when `prepare` fetches and installs Account at `ACCOUNT_COMMIT`.
 9. **Not written yet:** `blobUpload` (the contract does not define a raw-bytes body), `contractDocument` (the server's
    contract document path), `statements` (the signed statements live outside this folder), subject `anchors` (no
    release tag; results print C2), configurations `storeFault` and `introspectionPeer` (the server is co-located and

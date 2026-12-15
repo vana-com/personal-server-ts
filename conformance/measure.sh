@@ -10,8 +10,8 @@
 #                          [--kit-ref REF] [--kit-patch FILE] [--before DIR]
 #
 #   --out DIR          new or empty directory; the run goes to DIR/run, the summary to DIR/measure.json
-#   --group FILE       case ids to run, one run's worth: `legacy:<caseId>` / `family:<caseId>`, separated by commas
-#                      or newlines (the suite's `--cases @FILE`)
+#   --group FILE       record or case ids to run, one run's worth, separated by commas or newlines (run.sh --cases,
+#                      the run command's --select)
 #   --full             run every case instead
 #   --suite-ref REF    PDPP commit to run the suite at (default: suite.env's PDPP_SUITE_COMMIT)
 #   --suite-patch FILE a patch for the suite (`git apply --3way`; a mailbox patch goes through `git am`)
@@ -19,8 +19,6 @@
 #   --kit-patch FILE   a patch for the kit, committed in the scratch worktree so the build includes it
 #   --before DIR       an earlier run (its results.json, or its out/run directory) to compare the outcomes with
 #
-# PDPP_STATEMENTS_DIR=DIR (optional): a signed-statements directory (statements.json, trust-root.json, subject.json); it is
-# passed to run.sh as --statements-dir when it exists. Unset: the run is made without statements.
 # The server is built from the scratch kit's HEAD (PDPP_VANA_REF=self), not from suite.env's pin. After the run, the
 # commit the provenance names is compared with that HEAD; a difference voids the measurement.
 #
@@ -236,18 +234,13 @@ fi
 # ends or is signalled; it runs in the background so a signal here reaches the trap at once.
 cases_args=
 [[ "$full" == true ]] || cases_args=$group
-# Signed statements: when PDPP_STATEMENTS_DIR names a directory, run.sh screens them (--statements-dir), so a signed
-# slot reads "attested" instead of "made without --statements-dir". Unset or missing: the run is as before.
-statements_args=()
-[[ -z "${PDPP_STATEMENTS_DIR:-}" || ! -d "$PDPP_STATEMENTS_DIR" ]] || statements_args=(--statements-dir "$PDPP_STATEMENTS_DIR")
 start_epoch=$(date +%s)
 rc=0
 if [[ "$full" == true ]]; then
-  PDPP_VANA_REF=self bash "$kit_wt/conformance/run.sh" --suite "$suite_wt" --allow-unpinned --out "$out/run" \
-    ${statements_args[@]+"${statements_args[@]}"} 9>&- &
+  PDPP_VANA_REF=self bash "$kit_wt/conformance/run.sh" --suite "$suite_wt" --allow-unpinned --out "$out/run" 9>&- &
 else
   PDPP_VANA_REF=self bash "$kit_wt/conformance/run.sh" --suite "$suite_wt" --allow-unpinned --out "$out/run" \
-    --cases "$cases_args" ${statements_args[@]+"${statements_args[@]}"} 9>&- &
+    --cases "$cases_args" 9>&- &
 fi
 child=$!
 wait "$child" || rc=$?
@@ -268,7 +261,9 @@ if [[ "$server_commit" != "$kit_head" ]]; then
   printf 'VOID: built %s, expected %s\n' "${server_commit:-nothing}" "$kit_head"
 fi
 
-after_results=$out/run/evidence/private/results.json
+# The run command publishes the suite's evidence pack under evidence/ in its result folder.
+after_results=$(find "$out/run" -path '*/evidence/private/results.json' -type f 2> /dev/null | head -n 1)
+[[ -n "$after_results" ]] || after_results=$out/run/evidence/private/results.json
 suite_patch_sha=; [[ -z "$suite_patch" ]] || suite_patch_sha=$(sha256_of "$suite_patch")
 kit_patch_sha=; [[ -z "$kit_patch" ]] || kit_patch_sha=$(sha256_of "$kit_patch")
 

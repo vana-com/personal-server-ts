@@ -3,17 +3,15 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Bring up the Vana Personal Server's composed PDPP AS + RS as a conformance
-# target, seed it, and tear it back down.
+# target and tear it back down. The suite seeds its own records (conformance/v3/launch).
 #
 # Why this exists: the first runs against this target were a local untracked
 # boot file plus a page of `POST ...` comments in a README. That is a recipe,
-# not a procedure — nobody else could execute it, and the seeding step in
-# particular (which instance handle, how many records, into which streams)
-# silently decides whether five requirements are TESTED or merely SKIPPED.
-# Everything that affected the published result is in this file.
+# not a procedure — nobody else could execute it. Everything about the boot that
+# affects the published result is in this file.
 #
 # The commit under test is PERSONAL_SERVER_COMMIT in ../suite.env, a full SHA,
-# never a branch name. conformance/run.sh passes this repository as PDPP_VANA_PS
+# never a branch name. conformance/v3/launch passes this repository as PDPP_VANA_PS
 # and that commit as PDPP_VANA_REF. To assess another commit, override it:
 #   PDPP_VANA_REF=<sha> conformance/run.sh --out DIR
 #
@@ -55,16 +53,15 @@
 #    does not own.
 #
 # Usage:
-#   vana-target.sh up      # compose, install, build, boot, seed, wait for ready
-#   vana-target.sh env     # print the export line the suite needs (eval this)
-#   vana-target.sh seed    # re-seed records only
+#   vana-target.sh up      # compose, install, build, boot, wait for ready, set the owner's storage mode
+#   vana-target.sh env     # print the export lines the launcher needs (eval this)
 #   vana-target.sh status  # is the owned process alive and answering?
 #   vana-target.sh stop    # terminate the owned PID and clean up temp state
+#   vana-target.sh halt    # terminate the owned PID and keep its state (then `reboot` boots the same build again)
 #
 # Environment:
 #   PDPP_VANA_PS         personal-server-ts checkout to run from (required; run.sh passes this repository)
 #   PDPP_VANA_REF        the commit to test         (default PERSONAL_SERVER_COMMIT in ../suite.env)
-#   PDPP_SUITE_DIR       the suite's packages/conformance-suite (default the link in ../node_modules)
 #   PDPP_VANA_RS_REF     optional extra ref to merge in (unsupported, see above)
 #   PDPP_VANA_PORT       port to listen on          (default 8420)
 #   PDPP_VANA_STATE_DIR  pid/db/log directory       (default $XDG_RUNTIME_DIR or ~/.cache, pdpp-vana-target-<port>)
@@ -86,11 +83,9 @@ VANA_REF="${PDPP_VANA_REF:-${PERSONAL_SERVER_COMMIT:?suite.env names no PERSONAL
 # Empty on the supported path. See the header before setting it.
 EXTRA_REF="${PDPP_VANA_RS_REF:-}"
 
-# The suite's package, whose tsx runs this directory's TypeScript (src/).
-SUITE_DIR="${PDPP_SUITE_DIR:-$CONFORMANCE_DIR/node_modules/@pdpp/conformance-suite}"
 PORT="${PDPP_VANA_PORT:-8420}"
 # One stable per-user default, shared by every subcommand: `up` records the PID
-# here and a later `stop`, `env`, `seed` or `status` is a separate process that
+# here and a later `stop`, `env` or `status` is a separate process that
 # must find the same record. A fresh mktemp per call made each of them look at
 # an empty directory, so `stop` exited 0 while the server kept running. The port
 # is part of the name, so concurrent runs on different ports keep separate
@@ -225,8 +220,6 @@ RUN_DIR="$STATE_DIR/tree"
 RUN_HEAD=""
 
 SOURCE_ID="https://registry.pdpp.dev/connectors/spotify"
-# The method the Spotify source is configured with; a write names it.
-INGEST_METHOD="spotify"
 CLIENT_ID="music_recommendations"
 REDIRECT_URI="https://app.example.com/callback"
 # The second client registers this callback as well as REDIRECT_URI. Its host differs, so the two clients sit in different
@@ -238,7 +231,7 @@ BASE_URL="http://127.0.0.1:$PORT"
 # grantLifetimeSeconds, for AS-8's expired-grant oracle. Kept separate from
 # CLIENT_ID above so the ordinary client's grants never expire mid-run — only
 # grants issued to expiring_widget carry the short AS-imposed lifetime. This
-# value must match conformance/vana-personal-server.target.json's
+# value must match conformance/v3/parameters.json's
 # expiryFixture.grantLifetimeSeconds.
 EXPIRY_CLIENT_ID="expiring_widget"
 # A year: long enough that no case in a run sees a grant expire, while still
@@ -260,21 +253,16 @@ LIFECYCLE_EXPIRY_GRANT_LIFETIME_SECONDS=20
 # The same client_name, so the cases compare the same requester with and without the registry's approval. The server
 # reads the registry once at boot and nothing writes it while running, so a case asks for the client in the state it
 # needs instead of changing one client's registered identity. CLIENT_ID itself has no name: the bare state.
-# These must match "identityClients" in conformance/vana-personal-server.target.json.
+# These must match "identityClients" in conformance/v3/parameters.json.
 IDENTITY_NAMED_CLIENT_ID="identity_named"
 IDENTITY_APPROVED_CLIENT_ID="identity_approved"
 IDENTITY_REGISTERED_NAME="Registered Requester"
 
-# Both streams are declared and seeded on purpose. The stream-membership
-# oracles (RS-2 enforcement, RS-6 error classification) work by holding one
-# stream OUT of the grant, so a single-stream deployment can only report `skip`
-# on them. TOP_ARTISTS_COUNT is >1 for the same reason: a stream too short to
-# produce a page cursor cannot exercise the cursor/changes_since token-space
-# separation case. These numbers are load-bearing on coverage, not decoration.
+# Both streams are declared on purpose. The stream-membership oracles (RS-2
+# enforcement, RS-6 error classification) work by holding one stream OUT of the
+# grant, so a single-stream deployment can only report `skip` on them.
 GRANTED_STREAM="top_artists"
 UNGRANTED_STREAM="saved_tracks"
-TOP_ARTISTS_COUNT=5
-SAVED_TRACKS_COUNT=3
 
 # A THIRD stream, declared and seeded for two clauses the first two cannot reach
 # between them. Both of its distinguishing properties are absences or shapes the
@@ -295,7 +283,6 @@ SAVED_TRACKS_COUNT=3
 # a cursor would make it a partial case of the other two rather than its own
 # thing. The RS sync oracles keep reading top_artists.
 NO_TIME_STREAM="playlists"
-PLAYLISTS_COUNT=3
 
 # A FOURTH stream carrying a blob_ref field, plus the two blobs RS-1's byte-fetch
 # cases need.
@@ -320,7 +307,6 @@ BLOB_PAIR_STREAM="media_pairs"
 # above one (a page cursor needs two records) and far below 100 (a sync walk reads one page). Its schema has two
 # required fields and four optional ones so a field selection can narrow it.
 DISPOSABLE_STREAM="conformance_disposable"
-DISPOSABLE_COUNT=6
 # A SECOND stream of the same source with the same schema and count, so a client grant can cover two disposable
 # streams and a page cursor or sync token can be offered under "another stream under the same grant" (RS-21). It is
 # disposable like the first: the target config lists each of its records. The seeded streams the delete cases must
@@ -353,6 +339,10 @@ DECLARATION_CONNECTOR="conformance"
 OPERATOR_TOKEN="pdpp-conformance-operator-0000000000000000"
 
 READY_TIMEOUT_SECONDS=180
+# The public document host this machine offers for client metadata documents (v3/parts/hosted.json), when it has one.
+if [ -z "${PDPP_RUN_DOCUMENT_HOST:-}" ] && [ -f "${HOME:-}/pdpp-conf-offload/doctunnel/host.json" ]; then
+  export PDPP_RUN_DOCUMENT_HOST="$HOME/pdpp-conf-offload/doctunnel/host.json"
+fi
 
 log() { printf '[vana-target] %s\n' "$*" >&2; }
 
@@ -531,50 +521,25 @@ when its install scripts are blocked, so this checks the binding loads."
     die "core build failed."
 }
 
-# Print the JSON one of src/'s modules builds: $1 the module, $2 its exported function. tsx
-# comes from the suite, so it runs there; the module imports the suite through the link.
+# Copy one of the server's fixture declarations (v3/server-declarations/$1.json) into the state directory, compact, as
+# the boot reads it.
 write_declaration() {
-  (cd "$SUITE_DIR" && node --import tsx -e '
-    import("node:url").then((url) => import(url.pathToFileURL(process.argv[1]).href)).then((m) =>
-      process.stdout.write(JSON.stringify(m[process.argv[2]]())));
-  ' "$1" "$2")
+  node -e 'process.stdout.write(JSON.stringify(JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"))))' \
+    -- "$CONFORMANCE_DIR/v3/server-declarations/$1.json" | write_private "$STATE_DIR/declarations/$1.json"
 }
 
 # The boot entrypoint is generated rather than committed to the server repo, so
 # this script owns every input that shapes the run.
 write_boot_file() {
-  # The resources family's source: five streams the resource cases read, declared from the
-  # target's own cast (src/vana-ps-resources.ts) so the declaration and the cases cannot
-  # drift. Its scope rows are derived from the same file inside the boot file.
+  # The fixture sources the suite's cases write to and read from: resources (five streams), selection, operator (one
+  # stream per write semantics), seed (one stream) and field refusal (three generated pdpp_fixture_ fields). Their scope
+  # rows are derived from the same files inside the boot file.
   [ ! -L "$STATE_DIR/declarations" ] || die "$STATE_DIR/declarations is a symlink; refusing to write through it."
   mkdir -p "$STATE_DIR/declarations"
-  write_declaration "$CONFORMANCE_DIR/src/vana-ps-resources.ts" vanaResourcesDeclaration |
-    write_private "$STATE_DIR/declarations/conformance-notes.json" ||
-    die "could not write the resources declaration"
-
-  # The authorization cases' selection fixture: a synthetic source
-  # (src/vana-ps-selection.ts), written in Core's declaration shape. Its
-  # scope rows are derived from the same file inside the boot file.
-  write_declaration "$CONFORMANCE_DIR/src/vana-ps-selection.ts" vanaSelectionDeclaration |
-    write_private "$STATE_DIR/declarations/conformance-selection.json" ||
-    die "could not write the selection fixture declaration"
-
-  # The record cases' disposable producer fixture: one stream per write semantics
-  # (src/vana-ps-operator.ts). Each case opens a fresh connection of this source.
-  write_declaration "$CONFORMANCE_DIR/src/vana-ps-operator.ts" vanaOperatorDeclaration |
-    write_private "$STATE_DIR/declarations/conformance-operator.json" ||
-    die "could not write the operator fixture declaration"
-
-  # The record cases' seeded-fixture source (src/vana-ps-seed-fixtures.ts): one stream, a fresh connection
-  # per fixture. Its scope row is derived from the same file inside the boot file.
-  write_declaration "$CONFORMANCE_DIR/src/vana-ps-seed-fixtures.ts" vanaSeedDeclaration |
-    write_private "$STATE_DIR/declarations/conformance-seed.json" ||
-    die "could not write the seed fixture declaration"
-
-  # The field-refusal fixture's source (src/vana-ps-blobhttp.ts): one stream with three generated pdpp_fixture_ fields.
-  write_declaration "$CONFORMANCE_DIR/src/vana-ps-blobhttp.ts" vanaBlobHttpDeclaration |
-    write_private "$STATE_DIR/declarations/conformance-blobhttp.json" ||
-    die "could not write the field-refusal fixture declaration"
+  local name
+  for name in conformance-notes conformance-selection conformance-operator conformance-seed conformance-blobhttp; do
+    write_declaration "$name" || die "could not write the $name declaration"
+  done
 
   # The state directory is caller-supplied, so it enters the TypeScript source as
   # a JSON string literal, never interpolated bare.
@@ -582,7 +547,7 @@ write_boot_file() {
   STATE_JSON="$(node -p 'JSON.stringify(process.argv[1])' -- "$STATE_DIR")" ||
     die "could not encode the state directory"
 
-  # Account entry (PDPP_VANA_ENTRY=account, else the "entry" of conformance/vana-entry.json; see src/vana-ltrp1.ts):
+  # Account entry (PDPP_VANA_ENTRY=account, else the "entry" of conformance/vana-entry.json):
   # clients are served by Account, so the server is given Account's origin and its metadata names Account's authorize
   # page and pushed-request endpoint (packages/core/src/pdpp-http/pdpp-auth.ts). Account runs on the loopback port
   # vana-account.sh uses (PDPP_VANA_ACCOUNT_PORT, default 3184), named `localhost` as Account names itself, so the
@@ -693,7 +658,7 @@ const IDENTITY_APPROVED_CLIENT_ID = "$IDENTITY_APPROVED_CLIENT_ID";
 const IDENTITY_REGISTERED_NAME = "$IDENTITY_REGISTERED_NAME";
 const MAIN_GRANT_LIFETIME_SECONDS = $MAIN_GRANT_LIFETIME_SECONDS;
 // Account entry with the machine's document host: the main server's cases act as apps identified by a client document,
-// as real apps are (src/vana-ps-hosted-apps.ts). Production registers no app, so this server then registers none of
+// as real apps are. Production registers no app, so this server then registers none of
 // the kit's ordinary ones: no grant lifetime on the main app, no second app. Grant lifetime is a product feature that
 // Vana's deployment leaves off, so it is measured in a second configuration: CLIENT_ID stays registered WITH its
 // lifetime and is offered to the cases whose subject is the expiry the product assigns (suite \`lifetimeClient\`,
@@ -1405,18 +1370,6 @@ write_target_env() {
     else
       printf 'unset PDPP_VANA_TARGET_PACKAGES_TREE\n'
     fi
-    # The static rows cite one pinned tree. On another built tree they keep their force only where the build still reads
-    # as they say: every cited line unchanged and every absence still absent, checked here on the build itself, so a
-    # product change elsewhere does not switch them off until a person re-pins.
-    local static_holding=""
-    if [ -n "$built_packages_tree" ]; then
-      static_holding="$(cd / && node "$CONFORMANCE_DIR/scripts/repin-static-rows.mjs" --repo "$RUN_DIR" --tree "$built_packages_tree" --holding | sed -n 's/^HOLDING //p' | tail -n 1)"
-    fi
-    if [ -n "$static_holding" ]; then
-      printf 'export PDPP_VANA_STATIC_ROWS_HOLD=%q\n' "$static_holding"
-    else
-      printf 'unset PDPP_VANA_STATIC_ROWS_HOLD\n'
-    fi
     # The operator credential, exported rather than committed for the same
     # reason as the owner token: a target config carries the NAME of the
     # variable, never the value.
@@ -1498,7 +1451,7 @@ cmd_up() {
   if recorded_process_alive; then
     launch_manifest_matches || die "PID $(cat "$PID_FILE") is a live server in $STATE_DIR that does not match the requested build (a different build or ref, or no launch record). Run \`$0 stop\` first, or choose another PDPP_VANA_STATE_DIR."
     log "already running as PID $(cat "$PID_FILE"); reusing it."
-    wait_until_ready && seed_or_mode_only
+    wait_until_ready && tell_account_mode
     return
   fi
 
@@ -1552,8 +1505,7 @@ cmd_up() {
   fi
   write_target_env "$dev_token" "$target_version" "$owner_address" "$derived_address"
 
-  seed_or_mode_only
-  log "run:  eval \"\$($0 env)\" && PDPP_VANA_CONFIG=$CONFORMANCE_DIR/vana-personal-server.target.json node --import tsx <suite>/src/cli.ts --target $CONFORMANCE_DIR/src/vana-personal-server.ts --assessment-json <out>.json --assessment-markdown <out>.md"
+  tell_account_mode
 }
 
 # The `compose` verb as an operator runs it. Unlike `up`, which calls cmd_compose
@@ -1605,295 +1557,61 @@ give_account_mode() {
   esac
 }
 
-# Seed every declared stream over the owner-authenticated ingest route.
-#
-# The `instance` handle is not invented: it is read from a real grant review,
-# which is the only surface that publishes it. Hardcoding a derived-looking
-# string would work until the server changed how it derives them, then fail as a
-# confusing ingest rejection.
-cmd_seed_unlocked() {
-  [ ! -L "$ENV_FILE" ] || die "$ENV_FILE is a symlink; refusing to use it."
-  [ -f "$ENV_FILE" ] || die "no target.env in $STATE_DIR; run \`$0 up\` first."
+# The suite seeds its own records through the ingest route (conformance/v3/launch), so `up` only tells the server the
+# owner's storage mode, without which every record route answers 503.
+tell_account_mode() {
   # shellcheck disable=SC1090
   . "$ENV_FILE"
-  # The owner token in target.env belongs to the server `up` started, wherever
-  # that was. A custom state dir lets this process's PDPP_VANA_PORT drift from
-  # the recorded run, and the token must follow the recorded URL, never a port
-  # that merely matches today's default.
-  [ -n "${PDPP_VANA_BASE_URL:-}" ] || die "target.env records no PDPP_VANA_BASE_URL; run \`$0 up\` again."
   BASE_URL="$PDPP_VANA_BASE_URL"
-
   give_account_mode
-
-  local owner_token
-  # An owner token is scoped to one source: the server answers 400 to an exchange
-  # that names none. The seeded streams all belong to SOURCE_ID.
-  owner_token=$(curl -fsS --connect-timeout 5 --max-time 30 -X POST "$BASE_URL/pdpp/v1/owner/token" \
-    -H "authorization: Bearer $PDPP_VANA_OWNER_TOKEN" -H 'content-type: application/json' \
-    -d "{\"source_id\":\"$SOURCE_ID\"}" |
-    python3 -c 'import json,sys;print(json.load(sys.stdin)["access_token"])') ||
-    die "could not mint an owner token"
-
-  log "reading the instance handle from a grant review"
-  local challenge session_id instance
-  challenge=$(python3 -c '
-import hashlib, base64
-v = "pdpp-conformance-verifier-0000000000000000000000000000"
-print(base64.urlsafe_b64encode(hashlib.sha256(v.encode()).digest()).rstrip(b"=").decode())')
-
-  session_id=$(curl -fsS --connect-timeout 5 --max-time 30 -X POST "$BASE_URL/pdpp/v1/authorize" \
-    -H "authorization: Bearer $owner_token" -H 'content-type: application/json' \
-    -d "$(python3 - "$CLIENT_ID" "$REDIRECT_URI" "$challenge" "$SOURCE_ID" "$GRANTED_STREAM" <<'PY'
-import json, sys
-client_id, redirect, challenge, source_id, stream = sys.argv[1:6]
-print(json.dumps({
-    "client_id": client_id,
-    "redirect_uri": redirect,
-    "code_challenge": challenge,
-    "code_challenge_method": "S256",
-    "client_display": {"name": "pdpp-conformance-suite"},
-    "authorization_details": [{
-        "type": "https://pdpp.dev/data-access",
-        "source": {"id": source_id},
-        "purpose_code": "https://pdpp.dev/purpose/personalization",
-        "access_mode": "continuous",
-        "streams": [{"name": stream,
-                     "fields": ["id", "name", "genres", "source_updated_at"]}],
-    }],
-}))
-PY
-    )" | python3 -c 'import json,sys;print(json.load(sys.stdin)["session_id"])') ||
-    die "authorize failed"
-
-  instance=$(curl -fsS --connect-timeout 5 --max-time 30 "$BASE_URL/pdpp/v1/authorize/$session_id/review" \
-    -H "authorization: Bearer $owner_token" | owner_instance "${PDPP_VANA_OWNER_ADDRESS:-}") ||
-    die "review failed; cannot determine the instance handle"
-  log "  instance $instance"
-
-  ingest_stream "$owner_token" "$instance" "$GRANTED_STREAM" "$TOP_ARTISTS_COUNT" artists
-  ingest_stream "$owner_token" "$instance" "$UNGRANTED_STREAM" "$SAVED_TRACKS_COUNT" tracks
-  ingest_stream "$owner_token" "$instance" "$NO_TIME_STREAM" "$PLAYLISTS_COUNT" playlists
-  ingest_stream "$owner_token" "$instance" "$DISPOSABLE_STREAM" "$DISPOSABLE_COUNT" disposable
-  ingest_stream "$owner_token" "$instance" "$DISPOSABLE_STREAM_2" "$DISPOSABLE_COUNT" disposable2
-  # The disposable stream's records are named in the target config by this instance handle.
-  {
-    printf 'export PDPP_VANA_DISPOSABLE_INSTANCE=%q\n' "$instance"
-    printf 'export PDPP_VANA_DISPOSABLE_COUNT=%q\n' "$DISPOSABLE_COUNT"
-  } | {
-    cat -- "$ENV_FILE"
-    cat
-  } | write_private "$ENV_FILE" || die "could not update $ENV_FILE with the disposable stream's instance"
-  log "seeded $GRANTED_STREAM=$TOP_ARTISTS_COUNT $UNGRANTED_STREAM=$SAVED_TRACKS_COUNT $NO_TIME_STREAM=$PLAYLISTS_COUNT"
-
-  seed_blobs "$owner_token" "$instance"
 }
 
-# A standalone seed mutates target.env and the server's data, so it shares the
-# run lock and proves that this state directory still belongs to this launch.
-# `up` already holds the lock and calls cmd_seed_unlocked directly.
-# PDPP_VANA_SEED=none: the version 3 adapter (conformance/v3/launch). The suite seeds its own records through the
-# ingest route, so `up` only tells the server the owner's storage mode, without which every record route answers 503.
-seed_or_mode_only() {
-  if [ "${PDPP_VANA_SEED:-}" = none ]; then
-    # shellcheck disable=SC1090
-    . "$ENV_FILE"
-    BASE_URL="$PDPP_VANA_BASE_URL"
-    give_account_mode
-  else
-    cmd_seed_unlocked
-  fi
+# `halt` and `reboot` serve the launcher's stored-state builds (conformance/v3/launch, `up --config` with historyLoss or
+# storeFault): `halt` ends the server and keeps its state, tree and target.env, so a fault can be made on the stopped
+# files; `reboot` starts the same build on them again as the same owner (the key `up` recorded in target.env).
+cmd_halt() {
+  lock_state_dir
+  owns_dir "$STATE_DIR" "$STATE_DIR/.pdpp-state-owner" || die "state directory $STATE_DIR is not owned by this conformance run."
+  recorded_process_alive || die "no owned server is running in $STATE_DIR."
+  stop_owned_process "$(cat -- "$PID_FILE")" "$(cat -- "$PID_IDENTITY")" || die "cannot confirm the owned server stopped."
+  rm -f -- "$PID_FILE" "$PID_IDENTITY"
 }
 
-cmd_seed() {
+cmd_reboot() {
   require_checkout
   lock_state_dir
-  claim_state_dir
   refuse_state_symlinks
-  owns_dir "$STATE_DIR" "$STATE_DIR/.pdpp-state-owner" ||
-    die "state directory $STATE_DIR is not owned by this conformance run."
-  recorded_process_alive && launch_manifest_matches ||
-    die "no matching owned server is running in $STATE_DIR; run \`$0 up\` first."
-  cmd_seed_unlocked
-}
+  owns_dir "$STATE_DIR" "$STATE_DIR/.pdpp-state-owner" || die "state directory $STATE_DIR is not owned by this conformance run."
+  ! recorded_process_alive || die "PID $(cat "$PID_FILE") is still running in $STATE_DIR; run \`$0 halt\` first."
+  launch_manifest_matches || die "the build in $STATE_DIR is not the one requested; run \`$0 up\`."
+  [ -f "$ENV_FILE" ] && [ ! -L "$ENV_FILE" ] || die "no target.env in $STATE_DIR; run \`$0 up\` first."
+  # shellcheck disable=SC1090
+  . "$ENV_FILE"
+  [ -n "${PDPP_VANA_OWNER_KEY:-}" ] && [ -n "${PDPP_VANA_OWNER_ADDRESS:-}" ] ||
+    die "target.env records no owner wallet; run \`$0 up\` again."
+  export PDPP_VANA_OWNER_KEY
+  local previous_owner="$PDPP_VANA_OWNER_ADDRESS" derived_address="${PDPP_VANA_OWNER_ADDRESS_DERIVED:-}"
 
-# Upload two blobs and reference the FIRST from one media record.
-#
-# The second blob is uploaded and then deliberately left unreferenced: that is
-# the fixture RS-1's "a blob_id alone does not grant access" case needs, and it
-# has to be a blob that really exists, because a refusal on an id that exists is
-# evidence of enforcement while a refusal on a made-up id is not.
-#
-# Ids are minted by the server at upload time, so they cannot be committed. They
-# are appended to target.env alongside the owner token, for the same reason.
-seed_blobs() {
-  local owner_token="$1" instance="$2"
-  local in_grant out_of_grant digest ts="2026-04-01T00:00:00Z"
-
-  in_grant=$(upload_blob "$owner_token" "$instance" "conformance-blob-in-grant") ||
-    die "could not upload the in-grant blob"
-  out_of_grant=$(upload_blob "$owner_token" "$instance" "conformance-blob-out-of-grant") ||
-    die "could not upload the out-of-grant blob"
-
-  # The digest the suite checks the fetched bytes against, computed here from
-  # the bytes we uploaded rather than read back from the server: an oracle that
-  # asked the server what it stored and then checked the answer against itself
-  # would prove nothing.
-  digest=$(printf '%s' "conformance-blob-in-grant" | sha256sum | cut -d' ' -f1)
-  local size
-  size=$(printf '%s' "conformance-blob-in-grant" | wc -c | tr -d ' ')
-
-  local body accepted
-  body=$(python3 - "$instance" "$in_grant" "$BLOB_MIME" "$ts" <<'PY'
-import json, sys
-instance, blob_id, mime, ts = sys.argv[1:5]
-print(json.dumps([{
-    "instance": instance,
-    "key": "med_1",
-    "emitted_at": ts,
-    "data": {"id": "med_1", "caption": "Seeded media record",
-             "blob_ref": {"blob_id": blob_id, "mime_type": mime},
-             "source_updated_at": ts},
-}]))
-PY
-  )
-  accepted=$(curl -fsS --connect-timeout 5 --max-time 60 -X POST "$BASE_URL/v1/streams/$BLOB_STREAM/records/ingest?method=$INGEST_METHOD&binding_generation=1" \
-    -H "authorization: Bearer $owner_token" -H 'content-type: application/json' \
-    -d "$body" | python3 -c 'import json,sys;print(json.load(sys.stdin)["accepted"])') ||
-    die "ingest into $BLOB_STREAM failed"
-  [ "$accepted" = "1" ] || die "ingest into $BLOB_STREAM accepted $accepted of 1 records"
-
-  # The two excluded-reference blobs (RS-1). Both are uploaded for real. The first is referenced only by
-  # pair_1.blob_ref_alt, a field the cases' grants omit; the second only by pair_old, whose consent time lies
-  # before the window the window case freezes. pair_1 also references the in-grant blob through blob_ref, so the
-  # grant still reads that blob (the positive control). Ids come from the upload answers, never from the server later.
-  local pair_alt window_outside pair_line pair_accepted
-  pair_alt=$(upload_blob "$owner_token" "$instance" "conformance-blob-pair-alt") ||
-    die "could not upload the projection-excluded blob"
-  window_outside=$(upload_blob "$owner_token" "$instance" "conformance-blob-window-outside") ||
-    die "could not upload the window-excluded blob"
-  # One ingest per record, one JSON array per line.
-  while IFS= read -r pair_line; do
-    pair_accepted=$(curl -fsS --connect-timeout 5 --max-time 60 -X POST "$BASE_URL/v1/streams/$BLOB_PAIR_STREAM/records/ingest?method=$INGEST_METHOD&binding_generation=1" \
-      -H "authorization: Bearer $owner_token" -H 'content-type: application/json' \
-      -d "$pair_line" | python3 -c 'import json,sys;print(json.load(sys.stdin)["accepted"])') ||
-      die "ingest into $BLOB_PAIR_STREAM failed"
-    [ "$pair_accepted" = "1" ] || die "ingest into $BLOB_PAIR_STREAM accepted $pair_accepted of 1 records"
-  done < <(python3 - "$instance" "$in_grant" "$pair_alt" "$window_outside" "$BLOB_MIME" <<'PY'
-import json, sys
-instance, in_grant, alt, outside, mime = sys.argv[1:6]
-def ref(blob_id):
-    return {"blob_id": blob_id, "mime_type": mime}
-for row in (
-    {"instance": instance, "key": "pair_1", "emitted_at": "2026-04-01T00:00:00Z",
-     "data": {"id": "pair_1", "blob_ref": ref(in_grant), "blob_ref_alt": ref(alt),
-              "source_updated_at": "2026-04-01T00:00:00Z"}},
-    {"instance": instance, "key": "pair_old", "emitted_at": "2025-06-01T00:00:00Z",
-     "data": {"id": "pair_old", "blob_ref": ref(outside), "source_updated_at": "2025-06-01T00:00:00Z"}},
-):
-    print(json.dumps([row]))
-PY
-  )
-
-  {
-    printf 'export PDPP_VANA_BLOB_ID=%q\n' "$in_grant"
-    printf 'export PDPP_VANA_OUT_OF_GRANT_BLOB_ID=%q\n' "$out_of_grant"
-    printf 'export PDPP_VANA_BLOB_SHA256=%q\n' "$digest"
-    printf 'export PDPP_VANA_BLOB_SIZE=%q\n' "$size"
-    printf 'export PDPP_VANA_PAIR_ALT_BLOB_ID=%q\n' "$pair_alt"
-    printf 'export PDPP_VANA_WINDOW_OUTSIDE_BLOB_ID=%q\n' "$window_outside"
-  } | {
-    cat -- "$ENV_FILE"
-    cat
-  } | write_private "$ENV_FILE" || die "could not update $ENV_FILE with blob fixture values"
-
-  log "seeded $BLOB_STREAM=1 blob=$in_grant out-of-grant blob=$out_of_grant"
-}
-
-upload_blob() {
-  local owner_token="$1" instance="$2" content="$3"
-  printf '%s' "$content" |
-    curl -fsS --connect-timeout 5 --max-time 60 -X POST \
-      "$BASE_URL/v1/blobs/ingest?instance=$instance&method=$INGEST_METHOD&binding_generation=1" \
-      -H "authorization: Bearer $owner_token" \
-      -H "content-type: $BLOB_MIME" \
-      --data-binary @- |
-    python3 -c 'import json,sys;print(json.load(sys.stdin)["blob_id"])'
-}
-
-# The instance to seed, from a grant review on stdin: the server owner's own connection, never just the first listed.
-# Runs that seeded the first listed instance and got "accepted 0" had seeded a handle that was not this boot's fresh
-# owner (the same handle recurred on one slot across hosts and hours). With no owner recorded, only a single listed
-# instance is accepted. Otherwise it names every listed instance and fails.
-owner_instance() {
-  python3 -c '
-import json, sys
-ids = json.load(sys.stdin)["review"]["data"]["streams"][0]["instance_ids"]
-owner = sys.argv[1].lower()
-mine = [i for i in ids if owner and i.lower().endswith(":" + owner)]
-if len(mine) == 1:
-    print(mine[0])
-elif not owner and len(ids) == 1:
-    print(ids[0])
-else:
-    sys.exit("the review lists %s; expected exactly one instance of owner %s" % (ids, owner or "(none recorded)"))
-' "$1"
-}
-
-ingest_stream() {
-  local owner_token="$1" instance="$2" stream="$3" count="$4" shape="$5"
-  local body accepted
-  body=$(python3 - "$instance" "$count" "$shape" <<'PY'
-import json, sys
-instance, count, shape = sys.argv[1], int(sys.argv[2]), sys.argv[3]
-records = []
-month = {"artists": "01", "tracks": "02", "playlists": "03", "disposable": "04", "disposable2": "05"}[shape]
-for i in range(1, count + 1):
-    ts = f"2026-{month}-{i:02d}T00:00:00Z"
-    if shape == "artists":
-        data = {"id": f"art_{i}", "name": f"Artist {i}",
-                "genres": ["indie", "rock"], "source_updated_at": ts}
-        key = f"art_{i}"
-    elif shape == "tracks":
-        data = {"id": f"trk_{i}", "title": f"Track {i}",
-                "artist": f"Artist {i}", "source_updated_at": ts}
-        key = f"trk_{i}"
-    elif shape == "disposable":
-        data = {"id": f"disp_{i}", "label": f"Disposable {i}", "event_at": ts,
-                "note": f"Note {i}", "extra": f"Extra {i}"}
-        key = f"disp_{i}"
-    elif shape == "disposable2":
-        data = {"id": f"dispb_{i}", "label": f"Second disposable {i}", "event_at": ts,
-                "note": f"Note {i}", "extra": f"Extra {i}"}
-        key = f"dispb_{i}"
-    else:
-        # A COMPOUND key, sent as the component ARRAY rather than a
-        # pre-encoded string. RS-1's clause is about how the server encodes a
-        # multi-column key into a record id; seeding an already-encoded string
-        # would hand the server the answer and the case would then be checking
-        # that it echoed the seeder.
-        data = {"owner_id": "owner_1", "playlist_id": f"pl_{i}",
-                "title": f"Playlist {i}"}
-        key = ["owner_1", f"pl_{i}"]
-    records.append({"instance": instance, "key": key, "emitted_at": ts, "data": data})
-print(json.dumps(records))
-PY
-  )
-  local reply
-  reply=$(curl -fsS --connect-timeout 5 --max-time 60 -X POST "$BASE_URL/v1/streams/$stream/records/ingest?method=$INGEST_METHOD&binding_generation=1" \
-    -H "authorization: Bearer $owner_token" -H 'content-type: application/json' \
-    -d "$body") || die "ingest into $stream failed"
-  accepted=$(printf '%s' "$reply" | python3 -c 'import json,sys;print(json.load(sys.stdin)["accepted"])') ||
-    die "ingest into $stream answered no accepted count"
-  if [ "$accepted" != "$count" ]; then
-    # Say why: the reply counts unchanged records and names each rejection's reason (fixture data, no owner values).
-    log "ingest reply: $(printf '%s' "$reply" | python3 -c '
-import json, sys
-r = json.load(sys.stdin)
-print(json.dumps({k: r.get(k) for k in ("accepted", "unchanged", "rejected")})[:2000])' 2>/dev/null)"
-    log "server log tail:"
-    tail -n 40 "$LOG_FILE" >&2 || true
-    die "ingest into $stream accepted $accepted of $count records"
+  log "starting server again (state $STATE_DIR)"
+  prepare_server_log || die "could not create the server log."
+  launch_server node --import tsx "$BOOT_FILE_NAME" || die "could not record the server identity."
+  if ! wait_until_ready; then
+    teardown_recorded_server || true
+    die "server did not become ready after the restart."
   fi
+  local dev_token owner_address
+  dev_token=$(grep -o '{"ready":true.*}' "$LOG_FILE" | tail -1 |
+    python3 -c 'import json,sys;print(json.load(sys.stdin)["devToken"])') ||
+    die "could not read the dev token from $LOG_FILE"
+  owner_address=$(grep -o '{"ready":true.*}' "$LOG_FILE" | tail -1 |
+    python3 -c 'import json,sys;print(json.load(sys.stdin)["owner"])') ||
+    die "could not read the owner address from $LOG_FILE"
+  if [ "$(printf '%s' "$owner_address" | tr '[:upper:]' '[:lower:]')" != "$(printf '%s' "$previous_owner" | tr '[:upper:]' '[:lower:]')" ]; then
+    teardown_recorded_server || true
+    die "the restarted server reports another owner than the first boot."
+  fi
+  write_target_env "$dev_token" "$(compose_target_version)" "$owner_address" "$derived_address"
+  tell_account_mode
 }
 
 cmd_status() {
@@ -2017,9 +1735,10 @@ fi
 case "${1:-}" in
   up) cmd_up ;;
   env) cmd_env ;;
-  seed) cmd_seed ;;
   status) cmd_status ;;
   stop) cmd_stop ;;
+  halt) cmd_halt ;;
+  reboot) cmd_reboot ;;
   # `compose` is the checkout step alone, with no install, build or boot. It is
   # separable so the non-destructiveness rule can be tested directly: the guard
   # in test/vana-target-script.test.ts runs THIS verb against a throwaway
@@ -2031,7 +1750,7 @@ case "${1:-}" in
     printf '%s\n' "$RUN_HEAD"
     ;;
   *)
-    printf 'usage: %s {up|env|seed|status|stop|compose}\n' "$0" >&2
+    printf 'usage: %s {up|env|status|stop|halt|reboot|compose}\n' "$0" >&2
     exit 2
     ;;
 esac
