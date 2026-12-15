@@ -7,6 +7,14 @@ const manifestDigest =
 const sourceRevision =
   "PDP-Connect/data-connectors@c03818f6ad733f90980784274e3eb4e90a168009";
 
+/** Connector 0.4.53 writes the ordinal as decimal text; older records hold a number. */
+function likerOrdinal(value: unknown): number | null {
+  const ordinal = typeof value === "string" ? Number(value) : value;
+  if (!Number.isSafeInteger(ordinal) || (ordinal as number) < 0) return null;
+  if (typeof value === "string" && String(ordinal) !== value) return null;
+  return ordinal as number;
+}
+
 const original = LEGACY_SCOPE_BINDINGS.get("instagram.posts");
 if (!original) throw new Error("Missing retained Instagram posts binding");
 
@@ -35,8 +43,7 @@ const instagramPosts040: LegacyScopeBinding = {
     const invalidLiker = records.some(
       (record) =>
         record.stream === "post_likes" &&
-        (!Number.isSafeInteger(record.data.liker_ordinal) ||
-          (record.data.liker_ordinal as number) < 0),
+        likerOrdinal(record.data.liker_ordinal) === null,
     );
     if (invalidLiker) {
       return {
@@ -71,7 +78,7 @@ const instagramPosts040: LegacyScopeBinding = {
         liker.user_id;
       const whoLiked = likesByPost.get(liker.post_id) ?? [];
       whoLiked.push({
-        ordinal: liker.liker_ordinal as number,
+        ordinal: likerOrdinal(liker.liker_ordinal)!,
         value: {
           profile_pic_url:
             typeof liker.profile_pic_url === "string"
