@@ -125,9 +125,9 @@ print("history-loss" if c.get("historyLoss") else f if isinstance(f, str) else "
     eval "$target_env"
     eval "$account_env"
     OWNER_TOKEN="$PDPP_VANA_OWNER_TOKEN" OPERATOR_TOKEN="$PDPP_VANA_OPERATOR_TOKEN" \
-      CONFIDENTIAL_CLIENT_SECRET="$confidential_secret" python3 -I -c '
+      CONFIDENTIAL_CLIENT_SECRET="$confidential_secret" OWNER_SIGNER_KEY="${PDPP_VANA_OWNER_KEY:-}" python3 -I -c '
 import json, os
-names = ["OWNER_TOKEN", "OPERATOR_TOKEN", "CONFIDENTIAL_CLIENT_SECRET"]
+names = ["OWNER_TOKEN", "OPERATOR_TOKEN", "CONFIDENTIAL_CLIENT_SECRET", "OWNER_SIGNER_KEY"]
 print(json.dumps({n: os.environ[n] for n in names if os.environ.get(n)}))'
   ) > "$PDPP_ENV_FILE.tmp"
   chmod 600 -- "$PDPP_ENV_FILE.tmp"
