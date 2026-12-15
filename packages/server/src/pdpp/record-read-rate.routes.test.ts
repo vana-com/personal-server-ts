@@ -199,6 +199,31 @@ describe.each(backends)(
       expect((await request("client-a", LIST)).status).toBe(200);
     });
 
+    it("charges single-record and stream-metadata reads to the same budget", async () => {
+      const { request, setNow } = setup({
+        burstRequests: 3,
+        requestsPerSecond: 1,
+      });
+      expect((await request("client-a", `${LIST}/media_1`)).status).toBe(200);
+      expect((await request("client-a", "/v1/streams/media")).status).toBe(200);
+      expect((await request("client-a", LIST)).status).toBe(200);
+      expect((await request("client-a", LIST)).status).toBe(429);
+      expect((await request("client-a", `${LIST}/media_1`)).status).toBe(429);
+      expect((await request("client-a", "/v1/streams/media")).status).toBe(429);
+      setNow(1_000);
+      expect((await request("client-a", LIST)).status).toBe(200);
+    });
+
+    it("answers a HEAD blob read over budget with 429 and Retry-After, no body", async () => {
+      const { request, readBlobBytes, blobPath } = setup();
+      expect((await request("client-a", blobPath)).status).toBe(200);
+      const head = await request("client-a", blobPath, { method: "HEAD" });
+      expect(head.status).toBe(429);
+      expect(head.headers.get("Retry-After")).toBe("1");
+      expect(await head.text()).toBe("");
+      expect(readBlobBytes).toHaveBeenCalledTimes(1);
+    });
+
     describe("a read refused for another reason spends no budget", () => {
       it("an ungranted stream answers its own refusal, never 429, however often it is asked", async () => {
         const { request } = setup();
@@ -269,5 +294,27 @@ describe.each(backends)(
       expect(blob.status).not.toBe(200);
     });
 
+    it("answers 429 to a new grant when the table is full, with the wait for a free slot", async () => {
+      const { request, setNow } = setup({
+        burstRequests: 1,
+        requestsPerSecond: 1,
+        maxGrants: 1,
+      });
+      expect((await request("client-a", LIST)).status).toBe(200);
+      const refused = await request("client-b", LIST);
+      expect(refused.status).toBe(429);
+      expect(refused.headers.get("Retry-After")).toBe("1");
+      // Once the held bucket has recovered the slot is free.
+      setNow(1_000);
+      expect((await request("client-b", LIST)).status).toBe(200);
+    });
+
+    it("does not limit anything when the limit is off", async () => {
+      const { request, blobPath } = setup(null);
+      for (let attempt = 0; attempt < 5; attempt++) {
+        expect((await request("client-a", LIST)).status).toBe(200);
+        expect((await request("client-a", blobPath)).status).toBe(200);
+      }
+    });
   },
 );
