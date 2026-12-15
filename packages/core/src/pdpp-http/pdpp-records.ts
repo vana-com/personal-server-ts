@@ -259,6 +259,8 @@ function parseIngestBody(bytes: Uint8Array): unknown {
 type RouteReadStore = Omit<PdppReplicaReadStore, "listStreamCompletions">;
 
 export interface PdppRecordsRouteDeps {
+  /** Shared per-grant read admission. Returns retry seconds or null. */
+  readRateLimit?: (grantId: string) => number | null;
   /** The same owner-bound mode used by the legacy-write seal. */
   accountStorageMode?: OwnedAccountStorageMode;
   /** Host-linked database query; callers pass logical PDPP instance ids. */
@@ -1118,6 +1120,25 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
     const versionFailure = pdppVersionFailure(c);
     if (versionFailure && context?.active) {
       return { error: sendError(c, versionFailure, reqId) };
+    }
+
+    if (
+      context?.active &&
+      context.tokenKind === "client" &&
+      (c.req.method === "GET" || c.req.method === "HEAD")
+    ) {
+      const grantId = context.grant?.grant_id;
+      const retryAfter = grantId ? deps.readRateLimit?.(grantId) : null;
+      if (retryAfter != null) {
+        c.header("Retry-After", String(retryAfter));
+        return {
+          error: sendError(
+            c,
+            new PdppError("rate_limit_exceeded", "Too many reads for this grant"),
+            reqId,
+          ),
+        };
+      }
     }
 
     if (isThisServersOwner(context, deps.ownerSubjectId)) {

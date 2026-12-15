@@ -37,6 +37,8 @@ export type BlobReadStore = Pick<
   withReadSnapshot?<T>(read: () => T): T;
 };
 export interface PdppBlobsRouteDeps {
+  /** Same per-grant read admission as the record routes. */
+  readRateLimit?: (grantId: string) => number | null;
   /** The canonical store. Bytes are always loaded through the reader port. */
   store: PdppRecordStore;
   /**
@@ -257,6 +259,24 @@ export function pdppBlobsRoutes(deps: PdppBlobsRouteDeps): Hono {
             c,
             new PdppError("grant_revoked", decision.reason),
             reqId,
+          ),
+        };
+      }
+    }
+
+    if (
+      context.tokenKind === "client" &&
+      (c.req.method === "GET" || c.req.method === "HEAD")
+    ) {
+      const grantId = context.grant?.grant_id;
+      const retryAfter = grantId ? deps.readRateLimit?.(grantId) : null;
+      if (retryAfter != null) {
+        return {
+          error: jsonError(
+            c,
+            new PdppError("rate_limit_exceeded", "Too many reads for this grant"),
+            reqId,
+            { "Retry-After": String(retryAfter) },
           ),
         };
       }

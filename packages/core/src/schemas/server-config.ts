@@ -106,6 +106,9 @@ export const DEFAULTS = {
     // deployment gains no new authorization surface on upgrade.
     enabled: false,
     protocolProfile: "current" as "current" | "candidate-0.1.0",
+    // One token per authorized client-grant read, across record and blob
+    // endpoints. Owner reads are exempt. A missing override keeps this default.
+    recordReadRate: { enabled: true, burstRequests: 1000, requestsPerSecond: 100 },
     // Absolute file paths of retained SourceDeclaration documents. There is
     // deliberately no trust-all option and no default: an AS that accepts any
     // declaration it can reach will issue grants over data it was never meant
@@ -397,6 +400,18 @@ export const ServerConfigSchema = z
         protocolProfile: z
           .enum(["current", "candidate-0.1.0"])
           .default(DEFAULTS.pdpp.protocolProfile),
+        recordReadRate: z
+          .object({
+            // false turns the per-grant read budget off.
+            enabled: z.boolean().default(DEFAULTS.pdpp.recordReadRate.enabled),
+            burstRequests: z
+              .number().int().min(1).max(1_000_000)
+              .default(DEFAULTS.pdpp.recordReadRate.burstRequests),
+            requestsPerSecond: z
+              .number().int().min(1).max(1_000_000)
+              .default(DEFAULTS.pdpp.recordReadRate.requestsPerSecond),
+          })
+          .optional(),
         // No trust-all switch by design. A declaration is trusted because an
         // operator retained this exact document, not because it was reachable.
         declarationPaths: z
