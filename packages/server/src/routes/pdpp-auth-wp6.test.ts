@@ -849,7 +849,7 @@ describe("AS item 47 / D3 — lifecycle recovery over HTTP", () => {
     );
     const { recovery, redeemed, body } = await recover([g.grantId]);
     expect(recovery.statement).toMatch(
-      /does not give the app any new way to read or process your data/,
+      /does not let the app read your data, and it gives the app no permission to process it/,
     );
     expect(recovery.grants).toHaveLength(1);
     expect(redeemed.status).toBe(200);
@@ -1199,7 +1199,7 @@ describe("AS item 44 — durability statement served to the owner", () => {
     /cannot notice a rollback/,
     /bring back access you had revoked/,
     /single-use approvals that were already used/,
-    /codes that were already redeemed/,
+    /one-time codes that apps had already used to get access, if those codes have not yet expired/,
     /refresh tokens that were already replaced/,
     /restored alone from an older copy/,
   ];

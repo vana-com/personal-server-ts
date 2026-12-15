@@ -1268,7 +1268,7 @@ describe("D3 / AS item 47 — recovery after lifecycle compromise", () => {
       issued_at: g1.grant.issued_at,
     });
     expect(review.review.statement).toMatch(
-      /does not give the app any new way to read or process your data/,
+      /does not let the app read your data, and it gives the app no permission to process it/,
     );
     const approved = lifecycle.approveRecovery({
       sessionId: opened.session_id,
@@ -2553,7 +2553,9 @@ describe("owner durability statement (AS item 44)", () => {
     expect(text).toMatch(/cannot notice a rollback/);
     expect(text).toMatch(/bring back access you had revoked/);
     expect(text).toMatch(/single-use approvals that were already used/);
-    expect(text).toMatch(/codes that were already redeemed/);
+    expect(text).toMatch(
+      /one-time codes that apps had already used to get access, if those codes have not yet expired/,
+    );
     expect(text).toMatch(/refresh tokens that were already replaced/);
     expect(text).toMatch(
       /lose recorded keep or delete choices, deletion requests and deletion reports/,

@@ -21,7 +21,7 @@ describe("owner-facing held-data disclosures", () => {
   it("explains the original cache bound while an owner action is pending", () => {
     expect(PENDING_HISTORY_STATEMENT).toContain("recorded and pending");
     expect(PENDING_HISTORY_STATEMENT).toContain(
-      "issues no tokens and gives no positive answers",
+      "issues no tokens, tells no service that the access is still valid, and tells no app that it may keep using data from that access",
     );
     expect(PENDING_HISTORY_STATEMENT).toContain(
       "Read access ends within 60 seconds",
@@ -38,7 +38,7 @@ describe("owner-facing held-data disclosures", () => {
     );
     expect(RECOVERY_STATEMENT).toContain("pass on deletion requests");
     expect(RECOVERY_STATEMENT).toContain(
-      "does not give the app any new way to read or process your data",
+      "does not let the app read your data, and it gives the app no permission to process it",
     );
   });
 });

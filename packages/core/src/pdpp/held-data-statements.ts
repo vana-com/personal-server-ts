@@ -43,6 +43,14 @@ function retentionLimit(retention?: Retention): string {
   }.`;
 }
 
+/**
+ * L1627 and L1166: the learned-parameters exception applies only to a model
+ * trained under a processing permission, and v0.1.0 defines none, so today's
+ * statements leave it out. A future profile gets its own conditional wording.
+ */
+const LEARNED_PARAMETERS =
+  "learned parameters of a model that the app trained with your separate permission to train on this data";
+
 /** L1286-L1299 + L1284: final owner review, AS item 45. */
 export function finalReviewHeldDataStatements(input: HeldDataTermsInput): {
   after_grant_ends: string[];
@@ -68,7 +76,7 @@ export function finalReviewHeldDataStatements(input: HeldDataTermsInput): {
             ? " until its retention limit"
             : " with no time limit, because it states no retention limit"
         }.`,
-    "A deletion covers all data the app received through this access, its derivatives (everything made from it), and copies held by parties acting for the app and in backups. The exceptions are model parameters the app has learned, data made non-identifiable before the request, copies the app got independently through other access, and copies the law requires it to keep.",
+    `A deletion covers all data the app received through this access, its derivatives (everything made from it), and copies held by parties acting for the app and in backups. The exceptions are ${processing ? `${LEARNED_PARAMETERS}, ` : ""}data made non-identifiable before the request, copies the app got independently through other access, and copies the law requires it to keep.`,
     "Any retention limit the app stated still applies to all of this.",
     "If the app offers deletion, deleting inside it binds the app at once. That is an instruction, not instant physical deletion.",
   ];
@@ -76,7 +84,7 @@ export function finalReviewHeldDataStatements(input: HeldDataTermsInput): {
     after_grant_ends: statements,
     // L1284: a client duty, not technical prevention.
     onward_disclosure:
-      "This access does not let the app give your data to an independent recipient, such as a lender, adviser or another company that would use it for itself. Companies that only process the data for the app are not independent recipients. This is the app's promise. Your server cannot stop the app from sharing a copy it already holds.",
+      "This access does not let the app give your data to an independent recipient, such as a lender, adviser or another company that would use it for itself. Companies that only process the data for the app, under the same rules, are not independent recipients. This is a rule the app must follow. Your server cannot stop the app from sharing a copy it already holds.",
   };
 }
 
@@ -129,7 +137,7 @@ export function deleteStatements(
             : "with no time limit, because it stated none"
         }.`,
     "If the app offers deletion, deleting inside it binds the app at once. That is an instruction, not instant physical deletion.",
-    "The request covers all data the app received through this access, its derivatives (everything made from it), and copies held by parties acting for the app and in backups. Model parameters the app has learned, data made non-identifiable before the request, copies acquired independently through other access, and legally required copies may remain.",
+    `The request covers all data the app received through this access, its derivatives (everything made from it), and copies held by parties acting for the app and in backups. ${processing ? `${LEARNED_PARAMETERS[0].toUpperCase()}${LEARNED_PARAMETERS.slice(1)}, data` : "Data"} made non-identifiable before the request, copies acquired independently through other access, and legally required copies may remain.`,
     "These are duties the app must follow. They are not proof of remote deletion, and your server cannot check that the app followed them.",
   ];
 }
@@ -138,18 +146,18 @@ export function deleteStatements(
 export function narrowingStatements(): { keep: string; delete: string } {
   return {
     delete:
-      "Delete: the app must delete its copy of the data from the old access. The usual exceptions apply, such as copies the law requires it to keep. Only data that the new access covers can come back, by the app reading it again.",
+      'Delete: the app must delete its copy of the data from the old access. The exceptions listed below apply, such as copies the law requires it to keep. Below, "this access" means the old access. Only data that the new access covers can come back, by the app reading it again.',
     keep: "Keep: after the old access ends, the app keeps its existing copy of the data and may keep using it on that access's terms, including data that the new access does not cover.",
   };
 }
 
 /** L1804: what lifecycle recovery permits. */
 export const RECOVERY_STATEMENT =
-  "Approving lets this app check whether it may keep the data from the access listed, tell your server that it received deletion requests and finished deleting, and pass on deletion requests you made inside the app. It does not give the app any new way to read or process your data.";
+  "Approving lets this app check whether it may keep the data from the access listed, tell your server that it received deletion requests and finished deleting, and pass on deletion requests you made inside the app. It does not let the app read your data, and it gives the app no permission to process it.";
 
 /** L1827: the owner surface for an action recorded while history is unavailable. */
 export const PENDING_HISTORY_STATEMENT =
-  "Your server cannot yet confirm that its history of approvals and changes is complete. Your request is recorded and pending. It will take effect before your server answers anything about the access it affects. Until then, your server issues no tokens and gives no positive answers about that access. Read access ends within 60 seconds. A service that already checked the access may keep relying on that answer, but only for as long as the answer was valid.";
+  "Your server cannot yet confirm that its history of approvals and changes is complete. Your request is recorded and pending. It will take effect before your server answers anything about the access it affects. Until then, your server issues no tokens, tells no service that the access is still valid, and tells no app that it may keep using data from that access. Read access ends within 60 seconds. A service that already checked the access may keep relying on that answer, but only for as long as the answer was valid.";
 
 /**
  * L1810-L1829, AS item 44: the durability this server actually provides,
@@ -161,9 +169,9 @@ export const PENDING_HISTORY_STATEMENT =
 export const DURABILITY_STATEMENT: string[] = [
   "Your server records each revoked access, deletion request, approval, redeemed code, used-up single-use approval and replaced refresh token in a history log, in the same step as the change itself. Each log entry is chained to the one before it. Before your server confirms the change, it saves a checkpoint file outside the database. If that save fails, your server does not confirm the change.",
   "When your server starts, it compares the database with the checkpoint. If the database was restored alone from an older copy, was replaced, or the checkpoint is missing or unreadable, your server notices. It then stops issuing tokens and giving positive answers, and waits for you to re-establish the history. Re-establishing the history restores the recorded deletion requests and ends every access that is still active, so each app must ask for new access.",
-  "By default the database, the checkpoint and the list of actions waiting to be applied are on one disk. Your server does not promise that any record survives the loss of that disk, or of the whole machine, unless a copy is kept elsewhere.",
+  "By default the database, the checkpoint and the list of actions waiting to be applied are on one disk. Your server does not promise that any record survives the loss of that disk or of the whole machine. A copy kept elsewhere can be restored, but restoring it is a rollback your server cannot notice (see below). A power cut can also lose changes your server already confirmed, but only if the disk said it had saved them when it had not.",
   "Your server cannot notice a rollback that puts the checkpoint back together with the database. This happens if you revert a virtual-machine, container-volume, filesystem or disk snapshot, restore the whole storage folder from a backup, or copy an older storage folder onto a new machine. The two then agree with each other.",
-  "After such a rollback, your server can act on a history that is missing an event it had already confirmed. A rollback it cannot notice can bring back access you had revoked (with its access tokens and refresh tokens), single-use approvals that were already used, and codes that were already redeemed while they have not expired. It can bring back refresh tokens that were already replaced, without noticing their reuse. It can also lose recorded keep or delete choices, deletion requests and deletion reports.",
+  "After such a rollback, your server can act on a history that is missing an event it had already confirmed. A rollback it cannot notice can bring back access you had revoked (with its access tokens and refresh tokens), single-use approvals that were already used, and one-time codes that apps had already used to get access, if those codes have not yet expired. It can bring back refresh tokens that were already replaced, without noticing their reuse. It can also lose recorded keep or delete choices, deletion requests and deletion reports.",
 ];
 
 /** L1662: "sent on 2 November; no receipt reported". */

@@ -289,7 +289,7 @@ export function isRegisteredPurposeCode(code: string): boolean {
 /** AS item 31 envelope disclosure text, constant across reviews. */
 export const ENVELOPE_DISCLOSURE_STATEMENT =
   "Every record the app receives also carries its identifiers: the record " +
-  "key, the stream name and the account it came from. If you leave a key " +
+  "key, the stream name and a code for the connected account it came from. If you leave a key " +
   "field out of what you share, its value still arrives in the record key.";
 
 /**
