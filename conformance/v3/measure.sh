@@ -114,7 +114,7 @@ args=(run --product "$kit_wt/conformance/v3" --out "$out/run" --executor suite $
 [[ -z "$instances" ]] || args+=(--instances "$instances")
 [[ -z "$before" ]] || args+=(--before "$before")
 # When the suite cannot start its target it prints only a class; the cause goes to this private file, kept beside the result folder.
-args+=(--suite-arg --private-diagnostics --suite-arg "$out/private-diagnostics-$$.json")
+args+=(--suite-arg=--private-diagnostics --suite-arg="$out/private-diagnostics-$$.json")
 rc=0
 (cd "$suite_root/packages/conformance-suite" && node --import tsx src/run/main.ts "${args[@]}" "$@" 9>&-) || rc=$?
 
