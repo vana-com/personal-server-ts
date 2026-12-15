@@ -129,8 +129,11 @@ type HostOptions = {
   accountStorageMode: OwnedAccountStorageMode;
   localSync?: () => Promise<LocalSync>;
   legacyRecordList?(request: Request, stream: string): Promise<Response>;
-  /** Where the owner's access feed is kept; app reads are recorded here. */
-  accessLogWriter?: AccessLogWriter;
+  /**
+   * Where the owner's access feed is kept; app reads are recorded here.
+   * Required: a host without one would serve reads that never reach the feed.
+   */
+  accessLogWriter: AccessLogWriter;
   logger?: {
     info?(fields: object, message: string): void;
     warn?(fields: object, message: string): void;
@@ -577,9 +580,7 @@ export function createLitePdpp(options: LitePdppOptions, host: HostOptions) {
         ...resourceOptions,
         logger,
         // An app's reads reach the owner's access feed, as on the server.
-        ...(host.accessLogWriter && {
-          accessLog: pdppAccessLogFor(host.accessLogWriter),
-        }),
+        accessLog: pdppAccessLogFor(host.accessLogWriter),
         accountStorageMode: { owner: owner ?? "", read: () => "unswitched" },
         async grantRecordReader({ sourceId, stream, instanceIds }) {
           if (!host.localSync || host.accountStorageMode.read() !== "switched")
