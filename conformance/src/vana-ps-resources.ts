@@ -801,6 +801,7 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
           ownerToken: need(owner, "An owner bearer"),
           grant: () => Promise.resolve(client),
           write: (change) => write(change),
+          note: (message) => process.stderr.write(`${message}\n`),
         });
         if (Object.keys(comparison).length > 0) receipts.sessionComparison = comparison;
       }
