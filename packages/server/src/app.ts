@@ -1291,6 +1291,14 @@ export function createApp(deps: AppDeps): Hono {
           operatorToken: deps.pdppDeclarations.operatorToken,
         }),
       );
+    } else {
+      // Fail closed, but not silently: with no operator credential an
+      // operator cannot end a compromised app's access, and would learn that
+      // only when they needed to.
+      deps.logger.warn(
+        { routes: ["/pdpp/security-endings", "/pdpp/declarations"] },
+        "PDPP operator routes are not mounted: no operator credential is configured",
+      );
     }
   }
 
