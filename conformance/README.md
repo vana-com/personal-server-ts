@@ -92,6 +92,50 @@ writes `DIR/measure.json`. If the commit the run built (`provenance.json`) is no
   `report.md`, `provenance.json`, and `notes.md`, which explains the outcomes. Regenerate them with
   `conformance/run.sh --out DIR` and copy those files from `DIR`.
 
+## Owner endings on Account's screen: what is covered and what is not
+
+In an Account run the owner's endings, narrowings and erasure requests are pressed on Account's screen where it has the
+control, and the ledger `pages/owner-action-paths.jsonl` records for each action whether it went by `screen`, an Account
+route or a server route, with the reason for a route (`src/vana-owner-action-path.ts`, `WHY`) and, for a screen action, how
+long it took (`ms`, which includes opening the page) or what stopped it (`failed`). What this does and does not cover:
+
+- **What proves a press.** The product's reply to the request that press caused. The kit waits for the control, takes the
+  position in the page's requests, and presses with no further wait; the press's request is the FIRST one the page then starts
+  that is a POST to the page's own server, to a path that equals the ending path (a trailing slash or a query is fine; a longer
+  path is not), and whose JSON body names the press's target in the member Account's control puts it in: `client_id` with no
+  `grant_ids` for the app's "End access", `grant_ids` equal to the grants for a grant's own control and for "End and ask for less",
+  `grant_id` for the two erasure controls. A quoted string elsewhere in the body is not a name. Its reply is waited for (60 s answer
+  limit); a request that starts later and is answered sooner never replaces it. A second matching request is counted in the ledger
+  line (`requests`), not judged. The dialog's outcome element is the page's own statement: it must be shown now and agree with that
+  reply (200 done, 202 pending, 503 partly saved). A hidden element revealed after a real reply is done; one shown with no request
+  behind it is a finding after the answer limit. Nothing else on the server is read back to prove that grants the case did not
+  name were left alone.
+- **What this adapter is written for.** Account's ending control as built: a POST with a JSON body, answered 200 (complete), 202
+  (pending) or 503 (partly saved). An Account build that ends by another method, body form, status or redirect is reported as a
+  finding (no matching request, or an answer the screen does not agree with), never as a pass.
+- **Cases that time their request.** A case that holds a request or stages a code with an age limit keeps that server's endings on
+  their route while it does so (`src/vana-timed-window.ts`). The window is keyed by the server (scheme, host and port; the machine's
+  own names are one host), so two cases on the same server share it: one case's held request routes the other's ending, and the
+  ledger says `case-times-or-faults-the-request` for it. It ends on release or first exchange, at the fixture's teardown, or by
+  itself (35 s for a held request, the code's age minus a margin for a staged code); a hold that outlives its limit sends the next
+  ending to the screen.
+- **Grants that end soon, or at an unknown time.** A grant that ends within 180 s (`SCREEN_WINDOW_MS`) stays on the route. So does an
+  ending whose grant list does not answer 200, does not list the grant, or gives an end time that cannot be read (`expiryUnknown`).
+- **Missing controls.** For "End access" a missing control is a finding (the page is built to have it). For "End and ask for less"
+  and the two erasure controls it is not: an Account build without them keeps the action on its route, labelled `account-has-no-control`.
+- **Races the kit does not close.** (1) The press's position is taken after the control is waited for and just before the click
+  is sent; a request the page starts by itself in the few milliseconds between that position and the click being dispatched
+  (moving the pointer, scrolling the control into view) still qualifies if it is a POST to the ending path naming this press's
+  target. (2) The window of a case is checked just before confirm is pressed, but a window that opens between that check and the
+  click still lets the press through. (3) The add-source step counts the row, then fills and presses; a row that shows between the
+  count and the press gets a second press, and the step's total wait can reach 60 s (30 s for the field, 30 s for the row).
+  (4) An outcome element that is already shown when the press is sent (left from an earlier press on the same page) is not told
+  apart from this press's own; it proves nothing alone, since the press's reply must also agree with it, but a stale element
+  that agrees with a real reply to the right request is accepted. Each kit page is opened fresh for a press, which keeps this to
+  a page that shows an outcome before any press.
+- **Time.** The first Account page of a server start takes about 9 s to compile; a later one about 1 s. A screen ending's `ms`
+  includes that.
+
 ## Sign the operator's statements
 
 Some requirements only the operator can state. After a run, `conformance/sign-statements.sh --run RUNDIR` lets a named

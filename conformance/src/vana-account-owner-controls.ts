@@ -14,7 +14,7 @@
 // shows after confirm anything but the state the server's answer stands for, ends the case as a finding that names the
 // difference; the kit never presses the server's route in its place when the control is there.
 import { recordProductExchange, stop } from "@pdpp/conformance-suite";
-import { confirmAndRead, ENDING_SCREEN, type AffectedGrant, type AffectedReader, type EndingDeps, type ScreenEnding } from "./vana-account-end-on-screen.ts";
+import { confirmAndRead, ENDING_SCREEN, failureOf, RouteInstead, type AffectedGrant, type AffectedReader, type EndingDeps, type ScreenEnding } from "./vana-account-end-on-screen.ts";
 import { onAccount, SCREEN, type EndDialogRow } from "./vana-account-owner-screens.ts";
 import { inAccountEntry, ownerPageFor } from "./vana-account-routes.ts";
 import { openGrantsList } from "./vana-account-screens.ts";
@@ -84,6 +84,15 @@ async function rowOf(screen: ScreenPage, grantId: string): Promise<EndDialogRow>
   };
 }
 
+/** The grants an open dialog lists: only the one the owner pressed the control for may be there, once. */
+async function onlyThisGrant(screen: ScreenPage, grantId: string, what: string): Promise<void> {
+  const listed = (await screen.prefixed(SCREEN.id.grantPrefix)).map(({ id }) => id.slice(SCREEN.id.grantPrefix.length));
+  const others = listed.filter((id) => id !== grantId);
+  if (others.length > 0 || listed.filter((id) => id === grantId).length !== 1) {
+    throw stop.control("account-screen.owner-controls", `Account's ${what} lists ${listed.length === 0 ? "no grant" : listed.join(", ")} where only grant ${grantId} was asked for`);
+  }
+}
+
 /** Open "End and ask for less" for a grant, read both steps, and cancel. */
 export async function readNarrowing(screen: ScreenPage, sourceId: string, grantId: string): Promise<NarrowingScreen> {
   if (!(await openFrom(screen, sourceId, CONTROL.id.narrow(grantId), CONTROL.mode.narrow))) return closed();
@@ -91,6 +100,7 @@ export async function readNarrowing(screen: ScreenPage, sourceId: string, grantI
   if (explain === null) throw stop.control("account-screen.owner-controls", "Account's reduce-access dialog showed no first step (pdpp-narrow-explain)");
   await screen.click(CONTROL.id.narrowContinue);
   if (!(await screen.waitFor(SCREEN.id.choiceList, CONTROL.openMs))) throw stop.control("account-screen.owner-controls", "Account's reduce-access dialog showed no keep-or-delete step after Continue");
+  await onlyThisGrant(screen, grantId, "reduce-access dialog");
   const row = await rowOf(screen, grantId);
   const notice = await screen.text(CONTROL.id.narrowNotice);
   const text = (await screen.text(SCREEN.id.dialog)) ?? "";
@@ -132,14 +142,15 @@ export async function narrowingOnAccount(baseUrl: string, sourceId: string, gran
 }
 
 /** Press "End and ask for less" for one grant through to its result. Null, having changed nothing, when the control is not there. */
-export async function pressNarrowing(screen: ScreenPage, sourceId: string, grantId: string, choice: "keep" | "delete"): Promise<ScreenEnding | null> {
+export async function pressNarrowing(screen: ScreenPage, sourceId: string, grantId: string, choice: "keep" | "delete", guard?: () => boolean): Promise<ScreenEnding | null> {
   if (!(await openFrom(screen, sourceId, CONTROL.id.narrow(grantId), CONTROL.mode.narrow))) return null;
   await screen.click(CONTROL.id.narrowContinue);
   if (!(await screen.waitFor(SCREEN.id.choiceList, CONTROL.openMs))) throw stop.control("account-screen.owner-controls", "Account's reduce-access dialog showed no keep-or-delete step after Continue");
+  await onlyThisGrant(screen, grantId, "reduce-access dialog");
   await screen.click(SCREEN.id.option(choice, grantId));
   if ((await screen.checked(SCREEN.id.option(choice, grantId))) !== true) throw stop.control("account-screen.owner-controls", `Account's reduce-access dialog did not show "${choice}" chosen for ${grantId} after it was pressed`);
   if ((await screen.attr(ENDING_SCREEN.confirm, "disabled")) !== null) throw stop.control("account-screen.owner-controls", "Account's reduce-access dialog kept its confirm control disabled with a choice made");
-  const done = await confirmAndRead(screen);
+  const done = await confirmAndRead(screen, undefined, guard, { kind: "grants", grantIds: [grantId] });
   if (done.outcome === "complete") {
     for (const id of [CONTROL.id.narrowDone, CONTROL.id.narrowNext]) {
       if ((await screen.count(id)) === 0) throw stop.control("account-screen.owner-controls", `Account's reduce-access dialog showed a completed ending without ${id}`);
@@ -152,9 +163,10 @@ export async function pressNarrowing(screen: ScreenPage, sourceId: string, grant
 export type ErasureControl = "erase" | "advance";
 
 /** Open an erasure dialog for a grant, check what it shows against the server's delete statements, and press confirm. Null when the control is absent. */
-export async function pressErasure(screen: ScreenPage, sourceId: string, grantId: string, control: ErasureControl, served: readonly string[]): Promise<ScreenEnding | null> {
+export async function pressErasure(screen: ScreenPage, sourceId: string, grantId: string, control: ErasureControl, served: readonly string[], guard?: () => boolean): Promise<ScreenEnding | null> {
   const button = control === "erase" ? CONTROL.id.erase(grantId) : CONTROL.id.advance(grantId);
   if (!(await openFrom(screen, sourceId, button, CONTROL.mode[control]))) return null;
+  await onlyThisGrant(screen, grantId, "erasure dialog");
   const statements = await screen.lines(CONTROL.id.eraseStatements(grantId));
   const notice = await screen.text(CONTROL.id.eraseNotice(grantId));
   if (notice === null) throw stop.control("account-screen.owner-controls", `Account's ${control === "erase" ? "later-deletion" : "in-advance"} dialog showed no notice line (${CONTROL.id.eraseNotice(grantId)})`);
@@ -162,7 +174,7 @@ export async function pressErasure(screen: ScreenPage, sourceId: string, grantId
     throw stop.control("account-screen.owner-controls", `Account's erasure dialog states ${JSON.stringify(statements)}, the server's delete statements are ${JSON.stringify(served)}`);
   }
   if ((await screen.attr(ENDING_SCREEN.confirm, "disabled")) !== null) throw stop.control("account-screen.owner-controls", "Account's erasure dialog kept its confirm control disabled although opening it is the owner's choice");
-  return await confirmAndRead(screen, CONTROL.erasurePath);
+  return await confirmAndRead(screen, CONTROL.erasurePath, guard, { kind: "erasure", grantId });
 }
 
 /** What a case's narrowing or erasure needs from the process. */
@@ -179,19 +191,29 @@ const sourceOf = (grant: AffectedGrant | undefined, deps: ControlDeps) => grant?
  */
 export async function narrowThroughAccount(deps: ControlDeps, grantId: string, disposition: string, site: string): Promise<ControlResult> {
   const page = inAccountEntry() ? ownerPageFor(deps.baseUrl) : undefined;
-  if (!page) return { route: WHY.noPage };
+  // The case's own window is checked before the absence of a page, so a timed ending is never labelled with it.
+  if (!page) return { route: deps.timed() ? WHY.timed : WHY.noPage };
   if (deps.timed()) return { route: WHY.timed };
   if (disposition !== "keep" && disposition !== "delete") return { route: WHY.choiceProbe };
   const listed = await deps.affected({ action: "narrowing", grant_id: grantId });
   const grant = listed?.find((one) => one.grantId === grantId);
   if (!grant) return { route: WHY.unlisted };
-  if (deps.endsSoon && (await deps.endsSoon([grantId]))) return { route: WHY.timed };
-  const done = await page.readScreen("/apps", async (screen) => {
-    const pressed = await pressNarrowing(screen, sourceOf(grant, deps), grantId, disposition);
-    return { pressed, text: pressed?.text ?? "" };
-  }, "narrowing-pressed");
-  if (done.pressed === null) return { route: WHY.noControl };
-  recordOwnerAction({ action: "narrow", path: "screen", route: ENDING_SCREEN.confirm, site, grants: 1 });
+  const unsure = deps.endsSoon ? await deps.endsSoon([grantId]) : null;
+  if (unsure !== null) return { route: unsure };
+  const startedAt = Date.now();
+  let done: { pressed: ScreenEnding | null };
+  try {
+    done = await page.readScreen("/apps", async (screen) => ({ pressed: await pressNarrowing(screen, sourceOf(grant, deps), grantId, disposition, deps.timed) }), "narrowing-pressed");
+  } catch (error) {
+    if (error instanceof RouteInstead) return { route: error.why };
+    recordOwnerAction({ action: "narrow", path: "screen", route: ENDING_SCREEN.confirm, site, grants: 1, ms: Date.now() - startedAt, failed: failureOf(error) });
+    throw error;
+  }
+  if (done.pressed === null) {
+    recordOwnerAction({ action: "narrow", path: "screen", route: ENDING_SCREEN.confirm, site, grants: 1, ms: Date.now() - startedAt, failed: `Account's grants screen shows no ${CONTROL.id.narrow(grantId)}` });
+    return { route: WHY.noControl };
+  }
+  recordOwnerAction({ action: "narrow", path: "screen", route: ENDING_SCREEN.confirm, site, grants: 1, ms: Date.now() - startedAt, ...(done.pressed.sent?.matching !== undefined && { requests: done.pressed.sent.matching }) });
   recordProductExchange({
     method: "POST",
     url: `${(globalThis.process.env.PDPP_VANA_ACCOUNT_URL ?? "").replace(/\/$/u, "")}/apps#${CONTROL.id.narrow(grantId)}`,
@@ -210,8 +232,9 @@ export async function narrowThroughAccount(deps: ControlDeps, grantId: string, d
  */
 export async function eraseThroughAccount(deps: ControlDeps, grantId: string, timing: "now" | "at-end", site: string): Promise<ControlResult & { readonly grantState?: "active" | "ended" | "unlisted" }> {
   const page = inAccountEntry() ? ownerPageFor(deps.baseUrl) : undefined;
-  // With no Account page in front of the server nothing is read on its behalf: the ask goes to the route as it always did.
-  if (!page) return { route: WHY.noPage };
+  // With no Account page in front of the server nothing is read on its behalf: the ask goes to the route as it always did
+  // (the case's own window, when open, is the reason that decided).
+  if (!page) return { route: deps.timed() ? WHY.timed : WHY.noPage };
   const listed = await deps.affected({ action: "revoke", grant_id: [grantId] });
   const grant = listed?.find((one) => one.grantId === grantId);
   const grantState = grant === undefined ? "unlisted" : grant.effect === "end" ? "active" : "ended";
@@ -219,15 +242,24 @@ export async function eraseThroughAccount(deps: ControlDeps, grantId: string, ti
   if (!grant) return { route: WHY.unlisted, grantState };
   const control: ErasureControl | null = grantState === "ended" && timing === "now" ? "erase" : grantState === "active" && timing === "at-end" ? "advance" : null;
   if (control === null) return { route: WHY.noControl, grantState };
-  // A grant that ends by itself within what the screen takes is not asked on the screen: it would be an ended grant by then.
-  if (grantState === "active" && deps.endsSoon && (await deps.endsSoon([grantId]))) return { route: WHY.timed, grantState };
+  // A grant that ends by itself within what the screen takes (or whose end is unknown) is not asked on the screen: it would be an ended grant by then.
+  const unsure = grantState === "active" && deps.endsSoon ? await deps.endsSoon([grantId]) : null;
+  if (unsure !== null) return { route: unsure, grantState };
   const statements = grant.deleteStatements ?? [];
-  const done = await page.readScreen("/apps", async (screen) => {
-    const pressed = await pressErasure(screen, sourceOf(grant, deps), grantId, control, statements);
-    return { pressed, text: pressed?.text ?? "" };
-  }, control === "erase" ? "erasure-pressed" : "advance-pressed");
-  if (done.pressed === null) return { route: WHY.noControl, grantState };
-  recordOwnerAction({ action: "erase", path: "screen", route: ENDING_SCREEN.confirm, site, grants: 1, grantState });
+  const startedAt = Date.now();
+  let done: { pressed: ScreenEnding | null };
+  try {
+    done = await page.readScreen("/apps", async (screen) => ({ pressed: await pressErasure(screen, sourceOf(grant, deps), grantId, control, statements, deps.timed) }), control === "erase" ? "erasure-pressed" : "advance-pressed");
+  } catch (error) {
+    if (error instanceof RouteInstead) return { route: error.why, grantState };
+    recordOwnerAction({ action: "erase", path: "screen", route: ENDING_SCREEN.confirm, site, grants: 1, grantState, ms: Date.now() - startedAt, failed: failureOf(error) });
+    throw error;
+  }
+  if (done.pressed === null) {
+    recordOwnerAction({ action: "erase", path: "screen", route: ENDING_SCREEN.confirm, site, grants: 1, grantState, ms: Date.now() - startedAt, failed: `Account's grants screen shows no ${control === "erase" ? CONTROL.id.erase(grantId) : CONTROL.id.advance(grantId)}` });
+    return { route: WHY.noControl, grantState };
+  }
+  recordOwnerAction({ action: "erase", path: "screen", route: ENDING_SCREEN.confirm, site, grants: 1, grantState, ms: Date.now() - startedAt, ...(done.pressed.sent?.matching !== undefined && { requests: done.pressed.sent.matching }) });
   recordProductExchange({
     method: "POST",
     url: `${(globalThis.process.env.PDPP_VANA_ACCOUNT_URL ?? "").replace(/\/$/u, "")}/apps#${control === "erase" ? CONTROL.id.erase(grantId) : CONTROL.id.advance(grantId)}`,

@@ -55,7 +55,7 @@ import { vanaOwnerHistory } from "./vana-w5-hist.ts";
 import { viaServerRoute, WHY } from "./vana-owner-action-path.ts";
 import { ACCOUNT_DECOMMISSION_PATH, accountDecommissionReply } from "./vana-account-screens.ts";
 import { compareSecurityEndingScreen, endingReviewThroughAccount, noticeOnAccount, pendingShownOnAccount, securityEndingOnAccount } from "./vana-account-owner-screens.ts";
-import { openTimedWindow, timedWindowOpen } from "./vana-timed-window.ts";
+import { closeTimedWindows, openTimedWindow, timedWindowOpen } from "./vana-timed-window.ts";
 import { affectedReader, type EndingDeps, endingSoonReader, endThroughAccount } from "./vana-account-end-on-screen.ts";
 import { eraseThroughAccount, narrowThroughAccount } from "./vana-account-owner-controls.ts";
 import { operatorSecurityEnd } from "./vana-ps-security-ending.ts";
@@ -413,7 +413,7 @@ function fixtureFor(
     baseUrl: process.baseUrl,
     sourceId: process.sourceId,
     affected: affectedReader((path) => ownerGet(path)),
-    timed: () => childWrites.heldOwnerToken() !== undefined || timedWindowOpen(),
+    timed: () => childWrites.heldOwnerToken() !== undefined || timedWindowOpen(process.baseUrl),
     endsSoon: endingSoonReader((path) => ownerGet(path)),
   };
 
@@ -1020,6 +1020,7 @@ function fixtureFor(
     },
     // The copies a whole-directory restore takes sit beside the state directory and are removed with the server.
     close: async () => {
+      closeTimedWindows(process.baseUrl);
       try {
         await process.close();
       } finally {
@@ -1058,15 +1059,19 @@ function fixtureFor(
     holdLifecycleRequest: async (operation) => {
       const hold = process.proxy.hold((request) => classifyLifecycleRequest(request) === operation);
       // The held request ends on the client's own request timeout; until it is released the owner's actions stay on their route.
-      const closeWindow = openTimedWindow(Date.now() + HELD_REQUEST_LIMIT_MS);
+      const closeWindow = openTimedWindow(Date.now() + HELD_REQUEST_LIMIT_MS, process.baseUrl);
       void hold.started.then((started) => {
         if (!started) closeWindow();
       }, closeWindow);
       return {
         started: hold.started,
         release: async () => {
-          closeWindow();
-          return await hold.release();
+          // The window stays open until the release has finished: the held request is still in flight until then.
+          try {
+            return await hold.release();
+          } finally {
+            closeWindow();
+          }
         },
       };
     },

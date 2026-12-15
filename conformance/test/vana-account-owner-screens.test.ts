@@ -143,7 +143,7 @@ describe("reading the end-access choice on Account's screen", () => {
   it("opens the app's End access, reads each grant's facts and closes the choice", async () => {
     const screen = fakeScreen(table, { "pdpp-end-grant-": ["g1"] });
     const read = await readEndDialog(screen, "ynab", { clientId: "https://app.example" });
-    assert.deepEqual(screen.clicks, ["pdpp-grants-show-ynab", "pdpp-grants-end-https://app.example", "pdpp-end-grants-cancel"]);
+    assert.deepEqual(screen.clicks, ["pdpp-grants-end-https://app.example", "pdpp-end-grants-cancel"]);
     assert.equal(read.opened, true);
     const g1 = read.rows.get("g1");
     assert.equal(g1?.keepChecked, false);

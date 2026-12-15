@@ -58,6 +58,7 @@
 import type { OwnerEndingScope, OwnerEndingSurface, OwnerLifecycleHistory, PdppResponse } from "@pdpp/conformance-suite";
 import { pdppRequest, requestCore, stop } from "@pdpp/conformance-suite";
 import { affectedReader, answerObserved, endThroughAccount } from "./vana-account-end-on-screen.ts";
+import { timedWindowOpen } from "./vana-timed-window.ts";
 import { recordOwnerAction, viaAccountRoute, viaServerRoute, WHY } from "./vana-owner-action-path.ts";
 
 const ENDING_PATH = "/pdpp/v1/owner/grants/end";
@@ -321,7 +322,7 @@ export function vanaOwnerHistory(options: OwnerHistoryEndingOptions): OwnerLifec
         { baseUrl, sourceId: "", affected: affectedReader(async (path) => {
           const reply = await pdppRequest(baseUrl, path, { token });
           return { status: reply.status, json: reply.json };
-        }), timed: () => false },
+        }), timed: () => timedWindowOpen(baseUrl) },
         "grantId" in scope ? { grantIds: [scope.grantId] } : { clientId: scope.clientId },
         choices,
         "vana-ps-owner-history-ending.accountEnd"
