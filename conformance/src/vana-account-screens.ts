@@ -17,7 +17,9 @@
 //       same file (GrantList)
 //   recovery review (client, source, purpose, issue date, the server's statement)
 //       src/app/pdpp/authorize/pdpp-recovery-review.tsx. It shows a source by name and a date in a long form, not the
-//       server's source_id and instant, so a case reads the page's text (readRecoveryPage below).
+//       server's source_id and instant, so a case reads the page's marked elements: the app's name
+//       (pdpp-recovery-app-name) and each access row (pdpp-recovery-row-<grant id>, its date a <time datetime>);
+//       see recoveryReadingInPage in vana-ps-page.ts.
 //
 // The decommission review is read through Account: the case reads Account's own reply to the page's data request
 // (GET /api/pdpp-grants/decommission) and the page itself, and requires that the page shows what the server holds
