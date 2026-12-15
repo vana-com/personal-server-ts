@@ -1508,3 +1508,288 @@ describe("re-reading the owner's held sources on a blob read", () => {
     expect(await readWith("client")).toBe(0);
   });
 });
+
+/**
+ * Byte ranges on a direct blob read (RFC 9110 §14; spec-core §8 "Get a blob":
+ * `Accept-Ranges: bytes` if range requests are supported). Authorization runs
+ * before the Range header is looked at, so a refused ranged read is the same
+ * refusal as a refused whole read.
+ */
+describe.each(backends)(
+  "pdpp blobs route: byte ranges ($name store)",
+  ({ createStore }) => {
+    let stores: PdppRecordStore[] = [];
+    afterEach(() => {
+      for (const s of stores) s.close();
+      stores = [];
+    });
+
+    // 0,1,2,... so any byte's value is its offset modulo 256.
+    const payload = (size: number) =>
+      Uint8Array.from({ length: size }, (_, i) => i % 256);
+
+    function setup(bytes: Uint8Array) {
+      const store = createStore();
+      stores.push(store);
+      const meta = store.storeBlobBytes(bytes, "application/octet-stream");
+      store.ingestBatch(
+        [
+          {
+            instance: "inst_1",
+            stream: "media",
+            key: "media_1",
+            data: { id: "media_1", blob_ref: { blob_id: meta.blobId } },
+            emitted_at: "2026-04-01T00:00:00.000Z",
+          },
+        ],
+        () => "append_only",
+        () => ["id"],
+      );
+      const readBlobBytes = vi.fn(async (id: string) => store.getBlobBytes(id));
+      const app = pdppBlobsRoutes({
+        store,
+        auth: createFixtureAuthorizationService({
+          "owner-tok": {
+            active: true,
+            tokenKind: "owner",
+            subjectId: "sub_1",
+            instanceIds: ["inst_1"],
+          },
+          "client-tok": {
+            active: true,
+            tokenKind: "client",
+            subjectId: "sub_1",
+            grant: clientGrant(),
+          },
+          "other-client-tok": {
+            active: true,
+            tokenKind: "client",
+            subjectId: "sub_1",
+            grant: clientGrant({ instance_ids: ["inst_other"] }),
+          },
+          "revoked-tok": {
+            active: false,
+            tokenKind: "client",
+            subjectId: "sub_1",
+            inactiveReason: "grant_revoked",
+          },
+        }),
+        declarations,
+        instancesForSubject: () => ["inst_1"],
+        readBlobBytes,
+      });
+      const get = (
+        headers: Record<string, string> = {},
+        opts: { token?: string; method?: string } = {},
+      ) =>
+        app.request(`/${meta.blobId}?instance_id=inst_1`, {
+          method: opts.method ?? "GET",
+          headers: {
+            Authorization: `Bearer ${opts.token ?? "owner-tok"}`,
+            ...headers,
+          },
+        });
+      return { meta, get, readBlobBytes };
+    }
+
+    const bytesOf = async (res: Response) =>
+      Array.from(new Uint8Array(await res.arrayBuffer()));
+
+    it("a read with no Range is unchanged and advertises ranges and a strong validator", async () => {
+      const bytes = payload(10);
+      const { meta, get } = setup(bytes);
+      const res = await get();
+      expect(res.status).toBe(200);
+      expect(res.headers.get("Accept-Ranges")).toBe("bytes");
+      expect(res.headers.get("Content-Length")).toBe("10");
+      expect(res.headers.get("Content-Range")).toBeNull();
+      expect(res.headers.get("ETag")).toBe(`"${meta.sha256}"`);
+      expect(await bytesOf(res)).toEqual(Array.from(bytes));
+    });
+
+    it.each([
+      ["bytes=2-5", "bytes 2-5/10", [2, 3, 4, 5]],
+      ["bytes=0-0", "bytes 0-0/10", [0]],
+      ["bytes=7-", "bytes 7-9/10", [7, 8, 9]],
+      ["bytes=-3", "bytes 7-9/10", [7, 8, 9]],
+      ["bytes=-100", "bytes 0-9/10", [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]],
+      ["bytes=8-999", "bytes 8-9/10", [8, 9]],
+      ["BYTES= 1-2", "bytes 1-2/10", [1, 2]],
+    ])(
+      "answers %s with 206 and exactly the window",
+      async (header, contentRange, expected) => {
+        const { get } = setup(payload(10));
+        const res = await get({ Range: header });
+        expect(res.status).toBe(206);
+        expect(res.headers.get("Content-Range")).toBe(contentRange);
+        expect(res.headers.get("Content-Length")).toBe(String(expected.length));
+        expect(res.headers.get("Accept-Ranges")).toBe("bytes");
+        expect(res.headers.get("Content-Type")).toBe(
+          "application/octet-stream",
+        );
+        expect(res.headers.get("Cache-Control")).toBe("private, no-store");
+        expect(res.headers.get("ETag")).not.toBeNull();
+        expect(await bytesOf(res)).toEqual(expected);
+      },
+    );
+
+    it("answers a start beyond the end with 416 and the current size", async () => {
+      const { get } = setup(payload(10));
+      for (const header of ["bytes=10-", "bytes=50-60", "bytes=-0"]) {
+        const res = await get({ Range: header });
+        expect(res.status).toBe(416);
+        expect(res.headers.get("Content-Range")).toBe("bytes */10");
+        expect((await res.json()).error.code).toBe("range_not_satisfiable");
+      }
+    });
+
+    it.each([
+      "bytes=5-2",
+      "bytes=abc",
+      "bytes=",
+      "bytes=1-2-3",
+      "items=0-1",
+      "0-1",
+      "bytes=-",
+    ])(
+      "ignores the invalid or non-bytes Range %j and answers the whole file",
+      async (header) => {
+        const bytes = payload(10);
+        const { get } = setup(bytes);
+        const res = await get({ Range: header });
+        expect(res.status).toBe(200);
+        expect(res.headers.get("Content-Range")).toBeNull();
+        expect(await bytesOf(res)).toEqual(Array.from(bytes));
+      },
+    );
+
+    it("answers several ranges with the whole file (multipart is not offered)", async () => {
+      const bytes = payload(10);
+      const { get } = setup(bytes);
+      const res = await get({ Range: "bytes=0-1, 5-6" });
+      expect(res.status).toBe(200);
+      expect(res.headers.get("Content-Range")).toBeNull();
+      expect(await bytesOf(res)).toEqual(Array.from(bytes));
+    });
+
+    it("applies Range only when If-Range matches the strong ETag", async () => {
+      const bytes = payload(10);
+      const { meta, get } = setup(bytes);
+      const etag = `"${meta.sha256}"`;
+      const match = await get({ Range: "bytes=0-1", "If-Range": etag });
+      expect(match.status).toBe(206);
+      expect(await bytesOf(match)).toEqual([0, 1]);
+      for (const ifRange of [
+        '"other"',
+        `W/${etag}`,
+        "Wed, 21 Oct 2026 07:28:00 GMT",
+      ]) {
+        const res = await get({ Range: "bytes=0-1", "If-Range": ifRange });
+        expect(res.status).toBe(200);
+        expect(res.headers.get("Content-Range")).toBeNull();
+        expect(await bytesOf(res)).toEqual(Array.from(bytes));
+      }
+      // A stale validator also turns an unsatisfiable range into the whole file.
+      const stale = await get({ Range: "bytes=50-", "If-Range": '"other"' });
+      expect(stale.status).toBe(200);
+      // Without Range, If-Range is ignored.
+      const noRange = await get({ "If-Range": '"other"' });
+      expect(noRange.status).toBe(200);
+    });
+
+    it("HEAD ignores Range and reports the whole file", async () => {
+      const { meta, get } = setup(payload(10));
+      const res = await get({ Range: "bytes=2-3" }, { method: "HEAD" });
+      expect(res.status).toBe(200);
+      expect(res.headers.get("Accept-Ranges")).toBe("bytes");
+      expect(res.headers.get("Content-Length")).toBe("10");
+      expect(res.headers.get("Content-Range")).toBeNull();
+      expect(res.headers.get("ETag")).toBe(`"${meta.sha256}"`);
+      expect(await res.text()).toBe("");
+    });
+
+    it("serves a client token's ranged read when its grant covers the blob", async () => {
+      const { get } = setup(payload(10));
+      const res = await get({ Range: "bytes=1-2" }, { token: "client-tok" });
+      expect(res.status).toBe(206);
+      expect(await bytesOf(res)).toEqual([1, 2]);
+    });
+
+    it("refuses a ranged read by an app without access exactly as a whole read, revealing no size", async () => {
+      const { get } = setup(payload(10));
+      const whole = await get({}, { token: "other-client-tok" });
+      expect(whole.status).toBe(404);
+      const wholeBody = await whole.json();
+      for (const range of ["bytes=0-1", "bytes=500-", "bytes=-0"]) {
+        const res = await get({ Range: range }, { token: "other-client-tok" });
+        expect(res.status).toBe(404);
+        expect(res.headers.get("Content-Range")).toBeNull();
+        expect(res.headers.get("Accept-Ranges")).toBeNull();
+        const body = await res.json();
+        expect(body.error).toEqual({
+          ...wholeBody.error,
+          request_id: body.error.request_id,
+        });
+      }
+    });
+
+    it("refuses a ranged read after access ended exactly as a whole read", async () => {
+      const { get } = setup(payload(10));
+      const whole = await get({}, { token: "revoked-tok" });
+      expect(whole.status).toBe(401);
+      const wholeBody = await whole.json();
+      const res = await get({ Range: "bytes=0-1" }, { token: "revoked-tok" });
+      expect(res.status).toBe(401);
+      expect(res.headers.get("Content-Range")).toBeNull();
+      const body = await res.json();
+      expect(body.error.code).toBe(wholeBody.error.code);
+      expect(body.error.message).toBe(wholeBody.error.message);
+    });
+
+    it("refuses a ranged read with no token", async () => {
+      const store = createStore();
+      stores.push(store);
+      const app = pdppBlobsRoutes({
+        store,
+        auth: createFixtureAuthorizationService({}),
+        declarations,
+      });
+      const res = await app.request("/blob_1?instance_id=inst_1", {
+        headers: { Range: "bytes=0-1" },
+      });
+      expect(res.status).toBe(401);
+      expect(res.headers.get("Content-Range")).toBeNull();
+    });
+
+    it("sends only the window of a large file and reads storage once", async () => {
+      const size = 300 * 1024;
+      const bytes = payload(size);
+      const { get, readBlobBytes } = setup(bytes);
+      const res = await get({ Range: "bytes=70000-70009" });
+      expect(res.status).toBe(206);
+      expect(res.headers.get("Content-Range")).toBe(
+        `bytes 70000-70009/${size}`,
+      );
+      expect(res.headers.get("Content-Length")).toBe("10");
+      expect(await bytesOf(res)).toEqual(
+        Array.from(bytes.subarray(70000, 70010)),
+      );
+      // The store reads only whole verified values: one read, no copy per chunk.
+      expect(readBlobBytes).toHaveBeenCalledTimes(1);
+      // A window spanning several 64 KiB chunks arrives intact.
+      const wide = await get({ Range: `bytes=65000-${size - 1}` });
+      expect(wide.status).toBe(206);
+      const got = new Uint8Array(await wide.arrayBuffer());
+      expect(got.byteLength).toBe(size - 65000);
+      expect(got[0]).toBe(bytes[65000]);
+      expect(got[got.length - 1]).toBe(bytes[size - 1]);
+    });
+
+    it("answers a 416 without reading any bytes from storage", async () => {
+      const { get, readBlobBytes } = setup(payload(10));
+      const res = await get({ Range: "bytes=10-" });
+      expect(res.status).toBe(416);
+      expect(readBlobBytes).not.toHaveBeenCalled();
+    });
+  },
+);
