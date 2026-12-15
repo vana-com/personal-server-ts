@@ -59,7 +59,7 @@
  *     an instance to pick.
  */
 
-import { grantEndAllowsIssuing } from "../pdpp/grant-end.js";
+import { grantEndAllowsIssuing, parseGrantEnd } from "../pdpp/grant-end.js";
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { readNamedQueryValues } from "./pdpp-auth-query-keys.js";
 import { canonicalJsonBytes } from "../derivatives/e2ee/jcs.js";
@@ -1605,19 +1605,29 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
         return errorResponse(c, 400, "invalid_owner_choices", invalid);
     }
 
-    // The end date was fixed when the app asked. If this review opens after
-    // it has passed (a short configured lifetime, or a long-open tab), the
-    // owner would be shown access that has already ended; give it a fresh one.
+    // The end date was fixed when the app asked (or last refreshed here). If
+    // this review opens when that date has passed, leaves under a second, or
+    // cannot be read as a time (a long-open tab, a short configured lifetime,
+    // a restored session), the owner would be shown access that cannot be
+    // issued; give it a fresh one. With no lifetime to apply, a readable end
+    // that has passed is dropped (the deployment now sets none), but an
+    // unreadable one is left as it is so approval refuses it: it is never
+    // turned into "no end".
     if (
       session &&
       session.status === "pending" &&
       session.grant_expires_at !== undefined &&
       !grantEndAllowsIssuing(session.grant_expires_at, Date.now())
     ) {
-      deps.sessions.setGrantExpiry(
-        sessionId,
-        deps.grantExpiryFor?.(session.request, session.requester.client_id),
+      const fresh = deps.grantExpiryFor?.(
+        session.request,
+        session.requester.client_id,
       );
+      if (
+        fresh !== undefined ||
+        parseGrantEnd(session.grant_expires_at).kind !== "invalid"
+      )
+        deps.sessions.setGrantExpiry(sessionId, fresh);
     }
 
     const result = fetchReview({
