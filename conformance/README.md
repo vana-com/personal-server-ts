@@ -24,7 +24,7 @@ From a clean checkout of this repository:
 conformance/run.sh --out /absolute/path/to/empty/out
 ```
 
-`run.sh` fetches the pinned suite and Account, assembles `v3/parameters.json` and runs the suite's
+`run.sh` fetches the pinned suite and Account, assembles `v3/parameters.json` (the suite's `assemble` command now does this; `v3/assemble.mjs` is gone) and runs the suite's
 `run --product conformance/v3 --executor suite`: it starts the server and Account through `v3/launch`, runs the suite's
 cases against them, stops them and writes one result folder (`run.json`, `assessment.json`, `assessment.md`, the
 evidence pack under `evidence/`, the suite's console output) plus `provenance.json` (the suite, Personal Server and
@@ -61,9 +61,9 @@ commit the run built (`provenance.json`) is not the scratch HEAD it prints `VOID
 - `suite.env` pins three commits: the suite (`PDPP_SUITE_COMMIT`), the Personal Server under test
   (`PERSONAL_SERVER_COMMIT`) and Account (`ACCOUNT_COMMIT`).
 - `v3/declaration.json` says what the server offers; `v3/parameters.json` says how to reach it (routes, pages,
-  clients, identities, timings). Do not edit `parameters.json`: it is `v3/parameters.base.json` with every
-  `v3/parts/*.json` merged in by `v3/assemble.mjs` (its header gives the merge rules; `--check` says whether the
-  committed file is current). `v3/PENDING.md` lists what is written but not yet in effect.
+  clients, identities, timings). Do not edit `parameters.json`: it is a copy of `v3/parameters.base.json` with every
+  `v3/parts/*.json` merged in. The suite does that merge itself (`pdpp-conformance run --product v3` reads the base and
+  parts; `pdpp-conformance assemble v3 --out v3/parameters.json` rewrites the copy that `v3/measure.sh` still reads). `v3/PENDING.md` lists what is written but not yet in effect.
 - `v3/launch` is the launcher the suite runs (`up`, `down`, `release`). `up` runs `scripts/vana-target.sh up` and
   `scripts/vana-account.sh up` and writes the credentials the suite reads; `up --config` applies the configuration a
   case needs (a confidential client, or a stored-state fault made by `v3/hooks/life/state-fault.mjs` between two boots).
@@ -117,8 +117,8 @@ re-signed after one confirmation; changed and new items are shown one at a time.
 A declaration item may close only a test the pinned suite ties to its feature, and never a test the run recorded a pass or a
 fail for. The signing command refuses the whole step, and signs and writes nothing, when an item lists a test that is not tied
 or that has a recorded pass or fail; it prints each refused test with its feature and the reason. The suite ties a test to a
-feature through the Core record it cites: the record's trigger must be one that `scripts/declaration-ties.mjs` lists for the
-feature (its table maps this kit's feature names to the suite's trigger names; a feature with no entry is refused, and a
+feature through the Core record it cites: the record's trigger must be one that the suite's `src/run/flip-decl-statements.ts` lists for the
+feature (its `FEATURE_TIES` table maps feature names to the suite's trigger names; a feature with no entry is refused, and a
 feature is never read from a test id). `--verify-declarations` applies the same check, so it needs the suite: pass `--suite DIR`
 (or set `PDPP_SUITE_DIR`), or it closes nothing.
 
