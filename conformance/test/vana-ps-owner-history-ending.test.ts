@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import test from "node:test";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { INVENTORY_URL, PS_OWNER_REVIEW_ID, SEPARATE_FROM_OWNER_ENDING, vanaOwnerHistory } from "../src/vana-ps-owner-history-ending.ts";
 import { stoppedWith } from "./stops.ts";
 
@@ -241,20 +241,24 @@ test("every driven surface's 200 answer has a declared decoder, so the suite can
 
 // The inventory is the kit's statement about the product, so it is pinned to the product's code: every route of the
 // server that ends grants must be driven (listed) or classified as not an owner's ending screen. A route added to the
-// server that ends grants and is in neither list fails here, not silently in a measurement.
-test("every route in the server that can end grants is listed or classified as separate", () => {
-  const source = readFileSync(new URL("../../packages/core/src/pdpp-http/pdpp-auth.ts", import.meta.url), "utf8");
+// server that ends grants and is in neither list fails here, not silently in a measurement. The routes are read from
+// every route file of the server package as well as the core file, each under the prefix the server mounts it at.
+const ENDING_MARKERS = [
+  "applyOwnerEnding(",
+  "confirmDecommission(",
+  "endGrantsForOwner(",
+  "reestablishHistory(",
+  "requestErasureForOwner(",
+  "securityRevoke(",
+  "securityEnd(",
+  "revokeClientToken",
+];
+
+/** The routes a file declares as `app.<method>("<path>"` whose handler holds an ending call, as `METHOD <prefix><path>`. */
+function endingRoutesOf(source: string, prefix: string): { all: string[]; ending: string[] } {
   const calls = [...source.matchAll(/\n  app\.(get|post|put|patch|delete)\(\s*"([^"]+)"/gu)];
-  const markers = [
-    "applyOwnerEnding(",
-    "confirmDecommission(",
-    "endGrantsForOwner(",
-    "reestablishHistory(",
-    "requestErasureForOwner(",
-    "securityRevoke(",
-    "revokeClientToken",
-  ];
-  const ending = new Set<string>();
+  const all: string[] = [];
+  const ending: string[] = [];
   calls.forEach((call, index) => {
     const start = call.index!;
     const next = calls[index + 1]?.index ?? source.length;
@@ -262,10 +266,35 @@ test("every route in the server that can end grants is listed or classified as s
     const rest = source.slice(start + 1, next);
     const helper = rest.search(/\n  (async )?function /u);
     const handler = helper === -1 ? rest : rest.slice(0, helper);
-    if (markers.some((marker) => handler.includes(marker))) {
-      ending.add(`${call[1]!.toUpperCase()} /pdpp/v1${call[2]}`);
-    }
+    const route = `${call[1]!.toUpperCase()} ${prefix}${call[2]}`;
+    all.push(route);
+    if (ENDING_MARKERS.some((marker) => handler.includes(marker))) ending.push(route);
   });
+  return { all, ending };
+}
+
+test("every route in the server that can end grants is listed or classified as separate", () => {
+  const read = (path: string) => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
+  const core = endingRoutesOf(read("packages/core/src/pdpp-http/pdpp-auth.ts"), "/pdpp/v1");
+  const ending = new Set<string>(core.ending);
+  const served = new Set<string>(core.all);
+  // The server package's route files, each mounted by app.ts as `app.route("<prefix>", <factory>(`.
+  const app = read("packages/server/src/app.ts");
+  const mounts = new Map([...app.matchAll(/app\.route\(\s*"([^"]*)",\s*(\w+)\(/gu)].map((m) => [m[2]!, m[1]!] as const));
+  const directory = new URL("../../packages/server/src/routes/", import.meta.url);
+  for (const name of readdirSync(directory).filter((file) => file.endsWith(".ts") && !file.endsWith(".test.ts"))) {
+    const source = readFileSync(new URL(name, directory), "utf8");
+    const factory = source.match(/export function (\w+)\(/u)?.[1];
+    const prefix = factory === undefined ? undefined : mounts.get(factory);
+    if (prefix === undefined) {
+      // Not mounted by prefix in app.ts: its ending calls, if any, must still be seen.
+      assert.ok(!ENDING_MARKERS.some((marker) => source.includes(marker)), `${name} calls an ending function but app.ts mounts no factory of it by prefix`);
+      continue;
+    }
+    const found = endingRoutesOf(source, prefix);
+    found.ending.forEach((route) => ending.add(route));
+    found.all.forEach((route) => served.add(route));
+  }
   const listed = new Set(
     ["POST /pdpp/v1/owner/grants/end", "POST /pdpp/v1/revoke", "POST /pdpp/v1/owner/decommission/confirm"].concat(
       SEPARATE_FROM_OWNER_ENDING.map(({ route }) => route)
@@ -274,8 +303,7 @@ test("every route in the server that can end grants is listed or classified as s
   // The disable-tokens route ends no grant, so no marker finds it; it stays classified because it is an access-ending lookalike.
   listed.delete("POST /pdpp/v1/owner/lifecycle/disable-tokens");
   assert.deepEqual([...ending].sort(), [...listed].sort());
-  // The routes the list names are routes the file serves.
-  const served = new Set(calls.map((call) => `${call[1]!.toUpperCase()} /pdpp/v1${call[2]}`));
+  // The routes the list names are routes the files serve.
   for (const route of [...listed, "POST /pdpp/v1/owner/lifecycle/disable-tokens", "GET /pdpp/v1/owner/grants/affected"]) {
     assert.ok(served.has(route), `${route} is served`);
   }

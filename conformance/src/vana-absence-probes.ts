@@ -151,7 +151,7 @@ export const VANA_ABSENCE_PROBES: readonly (RequestSpec | NotObservableSpec)[] =
     items: ["signed-url-blob-delivery"],
     pics: "signed-blob-redirect",
     coreLine: 2372,
-    productRef: "packages/core/src/pdpp-http/pdpp-blobs.ts:401-422",
+    productRef: "packages/core/src/pdpp-http/pdpp-blobs.ts:404-508",
     label: "a blob read is answered with the bytes, not a redirect",
     credential: "client",
     needs: "blob-grant",
@@ -203,15 +203,6 @@ export const VANA_ABSENCE_PROBES: readonly (RequestSpec | NotObservableSpec)[] =
     productRef: "packages/server/src/pdpp/records-bootstrap.ts:648-652",
     reason:
       "Whether a read is fulfilled from a held copy or fetched live from the platform is internal to the read path; the answer to a client request is the same either way.",
-  },
-  {
-    kind: "not-observable",
-    items: ["security-ending"],
-    pics: "security-ending",
-    coreLine: 2777,
-    productRef: "packages/core/src/pdpp/lifecycle.ts:1504",
-    reason:
-      "An AS-started security ending has no route, command or job that reaches it (securityRevoke has no caller outside its unit test); no request can start or refuse one. This covers the security reason only: other endings (a chain entry dropped elsewhere, which exists only with chain grants on and they are off by default; a history re-establishment, which runs only on the owner's own request) are not covered here, and 7.15-4 and 7.15-4b are measured on the client's own revocation (which ends the grant), not declared.",
   },
   {
     kind: "not-observable",

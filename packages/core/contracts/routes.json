@@ -134,6 +134,11 @@
       "methods": ["GET"]
     },
     {
+      "path": "/pdpp/security-endings",
+      "hosts": ["server"],
+      "methods": ["POST"]
+    },
+    {
       "path": "/pdpp/v1",
       "hosts": ["lite", "server"]
     },

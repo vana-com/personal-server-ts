@@ -53,6 +53,11 @@ export interface ClockLaunchConfig {
    */
   readonly accessTokenSeconds?: number;
   /**
+   * The server's per-grant read budget for this boot only (`pdpp.recordReadRate`): requests allowed at once, and
+   * credited each second. The product's default is 1000 and 100.
+   */
+  readonly recordReadRate?: { readonly burstRequests: number; readonly requestsPerSecond: number };
+  /**
    * The hosts this boot admits URL-hosted client identities from (the server's `pdpp.urlHostedClientHosts`, its local
    * admission policy). Any other host is denied by policy before a document is fetched.
    */
@@ -264,6 +269,10 @@ export async function launchVanaClockProcess(
     if (launchConfig.accountEntry) env.PDPP_CLOCK_ACCOUNT_ENTRY = "1";
     if (launchConfig.accessTokenSeconds !== undefined)
       env.PDPP_CLOCK_ACCESS_TOKEN_SECONDS = String(launchConfig.accessTokenSeconds);
+    if (launchConfig.recordReadRate) {
+      env.PDPP_CLOCK_RECORD_READ_BURST = String(launchConfig.recordReadRate.burstRequests);
+      env.PDPP_CLOCK_RECORD_READ_PER_SECOND = String(launchConfig.recordReadRate.requestsPerSecond);
+    }
     if (launchConfig.urlHostedClientHosts?.length)
       env.PDPP_CLOCK_URL_HOSTED_CLIENT_HOSTS = launchConfig.urlHostedClientHosts.join(",");
     if (launchConfig.confidentialClientSecret) env.PDPP_VANA_CONFIDENTIAL_CLIENT_SECRET = launchConfig.confidentialClientSecret;

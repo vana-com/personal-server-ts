@@ -80,6 +80,7 @@ function pdppConfig(overrides: {
   declarationPaths: string[];
   clients?: Array<{ clientId: string; redirectUris: string[] }>;
   urlHostedClientHosts?: string[];
+  defaultGrantLifetimeSeconds?: number | null;
 }) {
   return ServerConfigSchema.parse({
     tunnel: { enabled: false },
@@ -92,6 +93,9 @@ function pdppConfig(overrides: {
       })),
       clients: overrides.clients ?? [],
       urlHostedClientHosts: overrides.urlHostedClientHosts ?? [],
+      ...(overrides.defaultGrantLifetimeSeconds !== undefined && {
+        defaultGrantLifetimeSeconds: overrides.defaultGrantLifetimeSeconds,
+      }),
     },
   });
 }
@@ -216,6 +220,67 @@ describe("default config accepts a URL-hosted identity without preregistration",
     expect(((await response.json()) as { error: string }).error).toBe(
       "invalid_request",
     );
+  });
+});
+
+describe("the deployment default grant lifetime reaches a URL-hosted client", () => {
+  async function reviewExpiry(
+    defaultGrantLifetimeSeconds?: number | null,
+  ): Promise<string | undefined> {
+    vi.spyOn(
+      clientDocumentFetch,
+      "boundedClientDocumentFetcher",
+    ).mockImplementation(async (url) => ({
+      status: 200,
+      finalUrl: url,
+      body: JSON.stringify({
+        client_id: CLIENT_ID,
+        client_name: "Client Document App",
+        redirect_uris: [REDIRECT],
+      }),
+    }));
+    await seedScope("spotify.top_artists");
+    ctx = await boot(
+      pdppConfig({
+        declarationPaths: [await writeDeclaration()],
+        clients: [],
+        defaultGrantLifetimeSeconds,
+      }),
+    );
+    const token = await ownerToken(ctx);
+    const opened = await ctx.app.request("/pdpp/v1/authorize", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(authorizeBody()),
+    });
+    expect(opened.status).toBe(201);
+    const { session_id } = (await opened.json()) as { session_id: string };
+    const reviewed = await ctx.app.request(
+      `/pdpp/v1/authorize/${session_id}/review`,
+      { headers: { authorization: `Bearer ${token}` } },
+    );
+    const { review } = (await reviewed.json()) as {
+      review: { data: { expires_at?: string } };
+    };
+    return review.data.expires_at;
+  }
+
+  it("expires a client-document app's grant after the 180-day default", async () => {
+    const before = Date.now();
+    const expiresAt = await reviewExpiry();
+    expect(Date.parse(expiresAt!)).toBeGreaterThanOrEqual(
+      before + 15_552_000 * 1000,
+    );
+    expect(Date.parse(expiresAt!)).toBeLessThanOrEqual(
+      Date.now() + 15_552_000 * 1000,
+    );
+  });
+
+  it("sets no expiry when the deployment default is null", async () => {
+    expect(await reviewExpiry(null)).toBeUndefined();
   });
 });
 

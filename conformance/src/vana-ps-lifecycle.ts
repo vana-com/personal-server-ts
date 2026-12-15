@@ -54,9 +54,10 @@ import { vanaErasureEvidence } from "./vana-w3-tail2.ts";
 import { vanaOwnerHistory } from "./vana-w5-hist.ts";
 import { viaServerRoute, WHY } from "./vana-owner-action-path.ts";
 import { ACCOUNT_DECOMMISSION_PATH, accountDecommissionReply } from "./vana-account-screens.ts";
-import { endingReviewThroughAccount, noticeOnAccount, pendingShownOnAccount } from "./vana-account-owner-screens.ts";
+import { compareSecurityEndingScreen, endingReviewThroughAccount, noticeOnAccount, pendingShownOnAccount, securityEndingOnAccount } from "./vana-account-owner-screens.ts";
 import { affectedReader, type EndingDeps, endingSoonReader, endThroughAccount } from "./vana-account-end-on-screen.ts";
 import { eraseThroughAccount, narrowThroughAccount } from "./vana-account-owner-controls.ts";
+import { operatorSecurityEnd } from "./vana-ps-security-ending.ts";
 import { runProseReadings } from "./vana-ps-readings.ts";
 import { wholeStoreBackup, wholeStoreCopies } from "./vana-ps-whole-store.ts";
 import { inspectStoredCredentials, type StoredCredentialInspection } from "./vana-ps-token-storage.ts";
@@ -76,7 +77,6 @@ const REAL_CLOCK = "The disposable Personal Server runs on the product's real cl
  *   wireTrace                                              the server's internal decision and credential records
  *   stageIssuance                                          a second unredeemed exchange for an already-issued
  *                                                          grant: the one code of a grant is redeemed when it is issued
- *   securityRevoke                                         no owner route ends a grant for security
  *   freezeLifecycleReplica, compactLifecycleHistory        the product has neither (LIFECYCLE_ABSENT in vana-ps-deployment-events.ts)
  *   issuePackage                                           a multi-grant package credential (not offered)
  * Supplied (deployment events, vana-ps-deployment-events.ts): crashAfterRetainingRevocation and
@@ -87,6 +87,8 @@ const REAL_CLOCK = "The disposable Personal Server runs on the product's real cl
  *   operator attaches strace to the throwaway server just before the owner's ending request and has the kernel fail
  *   the history-anchor rename of the chosen grant (EIO), and those after it. The witness is the tracer's log plus a
  *   read-only look at the order of the store's disposition rows.
+ * Supplied (vana-ps-security-ending.ts): securityRevoke and ownerHistory.securityEnd, the operator's POST /pdpp/security-endings with a
+ *   random credential given to this throwaway server alone (never the run's own operator credential).
  * Supplied: restartFromDurableHistory, the launcher's stop and start of the disposable server on its state directory.
  * Supplied: holdLifecycleRequest, the recording proxy in front of the disposable server pauses the named request after
  *   it arrives and before the server sees it (vana-ps-lifecycle-hold.ts).
@@ -96,7 +98,7 @@ const REAL_CLOCK = "The disposable Personal Server runs on the product's real cl
  * ordinary requests issue credentials, the server is stopped, and its data directory is searched from outside for the
  * issued values and their digests (vana-ps-token-storage.ts, inspectCredentialStorage below).
  * Vana action (a product route the server lacks): owner history readback (no route returns the stored instruction
- * or report ledger in the suite's projection), security ending, request-time grant and token lifetimes, a
+ * or report ledger in the suite's projection), request-time grant and token lifetimes, a
  * confidential client, and a second owner in one deployment. A read names no grant or client; the members in
  * vana-ps-lifecycle-reads.ts take both from the server's own introspection of the token.
  */
@@ -198,7 +200,7 @@ export function vanaLifecycleDeployment(
 export function openVanaOwnerLifecycle(): never {
   throw stop.control(
     "tokens.openOwnerLifecycle.ownerHistory",
-    `${MISSING_BOOT} It also serves no owner-history readback in the suite's projection. The one history route, GET /pdpp/v1/owner/lifecycle/history (packages/core/src/pdpp-http/pdpp-auth.ts:2591), answers only {current, pending_actions, unapplied_actions}; the owner views (/pdpp/v1/grants, /owner/grants/affected) answer in the product's own wire shape (packages/core/src/pdpp/lifecycle.ts:179, ErasureOwnerView). The suite binds each readback to the exact wire reply of a route in its own projection, which the kit may not rebuild from another reply. It has no route for a security ending (see ownerReview).`
+    `${MISSING_BOOT} It also serves no owner-history readback in the suite's projection. The one history route, GET /pdpp/v1/owner/lifecycle/history (packages/core/src/pdpp-http/pdpp-auth.ts:2591), answers only {current, pending_actions, unapplied_actions}; the owner views (/pdpp/v1/grants, /owner/grants/affected) answer in the product's own wire shape (packages/core/src/pdpp/lifecycle.ts:179, ErasureOwnerView). The suite binds each readback to the exact wire reply of a route in its own projection, which the kit may not rebuild from another reply. `
   );
 }
 
@@ -325,6 +327,11 @@ function fixtureFor(
   otherOwner?: () => Promise<OwnerLifecycleFixture>,
   /** The Account session of the owner this server belongs to, when it is not the run's own owner (the second owner's server). */
   ownerSession?: string,
+  /**
+   * The operator credential this server was launched with, made for it alone. With it the server mounts the operator's
+   * security ending (POST /pdpp/security-endings), which is how a grant is ended for a security reason.
+   */
+  operatorToken?: string,
 ): OwnerLifecycleFixture {
   const systemClock = systemClockControl(process.baseUrl);
   // A server started with a short access-token lifetime is waited on for that lifetime and the minute the case keeps
@@ -891,7 +898,10 @@ function fixtureFor(
         grantId,
         choices,
         ...(effect && { effect }),
-        ...(typeof ending.reason === "string" && ending.reason.trim() !== "" && { reason: ending.reason }),
+        // The owner is shown the operator's own words for a security ending (Account's row gives them), the code otherwise.
+        ...(typeof ending.reason === "string" && ending.reason.trim() !== "" && {
+          reason: ending.reason === "security" && typeof ending.detail === "string" && ending.detail.trim() !== "" ? ending.detail : ending.reason,
+        }),
         ...((disposition === "keep" || disposition === "delete") && { selected: disposition }),
         ...(stage && { stage }),
         ...(receipt !== undefined && { receipt }),
@@ -1091,8 +1101,8 @@ function fixtureFor(
       const streams: unknown[] = Array.isArray(grant.streams) ? grant.streams : [];
       const fields = object(streams.find((entry) => object(entry).name === stream.name)).fields;
       const inspection = object((await adapter.coLocatedIntrospect(issued.accessToken))?.json);
-      // An app identified by a client document (vana-ps-hosted-apps.ts) is given no grant lifetime, as in production, so
-      // its grant carries no `expires_at`: the product's own answer is that this grant has no end. That is observed
+      // An app with no registered lifetime and no default lifetime (`pdpp.defaultGrantLifetimeSeconds` null) has a grant
+      // with no `expires_at`: the product's own answer is that this grant has no end. That is observed
       // (the approved grant has no ending and the token still reports its own), so the grant's end is infinite. A
       // request that names a grant ending, and the expiry client, still need the product to answer one.
       const grantHasNoEnd = expires === undefined && !onExpiryClient && requestedExpiresAt === undefined;
@@ -1388,10 +1398,22 @@ function fixtureFor(
       // A reply the owner's page relayed has no token-route exchange of the kit's to capture.
       return reply.evidence ? (reply as PdppResponse) : null;
     },
+    // The operator ends the grant for a security reason (POST /pdpp/security-endings, vana-ps-security-ending.ts).
+    ...(operatorToken && {
+      securityRevoke: async (grantId: string, reason: string) => {
+        const ended = await operatorSecurityEnd(process.baseUrl, operatorToken)(grantId, reason);
+        if (ended.status !== 200) throw stop.control("lifecycleDeployment.securityRevoke", `The operator's security ending was refused with status ${ended.status}`);
+      },
+    }),
     // The owner's own review screens: the affected set and the grant list, or the decommission list.
     ownerReview: async (action, grantIds) => {
-      if (action === "security")
-        throw stop.control("lifecycleDeployment.open.securityRevoke", "The server serves no owner route that ends a grant for security, so there is no security review to read.");
+      if (action === "security") {
+        // The owner's review of a security ending is the grant list (the ending and its text) and the affected set (the
+        // choice), as for any ended grant; Account entry also requires Account's screen to show the same.
+        const rows = await ownerRows("ending", grantIds);
+        await securityShownOnAccount(grantIds);
+        return { grants: rows };
+      }
       return { grants: action === "decommission" ? await decommissionRows(grantIds) : await ownerRows(action, grantIds) };
     },
     // Operator controls: stop, put back the database copy taken while stopped, start (vana-ps-store-restore-hook.ts).
@@ -1405,6 +1427,24 @@ function fixtureFor(
     stageSingleUseCode: stageSingleUseCode(staging),
     stageAuthorizationCode: stageAuthorizationCode(staging),
   };
+  /**
+   * Account entry: a security-ended grant is shown on Account's grants screen with the operator's reason and the choice of
+   * keep or delete, and what it shows matches what the server holds. A screen that differs ends the case as "not run"
+   * naming the difference; outside the Account entry the server's own routes are the owner's display.
+   */
+  const securityShownOnAccount = async (grantIds: readonly string[]): Promise<void> => {
+    if (!inAccountEntry()) return;
+    const listing = answered("ownerReview", await ownerGet("/pdpp/v1/grants"));
+    for (const grantId of grantIds) {
+      const row = list(object(listing.json).grants).find((candidate) => candidate.grant_id === grantId);
+      const ending = object(object(object(row).lifecycle).ending);
+      if (ending.reason !== "security") continue;
+      const affected = answered("ownerReview", await ownerGet(`/pdpp/v1/owner/grants/affected?${new URLSearchParams({ action: "revoke", grant_id: grantId }).toString()}`));
+      const screen = await securityEndingOnAccount(process.baseUrl, process.sourceId, grantId);
+      const found = compareSecurityEndingScreen(screen, grantId, typeof ending.detail === "string" ? ending.detail : "", affected.json);
+      if (found.length > 0) throw stop.control("account-screen.security-ending", `Account's grants screen differs from what the server holds for the security ending: ${found.join("; ")}`);
+    }
+  };
   // The owner-history readback (vana-w5-hist.ts) and the owner's programmatic ending route (vana-ps-owner-history-ending.ts).
   // Each field keeps the module that computed it: the ending surfaces are listed together (programmatic, then the
   // interactive review and ending), the read, erasure view and stops are vana-w5-hist.ts's, and the endpoint captures merge.
@@ -1417,6 +1457,15 @@ function fixtureFor(
     introspect: async (token) => await adapter.coLocatedIntrospect(token),
     ownerGet,
     ownerPost,
+    ...(operatorToken && { securityEnd: operatorSecurityEnd(process.baseUrl, operatorToken) }),
+    // Account entry: the owner's display of a security ending is Account's screen, which must show what this reply holds.
+    securityShown: async (listing) => {
+      await securityShownOnAccount(
+        list(object(listing.json).grants)
+          .filter((row) => object(object(row.lifecycle).ending).reason === "security")
+          .map((row) => String(row.grant_id))
+      );
+    },
     ...(accountDecommission() && { accountDecommission: accountDecommission() as NonNullable<ReturnType<typeof accountDecommission>> }),
   });
   const programmatic = vanaProgrammaticEndingHistory({
@@ -1519,10 +1568,13 @@ export function vanaClockFixtures(
     const accessTokenSeconds = lifetimes?.accessTokenSeconds;
     // A fresh secret for this server's confidential client, known to this run and its server alone.
     const confidentialSecret = randomBytes(24).toString("hex");
+    // The operator credential of this throwaway server alone; the run's own is never handed to it.
+    const operatorToken = randomBytes(24).toString("hex");
     // Account entry: the server takes the run's owner wallet, so Account's page signs for its owner (frontServerWithAccount).
     const ownerKey = inAccountEntry() ? globalThis.process.env.PDPP_VANA_OWNER_KEY : undefined;
     const starting = launch(bootPath, undefined, {
       confidentialClientSecret: confidentialSecret,
+      operatorToken,
       ...(accessTokenSeconds !== undefined && { accessTokenSeconds }),
       ...(ownerKey ? { ownerKey, accountEntry: true } : {}),
     });
@@ -1579,7 +1631,7 @@ export function vanaClockFixtures(
     try {
       const process = await starting;
       const front = ownerKey ? await frontServerWithAccount(process.baseUrl, "lifecycle") : undefined;
-      const fixture = fixtureFor(process, config, accessTokenSeconds === undefined ? undefined : { accessTokenSeconds }, confidentialSecret, otherOwner);
+      const fixture = fixtureFor(process, config, accessTokenSeconds === undefined ? undefined : { accessTokenSeconds }, confidentialSecret, otherOwner, undefined, operatorToken);
       return {
         ...fixture,
         close: async () => {

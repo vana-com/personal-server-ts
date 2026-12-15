@@ -136,16 +136,8 @@ describe("the committed declarations that name a Core condition", () => {
     for (const slot of slots().filter(({ status }) => status === "ready")) assert.deepEqual(refusals(slot.feature, slot.tests), [], slot.feature);
   });
 
-  it("tie security-ending to AS-46a and P7-1..P7-3 only: the suite cites 7.15-4 and 7.15-4b in tests of their own", () => {
-    const slot = slots().find(({ feature }) => feature === "security-ending");
-    assert.equal(slot?.status, "ready");
-    assert.deepEqual(refusals("security-ending", slot?.tests ?? []), []);
-    const cited = new Set((slot?.tests ?? []).flatMap((test) => (records.get(test) ?? []).map(({ id }) => id)));
-    assert.deepEqual([...cited].sort(), ["AS-46a", "P7-1", "P7-2", "P7-3"]);
-    // The any-ending rules stay outside the declaration: a test that cites 7.15-4 or 7.15-4b alone is refused for this feature.
-    const anyEnding = [...records.keys()].filter((test) => (records.get(test) ?? []).some(({ id }) => id === "7.15-4" || id === "7.15-4b"));
-    assert.equal(anyEnding.length, 2, anyEnding.join("\n"));
-    assert.equal(refusals("security-ending", anyEnding).length, 2);
+  it("hold no declaration for security-ending: the operator's security ending is offered and its cases are measured", () => {
+    assert.equal(slots().some(({ feature }) => feature === "security-ending"), false);
     assert.equal(slots().some(({ feature }) => feature === "owner-filter"), false, "the exact-filter test is measured, not declared");
   });
 

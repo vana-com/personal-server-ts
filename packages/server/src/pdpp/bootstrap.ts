@@ -343,17 +343,19 @@ export async function createPdppAuthDeps(
           }
         : null;
     },
-    // Operator grant-lifetime policy, per registered client. Only a client
-    // with a `grantLifetimeSeconds` in config gets a computed expiry; every
-    // other client (including one resolved via `resolveClientIdentity`) gets
-    // `undefined` here, which preserves the existing no-expiry behavior
-    // exactly. This is deployment policy read from static config, never from
-    // the request — there is no client-supplied expiry field to honor.
+    // Operator grant-lifetime policy. A registered client's own
+    // `grantLifetimeSeconds` wins; every other client (registered without
+    // one, or resolved via `resolveClientIdentity`) gets the deployment's
+    // `defaultGrantLifetimeSeconds`, and null there means no expiry. This is
+    // deployment policy read from static config, never from the request —
+    // there is no client-supplied expiry field to honor.
     grantExpiryFor: (_request, clientId) => {
       const registered = config.pdpp.clients.find(
         (candidate) => candidate.clientId === clientId,
       );
-      const lifetimeSeconds = registered?.grantLifetimeSeconds;
+      const lifetimeSeconds =
+        registered?.grantLifetimeSeconds ??
+        config.pdpp.defaultGrantLifetimeSeconds;
       if (!lifetimeSeconds) return undefined;
       return new Date(Date.now() + lifetimeSeconds * 1000).toISOString();
     },

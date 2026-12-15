@@ -208,9 +208,9 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
   });
   const setup = adapter.setup.bind(adapter);
   // The resources family seeds its fixture through the server's routes once, before any case runs.
-  // No applicability declaration: the kit no longer states co-location (the boot file's role manifest) or the absence of a
-  // security ending (a constant) for the suite to accept. Both are facts a person signs (statements/declarations/
-  // separated-topology.json, security-ending.json); a duty they cannot settle is measured or not run.
+  // No applicability declaration: the kit no longer states co-location (the boot file's role manifest) for the suite to
+  // accept. It is a fact a person signs (statements/declarations/separated-topology.json); a duty they cannot settle is
+  // measured or not run. The server ends grants for security (POST /pdpp/security-endings), so that is measured too.
   const applicability: ApplicabilityDeclarations = {};
   const teardown = adapter.teardown.bind(adapter);
   const clockBoot = env.PDPP_VANA_CLOCK_BOOT;

@@ -29,6 +29,7 @@ import type {
 } from "@pdpp/conformance-suite";
 import { requestCore, stop } from "@pdpp/conformance-suite";
 import { viaServerRoute, WHY } from "./vana-owner-action-path.ts";
+import { SECURITY_ENDING_PATH } from "./vana-ps-security-ending.ts";
 
 const ROUTES =
   "The server shows the owner this at GET /pdpp/v1/grants (packages/core/src/pdpp-http/pdpp-auth.ts:2089, ErasureOwnerView in packages/core/src/pdpp/lifecycle.ts:179) in the product's own wire shape (snake_case grant_id, lifecycle.erasure.stages); the suite reads only its own projection from the exact reply of a configured route, and the kit may not rebuild one reply from another.";
@@ -47,6 +48,13 @@ export interface VanaOwnerHistoryConfig {
   readonly disableToken?: (token: string) => Promise<void>;
   /** The server's co-located introspection route (POST /pdpp/v1/introspect), as the suite recorded it. */
   readonly introspect: (token: string) => Promise<PdppResponse | null>;
+  /**
+   * The operator's security ending (POST /pdpp/security-endings, vana-ps-security-ending.ts). Absent when the server was
+   * not given an operator credential: the route is then not mounted and the suite stops naming the control.
+   */
+  readonly securityEnd?: (grantId: string, reason: string) => Promise<PdppResponse>;
+  /** Account entry: reads Account's screen for the security-ended grants of the list just read; a screen that differs stops the case. */
+  readonly securityShown?: (listing: PdppResponse) => Promise<void>;
   /** The owner's own requests to the server, sent through the suite's recording request with the owner bearer. */
   readonly ownerGet: (path: string) => Promise<PdppResponse>;
   readonly ownerPost: (path: string, body: Readonly<Record<string, unknown>>) => Promise<PdppResponse>;
@@ -88,6 +96,9 @@ export function vanaOwnerViewDeclarations(
           readState: "lifecycle.read_state",
           // Why a grant ended: OwnerGrantLifecycleView.ending (lifecycle.ts:1525-1565), present when read_state is revoked.
           reason: { path: "lifecycle.ending.reason", optional: true },
+          // The text the operator gave for a security ending (OwnerGrantLifecycleView.ending.detail, lifecycle.ts): the
+          // owner is shown it beside the ending. Other endings carry no such text (an owner's own ending names its action).
+          reasonDetail: { path: "lifecycle.ending.detail", optional: true },
           stage: { path: "lifecycle.erasure.latest_stage", optional: true },
           // The instruction's identity and recorded times as the owner sees them (ErasureOwnerView, lifecycle.ts:179-215):
           // acceptance, first return in a lifecycle answer, and each client report's own and recording times (Core 1652).
@@ -209,6 +220,9 @@ export function vanaOwnerHistory(config: VanaOwnerHistoryConfig): OwnerLifecycle
         // The grant's own client revoking its credential, then the owner's list and the affected set that offers the disposition.
         unrequestedEnd: `${config.baseUrl}/pdpp/v1/token/revoke`,
         unrequested: `${config.baseUrl}${GRANTS_PATH}`,
+        // The operator ends the grant, then the owner's list shows the ending and why; the review offers the choice.
+        securityEnd: `${config.baseUrl}${SECURITY_ENDING_PATH}`,
+        security: `${config.baseUrl}${GRANTS_PATH}`,
         offer: `${config.baseUrl}${AFFECTED_PATH}`,
       },
       ownerLifecycleView: vanaOwnerViewDeclarations(config.baseUrl, config.accountDecommission?.url),
@@ -234,15 +248,21 @@ export function vanaOwnerHistory(config: VanaOwnerHistoryConfig): OwnerLifecycle
     },
     // The ordinary records read, as the suite's own reading of the exact wire reply.
     read: (grant) => requestCore(config.baseUrl, recordsPath, { token: grant.accessToken, query: { limit: "1" } }),
-    securityEnd: () => {
+    securityEnd: (grantId, reason) => {
+      if (config.securityEnd) return config.securityEnd(grantId, reason);
       throw stop.control(
         "tokens.openOwnerLifecycle.ownerHistory.securityEnd",
-        "An owner route that ends a grant for a security reason. The server serves none (owner routes: grants/end revoke|narrowing|disconnect_client, grants/erasure, lifecycle/disable-tokens)."
+        "The operator's route that ends a grant for a security reason (POST /pdpp/security-endings), which is mounted only when the server holds an operator credential. This launch gave the server none."
       );
     },
     view: async (view, grantId) => {
       // The erasure display is the owner's grant list, whose rows carry each grant's erasure stages and times. The same
       // list shows an ended grant, its ending and why (`unrequested`); the affected set shows what a disposition would record.
+      if (view === "security") {
+        const listing = await config.ownerGet(GRANTS_PATH);
+        await config.securityShown?.(listing);
+        return listing;
+      }
       if (view === "erasure" || view === "unrequested") return await config.ownerGet(GRANTS_PATH);
       if (view === "offer" && grantId !== undefined)
         return await config.ownerGet(`${AFFECTED_PATH}?${new URLSearchParams({ action: "revoke", grant_id: grantId }).toString()}`);

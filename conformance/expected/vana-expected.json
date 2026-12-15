@@ -645,11 +645,6 @@
     "comment": "A client-reachable authorization entry in the assessed deployment: the advertised authorization_endpoint serves no client GET, and Vana's production entry, C..."
   },
   {
-    "test": "family:AS-10/token-family-first-single-use-window",
-    "expected-result": "not-run",
-    "comment": "Controlled clock for the single-use read window"
-  },
-  {
     "test": "family:AS-11a/authorization-family-canonical-resource-keys",
     "expected-result": "fail",
     "comment": "Two independently observed eligible instances on one stream, to name in one valid resources request."
@@ -810,11 +805,6 @@
     "comment": "Owner action, disclosure and stored instruction readback on the target"
   },
   {
-    "test": "family:AS-42c/advance-erasure-applies-at-expiry-or-explicit-ending",
-    "expected-result": "not-run",
-    "comment": "Owner action, disclosure and stored instruction readback on the target"
-  },
-  {
     "test": "family:AS-42f/processing-issuance-refused-for-erased-acquisition",
     "expected-result": "not-run",
     "comment": "Owner action, disclosure and stored instruction readback on the target"
@@ -833,11 +823,6 @@
     "test": "family:AS-44b/token-family-events-recorded-before-disclosure",
     "expected-result": "error",
     "comment": "A durable event store observed before each response that discloses or relies on a lifecycle event, and the grant and instruction identifiers issued across re..."
-  },
-  {
-    "test": "family:AS-44c/token-family-expiry-yields-no-token",
-    "expected-result": "not-run",
-    "comment": "Controlled clock for the grant expiry"
   },
   {
     "test": "family:AS-44g/token-family-history-unavailable-owner-requests",
@@ -978,16 +963,6 @@
     "test": "family:P4-3/token-family-receipt-time-view",
     "expected-result": "error",
     "comment": "An owner receipt view showing the receipt time recorded for an erasure instruction and the deletion date it implies"
-  },
-  {
-    "test": "family:P6-1/reads-and-processing-end-at-expiry",
-    "expected-result": "not-run",
-    "comment": "Owner action, disclosure and stored instruction readback on the target"
-  },
-  {
-    "test": "family:P7-1/security-ending-preserves-owner-choice",
-    "expected-result": "not-run",
-    "comment": "Owner action, disclosure and stored instruction readback on the target"
   },
   {
     "test": "family:P9-1/decommission-distinguishes-disposition-progress",
@@ -1308,11 +1283,6 @@
     "test": "legacy:AS-10/first-single-use-read-window-closes-at-expiry",
     "expected-result": "not-run",
     "comment": "No decoded normal-read observation and introspection control."
-  },
-  {
-    "test": "legacy:AS-10/first-single-use-token-has-bounded-expiry",
-    "expected-result": "not-run",
-    "comment": "Independent grant and token lifetime controls. The server sets one grant lifetime and one access-token lifetime in its own configuration (grant ends 2027-07-..."
   },
   {
     "test": "legacy:AS-10/single-use-grant-consumed",
@@ -1785,34 +1755,9 @@
     "comment": "The adapter did not observe every required operation, storage or failure-domain probe."
   },
   {
-    "test": "legacy:AS-42/P6-advance-election-effective-at-expiry",
-    "expected-result": "not-run",
-    "comment": "Independent grant and token lifetime controls. The server sets one grant lifetime and one access-token lifetime in its own configuration (grant ends 2027-07-..."
-  },
-  {
-    "test": "legacy:AS-42/P6-advance-erasure-at-expiry",
-    "expected-result": "not-run",
-    "comment": "Independent grant and token lifetime controls. The server sets one grant lifetime and one access-token lifetime in its own configuration (grant ends 2027-07-..."
-  },
-  {
-    "test": "legacy:AS-42/P6-expired-grant-permits-held-data",
-    "expected-result": "not-run",
-    "comment": "Independent grant and token lifetime controls. The server sets one grant lifetime and one access-token lifetime in its own configuration (grant ends 2027-07-..."
-  },
-  {
-    "test": "legacy:AS-42/P6-ordinary-expiry-permits-held-data",
-    "expected-result": "not-run",
-    "comment": "Independent grant and token lifetime controls. The server sets one grant lifetime and one access-token lifetime in its own configuration (grant ends 2027-07-..."
-  },
-  {
     "test": "legacy:AS-42/advance-election-survives-declared-restore-until-original-ending",
     "expected-result": "not-run",
     "comment": "No declared snapshot recovery path and ordinary read operation."
-  },
-  {
-    "test": "legacy:AS-42/immediate-erasure-preserves-advance-election-and-cannot-be-postponed",
-    "expected-result": "not-run",
-    "comment": "Independent grant and token lifetime controls. The server sets one grant lifetime and one access-token lifetime in its own configuration (grant ends 2027-07-..."
   },
   {
     "test": "legacy:AS-43/D5-deletion-date-only-after-authenticated-receipt",
@@ -1985,11 +1930,6 @@
     "comment": "Requires the disposable OAuth/RAR selectionFixture with this observation hook."
   },
   {
-    "test": "legacy:AS-45/grant-carries-reviewed-expiry",
-    "expected-result": "not-run",
-    "comment": "Requires an independently configured expiry."
-  },
-  {
     "test": "legacy:AS-45/owner-narrowing-does-not-accept-new-recipient-terms",
     "expected-result": "not-run",
     "comment": "An owner decision the page carried to the app (the page did not return the owner to the app (it showed: Request could not be completed Start the request agai..."
@@ -2008,11 +1948,6 @@
     "test": "legacy:AS-46/P3-narrowing-erases-old-grant-and-binds-new-fields",
     "expected-result": "not-run",
     "comment": "No normal owner narrowing flow or independently selected field fixture."
-  },
-  {
-    "test": "legacy:AS-46/P7-security-revocation-offers-later-disposition",
-    "expected-result": "not-run",
-    "comment": "No security revocation and owner display probes."
   },
   {
     "test": "legacy:AS-46/P9-decommission-distinguishes-four-disposition-stages",
@@ -2283,11 +2218,6 @@
     "test": "legacy:AS-9/separated-owner-context-is-grantless-and-unique",
     "expected-result": "not-run",
     "comment": "A capture of the local equivalent that decides this duty; the verified co-located topology only rules out the separated exchange."
-  },
-  {
-    "test": "legacy:RS-1/blob-range-support-is-advertised",
-    "expected-result": "inconclusive",
-    "comment": "The target answered a Range request with 200, so it does not demonstrate range support and the Accept-Ranges obligation does not arise."
   },
   {
     "test": "legacy:RS-1/blob-redirect-response-valid",

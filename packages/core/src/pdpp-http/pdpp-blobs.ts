@@ -3,6 +3,7 @@ import type { ReplicaReader } from "../replication/visibility-policy.js";
 import { Hono, type Context } from "hono";
 import { PdppError } from "../errors/pdpp-catalog.js";
 import { PDPP_VERSION } from "../pdpp-version.js";
+import { selectByteRange } from "./byte-range.js";
 import {
   pdppVersionFailure,
   pdppVersionMiddleware,
@@ -37,6 +38,8 @@ export type BlobReadStore = Pick<
   withReadSnapshot?<T>(read: () => T): T;
 };
 export interface PdppBlobsRouteDeps {
+  /** Same per-grant read admission as the record routes. */
+  readRateLimit?: (grantId: string) => number | null;
   /** The canonical store. Bytes are always loaded through the reader port. */
   store: PdppRecordStore;
   /**
@@ -262,6 +265,24 @@ export function pdppBlobsRoutes(deps: PdppBlobsRouteDeps): Hono {
       }
     }
 
+    if (
+      context.tokenKind === "client" &&
+      (c.req.method === "GET" || c.req.method === "HEAD")
+    ) {
+      const grantId = context.grant?.grant_id;
+      const retryAfter = grantId ? deps.readRateLimit?.(grantId) : null;
+      if (retryAfter != null) {
+        return {
+          error: jsonError(
+            c,
+            new PdppError("rate_limit_exceeded", "Too many reads for this grant"),
+            reqId,
+            { "Retry-After": String(retryAfter) },
+          ),
+        };
+      }
+    }
+
     // DELETE removes the grant's record references and claim rows. Check its
     // connection before blob metadata so callers still get the K7 refusal.
     if (context.tokenKind !== "owner") {
@@ -413,10 +434,43 @@ export function pdppBlobsRoutes(deps: PdppBlobsRouteDeps): Hono {
       "Content-Type": meta.mimeType,
       "Content-Length": String(meta.sizeBytes),
       "Cache-Control": "private, no-store",
+      // spec-core §8 "Get a blob": Accept-Ranges when ranges are supported.
+      "Accept-Ranges": "bytes",
     };
+    // A blob_id is the SHA-256 of its bytes, so the stored digest is a strong
+    // validator (RFC 9110 §8.8.3) without hashing anything per request.
+    const etag = /^[\w.-]+$/.test(meta.sha256) ? `"${meta.sha256}"` : undefined;
+    if (etag) headers.ETag = etag;
 
+    // RFC 9110 §14.2: Range is defined for GET only, so HEAD ignores it.
     if (c.req.method === "HEAD") {
       return c.body(null, 200, headers);
+    }
+
+    // Authorization above is complete; only now does the Range header act.
+    const range = selectByteRange(
+      c.req.header("Range"),
+      c.req.header("If-Range"),
+      meta.sizeBytes,
+      etag,
+    );
+    if (range.kind === "unsatisfiable") {
+      return jsonError(
+        c,
+        new PdppError(
+          "range_not_satisfiable",
+          "The requested range cannot be satisfied",
+        ),
+        reqId,
+        { "Content-Range": `bytes */${meta.sizeBytes}` },
+      );
+    }
+    const start = range.kind === "partial" ? range.first : 0;
+    const stop = range.kind === "partial" ? range.last + 1 : meta.sizeBytes;
+    if (range.kind === "partial") {
+      headers["Content-Range"] =
+        `bytes ${range.first}-${range.last}/${meta.sizeBytes}`;
+      headers["Content-Length"] = String(stop - start);
     }
 
     let bytes: Uint8Array | undefined;
@@ -452,15 +506,15 @@ export function pdppBlobsRoutes(deps: PdppBlobsRouteDeps): Hono {
       );
     }
     const chunkSize = 64 * 1024;
-    let offset = 0;
+    let offset = start;
     const body = new ReadableStream<Uint8Array>(
       {
         async pull(controller) {
-          if (offset >= bytes.byteLength) {
+          if (offset >= stop) {
             controller.close();
             return;
           }
-          const end = Math.min(offset + chunkSize, bytes.byteLength);
+          const end = Math.min(offset + chunkSize, stop);
           const chunk = bytes.subarray(offset, end);
           if (!(await authz.runIfReadable(() => controller.enqueue(chunk)))) {
             controller.error(new Error("blob visibility changed during read"));
@@ -471,7 +525,7 @@ export function pdppBlobsRoutes(deps: PdppBlobsRouteDeps): Hono {
       },
       { highWaterMark: 0 },
     );
-    return c.body(body, 200, headers);
+    return c.body(body, range.kind === "partial" ? 206 : 200, headers);
   });
 
   return app;

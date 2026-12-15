@@ -342,3 +342,31 @@ test("a server that exits before it is ready names its exit status and its last 
     return true;
   });
 });
+
+test("a launch that names a read budget gives it to every boot of that server, and a launch that names none gives none", async () => {
+  const seen: Array<{ burst: string | undefined; perSecond: string | undefined }> = [];
+  const make = () => {
+    const inert = inertHost();
+    const host: ClockHost = {
+      ...inert.host,
+      launch: (boot, dir, origin, env) => {
+        seen.push({ burst: env.PDPP_CLOCK_RECORD_READ_BURST, perSecond: env.PDPP_CLOCK_RECORD_READ_PER_SECOND });
+        return inert.host.launch(boot, dir, origin, env);
+      },
+    };
+    return host;
+  };
+  const limited = await launchVanaClockProcess("/synthetic/boot.mts", make(), { recordReadRate: { burstRequests: 20, requestsPerSecond: 5 } });
+  try {
+    await limited.restart();
+  } finally {
+    await limited.close();
+  }
+  const plain = await launchVanaClockProcess("/synthetic/boot.mts", make());
+  await plain.close();
+  assert.deepEqual(seen, [
+    { burst: "20", perSecond: "5" },
+    { burst: "20", perSecond: "5" },
+    { burst: undefined, perSecond: undefined },
+  ]);
+});

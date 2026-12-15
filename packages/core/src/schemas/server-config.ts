@@ -106,6 +106,9 @@ export const DEFAULTS = {
     // deployment gains no new authorization surface on upgrade.
     enabled: false,
     protocolProfile: "current" as "current" | "candidate-0.1.0",
+    // One token per authorized client-grant read, across record and blob
+    // endpoints. Owner reads are exempt. A missing override keeps this default.
+    recordReadRate: { enabled: true, burstRequests: 1000, requestsPerSecond: 100 },
     // Absolute file paths of retained SourceDeclaration documents. There is
     // deliberately no trust-all option and no default: an AS that accepts any
     // declaration it can reach will issue grants over data it was never meant
@@ -142,6 +145,11 @@ export const DEFAULTS = {
     // refresh path renews continuous grants) sets this; the default matches
     // the token service's own default, so an unset value changes nothing.
     accessTokenTtlSeconds: 60 * 60,
+    // How long a newly approved grant stays active, in seconds from approval,
+    // for every client that has no `grantLifetimeSeconds` of its own. Null
+    // means no AS-imposed expiry. Applies only to grants approved after it is
+    // set; a stored grant keeps the expiry it was issued with.
+    defaultGrantLifetimeSeconds: (180 * 24 * 60 * 60) as number | null,
     // Registered clients. `redirect_uri` is validated by EXACT match against
     // this list (RFC 6749 §3.1.2.2), because the authorization code is
     // delivered through that redirect: an unvalidated target is code
@@ -155,9 +163,10 @@ export const DEFAULTS = {
       logo_uri?: string;
       app_approved?: boolean;
       // Optional operator policy: cap how long a grant issued to this client
-      // stays active, in seconds. Unset means no AS-imposed expiry, exactly
-      // today's behavior. This is deployment policy, not something a client
-      // can request — there is deliberately no client-supplied expiry field.
+      // stays active, in seconds. Unset means the deployment default
+      // (`defaultGrantLifetimeSeconds`) applies. This is deployment policy,
+      // not something a client can request — there is deliberately no
+      // client-supplied expiry field.
       grantLifetimeSeconds?: number;
       // Optional confidential-client secret. When set, the token endpoint
       // requires this secret (HTTP Basic or `client_secret`) before issuing
@@ -397,6 +406,18 @@ export const ServerConfigSchema = z
         protocolProfile: z
           .enum(["current", "candidate-0.1.0"])
           .default(DEFAULTS.pdpp.protocolProfile),
+        recordReadRate: z
+          .object({
+            // false turns the per-grant read budget off.
+            enabled: z.boolean().default(DEFAULTS.pdpp.recordReadRate.enabled),
+            burstRequests: z
+              .number().int().min(1).max(1_000_000)
+              .default(DEFAULTS.pdpp.recordReadRate.burstRequests),
+            requestsPerSecond: z
+              .number().int().min(1).max(1_000_000)
+              .default(DEFAULTS.pdpp.recordReadRate.requestsPerSecond),
+          })
+          .optional(),
         // No trust-all switch by design. A declaration is trusted because an
         // operator retained this exact document, not because it was reachable.
         declarationPaths: z
@@ -450,6 +471,15 @@ export const ServerConfigSchema = z
           .min(60, "Access token lifetime must be at least 60 seconds")
           .max(86_400, "Access token lifetime must be at most 86400 seconds")
           .default(DEFAULTS.pdpp.accessTokenTtlSeconds),
+        // Same bound as `clients[].grantLifetimeSeconds` below, so the sum
+        // with `Date.now()` stays a valid instant. Null opts out of expiry.
+        defaultGrantLifetimeSeconds: z
+          .number()
+          .int()
+          .positive()
+          .max(100 * 365 * 24 * 60 * 60)
+          .nullable()
+          .default(DEFAULTS.pdpp.defaultGrantLifetimeSeconds),
         clients: z
           .array(
             z.object({
