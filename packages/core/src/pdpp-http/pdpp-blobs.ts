@@ -443,6 +443,8 @@ export function pdppBlobsRoutes(deps: PdppBlobsRouteDeps): Hono {
     if (etag) headers.ETag = etag;
 
     // RFC 9110 §14.2: Range is defined for GET only, so HEAD ignores it.
+    // HEAD answers from metadata alone: it reads no blob bytes and never
+    // checks that the stored bytes are intact. Only a GET does that.
     if (c.req.method === "HEAD") {
       return c.body(null, 200, headers);
     }

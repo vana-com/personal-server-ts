@@ -1746,6 +1746,13 @@ describe.each(backends)(
       expect(await res.text()).toBe("");
     });
 
+    it("HEAD is metadata-only: it reads no bytes from storage", async () => {
+      const { get, readBlobBytes } = setup(payload(10));
+      const res = await get({}, { method: "HEAD" });
+      expect(res.status).toBe(200);
+      expect(readBlobBytes).not.toHaveBeenCalled();
+    });
+
     it("serves a client token's ranged read when its grant covers the blob", async () => {
       const { get } = setup(payload(10));
       const res = await get({ Range: "bytes=1-2" }, { token: "client-tok" });
