@@ -46,8 +46,10 @@ The threat model, the state table and every finding are in `GUARANTEE.md`.
 
 It needs the pdpp checkout (`PDPP`, default `~/code/pdpp`) and pnpm of the version the suite commit names; it installs offline from the pnpm store
 (`--frozen-lockfile --offline --ignore-scripts`, filtered to the conformance suite and the workspace packages it depends on) and stops, leaving the folder, when pnpm fails or a
-link would dangle. It writes `built-from.json` and prints the deps digest. The gate refuses a tree whose `built-from.json` is missing or names another lockfile than
-the run's suite commit. The one file of this folder that holds the path of the tree is `gate.py` (`official`, the `DEPS` default); `pagejoin.sh` reads it from `gate.py --heads`.
+link would dangle. It writes `built-from.json` and prints the deps digest. `python3 -I conformance/gate/gate.py --deps-digest SUITE_COMMIT` prints the deps digest of the
+tree the gate names (`PDPP_GATE_TEST_MODE=1 PDPP_GATE_DEPS=/path` for another tree), or the refusal; it reads nothing else. The digest names the tree as found, every file
+included: a tree is not rebuilt to the same digest (three install files differ each time), and a change to any file of it changes the answer. The gate refuses a tree whose `built-from.json` is missing or does not match the run's suite commit in every field
+(suite, lockfile, pnpm), whose `package.json`, `pnpm-lock.yaml` or `pnpm-workspace.yaml` differ from that commit's, that holds a link leading outside it, or whose workspace folders differ from the commit's. The one file of this folder that holds the path of the tree is `gate.py` (`official`, the `DEPS` default); `pagejoin.sh` reads it from `gate.py --heads`.
 
 ## Mode
 

@@ -65,6 +65,7 @@ CLI: gate.py RUN            -> one JSON line on stdout, exit 0; refusal: reason 
      gate.py --verify-cache KIND SHA    -> exit 0 only when the kit or suite cache of SHA matches its commit.
      gate.py RUN --heads    -> the shard checks only (no statements read): "SUITE KIT PDPP PSR CACHE DEPS TEST" on stdout, for building caches.
      gate.py --carries kit|suite THEN NOW -> exit 0 only when a result measured at THEN still counts at NOW under the carry rule.
+     gate.py --deps-digest SUITE -> the deps digest of the gate's deps tree at that suite commit (one line), or the refusal; reads nothing else.
 """
 import calendar, hashlib, json, os, pwd, re, shlex, stat, subprocess, sys, time
 
@@ -556,7 +557,7 @@ NOT_PACKAGES = frozenset({'.bin', '.pnpm', '.modules.yaml', '.pnpm-workspace-sta
 ISOLATED = 'the gate needs a pnpm isolated install (node-linker=isolated): every package entry a link into .pnpm or to a workspace folder of the deps tree'
 
 
-def _links(d, deps, workspaces=None):
+def _links(d, deps):
     """Every package entry of a node_modules folder, one level into @scope folders, with its link string and the sha256 of the
     package.json of the folder it resolves to (the real path: a chain of links is followed to its end). An entry that is not a
     link refuses (a real folder is resolved by node and nothing hashes it); so does a link whose real path is not a folder of the
@@ -574,8 +575,6 @@ def _links(d, deps, workspaces=None):
         pj = os.path.join(rp, 'package.json')
         if not os.path.isdir(rp) or not os.path.isfile(pj):
             raise Refused(f'{f}: a link to {rp}, which is not a folder with a package.json (a missing folder could appear later)')
-        if workspaces is not None and not rp.startswith(os.path.join(root, 'node_modules', '.pnpm') + os.sep):
-            workspaces.add(rp)   # a workspace folder of the deps tree (DEPS/packages/x): its source runs, so deps_digest binds its git tree
         return [os.readlink(f), _sha(pj)]
     out = []
     for n in sorted(os.listdir(d)):
@@ -598,18 +597,79 @@ def _built_from(deps):
     """built-from.json of the deps tree (a regular file inside it): {suite, lockfileBlob, lockfileSha256, pnpm}."""
     b = _json(os.path.join(deps, BUILT_FROM), deps)
     ok = isinstance(b, dict) and HEX40.fullmatch(str(b.get('suite'))) and HEX40.fullmatch(str(b.get('lockfileBlob'))) \
-        and re.fullmatch(r'[0-9a-f]{64}', str(b.get('lockfileSha256'))) and isinstance(b.get('pnpm'), str)
+        and HEX64.fullmatch(str(b.get('lockfileSha256'))) and isinstance(b.get('pnpm'), str)
     if not ok:
         raise Refused(f'{os.path.join(deps, BUILT_FROM)}: not {{suite, lockfileBlob, lockfileSha256, pnpm}} (build the deps tree with build-deps-tree.sh)')
     return {k: b[k] for k in ('suite', 'lockfileBlob', 'lockfileSha256', 'pnpm')}
 
 
-def deps_digest(p, suite=None):
-    """What the deps tree is: the package.json of every installed package (a package folder without one refuses), for every
-    package entry of the three node_modules folders the join reads the link string and the package.json of the folder it
-    resolves to, the git tree of each workspace folder those entries link to, built-from.json, and the tsx loader's entry file.
-    (Not every file of a 1 GB tree.) With the run's suite commit, the tree must have been built from that commit's lockfile and
-    each workspace folder must be that commit's own folder (the same git tree id)."""
+def _tree(deps):
+    """The whole deps tree, no list of folders: every path (folder, file, link) in sorted order, each folder's entries with their type, every
+    link's own target string, and the sha256 of every file's content and its executable bit. Every link, wherever it is and
+    whatever its folder is called, must lead to an existing path inside the tree (its own target as written and where it ends,
+    so a chain of links cannot leave and come back); anything that is not a folder, file or link refuses. Returns the digest
+    of all that and the workspace folders (DEPS/packages/x) the links lead to. A tree is not entered through a link."""
+    top = os.path.realpath(deps)
+    inside = lambda q: q == top or q.startswith(top + os.sep)   # noqa: E731
+    h, workspaces, todo = hashlib.sha256(), set(), [top]
+    while todo:
+        d = todo.pop()
+        with os.scandir(d) as it:
+            entries = sorted(it, key=lambda e: e.name)
+        subdirs = []
+        for e in entries:
+            rel = os.path.relpath(e.path, top)
+            if e.is_symlink():
+                target = os.readlink(e.path)
+                rp = os.path.realpath(e.path)
+                if not inside(os.path.normpath(os.path.join(d, target))) or not inside(rp):
+                    raise Refused(f'{e.path}: a link to {target!r} that leads outside the deps tree {top} (node can resolve from there and nothing binds it); {ISOLATED}')
+                if not os.path.exists(rp):
+                    raise Refused(f'{e.path}: a link to {target!r} that does not resolve (its target could appear later)')
+                parts = os.path.relpath(rp, top).split(os.sep)
+                if parts[0] == 'packages' and len(parts) > 1:
+                    workspaces.add(f'packages/{parts[1]}')
+                rec = ['l', rel, target]
+            elif e.is_dir(follow_symlinks=False):
+                subdirs.append(e.path)
+                rec = ['d', rel]
+            elif e.is_file(follow_symlinks=False):
+                fh = hashlib.sha256()
+                try:
+                    with open(e.path, 'rb') as f:
+                        for chunk in iter(lambda: f.read(1 << 20), b''):
+                            fh.update(chunk)
+                    exe = bool(os.lstat(e.path).st_mode & 0o111)
+                except OSError as err:
+                    raise Refused(f'{e.path}: unreadable ({err.__class__.__name__})')
+                rec = ['f', rel, exe, fh.hexdigest()]
+            else:
+                raise Refused(f'{e.path}: not a folder, file or link')
+            h.update(json.dumps(rec, separators=(',', ':')).encode() + b'\n')
+        todo.extend(reversed(subdirs))
+    return h.hexdigest(), workspaces
+
+
+def _suite_pnpm(p, suite):
+    """The pnpm version the suite commit's package.json names (packageManager "pnpm@X[+hash]")."""
+    text = _git(p['PDPP'], 'show', f'{suite}:package.json')
+    try:
+        pm = json.loads(text)['packageManager']
+    except (TypeError, ValueError, KeyError):
+        raise Refused(f'suite {suite[:12]}: package.json names no packageManager')
+    m = re.fullmatch(r'pnpm@([0-9][^+]*)(?:\+.*)?', pm if isinstance(pm, str) else '')
+    if not m:
+        raise Refused(f'suite {suite[:12]}: packageManager {pm!r} is not pnpm@VERSION')
+    return m.group(1)
+
+
+def deps_digest(p, suite):
+    """What the deps tree is: every path of it with its type, every link's target string and every file's content hash (_tree);
+    the tsx loader's entry file; and the layout checks below, which refuse what a pnpm isolated install does not make (a real
+    folder as a package, a package folder without package.json, a link to a folder without one). With the run's suite commit
+    the tree must be what build-deps-tree.sh makes from that commit: built-from.json names the suite commit, its lockfile blob and
+    sha256 and the pnpm version, each equal to the commit's own; the tree's package.json, pnpm-lock.yaml and pnpm-workspace.yaml are
+    the commit's blobs; and every workspace folder a link leads to is the commit's own folder (the same git tree id)."""
     root = os.path.join(p['DEPS'], 'node_modules')
     pnpm = os.path.join(root, '.pnpm')
     if not os.path.isdir(pnpm) or os.path.islink(root):
@@ -628,22 +688,31 @@ def deps_digest(p, suite=None):
                     entries.append([f'{d}/{x}', _sha(pj)])
                 elif n not in NOT_PACKAGES:
                     raise Refused(f'{pj}: an installed package without package.json')
-    workspaces = set()
     for rel in ('node_modules', os.path.join('packages', 'conformance-suite', 'node_modules'), os.path.join('node_modules', '.pnpm', 'node_modules')):
         d = os.path.join(p['DEPS'], rel)
         if not os.path.isdir(d):
             raise Refused(f'{d}: missing')
-        entries.append([rel, _links(d, p['DEPS'], workspaces)])
+        entries.append([rel, _links(d, p['DEPS'])])
+    tree, workspaces = _tree(p['DEPS'])
+    entries.append(['tree', tree])
     built = _built_from(p['DEPS'])
-    entries.append(['built-from', built])
     top = os.path.realpath(p['DEPS'])
-    for rp in sorted(workspaces):
-        rel, got = os.path.relpath(rp, top), _oid(rp)
-        entries.append(['workspace', rel, got])
-        if suite and _git(p['PDPP'], 'rev-parse', f'{suite}:{rel}') != got:
-            raise Refused(f'{rp}: a workspace folder that is not {rel} of suite {suite[:12]} (git tree {got[:12]}): rebuild the deps tree with build-deps-tree.sh')
-    if suite and _git(p['PDPP'], 'rev-parse', f'{suite}:pnpm-lock.yaml') != built['lockfileBlob']:
-        raise Refused(f'{p["DEPS"]} was built from another lockfile than suite {suite[:12]} (built from suite {built["suite"][:12]}): rebuild it with build-deps-tree.sh')
+    again = f'rebuild it with build-deps-tree.sh {suite}'
+    if built['suite'] != suite:
+        raise Refused(f'{p["DEPS"]} was built for suite {built["suite"][:12]}, not the run\'s {suite[:12]}: {again}')
+    want_pnpm = _suite_pnpm(p, suite)
+    if built['pnpm'] != want_pnpm:
+        raise Refused(f'{p["DEPS"]} says pnpm {built["pnpm"]}, suite {suite[:12]} names {want_pnpm}: {again}')
+    for name in ('package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml'):
+        data = _bytes(os.path.join(top, name), top)
+        if _git(p['PDPP'], 'rev-parse', f'{suite}:{name}') != _blob_oid(data):
+            raise Refused(f'{os.path.join(top, name)}: not {name} of suite {suite[:12]} (the tree was built from another one): {again}')
+        if name == 'pnpm-lock.yaml' and (built['lockfileBlob'] != _blob_oid(data) or built['lockfileSha256'] != hashlib.sha256(data).hexdigest()):
+            raise Refused(f'{p["DEPS"]}/{BUILT_FROM} names a lockfile that is not the tree\'s own pnpm-lock.yaml: {again}')
+    for rel in sorted(workspaces):
+        got = _oid(os.path.join(top, rel))
+        if _git(p['PDPP'], 'rev-parse', f'{suite}:{rel}') != got:
+            raise Refused(f'{os.path.join(top, rel)}: a workspace folder that is not {rel} of suite {suite[:12]} (git tree {got[:12]}): {again}')
     tsx = os.path.realpath(os.path.join(root, 'tsx'))
     entry = os.path.join(tsx, 'dist', 'esm', 'index.mjs')
     entries.append(['tsx', _sha(entry)])
@@ -829,8 +898,11 @@ def page_pair_ok(public, g):
 
 
 def main(argv):
-    usage = 'usage: gate.py RUN [--env|--heads|--verify DIGEST] | gate.py --verify-cache kit|suite SHA | gate.py --carries kit|suite THEN NOW'
+    usage = 'usage: gate.py RUN [--env|--heads|--verify DIGEST] | gate.py --verify-cache kit|suite SHA | gate.py --carries kit|suite THEN NOW | gate.py --deps-digest SUITE'
     try:
+        if len(argv) == 2 and argv[0] == '--deps-digest' and HEX40.fullmatch(argv[1]):
+            print(deps_digest(official(required=False), argv[1])[0])
+            return 0
         if len(argv) == 4 and argv[0] == '--carries':
             return 0 if carries(official(required=False), argv[1], argv[2], argv[3]) else 3
         if len(argv) in (3, 4) and argv[0] == '--verify-cache' and argv[1] in ('kit', 'suite'):

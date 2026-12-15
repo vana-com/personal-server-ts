@@ -33,6 +33,43 @@ if not (PDPP and os.path.isfile(os.path.join(TSX, 'dist', 'esm', 'index.mjs')) a
     sys.exit(2)
 GATE = args[args.index('--gate') + 1] if '--gate' in args else os.path.join(HERE, 'gate.py')
 TSV = args[args.index('--tsv') + 1] if '--tsv' in args else None
+def _copy_or_link(src, dst, **kw):
+    try:
+        if os.path.getsize(src) > (1 << 20):
+            os.link(src, dst)
+            return dst
+    except OSError:
+        pass
+    return shutil.copy2(src, dst)
+
+
+def _pnpm_closure():
+    """The folders of the real .pnpm that tsx's own folder leads to by links (esbuild and its platform binary): copied into every fixture tree."""
+    pnpm = os.path.dirname(os.path.dirname(os.path.dirname(TSX)))
+    if os.path.basename(pnpm) != '.pnpm':
+        print(f'harness: tsx under --suite is not in a pnpm isolated install ({TSX})', file=sys.stderr)
+        sys.exit(2)
+    names, todo = set(), [os.path.basename(os.path.dirname(os.path.dirname(TSX)))]
+    while todo:
+        n = todo.pop()
+        if n in names:
+            continue
+        names.add(n)
+        for root, dirs, files in os.walk(os.path.join(pnpm, n)):
+            for e in dirs + files:
+                f = os.path.join(root, e)
+                if os.path.islink(f):
+                    rp = os.path.realpath(f)
+                    if rp.startswith(pnpm + os.sep):
+                        todo.append(os.path.relpath(rp, pnpm).split(os.sep)[0])
+    return pnpm, os.path.basename(os.path.dirname(os.path.dirname(TSX))), names
+
+
+REAL_PNPM, TSX_NAME, TSX_CLOSURE = _pnpm_closure()
+# the three files build-deps-tree.sh extracts from the suite commit beside the install; the fixture suite repo holds the same
+ROOT_FILES = {'package.json': '{"packageManager": "pnpm@12.6.0"}\n', 'pnpm-lock.yaml': 'lockfileVersion: 9\n', 'pnpm-workspace.yaml': 'packages:\n  - packages/*\n'}
+
+
 def build_deps(d):
     """A fixture deps tree shaped like the real one (a pnpm node_modules, the workspace package's node_modules, the real tsx loader)."""
     for rel in ('node_modules/.pnpm/foo@1.0.0/node_modules/foo', 'node_modules/.pnpm/foo@1.0.1/node_modules/foo', 'node_modules/.pnpm/node_modules/@types',
@@ -44,15 +81,15 @@ def build_deps(d):
     # a scoped name and a hoisted @types entry: which installed version each resolves to is part of what the deps tree is
     os.symlink(os.path.join(d, 'node_modules/.pnpm/foo@1.0.0/node_modules/foo'), os.path.join(d, 'node_modules/@scope/pkg'))
     os.symlink(os.path.join(d, 'node_modules/.pnpm/foo@1.0.0/node_modules/foo'), os.path.join(d, 'node_modules/.pnpm/node_modules/@types/foo'))
-    # the tsx loader sits in the fixture's own .pnpm (a link to a folder outside the deps tree refuses): a copy of the real
-    # package, with the real package's siblings (esbuild) linked beside it so node resolves them
-    vt = os.path.join(d, 'node_modules/.pnpm/tsx-fixture/node_modules')
-    os.makedirs(vt, exist_ok=True)
-    shutil.copytree(TSX, os.path.join(vt, 'tsx'), symlinks=True, dirs_exist_ok=True)
-    for sib in os.listdir(os.path.dirname(TSX)):
-        if sib != 'tsx' and not os.path.lexists(os.path.join(vt, sib)):
-            os.symlink(os.path.join(os.path.dirname(TSX), sib), os.path.join(vt, sib))
-    os.symlink(os.path.join(vt, 'tsx'), os.path.join(d, 'node_modules', 'tsx'))
+    # the tsx loader and what it needs sit in the fixture's own .pnpm (every link of the deps tree leads inside it): the .pnpm folders
+    # of the real install that tsx links to, copied with their relative links; the one big file (esbuild's binary) is hardlinked, as pnpm does
+    fp = os.path.join(d, 'node_modules', '.pnpm')
+    for name in sorted(TSX_CLOSURE):
+        shutil.copytree(os.path.join(REAL_PNPM, name), os.path.join(fp, name), symlinks=True, copy_function=_copy_or_link, dirs_exist_ok=True)
+    os.symlink(os.path.join(fp, TSX_NAME, 'node_modules', 'tsx'), os.path.join(d, 'node_modules', 'tsx'))
+    for name, text in ROOT_FILES.items():   # what build-deps-tree.sh extracts from the suite commit
+        with open(os.path.join(d, name), 'w') as f:
+            f.write(text)
     os.symlink(os.path.join(d, 'node_modules/.pnpm/foo@1.0.0/node_modules/foo'), os.path.join(d, 'packages/conformance-suite/node_modules/foo'))
 
 
@@ -353,7 +390,7 @@ UNSIGNED = {('signed-at.txt', 'absent'), ('signed-at.txt', 'empty')}
 def build_suite_repo():
     repo = os.path.join(FX, 'pdpprepo')
     for rel, text in (('packages/conformance-suite/src/a.ts', 'export const a = 1;\n'), ('packages/reference-contract/b.ts', 'export const b = 2;\n'),
-                      ('packages/list-envelope/c.ts', 'export const c = 3;\n'), ('package.json', '{}\n'), ('pnpm-lock.yaml', 'lockfileVersion: 9\n'),
+                      ('packages/list-envelope/c.ts', 'export const c = 3;\n'), *ROOT_FILES.items(),
                       # a workspace package of the suite (the fixture deps tree's DEPS/packages/ws is a copy of it: _workspace_pkg)
                       ('packages/ws/package.json', WS_PACKAGE_JSON), ('packages/ws/index.ts', WS_INDEX),
                       ('packages/conformance-suite/src/lib/h.ts', ''.join(f'export const h{i} = {i};\n' for i in range(20)))):   # moved into harness/ by the rename cell
@@ -1697,12 +1734,108 @@ def round2_cells(kit, run, other):
                   'round7', 'recorded', 'recorded' if g.get('depsBuiltFrom') == want else f'{g.get("depsBuiltFrom")}', ''))
     cells.append(('R7-4: build-deps-tree.sh is one of the gate scripts the answer hashes', 'round7', 'hashed',
                   'hashed' if 'build-deps-tree.sh' in g.get('scripts', {}) else 'not hashed', ''))
-    # R7-4: the deps digest binds built-from.json (another pnpm version, same tree otherwise, gives another digest)
-    fx2 = Fx(os.path.join(FX, 'cell'), kit, run, other)
-    write_built_from(fx2.p['DEPS'], pnpm='12.7.0')
-    g2 = gate.resolve(fx2.run, p=fx2.p)
-    cells.append(('R7-4: the deps digest changes when built-from.json changes', 'round7', 'differs',
-                  'differs' if g2['depsDigest'] != g['depsDigest'] else 'same digest', ''))
+    # R8-1 (class): every link anywhere in the deps tree stays inside it, and every file of it is in the digest
+    def _foo(fx, rel=''):
+        return os.path.join(fx.p['DEPS'], 'node_modules', '.pnpm', 'foo@1.0.0', 'node_modules', 'foo', rel)
+
+    def _ws_nm(fx):   # the workspace folder packages/ws (the suite's own: _workspace_pkg) and its own node_modules, which pnpm makes for it
+        _workspace_pkg(fx)
+        nm = os.path.join(fx.p['DEPS'], 'packages', 'ws', 'node_modules')
+        os.makedirs(nm)
+        return nm
+
+    def _resolve(fx):
+        try:
+            g = gate.resolve(fx.run, p=fx.p)
+            return g, 'valid', ''
+        except gate.Refused as e:
+            return None, 'refused', str(e)
+    leaving = (
+        ('a link in another workspace folder\'s own node_modules to a folder outside the tree', lambda fx: os.symlink(_outside_pkg(fx), os.path.join(_ws_nm(fx), 'leak'))),
+        ('a link in a .pnpm package\'s own node_modules to a folder outside the tree', lambda fx: os.symlink(_outside_pkg(fx), os.path.join(fx.p['DEPS'], 'node_modules', '.pnpm', 'foo@1.0.0', 'node_modules', 'leak'))),
+        ('a link in a folder that is no node_modules at all to a folder outside the tree', lambda fx: os.symlink(_outside_pkg(fx), os.path.join(fx.p['DEPS'], 'packages', 'anywhere'))),
+        ('a link that leaves the tree and comes back (the first hop is outside)', lambda fx: (
+            os.symlink(_foo(fx), os.path.join(fx.root, 'outside-hop')),
+            os.symlink(os.path.join(fx.root, 'outside-hop'), os.path.join(fx.p['DEPS'], 'node_modules', '.pnpm', 'foo@1.0.0', 'node_modules', 'hop')))),
+        ('a link in another workspace folder\'s own node_modules that does not resolve', lambda fx: os.symlink(os.path.join('..', 'missing'), os.path.join(_ws_nm(fx), 'gone'))),
+        ('a named pipe', lambda fx: os.mkfifo(os.path.join(fx.p['DEPS'], 'node_modules', '.pnpm', 'foo@1.0.0', 'pipe'))),
+    )
+    for label, prep in leaving:
+        fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
+        prep(fx)
+        _, got, why = _resolve(fx)
+        cells.append((f'R8-1: {label} refuses', 'round8', 'refused', got, why))
+    fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
+    os.symlink(os.path.join('..', '..', '..', 'node_modules', '.pnpm', 'foo@1.0.0', 'node_modules', 'foo'), os.path.join(_ws_nm(fx), 'foo'))
+    _, got, why = _resolve(fx)
+    cells.append(('R8-1: a link in another workspace folder\'s own node_modules into .pnpm (what pnpm makes) is accepted', 'round8', 'valid', got, why))
+    # R8-1: what the digest binds is the whole tree: each of these changes after the answer is made (same size, mtime kept where a file is edited)
+    alt = lambda fx: (shutil.copytree(os.path.join(fx.p['DEPS'], 'node_modules', '.pnpm', 'foo@1.0.0', 'node_modules'), os.path.join(fx.p['DEPS'], 'node_modules', '.pnpm', 'foo@1.0.0-alt', 'node_modules'), symlinks=True),   # noqa: E731
+                      wt(os.path.join(fx.p['DEPS'], 'node_modules', '.pnpm', 'foo@1.0.0-alt', 'node_modules', 'foo', 'index.js'), 'module.exports = 2;\n'))
+    def _dep_link(fx):
+        wt(_foo(fx, 'index.js'), 'module.exports = 1;\n')
+        alt(fx)
+        os.symlink(os.path.join('..', '..', 'foo@1.0.0', 'node_modules', 'foo'), os.path.join(fx.p['DEPS'], 'node_modules', '.pnpm', 'foo@1.0.0', 'node_modules', 'dep'))
+    changes = (
+        ('a file of a package changes, its package.json the same', lambda fx: wt(_foo(fx, 'index.js'), 'module.exports = 1;\n'),
+         lambda fx: _same_size_edit_keep_mtime(_foo(fx, 'index.js'), '= 1', '= 2')),
+        ('a file is added to a package', lambda fx: None, lambda fx: wt(_foo(fx, 'added.js'), 'module.exports = 3;\n')),
+        ('a file of a package is removed', lambda fx: wt(_foo(fx, 'index.js'), 'module.exports = 1;\n'), lambda fx: os.remove(_foo(fx, 'index.js'))),
+        ('a file of a workspace folder\'s own node_modules changes', lambda fx: wt(os.path.join(_ws_nm(fx), 'note.txt'), 'one\n'),
+         lambda fx: _same_size_edit_keep_mtime(os.path.join(fx.p['DEPS'], 'packages', 'ws', 'node_modules', 'note.txt'), 'one', 'two')),
+        ('a link inside a .pnpm package folder is moved to another present package with the same package.json', _dep_link,
+         lambda fx: (os.remove(os.path.join(fx.p['DEPS'], 'node_modules', '.pnpm', 'foo@1.0.0', 'node_modules', 'dep')),
+                     os.symlink(os.path.join('..', '..', 'foo@1.0.0-alt', 'node_modules', 'foo'), os.path.join(fx.p['DEPS'], 'node_modules', '.pnpm', 'foo@1.0.0', 'node_modules', 'dep')))),
+    )
+    for label, prep, change in changes:
+        fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
+        prep(fx)
+        g, got, why = _resolve(fx)
+        if g:
+            change(fx)
+            try:
+                gate.verify(fx.run, g['digest'], p=fx.p)
+                got, why = 'valid', ''
+            except gate.Refused as e:
+                got, why = 'refused', str(e)
+        cells.append((f'R8-1: {label}, after the answer', 'round8', 'refused', got, why))
+    # R8-1: the deps digest differs when one file of the tree differs, the package.json being the same
+    digs = []
+    for text in ('module.exports = 1;\n', 'module.exports = 2;\n'):
+        fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
+        wt(_foo(fx, 'index.js'), text)
+        digs.append(gate.resolve(fx.run, p=fx.p)['depsDigest'])
+    cells.append(('R8-1: the deps digest changes when one file of a package changes and its package.json does not', 'round8', 'differs', 'differs' if digs[0] != digs[1] else 'same digest', ''))
+    # R8-7: the one command that prints the deps digest of a tree agrees with the answer (and refuses what the answer refuses)
+    fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
+    env = dict(os.environ, PDPP_GATE_TEST_MODE='1', PDPP_GATE_DEPS=fx.p['DEPS'], PDPP_GATE_PDPP=os.path.join(FX, 'pdpprepo'))
+    r = sh('python3', '-I', GATE, '--deps-digest', S, env=env)
+    cells.append(('R8-7: gate.py --deps-digest SUITE prints the deps digest the answer carries', 'round8', gate.resolve(fx.run, p=fx.p)['depsDigest'], r.stdout.strip(), r.stderr[-200:]))
+    wt(os.path.join(fx.p['DEPS'], 'built-from.json'), 'not json\n')
+    r = sh('python3', '-I', GATE, '--deps-digest', S, env=env)
+    cells.append(('R8-7: gate.py --deps-digest SUITE refuses a tree the answer refuses (exit 3)', 'round8', 'exit 3', f'exit {r.returncode}', r.stderr[-200:]))
+    # R8-2: every field of built-from.json is checked against the run suite, and the tree's own lockfile, package.json and
+    # pnpm-workspace.yaml are the suite commit's blobs
+    for label, over in (('suite is another commit', {'suite': 'e' * 40}), ('lockfile sha256 is not the lockfile\'s', {'lockfileSha256': 'f' * 64}),
+                        ('pnpm is not the version the suite names', {'pnpm': '12.7.0'}), ('lockfile blob is not the suite\'s', {'lockfileBlob': 'e' * 40})):
+        fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
+        write_built_from(fx.p['DEPS'], **over)
+        _, got, why = _resolve(fx)
+        cells.append((f'R8-2: built-from.json whose {label} refuses', 'round8', 'refused', got, why))
+    for name in ROOT_FILES:
+        fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
+        with open(os.path.join(fx.p['DEPS'], name), 'a') as f:
+            f.write('# tampered\n')
+        _, got, why = _resolve(fx)
+        cells.append((f'R8-2: the tree\'s own {name} differs from the suite commit\'s refuses', 'round8', 'refused', got, why))
+    fx = Fx(os.path.join(FX, 'cell'), kit, run, other)   # a lockfile and a built-from.json that agree with each other but not with the suite commit
+    with open(os.path.join(fx.p['DEPS'], 'pnpm-lock.yaml'), 'a') as f:
+        f.write('# another lockfile\n')
+    with open(os.path.join(fx.p['DEPS'], 'pnpm-lock.yaml'), 'rb') as f:
+        data = f.read()
+    write_built_from(fx.p['DEPS'], lockfileBlob=hashlib.sha1(b'blob %d\0' % len(data) + data).hexdigest(), lockfileSha256=hashlib.sha256(data).hexdigest())
+    _, got, why = _resolve(fx)
+    cells.append(('R8-2: a lockfile and a built-from.json that agree with each other but not with the suite commit refuses', 'round8', 'refused', got, why))
     # R5-1: the names pnpm leaves that are not packages (.bin, .modules.yaml, workspace state, .bin under .pnpm) do not refuse
     fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
     for rel in ('node_modules/.bin', 'packages/conformance-suite/node_modules/.bin', 'node_modules/.pnpm/node_modules/.bin',
