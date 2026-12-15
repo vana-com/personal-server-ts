@@ -696,7 +696,8 @@ function observeInPage(): PageObservation {
   return {
     envelope: { byStream: envelopeByStream, statement: text(find("pdpp-envelope-disclosure")) },
     accessMode: text(find("pdpp-access-mode")),
-    accessEnds: text(find("pdpp-expires-at")),
+    // A machine value (a time element's datetime) when the page carries one; its words otherwise.
+    accessEnds: find("pdpp-expires-at")?.getAttribute("datetime") ?? text(find("pdpp-expires-at")),
     firstViewHeldDataLine: firstView ?? null,
     heldDataStatements: [...(find("pdpp-held-data-statements")?.querySelectorAll("li") ?? [])].map(
       (item) => text(item) as string
@@ -808,11 +809,15 @@ export function boundInstant(value: string): number {
 
 /** What a case reads on one of Account's own screens: elements are found by their `data-testid`; text is the visible text. */
 export interface ScreenPage {
+  /** The value of an attribute of the element with this test id (a machine value the page states, such as data-stage); null when the element or the attribute is absent. */
+  attr(testId: string, name: string): Promise<string | null>;
   bodyText(): Promise<string>;
   checked(testId: string): Promise<boolean | null>;
   click(testId: string): Promise<void>;
   count(testId: string): Promise<number>;
   fill(testId: string, value: string): Promise<void>;
+  /** The normalised text of each child element of the element with this test id (a list's items, a callout's paragraphs); null when the element is absent. */
+  lines(testId: string): Promise<readonly string[] | null>;
   /** Every element whose test id starts with `prefix`, in page order, with its test id and normalised text. */
   prefixed(prefix: string): Promise<readonly { id: string; text: string }[]>;
   text(testId: string): Promise<string | null>;
@@ -826,6 +831,11 @@ function screenOf(page: Page, url: string): ScreenPage {
   return {
     url,
     bodyText: () => page.evaluate(() => (document.body.innerText ?? "").replace(/[ \t]+/gu, " ").trim(), null),
+    attr: (testId, name) =>
+      page.evaluate(
+        ([id, attribute]: [string, string]) => document.querySelector(`[data-testid="${id}"]`)?.getAttribute(attribute) ?? null,
+        [testId, name] as [string, string]
+      ),
     checked: (testId) =>
       page.evaluate((id: string) => {
         const element = document.querySelector(`[data-testid="${id}"]`);
@@ -834,6 +844,13 @@ function screenOf(page: Page, url: string): ScreenPage {
     click: (testId) => page.locator(selector(testId)).first().click({ timeout: 30_000 }),
     count: (testId) => page.locator(selector(testId)).count(),
     fill: (testId, value) => page.locator(selector(testId)).first().fill(value, { timeout: 30_000 }),
+    lines: (testId) =>
+      page.evaluate((id: string) => {
+        const element = document.querySelector(`[data-testid="${id}"]`);
+        return element
+          ? [...element.children].map((child: Element) => (child.textContent ?? "").replace(/\s+/gu, " ").trim())
+          : null;
+      }, testId),
     prefixed: (prefix) =>
       page.evaluate(
         (start: string) =>
