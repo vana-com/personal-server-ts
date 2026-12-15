@@ -55,8 +55,10 @@ export function selectByteRange(
     // the representation selects all of it.
     if (length === 0)
       return conditional(ifRange, etag, { kind: "unsatisfiable" });
-    // A suffix of an empty representation selects no byte a 206 can carry.
-    if (size === 0) return { kind: "whole" };
+    // A suffix of an empty representation selects no byte a 206 can carry,
+    // so it is unsatisfiable, like every other range of an empty file.
+    if (size === 0)
+      return conditional(ifRange, etag, { kind: "unsatisfiable" });
     first = Math.max(size - length, 0);
     last = size - 1;
   } else {

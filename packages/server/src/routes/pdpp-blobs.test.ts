@@ -1633,6 +1633,24 @@ describe.each(backends)(
       },
     );
 
+    it.each(["bytes=0-0", "bytes=0-", "bytes=-1", "bytes=-0"])(
+      "answers 416 to the valid range %j of a zero-length file",
+      async (header) => {
+        const { get } = setup(new Uint8Array(0));
+        const res = await get({ Range: header });
+        expect(res.status).toBe(416);
+        expect(res.headers.get("Content-Range")).toBe("bytes */0");
+        expect((await res.json()).error.code).toBe("range_not_satisfiable");
+      },
+    );
+
+    it("still answers a zero-length file whole when no valid range is asked", async () => {
+      const { get } = setup(new Uint8Array(0));
+      const res = await get({ Range: "bytes=abc" });
+      expect(res.status).toBe(200);
+      expect(await bytesOf(res)).toEqual([]);
+    });
+
     it("answers a start beyond the end with 416 and the current size", async () => {
       const { get } = setup(payload(10));
       for (const header of ["bytes=10-", "bytes=50-60", "bytes=-0"]) {
