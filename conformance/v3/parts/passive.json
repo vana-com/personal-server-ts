@@ -1,17 +1,5 @@
 {
   "passive": {
     "instanceIdPrefix": "conn_"
-  },
-  "routes": {
-    "instanceRegister": {
-      "method": "PUT",
-      "url": "{rs}/pdpp/connections/{instanceId}",
-      "as": "owner",
-      "body": {
-        "source_id": "{source}",
-        "method_id": "{sourceAlias}",
-        "label": "Disposable instance {instanceId}"
-      }
-    }
   }
 }
