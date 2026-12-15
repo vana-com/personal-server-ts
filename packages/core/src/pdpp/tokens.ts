@@ -213,6 +213,17 @@ export class PdppTokenService {
       return { ok: false, failure: HISTORY_UNAVAILABLE };
     }
 
+    // A grant with too little time left is refused before the code is burned
+    // or any state changes, so the refusal costs the client nothing.
+    const pending = this.store.peekAuthCode(input.code, now);
+    const pendingGrant = pending ? this.store.getGrant(pending.grantId) : null;
+    if (pendingGrant && endTooNear(pendingGrant, now)) {
+      return {
+        ok: false,
+        failure: { code: "invalid_grant", message: "grant is expired" },
+      };
+    }
+
     const record = this.store.consumeAuthCode(input.code, now);
     if (!record) {
       // Unknown, expired, or already redeemed — deliberately one answer, so a
@@ -324,6 +335,14 @@ export class PdppTokenService {
         return {
           ok: false,
           failure: { code: "invalid_grant", message: "grant not found" },
+        };
+      }
+      // Too little time left: refused before the family is rotated, so the
+      // refresh token is not burned by the refusal.
+      if (endTooNear(filedGrant, now)) {
+        return {
+          ok: false,
+          failure: { code: "invalid_grant", message: "grant is expired" },
         };
       }
       const filedInactive = grantInactiveReason(this.store, filedGrant, now);

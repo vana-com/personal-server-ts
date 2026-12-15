@@ -595,16 +595,78 @@ describe("§7 — token expiry never outlives grant expiry", () => {
     expect(result.issued.expires_in).toBe(1);
   });
 
-  it("treats an expired grant as inactive for an unexpired token", () => {
-    const { grant, code } = seedGrant("continuous");
+  it("treats an expired grant as inactive for a token that has not itself expired", () => {
+    const expiresAt = new Date(Date.now() + 30_000);
+    const { code } = seedGrant("continuous", {
+      expires_at: expiresAt.toISOString(),
+    });
     const issued = redeem(code);
-    if (!issued.ok) return;
-
-    const later = new Date(Date.now() + 60 * 60 * 1000);
-    // Re-read at a time past a grant expiry we set retroactively.
-    store.revokeGrant(grant.grant_id, new Date());
+    if (!issued.ok) throw new Error("fixture: redeem failed");
+    expect(tokens.resolveToken(issued.issued.access_token).active).toBe(true);
+    // Past the grant's end, with nothing revoked: the grant, not the token,
+    // is what ended.
+    const later = new Date(expiresAt.getTime() + 1);
+    expect(
+      store.grantStatus(store.getGrant(issued.issued.grant_id)!, later),
+    ).toBe("expired");
     const context = tokens.resolveToken(issued.issued.access_token, later);
-    expect(context.active).toBe(false);
+    expect(context).toMatchObject({
+      active: false,
+      inactiveReason: "grant_expired",
+    });
+  });
+
+  it("refuses a code for a grant with under a second left without burning the code", () => {
+    const { code } = seedGrant("continuous", {
+      expires_at: new Date(Date.now() + 500).toISOString(),
+    });
+    const result = redeem(code);
+    expect(result.ok).toBe(false);
+    // The refusal changed nothing: the code is still unredeemed.
+    expect(store.peekAuthCode(code)).not.toBeNull();
+  });
+
+  describe("refresh near and after the grant's end", () => {
+    const issueWithRefresh = (endsInMs: number) => {
+      const endsAt = new Date(Date.now() + endsInMs);
+      const { code } = seedGrant("continuous", {
+        expires_at: endsAt.toISOString(),
+      });
+      const issued = redeem(code);
+      if (!issued.ok || !issued.issued.refresh_token)
+        throw new Error("fixture: no refresh token");
+      return { endsAt, refreshToken: issued.issued.refresh_token };
+    };
+
+    it("refuses under a second left and does not rotate the refresh token", () => {
+      const { endsAt, refreshToken } = issueWithRefresh(60_000);
+      const refused = tokens.refresh({
+        refreshToken,
+        now: new Date(endsAt.getTime() - 500),
+      });
+      expect(refused.ok).toBe(false);
+      if (refused.ok) return;
+      expect(refused.failure).toMatchObject({
+        code: "invalid_grant",
+        message: "grant is expired",
+      });
+      // Not rotated, so the same token still works earlier in the grant.
+      expect(
+        tokens.refresh({
+          refreshToken,
+          now: new Date(endsAt.getTime() - 30_000),
+        }).ok,
+      ).toBe(true);
+    });
+
+    it("refuses after the grant has ended", () => {
+      const { endsAt, refreshToken } = issueWithRefresh(60_000);
+      const refused = tokens.refresh({
+        refreshToken,
+        now: new Date(endsAt.getTime() + 1),
+      });
+      expect(refused.ok).toBe(false);
+    });
   });
 });
 

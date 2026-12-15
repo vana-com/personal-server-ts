@@ -2275,6 +2275,37 @@ export class PdppAuthStore {
    * `invalid_grant`. An expired code fails the same way, and a replayed code
    * never issues a second token.
    */
+  /**
+   * The record `consumeAuthCode` would consume, read without consuming it:
+   * for a refusal that must leave the code redeemable.
+   */
+  peekAuthCode(code: string, now: Date = new Date()): AuthCodeRecord | null {
+    const row = this.db
+      .prepare(
+        "SELECT * FROM pdpp_auth_codes WHERE code_hash = ? AND redeemed_at IS NULL AND expires_at > ?",
+      )
+      .get(hashToken(code), now.toISOString()) as
+      | {
+          grant_id: string;
+          client_id: string;
+          redirect_uri: string;
+          code_challenge: string | null;
+          code_challenge_method: string | null;
+          expires_at: string;
+        }
+      | undefined;
+    return row
+      ? {
+          grantId: row.grant_id,
+          clientId: row.client_id,
+          redirectUri: row.redirect_uri,
+          codeChallenge: row.code_challenge,
+          codeChallengeMethod: row.code_challenge_method,
+          expiresAt: row.expires_at,
+        }
+      : null;
+  }
+
   consumeAuthCode(code: string, now: Date = new Date()): AuthCodeRecord | null {
     const hash = hashToken(code);
     const at = now.toISOString();
