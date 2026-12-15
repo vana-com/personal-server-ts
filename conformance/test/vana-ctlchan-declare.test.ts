@@ -8,6 +8,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { vanaDeclareControl } from "../src/vana-ctlchan-declare.ts";
 import { DENIED_FIELDS, VANA_FIELD_REFUSAL_STREAM } from "../src/vana-ps-blobhttp.ts";
+import { VANA_SEED_SOURCE_ID } from "../src/vana-ps-seed-fixtures.ts";
+import { VANA_PROJECTION_MEANING_STREAM } from "../src/vana-ps-selection-s4.ts";
 
 function setup(options: { operatorToken?: string; status?: number; noEligibility?: boolean } = {}) {
   const requests: { url: string; method: string | undefined; authorization: string | undefined; body: any }[] = [];
@@ -52,6 +54,35 @@ test("revise publishes the declaration through the operator route", async () => 
     assert.equal(Object.hasOwn(properties, DENIED_FIELDS[0]), declared);
     assert.equal(seen.revision, requests[0]?.body.declaration_version);
   }
+});
+
+test("revise republishes the seed source with the priced stream's unit declared or not, and nothing else changed", async () => {
+  const request = (declared: boolean) =>
+    ({
+      action: "revise",
+      source: VANA_PROJECTION_MEANING_STREAM,
+      revision: "r",
+      declaration: { stream: VANA_PROJECTION_MEANING_STREAM, field: "unit", declared },
+    }) as const;
+  const bodies: any[] = [];
+  for (const declared of [true, false]) {
+    const { requests, run } = setup();
+    const seen = await run(request(declared));
+    assert.equal(requests[0]?.url, "http://ps.test/pdpp/declarations");
+    assert.equal(requests[0]?.authorization, "Bearer op-token");
+    assert.equal(requests[0]?.body.source.id, VANA_SEED_SOURCE_ID);
+    assert.equal(seen.revision, requests[0]?.body.declaration_version);
+    bodies.push(requests[0]?.body);
+  }
+  const priced = (body: any) => body.streams.find((s: any) => s.name === VANA_PROJECTION_MEANING_STREAM);
+  assert.ok(Object.hasOwn(priced(bodies[0]).schema.properties, "unit"));
+  assert.ok(Object.hasOwn(priced(bodies[0]).display.fields, "unit"));
+  assert.ok(!Object.hasOwn(priced(bodies[1]).schema.properties, "unit"));
+  assert.ok(!Object.hasOwn(priced(bodies[1]).display.fields, "unit"));
+  assert.ok(Object.hasOwn(priced(bodies[1]).schema.properties, "amount"));
+  assert.equal(bodies[0].streams.length, bodies[1].streams.length);
+  const others = (body: any) => body.streams.filter((s: any) => s.name !== VANA_PROJECTION_MEANING_STREAM);
+  assert.deepEqual(others(bodies[0]), others(bodies[1]));
 });
 
 test("a refused publication throws, and a foreign field is not supported", async () => {

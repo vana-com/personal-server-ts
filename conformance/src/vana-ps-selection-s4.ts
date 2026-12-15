@@ -23,6 +23,7 @@ import type {
   SelectionFixture,
   SelectionSubmission,
 } from "@pdpp/conformance-suite";
+import { grantThroughAccount, inAccountEntry } from "./vana-account-routes.ts";
 import { connectorOf, mintOwnerToken, writeQuery } from "./vana-ps-owner.ts";
 
 type Fetch = typeof fetch;
@@ -218,7 +219,9 @@ export function vanaProjectionMeaningFixture(config: ProjectionMeaningConfig, ht
       return null;
     }
     const challenge = await s256(verifier);
-    const grantOver = async (fields: readonly string[]) => {
+    const tokenRequest = { method: "POST", url: `${base}/pdpp/v1/token` };
+    /** The kit's own owner session: submit, review, approve, exchange. Not available in Account entry. */
+    const grantByOwnerSession = async (authorizeBody: Json): Promise<{ token: Json; status: number }> => {
       const submit = { method: "POST", url: `${base}/pdpp/v1/authorize` };
       const opened = await adapterStep(
         "authorization.submit",
@@ -226,22 +229,7 @@ export function vanaProjectionMeaningFixture(config: ProjectionMeaningConfig, ht
           http(submit.url, {
             method: "POST",
             headers: authorization,
-            body: JSON.stringify({
-              client_id: config.clientId,
-              redirect_uri: config.redirectUri,
-              code_challenge: challenge,
-              code_challenge_method: "S256",
-              client_display: { name: "pdpp-conformance-suite" },
-              authorization_details: [
-                {
-                  type: DATA_ACCESS_TYPE,
-                  source: { id: config.sourceId },
-                  purpose_code: PURPOSE_CODE,
-                  access_mode: "continuous",
-                  streams: [{ name: stream, fields: [...fields], instance_ids: [instance] }],
-                },
-              ],
-            }),
+            body: JSON.stringify(authorizeBody),
           }),
         { request: submit, accept: (status) => status === 201 }
       );
@@ -273,7 +261,6 @@ export function vanaProjectionMeaningFixture(config: ProjectionMeaningConfig, ht
       if (!code) {
         throw new ProductAnswer("authorization.approve", { status: approved.status, request: approveRequest });
       }
-      const tokenRequest = { method: "POST", url: `${base}/pdpp/v1/token` };
       const exchanged = await adapterStep(
         "authorization.exchange",
         () =>
@@ -290,7 +277,35 @@ export function vanaProjectionMeaningFixture(config: ProjectionMeaningConfig, ht
           }),
         { request: tokenRequest }
       );
-      const token = object(await exchanged.json().catch(() => undefined));
+      return { token: object(await exchanged.json().catch(() => undefined)), status: exchanged.status };
+    };
+    const grantOver = async (fields: readonly string[]) => {
+      const authorizeBody = {
+        client_id: config.clientId,
+        redirect_uri: config.redirectUri,
+        code_challenge: challenge,
+        code_challenge_method: "S256",
+        client_display: { name: "pdpp-conformance-suite" },
+        authorization_details: [
+          {
+            type: DATA_ACCESS_TYPE,
+            source: { id: config.sourceId },
+            purpose_code: PURPOSE_CODE,
+            access_mode: "continuous",
+            streams: [{ name: stream, fields: [...fields], instance_ids: [instance] }],
+          },
+        ],
+      };
+      let token: Json;
+      let tokenStatus: number;
+      if (inAccountEntry()) {
+        // Account entry: the app pushes the request to Account, the owner approves on its page, the app redeems the code.
+        const byAccount = await grantThroughAccount(base, http, authorizeBody, verifier, "projection meaning grant");
+        token = byAccount.response;
+        tokenStatus = byAccount.status;
+      } else {
+        ({ token, status: tokenStatus } = await grantByOwnerSession(authorizeBody));
+      }
       const detail = (Array.isArray(token.authorization_details) ? token.authorization_details : [])
         .map(object)
         .find(({ type }) => type === DATA_ACCESS_TYPE);
@@ -300,7 +315,7 @@ export function vanaProjectionMeaningFixture(config: ProjectionMeaningConfig, ht
       const handles = Array.isArray(granted?.instance_ids) ? granted.instance_ids : [];
       const [handle] = handles;
       if (typeof token.access_token !== "string" || handles.length !== 1 || typeof handle !== "string") {
-        throw new ProductAnswer("authorization.exchange", { status: exchanged.status, request: tokenRequest });
+        throw new ProductAnswer("authorization.exchange", { status: tokenStatus, request: tokenRequest });
       }
       return { accessToken: token.access_token, instanceId: handle };
     };
