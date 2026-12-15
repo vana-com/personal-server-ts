@@ -30,6 +30,7 @@ import {
   capturedExchanges,
   DEFAULT_NAMES,
   ObservedConformanceFailure,
+  observeBlobRange,
   pdppRequest,
   ProductAnswer,
   resourceData,
@@ -48,9 +49,7 @@ import { vanaOpenFailureProbe } from "./vana-ps-failure-probes.ts";
 import { vanaLocalLifetime } from "./vana-ps-local-lifetime.ts";
 import { disposableAt } from "./vana-ps-operator-log.ts";
 import { wholeStoreAt } from "./vana-ps-whole-store.ts";
-import { vanaResourceIntrospection } from "./vana-ps-resources-b6.ts";
 import { vanaSubjectIdForGrant } from "./vana-ps-subject-binding.ts";
-import { captureBlobRange } from "./vana-ps-blob-range.ts";
 import { type ClientFanInAnswer, captureFieldLookupOrder, captureFirstLookupOrder } from "./vana-ps-lookup-capture.ts";
 import { recordReplies } from "./vana-ps-lookup-observer.ts";
 import { observeOwnerRemoval } from "./vana-ps-owner-removal-observe.ts";
@@ -773,7 +772,7 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
    * The captures that change records run only on the throwaway server the launcher opened for the one case that reads them
    * (vana-ps-disposable.ts registers the case id with the server). A capture that cannot be completed is left out.
    */
-  const captureDisposableObservation = async (commit: string, clientToken: string, clientHandle: string): Promise<void> => {
+  const captureDisposableObservation = async (commit: string, client: ResourceGrant): Promise<void> => {
     const handle = disposableAt(base);
     const seeded = need(data, "The fixture seeded");
     const { cast } = seeded;
@@ -790,15 +789,15 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
         const narrow = await mintNarrowOwner(base, config.ownerBootstrapToken, sourceId, cast.instances.first, http);
         const comparison = await captureSessionComparison({
           base, http, stream: primary, write: (change) => write(change), fullOwnerToken: need(owner, "An owner bearer"),
-          actors: { "client-grant": { token: clientToken }, "owner-session": { token: narrow, fields: "id,title" } },
+          actors: { "client-grant": { token: client.token }, "owner-session": { token: narrow, fields: "id,title" } },
           firstInstance: cast.instances.first, secondInstance: cast.instances.second,
           sharedId: cast.records.shared, secondOnlyId: cast.records.secondOnly,
         });
-        void clientHandle;
         if (comparison) receipts.sessionComparison = comparison;
       }
-    } catch {
+    } catch (error) {
       // Left out: the receipt is absent, never partial.
+      process.stderr.write(`disposable observation not built: ${error instanceof Error ? error.message : String(error)}\n`);
     }
   };
   const captureReceipts = async (): Promise<void> => {
@@ -874,10 +873,15 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
         const answered = object(await (await http(record, { headers: { authorization: `Bearer ${blobGrant.token}` } })).json().catch(() => undefined));
         const fetchUrl = object(object(answered.data).blob_ref).fetch_url;
         if (typeof fetchUrl === "string") {
-          const blobRange = await captureBlobRange({
-            base, http, clientToken: blobGrant.token, fetchUrl: new URL(fetchUrl, record).href, knownBytes: uploaded.bytes, buildCommit: commit,
-            instance: handle, blobId: uploaded.id,
-          });
+          // The suite reads the file whole and by byte range itself, with the client's grant, against the bytes it uploaded.
+          const blobRange = await observeBlobRange(
+            {
+              queryBase: `${base}/v1`,
+              fixture: { blobs: [uploaded], cast },
+              blobRead: { url: new URL(fetchUrl, record).href, token: blobGrant.token },
+            },
+            commit
+          );
           if (blobRange) receipts.blobRange = blobRange;
         }
       }
@@ -885,7 +889,7 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
       // disposable one: their receipts are captured here on either server. The inventory below names this server's own
       // source, which only the disposable server seeds, so its case runs there (DISPOSABLE_OBSERVATION_CASES).
       if (!config.disposable) return;
-      await captureDisposableObservation(commit, single.token, single.handles?.[cast.instances.first] ?? cast.instances.first);
+      await captureDisposableObservation(commit, single);
       // The owner's packet of approved descriptors; until the owner marks it approved the receipt is left out.
       const packet: unknown = JSON.parse(readFileSync(new URL("../expected/contract-inventory.json", import.meta.url), "utf8"));
       const inventory = await captureContractInventory({ base, http, packet });
@@ -1407,16 +1411,6 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
       ? { submitDeclarationDocument: (document) => submitDeclarationDocumentTo({ baseUrl: base, operatorToken: config.operatorToken }, document) }
       : {}),
     ...(config.disposable ? { disconnectOwnerInstance } : {}),
-    introspection: vanaResourceIntrospection(
-      base,
-      config.clientId,
-      http,
-      async () => {
-        await freshOwner();
-        return owner;
-      },
-      disposableAt(base)
-    ),
     openRecordReads,
     openSyncHistory,
     // The sources the server serves, from the owner's source list (GET /pdpp/v1/owner/sources, read with the server's
