@@ -269,7 +269,7 @@ function retentionSentence(days: number, onExpiry: "anonymize" | "delete"): stri
  * ones the page renders: the page shows the catalog's text and nothing else on these facets (see `FACET_PATTERNS`).
  * Vana ships one language, so this is the only template. Wording that equates the duty with technical prevention does
  * not exist in the catalog, so `preventionClaims` and `contradicting` are empty; the catalog's own sentences say the
- * restriction is the app's promise and the server cannot stop the app sharing a copy it holds; both are listed as
+ * restriction is a rule the app must follow and the server cannot stop the app sharing a copy it holds; both are listed as
  * non-prevention claims. The wording of the
  * whole final review, not only of these sections, is read for prevention claims (`otherDisclosureWording`).
  */
@@ -296,7 +296,7 @@ export const VANA_DISCLOSURE_TEMPLATE: DisclosureTemplate = {
       "If your server stops answering for good, the app may keep using the data for the approved purpose with no time limit, because it states no retention limit.",
     ],
     "erasure-scope": [
-      "A deletion covers all data the app received through this access, its derivatives (everything made from it), and copies held by parties acting for the app and in backups. The exceptions are model parameters the app has learned, data made non-identifiable before the request, copies the app got independently through other access, and copies the law requires it to keep.",
+      "A deletion covers all data the app received through this access, its derivatives (everything made from it), and copies held by parties acting for the app and in backups. The exceptions are data made non-identifiable before the request, copies the app got independently through other access, and copies the law requires it to keep.",
     ],
     "offered-deletion-instruction": [
       "If the app offers deletion, deleting inside it binds the app at once. That is an instruction, not instant physical deletion.",
@@ -305,7 +305,7 @@ export const VANA_DISCLOSURE_TEMPLATE: DisclosureTemplate = {
       "This access does not let the app give your data to an independent recipient, such as a lender, adviser or another company that would use it for itself.",
     ],
     "processor-acting-for-client": [
-      "Companies that only process the data for the app are not independent recipients.",
+      "Companies that only process the data for the app, under the same rules, are not independent recipients.",
     ],
   },
   contradicting: {},
@@ -314,7 +314,7 @@ export const VANA_DISCLOSURE_TEMPLATE: DisclosureTemplate = {
   // page is read as a statement (`otherDisclosureWording`) and left to review.
   preventionClaims: [],
   nonPreventionClaims: [
-    "This is the app's promise.",
+    "This is a rule the app must follow.",
     "Your server cannot stop the app from sharing a copy it already holds.",
     // Under the retention line of the summary: it denies that the server enforces what the app declared.
     "Vana cannot enforce it once the data has been shared.",

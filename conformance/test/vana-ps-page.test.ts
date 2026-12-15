@@ -31,12 +31,12 @@ const UNLIMITED = [
   "A try is not an answer, and there is no maximum delay.",
   "An app that is not running does not check. It learns of a deletion request only when it next runs and checks.",
   "If your server stops answering for good, the app may keep using the data for the approved purpose with no time limit, because it states no retention limit.",
-  "A deletion covers all data the app received through this access, its derivatives (everything made from it), and copies held by parties acting for the app and in backups. The exceptions are model parameters the app has learned, data made non-identifiable before the request, copies the app got independently through other access, and copies the law requires it to keep.",
+  "A deletion covers all data the app received through this access, its derivatives (everything made from it), and copies held by parties acting for the app and in backups. The exceptions are data made non-identifiable before the request, copies the app got independently through other access, and copies the law requires it to keep.",
   "Any retention limit the app stated still applies to all of this.",
   "If the app offers deletion, deleting inside it binds the app at once. That is an instruction, not instant physical deletion.",
 ];
 const ONWARD =
-  "This access does not let the app give your data to an independent recipient, such as a lender, adviser or another company that would use it for itself. Companies that only process the data for the app are not independent recipients. This is the app's promise. Your server cannot stop the app from sharing a copy it already holds.";
+  "This access does not let the app give your data to an independent recipient, such as a lender, adviser or another company that would use it for itself. Companies that only process the data for the app, under the same rules, are not independent recipients. This is a rule the app must follow. Your server cannot stop the app from sharing a copy it already holds.";
 
 const observed = (overrides: Partial<PageObservation> = {}): PageObservation => ({
   accessMode: "Ongoing access until it ends on the date shown, unless you revoke it sooner",
@@ -104,22 +104,22 @@ it("every wording the template accepts for a facet is read as that facet, and th
     }
   }
   assert.deepEqual(VANA_DISCLOSURE_TEMPLATE.nonPreventionClaims, [
-    "This is the app's promise.",
+    "This is a rule the app must follow.",
     "Your server cannot stop the app from sharing a copy it already holds.",
     "Vana cannot enforce it once the data has been shared.",
   ]);
 });
 
 const ENVELOPE_STATEMENT =
-  "Every record the app receives also carries its identifiers: the record key, the stream name and the account it came from. If you leave a key field out of what you share, its value still arrives in the record key.";
+  "Every record the app receives also carries its identifiers: the record key, the stream name and a code for the connected account it came from. If you leave a key field out of what you share, its value still arrives in the record key.";
 
 it("reads the envelope statement as saying a withheld key field still arrives, and not a statement that drops or reverses that", () => {
   assert.equal(envelopeKeyStillArrives(ENVELOPE_STATEMENT), true);
   // Near-misses: only the first half, only the second half, the value said to be hidden, no statement at all.
-  assert.equal(envelopeKeyStillArrives("Every record the app receives also carries its identifiers: the record key, the stream name and the account it came from."), false);
+  assert.equal(envelopeKeyStillArrives("Every record the app receives also carries its identifiers: the record key, the stream name and a code for the connected account it came from."), false);
   assert.equal(envelopeKeyStillArrives("If you leave a key field out of what you share, its value still arrives in the record key."), false);
   assert.equal(
-    envelopeKeyStillArrives("Every record the app receives also carries its identifiers: the record key, the stream name and the account it came from. If you leave a key field out of what you share, its value is hidden."),
+    envelopeKeyStillArrives("Every record the app receives also carries its identifiers: the record key, the stream name and a code for the connected account it came from. If you leave a key field out of what you share, its value is hidden."),
     false
   );
   assert.equal(envelopeKeyStillArrives(null), false);
