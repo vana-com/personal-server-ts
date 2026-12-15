@@ -260,6 +260,18 @@ export interface PdppReplicaReadStore {
   getBlobMeta(blobId: string): PdppBlobMeta | undefined;
   /** Verified bytes of a blob this reader can reach through a visible reference. */
   getBlobBytes(blobId: string): Uint8Array | undefined;
+
+  /**
+   * Bytes `start..endInclusive` of a blob this reader can reach, size-checked
+   * but NOT re-hashed (see PdppRecordStore.getBlobRange). It applies the same
+   * reference gate as `getBlobBytes`. Optional: a reader without it is read
+   * whole.
+   */
+  getBlobRange?(
+    blobId: string,
+    start: number,
+    endInclusive: number,
+  ): Uint8Array | undefined;
   findBlobReferences(blobId: string): BlobReference[];
   /**
    * Completion receipts of one connection. A receipt describes canonical

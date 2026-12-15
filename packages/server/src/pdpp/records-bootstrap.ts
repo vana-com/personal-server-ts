@@ -206,6 +206,12 @@ export function legacyScopeRecords(
         ? (bytes as Uint8Array<ArrayBuffer> | undefined)
         : new Uint8Array(bytes);
     },
+    // Forwarded as-is: the confirmed reader applies its own reference gate.
+    // Absent on a confirmed reader that has no window source.
+    ...(confirmed.getBlobRange && {
+      getBlobRange: (blobId: string, start: number, endInclusive: number) =>
+        confirmed.getBlobRange!(blobId, start, endInclusive),
+    }),
   };
 }
 

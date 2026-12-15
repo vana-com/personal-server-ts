@@ -814,6 +814,10 @@ describe("terminal withdrawal hides by the quarantine predicate only", () => {
     expect(
       d.receiver.readStore({ reader: "grant" }).getBlobBytes(blobId),
     ).toEqual(bytes);
+    // A window of the same blob, behind the same gate.
+    expect(
+      d.receiver.readStore({ reader: "grant" }).getBlobRange?.(blobId, 2, 5),
+    ).toEqual(bytes.slice(2, 6));
     const options = { instanceIds: ["conn_x"], limit: 100 };
     const sessions = Object.fromEntries(
       (["owner", "grant"] as const).map((reader) => [
@@ -840,6 +844,7 @@ describe("terminal withdrawal hides by the quarantine predicate only", () => {
         }),
       ).toThrow(CursorExpiredError);
       expect(read.getBlobBytes(blobId)).toBeUndefined();
+      expect(read.getBlobRange?.(blobId, 2, 5)).toBeUndefined();
       expect(read.listStreamCompletions("conn_x")).toEqual([]);
     }
   });
