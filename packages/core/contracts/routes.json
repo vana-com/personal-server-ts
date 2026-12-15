@@ -129,6 +129,11 @@
       "methods": ["GET"]
     },
     {
+      "path": "/pdpp/operator/lookup-trace",
+      "hosts": ["server"],
+      "methods": ["GET"]
+    },
+    {
       "path": "/pdpp/v1",
       "hosts": ["lite", "server"]
     },
