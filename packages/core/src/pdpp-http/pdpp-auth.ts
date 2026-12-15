@@ -648,7 +648,10 @@ export function pdppAsMetadataHandler(
             },
           ] as const)
         : []),
-      ...(protocolProfile === "candidate-0.1.0"
+      // The Core-only gate (see the authorize route) refuses every type but
+      // the locked data-access type, so it also takes precedence over the
+      // candidate profile here: never list a type the route refuses.
+      ...(protocolProfile === "candidate-0.1.0" && !coreV01Only
         ? ([
             {
               contract: PDPP_DATA_ACCESS_TYPE_CANDIDATE,
@@ -659,24 +662,17 @@ export function pdppAsMetadataHandler(
           ] as const)
         : []),
     ] as const;
-    const servedContracts = detailContracts
-      // The legacy advertised type list is unchanged. The actual Core-only
-      // validation gate takes precedence over the candidate profile.
-      .filter(
-        ({ contract }) =>
-          !coreV01Only || contract !== PDPP_DATA_ACCESS_TYPE_CANDIDATE,
-      )
-      .map((descriptor) =>
-        servedContractDescriptor({
-          ...descriptor,
-          ...authorization,
-          role: "authorization_server",
-          selector: "authorization_details.type",
-          token_endpoint: tokenEndpoint,
-          unknown_contract_error: "invalid_authorization_details",
-          automatically_selects_alternative: false,
-        }),
-      );
+    const servedContracts = detailContracts.map((descriptor) =>
+      servedContractDescriptor({
+        ...descriptor,
+        ...authorization,
+        role: "authorization_server",
+        selector: "authorization_details.type",
+        token_endpoint: tokenEndpoint,
+        unknown_contract_error: "invalid_authorization_details",
+        automatically_selects_alternative: false,
+      }),
+    );
     return c.json(
       {
         // RFC 8414 §2/§3: the issuer whose path-inserted well-known URL is
