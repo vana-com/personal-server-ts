@@ -14,6 +14,7 @@ import { submitDeclarationDocumentTo } from "./vana-s-held6.ts";
 import { VANA_PRIVACY_STATUS_CHANNELS } from "./vana-ctlchan-status.ts";
 import { vanaW4Deployment } from "./vana-w4-build-a.ts";
 import { createHash, randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 import type {
   AuthorizationControls,
   AuthorizationFamily,
@@ -40,6 +41,7 @@ import {
   decidingRun,
   keepOwnerDecisionReply,
   recordProductExchange,
+  signedOutEntry,
   SELECTION_FIXTURE as FIXTURE,
   type OwnerDecisionReply,
   type SentParameters,
@@ -70,7 +72,6 @@ import { seedVanaSelectionFixture, vanaSelectionDeclaration, vanaSelectionTimeTy
 import { vanaDeclarationBindings } from "./vana-ps-declare.ts";
 import { vanaEligibility } from "./vana-ps-eligibility.ts";
 import { vanaPublicEntry } from "./vana-ps-public-entry.ts";
-import { vanaRealClientEntry } from "./vana-ps-real-client-entry.ts";
 import { ownerSourceServing } from "./vana-fan-f34.ts";
 import { ownerHeadersFor, serverReviewLocation } from "./vana-w4-acc-b.ts";
 import { throughAccountCompletion } from "./vana-ps-account-completion.ts";
@@ -2097,7 +2098,18 @@ function authorizationFamily(
     },
   };
   const authorizationEndpoint = `${config.baseUrl}/pdpp/v1/authorize`;
-  const entry = vanaRealClientEntry(config.account?.origin, authorizationEndpoint);
+  // Account's push and signed-out entry are made and read by the suite from the routes this file declares.
+  const entry = config.account
+    ? signedOutEntry(
+        {
+          bases: { app: config.account.origin, as: config.baseUrl },
+          multiInstance: false,
+          parameters: JSON.parse(readFileSync(new URL("../account-entry.parameters.json", import.meta.url), "utf8")),
+          secrets: {},
+        },
+        (outbound) => http(outbound as Request)
+      )
+    : undefined;
   const review = ownerReview(config, http, sessions, false, true);
   const followedReview = ownerReviewOrReturn(config, http, sessions);
   // The responses of the step this family plays, with the exchange really sent for each.
@@ -2234,22 +2246,18 @@ function authorizationFamily(
         // The seeding step's own stop or product answer, as it was: the cases that need the fixture name it.
         throw selection.failure;
       }
-      // The lane's observer wraps every send (the client's push and signed-out entry are recorded for AS-1). Under it, the
-      // advertised endpoint is played as before; with Account entry the Account routes are the client's entry.
-      return entry.request(request, (outbound) => {
-        const url = new URL(outbound.url);
-        const route = `${url.origin}${url.pathname}`;
-        if (outbound.method === "GET" && route === authorizationEndpoint) {
-          return playEntry(outbound);
-        }
-        if (outbound.method === "GET" && route === accountAuthorize) {
-          return accountEntry(outbound);
-        }
-        return outbound.method === "POST" && route === accountPush ? pushToAccount(outbound) : http(outbound);
-      });
+      // The advertised endpoint is played as before; with Account entry the Account routes are the client's entry.
+      const route = `${new URL(request.url).origin}${new URL(request.url).pathname}`;
+      if (request.method === "GET" && route === authorizationEndpoint) {
+        return playEntry(request);
+      }
+      if (request.method === "GET" && route === accountAuthorize) {
+        return accountEntry(request);
+      }
+      return request.method === "POST" && route === accountPush ? pushToAccount(request) : http(request);
     },
-    ...(config.account ? { clientEntry: (request: Request) => entry.clientEntry(request, (outbound) => http(outbound)) } : {}),
-    ...{ realClientEntry: (response: Response) => played.has(response) ? Promise.resolve(null) : entry.realClientEntry(response) },
+    ...(entry ? { clientEntry: entry.clientEntry } : {}),
+    ...{ realClientEntry: (response: Response) => (played.has(response) || !entry ? Promise.resolve(null) : entry.realClientEntry(response)) },
     playedEntry: {
       exchangeOf: (response) => played.get(response),
       sentParameters: (response) => sentFor.get(response),
