@@ -106,8 +106,11 @@ const REAL_CLOCK = "The disposable Personal Server runs on the product's real cl
 /** The restore paths the product states its mechanism detects (see the deployment's declaration below). */
 const DETECTED_RESTORE_PATHS = ["history-loss", "database-only"] as const;
 
-/** The case whose fault the operator makes from outside the server (vana-ps-child-write-fault.ts). */
-export const PARTIAL_MULTI_GRANT_CASE = "AS-44/P1a-partial-multi-grant-action-records-each-grant";
+/**
+ * The fault the operator makes from outside the server (vana-ps-child-write-fault.ts). It is declared for the deployment,
+ * not for one case: the kit's boot can make it, whichever case is running, and the suite no longer tells the product
+ * which case it is judging.
+ */
 export const PARTIAL_MULTI_GRANT_FAULT =
   "one failed write of the history anchor, made by the operator from outside the throwaway Personal Server (isolated control)";
 
@@ -127,7 +130,7 @@ export function vanaLifecycleDeployment(
     "POST /pdpp/v1/owner/lifecycle/reestablish",
   ];
   const storageSurfaces = ["authorization history store (pdpp-auth.db)"];
-  const failureDomains = ["Personal Server process", "authorization history store (pdpp-auth.db)"];
+  const failureDomains = [PARTIAL_MULTI_GRANT_FAULT, "Personal Server process", "authorization history store (pdpp-auth.db)"];
   return {
     adapterId: "vana-personal-server",
     operationSurfaces,
@@ -184,12 +187,8 @@ export function vanaLifecycleDeployment(
     failureDomains,
     // The run's pinned Personal Server build, compared by the suite to the build the answering server reports.
     ...(declaredBuild ? { declaredBuild } : {}),
-    // The one case whose fault the operator makes from outside the server says so in its own record.
-    observationFor: (caseId) => ({
-      operationSurfaces,
-      storageSurfaces,
-      failureDomains: caseId === PARTIAL_MULTI_GRANT_CASE ? [PARTIAL_MULTI_GRANT_FAULT, ...failureDomains] : failureDomains,
-    }),
+    // The same declaration for every case: the suite asks for it without a case id.
+    observationFor: () => ({ operationSurfaces, storageSurfaces, failureDomains }),
     open: open ?? (() => {
       throw stop.control("lifecycleDeployment.open", MISSING_BOOT);
     }),

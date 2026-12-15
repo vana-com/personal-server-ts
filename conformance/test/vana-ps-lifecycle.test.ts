@@ -9,7 +9,7 @@ import { VanaPsAdapter } from "../src/vana-ps-adapter.ts";
 import type { ClockBootConfig } from "../src/vana-ps-clock-process.ts";
 import {
   openVanaOwnerLifecycle,
-  PARTIAL_MULTI_GRANT_CASE,
+  PARTIAL_MULTI_GRANT_FAULT,
   vanaClockFixtures,
   vanaLifecycleDeployment,
 } from "../src/vana-ps-lifecycle.ts";
@@ -23,17 +23,17 @@ test("the lifecycle deployment declares its surfaces and refuses to open without
   assert.throws(() => deployment.open(0), stoppedWith("control:lifecycleDeployment.open"));
 });
 
-test("only the partial-action case, whose fault the operator makes from outside, says \"isolated control\" in its record", () => {
+test("the lifecycle deployment declares the operator's isolated-control fault for every case, with the same record each time", () => {
   const deployment = vanaLifecycleDeployment();
   const observationFor = deployment.observationFor;
   assert.ok(observationFor);
-  const partial = observationFor(PARTIAL_MULTI_GRANT_CASE);
-  assert.ok(partial.failureDomains.some((domain) => domain.includes("(isolated control)")), partial.failureDomains.join("; "));
-  // The declared domains and surfaces stay in the record beside it.
-  for (const domain of deployment.failureDomains) assert.ok(partial.failureDomains.includes(domain));
-  assert.deepEqual(partial.operationSurfaces, deployment.operationSurfaces);
-  const other = observationFor("AS-44/P1a-partial-package-delete-preserves-recorded-clocks");
-  assert.deepEqual(other.failureDomains, deployment.failureDomains);
+  const declared = observationFor();
+  assert.ok(declared.failureDomains.some((domain) => domain.includes("(isolated control)")), declared.failureDomains.join("; "));
+  assert.ok(declared.failureDomains.includes(PARTIAL_MULTI_GRANT_FAULT));
+  // The declared domains and surfaces are the record's, whatever the case.
+  assert.deepEqual(declared.failureDomains, deployment.failureDomains);
+  assert.deepEqual(declared.operationSurfaces, deployment.operationSurfaces);
+  assert.deepEqual(observationFor(), declared);
 });
 
 test("the owner lifecycle fixture names the owner history the server does not serve", () => {
