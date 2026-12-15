@@ -146,6 +146,12 @@ CREATE TABLE IF NOT EXISTS pdpp_grants (
   consent_evidence_json TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_pdpp_grants_subject ON pdpp_grants (subject_id);
+-- When the server first saw a grant's end date could not be read as a time.
+-- Written once; the grant reads as ended from then on.
+CREATE TABLE IF NOT EXISTS pdpp_grant_unreadable_end (
+  grant_id TEXT PRIMARY KEY,
+  first_seen_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS authorization_attempts (
   attempt_id TEXT PRIMARY KEY,
   request_digest TEXT NOT NULL,
@@ -2148,6 +2154,21 @@ export class PdppAuthStore {
     return ended;
   }
 
+  /** The moment a grant's unreadable end was first seen; recorded on first sight. */
+  private firstSeenUnreadableEnd(grantId: string, now: Date): string {
+    this.db
+      .prepare(
+        "INSERT OR IGNORE INTO pdpp_grant_unreadable_end (grant_id, first_seen_at) VALUES (?, ?)",
+      )
+      .run(grantId, now.toISOString());
+    const row = this.db
+      .prepare(
+        "SELECT first_seen_at FROM pdpp_grant_unreadable_end WHERE grant_id = ?",
+      )
+      .get(grantId) as { first_seen_at: string } | undefined;
+    return row?.first_seen_at ?? now.toISOString();
+  }
+
   /**
    * The ending facts the lifecycle operation reports (L1729-L1735): the
    * first ending wins, so a revocation after `expires_at` never replaces the
@@ -2159,11 +2180,14 @@ export class PdppAuthStore {
   ): { readState: "revoked" | "expired"; endedAt: string } | null {
     const end = parseGrantEnd(stored.expiresAt);
     if (end.kind === "invalid") {
-      // An end that cannot be read ended the grant at its issue, the earliest
-      // moment known; a revocation before then still wins.
-      return stored.revokedAt && stored.revokedAt < stored.issuedAt
+      // An end that cannot be read ends the grant at the moment the server
+      // first sees that, recorded once so every later read agrees. (Not at
+      // issue time: that would make a deletion due at the end look overdue
+      // since issue.) A revocation before then still wins.
+      const seenAt = this.firstSeenUnreadableEnd(stored.grant.grant_id, now);
+      return stored.revokedAt && stored.revokedAt < seenAt
         ? { readState: "revoked", endedAt: stored.revokedAt }
-        : { readState: "expired", endedAt: stored.issuedAt };
+        : { readState: "expired", endedAt: seenAt };
     }
     const exp = end.kind === "at" ? end.ms : null;
     if (
