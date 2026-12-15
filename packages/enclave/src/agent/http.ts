@@ -12,7 +12,12 @@ import {
 import { isAddress, isHex, type Address, type Hex } from "viem";
 import type { DstackClient } from "../dstack/client.js";
 import type { FleetConfigValidity } from "../fleet/security-config.js";
-import { userPsId } from "../identity/paths.js";
+import {
+  DRK_SECRET_VERSION,
+  MASTER_SIGNATURE_SECRET_VERSION,
+  userPsId,
+  type SealedSecretVersion,
+} from "../identity/paths.js";
 import { deriveEnclaveAccount } from "../identity/wallet.js";
 import { normalizeJobId } from "../jobs/types.js";
 import type { SandboxLookup, SandboxStatus } from "../sandbox/registry.js";
@@ -70,6 +75,8 @@ const BAD_REQUEST_MESSAGE = "request body is invalid";
 const INTERNAL_MESSAGE = "internal server error";
 const UNKNOWN_ERROR = "unknown";
 const BODY_HASH_PATTERN = /^sha256:[0-9a-f]{64}$/;
+/** drkId: 16 bytes as 32 lowercase hex characters, no 0x prefix. */
+const DRK_ID_PATTERN = /^[0-9a-f]{32}$/;
 const RESULT_SIGNING_MESSAGE = "Signed job result upload";
 const ACCESS_RECORDS_MESSAGE = "Signed access records";
 const ACCESS_RECORDS_REFUSED = "access records refused";
@@ -634,6 +641,8 @@ function prewarmRequestBody(value: unknown): PrewarmRequestBody {
     !isBase64(wrappedContentKey.iv) ||
     !isBase64(wrappedContentKey.ciphertext) ||
     !isBase64(wrappedContentKey.tag) ||
+    (body.sealedEnvelopeVersion !== undefined &&
+      !isSealedSecretVersion(body.sealedEnvelopeVersion)) ||
     !scope.success
   ) {
     throw new BadRequest();
@@ -655,10 +664,18 @@ function prewarmRequestBody(value: unknown): PrewarmRequestBody {
         tag: wrappedContentKey.tag,
       },
     },
+    ...(body.sealedEnvelopeVersion === undefined
+      ? {}
+      : { sealedEnvelopeVersion: body.sealedEnvelopeVersion }),
     scope: scope.data,
   };
 }
 
+/**
+ * Seal route body. `boundSigner` and `drkId` are gateway-set: a v2 seal
+ * requires `boundSigner` and, when `drkId` (32 lowercase hex) is present,
+ * refuses a delivery of another DRK (see `sealDelivery`).
+ */
 export function sealBody(value: unknown): SealRequestBody {
   const body = record(value);
   if (
@@ -667,7 +684,12 @@ export function sealBody(value: unknown): SealRequestBody {
     !isPositiveInteger(body.epoch) ||
     !isAddressValue(body.enclaveAddress) ||
     !isHex(body.ciphertext, { strict: true }) ||
-    (body.minEpoch !== undefined && !isPositiveInteger(body.minEpoch))
+    (body.minEpoch !== undefined && !isPositiveInteger(body.minEpoch)) ||
+    (body.envelopeVersion !== undefined &&
+      !isSealedSecretVersion(body.envelopeVersion)) ||
+    (body.boundSigner !== undefined && !isAddressValue(body.boundSigner)) ||
+    (body.drkId !== undefined &&
+      (typeof body.drkId !== "string" || !DRK_ID_PATTERN.test(body.drkId)))
   ) {
     throw new BadRequest();
   }
@@ -679,6 +701,13 @@ export function sealBody(value: unknown): SealRequestBody {
     enclaveAddress: body.enclaveAddress as Address,
     ciphertext: body.ciphertext as Hex,
     ...(body.minEpoch === undefined ? {} : { minEpoch: body.minEpoch }),
+    ...(body.envelopeVersion === undefined
+      ? {}
+      : { envelopeVersion: body.envelopeVersion }),
+    ...(body.boundSigner === undefined
+      ? {}
+      : { boundSigner: body.boundSigner }),
+    ...(body.drkId === undefined ? {} : { drkId: body.drkId }),
   };
 }
 
@@ -776,6 +805,12 @@ function isPositiveInteger(value: unknown): value is number {
 
 function isPositiveSafeInteger(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
+function isSealedSecretVersion(value: unknown): value is SealedSecretVersion {
+  return (
+    value === MASTER_SIGNATURE_SECRET_VERSION || value === DRK_SECRET_VERSION
+  );
 }
 
 function isAddressValue(value: unknown): value is Address {

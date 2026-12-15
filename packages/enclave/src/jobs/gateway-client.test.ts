@@ -72,6 +72,40 @@ describe("GatewayClient", () => {
     ).resolves.toEqual(responseBody);
   });
 
+  it("accepts the v2 sealed envelope marker and rejects an unknown one", async () => {
+    responder = () => 200;
+    const claim = (sealedEnvelopeVersion: unknown) => ({
+      job: {
+        jobId: JOB_ID,
+        chainId: 14800,
+        fencingToken: FENCING_TOKEN,
+        requestCiphertext: "ciphertext",
+      },
+      identity: {
+        userPsId: "0x01",
+        epoch: 1,
+        enclaveAddress: "0x1111111111111111111111111111111111111111",
+        enclavePublicKey: "0x02",
+        sealedEnvelope: {},
+        sealedEnvelopeVersion,
+      },
+    });
+    const client = createGatewayClient({
+      baseUrl: origin,
+      nodeId: NODE_ID,
+      nodeSecret: NODE_SECRET,
+    });
+
+    responseBody = claim(2);
+    await expect(
+      client.claim(25, { leaseSeconds: 30, capacity: 20 }),
+    ).resolves.toEqual(responseBody);
+    responseBody = claim(3);
+    await expect(
+      client.claim(25, { leaseSeconds: 30, capacity: 20 }),
+    ).rejects.toBeInstanceOf(GatewayHttpError);
+  });
+
   it("normalizes an uppercase claim job id", async () => {
     responder = () => 200;
     responseBody = {

@@ -485,7 +485,7 @@ try {
       service: createDurableAdditions({
         ownerAddress: owner.address,
         network: `vana:${chainId}:${origin}`,
-        masterKey,
+        keyring: { legacyMasterSig: masterKey },
         inventory,
         ...ports.additionsWriter,
       }),

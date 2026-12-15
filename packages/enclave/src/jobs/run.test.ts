@@ -1,5 +1,10 @@
 import { createServer, type Server } from "node:http";
-import { NodeECIESProvider } from "@opendatalabs/vana-sdk/node";
+import {
+  DRK_DELIVERY_VERSION,
+  NodeECIESProvider,
+  drkId,
+  type DrkDelivery,
+} from "@opendatalabs/vana-sdk/node";
 import { sealJobRequest } from "@opendatalabs/vana-sdk/crypto/envelope/job";
 import { vi } from "vitest";
 import { recoverTypedDataAddress, type Address, type Hex } from "viem";
@@ -20,6 +25,7 @@ import {
 } from "../sandbox/runtime.js";
 import { SandboxSyncBlockedError } from "../sandbox/probes.js";
 import { seal } from "../sealing/envelope.js";
+import { encodeDrkSecret } from "../sealing/owner-secret.js";
 import { LeaseLostError, type GatewayClient } from "./gateway-client.js";
 import {
   prewarmSandbox,
@@ -545,6 +551,46 @@ describe("runJob", () => {
     expect(() =>
       assertSandboxEnv(fixture.runtime.specs[0]?.env ?? {}),
     ).not.toThrow();
+  });
+
+  it("injects the DRK env instead of the master signature for a v2 sealed secret", async () => {
+    const fixture = await createFixture();
+    const drk = new Uint8Array(32).fill(9);
+    const capsule = { nonce: "a1".repeat(12), ct: "b2".repeat(81) };
+    const delivery: DrkDelivery = {
+      v: DRK_DELIVERY_VERSION,
+      userPsId: USER_PS_ID,
+      epoch: EPOCH,
+      enclaveAddress: fixture.identity.enclaveAddress,
+      ownerAddress: OWNER,
+      drkId: drkId(drk),
+      drk: `0x${"09".repeat(32)}`,
+      streamRoot: "legacy-v1",
+      issuedAt: 0,
+      capsule,
+    };
+    fixture.identity.sealedEnvelope = await seal(
+      createFakeDstackClient({ appId: APP_ID }),
+      USER_PS_ID,
+      EPOCH,
+      encodeDrkSecret(delivery),
+      2,
+    );
+    fixture.identity.sealedEnvelopeVersion = 2;
+
+    await runJob(fixture.job, fixture.identity, fixture.deps);
+
+    const env = fixture.runtime.specs[0]?.env ?? {};
+    expect(env).toMatchObject({
+      VANA_DRK: `0x${"09".repeat(32)}`,
+      OWNER_ADDRESS: OWNER,
+      VANA_STREAM_ROOT: "legacy-v1",
+      VANA_DRK_ACTIVE: "1",
+    });
+    expect(JSON.parse(env.VANA_DRK_CAPSULE ?? "null")).toEqual(capsule);
+    expect(env).not.toHaveProperty("VANA_MASTER_KEY_SIGNATURE");
+    expect(() => assertSandboxEnv(env)).not.toThrow();
+    expect(fixture.gateway.complete).toHaveBeenCalled();
   });
 
   it("forwards the configured result byte budget to the sandbox", async () => {

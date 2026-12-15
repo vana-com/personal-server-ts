@@ -73,7 +73,12 @@ import {
   readStoredLineage,
 } from "../lineage/lineage.js";
 import { isBinaryEnvelope } from "../contracts/binary.js";
-import { web3SignedProofId, boundedProofExpiry } from "../auth/proof-id.js";
+import {
+  web3SignedProofId,
+  boundedProofExpiry,
+  MAX_PROOF_LIFETIME_SEC,
+} from "../auth/proof-id.js";
+import { sdkLifetimeRejectionSeconds } from "../auth/request.js";
 
 /** Header carrying the builder's signed-payload proof on a session write. */
 export const WRITE_SIGNATURE_HEADER = "x-vana-write-signature";
@@ -324,6 +329,15 @@ export async function verifyWriterAttribution(
       bodyBytes: await signedBytesFor(input.request, bodyBytes),
     });
   } catch (err) {
+    // The SDK verifier (4.x) bounds exp - iat before boundedProofExpiry
+    // below can; keep the handshake's own lifetime code for that case.
+    if (sdkLifetimeRejectionSeconds(err) !== undefined) {
+      throw new ProtocolError(
+        401,
+        "WRITE_ATTRIBUTION_LIFETIME",
+        `Proof must be unexpired and valid for at most ${MAX_PROOF_LIFETIME_SEC}s`,
+      );
+    }
     throw new ProtocolError(
       401,
       "WRITE_ATTRIBUTION_INVALID",

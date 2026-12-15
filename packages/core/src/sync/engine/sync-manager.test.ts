@@ -63,7 +63,7 @@ function makeMockUploadDeps(): UploadWorkerDeps {
     storageAdapter: {} as StorageAdapter,
     gateway: {} as GatewayClient,
     signer: {} as ServerSigner,
-    masterKey: new Uint8Array(65).fill(0xaa),
+    keyring: { legacyMasterSig: new Uint8Array(65).fill(0xaa) },
     serverOwner: "0xAbCdEf1234567890AbCdEf1234567890AbCdEf12",
     logger: makeMockLogger(),
   };
@@ -80,7 +80,7 @@ function makeMockDownloadDeps(): DownloadWorkerDeps {
     storageAdapter: {} as StorageAdapter,
     gateway: {} as GatewayClient,
     cursor: mockCursor,
-    masterKey: new Uint8Array(65).fill(0xaa),
+    keyring: { legacyMasterSig: new Uint8Array(65).fill(0xaa) },
     serverOwner: "0xAbCdEf1234567890AbCdEf1234567890AbCdEf12",
     logger: makeMockLogger(),
   };

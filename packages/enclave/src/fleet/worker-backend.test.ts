@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { drkId } from "@opendatalabs/vana-sdk/node";
 import { createFakeDstackClient } from "../dstack/fake.js";
 import { deriveEnclaveIdentity } from "../identity/wallet.js";
 import { userPsId } from "../identity/paths.js";
@@ -9,11 +10,13 @@ import type { FleetAssignment, FleetExecuteRequest } from "./contracts.js";
 import type { PrewarmDeps } from "../jobs/run.js";
 
 const owner = "0x1111111111111111111111111111111111111111" as const;
-async function setup() {
+async function setup(drkSecret?: Uint8Array) {
   const client = createFakeDstackClient({ appId: "22".repeat(20) });
   const id = userPsId(14800, owner);
   const derived = await deriveEnclaveIdentity(client, id, 1);
-  const sealed = await seal(client, id, 1, new Uint8Array(65).fill(7));
+  const sealed = drkSecret
+    ? await seal(client, id, 1, drkSecret, 2)
+    : await seal(client, id, 1, new Uint8Array(65).fill(7));
   const assignment: FleetAssignment = {
     chainId: 14800,
     userPsId: id,
@@ -42,6 +45,7 @@ async function setup() {
       enclaveAddress: derived.address,
       enclavePublicKey: derived.publicKey,
       sealedEnvelope: sealed,
+      ...(drkSecret ? { sealedEnvelopeVersion: 2 } : {}),
     },
   });
   const requestFetch = vi.fn(async (input: string, init: RequestInit) => {
@@ -92,6 +96,35 @@ async function setup() {
   };
 }
 describe("worker peer execution", () => {
+  it("starts the sandbox with the DRK env for a v2 sealed envelope", async () => {
+    const drk = new Uint8Array(32).fill(5);
+    const f = await setup(
+      new TextEncoder().encode(
+        JSON.stringify({
+          drk: `0x${"05".repeat(32)}`,
+          drkId: drkId(drk),
+          ownerAddress: owner,
+          streamRoot: "drk",
+        }),
+      ),
+    );
+
+    await f.backend.prepare(f.request, new AbortController().signal);
+
+    const env = f.runtime.start.mock.calls[0]?.[0].env as Record<
+      string,
+      string
+    >;
+    expect(env).toMatchObject({
+      VANA_DRK: `0x${"05".repeat(32)}`,
+      OWNER_ADDRESS: owner,
+      VANA_STREAM_ROOT: "drk",
+      VANA_DRK_ACTIVE: "1",
+    });
+    expect(env).not.toHaveProperty("VANA_DRK_CAPSULE");
+    expect(env).not.toHaveProperty("VANA_MASTER_KEY_SIGNATURE");
+  });
+
   it("cold-wakes from the authenticated envelope endpoint and reuses the same local generation", async () => {
     const f = await setup();
     const signal = new AbortController().signal;

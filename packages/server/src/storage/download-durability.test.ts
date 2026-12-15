@@ -167,7 +167,7 @@ describe("sync download durability", () => {
         },
         gateway: {},
         cursor: { read: async () => null, write: async () => undefined },
-        masterKey: new Uint8Array(65).fill(0xaa),
+        keyring: { legacyMasterSig: new Uint8Array(65).fill(0xaa) },
         serverOwner: owner,
         logger: {
           info: () => undefined,
@@ -291,7 +291,7 @@ describe("sync download durability", () => {
       },
       gateway: {},
       cursor: { read: async () => null, write: async () => undefined },
-      masterKey: new Uint8Array(65).fill(0xaa),
+      keyring: { legacyMasterSig: new Uint8Array(65).fill(0xaa) },
       serverOwner: owner,
       logger: {
         info: () => undefined,

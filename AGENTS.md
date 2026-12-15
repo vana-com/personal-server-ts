@@ -19,10 +19,10 @@
 
 ## Runtime/config gotchas
 
-- Default root namespace is `${PERSONAL_SERVER_ROOT_PATH:-~/personal-server}`; runtime writes `data/`, `config.json`, `index.db`, `key.json`, `logs/`, `tokens.json`, and possibly `bin/frpc*` under it.
+- Default root namespace is `${PERSONAL_SERVER_ROOT_PATH:-~/personal-server}`; runtime writes `data/`, `config.json`, `index.db`, `key.json`, `logs/`, `tokens.json`, `drk-stanza.json` (the owner's DRK stanza: the wrap to `key.json`'s key and the capsule, never the plaintext DRK), and possibly `bin/frpc*` under it.
 - `loadConfig()` auto-creates/rewrites `config.json` with defaults, so simply starting the server can mutate the configured root.
 - Cloud overrides (`SERVER_PORT`, `SERVER_ORIGIN`, `TUNNEL_ENABLED`, `DEV_UI_ENABLED`) only apply when `CLOUD_MODE=true`.
-- `.env.example` contains a dev/test `VANA_MASTER_KEY_SIGNATURE`; without this, owner-restricted endpoints return server-not-configured errors and sync/tunnel are disabled.
+- Owner keys resolve in this order: `VANA_DRK` (with `OWNER_ADDRESS`), then `<root>/drk-stanza.json`, then `VANA_MASTER_KEY_SIGNATURE` (`.env.example` has a dev/test one and documents the DRK variables). `OWNER_ADDRESS` alone enables owner routes, so the server can take its first `PUT /v1/owner/drk-stanza`, but sync, additions, replication, stream-sync and MCP state start only after a restart with a key (`restartRequired` in the answer and in `/health`). With no owner at all, owner-restricted endpoints return server-not-configured errors and sync/tunnel are disabled. Rollout rules (readers first) are in `docs/drk-deployment.md`.
 - Dev UI is enabled by default in config, but it is mounted only when an ephemeral startup token is generated; restart rotates the token.
 - Non-cloud startup may bind two listeners: the main server port and a loopback auth listener on `LOCAL_AUTH_PORT` or `server.port + 1`.
 - Startup serves HTTP before slow background services finish; gateway registration and tunnel connection happen after listen.

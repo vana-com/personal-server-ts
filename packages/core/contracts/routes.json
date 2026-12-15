@@ -345,6 +345,11 @@
       "methods": ["ALL", "DELETE", "GET"]
     },
     {
+      "path": "/v1/owner/drk-stanza",
+      "hosts": ["server"],
+      "methods": ["ALL", "PUT"]
+    },
+    {
       "path": "/v1/records",
       "hosts": ["server"]
     },

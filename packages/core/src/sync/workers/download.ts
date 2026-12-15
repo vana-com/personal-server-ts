@@ -11,11 +11,12 @@ import {
 import {
   DataFileEnvelopeSchema,
   decryptWithPassword,
-  deriveScopeKey,
   type DataFileEnvelope,
   type DataPointRecord,
   type GatewayClient,
+  type Keyring,
 } from "@opendatalabs/vana-sdk/browser";
+import { openpgpReadKey } from "../../keys/owner-keyring.js";
 import type { SyncCursor } from "../cursor.js";
 import type { Logger } from "../../logger/index.js";
 import type {
@@ -37,6 +38,7 @@ import { buildDataBlocksAsync } from "../../storage/blocks/build.js";
 import {
   classifySyncFailure,
   inferPayloadKind,
+  isKeyUnavailableError,
   type SyncFailureStage,
   type SyncPayloadKind,
 } from "../issues.js";
@@ -73,7 +75,11 @@ export interface DownloadWorkerDeps {
   storageAdapter: StorageAdapter;
   gateway: GatewayClient;
   cursor: SyncCursor;
-  masterKey: Uint8Array;
+  /**
+   * The owner's keys. A framed object opens with the DRK it names, an
+   * unframed one with the capsule signature (blob-marker reader rule).
+   */
+  keyring: Keyring;
   serverOwner: string;
   logger: Logger;
   /** Optional diagnostics hook — omit to disable instrumentation. */
@@ -217,6 +223,9 @@ export async function downloadScopes(
       // neither a corrupt record nor a retry-budget failure.
       if (err instanceof LegacyWriteRefusedError) throw err;
       if (err instanceof StorageAuthRevokedError) throw err;
+      // The keyring lacks the object's key: retry once it holds it, without
+      // spending the record's retry budget.
+      if (isKeyUnavailableError(err)) throw err;
       const metadata = getSyncFailureMetadata(err);
       const classified = classifySyncFailure({
         error: err,
@@ -311,7 +320,7 @@ export async function downloadOne(
   // Ruling Q7: stream-sync rows are not legacy data points; their reads are
   // routed by the stream-sync importer, never by the SDK scope helpers.
   if (isPhysicalScope(record.scope)) return null;
-  const { storage, storageAdapter, masterKey, logger, diagnostics } = deps;
+  const { storage, storageAdapter, keyring, logger, diagnostics } = deps;
   const ctx: RecordContext = { dataPointId: record.id, schemaId: null };
 
   // 1. Check dedup: skip if this version (or a newer one) is already indexed.
@@ -376,15 +385,14 @@ export async function downloadOne(
   }
   diagnostics?.onDownloadEnd(record.id, record.scope);
 
-  // 4. Derive scope key → hex-encode as OpenPGP password (scope off the record)
-  const scopeKey = deriveScopeKey(masterKey, record.scope);
-  const scopeKeyHex = uint8ToHex(scopeKey);
-
-  // 5. Decrypt with OpenPGP password-based decryption
+  // 4-5. Pick the key the object names (frame → DRK, unframed → capsule
+  // signature; scope off the record) and decrypt the OpenPGP message. A key
+  // the keyring lacks throws a retryable key error, handled by the callers.
   diagnostics?.onDecryptStart(record.id, record.scope);
   let plaintext: Uint8Array;
   try {
-    plaintext = await decryptWithPassword(encrypted, scopeKeyHex);
+    const read = openpgpReadKey(keyring, record.scope, encrypted);
+    plaintext = await decryptWithPassword(read.inner, read.password);
   } catch (err) {
     const payloadKind = inferPayloadKind(encrypted);
     const encryptedSizeBytes = encrypted.byteLength;
@@ -793,6 +801,24 @@ export async function downloadAll(
         failed = true;
         break;
       }
+      if (isKeyUnavailableError(err)) {
+        // The object names a DRK this keyring lacks, or it is a legacy object
+        // and no capsule signature is held (DRK Minimum spec 5). The data
+        // point is not corrupt: hold the cursor and retry once the key
+        // arrives (stanza, capsule capture). Spends no retry budget and
+        // quarantines nothing. Other records still download.
+        logger.warn(
+          {
+            dataPointId: dataPoint.id,
+            scope: dataPoint.scope,
+            errorClass: (err as Error).name,
+            payloadKind: getSyncFailureMetadata(err).payloadKind,
+          },
+          "Data point waits for a key the keyring does not hold",
+        );
+        failed = true;
+        continue;
+      }
       const metadata = getSyncFailureMetadata(err);
       const classified = classifySyncFailure({
         error: err,
@@ -1089,12 +1115,6 @@ function createSyncRunId(): string {
     typeof crypto.randomUUID === "function"
     ? crypto.randomUUID()
     : `download-${Date.now().toString(36)}`;
-}
-
-function uint8ToHex(bytes: Uint8Array): string {
-  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join(
-    "",
-  );
 }
 
 function withSyncFailureMetadata(

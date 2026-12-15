@@ -8,6 +8,7 @@ export {
   type PublicOnlyAccountInput,
 } from "./public-only-account.js";
 export {
+  isOwnerMasterKeySignature,
   legacyMasterKey,
   OWNER_MASTER_KEY_MESSAGE,
   type OwnerMessageSigner,
@@ -15,3 +16,11 @@ export {
   signOwnerMasterKey,
   streamMasterKey,
 } from "./owner-master-key.js";
+export { createOwnerKeyring, type OwnerKeyringInput } from "./owner-keyring.js";
+export {
+  assertDrkWriter,
+  DrkWriterConfigError,
+  openpgpReadKey,
+  openpgpWriteKey,
+} from "./owner-keyring.js";
+export { resolveDrkActive, type DrkActive } from "./owner-keyring.js";

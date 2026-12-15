@@ -1,3 +1,4 @@
+import { createOwnerKeyring } from "@opendatalabs/personal-server-ts-core/keys";
 import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 import { createHash } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -59,7 +60,11 @@ async function world() {
   const signature = await privateKeyToAccount(
     `0x${"11".repeat(32)}`,
   ).signMessage({ message: "Disposable partial run fixture" });
-  const remote = await remoteFixture(createStreamSyncKeyPorts(signature));
+  const remote = await remoteFixture(
+    createStreamSyncKeyPorts(
+      createOwnerKeyring({ legacySignature: signature }),
+    ),
+  );
   vi.stubEnv("PS_ACCESS_TOKEN", "partial-run-fixture");
   vi.stubEnv("VANA_OWNER_PRIVATE_KEY", "");
   const context = await createServer(

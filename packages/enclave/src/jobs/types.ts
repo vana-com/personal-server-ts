@@ -1,6 +1,7 @@
 import type { FleetAssignment } from "../fleet/contracts.js";
 import type { JobAccessRecord } from "./access-receipt.js";
 import type { Hex } from "viem";
+import type { SealedSecretVersion } from "../identity/paths.js";
 import type {
   ClaimRequest as SdkClaimRequest,
   CompleteRequest as SdkCompleteRequest,
@@ -39,8 +40,16 @@ export type FailRequest = SdkFailRequest & { assignment?: FleetAssignment };
 export type HeartbeatRequest = SdkHeartbeatRequest & {
   assignment?: FleetAssignment;
 };
-export type ClaimResponse = Omit<SdkClaimResponse, "job"> & {
+export type ClaimResponse = Omit<SdkClaimResponse, "job" | "identity"> & {
   job: SdkClaimResponse["job"] & { chainId?: number };
+  /**
+   * `sealedEnvelopeVersion` says which owner secret `sealedEnvelope` holds:
+   * 1 (absent) = master signature, 2 = DRK secret. The Gateway hands over the
+   * highest version it holds for the epoch (DRK Minimum 4.9).
+   */
+  identity: SdkClaimResponse["identity"] & {
+    sealedEnvelopeVersion?: SealedSecretVersion;
+  };
   assignment?: FleetAssignment;
 };
 

@@ -55,7 +55,10 @@ describe("openLocalMcpState", () => {
     const path = join(directory, "mcp-state.json");
     const masterKey = randomBytes(32);
 
-    const first = await openLocalMcpState({ path, masterKey });
+    const first = await openLocalMcpState({
+      path,
+      keyring: { drk: masterKey },
+    });
     const created = await createMcpConnection(
       { displayName: "Claude" },
       { store: first.connections, publicOrigin: "https://ps.example" },
@@ -77,17 +80,59 @@ describe("openLocalMcpState", () => {
     });
 
     // A restart opens the same file with the same owner key.
-    const second = await openLocalMcpState({ path, masterKey });
+    const second = await openLocalMcpState({
+      path,
+      keyring: { drk: masterKey },
+    });
     const connection = await second.connections.getById(created.connectionId);
     expect(connection?.status).toBe("approved");
     expect(await second.authorizations.getById("auth-1")).not.toBeNull();
+  });
+
+  it("keeps a migrated owner's state readable: the capsule signature wins over the DRK", async () => {
+    const directory = await tempDir();
+    const path = join(directory, "mcp-state.json");
+    const signature = randomBytes(65);
+
+    // Before the migration the server held the signature only.
+    const before = await openLocalMcpState({
+      path,
+      keyring: { legacyMasterSig: signature },
+    });
+    const created = await createMcpConnection(
+      { displayName: "Claude" },
+      { store: before.connections, publicOrigin: "https://ps.example" },
+    );
+
+    // After it, the DRK plus the same signature from the capsule.
+    const after = await openLocalMcpState({
+      path,
+      keyring: {
+        drk: randomBytes(32),
+        drkId: "00".repeat(16),
+        legacyMasterSig: signature,
+      },
+    });
+    expect(
+      await after.connections.getById(created.connectionId),
+    ).not.toBeNull();
+  });
+
+  it("refuses to open without an owner key", async () => {
+    const directory = await tempDir();
+    await expect(
+      openLocalMcpState({ path: join(directory, "s.json"), keyring: {} }),
+    ).rejects.toThrow("MCP state needs an owner key");
   });
 
   it("close lands the writes already started and refuses later ones", async () => {
     const directory = await tempDir();
     const path = join(directory, "mcp-state.json");
     const masterKey = randomBytes(32);
-    const state = await openLocalMcpState({ path, masterKey });
+    const state = await openLocalMcpState({
+      path,
+      keyring: { drk: masterKey },
+    });
     const created = await createMcpConnection(
       { displayName: "Claude" },
       { store: state.connections, publicOrigin: "https://ps.example" },
@@ -104,7 +149,10 @@ describe("openLocalMcpState", () => {
       }),
     ).rejects.toThrow("MCP state is closed");
 
-    const reopened = await openLocalMcpState({ path, masterKey });
+    const reopened = await openLocalMcpState({
+      path,
+      keyring: { drk: masterKey },
+    });
     expect(
       (await reopened.connections.getById(created.connectionId))?.lastUsedAt,
     ).toBe("2026-01-01T00:00:00.000Z");
@@ -115,7 +163,10 @@ describe("openLocalMcpState", () => {
     const directory = await tempDir();
     const path = join(directory, "mcp-state.json");
 
-    const first = await openLocalMcpState({ path, masterKey: randomBytes(32) });
+    const first = await openLocalMcpState({
+      path,
+      keyring: { drk: randomBytes(32) },
+    });
     await createMcpConnection(
       { displayName: "Claude" },
       { store: first.connections, publicOrigin: "https://ps.example" },
@@ -124,7 +175,7 @@ describe("openLocalMcpState", () => {
     const warnings: unknown[] = [];
     const other = await openLocalMcpState({
       path,
-      masterKey: randomBytes(32),
+      keyring: { drk: randomBytes(32) },
       logger: { warn: (...args: unknown[]) => warnings.push(args) },
     });
     expect(await other.connections.list()).toEqual([]);
@@ -140,7 +191,10 @@ describe("openLocalMcpState", () => {
     const path = join(directory, "mcp-state.json");
     await mkdir(path);
 
-    const state = await openLocalMcpState({ path, masterKey: randomBytes(32) });
+    const state = await openLocalMcpState({
+      path,
+      keyring: { drk: randomBytes(32) },
+    });
 
     expect(await state.connections.list()).toEqual([]);
     const files = await readdir(directory);
@@ -154,13 +208,16 @@ describe("openLocalMcpState", () => {
     const original = "first damaged connection state";
     await writeFile(path, original);
     vi.spyOn(Date, "now").mockReturnValue(123456789);
-    const first = await openLocalMcpState({ path, masterKey: randomBytes(32) });
+    const first = await openLocalMcpState({
+      path,
+      keyring: { drk: randomBytes(32) },
+    });
     await first.close();
 
     await writeFile(path, "second damaged connection state");
     const second = await openLocalMcpState({
       path,
-      masterKey: randomBytes(32),
+      keyring: { drk: randomBytes(32) },
     });
     await second.close();
 
@@ -182,7 +239,10 @@ describe("openLocalMcpState", () => {
     await writeFile(path, original);
 
     const masterKey = randomBytes(32);
-    const recovered = await openLocalMcpState({ path, masterKey });
+    const recovered = await openLocalMcpState({
+      path,
+      keyring: { drk: masterKey },
+    });
     await createMcpConnection(
       { displayName: "Claude" },
       { store: recovered.connections, publicOrigin: "https://ps.example" },
@@ -203,7 +263,10 @@ describe("openLocalMcpState transient read errors", () => {
     const directory = await tempDir();
     const path = join(directory, "mcp-state.json");
     const masterKey = randomBytes(32);
-    const first = await openLocalMcpState({ path, masterKey });
+    const first = await openLocalMcpState({
+      path,
+      keyring: { drk: masterKey },
+    });
     const created = await createMcpConnection(
       { displayName: "Claude" },
       { store: first.connections, publicOrigin: "https://ps.example" },
@@ -216,7 +279,10 @@ describe("openLocalMcpState transient read errors", () => {
     transient.path = path;
     transient.failed = false;
 
-    const second = await openLocalMcpState({ path, masterKey });
+    const second = await openLocalMcpState({
+      path,
+      keyring: { drk: masterKey },
+    });
     expect(transient.failed).toBe(true);
     expect(
       (await second.connections.getById(created.connectionId))?.status,

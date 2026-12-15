@@ -193,6 +193,18 @@ function getErrorDetails(err: unknown): Record<string, unknown> | undefined {
   return undefined;
 }
 
+/**
+ * The SDK verifier's own lifetime-cap rejection carries the window it saw;
+ * callers that keep a distinct lifetime error code use this to recognise it.
+ * Returns the offending `exp - iat` in seconds, or undefined for any other
+ * error.
+ */
+export function sdkLifetimeRejectionSeconds(err: unknown): number | undefined {
+  if (!(err instanceof SdkExpiredTokenError)) return undefined;
+  const lifetimeSeconds = getErrorDetails(err)?.["lifetimeSeconds"];
+  return typeof lifetimeSeconds === "number" ? lifetimeSeconds : undefined;
+}
+
 export function mapSdkAuthError(err: unknown): ProtocolError | null {
   if (err instanceof SdkMissingAuthError) {
     return new MissingAuthError(getErrorDetails(err));
@@ -201,6 +213,13 @@ export function mapSdkAuthError(err: unknown): ProtocolError | null {
     return new InvalidSignatureError(getErrorDetails(err));
   }
   if (err instanceof SdkExpiredTokenError) {
+    // The SDK (4.x) bounds exp - iat itself and reports the window it saw;
+    // keep the server's distinct lifetime error so handshake routes can
+    // name the cap.
+    const lifetimeSeconds = sdkLifetimeRejectionSeconds(err);
+    if (lifetimeSeconds !== undefined) {
+      return new TokenLifetimeError(lifetimeSeconds);
+    }
     return new ExpiredTokenError(getErrorDetails(err));
   }
   return null;

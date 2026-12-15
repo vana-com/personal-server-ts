@@ -22,9 +22,10 @@ import { createServer } from "./bootstrap.js";
 import { createAccessReporter } from "./jobs/access-reporter.js";
 import { loadConfig } from "./config/index.js";
 import { listenHttpServer } from "./listen.js";
+import { readDrkEnv, type OwnerDrkInput } from "./drk/owner-keys.js";
 
+/** Plus the owner key: `VANA_DRK` with `OWNER_ADDRESS`, or `VANA_MASTER_KEY_SIGNATURE`. */
 const REQUIRED_ENV = [
-  "VANA_MASTER_KEY_SIGNATURE",
   "PS_ACCESS_TOKEN",
   "PS_SERVER_ADDRESS",
   "PS_SERVER_PUBLIC_KEY",
@@ -45,7 +46,10 @@ const CONTRACT_ENV = {
 } as const;
 
 export interface EnclaveEnv {
-  ownerSignature: Hex;
+  /** Delivery v1: the owner's master signature. */
+  ownerSignature?: Hex;
+  /** Delivery v2 (DRK Minimum spec 4.9): the DRK, the owner and the capsule. */
+  ownerDrk?: OwnerDrkInput;
   accessToken: string;
   serverAddress: Address;
   serverPublicKey: Hex;
@@ -63,16 +67,26 @@ export function readEnclaveEnv(env: NodeJS.ProcessEnv): EnclaveEnv {
     }
   }
 
-  const ownerSignature = env.VANA_MASTER_KEY_SIGNATURE as string;
+  if (!env.VANA_MASTER_KEY_SIGNATURE && !(env.VANA_DRK && env.OWNER_ADDRESS)) {
+    throw new Error(
+      "VANA_DRK with OWNER_ADDRESS, or VANA_MASTER_KEY_SIGNATURE, is required in enclave profile",
+    );
+  }
+
+  const ownerSignature = env.VANA_MASTER_KEY_SIGNATURE;
+  // A v2 delivery wins; the agent injects one version only.
+  const ownerDrk = env.VANA_DRK ? readDrkEnv(env) : undefined;
   const accessToken = env.PS_ACCESS_TOKEN as string;
   const serverAddress = env.PS_SERVER_ADDRESS as string;
   const serverPublicKey = env.PS_SERVER_PUBLIC_KEY as string;
   const agentUrl = env.ENCLAVE_AGENT_URL as string;
 
-  // Drop the master signature before config and application code can inspect env.
+  // Drop the owner secrets before config and application code can inspect env.
   delete env.VANA_MASTER_KEY_SIGNATURE;
+  delete env.VANA_DRK;
+  delete env.VANA_DRK_CAPSULE;
 
-  if (!isHex(ownerSignature)) {
+  if (!ownerDrk && !isHex(ownerSignature)) {
     throw new Error("VANA_MASTER_KEY_SIGNATURE must be hex encoded");
   }
   if (!isAddress(serverAddress)) {
@@ -84,7 +98,7 @@ export function readEnclaveEnv(env: NodeJS.ProcessEnv): EnclaveEnv {
   assertHttpUrl(agentUrl, "ENCLAVE_AGENT_URL");
 
   return {
-    ownerSignature,
+    ...(ownerDrk ? { ownerDrk } : { ownerSignature: ownerSignature as Hex }),
     accessToken,
     serverAddress,
     serverPublicKey,
@@ -153,7 +167,9 @@ export async function runEnclaveMain(): Promise<void> {
   const context = await createServer(config, {
     rootPath,
     hydrateScopes: readHydrateScopes(process.env.PS_HYDRATE_SCOPES),
-    ownerSignature: enclaveEnv.ownerSignature,
+    ...(enclaveEnv.ownerDrk
+      ? { ownerDrk: enclaveEnv.ownerDrk }
+      : { ownerSignature: enclaveEnv.ownerSignature }),
     ...(await createEnclaveAdditionsPorts(config, enclaveEnv)),
     serverAccount,
     profile: "enclave",
@@ -307,7 +323,9 @@ export async function createEnclaveAdditionsPorts(
     "additionsInventorySigner" | "additionsWriter" | "storageReadAuthorizer"
   >
 > {
-  const ownerAddress = await recoverOwnerAddress(env.ownerSignature);
+  const ownerAddress = env.ownerDrk
+    ? env.ownerDrk.ownerAddress
+    : await recoverOwnerAddress(env.ownerSignature!);
   const storageReadAuthorizer = createAgentStorageReadAuthorizer({
     env,
     ownerAddress,

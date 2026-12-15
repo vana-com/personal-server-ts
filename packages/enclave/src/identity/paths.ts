@@ -4,7 +4,8 @@
  *   userPsId = keccak256("vana.ps-enclave.v1" || chainId || ownerAddress)
  *
  *   users/{userPsId}/wallet/ethereum/secp256k1/v{epoch}   -> enclave wallet
- *   users/{userPsId}/secrets/master-signature/v{epoch}    -> sealing key
+ *   users/{userPsId}/secrets/master-signature/v{epoch}    -> sealing key (v1)
+ *   users/{userPsId}/secrets/drk/v{epoch}                 -> sealing key (v2)
  *
  * dstack scopes derivation to the CVM app_id, then the path, so the same
  * app_id on any node recovers the same keys. Wallet and sealing paths differ,
@@ -21,6 +22,16 @@ const USERS_PREFIX = "users";
 const EPOCH_PREFIX = "v";
 export const WALLET_PATH_PREFIX = "wallet/ethereum/secp256k1";
 export const SEALING_PATH_PREFIX = "secrets/master-signature";
+export const DRK_SEALING_PATH_PREFIX = "secrets/drk";
+
+/**
+ * Which owner secret a sealed envelope holds: 1 = the master signature
+ * (MasterSignatureDelivery), 2 = the DRK secret (DrkDelivery). It is the
+ * gateway's `envelopeVersion`, not the envelope's own `v`, which stays 1.
+ */
+export type SealedSecretVersion = 1 | 2;
+export const MASTER_SIGNATURE_SECRET_VERSION = 1;
+export const DRK_SECRET_VERSION = 2;
 
 // `purpose` labels the key in dstack's signature chain; distinct per use.
 export const WALLET_PURPOSE = "vana.ps-enclave.wallet.v1";
@@ -49,8 +60,17 @@ export function walletPath(id: UserPsId, epoch: number): string {
   return `${USERS_PREFIX}/${id}/${WALLET_PATH_PREFIX}/${epochSegment(epoch)}`;
 }
 
-export function sealingPath(id: UserPsId, epoch: number): string {
-  return `${USERS_PREFIX}/${id}/${SEALING_PATH_PREFIX}/${epochSegment(epoch)}`;
+export function sealingPath(
+  id: UserPsId,
+  epoch: number,
+  version: SealedSecretVersion = MASTER_SIGNATURE_SECRET_VERSION,
+): string {
+  const prefix =
+    version === DRK_SECRET_VERSION
+      ? DRK_SEALING_PATH_PREFIX
+      : SEALING_PATH_PREFIX;
+
+  return `${USERS_PREFIX}/${id}/${prefix}/${epochSegment(epoch)}`;
 }
 
 function epochSegment(epoch: number): string {

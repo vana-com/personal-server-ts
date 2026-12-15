@@ -1,5 +1,6 @@
 // A/B decision dry sample. The fixture is the publisher's actual encrypted
 // 198001-row, --runs 64 log, exported by first-load-bench.workload.ts.
+import { createOwnerKeyring } from "@opendatalabs/personal-server-ts-core/keys";
 import Database from "better-sqlite3";
 import {
   bootstrapSchema,
@@ -97,7 +98,7 @@ const indexes = await db.query<{ name: string; sql: string }>(
   "SELECT name,sql FROM sqlite_master WHERE type='index' AND tbl_name='records' AND name<>'records_key'",
 );
 const keys = createStreamSyncKeyPorts(
-  `0x${"ab".repeat(64)}1b`,
+  createOwnerKeyring({ legacySignature: `0x${"ab".repeat(64)}1b` }),
   nodeStreamCrypto,
 );
 const io = () =>

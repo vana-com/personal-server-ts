@@ -9,6 +9,8 @@ import {
 import { AdditionsBudget } from "@opendatalabs/personal-server-ts-core/additions";
 import {
   createDataFileEnvelope,
+  createKeyring,
+  deriveMasterKey,
   encryptWithPassword,
   deriveScopeKey,
   parseWeb3SignedHeader,
@@ -43,6 +45,7 @@ function setup(
       deletedAt: string | null;
       status: string;
     } | null,
+  keyring = createKeyring({ drk: new Uint8Array(32).fill(4) }),
 ) {
   vi.stubGlobal("indexedDB", new IDBFactory());
   const stateStore = createIndexedDbPsLiteStateStore({
@@ -80,7 +83,7 @@ function setup(
   const transport = createPsLiteAdditionsTransport({
     config,
     ownerAddress,
-    masterKey: new Uint8Array(32).fill(4),
+    keyring,
     stateStore,
     ownerSigner,
     storageAudience,
@@ -135,7 +138,7 @@ describe("bounded owner checkpoint transport", () => {
     const restarted = createPsLiteAdditionsTransport({
       config,
       ownerAddress,
-      masterKey: new Uint8Array(32).fill(4),
+      keyring: createKeyring({ drk: new Uint8Array(32).fill(4) }),
       stateStore,
       ownerSigner,
       fetch: networkFetch,
@@ -219,7 +222,7 @@ describe("bounded owner checkpoint transport", () => {
       const restarted = createPsLiteAdditionsTransport({
         config,
         ownerAddress,
-        masterKey: new Uint8Array(32).fill(4),
+        keyring: createKeyring({ drk: new Uint8Array(32).fill(4) }),
         stateStore,
         ownerSigner,
         fetch: networkFetch,
@@ -424,6 +427,63 @@ describe("bounded owner checkpoint transport", () => {
       ).toBe("https://storage.vana.org");
     },
   );
+
+  it("keeps a migrated owner's journal readable under the keyring's legacy signature", async () => {
+    // Spec 7: the journal key derives from the capsule signature when the
+    // keyring holds one, even beside a DRK, with the same label.
+    const signature = `0x${"1f".repeat(64)}1c` as const;
+    const fetcher = vi.fn<typeof fetch>();
+    const { transport, stateStore, config } = setup(
+      fetcher,
+      undefined,
+      undefined,
+      createKeyring({
+        drk: new Uint8Array(32).fill(4),
+        legacyMasterSig: signature,
+      }),
+    );
+    const network = `vana:${config.gateway.chainId}:${new URL(config.gateway.url).origin}`;
+    const binding = JSON.stringify([ownerAddress, network, prepared.scope]);
+    const key = await crypto.subtle.importKey(
+      "raw",
+      Uint8Array.from(
+        deriveScopeKey(
+          deriveMasterKey(signature),
+          "ps-lite.additions-journal.v1",
+        ),
+      ),
+      "AES-GCM",
+      false,
+      ["encrypt"],
+    );
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const ciphertext = await crypto.subtle.encrypt(
+      {
+        name: "AES-GCM",
+        iv,
+        additionalData: new TextEncoder().encode(binding),
+      },
+      key,
+      new TextEncoder().encode(
+        JSON.stringify({
+          ...prepared,
+          encrypted: Array.from(prepared.encrypted),
+        }),
+      ),
+    );
+    await stateStore.set(
+      `additions-publication-v1:${keccak256(stringToHex(binding))}`,
+      {
+        iv: Array.from(iv),
+        ciphertext: Array.from(new Uint8Array(ciphertext)),
+      },
+    );
+    expect(
+      await transport
+        .openSession()
+        .readPending(prepared.scope, new AdditionsBudget(8 * 1024 * 1024)),
+    ).toEqual(prepared);
+  });
 
   it("migrates an authenticated legacy numeric journal without changing its candidate", async () => {
     const fetcher = vi.fn<typeof fetch>(async () =>

@@ -196,7 +196,10 @@ function isClaimResponse(value: unknown): value is ClaimResponse {
     typeof value.identity.epoch === "number" &&
     typeof value.identity.enclaveAddress === "string" &&
     typeof value.identity.enclavePublicKey === "string" &&
-    isRecord(value.identity.sealedEnvelope)
+    isRecord(value.identity.sealedEnvelope) &&
+    (value.identity.sealedEnvelopeVersion === undefined ||
+      value.identity.sealedEnvelopeVersion === 1 ||
+      value.identity.sealedEnvelopeVersion === 2)
   );
 }
 

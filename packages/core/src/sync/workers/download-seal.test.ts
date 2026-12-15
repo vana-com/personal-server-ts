@@ -21,14 +21,10 @@ import type {
 
 vi.mock("@opendatalabs/vana-sdk/browser", async (importOriginal) => ({
   ...(await importOriginal()),
-  deriveScopeKey: vi.fn(),
   decryptWithPassword: vi.fn(),
 }));
 
-import {
-  decryptWithPassword,
-  deriveScopeKey,
-} from "@opendatalabs/vana-sdk/browser";
+import { decryptWithPassword } from "@opendatalabs/vana-sdk/browser";
 import {
   downloadAll,
   downloadScopes,
@@ -82,7 +78,8 @@ function build(
   listed: DataPointRecord[],
   cursorWrite = vi.fn().mockResolvedValue(undefined),
 ) {
-  const download = vi.fn().mockResolvedValue(new Uint8Array([1, 2, 3]));
+  // A fresh unframed OpenPGP-tagged buffer per read (legacy object).
+  const download = vi.fn(async () => new Uint8Array([0xc3, 2, 3]));
   const logger = {
     info: vi.fn(),
     error: vi.fn(),
@@ -110,7 +107,7 @@ function build(
       ),
     } as never,
     cursor: { read: vi.fn().mockResolvedValue(null), write: cursorWrite },
-    masterKey: new Uint8Array(65).fill(0xaa),
+    keyring: { legacyMasterSig: new Uint8Array(65).fill(0xaa) },
     serverOwner: OWNER,
     logger: logger as unknown as Logger,
   } as DownloadWorkerDeps;
@@ -119,9 +116,6 @@ function build(
 
 beforeEach(() => {
   vi.clearAllMocks();
-  (deriveScopeKey as ReturnType<typeof vi.fn>).mockReturnValue(
-    new Uint8Array(32).fill(0xbb),
-  );
   // Each blob decrypts to the envelope of the scope it was fetched for.
   let served = 0;
   (decryptWithPassword as ReturnType<typeof vi.fn>).mockImplementation(

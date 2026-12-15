@@ -6,7 +6,21 @@ import { createFakeDstackClient } from "../dstack/fake.js";
 import { deriveEnclaveIdentity } from "../identity/wallet.js";
 import { seal } from "../sealing/envelope.js";
 import { MASTER_KEY_MESSAGE } from "../agent/seal.js";
+import { drkId } from "@opendatalabs/vana-sdk/node";
 import { resolveMcpRollbackIdentity } from "./rollback.js";
+
+function drkSecret(ownerAddress: string): Uint8Array {
+  const drk = new Uint8Array(32).fill(3);
+  return new TextEncoder().encode(
+    JSON.stringify({
+      drk: `0x${"03".repeat(32)}`,
+      drkId: drkId(drk),
+      ownerAddress,
+      streamRoot: "drk",
+      capsule: { nonce: "a1".repeat(12), ct: "b2".repeat(81) },
+    }),
+  );
+}
 
 async function fixture(epoch = 2) {
   const account = privateKeyToAccount(`0x${"12".repeat(32)}`);
@@ -181,6 +195,45 @@ describe("MCP rollback identity hydration", () => {
       signature,
     );
     signature.fill(0);
+    await expect(resolveMcpRollbackIdentity(f.binding, f.deps)).rejects.toThrow(
+      "identity",
+    );
+  });
+
+  it("recovers a v2 identity whose sealed DRK secret names the bound owner", async () => {
+    const f = await fixture();
+    const v2 = {
+      ...f.identity,
+      sealedEnvelope: await seal(
+        f.deps.client,
+        f.identity.userPsId,
+        f.identity.epoch,
+        drkSecret(f.binding.owner.toLowerCase()),
+        2,
+      ),
+      sealedEnvelopeVersion: 2,
+    };
+    f.material.identity = v2;
+
+    await expect(
+      resolveMcpRollbackIdentity(f.binding, f.deps),
+    ).resolves.toEqual({ identity: v2, generation: 4 });
+  });
+
+  it("rejects a v2 sealed DRK secret for another owner", async () => {
+    const f = await fixture();
+    f.material.identity = {
+      ...f.identity,
+      sealedEnvelope: await seal(
+        f.deps.client,
+        f.identity.userPsId,
+        f.identity.epoch,
+        drkSecret(privateKeyToAccount(`0x${"34".repeat(32)}`).address),
+        2,
+      ),
+      sealedEnvelopeVersion: 2,
+    } as typeof f.identity;
+
     await expect(resolveMcpRollbackIdentity(f.binding, f.deps)).rejects.toThrow(
       "identity",
     );

@@ -13,14 +13,21 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { keccak256, stringToHex } from "viem";
+import { hexToBytes, keccak256, stringToHex } from "viem";
 import { z } from "zod";
 import {
   createDataFileEnvelope,
+  createKeyring,
   decryptWithPassword,
   deriveScopeKey,
+  encodeFrame,
   encryptWithPassword,
+  openObject,
+  scopeKeyFromDrk,
+  type Keyring,
 } from "@opendatalabs/vana-sdk/browser";
+import core from "../keys/__fixtures__/drk-v1.core.json";
+import { DrkWriterConfigError } from "../keys/owner-keyring.js";
 import {
   StoredBlobConflictError,
   type StorageAdapter,
@@ -398,7 +405,7 @@ async function fixture(options: { writeOnce?: boolean } = {}) {
       network: "chain:1:https://gateway.example",
       inventory,
       storageAdapter: storage(),
-      masterKey: MASTER_KEY,
+      keyring: { legacyMasterSig: MASTER_KEY },
       signer: {
         async signAddData() {
           return "0x1234";
@@ -731,6 +738,156 @@ describe("durable owner additions recovery", () => {
       total: 2,
       through: { [SOURCE]: "2" },
     });
+  });
+});
+
+describe("additions under a DRK keyring (blob-marker writer and reader rules)", () => {
+  const drk = hexToBytes(`0x${core.inputs.drk}`);
+  // The fixture's legacy key is 32 bytes, which createKeyring refuses as a
+  // signature; scopeKey only feeds it to HKDF, so a literal keyring is fine.
+  const migrated: Keyring = {
+    drk,
+    drkId: core.drkId.value,
+    legacyMasterSig: MASTER_KEY,
+  };
+
+  it("reads legacy sources and publishes its ledger framed under the active DRK", async () => {
+    const f = await fixture();
+    await f.source("1", T1, ["a"]);
+    const summary = await f
+      .actor({ keyring: migrated, drkActive: true })
+      .summarize(QUERY);
+    expect(summary).toMatchObject({ coverage: "complete", total: 1 });
+    const ledger = additionsLedgerScope(SOURCE);
+    const version = (await f.readRegistry())[ledger]!.head!.expectedVersion;
+    const stored = new Uint8Array(
+      await readFile(f.blobPath(`${ledger}/${version}`)),
+    );
+    expect(Buffer.from(stored.subarray(0, 24)).toString("hex")).toBe(
+      core.frames.openpgp.bytes,
+    );
+    const opened = openObject(migrated, ledger, stored);
+    expect(opened.kind).toBe("framed");
+    await decryptWithPassword(
+      opened.inner,
+      Buffer.from(opened.key!).toString("hex"),
+    );
+  });
+
+  /** A source version written by a DRK writer: frame || OpenPGP under the DRK scope key. */
+  async function framedSource(
+    f: Awaited<ReturnType<typeof fixture>>,
+    version: string,
+    collectedAt: string,
+    ids: string[],
+  ) {
+    const plaintext = new TextEncoder().encode(
+      JSON.stringify(
+        createDataFileEnvelope(SOURCE, collectedAt, {
+          conversations: ids.map((id) => ({ id })),
+        }),
+      ),
+    );
+    const password = Buffer.from(scopeKeyFromDrk(drk, SOURCE)).toString("hex");
+    const framed = encodeFrame(
+      { payloadKind: "openpgp", drkId: core.drkId.value },
+      await encryptWithPassword(plaintext, password),
+    );
+    await writeFile(f.blobPath(`${SOURCE}/${version}`), framed);
+    await f.setSlot(SOURCE, {
+      expectedVersion: version,
+      dataHash: keccak256(plaintext),
+      metadataHash: keccak256(
+        stringToHex(
+          JSON.stringify({
+            scope: SOURCE,
+            collectedAt,
+            sizeBytes: framed.byteLength,
+          }),
+        ),
+      ),
+      status: "confirmed",
+      addedAt: "2026-10-09T00:00:00.000Z",
+      isTombstone: false,
+    });
+  }
+
+  it("hands the bounded host decrypt the OpenPGP message without the frame", async () => {
+    const f = await fixture();
+    await framedSource(f, "1", T1, ["a"]);
+    // The fixture's bounded decrypt is plain decryptWithPassword over the
+    // bytes it is given: it opens only if the frame was stripped and the
+    // password is the DRK scope key.
+    const { service, events } = f.boundedActor({
+      options: { keyring: migrated },
+    });
+    expect(await service.summarize(QUERY)).toMatchObject({
+      coverage: "complete",
+      total: 1,
+    });
+    expect(events).toContain(`download:${f.blobPath(`${SOURCE}/1`)}`);
+  });
+
+  it("leaves a framed source whose DRK the keyring lacks retryable, not undecryptable, and completes once the DRK is held", async () => {
+    const f = await fixture();
+    await framedSource(f, "1", T1, ["a"]);
+    const codes: string[] = [];
+    const locked = await f
+      .actor({
+        keyring: { legacyMasterSig: MASTER_KEY },
+        onRecoveryDiagnostic: (event) => codes.push(event.code),
+      })
+      .summarize(QUERY);
+    expect(locked.coverage).toBe("partial");
+    expect(codes).not.toContain("decrypt_failed");
+    expect(await f.actor({ keyring: migrated }).summarize(QUERY)).toMatchObject(
+      { coverage: "complete", total: 1 },
+    );
+  });
+
+  it("leaves an unframed source retryable for a keyring without a capsule signature", async () => {
+    const f = await fixture();
+    await f.source("1", T1, ["a"]);
+    const codes: string[] = [];
+    const locked = await f
+      .actor({
+        keyring: createKeyring({ drk }),
+        drkActive: true,
+        onRecoveryDiagnostic: (event) => codes.push(event.code),
+      })
+      .summarize(QUERY);
+    expect(locked.coverage).toBe("partial");
+    expect(codes).not.toContain("decrypt_failed");
+  });
+
+  it("reads a live drkActive flag at each publish: the ledger is unframed before the flip and framed after", async () => {
+    const f = await fixture();
+    await f.source("1", T1, ["a"]);
+    let active = false;
+    const service = f.actor({ keyring: migrated, drkActive: () => active });
+    const ledger = additionsLedgerScope(SOURCE);
+    const storedHead = async () => {
+      const version = (await f.readRegistry())[ledger]!.head!.expectedVersion;
+      return new Uint8Array(await readFile(f.blobPath(`${ledger}/${version}`)));
+    };
+    await service.summarize(QUERY);
+    expect((await storedHead())[0]! & 0x80).toBe(0x80);
+    active = true;
+    await f.source("2", T2, ["a", "b"]);
+    expect(await service.summarize(QUERY)).toMatchObject({
+      coverage: "complete",
+      total: 2,
+    });
+    expect(
+      Buffer.from((await storedHead()).subarray(0, 24)).toString("hex"),
+    ).toBe(core.frames.openpgp.bytes);
+  });
+
+  it("refuses a DRK writer whose keyring holds no DRK at construction", async () => {
+    const f = await fixture();
+    expect(() =>
+      f.actor({ keyring: { legacyMasterSig: MASTER_KEY }, drkActive: true }),
+    ).toThrow(DrkWriterConfigError);
   });
 });
 
