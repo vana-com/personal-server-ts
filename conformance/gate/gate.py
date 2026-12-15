@@ -81,7 +81,7 @@ _FIXED = {
     'PSR': ('PDPP_GATE_PSR', os.path.dirname(os.path.dirname(GATE_DIR))),
     'PDPP': ('PDPP_GATE_PDPP', os.path.join(_HOME, 'code', 'pdpp')),
     # the suite's node_modules (a pnpm hardlink clone) and the tsx loader inside it: code that runs in the join and the admission
-    'DEPS': ('PDPP_GATE_DEPS', os.path.join(_HOME, '.local', 'state', 'pdpp-conformance', 'pagejoin-deps')),
+    'DEPS': ('PDPP_GATE_DEPS', os.path.join(_HOME, '.local', 'state', 'pdpp-conformance', 'pagejoin-deps-r7')),
 }
 START_WINDOW = 2 * 3600    # a shard starts within 2 h of its run's start minute (real runs: at most 25 min)
 FINISH_WINDOW = 6 * 3600   # and finishes within 6 h of it (real runs: at most 40 min)
