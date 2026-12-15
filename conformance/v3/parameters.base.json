@@ -197,63 +197,6 @@
       }
     }
   },
-  "pages": [
-    {
-      "task": "show",
-      "match": "{app}/pdpp/authorize*",
-      "commands": [
-        [
-          "wait",
-          "css",
-          "[data-testid=\"pdpp-consent-review\"]",
-          60
-        ]
-      ]
-    },
-    {
-      "task": "approve",
-      "match": "{app}/pdpp/authorize*",
-      "commands": [
-        [
-          "click",
-          "css",
-          "[data-testid=\"pdpp-approve\"]"
-        ]
-      ]
-    },
-    {
-      "task": "deny",
-      "match": "{app}/pdpp/authorize*",
-      "commands": [
-        [
-          "click",
-          "css",
-          "[data-testid=\"pdpp-deny\"]"
-        ]
-      ]
-    },
-    {
-      "task": "narrow",
-      "match": "{app}/pdpp/authorize*",
-      "commands": [
-        [
-          "click",
-          "css",
-          "[data-testid=\"pdpp-customize\"]"
-        ],
-        [
-          "click",
-          "css",
-          "input[type=checkbox][value='{decision.dropStream}']"
-        ],
-        [
-          "click",
-          "css",
-          "[data-testid=\"pdpp-approve\"]"
-        ]
-      ]
-    }
-  ],
   "timings": {
     "startSeconds": 600
   }

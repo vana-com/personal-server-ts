@@ -402,6 +402,26 @@
       "as": "owner"
     }
   },
+  "timings": {
+    "startSeconds": 600
+  },
+  "statements": {
+    "dir": "statements"
+  },
+  "hostedClients": {
+    "offer": {
+      "purposeCode": "https://pdpp.dev/purpose/personalization",
+      "stream": {
+        "name": "top_artists",
+        "fields": [
+          "id",
+          "name",
+          "genres",
+          "source_updated_at"
+        ]
+      }
+    }
+  },
   "pages": [
     {
       "task": "show",
@@ -410,8 +430,14 @@
         [
           "wait",
           "css",
-          "[data-testid=\"pdpp-consent-review\"]",
+          "[data-testid=\"pdpp-consent-review\"], [data-testid=\"pdpp-consent-fatal\"]",
           60
+        ],
+        [
+          "capture",
+          "eligibility",
+          "[data-testid=\"pdpp-consent-fatal\"]",
+          "text"
         ]
       ]
     },
@@ -455,24 +481,6 @@
           "click",
           "css",
           "[data-testid=\"pdpp-approve\"]"
-        ]
-      ]
-    },
-    {
-      "task": "show",
-      "match": "{app}/pdpp/authorize*",
-      "commands": [
-        [
-          "wait",
-          "css",
-          "[data-testid=\"pdpp-consent-review\"], [data-testid=\"pdpp-consent-fatal\"]",
-          60
-        ],
-        [
-          "capture",
-          "eligibility",
-          "[data-testid=\"pdpp-consent-fatal\"]",
-          "text"
         ]
       ]
     },
@@ -574,26 +582,6 @@
       ]
     }
   ],
-  "timings": {
-    "startSeconds": 600
-  },
-  "statements": {
-    "dir": "statements"
-  },
-  "hostedClients": {
-    "offer": {
-      "purposeCode": "https://pdpp.dev/purpose/personalization",
-      "stream": {
-        "name": "top_artists",
-        "fields": [
-          "id",
-          "name",
-          "genres",
-          "source_updated_at"
-        ]
-      }
-    }
-  },
   "passive": {
     "instanceIdPrefix": "conn_"
   },
