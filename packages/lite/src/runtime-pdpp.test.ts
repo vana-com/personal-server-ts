@@ -1129,7 +1129,11 @@ describe("PDPP Core on PS Lite", () => {
   async function approvedFor(
     lifetime: {
       defaultGrantLifetimeSeconds?: number | null;
-      recordReadRate?: { enabled?: boolean; burstRequests?: number; requestsPerSecond?: number };
+      recordReadRate?: {
+        enabled?: boolean;
+        burstRequests?: number;
+        requestsPerSecond?: number;
+      };
     } = {},
   ) {
     vi.stubGlobal("indexedDB", new IDBFactory());
@@ -1249,6 +1253,27 @@ describe("PDPP Core on PS Lite", () => {
       for (let attempt = 0; attempt < 4; attempt++) {
         expect((await readRecords(access)).status).toBe(200);
       }
+    });
+
+    it("records an app's read, and a refused one, in the owner's access feed", async () => {
+      const access = await approvedFor();
+      expect((await readRecords(access)).status).toBe(200);
+      const refused = await access.call("/v1/streams/nope/records", {
+        headers: auth(access.accessToken),
+      });
+      expect(refused.status).toBe(403);
+      const feed = await json(
+        signed(access.call, LOCAL, "/v1/access-logs"),
+      );
+      const rows = (feed.logs as Array<Record<string, unknown>>).map(
+        (row) => [row.action, row.scope, row.builder, row.outcome],
+      );
+      expect(rows).toEqual(
+        expect.arrayContaining([
+          ["read", "tracks", CLIENT, undefined],
+          ["read", "nope", CLIENT, "denied"],
+        ]),
+      );
     });
 
     it("uses the server's defaults when nothing is configured", () => {

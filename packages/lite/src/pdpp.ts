@@ -11,6 +11,7 @@ import {
 import { PdppError } from "@opendatalabs/personal-server-ts-core/errors/pdpp";
 import type { OwnedAccountStorageMode } from "@opendatalabs/personal-server-ts-core/api";
 import type { LocalSync } from "@opendatalabs/personal-server-ts-core/localdb";
+import type { AccessLogWriter } from "@opendatalabs/personal-server-ts-core/logging/access-log";
 import {
   AuthorizationSessionStore,
   declaredSourceId,
@@ -30,6 +31,7 @@ import {
   pdppIssuerIdentifier,
   pdppRecordsRoutes,
   pdppProtectedResourceMetadata,
+  pdppAccessLogFor,
   recordReadGrantLimiter,
   resolveRetainedSourceId,
   toStreamDeclarations,
@@ -127,6 +129,8 @@ type HostOptions = {
   accountStorageMode: OwnedAccountStorageMode;
   localSync?: () => Promise<LocalSync>;
   legacyRecordList?(request: Request, stream: string): Promise<Response>;
+  /** Where the owner's access feed is kept; app reads are recorded here. */
+  accessLogWriter?: AccessLogWriter;
   logger?: {
     info?(fields: object, message: string): void;
     warn?(fields: object, message: string): void;
@@ -571,6 +575,11 @@ export function createLitePdpp(options: LitePdppOptions, host: HostOptions) {
       "/v1",
       pdppRecordsRoutes({
         ...resourceOptions,
+        logger,
+        // An app's reads reach the owner's access feed, as on the server.
+        ...(host.accessLogWriter && {
+          accessLog: pdppAccessLogFor(host.accessLogWriter),
+        }),
         accountStorageMode: { owner: owner ?? "", read: () => "unswitched" },
         async grantRecordReader({ sourceId, stream, instanceIds }) {
           if (!host.localSync || host.accountStorageMode.read() !== "switched")
