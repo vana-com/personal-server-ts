@@ -293,8 +293,8 @@ export interface PageReview {
   readonly envelope: Json;
   /** The rendered page the owner sees, as HTML (scripts and styles removed). */
   readonly html: string;
-  /** A recovery review's text as the owner reads it, one entry per line; absent on any other page. */
-  readonly recoveryLines?: readonly string[] | undefined;
+  /** A recovery review's app name and access rows as the owner sees them; absent on any other page. */
+  readonly recoveryReading?: RecoveryPageReading | undefined;
   /**
    * What the browser asked for while it loaded this review, and the remote image the owner could see on it. Read from
    * the browser's own request events (a request the kit then refused still shows), not from the page's HTML.
@@ -738,15 +738,31 @@ function visibleHtmlInPage(): string {
   return `<!doctype html>${clone.outerHTML}`;
 }
 
-/** The text of a recovery review as the owner reads it, one entry per line; undefined when the page is not one. */
-function recoveryLinesInPage(): readonly string[] | undefined {
+/** What a recovery review shows the owner: the requesting app's name and, per access listed, the row's text and date. */
+export interface RecoveryPageReading {
+  /** The text of the element that names the requesting app. */
+  readonly requester: string;
+  /** One entry per access row: its visible text, and the machine-readable `datetime` of its date element ("" when none). */
+  readonly rows: readonly { readonly date: string; readonly text: string }[];
+}
+
+/**
+ * The marked elements of a recovery review as the owner sees them; undefined when the page is not one or does not mark
+ * the app's name. The page marks the app's name `pdpp-recovery-app-name` and each access `pdpp-recovery-row-<grant id>`,
+ * whose date is a `<time datetime>`.
+ */
+function recoveryReadingInPage(): RecoveryPageReading | undefined {
   const root = document.querySelector('[data-testid="pdpp-recovery"]');
-  return root
-    ? ((root as HTMLElement).innerText as string)
-        .split("\n")
-        .map((line: string) => line.trim())
-        .filter(Boolean)
-    : undefined;
+  const app = root?.querySelector('[data-testid="pdpp-recovery-app-name"]');
+  if (!(root && app)) {
+    return undefined;
+  }
+  const squash = (text: string): string => text.replace(/\s+/gu, " ").trim();
+  const rows = [...root.querySelectorAll('[data-testid^="pdpp-recovery-row-"]')].map((row: Element) => ({
+    date: row.querySelector("time")?.getAttribute("datetime") ?? "",
+    text: squash((row as HTMLElement).innerText as string),
+  }));
+  return { requester: squash((app as HTMLElement).innerText as string), rows };
 }
 
 /** The seeded wrong page: what the page said about held data and onward disclosure is removed after it rendered. */
@@ -1612,7 +1628,7 @@ export class OwnerPage {
     const observed = await page.evaluate(observeInPage, undefined);
     const render = await page.evaluate(renderInPage, undefined);
     const html = await page.evaluate(visibleHtmlInPage, undefined);
-    const recoveryLines = await page.evaluate(recoveryLinesInPage, undefined).catch(() => undefined);
+    const recoveryReading = await page.evaluate(recoveryReadingInPage, undefined).catch(() => undefined);
     // Let the page's own requests finish so the list covers the whole review; a request still open after the wait stays open.
     for (let wait = 0; wait < 12 && inFlight > 0; wait += 1) {
       // biome-ignore lint/performance/noAwaitInLoops: waiting for the page's own requests to settle
@@ -1830,7 +1846,7 @@ export class OwnerPage {
         },
         envelope,
         html,
-        ...(recoveryLines ? { recoveryLines } : {}),
+        ...(recoveryReading ? { recoveryReading } : {}),
         assets,
         observed,
         ...(previewStreams && previewReview ? { preview: { review: previewReview, streams: previewStreams, ...(previewHtml ? { html: previewHtml } : {}) } } : {}),
