@@ -11,6 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
+import { fsyncDirectorySync } from "./fsync.js";
 import type {
   IndexEntry,
   IndexListOptions,
@@ -160,12 +161,7 @@ export function createIndexManager(
   const historyUnknownPath = options?.historyUnknownPath;
   if (revisionJournalDir) {
     mkdirSync(revisionJournalDir, { recursive: true });
-    const parent = openSync(dirname(revisionJournalDir), "r");
-    try {
-      fsyncSync(parent);
-    } finally {
-      closeSync(parent);
-    }
+    fsyncDirectorySync(dirname(revisionJournalDir));
   }
 
   const journalPath = (scope: string): string =>
@@ -215,12 +211,7 @@ export function createIndexManager(
       closeSync(file);
     }
     renameSync(staged, path);
-    const dir = openSync(revisionJournalDir, "r");
-    try {
-      fsyncSync(dir);
-    } finally {
-      closeSync(dir);
-    }
+    fsyncDirectorySync(revisionJournalDir);
   };
   const reserveMarker = (path: string, content: string): void => {
     if (!revisionJournalDir) return;
@@ -234,12 +225,7 @@ export function createIndexManager(
       closeSync(file);
     }
     renameSync(staged, path);
-    const dir = openSync(revisionJournalDir, "r");
-    try {
-      fsyncSync(dir);
-    } finally {
-      closeSync(dir);
-    }
+    fsyncDirectorySync(revisionJournalDir);
   };
   const reserveClosedMarker = (scope: string): void => {
     if (revisionJournalDir) reserveMarker(closedMarkerPath(scope), "closed\n");
@@ -250,12 +236,7 @@ export function createIndexManager(
   const removeOpenMarker = (scope: string): void => {
     if (!revisionJournalDir || !markerExists(openMarkerPath(scope))) return;
     unlinkSync(openMarkerPath(scope));
-    const dir = openSync(revisionJournalDir, "r");
-    try {
-      fsyncSync(dir);
-    } finally {
-      closeSync(dir);
-    }
+    fsyncDirectorySync(revisionJournalDir);
   };
   const hasTrustedRevisionJournal = (scope: string): boolean =>
     !!revisionJournalDir &&

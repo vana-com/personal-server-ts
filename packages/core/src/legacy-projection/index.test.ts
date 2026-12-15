@@ -1987,6 +1987,38 @@ describe("projectPdppRecordsToLegacyPayload", () => {
       if (result.ok) validateAgainst(instagramPostsSchema, result.payload);
     });
 
+    it("orders number and text liker ordinals by value and refuses other text", () => {
+      const project = (ordinals: readonly unknown[]) =>
+        projectPdppRecordsToLegacyPayload(
+          "instagram.posts",
+          [
+            { stream: "posts", data: { id: "p1", like_count: 0 } },
+            ...ordinals.map((liker_ordinal) => ({
+              stream: "post_likes",
+              data: {
+                post_id: "p1",
+                user_id: `u${String(liker_ordinal)}`,
+                username: "ada",
+                liker_ordinal,
+              },
+            })),
+          ],
+          { fetchedStreams: ["posts", "post_likes"], profileKey: "meta" },
+        );
+
+      expect(project(["10", 2, "0"])).toMatchObject({
+        ok: true,
+        payload: {
+          posts: [{ who_liked: [{ id: "u0" }, { id: "u2" }, { id: "u10" }] }],
+        },
+      });
+      for (const invalid of ["01", "-1", "1.5", "", " 1", "1e3", -1, null])
+        expect(project([0, invalid])).toMatchObject({
+          ok: false,
+          error: { kind: "incomplete_scope" },
+        });
+    });
+
     it("retains a post whose media URL is unavailable", () => {
       const result = projectPdppRecordsToLegacyPayload(
         "instagram.posts",

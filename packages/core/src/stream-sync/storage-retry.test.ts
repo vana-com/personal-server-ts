@@ -108,9 +108,7 @@ describe("isTransientStorageError", () => {
 
   it("retries network failures, also behind a cause", () => {
     expect(
-      isTransientStorageError(
-        new Error("vana-storage public download network error"),
-      ),
+      isTransientStorageError(new Error("vana-storage download network error")),
     ).toBe(true);
     expect(
       isTransientStorageError(

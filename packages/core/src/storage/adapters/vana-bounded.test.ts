@@ -15,7 +15,7 @@ const stops: (() => Promise<void>)[] = [];
 afterEach(async () => {
   for (const stop of stops.splice(0)) await stop();
 });
-it("reads real encrypted HTTP blobs through the bounded Vana adapter and shares the scope budget", async () => {
+it("reads real encrypted HTTP blobs through the bounded Vana adapter, signed, and shares the scope budget", async () => {
   const plaintext = new TextEncoder().encode(
     JSON.stringify({ scope: "test.source", data: { items: [{ id: "a" }] } }),
   );
@@ -23,9 +23,28 @@ it("reads real encrypted HTTP blobs through the bounded Vana adapter and shares 
     plaintext,
     "local-throwaway-password",
   );
+  const server_ = privateKeyToAccount(`0x${"44".repeat(32)}`);
   const paths: string[] = [];
-  const server = createServer((request, response) => {
+  const proofs: { signer: string; lifetime: number }[] = [];
+  let origin = "";
+  const server = createServer(async (request, response) => {
     paths.push(request.url ?? "");
+    try {
+      const proof = await verifyWeb3Signed({
+        headerValue: request.headers.authorization,
+        expectedOrigin: origin,
+        expectedMethod: "GET",
+        expectedPath: request.url ?? "",
+      });
+      proofs.push({
+        signer: proof.signer,
+        lifetime: proof.payload.exp - proof.payload.iat,
+      });
+    } catch (error) {
+      response.statusCode = 401;
+      response.end(String(error));
+      return;
+    }
     response.end(ciphertext);
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -39,6 +58,7 @@ it("reads real encrypted HTTP blobs through the bounded Vana adapter and shares 
   const address = server.address();
   if (!address || typeof address === "string")
     throw new Error("Missing HTTP port");
+  origin = `http://127.0.0.1:${address.port}`;
   const config = ServerConfigSchema.parse({
     storage: {
       backend: "vana",
@@ -51,11 +71,10 @@ it("reads real encrypted HTTP blobs through the bounded Vana adapter and shares 
     config,
     serverOwner: owner,
     serverAccount: {
-      address: owner,
-      signMessage: async () => {
-        throw new Error("Public GET must not sign");
-      },
+      address: server_.address,
+      signMessage: (message) => server_.signMessage({ message }),
     },
+    serverAccountKind: "server-key",
   });
   if (!adapter.downloadBounded)
     throw new Error("Bounded read capability missing");
@@ -74,6 +93,10 @@ it("reads real encrypted HTTP blobs through the bounded Vana adapter and shares 
     `/v1/chains/14800/blobs/${owner}/test.source/1`,
     `/v1/chains/14800/blobs/${owner}/second.source/1`,
   ]);
+  expect(proofs).toEqual([
+    { signer: server_.address, lifetime: 300 },
+    { signer: server_.address, lifetime: 300 },
+  ]);
   await expect(
     adapter.downloadBounded(
       "http://other.invalid/blob",
@@ -86,21 +109,20 @@ it("authenticates preview upload/read/delete against an independent Storage audi
   const owner = privateKeyToAccount(`0x${"45".repeat(32)}`);
   const expected = new Uint8Array([1, 2, 3]);
   const methods: string[] = [];
+  const signers: string[] = [];
   const server = createServer(async (request, response) => {
     try {
       const chunks: Buffer[] = [];
       for await (const chunk of request) chunks.push(chunk);
       const body = Buffer.concat(chunks);
-      if (request.method !== "HEAD") {
-        const proof = await verifyWeb3Signed({
-          headerValue: request.headers.authorization!,
-          expectedOrigin: "https://storage.vana.org",
-          expectedMethod: request.method!,
-          expectedPath: request.url!,
-          bodyBytes: body,
-        });
-        expect(proof.signer.toLowerCase()).toBe(owner.address.toLowerCase());
-      }
+      const proof = await verifyWeb3Signed({
+        headerValue: request.headers.authorization!,
+        expectedOrigin: "https://storage.vana.org",
+        expectedMethod: request.method!,
+        expectedPath: request.url!,
+        bodyBytes: body,
+      });
+      signers.push(proof.signer);
       methods.push(request.method!);
       response.end(request.method === "GET" ? expected : undefined);
     } catch (error) {
@@ -130,6 +152,7 @@ it("authenticates preview upload/read/delete against an independent Storage audi
       signMessage: (message) => owner.signMessage({ message }),
     },
     audience: "https://storage.vana.org",
+    serverAccountKind: "server-key",
   });
   const url = await adapter.upload("vana.system.additions/1", expected);
   expect(new URL(url).origin).toBe(endpoint);
@@ -137,6 +160,7 @@ it("authenticates preview upload/read/delete against an independent Storage audi
   expect(await adapter.exists(url)).toBe(true);
   expect(await adapter.delete(url)).toBe(true);
   expect(methods).toEqual(["PUT", "GET", "HEAD", "DELETE"]);
+  expect(signers).toEqual(Array(4).fill(owner.address));
   await expect(adapter.delete("https://other.invalid/blob")).rejects.toThrow(
     /namespace/,
   );
@@ -182,11 +206,13 @@ it("reports a write-once storage refusal as StoredBlobConflictError on both uplo
       config,
       serverOwner: owner.address,
       serverAccount,
+      serverAccountKind: "owner-signer",
     }),
     createVanaSyncStorageAdapter({
       config,
       serverOwner: owner.address,
       serverAccount,
+      serverAccountKind: "owner-signer",
       audience: "https://storage.vana.org",
     }),
   ];

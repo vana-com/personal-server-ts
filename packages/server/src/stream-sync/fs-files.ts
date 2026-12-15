@@ -24,6 +24,7 @@ import {
 import { dirname, join, relative, resolve, sep } from "node:path";
 import type { FileHandle } from "node:fs/promises";
 import type { StreamSyncFiles } from "@opendatalabs/personal-server-ts-core/stream-sync";
+import { fsyncDirectory } from "../storage/fsync.js";
 
 const CHUNK_BYTES = 1024 * 1024;
 /** Suffix added by the atomic writer: process id and per-instance counter. */
@@ -32,21 +33,6 @@ const ATOMIC_WRITE_TEMP = /\.tmp-[0-9]+-[0-9]+$/;
 const MAX_OPEN = 64;
 /** Files fsynced at once by `sync`; the disk can merge their journal commits. */
 const SYNC_PARALLEL = 128;
-
-async function fsyncDir(dir: string): Promise<void> {
-  // On Windows, Node opens a directory for reading but fsync calls
-  // FlushFileBuffers, which needs write access, so it fails. A resolved write
-  // there guarantees the file contents are flushed, but not that the rename
-  // is durable, because Node's rename does not use MOVEFILE_WRITE_THROUGH.
-  // See #553.
-  if (process.platform === "win32") return;
-  const handle = await open(dir, "r");
-  try {
-    await handle.sync();
-  } finally {
-    await handle.close();
-  }
-}
 
 const IDLE_CLOSE_MS = 200;
 
@@ -229,7 +215,9 @@ export function createFsStreamSyncFiles(
         const cached = handles.get(full);
         if (cached) await cached.sync();
         else {
-          const handle = await open(full, "r");
+          // Open with write access ("r+") so Windows FlushFileBuffers does not
+          // reject the handle with EPERM after an idle handle was closed.
+          const handle = await open(full, "r+");
           try {
             await handle.sync();
           } finally {
@@ -247,7 +235,7 @@ export function createFsStreamSyncFiles(
     await Promise.all(
       Array.from({ length: Math.min(SYNC_PARALLEL, files.length) }, worker),
     );
-    for (const dir of folders) await fsyncDir(dir);
+    for (const dir of folders) await fsyncDirectory(dir);
     for (const full of files) dirty.delete(full);
     for (const [path, handle] of [...handles]) {
       if (!match(path)) continue;
@@ -279,7 +267,7 @@ export function createFsStreamSyncFiles(
         await rm(tmp, { force: true }).catch(() => undefined);
         throw error;
       }
-      await fsyncDir(dirname(full));
+      await fsyncDirectory(dirname(full));
     },
     async read(path) {
       await guardRoot();
