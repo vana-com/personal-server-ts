@@ -108,7 +108,7 @@ gate_node_perm() {
 # gate_git ARGS...: the git the gate resolved (GATE_GIT, an absolute path from gate.py), with no GIT_* variable of the caller, a fixed
 # PATH, no global or system configuration, no pager and no optional lock (a status does not refresh the index).
 gate_git() {
-  env -i PATH=/usr/bin:/bin LANG=C HOME=/ GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 "$GATE_GIT" --no-pager --no-optional-locks "$@"
+  env -i PATH=/usr/bin:/bin LANG=C HOME=/ GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_NO_REPLACE_OBJECTS=1 "$GATE_GIT" --no-pager --no-optional-locks "$@"
 }
 
 # gate_node_launch TIMEOUT NODE_ARGS...: the one node launch of the gate: from the empty working folder, with the environment and

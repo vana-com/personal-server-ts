@@ -118,6 +118,7 @@ os.environ.pop('PDPP_GATE_PSR', None)
 _spec = importlib.util.spec_from_file_location('gate_under_test', GATE)
 gate = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(gate)
+gate.ELF_ONLY = False   # the fixtures run script stubs as git and node; the R12-b cell turns the rule on
 
 S = 'a' * 40                      # suite ref: replaced in main() by the commit of the fixture suite repo
 PS, PS2 = 'b' * 40, 'd' * 40      # PS commit of this subject / another subject
@@ -2249,6 +2250,7 @@ try {
   let v: unknown;
   if (what === "inside") v = req(d + "/deps/probe/inside.cjs");
   else if (what === "stale") v = req(d + "/deps/probe/needs-stale.cjs");
+  else if (what === "bare") v = (await import("stale")).default;   // a bare name from a script of the gate folder: d/node_modules is above it
   else if (what === "read") v = readFileSync(d + "/sibling/secret.txt", "utf8");
   else v = (await import("node:child_process")).execSync("echo hi").toString().trim();
   console.log("PROBE LOADED " + String(v));
@@ -2295,6 +2297,7 @@ def round9_admit_cells():
     for label, probe, extra, want in (
             ('control: an ordinary load from inside the deps tree works', 'inside', {}, 'PROBE LOADED inside'),
             ('a stale node_modules in an ancestor of the deps tree is not loaded', 'stale', {}, 'PROBE REFUSED'),
+            ('R12-2: a package planted in a node_modules above the gate folder is not loaded by a bare import from a gate script', 'bare', {}, 'PROBE REFUSED'),
             ('a file outside the allow-list cannot be read', 'read', {}, 'PROBE REFUSED'),
             ('a child process cannot be started', 'child', {}, 'PROBE REFUSED'),
             ('the tally (ADMIT_SUMMARY) cannot start a child process either (round 10: it asks no gate.py child; the carry rule is answered by run.sh)', 'child', {'ADMIT_SUMMARY': '1'}, 'PROBE REFUSED')):
@@ -3318,6 +3321,102 @@ def round11_cells(kit, run, other):
             + round11_book_cells() + round11_carries_cells() + round11_admit_cells() + round11_env_cells())
 
 
+# ---- round 12 --------------------------------------------------------------------------------------------------------------
+
+def _signed_world_with(kit, run, other, arts):
+    """A right-column signed fixture whose pins (both shards), signed subject.json and assessments all carry ARTS."""
+    fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
+    for i in range(2):
+        wj(fx.f(PINSF, i), {'artifactSha256': list(arts), 'configSha256': CONF})
+        fx.edit(fx.f(ASSESS, i), lambda a: a.update(subjectPinDigest=gate.subject_sha256(subject(arts))))
+    sj = os.path.join(fx.p['SIGNED'], 'subject.json')
+    st = os.stat(sj)
+    wj(sj, subject(arts))
+    os.utime(sj, (st.st_atime, st.st_mtime))   # the signed files are older than the run
+    return fx
+
+
+def _try(fx):
+    try:
+        return 'signed' if gate.resolve(fx.run, p=fx.p)['mode'] == 'signed' else 'unsigned', ''
+    except gate.Refused as e:
+        return 'refused', str(e)
+
+
+def round12_cells(kit, run, other):
+    cells = []
+    got, why = _try(_signed_world_with(kit, run, other, PINS))
+    cells.append(('R12-1: control: two 64-hex artifact entries on both sides sign', 'round12', 'signed', got, why[:120]))
+    for label, arts in (('an empty artifact list on both sides', []), ('one entry', ['1' * 64]), ('three entries', ['1' * 64, '2' * 64, '3' * 64]),
+                        ('a non-hex entry', ['z' * 64, '2' * 64]), ('an entry of the wrong length', ['1' * 63, '2' * 64])):
+        got, why = _try(_signed_world_with(kit, run, other, arts))
+        cells.append((f'R12-1: signed mode refuses {label}', 'round12', 'refused', got, why[:140]))
+    a = gate.resolve(run, p=_signed_world_with(kit, run, other, PINS).p)
+    b = gate.resolve(run, p=_signed_world_with(kit, run, other, PINS2).p)
+    cells.append(('R12-1: a changed artifactSha256 changes the digest', 'round12', 'True', str(a['digest'] != b['digest']),
+                  'not red at the old head: the shard pins hash already moved it'))
+    # P2 d: NaN and Infinity are not JSON
+    for lit in ('NaN', 'Infinity', '-Infinity'):
+        try:
+            gate._parse(('{"note": %s}' % lit).encode(), 'x.json')
+            got = 'accepted'
+        except gate.Refused:
+            got = 'refused'
+        cells.append((f'R12-d: {lit} in a signed or pins file is refused (node refuses it too)', 'round12', 'refused', got, ''))
+    # P2 b: a script is no git or node
+    d = os.path.join(FX, 'r12bin')
+    rm(d)
+    wt(os.path.join(d, 'git'), '#!/bin/sh\necho git version 2.0\n')
+    os.chmod(os.path.join(d, 'git'), 0o755)
+    gate.ELF_ONLY = True
+    try:
+        gate.binary('git', {'PATH': d})
+        got = 'accepted'
+    except gate.Refused as e:
+        got = 'refused' if 'ELF' in str(e) else 'refused for another reason: ' + str(e)[:80]
+    finally:
+        gate.ELF_ONLY = False
+    cells.append(('R12-b: a shebang script found as git is refused (its interpreter would be unbound)', 'round12', 'refused', got, ''))
+    # P2 c: replace refs and grafts; replace objects off for every git the gate runs
+    cells.append(('R12-c: the gate\'s git environment turns replace objects off', 'round12', '1', gate.CLEAN_ENV.get('GIT_NO_REPLACE_OBJECTS', ''), ''))
+    cells.append(('R12-c: the wrappers\' git (gate_git) turns replace objects off', 'round12', 'True',
+                  str('GIT_NO_REPLACE_OBJECTS=1' in open(os.path.join(HERE, 'node-env.sh')).read()), ''))
+    for label, plant in (('a refs/replace entry', lambda r: sh('git', '-C', r, 'replace', 'HEAD', sh('git', '-C', r, 'rev-parse', 'HEAD').stdout.strip())),
+                         ('a .git/info/grafts file', lambda r: wt(os.path.join(r, '.git', 'info', 'grafts'), 'x\n'))):
+        r_ = os.path.join(FX, 'r12repo')
+        rm(r_)
+        wt(os.path.join(r_, 'conformance', 'gate', 'f'), 'x\n')
+        _git_init(r_)
+        if 'refs/replace' in label:
+            h = sh('git', '-C', r_, 'rev-parse', 'HEAD').stdout.strip()
+            c2 = sh('git', '-C', r_, '-c', 'user.name=f', '-c', 'user.email=f@i', 'commit-tree', '-m', 'other', f'{h}^{{tree}}').stdout.strip()
+            sh('git', '-C', r_, 'replace', h, c2)
+        else:
+            plant(r_)
+        try:
+            gate.gate_repo(os.path.join(r_, 'conformance', 'gate'))
+            got = 'accepted'
+        except gate.Refused as e:
+            got = 'refused' if 'grafts or refs/replace' in str(e) else 'refused for another reason: ' + str(e)[:80]
+        cells.append((f'R12-c: a gate checkout with {label} is refused', 'round12', 'refused', got, ''))
+    # P2 a: assessment.json is judged from the bytes hashed with the shard
+    fx = _signed_world_with(kit, run, other, PINS)
+    real, seen = gate._bytes, {}
+    def twice(path, root=None):
+        data = real(path, root)
+        if path.endswith('/run/assessment.json'):
+            if inspect.stack()[1].function == '_signed':   # the shard check read the true bytes and hashed them; the signed check is handed others
+                return data.replace(b'{', b'{"x": 1, ', 1)
+        return data
+    gate._bytes = twice
+    try:
+        got, why = _try(fx)
+    finally:
+        gate._bytes = real
+    cells.append(('R12-a: an assessment.json that changes between the shard check and the signed check refuses', 'round12', 'refused', got, why[:120]))
+    return cells
+
+
 def _launch_module():
     spec = importlib.util.spec_from_file_location('launch_table', os.path.join(HERE, 'launch_table.py'))
     m = importlib.util.module_from_spec(spec)
@@ -3369,7 +3468,7 @@ def main():
         cells += control_cells() + consumer_cells() + admit_run_cell() + static_rows_cells() + pagejoin_cells(kit)
         cells += round2_cells(kit, run, other) + page_cells(kit, run, other) + env_cells() + admit_gate_cells() + source_audit_cells()
         cells += anchor_cells() + carries_cells(kit) + real_heads_cell(kit, run, other)
-        cells += round9_cells(kit, run, other) + round9_probe_cells() + round9_admit_cells() + round10_cells(kit, run, other) + round11_cells(kit, run, other)
+        cells += round9_cells(kit, run, other) + round9_probe_cells() + round9_admit_cells() + round10_cells(kit, run, other) + round11_cells(kit, run, other) + round12_cells(kit, run, other)
     # Dot P2: the H3/H3b/NA rows are suite outcome tests, not signing-gate inputs; they are counted apart
     suite = suite_cells() if not only else []
     rm(os.path.join(FX, 'cell'))

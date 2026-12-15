@@ -119,7 +119,8 @@ SUITE_PATHS = ('packages/conformance-suite', 'packages/reference-contract', 'pac
 SLOT = 99
 # round 11: what a git the gate runs gets: no GIT_* from the caller (GIT_DIR, GIT_EXEC_PATH, GIT_CONFIG_*), a fixed PATH, and no global
 # or system configuration
-CLEAN_ENV = {'PATH': '/usr/bin:/bin', 'HOME': _HOME, 'LANG': 'C', 'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': '/dev/null', 'GIT_TERMINAL_PROMPT': '0'}
+CLEAN_ENV = {'PATH': '/usr/bin:/bin', 'HOME': _HOME, 'LANG': 'C', 'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': '/dev/null', 'GIT_TERMINAL_PROMPT': '0',
+             'GIT_NO_REPLACE_OBJECTS': '1'}   # round 12: refs/replace cannot change what a rev-parse or show answers
 
 
 class Refused(Exception):
@@ -227,11 +228,15 @@ def _no_duplicate_keys(pairs):
     return dict(pairs)
 
 
+def _no_constant(name):
+    raise ValueError(f'{name} is not JSON')
+
+
 def _parse(data, path):
     """JSON from bytes already read (round 11: a file is read once, and the bytes that are hashed are the bytes that are parsed). A
     key that appears twice refuses: json.loads would keep the last and drop the first without a word."""
     try:
-        return json.loads(data.decode(), object_pairs_hook=_no_duplicate_keys)
+        return json.loads(data.decode(), object_pairs_hook=_no_duplicate_keys, parse_constant=_no_constant)
     except (ValueError, RecursionError, UnicodeDecodeError):
         raise Refused(f'{path}: not JSON (or a key appears twice)')
 
@@ -511,6 +516,9 @@ def _version_of(path, *args):
     return r.stdout.strip() if r.returncode == 0 else None
 
 
+ELF_ONLY = True   # round 12: only the table sets it False (in its own process), to run script stubs as git or node
+
+
 def binary(name, env=None, pin=NODE_PIN):
     """node, git or python3 as the gate uses it: {path, version, sha256}, the real path found once on PATH (python3 is the
     interpreter running this file). Every launch of the gate uses this path, never the name; an answer carries all three. The file
@@ -522,6 +530,9 @@ def binary(name, env=None, pin=NODE_PIN):
     path = _which(name, path_env)
     if path is None:
         raise Refused(f'{name} is not on PATH: the gate needs it')
+    with open(path, 'rb') as f:
+        if ELF_ONLY and f.read(4) != b'\x7fELF':
+            raise Refused(f'{path} (the {name} on PATH) is not an ELF executable: a script has an interpreter the answer does not name')
     sha = _binary_sha(path)
     version = _version_of(path, '--version')
     if not version:
@@ -856,6 +867,8 @@ def gate_repo(root=None):
     top = os.path.realpath(top)
     if root != top and not _inside(root, top):
         raise Refused(f'{root} is not inside {top}')
+    if os.path.lexists(os.path.join(top, '.git', 'info', 'grafts')) or _git(root, 'for-each-ref', 'refs/replace'):
+        raise Refused(f'{top} has grafts or refs/replace entries: they can change what git says about the gate folder')
     return {'top': top, 'head': head}
 
 
@@ -1004,7 +1017,10 @@ def _signed(p, run, shards, head, start, signed_at):
             raise Refused(f'{sh["dir"]} wrote run/statements-void.txt: the run voided the signed statements')
     digests = set()
     for sh in shards:
-        a = _json(os.path.join(sh['dir'], 'run', 'assessment.json'), sh['dir'])
+        abytes = _bytes(os.path.join(sh['dir'], 'run', 'assessment.json'), sh['dir'])
+        if hashlib.sha256(abytes).hexdigest() != sh['files']['assessment']:
+            raise Refused(f'{sh["dir"]}/run/assessment.json changed while the gate read it (the bytes parsed are not the bytes hashed)')
+        a = _parse(abytes, sh['dir'] + '/run/assessment.json')
         v = a.get('subjectPinDigest') if isinstance(a, dict) else None
         if not (isinstance(v, str) and HEX64.fullmatch(v)):
             raise Refused(f'{sh["dir"]}/run/assessment.json has no 64-hex subjectPinDigest')
@@ -1062,6 +1078,8 @@ def _resolve(run, p):
     out.update(scriptsRepo=repo, deps=p['DEPS'], tsx=tsx, depsDigest=deps, depsBuiltFrom=built, scripts=scripts, interpreters=interp, pdpp=p['PDPP'], psr=p['PSR'], cache=p['CACHE'], v=p['V'])
     signed_at = _signed_at(p)
     if signed_at:
+        if out['artifactSha256'] is None:
+            raise Refused('a signed run binds exactly two 64-hex artifactSha256 entries (one subject pins file for all shards); these pins carry none, one, three or a non-hex entry')
         out.update(_signed(p, run, shards, head, start, signed_at), mode='signed')
     elif os.path.lexists(p['SIGNED']):
         # no switch, but signed material exists: not "unsigned" and not "signed". Nothing under it is opened.
@@ -1073,7 +1091,8 @@ def _resolve(run, p):
         'heads': [out['suite'], out['kit'], out['psCommit'], out['psTree']],
         'shards': [{'dir': s['dir'], 'carried': s['carried'], 'origin': s.get('origin'), **s['files']} for s in shards],
         'signedDir': out['signedDir'], 'signedMaterial': out['signedMaterial'], 'subjectPinDigest': out['subjectPinDigest'],
-        'caches': caches, 'deps': deps, 'scripts': out['scripts'], 'scriptsRepo': repo, 'interpreters': interp}).encode()).hexdigest()
+        'caches': caches, 'deps': deps, 'scripts': out['scripts'], 'scriptsRepo': repo, 'interpreters': interp,
+        'artifactSha256': out['artifactSha256'], 'began': out['began']}).encode()).hexdigest()
     # only a signed run that is no test run is the published result; an unsigned run is a rehearsal and no consumer counts it
     out['countable'] = out['mode'] == 'signed' and not out['testRun']
     return out

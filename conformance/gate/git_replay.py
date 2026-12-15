@@ -73,7 +73,7 @@ def main(repo, book, asked, git, commit):
         print('git_replay: too many questions, or one asked twice', file=sys.stderr)
         return 2
     want = qhash(questions)
-    env = {'PATH': '/usr/bin:/bin', 'LANG': 'C', 'HOME': '/', 'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': '/dev/null', 'GIT_TERMINAL_PROMPT': '0'}
+    env = {'PATH': '/usr/bin:/bin', 'LANG': 'C', 'HOME': '/', 'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': '/dev/null', 'GIT_TERMINAL_PROMPT': '0', 'GIT_NO_REPLACE_OBJECTS': '1'}
     base = [git, '--no-pager', '--no-optional-locks', '-C', repo]
     head = subprocess.run([*base, 'rev-parse', 'HEAD'], capture_output=True, text=True, timeout=60, env=env, cwd='/')
     if head.returncode != 0 or head.stdout.strip() != commit:
