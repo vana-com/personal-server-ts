@@ -57,7 +57,6 @@ import { vanaDisposableTarget } from "./vana-ps-disposable.ts";
 import { attachOtherOwnerServer } from "./vana-ps-colocated-owner.ts";
 import { vanaSecondOwnerServer } from "./vana-ps-second-owner.ts";
 import { vanaViewHooks } from "./vana-ps-views.ts";
-import { vanaW5IntroFixture } from "./vana-w5-intro.ts";
 import type { VanaIdentityClients } from "./vana-registry-identity.ts";
 
 const PLACEHOLDER = /^\$\{(?<name>[A-Z][A-Z0-9_]*)\}$/u;
@@ -378,18 +377,6 @@ export function createVanaTarget(configPath: string, env: NodeJS.ProcessEnv = pr
       setEligibility: () => (adapter as TargetAdapter).families?.authorization?.controls?.setEligibility,
     }),
     selectionCapabilitiesArePrivate,
-    separatedIntrospectionFixture: vanaW5IntroFixture(
-      {
-        baseUrl: config.baseUrl,
-        clientId: config.clientId,
-        ...(typeof otherClientId === "string" && otherClientId ? { otherClientId } : {}),
-        ownerBootstrapToken: config.ownerBootstrapToken,
-        purposeCode,
-        redirectUri: config.redirectUri,
-        sourceId: config.sourceId,
-      },
-      seedKit
-    ),
     absenceProbes: absence.rows,
     applicability,
     declarations: {

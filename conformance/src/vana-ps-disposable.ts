@@ -144,7 +144,7 @@ export const DISPOSABLE_OBSERVATION_CASES: ReadonlySet<string> = new Set([
   "8.L1957b/rs-cached-introspection-ages-out",
   // The co-located resource server resolves a bearer through its local equivalent (Core 1957, 2006), so the context a case
   // would have a cooperating AS change is changed in the stopped throwaway server's stored state instead: a token kind, a
-  // grant document of another writer (vana-ps-resources-b6.ts, `answer`). The lifetime case waits out a bearer's own exp.
+  // grant document of another writer. The lifetime case waits out a bearer's own exp.
   "S10-token-security-5/separated-delayed-answers-expire-before-use",
   "8.L2006b/rs-enforces-the-grant-context-from-the-answer",
   // The grant-context duties every resource server owes (8.3-12 to 8.3-15, 8.L2014b, 8.L2426a, RS-30a, RS-30b): a stored
@@ -160,7 +160,7 @@ export const DISPOSABLE_OBSERVATION_CASES: ReadonlySet<string> = new Set([
   "RS-22/separated-date-window-uses-introspected-constraint",
   "RS-22/separated-date-time-window-uses-introspected-constraint",
   // A stored 0.1.0 grant with no required_fields on any stream, the pre-lock shape: the persisted-state reader's refusal
-  // (Core 1477), made in the stopped throwaway server's store (vana-ps-resources-b6.ts, `floor-absent`).
+  // (Core 1477), made in the stopped throwaway server's store.
   "8.L2419a/co-located-reader-refuses-a-pre-lock-grant",
   "8.1-4/rs-enforces-activity-and-kind-from-the-answer",
   "RS-11/separated-grant-major-is-independent-of-request-contract",

@@ -50,7 +50,6 @@ import { vanaOpenFailureProbe } from "./vana-ps-failure-probes.ts";
 import { vanaLocalLifetime } from "./vana-ps-local-lifetime.ts";
 import { disposableAt } from "./vana-ps-operator-log.ts";
 import { wholeStoreAt } from "./vana-ps-whole-store.ts";
-import { vanaResourceIntrospection } from "./vana-ps-resources-b6.ts";
 import { vanaSubjectIdForGrant } from "./vana-ps-subject-binding.ts";
 import { type ClientFanInAnswer, captureFieldLookupOrder, captureFirstLookupOrder } from "./vana-ps-lookup-capture.ts";
 import { recordReplies } from "./vana-ps-lookup-observer.ts";
@@ -1421,16 +1420,6 @@ export function vanaResources(config: VanaResourcesConfig, http: Fetch = fetch):
       ? { submitDeclarationDocument: (document) => submitDeclarationDocumentTo({ baseUrl: base, operatorToken: config.operatorToken }, document) }
       : {}),
     ...(config.disposable ? { disconnectOwnerInstance } : {}),
-    introspection: vanaResourceIntrospection(
-      base,
-      config.clientId,
-      http,
-      async () => {
-        await freshOwner();
-        return owner;
-      },
-      disposableAt(base)
-    ),
     openRecordReads,
     openSyncHistory,
     // The sources the server serves, from the owner's source list (GET /pdpp/v1/owner/sources, read with the server's
