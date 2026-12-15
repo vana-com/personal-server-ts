@@ -25,7 +25,7 @@ pnpm version, and since round 10 the pnpm path and its sha256) and runs the gate
 must name the run's suite commit, so build one tree per suite commit the signed runs use (offline, about one second).
 
 How a built tree becomes the tree the gate judges (one step, and the gate shows it): the gate judges the folder `_FIXED['DEPS']` in `gate.py`, a constant of this
-folder (in this branch `~/.local/state/pdpp-conformance/pagejoin-deps-r7`, with its `DEPS_DIGEST`; an environment variable moves it only in test mode, and then the answer is a test run).
+folder (in this branch `~/.local/state/pdpp-conformance/pagejoin-deps-r8`, with its `DEPS_DIGEST`; an environment variable moves it only in test mode, and then the answer is a test run).
 Building a tree at another path changes nothing by itself. To make a built tree the judged one, change that one default to the tree's path **and `DEPS_DIGEST` to the digest the build printed** in one commit (this changes
 the hash of `gate.py` in every answer; the gate refuses a tree whose digest is not `DEPS_DIGEST`: a tree that is changed or rebuilt after the commit is refused), then check `python3 -I conformance/gate/gate.py RUN --heads`: its sixth field is the deps folder the gate will judge. The answer
 carries it as `deps`, with `depsBuiltFrom`. Until then the gate judges the old path; it cannot judge a tree other than the one it names.

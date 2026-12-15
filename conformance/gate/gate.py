@@ -82,13 +82,13 @@ _FIXED = {
     'PSR': ('PDPP_GATE_PSR', os.path.dirname(os.path.dirname(GATE_DIR))),
     'PDPP': ('PDPP_GATE_PDPP', os.path.join(_HOME, 'code', 'pdpp')),
     # the suite's node_modules (a pnpm hardlink clone) and the tsx loader inside it: code that runs in the join and the admission
-    'DEPS': ('PDPP_GATE_DEPS', os.path.join(_HOME, '.local', 'state', 'pdpp-conformance', 'pagejoin-deps-r7')),
+    'DEPS': ('PDPP_GATE_DEPS', os.path.join(_HOME, '.local', 'state', 'pdpp-conformance', 'pagejoin-deps-r8')),
 }
 # round 9 (P2-1): the digest of the deps tree above, as `gate.py --deps-digest SUITE` prints it, committed together with the path.
 # A tree that differs from it (a rebuild, a half-finished update, one changed file) refuses, so "named by its digest" is a
 # comparison. The tree is rebuilt only by build-deps-tree.sh, and the new digest goes into the commit that points at it. A test
 # run may name another expected digest (PDPP_GATE_DEPS_DIGEST) or none; such an answer is no countable result.
-DEPS_DIGEST = 'b981042845a9890d1ecf754422886b264fc8f51d401ef20362ba890cc6d1ec7d'
+DEPS_DIGEST = '9496978869c54685825006c91926a59bb5b2dac971d07ed654c3bd81aa220dad'
 # round 10 (P2-4): the node the deny-by-default experiment ran on (v26.14.0, GUARANTEE.md "Deny by default"). A node of another
 # major.minor is refused: its permission model and resolution rules are not what was tested. gate.py records path, version and
 # sha256 of node, python3 and git in the answer.
