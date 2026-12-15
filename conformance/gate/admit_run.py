@@ -1,7 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S python3 -I
 """admit_run.py RUN OUT: the suite's admissions check (admit_write.write) over one COMPLETE full run's own report, written to
 the absolute file OUT. Exit 0 only when the tally was written; a refusal or a failed check prints its reason and exits 1."""
 import os, sys, importlib.util
+sys.dont_write_bytecode = True   # nothing is written into the gate folder (a __pycache__ there would be a file no digest names)
 spec = importlib.util.spec_from_file_location('admit_write', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'admit_write.py'))
 a = importlib.util.module_from_spec(spec); spec.loader.exec_module(a)
 if len(sys.argv) != 3:

@@ -87,9 +87,25 @@ test("without the counted run's start and heads no control is admitted; the gate
   const f = fixture();
   assert.match(isolatedControls(f.shards, counted(), new Set([RULE]), f.tsv)[0]?.reason ?? "", /start and heads are not known/u);
   assert.equal(controlBound({}), undefined);
-  assert.equal(controlBound({ ADMIT_BEGAN: "1", ADMIT_SUITE_HEAD: "a", ADMIT_KIT_HEAD: "b", ADMIT_CARRY_WINDOW: "x", ADMIT_GATE: "/g.py" }), undefined);
-  const b = controlBound({ ADMIT_BEGAN: "100", ADMIT_SUITE_HEAD: "a", ADMIT_KIT_HEAD: "b", ADMIT_CARRY_WINDOW: "259200", ADMIT_GATE: "/nope/gate.py" });
-  assert.deepEqual([b?.began, b?.windowSeconds, b?.suite, b?.kit, b?.carries("suite", "x", "y")], [100, 259200, "a", "b", false]);
+  assert.equal(controlBound({ ADMIT_BEGAN: "1", ADMIT_SUITE_HEAD: "a", ADMIT_KIT_HEAD: "b", ADMIT_CARRY_WINDOW: "x", ADMIT_CARRIES: "/g.json" }), undefined);
+  // round 10: the carry answers come from a file run.sh wrote (this process starts no child); a file that does not name this run's heads, or is missing, gives no bound
+  const dir = mkdtempSync(join(tmpdir(), "controls-bound-"));
+  const [t, n] = ["1", "2"].map((x) => x.repeat(40));
+  const key = `kit ${t} ${n}`;
+  const write = (doc: unknown) => writeFileSync(join(dir, "carries.json"), JSON.stringify(doc));
+  const env = { ADMIT_BEGAN: "100", ADMIT_SUITE_HEAD: "a", ADMIT_KIT_HEAD: "b", ADMIT_CARRY_WINDOW: "259200", ADMIT_CARRIES: join(dir, "carries.json"), ADMIT_CARRY_NEEDS: join(dir, "needs.txt") };
+  assert.equal(controlBound(env), undefined, "no answers file: no bound");
+  write({ suite: "a", kit: "other", answers: {} });
+  assert.equal(controlBound(env), undefined, "an answers file for other heads: no bound");
+  write({ suite: "a", kit: "b", answers: { [key]: "yes" } });
+  assert.equal(controlBound(env), undefined, "an answer that is not a boolean: no bound");
+  write({ suite: "a", kit: "b", answers: { [key]: true, [`suite ${t} ${n}`]: false } });
+  const b = controlBound(env);
+  assert.deepEqual([b?.began, b?.windowSeconds, b?.suite, b?.kit], [100, 259200, "a", "b"]);
+  assert.deepEqual([b?.carries("kit", t, n), b?.carries("suite", t, n)], [true, false], "an answered question is the file's answer");
+  assert.equal(b?.carries("kit", n, t), false, "an unanswered question is false");
+  assert.equal(b?.carries("suite", "x", "y"), false, "a malformed question is false and is not listed");
+  assert.equal(readFileSync(join(dir, "needs.txt"), "utf8"), `kit ${n} ${t}\n`, "the unanswered, well-formed question is listed for run.sh to answer");
 });
 
 test("a control whose log and assessment name different suite heads is refused", () => {

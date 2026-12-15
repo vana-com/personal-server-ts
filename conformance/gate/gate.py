@@ -42,9 +42,8 @@ move the signed folder away first.
   stable (driver 06:29Z) lead/unstable-1212.tsv exists, its first line ("# noise floor ...") names this run's heads (the
          first 8 hex of the kit head, the suite ref and the PS commit, each as "kit X", "suite X", "PS X"), and it lists no
          rule (a data line other than the "rule" header). A missing file, or one written for other heads, refuses.
-  pins   every counted shard has the same run/subject-pins.json, and the kit's `subject-pins.mjs --same-subject` (kit cache
-         CACHE/kit-<head12>/.ok) exits 0 for it and SIGNED/subject.json. That cached script is not a link and its git
-         blob equals `git -C PSR rev-parse <kit head>:conformance/scripts/subject-pins.mjs`.
+  pins   every counted shard has the same run/subject-pins.json, and it names the same artifacts and configuration as
+         SIGNED/subject.json (same_subject, here in Python: round 10 removed the node launch of the kit's subject-pins.mjs).
 Caches: the kit cache (CACHE/kit-<head12>/conformance) and the suite cache (CACHE/suite-<ref12>) are checked by git tree
 hash against their commits (.ok aside), not by a marker file; their node_modules are exactly the links the page join makes,
 into the gate's deps tree (DEPS) or this run's suite cache. The deps tree and the tsx loader in it are named by the gate and
@@ -64,7 +63,7 @@ CLI: gate.py RUN            -> one JSON line on stdout, exit 0; refusal: reason 
      gate.py RUN --env      -> the same as shell assignments GATE_* (shlex-quoted; the shard list as JSON), exit 0; refusal exit 3.
      gate.py RUN --verify DIGEST        -> exit 0 only when the answer's digest is DIGEST now.
      gate.py --verify-cache KIND SHA    -> exit 0 only when the kit or suite cache of SHA matches its commit.
-     gate.py RUN --heads    -> the shard checks only (no statements read): "SUITE KIT PDPP PSR CACHE DEPS TEST" on stdout, for building caches.
+     gate.py RUN --heads    -> the shard checks only (no statements read): "SUITE KIT PDPP PSR CACHE DEPS TEST GIT" on stdout, for building caches (GIT: the git the gate resolved).
      gate.py --carries kit|suite THEN NOW -> exit 0 only when a result measured at THEN still counts at NOW under the carry rule.
      gate.py --deps-digest SUITE -> the deps digest of the gate's deps tree at that suite commit (one line), or the refusal; reads nothing else.
 """
@@ -90,6 +89,10 @@ _FIXED = {
 # comparison. The tree is rebuilt only by build-deps-tree.sh, and the new digest goes into the commit that points at it. A test
 # run may name another expected digest (PDPP_GATE_DEPS_DIGEST) or none; such an answer is no countable result.
 DEPS_DIGEST = 'b981042845a9890d1ecf754422886b264fc8f51d401ef20362ba890cc6d1ec7d'
+# round 10 (P2-4): the node the deny-by-default experiment ran on (v26.14.0, GUARANTEE.md "Deny by default"). A node of another
+# major.minor is refused: its permission model and resolution rules are not what was tested. gate.py records path, version and
+# sha256 of node, python3 and git in the answer.
+NODE_PIN = (26, 14)
 START_WINDOW = 2 * 3600    # a shard starts within 2 h of its run's start minute (real runs: at most 25 min)
 FINISH_WINDOW = 6 * 3600   # and finishes within 6 h of it (real runs: at most 40 min)
 SIGNED_AT_SLACK = 10       # seconds: a signed file may be written this long after the marker's second
@@ -115,7 +118,6 @@ OPTIONAL_SIGNED = ('revocations.json',)   # read by the join and the admission w
 SUITE_PATHS = ('packages/conformance-suite', 'packages/reference-contract', 'packages/list-envelope', 'package.json', 'pnpm-lock.yaml')
 SLOT = 99
 CLEAN_ENV = {'PATH': os.environ.get('PATH', '/usr/bin:/bin'), 'HOME': _HOME, 'LANG': 'C'}
-GATE_SCRIPTS = sorted(n for n in os.listdir(GATE_DIR) if (n.endswith(('.py', '.sh', '.mts')) and not n.startswith('test')) or n == 'package.json')
 
 
 class Refused(Exception):
@@ -466,12 +468,75 @@ def subject_sha256(subject):
     return hashlib.sha256(json.dumps(o, separators=(',', ':'), sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
-def _git(repo, *args):
+_BINARIES = {}
+
+
+def _which(name, path):
+    """The real path of the first executable file called NAME in the PATH folders (links followed), or None."""
+    for d in path.split(os.pathsep):
+        f = os.path.join(d or '.', name)
+        if os.path.isfile(f) and os.access(f, os.X_OK):
+            return os.path.realpath(f)
+    return None
+
+
+def _binary_sha(path):
+    st = os.stat(path)
+    key = (path, st.st_mtime_ns, st.st_size)
+    if key not in _BINARIES:
+        h = hashlib.sha256()
+        with open(path, 'rb') as f:
+            for chunk in iter(lambda: f.read(1 << 20), b''):
+                h.update(chunk)
+        _BINARIES[key] = h.hexdigest()
+    return _BINARIES[key]
+
+
+def _version_of(path, *args):
+    """What a binary says its version is, run once with an empty environment from / (nothing is loaded; --version only)."""
     try:
-        r = subprocess.run(['git', '-C', repo, *args], capture_output=True, text=True, timeout=60, env=CLEAN_ENV)
+        r = subprocess.run([path, *args], capture_output=True, text=True, timeout=30, cwd='/', env={})
     except (OSError, subprocess.TimeoutExpired):
         return None
     return r.stdout.strip() if r.returncode == 0 else None
+
+
+def binary(name, env=None, pin=NODE_PIN):
+    """node, git or python3 as the gate uses it: {path, version, sha256}, the real path found once on PATH (python3 is the
+    interpreter running this file). Every launch of the gate uses this path, never the name; an answer carries all three. A node
+    whose major.minor is not NODE_PIN (or that cannot say its version) is refused."""
+    path_env = (os.environ if env is None else env).get('PATH', '/usr/bin:/bin')
+    if name == 'python3':
+        path, version = os.path.realpath(sys.executable), '%d.%d.%d' % sys.version_info[:3]
+    else:
+        path = _which(name, path_env)
+        if path is None:
+            raise Refused(f'{name} is not on PATH: the gate needs it')
+        version = _version_of(path, '--version')
+        if not version:
+            raise Refused(f'{path} (the {name} on PATH) did not report a version')
+    if name == 'node':
+        m = re.fullmatch(r'v(\d+)\.(\d+)\.\d+', version)
+        if not m or (int(m.group(1)), int(m.group(2))) != tuple(pin):
+            raise Refused(f'{path} is node {version}, the gate was tested on {pin[0]}.{pin[1]}.x: another node is not what the permission model was shown to hold on')
+    return {'path': path, 'version': version, 'sha256': _binary_sha(path)}
+
+
+def interpreters(env=None, pin=NODE_PIN):
+    """The three binaries every launch of the gate uses, resolved once for an answer."""
+    return {n: binary(n, env, pin) for n in ('node', 'python3', 'git')}
+
+
+def _git(repo, *args):
+    try:
+        r = subprocess.run([_git_path(), '-C', repo, *args], capture_output=True, text=True, timeout=60, env=CLEAN_ENV, cwd='/')
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def _git_path():
+    return binary('git')['path']
 
 
 def _blob_oid(data):
@@ -606,14 +671,18 @@ BUILT_FROM = 'built-from.json'   # written by build-deps-tree.sh: the suite comm
 
 
 def _built_from(deps):
-    """built-from.json of the deps tree (a regular file inside it): {suite, lockfileBlob, lockfileSha256, pnpm}."""
+    """built-from.json of the deps tree (a regular file inside it): {suite, lockfileBlob, lockfileSha256, pnpm, npmrcBlob, pnpmPath,
+    pnpmSha256}. The last three are absent in the first trees (none); a tree built since round 10 records the pnpm binary it used."""
     b = _json(os.path.join(deps, BUILT_FROM), deps)
     ok = isinstance(b, dict) and HEX40.fullmatch(str(b.get('suite'))) and HEX40.fullmatch(str(b.get('lockfileBlob'))) \
         and HEX64.fullmatch(str(b.get('lockfileSha256'))) and isinstance(b.get('pnpm'), str) \
-        and (b.get('npmrcBlob') is None or HEX40.fullmatch(str(b.get('npmrcBlob'))))   # npmrcBlob: absent in the first trees = none
+        and (b.get('npmrcBlob') is None or HEX40.fullmatch(str(b.get('npmrcBlob')))) \
+        and (b.get('pnpmPath') is None or (isinstance(b['pnpmPath'], str) and os.path.isabs(b['pnpmPath']))) \
+        and (b.get('pnpmSha256') is None or HEX64.fullmatch(str(b.get('pnpmSha256')))) \
+        and ((b.get('pnpmPath') is None) == (b.get('pnpmSha256') is None))
     if not ok:
-        raise Refused(f'{os.path.join(deps, BUILT_FROM)}: not {{suite, lockfileBlob, lockfileSha256, pnpm, npmrcBlob}} (build the deps tree with build-deps-tree.sh)')
-    return {k: b.get(k) for k in ('suite', 'lockfileBlob', 'lockfileSha256', 'pnpm', 'npmrcBlob')}
+        raise Refused(f'{os.path.join(deps, BUILT_FROM)}: not {{suite, lockfileBlob, lockfileSha256, pnpm, npmrcBlob[, pnpmPath, pnpmSha256]}} (build the deps tree with build-deps-tree.sh)')
+    return {k: b.get(k) for k in ('suite', 'lockfileBlob', 'lockfileSha256', 'pnpm', 'npmrcBlob', 'pnpmPath', 'pnpmSha256')}
 
 
 def _tree(deps):
@@ -739,9 +808,64 @@ def deps_digest(p, suite):
     return hashlib.sha256(_canon(entries).encode()).hexdigest(), tsx, built
 
 
-def gate_scripts():
-    """The sha256 of every script of this folder (not the tests and notes): which version of the gate gave an answer."""
-    return {n: _sha(os.path.join(GATE_DIR, n)) for n in GATE_SCRIPTS}
+def _gate_folder_untracked(root):
+    """Files of the gate folder that git does not track (untracked or ignored, any depth): the folder is on every read list, so
+    a file here that a digest does not name could be loaded. None when git cannot say (not a checkout)."""
+    out = _git(root, 'status', '--porcelain', '--ignored', '--untracked-files=all', '--', '.')
+    if out is None:
+        return None
+    return [l[3:] for l in out.splitlines() if l[:2] in ('??', '!!')]
+
+
+_FOLDER_CHECKED = {}
+
+
+def gate_scripts(root=None):
+    """The sha256 of every file of this folder, at any depth (the whole folder tree, the tests and notes too: the folder is read
+    by the join and the admission, so every file in it is named). Refuses a file git does not track or ignores (and so no
+    __pycache__, node_modules or stray helper), a link, and anything that is not a file or folder. {relative path: sha256}."""
+    root = root or GATE_DIR
+    names = []
+    for dp, dn, fn in os.walk(root):
+        for n in sorted(dn) + sorted(fn):
+            names.append(os.path.join(dp, n))
+    sig = tuple((n, os.lstat(n).st_mtime_ns) for n in sorted(names))
+    if _FOLDER_CHECKED.get(root) != sig:
+        bad = _gate_folder_untracked(root)
+        if bad is None:
+            raise Refused(f'{root}: git cannot say which of its files are tracked (the gate folder must be a git checkout of the kit)')
+        if bad:
+            raise Refused(f'{root}: files git does not track ({", ".join(sorted(bad)[:5])}{", ..." if len(bad) > 5 else ""}): the folder is readable by the join and the admission, so everything in it must be a tracked file')
+        _FOLDER_CHECKED[root] = sig
+    out = {}
+    for n in sorted(names):
+        st = os.lstat(n)
+        rel = os.path.relpath(n, root)
+        if stat.S_ISDIR(st.st_mode):
+            continue
+        if not stat.S_ISREG(st.st_mode):
+            raise Refused(f'{n}: a link or special file in the gate folder')
+        out[rel] = _sha(n)
+    return out
+
+
+def read_list_folders(p, head):
+    """The folders (besides the gate folder, which holds its own package.json) the join, the admission and the static rows can read:
+    [(what, path)]. The server checkout is named by its place in the cache; static-rows-env.sh makes it."""
+    return [('the kit cache', os.path.join(p['CACHE'], 'kit-' + head['kit'][:12])), ('the suite cache', os.path.join(p['CACHE'], 'suite-' + head['suite'][:12])),
+            ('the deps tree', p['DEPS']), ('the server checkout', os.path.join(p['CACHE'], 'ps-' + head['product'][0][:12]))]
+
+
+def _no_package_json_above(path, what):
+    """Node takes `type`, `imports` and `exports` from the nearest package.json above a file, and that lookup is not checked by the
+    permission model: so none may sit in any folder above PATH (a folder on a read list) up to the root."""
+    d = os.path.dirname(os.path.realpath(path))
+    while True:
+        if os.path.lexists(os.path.join(d, 'package.json')):
+            raise Refused(f'{os.path.join(d, "package.json")} sits above {what} ({path}): node would take its package scope from it')
+        if os.path.dirname(d) == d:
+            return
+        d = os.path.dirname(d)
 
 
 def verify_cache(p, kind, sha, suite=None):
@@ -769,7 +893,22 @@ def verify_cache(p, kind, sha, suite=None):
     return hashlib.sha256(' '.join(out).encode()).hexdigest()
 
 
-def _signed(p, run, shards, head, node, start, signed_at):
+def same_subject(pins, subject):
+    """Whether a run's pins file and a subject file name the same artifacts and configuration: scripts/subject-pins.mjs
+    sameSubject (sorted artifactSha256 lists equal as lists, configSha256 equal), here in the standard library. Both artifact
+    lists must be lists of strings and both configSha256 strings; anything else is False (the script's answer on such input is a
+    crash or an accident: the table compares both on well-formed inputs and records the malformed ones as refusals)."""
+    if not (isinstance(pins, dict) and isinstance(subject, dict)):
+        return False
+    a, b = pins.get('artifactSha256'), subject.get('artifactSha256')
+    b = [] if b is None else b
+    if not (isinstance(a, list) and isinstance(b, list) and all(isinstance(x, str) for x in a + b)):
+        return False
+    c, d = pins.get('configSha256'), subject.get('configSha256')
+    return isinstance(c, str) and isinstance(d, str) and sorted(a) == sorted(b) and c == d
+
+
+def _signed(p, run, shards, head, start, signed_at):
     stable = _stable(p, head)
     s = p['SIGNED']
     _real_dir(s)
@@ -809,19 +948,17 @@ def _signed(p, run, shards, head, node, start, signed_at):
     want = subject_sha256(_json(os.path.join(s, 'subject.json'), s))
     if want != next(iter(digests)):
         raise Refused(f'subjectPinDigest {next(iter(digests))[:12]} is not the digest of {s}/subject.json ({(want or "none")[:12]})')
-    pins = {_pins_text(sh['dir'])[1]: _pins_text(sh['dir'])[0] for sh in shards}
+    pins = {}
+    for sh in shards:
+        path, text, obj = _pins_text(sh['dir'])
+        pins[text] = (path, obj)
     if len(pins) != 1:
         raise Refused(f'the shards record {len(pins)} different subject pins')
-    pins_path = next(iter(pins.values()))
-    script = os.path.join(p['CACHE'], 'kit-' + head['kit'][:12], 'conformance', 'scripts', 'subject-pins.mjs')
-    _real_file(script)
-    try:
-        r = subprocess.run([node, script, '--same-subject', pins_path, os.path.join(s, 'subject.json')],
-                           capture_output=True, text=True, cwd='/', timeout=120, env=CLEAN_ENV)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        raise Refused(f'subject-pins.mjs did not run: {e.__class__.__name__}')
-    if r.returncode != 0:
-        raise Refused(f'subject-pins.mjs --same-subject exit {r.returncode}: the signed subject is not this run\'s pins')
+    pins_path, pins_obj = next(iter(pins.values()))
+    # round 10 (P1-1): the same-subject test is a comparison of two JSON files and is made here, with no launch (scripts/subject-pins.mjs
+    # --same-subject made it before, in a node the permission model did not cover)
+    if not same_subject(pins_obj, _json(os.path.join(s, 'subject.json'), s)):
+        raise Refused('the signed subject is not this run\'s pins (artifactSha256 or configSha256 differ)')
     material = hashlib.sha256(b'\0'.join([raw[f] for f in SIGNED_FILES] + [raw.get(f, b'\0absent') for f in OPTIONAL_SIGNED]
                                           + [pub.encode(), signed_at.encode(), stable.encode()])).hexdigest()
     return {'signedDir': s, 'subjectPins': pins_path, 'subjectPinDigest': digests.pop(), 'signedMaterial': material}
@@ -831,7 +968,7 @@ def _canon(o):
     return json.dumps(o, sort_keys=True, separators=(',', ':'))
 
 
-def _resolve(run, p, node):
+def _resolve(run, p):
     shards, head, start = _counted(p, run)
     out = {'run': run, 'mode': 'unsigned', 'testRun': bool(p.get('TEST')), 'shards': [s['dir'] for s in shards],
            'suite': head['suite'], 'kit': head['kit'], 'psCommit': head['product'][0], 'psTree': head['product'][1],
@@ -840,14 +977,18 @@ def _resolve(run, p, node):
            'artifactSha256': _artifacts(shards), 'carried': [s['origin'] for s in shards if s.get('origin')],
            'began': _run_start(start, min(s['started'] for s in shards if not s['carried'])), 'carryWindow': CARRY_WINDOW}
     caches = [verify_cache(p, 'kit', head['kit'], head['suite']), verify_cache(p, 'suite', head['suite'])]
+    # round 10 (P2-3): no package.json above any folder a launch can read (node's package scope lookup is not permission-checked)
+    for what, path in read_list_folders(p, head):
+        _no_package_json_above(path, what)
+    interp = interpreters()
     deps, tsx, built = deps_digest(p, head['suite'])
     if p.get('DEPS_DIGEST') and deps != p['DEPS_DIGEST']:
         raise Refused(f'the deps tree {p["DEPS"]} has digest {deps[:12]}, the gate names {p["DEPS_DIGEST"][:12]}: it changed (or was rebuilt) after the gate named it; '
                       f'restore it, or rebuild it with build-deps-tree.sh and commit its new digest (gate.py --deps-digest {head["suite"]})')
-    out.update(deps=p['DEPS'], tsx=tsx, depsDigest=deps, depsBuiltFrom=built, scripts=gate_scripts(), pdpp=p['PDPP'], psr=p['PSR'], cache=p['CACHE'], v=p['V'])
+    out.update(deps=p['DEPS'], tsx=tsx, depsDigest=deps, depsBuiltFrom=built, scripts=gate_scripts(), interpreters=interp, pdpp=p['PDPP'], psr=p['PSR'], cache=p['CACHE'], v=p['V'])
     signed_at = _signed_at(p)
     if signed_at:
-        out.update(_signed(p, run, shards, head, node, start, signed_at), mode='signed')
+        out.update(_signed(p, run, shards, head, start, signed_at), mode='signed')
     elif os.path.lexists(p['SIGNED']):
         # no switch, but signed material exists: not "unsigned" and not "signed". Nothing under it is opened.
         raise Refused(f'{p["SIGNED_AT"]} is absent or blank while {p["SIGNED"]} exists: the mode is in doubt (move the signed folder away to run unsigned)')
@@ -858,7 +999,7 @@ def _resolve(run, p, node):
         'heads': [out['suite'], out['kit'], out['psCommit'], out['psTree']],
         'shards': [{'dir': s['dir'], 'carried': s['carried'], 'origin': s.get('origin'), **s['files']} for s in shards],
         'signedDir': out['signedDir'], 'signedMaterial': out['signedMaterial'], 'subjectPinDigest': out['subjectPinDigest'],
-        'caches': caches, 'deps': deps, 'scripts': out['scripts']}).encode()).hexdigest()
+        'caches': caches, 'deps': deps, 'scripts': out['scripts'], 'interpreters': interp}).encode()).hexdigest()
     # only a signed run that is no test run is the published result; an unsigned run is a rehearsal and no consumer counts it
     out['countable'] = out['mode'] == 'signed' and not out['testRun']
     return out
@@ -880,17 +1021,17 @@ def heads(run, p=None):
     def go():
         q = p or official()
         shards, head, _ = _counted(q, run)
-        return head['suite'], head['kit'], q['PDPP'], q['PSR'], q['CACHE'], q['DEPS'], '1' if q['TEST'] else '0'
+        return head['suite'], head['kit'], q['PDPP'], q['PSR'], q['CACHE'], q['DEPS'], '1' if q['TEST'] else '0', binary('git')['path']
     return _guard(go)
 
 
-def resolve(run, p=None, node='node'):
-    return _guard(lambda: _resolve(run, p or official(), node))
+def resolve(run, p=None):
+    return _guard(lambda: _resolve(run, p or official()))
 
 
-def verify(run, digest, p=None, node='node'):
+def verify(run, digest, p=None):
     """Re-judge the run now; Refused unless its answer still has this digest (nothing the answer covered has changed)."""
-    g = resolve(run, p, node)
+    g = resolve(run, p)
     if g['digest'] != digest:
         raise Refused(f'the gate answer for {run} changed since it was given ({digest[:12]} -> {g["digest"][:12]})')
     return g
@@ -955,6 +1096,7 @@ def main(argv):
                      ('PS_COMMIT', g['psCommit']), ('PS_TREE', g['psTree']), ('KIT_CONFORMANCE', g['kitConformance']),
                      ('SIGNED_DIR', g['signedDir'] or ''), ('SUBJECT_PINS', g['subjectPins'] or ''), ('DIGEST', g['digest']),
                      ('V', g['v']), ('CACHE', g['cache']), ('PDPP', g['pdpp']), ('PSR', g['psr']), ('DEPS', g['deps']), ('TSX', g['tsx']),
+                     ('NODE', g['interpreters']['node']['path']), ('GIT', g['interpreters']['git']['path']), ('PYTHON', g['interpreters']['python3']['path']),
                      ('BEGAN', str(int(g['began']))), ('CARRY_WINDOW', str(g['carryWindow'])),
                      ('COUNTABLE', '1' if g['countable'] else ''), ('TEST', '1' if g['testRun'] else '')):
             print(f'GATE_{k}={shlex.quote(v)}')

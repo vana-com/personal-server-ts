@@ -22,7 +22,7 @@
 //   7. (age and instrument, the carried one-hour pack's rule) the control run started within the carry window of the counted run's
 //      start, before or after it (the run id's stamp, bound by the log digest; a control is recorded after a run as often as before); and the suite and kit it ran at (the
 //      log's "Suite <40 hex>; Personal Server <40 hex>" line, and the assessment's suite.revision, which must agree) are the
-//      counted run's, or the carry rule says no frozen file changed between them (gate.py --carries).
+//      counted run's, or the carry rule says no frozen file changed between them (the answers file, gate.py --carries).
 // What cannot be bound: the control run writes no authenticated receipt, and neither the assessment nor the pins carry the
 // run id. Check 4b binds them to the run's Personal Server commit; two control runs of the same commit are told apart only
 // by the row's digests.
@@ -30,9 +30,8 @@
 // Rows: lead/isolated-controls.tsv, tab-separated
 //   rule<TAB>assessment path<TAB>run id<TAB>assessment sha256<TAB>remote.log sha256<TAB>subject-pins.json sha256
 // blank and # lines are skipped; a row without the three digests is refused ("unbound").
-import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstatSync, readFileSync } from "node:fs";
+import { appendFileSync, lstatSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
@@ -75,23 +74,43 @@ export interface ControlBound {
   readonly windowSeconds: number;
   readonly suite: string;
   readonly kit: string;
-  /** The suite's carry rule between two heads (gate.py --carries). */
+  /** The suite's carry rule between two heads, as gate.py answered it (the answers file; no child process is started here). */
   readonly carries: (kind: "suite" | "kit", then: string, now: string) => boolean;
 }
 
-/** What the gate handed over (ADMIT_BEGAN, ADMIT_SUITE_HEAD, ADMIT_KIT_HEAD, ADMIT_CARRY_WINDOW, ADMIT_GATE); undefined when any is missing. */
+/**
+ * What the gate handed over (ADMIT_BEGAN, ADMIT_SUITE_HEAD, ADMIT_KIT_HEAD, ADMIT_CARRY_WINDOW, ADMIT_CARRIES); undefined when any is
+ * missing. This process starts no child process (round 10): the carry rule (gate.py --carries) is answered outside it. ADMIT_CARRIES
+ * is a JSON file {suite, kit, answers: {"<kind> <then> <now>": boolean}}, written by run.sh; it must name this run's two heads. A
+ * question it does not answer is false, and is appended to ADMIT_CARRY_NEEDS, which run.sh answers before its next pass.
+ */
 export function controlBound(env: NodeJS.ProcessEnv = process.env): ControlBound | undefined {
-  const { ADMIT_BEGAN: began, ADMIT_SUITE_HEAD: suite, ADMIT_KIT_HEAD: kit, ADMIT_CARRY_WINDOW: window, ADMIT_GATE: gate } = env;
-  if (!(began && /^\d+$/u.test(began) && window && /^\d+$/u.test(window) && suite && kit && gate)) {
+  const { ADMIT_BEGAN: began, ADMIT_SUITE_HEAD: suite, ADMIT_KIT_HEAD: kit, ADMIT_CARRY_WINDOW: window, ADMIT_CARRIES: file, ADMIT_CARRY_NEEDS: needs } = env;
+  if (!(began && /^\d+$/u.test(began) && window && /^\d+$/u.test(window) && suite && kit && file)) {
+    return undefined;
+  }
+  let answers: Record<string, boolean> | undefined;
+  try {
+    const doc = JSON.parse(readFileSync(file, "utf8")) as { suite?: unknown; kit?: unknown; answers?: unknown };
+    const a = doc.answers;
+    if (doc.suite === suite && doc.kit === kit && typeof a === "object" && a !== null && !Array.isArray(a) && Object.values(a).every((v) => typeof v === "boolean")) {
+      answers = a as Record<string, boolean>;
+    }
+  } catch {
+    answers = undefined;
+  }
+  if (answers === undefined) {
     return undefined;
   }
   const carries = (kind: "suite" | "kit", then: string, now: string) => {
-    try {
-      execFileSync("python3", ["-I", gate, "--carries", kind, then, now], { env: { PATH: env.PATH ?? "/usr/bin:/bin", HOME: env.HOME ?? "" }, stdio: "ignore", timeout: 60_000 });
-      return true;
-    } catch {
-      return false;
+    const key = `${kind} ${then} ${now}`;
+    if (Object.hasOwn(answers, key)) {
+      return answers[key] === true;
     }
+    if (needs && /^(suite|kit) [0-9a-f]{40} [0-9a-f]{40}$/u.test(key)) {
+      appendFileSync(needs, `${key}\n`);
+    }
+    return false;
   };
   return { began: Number(began), windowSeconds: Number(window), suite, kit, carries };
 }
