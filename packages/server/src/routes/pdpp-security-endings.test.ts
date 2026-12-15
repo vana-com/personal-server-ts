@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
 import pino from "pino";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   GrantLifecycleService,
   PDPP_GRANT_VERSION,
@@ -347,7 +347,7 @@ describe("POST /pdpp/security-endings — audit log", () => {
         .update(OPERATOR)
         .digest("hex")
         .slice(0, 8),
-      source_ip: "203.0.113.9",
+      forwarded_for_claimed: "203.0.113.9, 10.0.0.1",
       user_agent: "ops-cli/1.2",
       reason: "key leaked",
       target: { client_id: "app-audit" },
@@ -409,7 +409,109 @@ describe("POST /pdpp/security-endings — audit log", () => {
       not_found: { count: number; ids: string[] };
     }>;
     expect(line!.target.grant_ids.count).toBe(150);
-    expect(line!.target.grant_ids.ids).toHaveLength(100);
+    expect(line!.target.grant_ids.ids).toHaveLength(20);
     expect(line!.not_found.count).toBe(150);
+  });
+
+  it("never trusts the forwarded header as the source, and cuts long header values", async () => {
+    const { lines, log } = capture();
+    issue("app-hdr");
+    await build(OPERATOR, log).request(
+      "/pdpp/security-endings",
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${OPERATOR}`,
+          "x-forwarded-for": "9.9.9.9".padEnd(5000, "x"),
+          "user-agent": "u".repeat(5000),
+        },
+        body: JSON.stringify({ client_id: "app-hdr", reason: "r" }),
+      },
+      // The connection's own address, as the node server supplies it.
+      { incoming: { socket: { remoteAddress: "198.51.100.7" } } },
+    );
+    const [line] = audits(lines) as Array<Record<string, string>>;
+    expect(line!.source_ip).toBe("198.51.100.7");
+    expect(line!.forwarded_for_claimed).toHaveLength(200);
+    expect(line!.user_agent).toHaveLength(200);
+  });
+
+  it("refuses ids that are too long or carry control characters", async () => {
+    const { lines, log } = capture();
+    for (const body of [
+      { client_id: "a".repeat(513), reason: "r" },
+      { client_id: "app\nINJECT", reason: "r" },
+      { grant_ids: ["ok", "g\u0000x"], reason: "r" },
+    ]) {
+      expect((await post(build(OPERATOR, log), body)).status).toBe(400);
+    }
+    expect(audits(lines).map((l) => l.outcome)).toEqual([
+      "invalid_request",
+      "invalid_request",
+      "invalid_request",
+    ]);
+    expect((await post(build(OPERATOR, log), {
+      client_id: "a".repeat(512),
+      reason: "r",
+    })).status).toBe(200);
+  });
+
+  it("records an ending that throws, with the error class and no message, then fails as before", async () => {
+    const { lines, log } = capture();
+    const app = new Hono();
+    app.route(
+      "/pdpp",
+      pdppSecurityEndingRoutes({
+        logger: log,
+        operatorToken: OPERATOR,
+        lifecycle: {
+          securityEnd: () => {
+            throw new RangeError("owner secret detail");
+          },
+        },
+      }),
+    );
+    const res = await post(app, { client_id: "app-x", reason: "key leaked" });
+    expect(res.status).toBe(500);
+    const [line] = audits(lines);
+    expect(line).toMatchObject({
+      outcome: "failed",
+      level: 50,
+      error_class: "RangeError",
+      reason: "key leaked",
+      target: { client_id: "app-x" },
+    });
+    expect(JSON.stringify(lines)).not.toContain("owner secret detail");
+  });
+
+  it("answers success when only the audit line fails after the ending committed, and says so on stderr", async () => {
+    const t = issue("app-logfail");
+    const failing = {
+      info: () => {
+        throw new Error("disk full");
+      },
+      warn: () => {},
+      error: () => {},
+    } as unknown as typeof logger;
+    const written: string[] = [];
+    const spy = vi
+      .spyOn(process.stderr, "write")
+      .mockImplementation((chunk: string | Uint8Array) => {
+        written.push(String(chunk));
+        return true;
+      });
+    try {
+      const res = await post(build(OPERATOR, failing), {
+        client_id: "app-logfail",
+        reason: "r",
+      });
+      expect(res.status).toBe(200);
+      expect((await res.json()).ended).toEqual([t.grantId]);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(written.join("")).toContain("audit line could not be written");
+    expect(written.join("")).not.toContain("disk full");
   });
 });
