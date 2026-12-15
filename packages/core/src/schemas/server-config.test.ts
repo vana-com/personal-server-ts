@@ -202,6 +202,33 @@ describe("PDPP registered client display", () => {
   });
 });
 
+describe("pdpp.defaultGrantLifetimeSeconds", () => {
+  it("defaults to 180 days", () => {
+    expect(ServerConfigSchema.parse({}).pdpp.defaultGrantLifetimeSeconds).toBe(
+      15_552_000,
+    );
+  });
+
+  it("accepts another positive integer, or null for no expiry", () => {
+    for (const value of [3, 86_400, null]) {
+      const config = ServerConfigSchema.parse({
+        pdpp: { defaultGrantLifetimeSeconds: value },
+      });
+      expect(config.pdpp.defaultGrantLifetimeSeconds).toBe(value);
+    }
+  });
+
+  it("rejects zero, negative, non-integer and overflow-sized values", () => {
+    for (const value of [0, -1, 1.5, Number.MAX_SAFE_INTEGER]) {
+      expect(() =>
+        ServerConfigSchema.parse({
+          pdpp: { defaultGrantLifetimeSeconds: value },
+        }),
+      ).toThrow();
+    }
+  });
+});
+
 describe("pdpp.clients[].grantLifetimeSeconds", () => {
   it("is unset by default, preserving no-expiry behavior", () => {
     const config = ServerConfigSchema.parse({
