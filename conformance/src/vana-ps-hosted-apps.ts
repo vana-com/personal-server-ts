@@ -12,12 +12,14 @@
 // host (vana-ps-doc-host.ts) and the server fetches them exactly as it does in production.
 //
 // What this module does not do: it does not give these apps a grant lifetime, and it does not mark them approved. A
-// case that needs either reads the server's real answer for an app without it, and that answer is the result.
+// case that needs either reads the server's real answer for an app without it, and that answer is the result. (Since the
+// product's `pdpp.defaultGrantLifetimeSeconds`, that answer for a grant lifetime is the default, 180 days.)
 // The one exception is the pair of dedicated expiry clients (`expiryFixture`, `lifecycle_expiry`): they stay registered
 // with a short lifetime, because a case whose subject is a grant's expiry cannot be made with an app that never has
 // one. Those cases say so in the report; they are not a statement about what a hosted app is given.
 // The same holds for the registered `CLIENT_ID` (kept, with its lifetime): it is offered to the cases whose subject is the
-// expiry the product assigns as the second configuration (`lifetimeClientId` in vana-ps-families.ts), and only they use it.
+// expiry the product assigns when the ordinary app shows none (`lifetimeClientId` in vana-ps-families.ts); with the
+// product's default lifetime the ordinary app shows one, so those cases no longer reach for it.
 
 import type { DocumentHost } from "./vana-ps-hosted-identity.ts";
 import { openSharedDocumentHostNow } from "./vana-ps-doc-host.ts";

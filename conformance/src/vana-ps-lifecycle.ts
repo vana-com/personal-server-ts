@@ -1071,8 +1071,8 @@ function fixtureFor(
       const streams: unknown[] = Array.isArray(grant.streams) ? grant.streams : [];
       const fields = object(streams.find((entry) => object(entry).name === stream.name)).fields;
       const inspection = object((await adapter.coLocatedIntrospect(issued.accessToken))?.json);
-      // An app identified by a client document (vana-ps-hosted-apps.ts) is given no grant lifetime, as in production, so
-      // its grant carries no `expires_at`: the product's own answer is that this grant has no end. That is observed
+      // An app with no registered lifetime and no default lifetime (`pdpp.defaultGrantLifetimeSeconds` null) has a grant
+      // with no `expires_at`: the product's own answer is that this grant has no end. That is observed
       // (the approved grant has no ending and the token still reports its own), so the grant's end is infinite. A
       // request that names a grant ending, and the expiry client, still need the product to answer one.
       const grantHasNoEnd = expires === undefined && !onExpiryClient && requestedExpiresAt === undefined;
