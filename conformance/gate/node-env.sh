@@ -82,7 +82,10 @@ gate_node_done() { [[ -z ${GATE_RUN_TMP:-} ]] || rm -rf -- "${GATE_RUN_TMP:?}"; 
 
 # gate_node_perm [READ...] [-- WRITE...]: NODE_PERM = node's permission model with an fs-read allow-list of this process's own
 # temp folder and the named READ paths (an empty one is skipped), and an fs-write allow-list of the temp folder and the named
-# WRITE paths (files). The caller names the deps tree, the gate folder and the other hashed folders it needs. Worker threads are
+# WRITE paths (files). The caller names the deps tree, the suite and kit folders, the shard and signed folders, and the gate's own FILES it
+# loads by name. Round 13: a read grant, GATE_CASE or GATE_RUN_TMP (or one of its folders) that is the gate folder (the folder of this file)
+# or a PARENT of it (real paths, compared in lower case too) is refused, so no node launch can read a node_modules above the gate
+# folder whatever a caller passes; a file inside the gate folder, named in full, is allowed. Worker threads are
 # on because tsx's transform runs in one (a worker inherits these limits; a probe in the table shows it). Child processes,
 # addons and WASI are never on: no gate launch passes the flags that allow them. Node splits a path at a comma and reads a
 # trailing * as a wildcard, and "/" would allow everything, so such a path is refused. tsx tests whether the working folder's file
@@ -99,6 +102,17 @@ gate_node_perm() {
   for p in "$GATE_RUN_TMP" "$@"; do
     [[ -z $p || $p == -- ]] && continue
     [[ $p == /* && $p != *,* && $p != *\** && $p != / ]] || { echo "node-env: REFUSED: not an allow-list entry: $p" >&2; return 1; }
+  done
+  local gf rp lp a
+  gf=$(realpath -m -- "$(dirname -- "${BASH_SOURCE[0]}")") || return 1
+  for a in "$GATE_CASE" "$GATE_RUN_TMP" "$GATE_RUN_TMP/home" "$GATE_RUN_TMP/tmp" "$GATE_RUN_TMP/cwd" "$GATE_RUN_TMP/ask" "$GATE_RUN_TMP/ans" "$@"; do
+    [[ -z $a || $a == -- ]] && continue
+    rp=$(realpath -m -- "$a") || return 1
+    for lp in "$rp|$gf" "${rp,,}|${gf,,}"; do
+      if [[ ${lp#*|}/ == "${lp%%|*}"/* || ${lp%%|*} == "${lp#*|}" || ${lp%%|*} == / ]]; then
+        echo "node-env: REFUSED: the read grant $a is the gate folder or a parent of it ($gf): a node_modules above the gate folder would be readable" >&2; NODE_PERM=(); return 66
+      fi
+    done
   done
   while [[ $# -gt 0 && $1 != -- ]]; do [[ -z $1 ]] || NODE_PERM+=("--allow-fs-read=$1"); shift; done
   [[ ${1:-} != -- ]] || shift

@@ -3417,6 +3417,44 @@ def round12_cells(kit, run, other):
     return cells
 
 
+# ---- round 13 --------------------------------------------------------------------------------------------------------------
+
+def _perm_rc(reads=(), case=None):
+    """gate_node_perm with READS (and GATE_CASE set to CASE after gate_node_env): its exit code and message."""
+    d = os.path.join(FX, 'r13perm')
+    rm(d)
+    wt(os.path.join(d, 't.json'), '{}\n')
+    rl = ' '.join(shlex.quote(r) for r in reads)
+    setcase = f'GATE_CASE={shlex.quote(case)}; ' if case else ''
+    cmd = (f'source {shlex.quote(os.path.join(HERE, "node-env.sh"))}; GATE_TARGET_JSON={shlex.quote(d)}/t.json; GATE_NODE=/usr/bin/true; gate_node_env || exit 91; '
+           f'{setcase}gate_node_perm {rl}; rc=$?; gate_node_done; exit $rc')
+    r = sh('bash', '-c', cmd, env=dict(os.environ, **BIN))
+    return r.returncode, r.stderr.strip()[-120:]
+
+
+def round13_cells():
+    cells = []
+    parent = os.path.dirname(HERE)
+    link = os.path.join(FX, 'r13link')
+    rm(link)
+    os.makedirs(FX, exist_ok=True)
+    os.symlink(parent, link)
+    upper = os.path.join(os.path.dirname(HERE), os.path.basename(HERE).upper())
+    for label, reads, case in (('a read grant that is the gate folder', [HERE], None), ('a read grant that is a parent of the gate folder', [parent], None),
+                               ('a read grant that is the user\'s home (a parent)', [os.path.expanduser('~')], None),
+                               ('GATE_CASE that is a parent of the gate folder', [], parent),
+                               ('a symlink to a parent of the gate folder', [link], None),
+                               ('the gate folder in an upper-cased spelling', [upper], None)):
+        rc, msg = _perm_rc(reads, case)
+        if 'upper-cased' in label and not os.path.exists(upper):
+            pass   # on a case-sensitive file system the spelling names nothing and is not the folder: the lower-case comparison still refuses it
+        cells.append((f'R13-1: gate_node_perm refuses {label} (66)', 'round13', '66', str(rc), msg))
+    for n in ('join-group-packs.mts', 'page-observations.mts', 'package.json', 'admit.mts', 'isolated-controls.mts'):
+        rc, msg = _perm_rc([os.path.join(HERE, n)])
+        cells.append((f'R13-1: a read grant naming the file {n} inside the gate folder is allowed', 'round13', '0', str(rc), msg))
+    return cells
+
+
 def _launch_module():
     spec = importlib.util.spec_from_file_location('launch_table', os.path.join(HERE, 'launch_table.py'))
     m = importlib.util.module_from_spec(spec)
@@ -3468,7 +3506,7 @@ def main():
         cells += control_cells() + consumer_cells() + admit_run_cell() + static_rows_cells() + pagejoin_cells(kit)
         cells += round2_cells(kit, run, other) + page_cells(kit, run, other) + env_cells() + admit_gate_cells() + source_audit_cells()
         cells += anchor_cells() + carries_cells(kit) + real_heads_cell(kit, run, other)
-        cells += round9_cells(kit, run, other) + round9_probe_cells() + round9_admit_cells() + round10_cells(kit, run, other) + round11_cells(kit, run, other) + round12_cells(kit, run, other)
+        cells += round9_cells(kit, run, other) + round9_probe_cells() + round9_admit_cells() + round10_cells(kit, run, other) + round11_cells(kit, run, other) + round12_cells(kit, run, other) + round13_cells()
     # Dot P2: the H3/H3b/NA rows are suite outcome tests, not signing-gate inputs; they are counted apart
     suite = suite_cells() if not only else []
     rm(os.path.join(FX, 'cell'))
