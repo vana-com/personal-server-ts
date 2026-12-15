@@ -29,7 +29,7 @@ const CONTROL_WAIT_MS = 2000;
 const SETTLE_MS = 500;
 const ANSWER_CHARS = 160;
 
-/** The app's pushed request to Account, as `vana-ps-public-entry.ts` sends it, with the pointer added as request parameters. */
+/** The app's pushed request to Account, as the suite sends it from `account-entry.parameters.json`, with the pointer added as request parameters. */
 export interface AccountPushCarrier {
   readonly accountOrigin: string;
   readonly clientId: string;

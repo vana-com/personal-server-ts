@@ -40,6 +40,7 @@ import {
   decidingRun,
   keepOwnerDecisionReply,
   recordProductExchange,
+  publicEntryFromKit,
   signedOutEntry,
   SELECTION_FIXTURE as FIXTURE,
   type OwnerDecisionReply,
@@ -70,7 +71,6 @@ import { vanaRecordStreamComplete } from "./vana-s-completion.ts";
 import { seedVanaSelectionFixture, vanaSelectionDeclaration, vanaSelectionTimeType } from "./vana-ps-selection.ts";
 import { vanaDeclarationBindings } from "./vana-ps-declare.ts";
 import { vanaEligibility } from "./vana-ps-eligibility.ts";
-import { vanaPublicEntry } from "./vana-ps-public-entry.ts";
 import { ownerSourceServing } from "./vana-fan-f34.ts";
 import { ownerHeadersFor, serverReviewLocation } from "./vana-w4-acc-b.ts";
 import { throughAccountCompletion } from "./vana-ps-account-completion.ts";
@@ -3000,6 +3000,49 @@ export function vanaSelectionFixture(
   };
 }
 
+/** `selectionFixture.publicEntry` for Account entry: the suite pushes the ordinary request and opens the entry itself, in each connection state. */
+function accountPublicEntry(
+  accountOrigin: string,
+  client: VanaFamilyConfig,
+  http: Fetch,
+  setEligibility: NonNullable<AuthorizationControls["setEligibility"]>
+): { publicEntry?: NonNullable<SelectionFixture["publicEntry"]> } {
+  const publicEntry = publicEntryFromKit({
+    eligibleInstances: async () => {
+      const bearer = await ownerBearer(client, http, FIXTURE.source);
+      const listed = await http(`${client.baseUrl}/pdpp/connections?source_id=${encodeURIComponent(FIXTURE.source)}`, {
+        headers: { authorization: `Bearer ${bearer}` },
+      });
+      const rows = (await listed.json().catch(() => undefined) as { connections?: unknown } | undefined)?.connections;
+      return (Array.isArray(rows) ? rows : []).flatMap((row: { connection_id?: unknown }) =>
+        typeof row?.connection_id === "string" ? [row.connection_id] : []
+      );
+    },
+    request: {
+      authorizationDetails: [
+        {
+          type: "https://pdpp.dev/data-access",
+          source: { id: FIXTURE.source },
+          purpose_code: client.purposeCode,
+          access_mode: "continuous",
+          streams: [{ name: FIXTURE.stream, fields: [FIXTURE.floor] }],
+        },
+      ],
+      authorizeUrl: `${accountOrigin}/pdpp/authorize`,
+      clientId: client.clientId,
+      redirectUri: client.redirectUri,
+    },
+    run: {
+      bases: { app: accountOrigin, as: client.baseUrl },
+      multiInstance: false,
+      parameters: JSON.parse(readFileSync(new URL("../account-entry.parameters.json", import.meta.url), "utf8")),
+      secrets: {},
+    },
+    setEligible: (eligible) => setEligibility(eligible ? "eligible" : "no-instance"),
+  });
+  return publicEntry ? { publicEntry } : {};
+}
+
 /**
  * The families this server can supply from the configuration it was booted with, and the one step
  * that must run before the cases: the resources family seeds its fixture through the server's own routes.
@@ -3173,16 +3216,8 @@ export function vanaFamiliesWithSetup(
           ...(publishing ? published.hooks : {}),
           ...(declarationRevision ? { declarationRevision } : {}),
           ...render?.selection,
-          ...(config.account
-            ? {
-                publicEntry: vanaPublicEntry(
-                  { ...clientConfig, accountOrigin: config.account.origin },
-                  http,
-                  eligibility.controls.setEligibility,
-                  (sourceId) => ownerBearer(clientConfig, http, sourceId)
-                ),
-              }
-            : {}),
+          // The suite makes and reads the signed-out entry in each state; the kit only says how the owner's connection is removed and put back.
+          ...(config.account ? accountPublicEntry(config.account.origin, clientConfig, http, eligibility.controls.setEligibility) : {}),
         })();
       const ordinary = await fixtureFor(config);
       const { lifetimeClientId } = config;
