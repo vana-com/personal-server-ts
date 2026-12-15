@@ -214,14 +214,30 @@ describe.each(backends)(
       expect((await request("client-a", LIST)).status).toBe(200);
     });
 
-    it("answers a HEAD blob read over budget with 429 and Retry-After, no body", async () => {
+    it("answers a HEAD blob request from metadata, spending nothing even over budget", async () => {
       const { request, readBlobBytes, blobPath } = setup();
       expect((await request("client-a", blobPath)).status).toBe(200);
-      const head = await request("client-a", blobPath, { method: "HEAD" });
-      expect(head.status).toBe(429);
-      expect(head.headers.get("Retry-After")).toBe("1");
-      expect(await head.text()).toBe("");
+      // The one read of the budget is spent; HEAD sends no bytes.
+      for (let i = 0; i < 3; i++) {
+        const head = await request("client-a", blobPath, { method: "HEAD" });
+        expect(head.status).toBe(200);
+        expect(await head.text()).toBe("");
+      }
       expect(readBlobBytes).toHaveBeenCalledTimes(1);
+      expect((await request("client-a", blobPath)).status).toBe(429);
+    });
+
+    it("does not spend a read on a range that cannot be satisfied", async () => {
+      const { request, blobPath } = setup();
+      // The blob is 3 bytes; the one read of the budget must survive 416s.
+      for (let i = 0; i < 3; i++) {
+        const refused = await request("client-a", blobPath, {
+          headers: { Range: "bytes=10-20" },
+        });
+        expect(refused.status).toBe(416);
+      }
+      expect((await request("client-a", blobPath)).status).toBe(200);
+      expect((await request("client-a", blobPath)).status).toBe(429);
     });
 
     describe("a read refused for another reason spends no budget", () => {
