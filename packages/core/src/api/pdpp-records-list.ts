@@ -38,7 +38,7 @@ import type {
 } from "../storage/pdpp-records/stream-declaration.js";
 import {
   rangeFilterBinding,
-  resolveOwnerRangeFilters,
+  resolveOwnerRangeFiltersForInstances,
   type OwnerRangePredicate,
 } from "./pdpp-owner-range-filter.js";
 import { parseRecordQuery, requestedCountGrade } from "./pdpp-record-query.js";
@@ -560,10 +560,15 @@ export async function listPdppRecords(
     : [];
   // spec-core §8: an owner range filter is served only for what the stream's
   // current serving metadata declares; anything else is a 400.
+  // Every owned instance in scope has to declare it (see the resolver).
   const ownerFilter = owner
-    ? resolveOwnerRangeFilters(
+    ? resolveOwnerRangeFiltersForInstances(
         requested.rangeFilters,
-        typeof declaration === "function" ? declaration() : declaration,
+        ownerInstanceIds.length > 0
+          ? ownerInstanceIds.map((instance) =>
+              ports.declarations.forInstance(instance, stream),
+            )
+          : [typeof declaration === "function" ? declaration() : declaration],
       )
     : undefined;
   if (!owner) ports.requireRegisteredConnections?.(instanceIds);

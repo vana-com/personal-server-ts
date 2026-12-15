@@ -449,12 +449,16 @@ export function createApp(deps: AppDeps): Hono {
         (entry) => [entry.version, entry.digest] as const,
       ),
     );
-    app.use(
-      "*",
-      pdppLookupTraceMiddleware(lookupTrace.recorder, (version) =>
-        contractDigests.get(version),
-      ),
+    // Only the PDPP resource routes record lookups, so only they are traced:
+    // the same patterns the PDPP-Version negotiation covers, under the mount
+    // point. A "*" here would also stamp the request id on every other route.
+    // Hono's `/x/*` also matches `/x`, so no pattern here repeats another.
+    const trace = pdppLookupTraceMiddleware(lookupTrace.recorder, (version) =>
+      contractDigests.get(version),
     );
+    for (const pattern of ["/v1/streams/*", "/v1/records/*", "/v1/blobs/*"]) {
+      app.use(pattern, trace);
+    }
     app.route("/pdpp", pdppLookupTraceRoutes(lookupTrace));
   }
   // One mode for every read and legacy write this server serves, derived

@@ -552,6 +552,12 @@ export class AuthorizationAttemptAlreadyApprovedError extends Error {
  * minutes, approval.ts), so an attempt past this age belongs to a session that can no longer be approved.
  */
 export const AUTHORIZATION_ATTEMPT_RETENTION_MS = 24 * 60 * 60 * 1000;
+/**
+ * The most attempts without a grant the store keeps. Age alone does not bound
+ * a flood of requests that never become grants inside one retention window, so
+ * a write also drops the oldest attempts beyond this many.
+ */
+export const MAX_UNBOUND_AUTHORIZATION_ATTEMPTS = 10_000;
 
 /** Internal Personal Server receipt. The instance ceiling is from ingress, never the client. */
 export interface AuthorizationAttemptLink {
@@ -1385,6 +1391,17 @@ export class PdppAuthStore {
            AND NOT EXISTS (SELECT 1 FROM pdpp_grants g WHERE g.attempt_id = authorization_attempts.attempt_id)`,
         )
         .run(cutoff);
+      this.db
+        .prepare(
+          `DELETE FROM authorization_attempts
+           WHERE NOT EXISTS (SELECT 1 FROM pdpp_grants g WHERE g.attempt_id = authorization_attempts.attempt_id)
+             AND rowid <= (
+               SELECT a.rowid FROM authorization_attempts a
+               WHERE NOT EXISTS (SELECT 1 FROM pdpp_grants g WHERE g.attempt_id = a.attempt_id)
+               ORDER BY a.rowid DESC LIMIT 1 OFFSET ?
+             )`,
+        )
+        .run(MAX_UNBOUND_AUTHORIZATION_ATTEMPTS);
     };
     if (this.db.inTransaction) write();
     else this.db.transaction(write)();

@@ -218,6 +218,32 @@ export function resolveOwnerRangeFilters(
     });
 }
 
+/**
+ * The same, for a read that spans several owned instances of one stream, each
+ * with its own declaration. spec-core §8: range filters "apply only to fields
+ * declared in `query.range_filters`" of the metadata that serves the records,
+ * and one instance's metadata cannot declare a field for another's records.
+ * So every instance in scope must accept every filter, else the read is
+ * refused with that instance's refusal.
+ *
+ * Accepting a value means parsing it as the field's kind in that instance, and
+ * no string is both a number, a `date` and a `date-time`; so the instances
+ * that all accept the filter agree on its kind, and one predicate decides the
+ * records of all of them.
+ */
+export function resolveOwnerRangeFiltersForInstances(
+  requested: readonly RangeFilterRequest[],
+  declarations: readonly (StreamDeclaration | undefined)[],
+): OwnerRangePredicate | undefined {
+  if (declarations.length === 0) {
+    return resolveOwnerRangeFilters(requested, undefined);
+  }
+  const predicates = declarations.map((declaration) =>
+    resolveOwnerRangeFilters(requested, declaration),
+  );
+  return predicates[0];
+}
+
 /** The order of two parsed times, as `compareTime` decides it. */
 function compareParsed(a: ParsedTime, b: ParsedTime): -1 | 0 | 1 {
   if (a.seconds !== b.seconds) return a.seconds < b.seconds ? -1 : 1;
