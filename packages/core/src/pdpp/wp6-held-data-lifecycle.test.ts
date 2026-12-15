@@ -1232,6 +1232,88 @@ describe("D2 — lifecycle authentication with an expired token", () => {
   });
 });
 
+describe("recovery review digest binds what the owner was shown", () => {
+  function openFor(grantIds: string[]): string {
+    const opened = lifecycle.openRecoverySession({
+      subjectId: OWNER,
+      clientId: CLIENT,
+      grantIds,
+      redirectUri: REDIRECT,
+    });
+    if (!opened.ok) throw new Error(opened.message);
+    return opened.session_id;
+  }
+
+  it("refuses the approval when a source display name changed after the review, and accepts it after a new review", () => {
+    const g1 = issued();
+    const sessionId = openFor([g1.grant.grant_id]);
+    let sourceName = "Music Library";
+    const lookup = () => sourceName;
+
+    const review = lifecycle.recoveryReview(sessionId, OWNER, lookup);
+    if (!review.ok) throw new Error();
+    expect(review.review.grants[0]!.source_display_name).toBe("Music Library");
+
+    sourceName = "Renamed Library";
+    expect(
+      lifecycle.approveRecovery({
+        sessionId,
+        subjectId: OWNER,
+        reviewDigest: review.review.review_digest,
+        sourceDisplayName: lookup,
+      }),
+    ).toEqual({ ok: false, code: "stale_review" });
+
+    const again = lifecycle.recoveryReview(sessionId, OWNER, lookup);
+    if (!again.ok) throw new Error();
+    expect(again.review.review_digest).not.toBe(review.review.review_digest);
+    expect(again.review.grants[0]!.source_display_name).toBe("Renamed Library");
+    expect(
+      lifecycle.approveRecovery({
+        sessionId,
+        subjectId: OWNER,
+        reviewDigest: again.review.review_digest,
+        sourceDisplayName: lookup,
+      }).ok,
+    ).toBe(true);
+  });
+
+  it("accepts the approval when the presentation is unchanged", () => {
+    const g1 = issued();
+    const sessionId = openFor([g1.grant.grant_id]);
+    const lookup = () => "Music Library";
+    const review = lifecycle.recoveryReview(sessionId, OWNER, lookup);
+    if (!review.ok) throw new Error();
+    expect(
+      lifecycle.approveRecovery({
+        sessionId,
+        subjectId: OWNER,
+        reviewDigest: review.review.review_digest,
+        sourceDisplayName: lookup,
+      }).ok,
+    ).toBe(true);
+  });
+
+  it("binds the name of a source that had none when the review was shown", () => {
+    const g1 = issued();
+    const sessionId = openFor([g1.grant.grant_id]);
+    let sourceName: string | undefined = undefined;
+    const lookup = () => sourceName;
+    const review = lifecycle.recoveryReview(sessionId, OWNER, lookup);
+    if (!review.ok) throw new Error();
+    expect(review.review.grants[0]).not.toHaveProperty("source_display_name");
+    sourceName = "Music Library";
+    expect(
+      lifecycle.approveRecovery({
+        sessionId,
+        subjectId: OWNER,
+        reviewDigest: review.review.review_digest,
+        sourceDisplayName: lookup,
+      }),
+    ).toEqual({ ok: false, code: "stale_review" });
+  });
+});
+
 describe("D3 / AS item 47 — recovery after lifecycle compromise", () => {
   it("disabled tokens get invalid_token; the recovery token authenticates queries and writes for approved grants only", () => {
     const g1 = issued();

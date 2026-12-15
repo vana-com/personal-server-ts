@@ -882,6 +882,8 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
       ...(deps.tokens.clock && { clock: deps.tokens.clock }),
     });
   const now = () => lifecycle.clock();
+  const sourceDisplayName = (sourceId: string) =>
+    deps.resolveDeclaration(sourceId)?.display?.name;
 
   // No PDPP-Version negotiation here: "It does not negotiate OAuth
   // authorization, token, revocation, introspection, or grant lifecycle
@@ -1505,7 +1507,14 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
         lifecycle.recoverySessionSubject(sessionId),
       );
       if (!owner.ok) return scopedOwnerFailureResponse(c, owner.failure);
-      const review = lifecycle.recoveryReview(sessionId, owner.subjectId);
+      // Core 1804: the review shows each grant's source. The id alone is not what an owner knows it by, so the
+      // source's declared name travels with it, from the same declaration the consent review's source name comes from.
+      // The name is part of what is shown, so the review digest covers it.
+      const review = lifecycle.recoveryReview(
+        sessionId,
+        owner.subjectId,
+        sourceDisplayName,
+      );
       if (!review.ok)
         return errorResponse(
           c,
@@ -1513,19 +1522,10 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
           "session_not_found",
           "authorization session not found",
         );
-      // Core 1804: the review shows each grant's source. The id alone is not what an owner knows it by, so the
-      // source's declared name travels with it, from the same declaration the consent review's source name comes from.
-      const named = {
-        ...review.review,
-        grants: review.review.grants.map((grant) => {
-          const name = deps.resolveDeclaration(grant.source_id)?.display?.name;
-          return name ? { ...grant, source_display_name: name } : grant;
-        }),
-      };
       return c.json(
         {
           session_id: sessionId,
-          recovery: named,
+          recovery: review.review,
           expires_at: review.expires_at,
         },
         200,
@@ -1670,6 +1670,7 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
           typeof recoveryBody?.review_digest === "string"
             ? recoveryBody.review_digest
             : "",
+        sourceDisplayName,
       });
       if (!approved.ok) {
         if (approved.code === "temporarily_unavailable")
