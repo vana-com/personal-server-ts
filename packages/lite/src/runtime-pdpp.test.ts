@@ -20,7 +20,9 @@ import { signOwnerMasterKey } from "@opendatalabs/personal-server-ts-core/keys";
 import { privateKeyToAccount } from "viem/accounts";
 import { openBetterSqlite3 } from "../../server/src/localdb/better-sqlite3-driver.js";
 import { testStampClock } from "../../core/src/test-utils/stamp-clock.js";
+import { DEFAULTS } from "../../core/src/schemas/server-config.js";
 import { createIndexedDbPsLiteRuntime } from "./browser-runtime.js";
+import { LITE_DEFAULT_GRANT_LIFETIME_SECONDS } from "./pdpp.js";
 import {
   createBearerTokenPsLiteAuth,
   createPsLiteRuntime,
@@ -1123,4 +1125,86 @@ describe("PDPP Core on PS Lite", () => {
       held_data: "erase",
     });
   }, 30_000);
+  describe("how long approved access lasts", () => {
+    const DAY_MS = 24 * 60 * 60 * 1000;
+    async function approvedFor(
+      lifetime: { defaultGrantLifetimeSeconds?: number | null } = {},
+    ) {
+      vi.stubGlobal("indexedDB", new IDBFactory());
+      const ownerSignature = await signOwnerMasterKey(
+        privateKeyToAccount(OWNER.privateKey),
+      );
+      const { runtime } = await createIndexedDbPsLiteRuntime({
+        dbName: "pdpp-grant-lifetime",
+        ownerAddress: OWNER.address,
+        ownerSignature,
+        active: true,
+        runtimeOrigin: LOCAL,
+        configDefaults: { sync: { enabled: false } },
+        pdpp: {
+          sources: SOURCES,
+          clients: [{ client_id: CLIENT, redirect_uris: [REDIRECT] }],
+          ...lifetime,
+        },
+      });
+      const call = direct(runtime);
+      const owner = await ownerToken(call, LOCAL);
+      const { session_id: session } = await json(authorize(call, owner), 201);
+      const fields = ["title"];
+      const query = new URLSearchParams(
+        fields.map((field) => ["field[tracks]", field]),
+      );
+      const { review } = await json(
+        call(`${AS}/authorize/${session}/review?${query}`, {
+          headers: auth(owner),
+        }),
+      );
+      const issued = await json(
+        post(
+          call,
+          `${AS}/authorize/${session}/approve`,
+          {
+            review_digest: review.review_digest,
+            owner_choices: { fields: { tracks: fields } },
+          },
+          owner,
+        ),
+      );
+      const code = new URL(issued.redirect_uri).searchParams.get("code")!;
+      const token = await json(redeem(call, code));
+      return {
+        review,
+        grant: token.authorization_details[0].grant,
+      };
+    }
+
+    it("ends approved access 180 days after approval by default, on the review and on the stored grant", async () => {
+      const before = Date.now();
+      const { review, grant } = await approvedFor();
+      const shown = Date.parse(review.data.expires_at);
+      expect(shown).toBeGreaterThanOrEqual(before + 180 * DAY_MS);
+      expect(shown).toBeLessThanOrEqual(Date.now() + 180 * DAY_MS);
+      expect(grant.expires_at).toBe(review.data.expires_at);
+    });
+
+    it("keeps lite's default equal to the server's default", () => {
+      expect(LITE_DEFAULT_GRANT_LIFETIME_SECONDS).toBe(
+        DEFAULTS.pdpp.defaultGrantLifetimeSeconds,
+      );
+    });
+
+    it("uses a configured lifetime, and no end date when the lifetime is null", async () => {
+      const before = Date.now();
+      const hour = await approvedFor({ defaultGrantLifetimeSeconds: 3600 });
+      expect(Date.parse(hour.grant.expires_at)).toBeGreaterThanOrEqual(
+        before + 3600_000,
+      );
+      expect(Date.parse(hour.grant.expires_at)).toBeLessThanOrEqual(
+        Date.now() + 3600_000,
+      );
+      const never = await approvedFor({ defaultGrantLifetimeSeconds: null });
+      expect(never.review.data.expires_at).toBeUndefined();
+      expect(never.grant.expires_at).toBeUndefined();
+    });
+  });
 });

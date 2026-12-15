@@ -72,7 +72,17 @@ export interface LitePdppOptions {
   publicOrigin?: string | (() => string);
   /** createIndexedDbPsLiteRuntime supplies per-owner IndexedDB by default. */
   persistence?: LitePdppPersistence;
+  /**
+   * How long access an owner approves lasts, in seconds from approval, for
+   * every app. Unset means 180 days, the same default as the server's
+   * `pdpp.defaultGrantLifetimeSeconds`; null means access never ends. Lite
+   * registers no per-app lifetime, so this is the only lifetime.
+   */
+  defaultGrantLifetimeSeconds?: number | null;
 }
+
+/** Same value as `DEFAULTS.pdpp.defaultGrantLifetimeSeconds` in the server config (pinned by a test). */
+export const LITE_DEFAULT_GRANT_LIFETIME_SECONDS = 180 * 24 * 60 * 60;
 
 export interface LitePdppReplaceInput {
   instanceId: string;
@@ -411,6 +421,17 @@ export function createLitePdpp(options: LitePdppOptions, host: HostOptions) {
         sessions,
         lifecycle,
         tokens,
+        // Approved access ends after the configured lifetime. The lifetime is
+        // deployment policy read from options, never from the request.
+        grantExpiryFor: () => {
+          const seconds =
+            options.defaultGrantLifetimeSeconds === undefined
+              ? LITE_DEFAULT_GRANT_LIFETIME_SECONDS
+              : options.defaultGrantLifetimeSeconds;
+          return seconds
+            ? new Date(host.now().getTime() + seconds * 1000).toISOString()
+            : undefined;
+        },
         ownerProof: [
           async (c, next) => {
             try {
