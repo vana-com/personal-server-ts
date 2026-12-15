@@ -17,7 +17,7 @@ usage: python3 test_gate_table.py --suite PDPP_WORKTREE [--gate PATH] [--tsv OUT
   are used. Prints one line per cell and "cells: P pass, F fail, N n/a"; exit 0 only when no cell fails or errors, and
   exit 2 when the harness itself cannot run (no tsx, no suite).
 """
-import calendar, importlib.util, io, json, os, re, shlex, shutil, subprocess, sys, tarfile, tempfile, time
+import calendar, hashlib, importlib.util, io, json, os, re, shlex, shutil, subprocess, sys, tarfile, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 COLS = ('right', 'absent', 'empty', 'wrong-subject', 'other-run', 'stale-rerun')
@@ -78,12 +78,21 @@ PINS = ['1' * 64, '2' * 64]
 PINS2 = ['3' * 64, '2' * 64]
 CONF = '4' * 64
 PUBKEY = 'FIXTURE-PUBLIC-KEY'
+WS_PACKAGE_JSON, WS_INDEX = '{"name": "ws", "version": "1.0.0"}\n', 'export const w = 1;\n'
 SUBJECT_PINS_MJS = '''import { readFileSync } from "node:fs";
 const [flag, a, b] = process.argv.slice(2);
 if (flag !== "--same-subject") process.exit(2);
 const [x, y] = [a, b].map((f) => JSON.parse(readFileSync(f, "utf8")));
 process.exit(JSON.stringify(x.artifactSha256) === JSON.stringify(y.artifactSha256) && x.configSha256 === y.configSha256 ? 0 : 1);
 '''
+
+
+def write_built_from(deps, **over):
+    """built-from.json as build-deps-tree.sh writes it: the fixture suite commit, the blob and sha256 of its pnpm-lock.yaml, pnpm."""
+    blob = sh('git', '-C', os.path.join(FX, 'pdpprepo'), 'rev-parse', f'{S}:pnpm-lock.yaml').stdout.strip()
+    b = {'suite': S, 'lockfileBlob': blob, 'lockfileSha256': hashlib.sha256(b'lockfileVersion: 9\n').hexdigest(), 'pnpm': '12.6.0'}
+    b.update(over)
+    wj(os.path.join(deps, 'built-from.json'), b)
 
 
 def sh(*cmd, cwd=None, env=None):
@@ -149,6 +158,7 @@ class Fx:
             os.makedirs(self.p[k])
         self.p['DEPS'] = os.path.join(root, 'deps')
         build_deps(self.p['DEPS'])
+        write_built_from(self.p['DEPS'])
         # the signed side is copied from a template written a minute before the run started (copy2 keeps its mtime)
         shutil.copytree(os.path.join(FX, 'signed-template'), self.p['SIGNED'], copy_function=shutil.copy2)
         # the caches are what the pagejoin builds: a git archive of the commit (+ the .ok marker and a node_modules link, both ignored)
@@ -344,6 +354,8 @@ def build_suite_repo():
     repo = os.path.join(FX, 'pdpprepo')
     for rel, text in (('packages/conformance-suite/src/a.ts', 'export const a = 1;\n'), ('packages/reference-contract/b.ts', 'export const b = 2;\n'),
                       ('packages/list-envelope/c.ts', 'export const c = 3;\n'), ('package.json', '{}\n'), ('pnpm-lock.yaml', 'lockfileVersion: 9\n'),
+                      # a workspace package of the suite (the fixture deps tree's DEPS/packages/ws is a copy of it: _workspace_pkg)
+                      ('packages/ws/package.json', WS_PACKAGE_JSON), ('packages/ws/index.ts', WS_INDEX),
                       ('packages/conformance-suite/src/lib/h.ts', ''.join(f'export const h{i} = {i};\n' for i in range(20)))):   # moved into harness/ by the rename cell
         wt(os.path.join(repo, rel), text)
     g = ['git', '-C', repo, '-c', 'user.name=fixture', '-c', 'user.email=fixture@invalid', '-c', 'commit.gpgsign=false']
@@ -1367,7 +1379,8 @@ def _linked_scope(fx):
 
 def _workspace_pkg(fx, version='1.0.0'):
     """A workspace folder of the deps tree (DEPS/packages/ws), linked from the suite workspace node_modules as pnpm does."""
-    wt(os.path.join(fx.p['DEPS'], 'packages', 'ws', 'package.json'), '{"name": "ws", "version": "%s"}\n' % version)
+    wt(os.path.join(fx.p['DEPS'], 'packages', 'ws', 'package.json'), WS_PACKAGE_JSON.replace('1.0.0', version))
+    wt(os.path.join(fx.p['DEPS'], 'packages', 'ws', 'index.ts'), WS_INDEX)
     os.symlink(os.path.join('..', '..', 'ws'), os.path.join(fx.p['DEPS'], 'packages', 'conformance-suite', 'node_modules', 'ws'))
 
 
@@ -1601,6 +1614,95 @@ def round2_cells(kit, run, other):
     except gate.Refused as e:
         got, why = 'refused', str(e)
     cells.append(('R6-1: a workspace link to a folder of the deps tree that holds a package.json is accepted', 'round5', 'valid', got, why))
+    # R7-1: the tree says what it was built from (build-deps-tree.sh writes built-from.json); no such file, or one that is not
+    # {suite, lockfileBlob, lockfileSha256, pnpm}, refuses
+    def _bf(edit):
+        def go(fx):
+            path = os.path.join(fx.p['DEPS'], 'built-from.json')
+            if edit == 'absent':
+                os.remove(path)
+            elif edit == 'not json':
+                wt(path, 'not json\n')
+            elif edit == 'link':
+                os.rename(path, path + '.real')
+                os.symlink(path + '.real', path)
+            elif edit == 'a folder':
+                os.remove(path)
+                os.makedirs(path)
+            else:
+                write_built_from(fx.p['DEPS'], **edit)
+        return go
+    for label, edit in (('is absent', 'absent'), ('is not JSON', 'not json'), ('is a link', 'link'), ('is a folder', 'a folder'),
+                        ('has a suite that is not 40 hex', {'suite': 'abc'}), ('has a lockfile blob that is not 40 hex', {'lockfileBlob': 'abc'}),
+                        ('has a lockfile sha256 that is not 64 hex', {'lockfileSha256': 'f' * 40}), ('has no pnpm version', {'pnpm': None})):
+        fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
+        _bf(edit)(fx)
+        try:
+            gate.resolve(fx.run, p=fx.p)
+            got, why = 'valid', ''
+        except gate.Refused as e:
+            got, why = 'refused', str(e)
+        cells.append((f'R7-1: built-from.json of the deps tree {label}', 'round7', 'refused', got, why))
+    # R7-2: the tree was installed from the lockfile of the run's suite commit; another lockfile refuses (with the message that names it)
+    fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
+    write_built_from(fx.p['DEPS'], lockfileBlob='e' * 40)
+    try:
+        gate.resolve(fx.run, p=fx.p)
+        got, why = 'valid', ''
+    except gate.Refused as e:
+        got, why = 'refused', str(e)
+    cells.append(('R7-2: a deps tree built from another lockfile than the run suite\'s refuses', 'round7', 'refused', got, why))
+    # R7-3: a workspace folder the tree links to is the run suite's own folder (the same git tree id): its source runs in the join
+    for label, prep in (('a file added to it', lambda fx: wt(os.path.join(fx.p['DEPS'], 'packages', 'ws', 'extra.ts'), 'export const x = 1;\n')),
+                        ('a source file changed', lambda fx: wt(os.path.join(fx.p['DEPS'], 'packages', 'ws', 'index.ts'), 'export const w = 2;\n')),
+                        ('its executable bit set on a source file', lambda fx: os.chmod(os.path.join(fx.p['DEPS'], 'packages', 'ws', 'index.ts'), 0o755))):
+        fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
+        _workspace_pkg(fx)
+        prep(fx)
+        try:
+            gate.resolve(fx.run, p=fx.p)
+            got, why = 'valid', ''
+        except gate.Refused as e:
+            got, why = 'refused', str(e)
+        cells.append((f'R7-3: a workspace folder of the deps tree with {label} is not the run suite\'s folder', 'round7', 'refused', got, why))
+    fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
+    wt(os.path.join(fx.p['DEPS'], 'packages', 'nosuite', 'package.json'), '{"name": "nosuite", "version": "1.0.0"}\n')
+    os.symlink(os.path.join('..', '..', 'nosuite'), os.path.join(fx.p['DEPS'], 'packages', 'conformance-suite', 'node_modules', 'nosuite'))
+    try:
+        gate.resolve(fx.run, p=fx.p)
+        got, why = 'valid', ''
+    except gate.Refused as e:
+        got, why = 'refused', str(e)
+    cells.append(('R7-3: a workspace folder of the deps tree that the run suite does not have refuses', 'round7', 'refused', got, why))
+    # R7-3: a source file of a workspace folder (same size, mtime kept) and built-from.json replaced after the answer: verify refuses
+    for label, setup, path, old, new in (
+            ('a source file of a workspace folder', _workspace_pkg, ('packages', 'ws', 'index.ts'), 'w = 1', 'w = 2'),
+            ('built-from.json', lambda fx: None, ('built-from.json',), '12.6.0', '12.6.1')):
+        fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
+        try:
+            setup(fx)
+            g = gate.resolve(fx.run, p=fx.p)
+            _same_size_edit_keep_mtime(os.path.join(fx.p['DEPS'], *path), old, new)
+            gate.verify(fx.run, g['digest'], p=fx.p)
+            got, why = 'valid', ''
+        except gate.Refused as e:
+            got, why = 'refused', str(e)
+        cells.append((f'R7-3: {label} replaced after the answer', 'round7', 'refused', got, why))
+    # R7-4: the answer records what the tree was built from, and the build script is one of the gate scripts the answer hashes
+    fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
+    g = gate.resolve(fx.run, p=fx.p)
+    want = {'suite': S, 'lockfileBlob': sh('git', '-C', os.path.join(FX, 'pdpprepo'), 'rev-parse', f'{S}:pnpm-lock.yaml').stdout.strip(),
+            'lockfileSha256': hashlib.sha256(b'lockfileVersion: 9\n').hexdigest(), 'pnpm': '12.6.0'}
+    cells.append(('R7-4: the answer records the suite commit, lockfile blob and sha256 and pnpm version the deps tree was built from',
+                  'round7', 'recorded', 'recorded' if g.get('depsBuiltFrom') == want else f'{g.get("depsBuiltFrom")}', ''))
+    cells.append(('R7-4: build-deps-tree.sh is one of the gate scripts the answer hashes', 'round7', 'hashed',
+                  'hashed' if 'build-deps-tree.sh' in g.get('scripts', {}) else 'not hashed', ''))
+    # R7-4: the deps digest binds built-from.json (another pnpm version, same tree otherwise, gives another digest)
+    fx2 = Fx(os.path.join(FX, 'cell'), kit, run, other)
+    write_built_from(fx2.p['DEPS'], pnpm='12.7.0')
+    g2 = gate.resolve(fx2.run, p=fx2.p)
+    cells.append(('R7-4: the deps digest changes when built-from.json changes', 'round7', 'differs',
+                  'differs' if g2['depsDigest'] != g['depsDigest'] else 'same digest', ''))
     # R5-1: the names pnpm leaves that are not packages (.bin, .modules.yaml, workspace state, .bin under .pnpm) do not refuse
     fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
     for rel in ('node_modules/.bin', 'packages/conformance-suite/node_modules/.bin', 'node_modules/.pnpm/node_modules/.bin',
