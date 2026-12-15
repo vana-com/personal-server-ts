@@ -212,6 +212,25 @@ describe("opening the grants list for a source Account does not list yet", () =>
     assert.ok(waits.every(([id, ms]) => id !== "pdpp-grants-source-ynab" || ms <= 2_000), JSON.stringify(waits));
   });
 
+  it("gives a page that is slow to take over longer after each press, and the same answer limit as the other waits", async () => {
+    const base = fakeScreen({ "pdpp-grants-add-source": "", "pdpp-grants-list-ynab": "" }, []);
+    const waits: [string, number][] = [];
+    let rowWaits = 0;
+    const screen: ScreenPage = {
+      ...base,
+      count: async (id) => (id === "pdpp-grants-list-ynab" ? 1 : 0),
+      waitFor: async (id, ms) => {
+        waits.push([id, ms]);
+        if (id === "pdpp-grants-source-ynab") rowWaits += 1;
+        return id === "pdpp-grants-add-source" || id === "pdpp-grants-list-ynab" || (id === "pdpp-grants-source-ynab" && rowWaits >= 4);
+      },
+    };
+    await openGrantsList(screen, "ynab");
+    assert.equal(waits[0]?.[1], 60_000, "the answer limit, not thirty seconds");
+    const rows = waits.filter(([id]) => id === "pdpp-grants-source-ynab").map(([, ms]) => ms);
+    assert.deepEqual(rows, [2_000, 4_000, 8_000, 10_000]);
+  });
+
   it("repeats the add when a press before the page's script took over was lost", async () => {
     const { screen, submits } = addable(2);
     await openGrantsList(screen, "ynab");

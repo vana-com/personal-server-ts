@@ -128,7 +128,7 @@ long it took (`ms`, which includes opening the page) or what stopped it (`failed
   (moving the pointer, scrolling the control into view) still qualifies if it is a POST to the ending path naming this press's
   target. (2) The window of a case is checked just before confirm is pressed, but a window that opens between that check and the
   click still lets the press through. (3) The add-source step counts the row, then fills and presses; a row that shows between the
-  count and the press gets a second press, and the step's total wait can reach 60 s (30 s for the field, 30 s for the row).
+  count and the press gets a second press. The field and the row each get the answer limit (60 s), so the step can wait up to 120 s on a page that never takes over; each press waits longer than the one before (2, 4, 8, then 10 s) so that a slow page is not reloaded again before it is ready.
   (4) An outcome element that is already shown when the press is sent (left from an earlier press on the same page) is not told
   apart from this press's own; it proves nothing alone, since the press's reply must also agree with it, but a stale element
   that agrees with a real reply to the right request is accepted. Each kit page is opened fresh for a press, which keeps this to
