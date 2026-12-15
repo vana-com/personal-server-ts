@@ -194,6 +194,11 @@ tokens in the restored file are never revived.
 - **A disk or virtual disk that acknowledges a flush it has not made.** A
   power loss can then drop commits, anchor writes, or journal lines that were
   reported durable.
+  On macOS an ordinary `fsync()` does not make the drive write its own cache.
+  The database connection therefore sets SQLite's `fullfsync` flag, which makes
+  SQLite use `F_FULLFSYNC` for every flush; the flag is off by default and has
+  no effect on other platforms (`applyDurabilityPragmas` in
+  `packages/core/src/pdpp/store.ts`).
 - **A platform that refuses fsync on a directory handle.** The AS then
   emits a `PdppDurabilityWarning` process warning (once) and continues. The
   durability of a renamed anchor or a newly created journal file then
