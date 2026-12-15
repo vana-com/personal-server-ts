@@ -193,13 +193,15 @@ it("serves owner pending markers while the same grant sees nothing until promoti
     expect(appBlob.status).toBe(200);
     expect(confirmedBlobReads).toBe(0);
     expect(new Uint8Array(await appBlob.arrayBuffer())).toEqual(bytes);
-    // Once promoted and read whole, the app's ranged reads are windowed.
+    // A reader behind the reference gate gets no window: a window cannot
+    // prove that every retained copy still verifies, which a whole read does.
+    // The route reads the file whole instead and still answers the range.
     expect(
       receiver.readStore({ reader: "grant" }).getBlobRange?.(blobId, 1, 3),
-    ).toEqual(bytes.slice(1, 4));
+    ).toBeUndefined();
     expect(
       receiver.readStore({ reader: "owner" }).getBlobRange?.(blobId, 1, 3),
-    ).toEqual(bytes.slice(1, 4));
+    ).toBeUndefined();
     for (const range of ["bytes=1-3", "bytes=-2"]) {
       const res = await ranged("app", range);
       expect(res.status).toBe(206);

@@ -265,13 +265,44 @@ describe.each(backends)("blob windows ($name store)", ({ open }) => {
     const res = await get({ Range: "bytes=10-19" });
     expect(res.status).toBe(500);
     expect((await res.json()).error.code).toBe("api_error");
-    // The window found nothing, so the id was dropped and the whole read ran.
-    expect(getBlobRange).toHaveBeenCalledTimes(2);
+    // The size is part of what was verified, so the changed size is a file
+    // not yet verified: no window, one whole read, which fails closed.
+    expect(getBlobRange).toHaveBeenCalledTimes(1);
     expect(getBlobBytes).toHaveBeenCalledTimes(2);
-    // It stays dropped: the next ranged read verifies again.
     await get({ Range: "bytes=10-19" });
-    expect(getBlobRange).toHaveBeenCalledTimes(2);
+    expect(getBlobRange).toHaveBeenCalledTimes(1);
     expect(getBlobBytes).toHaveBeenCalledTimes(3);
+  });
+
+  it("a digest replaced after verification (same id, same length) is never windowed", async () => {
+    const { get, store, meta, getBlobBytes, getBlobRange } = setup(bytes);
+    await get({ Range: "bytes=0-0" });
+    await get({ Range: "bytes=1-1" });
+    expect(getBlobRange).toHaveBeenCalledTimes(1);
+    // Same id and size, another digest: the stored bytes no longer match the
+    // metadata. A window must not serve them under the new ETag.
+    store.putBlobMeta({ ...meta, sha256: "0".repeat(64) });
+    for (let i = 0; i < 2; i++) {
+      const res = await get({ Range: "bytes=10-19" });
+      expect(res.status).toBe(500);
+      expect((await res.json()).error.code).toBe("api_error");
+    }
+    expect(getBlobRange).toHaveBeenCalledTimes(1);
+    expect(getBlobBytes).toHaveBeenCalledTimes(3);
+  });
+
+  it("a whole read that fails verification drops the mark", async () => {
+    const { get, getBlobBytes, getBlobRange } = setup(bytes);
+    await get({ Range: "bytes=0-0" });
+    // A later whole read finds the bytes damaged and fails closed.
+    getBlobBytes.mockImplementationOnce(() => {
+      throw new Error("digest mismatch");
+    });
+    expect((await get()).status).toBe(500);
+    // The file must be verified again before any further window.
+    expect((await get({ Range: "bytes=1-1" })).status).toBe(206);
+    expect(getBlobBytes).toHaveBeenCalledTimes(3);
+    expect(getBlobRange).not.toHaveBeenCalled();
   });
 
   describe("a window reaches nothing a whole read would not", () => {
@@ -391,6 +422,7 @@ describe("how many verified blobs a route remembers", () => {
       const app = pdppBlobsRoutes({
         store,
         reads: () => ({
+          windowIdentity: store,
           getBlobMeta: (id) => store.getBlobMeta(id),
           findBlobReferences: (id) => store.findBlobReferences(id),
           getRecord: (...args) => store.getRecord(...args),
@@ -423,4 +455,82 @@ describe("how many verified blobs a route remembers", () => {
       store.close();
     }
   }, 60_000);
+});
+
+describe("a verified mark belongs to one store", () => {
+  it("does not let a file verified in one store be windowed from another", async () => {
+    const store = createMemoryRecordStore();
+    try {
+      const bytes = payload(5000);
+      const meta = store.storeBlobBytes(bytes, "application/octet-stream");
+      store.ingestBatch(
+        [
+          {
+            instance: "inst_1",
+            stream: "media",
+            key: "m",
+            data: { id: "m", blob_ref: { blob_id: meta.blobId } },
+            emitted_at: "2026-04-01T00:00:00.000Z",
+          },
+        ],
+        () => "mutable_state",
+        () => ["id"],
+      );
+      const wholeA = vi.fn((id: string) => store.getBlobBytes(id));
+      const rangeA = vi.fn((id: string, s: number, e: number) =>
+        store.getBlobRange?.(id, s, e),
+      );
+      const wholeB = vi.fn((id: string) => store.getBlobBytes(id));
+      // Store B holds same-length bytes that were never verified.
+      const rangeB = vi.fn((_id: string, s: number, e: number) =>
+        new Uint8Array(e - s + 1).fill(7),
+      );
+      const reader = (
+        getBlobBytes: typeof wholeA,
+        getBlobRange: typeof rangeA,
+      ): BlobReadStore => ({
+        getBlobMeta: (id) => store.getBlobMeta(id),
+        findBlobReferences: (id) => store.findBlobReferences(id),
+        getRecord: (...args) => store.getRecord(...args),
+        getBlobBytes,
+        getBlobRange,
+      });
+      const readerA = reader(wholeA, rangeA);
+      const readerB = reader(wholeB, rangeB);
+      const app = pdppBlobsRoutes({
+        store,
+        reads: (who) => (who === "owner" ? readerA : readerB),
+        auth: createFixtureAuthorizationService({
+          o: {
+            active: true,
+            tokenKind: "owner",
+            subjectId: "sub_1",
+            instanceIds: ["inst_1"],
+          },
+          c: {
+            active: true,
+            tokenKind: "client",
+            subjectId: "sub_1",
+            grant: clientGrant(),
+          },
+        }),
+        declarations,
+        instancesForSubject: () => ["inst_1"],
+      });
+      const ranged = (token: string, range: string) =>
+        app.request(`/${meta.blobId}?instance_id=inst_1`, {
+          headers: { Authorization: `Bearer ${token}`, Range: range },
+        });
+      await ranged("o", "bytes=0-0");
+      await ranged("o", "bytes=1-1");
+      expect(rangeA).toHaveBeenCalledTimes(1);
+      const res = await ranged("c", "bytes=2-5");
+      expect(res.status).toBe(206);
+      expect(await bytesOf(res)).toEqual(bytes.slice(2, 6));
+      expect(rangeB).not.toHaveBeenCalled();
+      expect(wholeB).toHaveBeenCalledTimes(1);
+    } finally {
+      store.close();
+    }
+  });
 });

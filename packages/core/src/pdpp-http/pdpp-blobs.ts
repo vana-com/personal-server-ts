@@ -40,6 +40,13 @@ export type BlobReadStore = Pick<
 > & {
   validate?: () => Promise<boolean>;
   withReadSnapshot?<T>(read: () => T): T;
+  /**
+   * What the bytes of this reader really come from, when the reader object is
+   * rebuilt for each request. The route remembers which files it has verified
+   * per identity, so two readers over different storage never share a mark.
+   * Absent: the reader object itself is the identity.
+   */
+  windowIdentity?: object;
 };
 export interface PdppBlobsRouteDeps {
   /** Same per-grant read admission as the record routes. */
@@ -133,30 +140,48 @@ function jsonErrorFor(
 }
 
 /**
- * How many blob ids one route instance remembers as "read whole and verified
- * in this process". The oldest id is forgotten first; a forgotten blob is just
- * read whole again on its next ranged request.
+ * How many verified files one route instance remembers. The oldest is
+ * forgotten first; a forgotten file is just read whole again on its next
+ * ranged request.
  */
-const VERIFIED_BLOB_IDS_MAX = 4096;
+const VERIFIED_BLOBS_MAX = 4096;
 
 export function pdppBlobsRoutes(deps: PdppBlobsRouteDeps): Hono {
   const app = new Hono();
   /**
-   * Blob ids this process has read whole and seen verify (size and SHA-256,
-   * done inside getBlobBytes). A blob id is the SHA-256 of its bytes, so the
-   * bytes under an id never legitimately change; a ranged read of such an id
+   * Files this process has read whole and seen verify (size and SHA-256, done
+   * inside getBlobBytes). The mark is keyed by the storage the bytes came from
+   * (its window identity), the blob id, the SHA-256 and the size in the
+   * metadata of the request that verified it. A file whose metadata later
+   * names another digest or size, or that another store holds, has another key
+   * and is read whole and verified again. A window is also refused unless the
+   * id is `sha256:` plus the metadata digest. A ranged read of a marked file
    * reads only its window, after the store's O(1) size check, and does not
-   * hash again. Remaining limit: bytes that rot at rest after the id was
-   * verified are not caught by a ranged read until the next whole read of that
-   * blob (a GET without Range) or a restart. An id is dropped as soon as a
-   * windowed read finds the blob absent or its size changed.
+   * hash again. Remaining limit: bytes that rot at rest with no metadata
+   * change after the whole read are not caught by a ranged read until the next
+   * whole read of that file (a GET without Range) or a restart. A whole read
+   * that fails verification drops the mark.
    */
-  const verifiedBlobIds = new Set<string>();
-  const markVerified = (blobId: string) => {
-    verifiedBlobIds.delete(blobId);
-    verifiedBlobIds.add(blobId);
-    if (verifiedBlobIds.size > VERIFIED_BLOB_IDS_MAX)
-      verifiedBlobIds.delete(verifiedBlobIds.values().next().value as string);
+  const verifiedBlobs = new Set<string>();
+  const identities = new WeakMap<object, number>();
+  let nextIdentity = 0;
+  const verifiedKey = (
+    reads: { windowIdentity?: object },
+    blobId: string,
+    meta: { sha256: string; sizeBytes: number },
+  ): string | undefined => {
+    if (blobId !== `sha256:${meta.sha256}`) return undefined;
+    const identity = reads.windowIdentity ?? reads;
+    let n = identities.get(identity);
+    if (n === undefined) identities.set(identity, (n = nextIdentity++));
+    return `${n}|${blobId}|${meta.sizeBytes}`;
+  };
+  const markVerified = (key: string | undefined) => {
+    if (!key) return;
+    verifiedBlobs.delete(key);
+    verifiedBlobs.add(key);
+    if (verifiedBlobs.size > VERIFIED_BLOBS_MAX)
+      verifiedBlobs.delete(verifiedBlobs.values().next().value as string);
   };
   const jsonError = (
     c: Context,
@@ -544,10 +569,12 @@ export function pdppBlobsRoutes(deps: PdppBlobsRouteDeps): Hono {
     // blob, a wrong-length window, a throw) drops the id and falls through to
     // the whole read below, which verifies and answers as it always did.
     let windowed: Uint8Array | undefined;
+    const key = verifiedKey(authz.store, blobId, meta);
     if (
       range.kind === "partial" &&
       authz.readRange &&
-      verifiedBlobIds.has(blobId)
+      key &&
+      verifiedBlobs.has(key)
     ) {
       try {
         windowed = authz.readRange(start, stop - 1);
@@ -556,7 +583,7 @@ export function pdppBlobsRoutes(deps: PdppBlobsRouteDeps): Hono {
       }
       if (windowed?.byteLength !== stop - start) {
         windowed = undefined;
-        verifiedBlobIds.delete(blobId);
+        verifiedBlobs.delete(key);
       }
     }
 
@@ -564,6 +591,7 @@ export function pdppBlobsRoutes(deps: PdppBlobsRouteDeps): Hono {
     try {
       bytes = windowed ?? (await authz.readBytes());
     } catch {
+      if (key) verifiedBlobs.delete(key);
       // A throwing reader must not leak past this route to app.ts's generic
       // handler, which returns a different (legacy) error shape. Map it to
       // the same fail-closed api_error without exposing the reader's detail.
@@ -574,6 +602,7 @@ export function pdppBlobsRoutes(deps: PdppBlobsRouteDeps): Hono {
       );
     }
     if (bytes === undefined) {
+      if (key) verifiedBlobs.delete(key);
       // No byte source wired up, or the store lost the bytes for an
       // otherwise-known blob -- distinct from a genuine zero-byte blob.
       return jsonError(
@@ -583,6 +612,7 @@ export function pdppBlobsRoutes(deps: PdppBlobsRouteDeps): Hono {
       );
     }
     if (!windowed && bytes.byteLength !== meta.sizeBytes) {
+      if (key) verifiedBlobs.delete(key);
       // The declared Content-Length must never silently misrepresent the
       // returned body. Fail closed rather than let a stale/corrupt
       // sizeBytes lie to the client about how much data follows.
@@ -592,7 +622,7 @@ export function pdppBlobsRoutes(deps: PdppBlobsRouteDeps): Hono {
         reqId,
       );
     }
-    if (!windowed) markVerified(blobId);
+    if (!windowed) markVerified(key);
     // `bytes` holds the whole blob, or only the window when `windowed`.
     const base = windowed ? start : 0;
     const chunkSize = 64 * 1024;
