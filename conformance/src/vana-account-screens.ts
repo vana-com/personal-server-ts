@@ -133,8 +133,37 @@ export async function openGrantsList(screen: ScreenPage, sourceId: string, limit
       if (Date.now() >= deadline) throw stop.control("account-screen.grants", `Account's grants screen did not list ${sourceId} within ${Math.round(limitMs / 1000)} seconds of adding it`);
     }
   }
-  await screen.click(`pdpp-grants-show-${sourceId}`);
-  if (!(await screen.waitFor(`pdpp-grants-list-${sourceId}`, 60_000))) throw stop.control("account-screen.grants", `Account's grants screen for ${sourceId} did not list the owner's grants`);
+  await showList(screen, sourceId, limitMs);
+}
+
+/**
+ * Get the source's list on the page. Account offers "Show apps" only while the source is locked: a source whose list the page
+ * already loaded (or is loading) has no such button, and one whose list failed or was declined shows a state of its own. So
+ * the kit waits for what the page is actually in (its list, its button, or a failed or declined state) and presses the
+ * button only when it is there, never a press that waits for a button the page's state does not have.
+ */
+async function showList(screen: ScreenPage, sourceId: string, limitMs: number): Promise<void> {
+  const list = `pdpp-grants-list-${sourceId}`;
+  const show = `pdpp-grants-show-${sourceId}`;
+  const states = [`pdpp-grants-failed-${sourceId}`, `pdpp-grants-declined-${sourceId}`];
+  const deadline = Date.now() + limitMs;
+  for (;;) {
+    // biome-ignore lint/performance/noAwaitInLoops: the page's state is read again until it is one the kit can act on
+    if ((await screen.count(list)) > 0) return;
+    if ((await screen.count(show)) > 0) break;
+    for (const state of states) {
+      if ((await screen.count(state)) > 0) {
+        throw stop.control("account-screen.grants", `Account's grants screen for ${sourceId} is in its ${state.includes("failed") ? "failed" : "declined"} state, not showing the owner's grants: ${(await screen.text(state)) ?? ""}`);
+      }
+    }
+    if (Date.now() >= deadline) {
+      const row = (await screen.text(`pdpp-grants-source-${sourceId}`)) ?? "no row for this source";
+      throw stop.control("account-screen.grants", `Account's grants screen for ${sourceId} showed neither its list nor "Show apps" within ${Math.round(limitMs / 1000)} seconds; the source's row says: ${row.slice(0, 200)}`);
+    }
+    await new Promise<void>((resolve) => setTimeout(resolve, 250));
+  }
+  await screen.click(show);
+  if (!(await screen.waitFor(list, 60_000))) throw stop.control("account-screen.grants", `Account's grants screen for ${sourceId} did not list the owner's grants`);
 }
 
 /** Read the decommission review on Account's "Apps with access to your data" screen. */

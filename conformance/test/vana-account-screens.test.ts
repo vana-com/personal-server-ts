@@ -91,19 +91,23 @@ describe("the decommission review against what the server holds", () => {
 /** A screen that answers from a table, and records what was clicked. */
 function fakeScreen(table: Record<string, string | null>, ids: string[], attrs: Record<string, string> = {}): ScreenPage & { clicks: string[] } {
   const clicks: string[] = [];
+  let listed = false;
   return {
     clicks,
     url: "https://account.example/apps",
     bodyText: async () => "",
     attr: async (id, name) => attrs[`${id}@${name}`] ?? null,
     checked: async (id) => (id.startsWith("disposition-") ? false : null),
-    click: async (id) => void clicks.push(id),
-    count: async (id) => (table[id] === undefined ? 0 : 1),
+    click: async (id) => {
+      clicks.push(id);
+      if (id.startsWith("pdpp-grants-show-")) listed = true;
+    },
+    count: async (id) => (id.startsWith("pdpp-grants-show-") ? (listed ? 0 : 1) : id.startsWith("pdpp-grants-list-") ? (listed && table[id] !== undefined ? 1 : 0) : table[id] === undefined ? 0 : 1),
     fill: async () => undefined,
     lines: async () => null,
     prefixed: async () => ids.map((id) => ({ id: `pdpp-decommission-grant-${id}`, text: "" })),
     text: async (id) => table[id] ?? null,
-    waitFor: async (id) => id in table || id === "pdpp-end-grants-list",
+    waitFor: async (id) => (id.startsWith("pdpp-grants-list-") ? listed : id in table) || id === "pdpp-end-grants-list",
   };
 }
 
@@ -192,7 +196,7 @@ describe("opening the grants list for a source Account does not list yet", () =>
       click: async (id) => {
         if (id === "pdpp-grants-add-source-submit" && ++submits > hydratedAfter) added = true;
       },
-      count: async (id) => (id === "pdpp-grants-source-ynab" ? (added ? 1 : 0) : id === "pdpp-grants-add-source" ? 1 : 0),
+      count: async (id) => (id === "pdpp-grants-source-ynab" ? (added ? 1 : 0) : id === "pdpp-grants-add-source" || id === "pdpp-grants-show-ynab" ? 1 : 0),
       waitFor: async (id, ms) => {
         waits.push([id, ms]);
         return id === "pdpp-grants-add-source" || id === "pdpp-grants-list-ynab" || (id === "pdpp-grants-source-ynab" && added);
@@ -222,7 +226,7 @@ describe("opening the grants list for a source Account does not list yet", () =>
       ...base,
       fill: async (id) => void fills.push(id),
       // The row is not there for the first look, but is there at the next look (before any press): no press at all.
-      count: async (id) => (id === "pdpp-grants-source-ynab" ? (++rowCounts > 1 ? 1 : 0) : 0),
+      count: async (id) => (id === "pdpp-grants-source-ynab" ? (++rowCounts > 1 ? 1 : 0) : id === "pdpp-grants-show-ynab" ? 1 : 0),
       waitFor: async (id) => id === "pdpp-grants-add-source" || id === "pdpp-grants-list-ynab",
     };
     await openGrantsList(screen, "ynab");
@@ -246,5 +250,41 @@ describe("opening the grants list for a source Account does not list yet", () =>
     assert.ok(!clicks.includes("pdpp-grants-show-ynab"), "the list was not opened on a source the screen does not list");
     const noField: ScreenPage = { ...base, count: async () => 0, waitFor: async () => false };
     await assert.rejects(() => openGrantsList(noField, "ynab", 0), /showed neither ynab nor a field to add it/);
+  });
+});
+
+describe("getting the list of a source that is not locked", () => {
+  const rowAnd = (present: Record<string, string>) => {
+    const clicks: string[] = [];
+    const base = fakeScreen({}, []);
+    const screen: ScreenPage = {
+      ...base,
+      click: async (id) => void clicks.push(id),
+      count: async (id) => (id in present ? 1 : 0),
+      text: async (id) => present[id] ?? null,
+      waitFor: async (id) => id in present,
+    };
+    return { screen, clicks };
+  };
+  const source = "pdpp-grants-source-ynab";
+
+  it("does not wait for a button the page's state does not have when the list is already there", async () => {
+    const { screen, clicks } = rowAnd({ "pdpp-grants-add-source": "", [source]: "", "pdpp-grants-list-ynab": "" });
+    await openGrantsList(screen, "ynab");
+    assert.deepEqual(clicks, []);
+  });
+
+  it("presses Show apps when the page offers it", async () => {
+    const { screen, clicks } = rowAnd({ "pdpp-grants-add-source": "", [source]: "", "pdpp-grants-show-ynab": "", "pdpp-grants-list-ynab-later": "" });
+    await assert.rejects(() => openGrantsList(screen, "ynab"), /did not list the owner's grants/);
+    assert.deepEqual(clicks, ["pdpp-grants-show-ynab"]);
+  });
+
+  it("names the state the page is in when the list failed or was declined, and says what the row shows when it is neither", async () => {
+    const failed = rowAnd({ "pdpp-grants-add-source": "", [source]: "", "pdpp-grants-failed-ynab": "We couldn't reach your Personal Server." });
+    await assert.rejects(() => openGrantsList(failed.screen, "ynab"), /in its failed state.*couldn't reach/su);
+    const neither = rowAnd({ "pdpp-grants-add-source": "", [source]: "ynab Waiting" });
+    await assert.rejects(() => openGrantsList(neither.screen, "ynab", 0), /showed neither its list nor "Show apps" within 0 seconds; the source's row says: ynab Waiting/);
+    assert.deepEqual(neither.clicks, []);
   });
 });
