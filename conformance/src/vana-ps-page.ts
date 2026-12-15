@@ -16,7 +16,7 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import type { AuthorizationOwnerChoice, EnvelopeConsentFixture } from "@pdpp/conformance-suite";
 import { bindExchangeRecorder, CaseStop, type KeptExchange, recordProductExchange, stop } from "@pdpp/conformance-suite";
@@ -931,9 +931,9 @@ export class OwnerPage {
       if (found) {
         browser = await chromium.launch({ headless: true, executablePath: found });
       } else {
-        execFileSync(process.execPath, [require.resolve("playwright-core/cli.js"), "install", "chromium-headless-shell"], {
-          stdio: "ignore",
-        });
+        // playwright-core exports "./package.json" but not "./cli.js": name the installer by the package folder.
+        const installer = join(dirname(require.resolve("playwright-core/package.json")), "cli.js");
+        execFileSync(process.execPath, [installer, "install", "chromium-headless-shell"], { stdio: "ignore" });
         browser = await chromium.launch({ headless: true });
       }
     }
