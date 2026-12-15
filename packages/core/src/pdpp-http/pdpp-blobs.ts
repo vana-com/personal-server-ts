@@ -465,7 +465,10 @@ export function pdppBlobsRoutes(deps: PdppBlobsRouteDeps): Hono {
         return {
           error: jsonError(
             c,
-            new PdppError("rate_limit_exceeded", "Too many reads for this grant"),
+            new PdppError(
+              "rate_limit_exceeded",
+              "Too many reads for this grant",
+            ),
             reqId,
             { "Retry-After": String(retryAfter) },
           ),

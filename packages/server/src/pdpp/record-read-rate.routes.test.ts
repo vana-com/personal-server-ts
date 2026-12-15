@@ -230,7 +230,9 @@ describe.each(backends)(
         for (let attempt = 0; attempt < 3; attempt++) {
           const res = await request("client-nostream", LIST);
           expect(res.status).toBe(403);
-          expect((await res.json()).error.code).toBe("grant_stream_not_allowed");
+          expect((await res.json()).error.code).toBe(
+            "grant_stream_not_allowed",
+          );
         }
         // The same grant's budget is still whole afterwards.
         const ok = await request("client-nostream", "/v1/streams");

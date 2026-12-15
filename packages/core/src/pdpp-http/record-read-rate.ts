@@ -44,9 +44,13 @@ export function recordReadGrantLimiter(
   const sweepEveryMs = Math.max(60_000, Math.ceil(burstRequests / tokensPerMs));
   let highWater = Number.NEGATIVE_INFINITY;
   let sweepAfter = Number.NEGATIVE_INFINITY;
-  const retrySeconds = (waitMs: number) => Math.max(1, Math.ceil(waitMs / 1000));
+  const retrySeconds = (waitMs: number) =>
+    Math.max(1, Math.ceil(waitMs / 1000));
   const availableAt = (bucket: Bucket, now: number) =>
-    Math.min(burstRequests, bucket.available + (now - bucket.atMs) * tokensPerMs);
+    Math.min(
+      burstRequests,
+      bucket.available + (now - bucket.atMs) * tokensPerMs,
+    );
 
   return (grantId) => {
     // A backwards wall clock does not issue credit or move expiry earlier.

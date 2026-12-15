@@ -451,10 +451,14 @@ describe("POST /pdpp/security-endings — audit log", () => {
       "invalid_request",
       "invalid_request",
     ]);
-    expect((await post(build(OPERATOR, log), {
-      client_id: "a".repeat(512),
-      reason: "r",
-    })).status).toBe(200);
+    expect(
+      (
+        await post(build(OPERATOR, log), {
+          client_id: "a".repeat(512),
+          reason: "r",
+        })
+      ).status,
+    ).toBe(200);
   });
 
   it("records an ending that throws, with the error class and no message, then fails as before", async () => {
