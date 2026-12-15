@@ -107,12 +107,13 @@ const REAL_CLOCK = "The disposable Personal Server runs on the product's real cl
 const DETECTED_RESTORE_PATHS = ["history-loss", "database-only"] as const;
 
 /**
- * The fault the operator makes from outside the server (vana-ps-child-write-fault.ts). It is declared for the deployment,
- * not for one case: the kit's boot can make it, whichever case is running, and the suite no longer tells the product
- * which case it is judging.
+ * The fault the operator can make from outside the server (vana-ps-child-write-fault.ts). It is declared as something the
+ * deployment can do, for every case: the suite no longer tells the product which case it is judging. That the fault was
+ * made is shown in the case that makes it (AS-44/P1a-partial-multi-grant-action-records-each-grant, through
+ * failNextChildWrite and observeChildWriteInterruption), not by this entry.
  */
 export const PARTIAL_MULTI_GRANT_FAULT =
-  "one failed write of the history anchor, made by the operator from outside the throwaway Personal Server (isolated control)";
+  "the operator can make one write of the history anchor fail, from outside the throwaway Personal Server (isolated control)";
 
 /** The disposable real-clock fixture is never borrowed from the main server. */
 export function vanaLifecycleDeployment(
