@@ -13,7 +13,7 @@
   },
   {
     "feature": "grant lifetime",
-    "description": "an app registered in the server's own configuration with a short grant lifetime (a few seconds; the product's default is 180 days), so the case can wait for the grant to end. Vana as shipped registers no apps; an app identified by a client document gets the default lifetime, which no case waits out. A pass shows the product ends a grant correctly at a configured lifetime; it does not show that any real app gets that lifetime.",
+    "description": "a registered app whose access lasts 20 seconds, so the case can wait for the grant to end. Vana as shipped registers no apps; an ordinary app, identified by a client document, gets the product's default of 180 days, which no case waits out. A pass shows the product ends a grant correctly at a configured lifetime; it does not show that the 180-day default ends an ordinary app's access. That the default is applied to an ordinary app is shown separately, by 6.16-13 and 6.16-21.",
     "requirementIds": [
       "7.8-1",
       "8.L2000a",
