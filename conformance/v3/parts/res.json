@@ -149,7 +149,12 @@
             "views": "{stream.views?}"
           }
         },
-        "extensions": {}
+        "extensions": {
+          "view-change": {
+            "view": "{view}",
+            "fields": "{fields}"
+          }
+        }
       }
     },
     "ingest": {
