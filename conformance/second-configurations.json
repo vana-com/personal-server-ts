@@ -30,5 +30,14 @@
       "7.8-3"
     ],
     "kitCommit": "cd790334abbe23bab8c87d698fb0d54e93d6b20f"
+  },
+  {
+    "feature": "read rate limit",
+    "description": "a throwaway server started with a small read budget per grant: 20 reads, then 5 reads a second. The product's default is 1000 reads, then 100 a second, which the test's 150 reads never reach. A pass shows the product refuses a read over budget with 429 and Retry-After; it does not show where the default limit sits.",
+    "requirementIds": [
+      "8.L2431a",
+      "8.L2431b"
+    ],
+    "kitCommit": "079f7e1e6c42df649f2d50483b1f3acde965cb01"
   }
 ]
