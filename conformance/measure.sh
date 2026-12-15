@@ -6,7 +6,7 @@
 # names the commit measured. Everything else is the suite's own `run`.
 #   conformance/measure.sh --out DIR (--group FILE | --full) [--instances K] [--before DIR] --kit-ref SHA --suite-ref SHA
 # Needs PDPP_SUITE_REPO_DIR (a pdpp clone) and PDPP_SUITE_DEPS (an installed checkout whose node_modules the suite copy links),
-# and PDPP_SUITE_CACHE (holds unity-surfaces-<ACCOUNT_COMMIT>, the Account the launcher runs).
+# and PDPP_SUITE_CACHE (holds unity-surfaces-<ACCOUNT_COMMIT>, the Account the launcher runs; its sibling doctunnel/host.json names the document host).
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
 args=() out= kit=
@@ -35,6 +35,9 @@ done
 . "$kw/conformance/suite.env"
 sed -i "s/\"product\": \"[0-9a-f]*\"/\"product\": \"$kit\"/" "$kw/conformance/v3/parameters.base.json"
 export VANA_ACCOUNT_CHECKOUT=$PDPP_SUITE_CACHE/unity-surfaces-$ACCOUNT_COMMIT VANA_PS_COMMIT=$kit
+# The machine's document host (it publishes the client's metadata document), named by the cloud runner's doctunnel state file.
+doc=$(dirname "$PDPP_SUITE_CACHE")/doctunnel/host.json
+[[ ! -f "$doc" ]] || export PDPP_RUN_DOCUMENT_HOST=$doc
 cd "$sw/packages/conformance-suite"
 rc=0
 node --import tsx src/cli.ts run --product "$kw/conformance/v3" --out "$out/run" --executor suite --pass-env VANA_ACCOUNT_CHECKOUT --pass-env VANA_PS_COMMIT \
