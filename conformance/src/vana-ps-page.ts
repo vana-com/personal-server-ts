@@ -564,6 +564,7 @@ interface Locator {
   first(): Locator;
   isChecked(): Promise<boolean>;
   isDisabled(): Promise<boolean>;
+  isVisible(): Promise<boolean>;
   setChecked(checked: boolean, options?: { timeout?: number }): Promise<void>;
 }
 interface Page {
@@ -842,11 +843,25 @@ export interface ScreenPage {
   /** True once an element with this test id is on the page, false when `ms` pass first. */
   waitFor(testId: string, ms: number): Promise<boolean>;
   /**
-   * The page's own last request to a path (what a control the kit pressed sent, and the answer it got), or null when
-   * the page made none since it loaded. The body of the answer is read as the page received it.
+   * The page's own request to a path (what a control the kit pressed sent, and the answer it got), or null when the page
+   * made none that matches and was answered. The body of the answer is read as the page received it. Without a filter it is
+   * the page's last such request since it loaded. With one, it is the FIRST request that started at or after the position
+   * `mark()` gave, with the method, and whose body names one of `bodyIncludesAny` (as a JSON string) when that is given: an earlier answer
+   * (opening the list, a background refresh) never counts, and a later retry does not replace the press's own answer.
    */
-  observed?(pathPart: string): Promise<ObservedExchange | null>;
+  observed?(pathPart: string, filter?: ObservedFilter): Promise<ObservedExchange | null>;
+  /** A position in the page's requests, in the order they started: a request made after this call has a later position. */
+  mark?(): number;
+  /** True when the element with this test id is on the page and shown (not hidden); false when absent or hidden. */
+  visible?(testId: string): Promise<boolean>;
   readonly url: string;
+}
+
+/** Which of the page's requests a press's own is: started after `since`, with this method, naming one of these in its body. */
+export interface ObservedFilter {
+  readonly since?: number;
+  readonly method?: string;
+  readonly bodyIncludesAny?: readonly string[];
 }
 
 /** One request the page made, and what it was answered. */
@@ -863,13 +878,28 @@ function screenOf(page: Page, url: string): ScreenPage {
   const selector = (testId: string) => `[data-testid="${testId}"]`;
   // The page's answers from here on, newest last; a body is read when asked for, while the page is still open.
   const answers: PwResponse[] = [];
+  // The order requests started in, so "after this press" is a position and not a guess from the answers' order.
+  const started = new Map<unknown, number>();
+  let requests = 0;
+  page.on("request", (request) => {
+    started.set(request, requests++);
+  });
   page.on("response", (response) => {
     answers.push(response);
   });
   return {
     url,
-    observed: async (pathPart) => {
-      const response = [...answers].reverse().find((one) => new URL(one.url()).pathname.includes(pathPart));
+    mark: () => requests,
+    visible: (testId) => page.locator(selector(testId)).first().isVisible(),
+    observed: async (pathPart, filter) => {
+      const named = answers.filter((one) => new URL(one.url()).pathname.includes(pathPart));
+      const response = filter
+        ? named
+            .filter((one) => (started.get(one.request()) ?? -1) >= (filter.since ?? 0))
+            .filter((one) => filter.method === undefined || one.request().method() === filter.method)
+            .filter((one) => filter.bodyIncludesAny === undefined || filter.bodyIncludesAny.some((name) => (one.request().postData?.() ?? "").includes(JSON.stringify(name))))
+            .sort((a, b) => (started.get(a.request()) ?? 0) - (started.get(b.request()) ?? 0))[0]
+        : named[named.length - 1];
       if (!response) return null;
       const request = response.request();
       return {
@@ -1126,7 +1156,23 @@ export class OwnerPage {
       const page = await context.newPage();
       await page.goto(`${this.#pageOrigin}${path}`, { timeout: 120_000, waitUntil: "domcontentloaded" });
       const screen = screenOf(page, `${this.#pageOrigin}${path}`);
-      const result = await read(screen);
+      let result: T;
+      try {
+        result = await read(screen);
+      } catch (error) {
+        // What the page showed when the read stopped, kept beside the successful captures (best effort: the error is the finding).
+        if (artifact && this.#config.artifactDir) {
+          try {
+            mkdirSync(this.#config.artifactDir, { recursive: true });
+            const base = join(this.#config.artifactDir, `${artifact.replace(/[^A-Za-z0-9.]+/gu, "-")}-stopped`);
+            writeFileSync(`${base}.txt`, await screen.bodyText());
+            await page.screenshot({ fullPage: true, path: `${base}.png` });
+          } catch {
+            // The page may be gone; the finding stands without its picture.
+          }
+        }
+        throw error;
+      }
       if (artifact && this.#config.artifactDir) {
         mkdirSync(this.#config.artifactDir, { recursive: true });
         const base = join(this.#config.artifactDir, artifact.replace(/[^A-Za-z0-9.]+/gu, "-"));

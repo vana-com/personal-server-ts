@@ -285,66 +285,68 @@ export async function pressEnding(screen: ScreenPage, sourceId: string, plan: Ex
   if ((await screen.attr(ENDING_SCREEN.confirm, "disabled")) !== null) {
     throw stop.control("account-screen.end-access", "Account's end-access choice kept its confirm control disabled with a choice made for every grant");
   }
-  return await confirmAndRead(screen, ACCOUNT_ENDING_PATH, guard);
+  return await confirmAndRead(screen, ACCOUNT_ENDING_PATH, guard, [...new Set([...plan.rows.keys(), ...[...plan.rows.values()].map((row) => row.clientId)])]);
+}
+
+/** How long the kit waits, after the press, for the product's answer to it and for the page to show it (a test shortens it). */
+export const ANSWER_WAIT: { ms: number } = { ms: ENDING_SCREEN.answerMs };
+
+/** The outcome states of the dialog that are shown now (a hidden element is not a state the page is in). */
+async function shownOutcomes(screen: ScreenPage): Promise<ScreenOutcome[]> {
+  const shown: ScreenOutcome[] = [];
+  for (const [id, kind] of ENDING_SCREEN.outcome) {
+    // biome-ignore lint/performance/noAwaitInLoops: one element at a time
+    const here = screen.visible ? await screen.visible(id) : (await screen.count(id)) > 0;
+    if (here) shown.push(kind);
+  }
+  return shown;
+}
+
+/** The outcome that stands for the product's answer to the press, among those shown; refusals stand for any non-answer. */
+function agreeing(shown: readonly ScreenOutcome[], status: number): ScreenOutcome | undefined {
+  const answered = (Object.entries(STATUS) as [ScreenOutcome, number][]).find(([, code]) => code === status)?.[0];
+  return answered !== undefined ? shown.find((kind) => kind === answered) : shown.find((kind) => kind === "refused" || kind === "unconfirmed");
 }
 
 /**
- * Press the open dialog's confirm control and read the state the screen then shows: the outcome, the dialog's text
- * before and after, and the request the page sent to Account with Account's answer. A refusal, an unconfirmed answer or no
- * answer in time is a finding naming what the screen showed; it never falls back to the route.
+ * Press the open dialog's confirm control and read what it did. The proof that the press did something is the product's
+ * reply to the request THAT press caused: the first request the page started after the press, a POST that names one of
+ * `names` (the grants or the app the ending is for). The dialog's outcome element is the page's own statement and must be
+ * shown now and agree with that reply; an element that was already there, hidden or shown, proves nothing by itself. A
+ * refusal, an unconfirmed answer, a reply the screen contradicts, or no reply in time is a finding naming what the page
+ * showed; it never falls back to the route.
  */
-export async function confirmAndRead(screen: ScreenPage, path: string = ACCOUNT_ENDING_PATH, guard?: () => boolean): Promise<ScreenEnding> {
+export async function confirmAndRead(screen: ScreenPage, path: string = ACCOUNT_ENDING_PATH, guard?: () => boolean, names: readonly string[] = []): Promise<ScreenEnding> {
   const before = (await screen.text(SCREEN.id.dialog)) ?? "";
-  // An outcome element that is already on the page before the press (left from an earlier ending, or rendered hidden) is not
-  // this press's outcome: only an element that appears after the press counts.
-  const already = new Set<string>();
-  for (const [id] of ENDING_SCREEN.outcome) {
-    // biome-ignore lint/performance/noAwaitInLoops: one element at a time
-    if ((await screen.count(id)) > 0) already.add(id);
-  }
   // The case's window may have opened while the page was being read: nothing has been sent, so the route takes it.
   if (guard?.()) throw new RouteInstead(WHY.timed);
+  const mark = screen.mark?.() ?? 0;
   await screen.click(ENDING_SCREEN.confirm);
-  const deadline = Date.now() + ENDING_SCREEN.answerMs;
+  const filter = { since: mark, method: "POST", ...(names.length > 0 && { bodyIncludesAny: names }) };
+  const deadline = Date.now() + ANSWER_WAIT.ms;
+  let sent: ObservedExchange | null = null;
+  let shown: ScreenOutcome[] = [];
   let outcome: ScreenOutcome | undefined;
-  while (outcome === undefined && Date.now() < deadline) {
-    for (const [id, kind] of ENDING_SCREEN.outcome) {
-      // biome-ignore lint/performance/noAwaitInLoops: one element at a time, until one of the states is on the page
-      if (!already.has(id) && (await screen.count(id)) > 0) {
-        outcome = kind;
-        break;
-      }
-    }
-    if (outcome === undefined) await sleep(250);
+  for (;;) {
+    sent ??= (await screen.observed?.(path, filter)) ?? null;
+    shown = await shownOutcomes(screen);
+    outcome = sent === null ? undefined : agreeing(shown, sent.status);
+    if (outcome !== undefined || Date.now() >= deadline) break;
+    await sleep(250);
   }
   const after = (await screen.text(SCREEN.id.dialog)) ?? "";
   const text = `Before confirm:\n${before}\nAfter confirm:\n${after}`;
-  if (outcome === undefined) throw stop.control("account-screen.end-access", "Account's end-access choice showed no outcome after confirm was pressed");
-  // The product's own answer to this press: the request the page sent and the reply it got. The screen's state is not a reply.
-  const sent = await observedReply(screen, path);
-  if (outcome === "refused" || outcome === "unconfirmed") {
-    throw stop.control("account-screen.end-access", `Account's end-access choice showed "${outcome}" after confirm was pressed with a choice made${sent ? ` (the page's request was answered ${sent.status})` : ""}: ${after}`);
-  }
+  const showing = shown.length > 0 ? shown.map((kind) => `"${kind}"`).join(", ") : "no outcome";
   if (sent === null) {
-    throw stop.control("account-screen.end-access", `Account's end-access choice showed "${outcome}", but no request to ${path} with an answer was observed from the page after confirm was pressed, so the screen's state is not proof of the product's answer`);
+    throw stop.control("account-screen.end-access", `Account's end-access choice showed ${showing} after confirm was pressed, but the page sent no POST to ${path} for it with an answer within ${Math.round(ANSWER_WAIT.ms / 1000)} seconds, so the screen's state is not proof of the product's answer`);
   }
-  if (sent.status !== STATUS[outcome]) {
-    throw stop.control("account-screen.end-access", `Account's end-access choice showed "${outcome}" (an answer of ${STATUS[outcome]}), but the page's request to ${path} was answered ${sent.status}`);
+  if (outcome === undefined) {
+    throw stop.control("account-screen.end-access", `Account's end-access choice showed ${showing}, but the page's request to ${path} for this press was answered ${sent.status}${shown.length === 0 ? " and the page showed nothing for it" : ""}: ${after}`);
+  }
+  if (outcome === "refused" || outcome === "unconfirmed") {
+    throw stop.control("account-screen.end-access", `Account's end-access choice showed "${outcome}" after confirm was pressed with a choice made (the page's request was answered ${sent.status}): ${after}`);
   }
   return { outcome, status: sent.status, acknowledged: outcome === "complete", text, sent };
-}
-
-/** How long the kit waits, after the screen's state shows, for the page's own request and its answer to be on record (a test sets it to 0). */
-export const OBSERVED_WAIT = { ms: 5_000 };
-
-/** The page's request to `path` and the answer it got, once there is one; null when none shows within `OBSERVED_WAIT`. */
-async function observedReply(screen: ScreenPage, path: string): Promise<ObservedExchange | null> {
-  const deadline = Date.now() + OBSERVED_WAIT.ms;
-  for (;;) {
-    const sent = (await screen.observed?.(path)) ?? null;
-    if (sent !== null || Date.now() >= deadline) return sent;
-    await sleep(100);
-  }
 }
 
 /** What a case's ending needs from the process: the page, the review reader and the armed-fault test. */
@@ -364,18 +366,29 @@ export const SCREEN_WINDOW_MS = 180_000;
 
 /**
  * Why an ending stays on its route because of when its grants end, from the owner's grant list (GET /pdpp/v1/grants, each
- * grant's `expires_at`): "timed" when a grant ends within the screen's window, "expiry unknown" when the list does not answer
- * 200 (nothing is known about when the grants end), null otherwise.
+ * grant's `expires_at`): "timed" when a grant ends within the screen's window; "expiry unknown" when the list does not answer
+ * 200, does not list a grant, or gives an end time that cannot be read (nothing is known about when it ends); null when every
+ * grant is listed and either has no end or ends later than the window. A grant with no `expires_at` has no end.
  */
 export function endingSoonReader(read: (path: string) => Promise<{ readonly status: number; readonly json: unknown }>, now: () => number = Date.now): (grantIds: readonly string[]) => Promise<OwnerActionWhy | null> {
   return async (grantIds) => {
     const reply = await read("/pdpp/v1/grants");
     if (reply.status !== 200) return WHY.expiryUnknown;
-    const soon = list(object(reply.json).grants).some((grant) => {
-      const expires = typeof grant.expires_at === "string" ? Date.parse(grant.expires_at) : Number.NaN;
-      return grantIds.includes(String(grant.grant_id)) && Number.isFinite(expires) && expires - now() < SCREEN_WINDOW_MS;
-    });
-    return soon ? WHY.timed : null;
+    const listed = new Map(list(object(reply.json).grants).map((grant) => [String(grant.grant_id), grant] as const));
+    let unknown = false;
+    for (const id of grantIds) {
+      const grant = listed.get(id);
+      if (grant === undefined) {
+        unknown = true;
+        continue;
+      }
+      const expiry = grant.expires_at;
+      if (expiry === undefined || expiry === null) continue;
+      const at = typeof expiry === "string" ? Date.parse(expiry) : Number.NaN;
+      if (!Number.isFinite(at)) unknown = true;
+      else if (at - now() < SCREEN_WINDOW_MS) return WHY.timed;
+    }
+    return unknown ? WHY.expiryUnknown : null;
   };
 }
 
@@ -447,7 +460,9 @@ export async function endThroughAccount(deps: EndingDeps, ask: EndingAsk, choice
     if (plan.why === WHY.choiceProbe) await observeNoChoice(deps, ask);
     return { route: plan.why };
   }
-  const unsure = deps.endsSoon ? await deps.endsSoon([...plan.rows.keys()]) : null;
+  // Only a grant that is still active can end by itself within the screen's window.
+  const active = [...plan.rows.values()].filter((row) => row.effect === "end").map((row) => row.grantId);
+  const unsure = deps.endsSoon && active.length > 0 ? await deps.endsSoon(active) : null;
   if (unsure !== null) return { route: unsure };
   const startedAt = Date.now();
   const sourceId = [...plan.rows.values()][0]?.sourceId || deps.sourceId;

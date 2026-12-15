@@ -9,7 +9,7 @@ import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
-import { affectedGrantsOf, answerObserved, endingSoonReader, OBSERVED_WAIT, type EndingDeps, endThroughAccount, forgetNoChoiceObservation, observeNoChoice, type AffectedGrant, type AffectedReader, ENDING_SCREEN, planEnding, pressEnding } from "../src/vana-account-end-on-screen.ts";
+import { affectedGrantsOf, answerObserved, endingSoonReader, ANSWER_WAIT, type EndingDeps, endThroughAccount, forgetNoChoiceObservation, observeNoChoice, type AffectedGrant, type AffectedReader, ENDING_SCREEN, planEnding, pressEnding } from "../src/vana-account-end-on-screen.ts";
 import { WHY } from "../src/vana-owner-action-path.ts";
 import { registerOwnerPage, unregisterOwnerPage } from "../src/vana-account-routes.ts";
 import type { OwnerPage, ScreenPage } from "../src/vana-ps-page.ts";
@@ -98,8 +98,18 @@ it("affectedGrantsOf reads the review's grants", () => {
 
 /** A screen with Account's end-access choice: the controls it has, the choices pressed, and the state shown after confirm. */
 function fakeScreen(options: { rows: readonly string[]; buttons: readonly string[]; after: string; confirmDisabledAfterChoices?: boolean; chosenSticks?: boolean; disabledUntilChosen?: boolean;
-  /** An outcome element already on the page before confirm is pressed (left from an earlier ending). */
+  /** An outcome element already shown before confirm is pressed (left from an earlier ending). */
   stale?: string;
+  /** An outcome element on the page but hidden until confirm is pressed (a page that keeps it and reveals it). */
+  hidden?: string;
+  /** The page already got this status from the ending path before the press (opening the list, a refresh). */
+  earlierReply?: number;
+  /** A second request to the ending path after the press, answered with this status (a retry or refresh). */
+  laterReply?: number;
+  /** The body of the press's own request (default: one that names grant a and app). */
+  replyBody?: string;
+  /** The press's reply is on record only after this many looks for it (a slow product). */
+  answerAfterLooks?: number;
   /** What is added besides `after` once confirm is pressed (default: nothing). */
   alsoAfter?: string;
   /** The status the page's own request is answered with (default: the one `after` stands for); null: no request is observed. */
@@ -111,9 +121,15 @@ function fakeScreen(options: { rows: readonly string[]; buttons: readonly string
 }) {
   const clicks: string[] = [];
   const checked = new Set<string>();
-  const present = new Set<string>(["pdpp-grants-source-s", ...options.buttons, ...(options.stale ? [options.stale] : [])]);
+  const present = new Set<string>(["pdpp-grants-source-s", ...options.buttons, ...(options.stale ? [options.stale] : []), ...(options.hidden ? [options.hidden] : [])]);
+  const hiddenNow = new Set<string>(options.hidden ? [options.hidden] : []);
   let open = false;
   let confirmed = false;
+  let looks = 0;
+  let requests = 0;
+  const log: { seq: number; method: string; status: number; body: string; after: number }[] = [];
+  const statusOf = () => options.reply ?? (options.after === "pdpp-end-grants-pending" ? 202 : options.after === "pdpp-end-grants-partial" ? 503 : 200);
+  if (options.earlierReply !== undefined) log.push({ seq: requests++, method: "POST", status: options.earlierReply, body: '{"grant_ids":["a"],"client_id":"app"}', after: -1 });
   const screen: ScreenPage = {
     url: "x",
     attr: async (id, name) => (id === ENDING_SCREEN.confirm && name === "disabled" && (options.confirmDisabledAfterChoices || (options.disabledUntilChosen && checked.size === 0)) ? "" : null),
@@ -129,8 +145,11 @@ function fakeScreen(options: { rows: readonly string[]; buttons: readonly string
       if (id.startsWith("disposition-") && options.chosenSticks !== false) checked.add(id);
       if (id === ENDING_SCREEN.confirm) {
         present.add(options.after);
+        hiddenNow.delete(options.after);
         if (options.alsoAfter) present.add(options.alsoAfter);
         confirmed = true;
+        if (options.reply !== null) log.push({ seq: requests++, method: "POST", status: statusOf(), body: options.replyBody ?? '{"action":"revoke","grant_ids":["a"],"client_id":"app"}', after: options.answerAfterLooks ?? 0 });
+        if (options.laterReply !== undefined) log.push({ seq: requests++, method: "POST", status: options.laterReply, body: '{"grant_ids":["a"],"client_id":"app"}', after: options.answerAfterLooks ?? 0 });
       }
     },
     count: async (id) => {
@@ -141,10 +160,13 @@ function fakeScreen(options: { rows: readonly string[]; buttons: readonly string
     fill: async () => undefined,
     lines: async () => null,
     prefixed: async (prefix) => (open && prefix === "pdpp-end-grant-" ? [...options.rows, ...(options.duplicate ? options.rows : [])].map((r) => ({ id: `${prefix}${r}`, text: "" })) : []),
-    observed: async () => {
-      if (!confirmed || options.reply === null) return null;
-      const status = options.reply ?? (options.after === "pdpp-end-grants-pending" ? 202 : options.after === "pdpp-end-grants-partial" ? 503 : 200);
-      return { method: "POST", url: "http://account.test/api/pdpp-grants/end", requestBody: "{}", status, headers: {}, body: "{}" };
+    mark: () => requests,
+    visible: async (id) => present.has(id) && !hiddenNow.has(id),
+    observed: async (_path, filter) => {
+      if (confirmed) looks++;
+      const answered = log.filter((entry) => entry.after < looks && entry.seq >= (filter?.since ?? 0) && (filter?.method === undefined || entry.method === filter.method) && (filter?.bodyIncludesAny === undefined || filter.bodyIncludesAny.some((name) => entry.body.includes(JSON.stringify(name)))));
+      const entry = filter ? answered[0] : answered[answered.length - 1];
+      return entry ? { method: entry.method, url: "http://account.test/api/pdpp-grants/end", requestBody: entry.body, status: entry.status, headers: {}, body: "{}" } : null;
     },
     text: async (id) => (id === "pdpp-end-grants-dialog" ? (present.has(options.after) ? "Done." : "Choose.") : null),
     waitFor: async (id) => present.has(id) || id === "pdpp-end-grants-list" || id === "pdpp-grants-list-s",
@@ -262,27 +284,69 @@ it("a confirm control that is enabled with no choice made is a finding, and the 
 
 const onePlan = () => pressPlan({ a: grant("a", "end") }, { a: "keep" }, { kind: "app", clientId: "app" });
 
-it("an outcome element that was on the page before confirm is not this press's outcome", async () => {
-  // The page already shows "complete" (left from an earlier ending); this press is refused. Without a baseline the stale element is read first.
+/** Run with the answer wait shortened, so a finding that is reached by waiting out the limit does not take a minute. */
+const quickly = async (body: () => Promise<void>) => {
+  ANSWER_WAIT.ms = 0;
+  try {
+    await body();
+  } finally {
+    ANSWER_WAIT.ms = ENDING_SCREEN.answerMs;
+  }
+};
+
+it("an answer the page got before the press is not the press's answer: a press that sent nothing is not proven", async () => {
+  // The page already got a 200 from the ending path (opening the list, a refresh); confirm sends nothing and the page shows "complete".
+  const fake = fakeScreen({ rows: ["a"], buttons: ["pdpp-grants-end-app"], after: "pdpp-end-grants-complete", earlierReply: 200, reply: null });
+  await quickly(async () => {
+    await assert.rejects(() => pressEnding(fake.screen, "s", onePlan()), /sent no POST to \/api\/pdpp-grants\/end for it with an answer.*not proof/su);
+  });
+});
+
+it("a later retry or refresh does not replace the press's own answer, and an answer that names another grant is not the press's", async () => {
+  const retried = fakeScreen({ rows: ["a"], buttons: ["pdpp-grants-end-app"], after: "pdpp-end-grants-complete", laterReply: 409 });
+  const got = await pressEnding(retried.screen, "s", onePlan());
+  assert.equal(got?.status, 200);
+  const foreign = fakeScreen({ rows: ["a"], buttons: ["pdpp-grants-end-app"], after: "pdpp-end-grants-complete", replyBody: '{"grant_ids":["zzz"],"client_id":"other"}' });
+  await quickly(async () => {
+    await assert.rejects(() => pressEnding(foreign.screen, "s", onePlan()), /sent no POST/);
+  });
+});
+
+it("a page that keeps its outcome element hidden and reveals it after a real answer is judged done", async () => {
+  const fake = fakeScreen({ rows: ["a"], buttons: ["pdpp-grants-end-app"], after: "pdpp-end-grants-complete", hidden: "pdpp-end-grants-complete" });
+  const got = await pressEnding(fake.screen, "s", onePlan());
+  assert.deepEqual([got?.outcome, got?.status], ["complete", 200]);
+});
+
+it("an outcome element revealed, or already shown, with no request behind it is a finding", async () => {
+  const revealed = fakeScreen({ rows: ["a"], buttons: ["pdpp-grants-end-app"], after: "pdpp-end-grants-complete", hidden: "pdpp-end-grants-complete", reply: null });
+  const stale = fakeScreen({ rows: ["a"], buttons: ["pdpp-grants-end-app"], after: "pdpp-end-grants-complete", stale: "pdpp-end-grants-complete", reply: null });
+  await quickly(async () => {
+    await assert.rejects(() => pressEnding(revealed.screen, "s", onePlan()), /showed "complete" after confirm was pressed, but the page sent no POST/);
+    await assert.rejects(() => pressEnding(stale.screen, "s", onePlan()), /sent no POST/);
+  });
+});
+
+it("an outcome shown beside a refusal the page was answered with is the refusal", async () => {
+  // A "complete" left shown from an earlier ending, this press refused: the refusal is what the answer stands for.
   const fake = fakeScreen({ rows: ["a"], buttons: ["pdpp-grants-end-app"], after: "pdpp-end-grants-error", stale: "pdpp-end-grants-complete", reply: 409 });
   await assert.rejects(() => pressEnding(fake.screen, "s", onePlan()), /showed "refused"/);
 });
 
-it("an outcome with no request and answer observed from the page is not proven, and is never mapped to 200", async () => {
-  OBSERVED_WAIT.ms = 0;
-  try {
-    const none = fakeScreen({ rows: ["a"], buttons: ["pdpp-grants-end-app"], after: "pdpp-end-grants-complete", reply: null });
-    await assert.rejects(() => pressEnding(none.screen, "s", onePlan()), /no request to \/api\/pdpp-grants\/end with an answer was observed.*not proof/su);
-  } finally {
-    OBSERVED_WAIT.ms = 5_000;
-  }
+it("a product that answers the press seconds after the page started waiting is waited for, up to the answer limit", async () => {
+  // About 5.5 s of looks (250 ms each): longer than the 5 s the kit once gave the answer after the screen's state showed.
+  const slow = fakeScreen({ rows: ["a"], buttons: ["pdpp-grants-end-app"], after: "pdpp-end-grants-pending", answerAfterLooks: 22 });
+  const got = await pressEnding(slow.screen, "s", onePlan());
+  assert.deepEqual([got?.outcome, got?.status], ["pending", 202]);
 });
 
 it("an outcome the page's own answer contradicts is a finding, and the status returned is the observed one", async () => {
   const refused = fakeScreen({ rows: ["a"], buttons: ["pdpp-grants-end-app"], after: "pdpp-end-grants-complete", reply: 409 });
-  await assert.rejects(() => pressEnding(refused.screen, "s", onePlan()), /showed "complete".*answered 409/su);
   const pending = fakeScreen({ rows: ["a"], buttons: ["pdpp-grants-end-app"], after: "pdpp-end-grants-pending", reply: 200 });
-  await assert.rejects(() => pressEnding(pending.screen, "s", onePlan()), /showed "pending".*answered 200/su);
+  await quickly(async () => {
+    await assert.rejects(() => pressEnding(refused.screen, "s", onePlan()), /showed "complete".*answered 409/su);
+    await assert.rejects(() => pressEnding(pending.screen, "s", onePlan()), /showed "pending".*answered 200/su);
+  });
   const good = fakeScreen({ rows: ["a"], buttons: ["pdpp-grants-end-app"], after: "pdpp-end-grants-pending" });
   const got = await pressEnding(good.screen, "s", onePlan());
   assert.equal(got?.status, 202);

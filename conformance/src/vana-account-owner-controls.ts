@@ -88,8 +88,8 @@ async function rowOf(screen: ScreenPage, grantId: string): Promise<EndDialogRow>
 async function onlyThisGrant(screen: ScreenPage, grantId: string, what: string): Promise<void> {
   const listed = (await screen.prefixed(SCREEN.id.grantPrefix)).map(({ id }) => id.slice(SCREEN.id.grantPrefix.length));
   const others = listed.filter((id) => id !== grantId);
-  if (others.length > 0 || listed.filter((id) => id === grantId).length > 1) {
-    throw stop.control("account-screen.owner-controls", `Account's ${what} lists ${listed.join(", ")} where only grant ${grantId} was asked for`);
+  if (others.length > 0 || listed.filter((id) => id === grantId).length !== 1) {
+    throw stop.control("account-screen.owner-controls", `Account's ${what} lists ${listed.length === 0 ? "no grant" : listed.join(", ")} where only grant ${grantId} was asked for`);
   }
 }
 
@@ -150,7 +150,7 @@ export async function pressNarrowing(screen: ScreenPage, sourceId: string, grant
   await screen.click(SCREEN.id.option(choice, grantId));
   if ((await screen.checked(SCREEN.id.option(choice, grantId))) !== true) throw stop.control("account-screen.owner-controls", `Account's reduce-access dialog did not show "${choice}" chosen for ${grantId} after it was pressed`);
   if ((await screen.attr(ENDING_SCREEN.confirm, "disabled")) !== null) throw stop.control("account-screen.owner-controls", "Account's reduce-access dialog kept its confirm control disabled with a choice made");
-  const done = await confirmAndRead(screen, undefined, guard);
+  const done = await confirmAndRead(screen, undefined, guard, [grantId]);
   if (done.outcome === "complete") {
     for (const id of [CONTROL.id.narrowDone, CONTROL.id.narrowNext]) {
       if ((await screen.count(id)) === 0) throw stop.control("account-screen.owner-controls", `Account's reduce-access dialog showed a completed ending without ${id}`);
@@ -174,7 +174,7 @@ export async function pressErasure(screen: ScreenPage, sourceId: string, grantId
     throw stop.control("account-screen.owner-controls", `Account's erasure dialog states ${JSON.stringify(statements)}, the server's delete statements are ${JSON.stringify(served)}`);
   }
   if ((await screen.attr(ENDING_SCREEN.confirm, "disabled")) !== null) throw stop.control("account-screen.owner-controls", "Account's erasure dialog kept its confirm control disabled although opening it is the owner's choice");
-  return await confirmAndRead(screen, CONTROL.erasurePath, guard);
+  return await confirmAndRead(screen, CONTROL.erasurePath, guard, [grantId]);
 }
 
 /** What a case's narrowing or erasure needs from the process. */

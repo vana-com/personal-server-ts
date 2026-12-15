@@ -41,3 +41,14 @@ test("the teardown closes every window of its server and no other", () => {
   assert.equal(timedWindowOpen(B, 100), true);
   closeTimedWindows(B);
 });
+
+test("one server spelled two ways is one server, and a window is shared by the cases on it", () => {
+  const close = openTimedWindow(5_000, "http://127.0.0.1:18421/");
+  assert.equal(timedWindowOpen("http://localhost:18421", 100), true, "the machine's own names are one host");
+  assert.equal(timedWindowOpen("http://127.0.0.1:18421/some/path", 100), true, "a trailing slash or a path is not another server");
+  assert.equal(timedWindowOpen("http://127.0.0.1:18422", 100), false, "another port is another server");
+  assert.equal(timedWindowOpen("https://127.0.0.1:18421", 100), false, "another scheme is another server");
+  closeTimedWindows("http://localhost:18421/");
+  assert.equal(timedWindowOpen("http://127.0.0.1:18421", 100), false);
+  close();
+});

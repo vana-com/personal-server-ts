@@ -8,7 +8,7 @@ import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
-import { endingSoonReader, OBSERVED_WAIT, type AffectedGrant, type AffectedReader } from "../src/vana-account-end-on-screen.ts";
+import { endingSoonReader, ANSWER_WAIT, type AffectedGrant, type AffectedReader } from "../src/vana-account-end-on-screen.ts";
 import { compareNarrowing, CONTROL, eraseThroughAccount, narrowThroughAccount, pressErasure, pressNarrowing, readNarrowing } from "../src/vana-account-owner-controls.ts";
 import { registerOwnerPage, unregisterOwnerPage } from "../src/vana-account-routes.ts";
 import { WHY } from "../src/vana-owner-action-path.ts";
@@ -255,11 +255,32 @@ it("a dialog that lists another grant is a finding, and an unknown end goes to t
 
 it("an answer the page's own request contradicts is a finding for narrowing and deletion too", async () => {
   await withLedger(() => fakeScreen({ buttons: [CONTROL.id.erase("old")], mode: "auto", after: "pdpp-end-grants-complete", statements: ["The app deletes it."], reply: null }), async () => {
-    OBSERVED_WAIT.ms = 0;
+    ANSWER_WAIT.ms = 0;
     try {
-      await assert.rejects(() => eraseThroughAccount(deps(), "old", "now", "t"), /no request to \/api\/pdpp-grants\/erasure with an answer was observed/);
+      await assert.rejects(() => eraseThroughAccount(deps(), "old", "now", "t"), /sent no POST to \/api\/pdpp-grants\/erasure for it with an answer/);
     } finally {
-      OBSERVED_WAIT.ms = 5_000;
+      ANSWER_WAIT.ms = 60_000;
     }
   });
 });
+
+it("a narrowing or erasure dialog that lists no grant row is a finding", async () => {
+  await withLedger(() => fakeScreen({ buttons: [CONTROL.id.narrow("act")], mode: "auto", after: "pdpp-end-grants-complete", rows: [] }), async () => {
+    await assert.rejects(() => narrowThroughAccount(deps(), "act", "keep", "t"), /lists no grant where only grant act was asked for/);
+  });
+  await withLedger(() => fakeScreen({ buttons: [CONTROL.id.erase("old")], mode: "auto", after: "pdpp-end-grants-complete", statements: ["The app deletes it."], rows: [] }), async () => {
+    await assert.rejects(() => eraseThroughAccount(deps(), "old", "now", "t"), /lists no grant where only grant old was asked for/);
+  });
+});
+
+it("a grant list that answers but does not list the grant, or gives an end time that cannot be read, is an unknown end", async () => {
+  const now = Date.UTC(2026, 11, 15, 2, 0, 0);
+  const list = (grants: unknown[]) => endingSoonReader(async () => ({ status: 200, json: { grants } }), () => now);
+  assert.equal(await list([{ grant_id: "other", expires_at: new Date(now + 3_600_000).toISOString() }])(["g"]), WHY.expiryUnknown);
+  assert.equal(await list([{ grant_id: "g", expires_at: "not a time" }])(["g"]), WHY.expiryUnknown);
+  assert.equal(await list([{ grant_id: "g", expires_at: 12345 }])(["g"]), WHY.expiryUnknown);
+  assert.equal(await list([{ grant_id: "g" }])(["g"]), null, "a grant with no end time has no end");
+  assert.equal(await list([{ grant_id: "g", expires_at: null }])(["g"]), null);
+  assert.equal(await list([{ grant_id: "g", expires_at: new Date(now + 10_000).toISOString() }, { grant_id: "h", expires_at: "x" }])(["g", "h"]), WHY.timed);
+});
+
