@@ -56,11 +56,11 @@ export function finalReviewHeldDataStatements(input: HeldDataTermsInput): {
     retentionLimit(input.retention),
     ...(input.retention
       ? []
-      : ["You can decline a grant that states no retention limit."]),
+      : ["You can decline a request that states no retention limit."]),
     "You can ask for deletion at any time while the app may hold the data.",
-    "The app learns of a deletion request you make here only when it next gets an answer from your server. It tries at least once a day while it runs, retries hourly after a failed try, and at least daily during a long outage.",
-    "A try is not an answer, and there is no maximum delivery delay.",
-    "An app that is not running does not check, and learns of a deletion request only when it next runs and checks.",
+    "The app learns of a deletion request you make here only when it next gets an answer from your server. While it runs, it tries at least once a day. After a failed try it retries every hour, and during a long outage it still tries at least daily.",
+    "A try is not an answer, and there is no maximum delay.",
+    "An app that is not running does not check. It learns of a deletion request only when it next runs and checks.",
     processing
       ? "If your server stops answering for good, the app may keep the data, but your server's silence never extends processing authority or permits ordinary use."
       : `If your server stops answering for good, the app may keep using the data for the approved purpose${
@@ -68,15 +68,15 @@ export function finalReviewHeldDataStatements(input: HeldDataTermsInput): {
             ? " until its retention limit"
             : " with no time limit, because it states no retention limit"
         }.`,
-    "A deletion covers all data the app received under this grant, everything derived from it, and copies held by parties acting for the app and in backups, except learned model parameters, data made non-identifiable before the request, copies the app acquired independently under another grant, and copies the law requires it to keep.",
-    "The app's stated retention limit, if any, bounds all of this.",
-    "If the app offers deletion, choosing it inside the app binds the app at once as an instruction, but it is not instant physical deletion.",
+    "A deletion covers all data the app received through this access, its derivatives (everything made from it), and copies held by parties acting for the app and in backups. The exceptions are model parameters the app has learned, data made non-identifiable before the request, copies the app got independently through other access, and copies the law requires it to keep.",
+    "Any retention limit the app stated still applies to all of this.",
+    "If the app offers deletion, deleting inside it binds the app at once. That is an instruction, not instant physical deletion.",
   ];
   return {
     after_grant_ends: statements,
     // L1284: a client duty, not technical prevention.
     onward_disclosure:
-      "This access does not allow the app to give your data to an independent recipient, such as a lender, adviser or another company that would use it for itself. Parties that only process the data for the app, bound by the same duties, are not independent recipients. This is a duty of the app; your server cannot technically prevent onward disclosure of a copy the app already holds.",
+      "This access does not let the app give your data to an independent recipient, such as a lender, adviser or another company that would use it for itself. Companies that only process the data for the app are not independent recipients. This is the app's promise. Your server cannot stop the app from sharing a copy it already holds.",
   };
 }
 
@@ -89,7 +89,7 @@ export function keepStatement(input: HeldDataTermsInput): {
   return {
     surviving_use: processing
       ? "The app may keep the data it holds under this grant but has no ordinary use of it; processing continues only under authority already issued, until its stop time."
-      : "The app may keep the data it already received and keep using it only for the approved purpose. It may not give it to an independent recipient.",
+      : "The app may keep the data it already received and keep using it only for the approved purpose. It may not give the data to an independent recipient.",
     retention_limit: retentionLimit(input.retention),
   };
 }
@@ -116,10 +116,10 @@ export function deleteStatements(
       ? `by ${input.stopUseBy} if it receives it by then, and at once if it receives it later`
       : "within 48 hours after the request takes effect if it receives it by then, and at once if it receives it later";
   return [
-    `The app must stop using covered data as soon as practicable after it receives this request: ${stopUse}.`,
-    "It must delete covered data within 30 days of receiving the request, or earlier when a record reaches its retention limit.",
-    "The app learns of this request only when it gets an answer from your server. While the app runs, it tries daily to check with your server, but a try is not a received request, and there is no maximum delivery delay.",
-    "An app that is not running does not check, and learns of this request only when it next runs and checks.",
+    `The app must stop using the data this request covers as soon as practicable after it receives this request: ${stopUse}.`,
+    "It must delete that data within 30 days of receiving the request, or earlier when a record reaches its retention limit.",
+    "The app learns of this request only when it gets an answer from your server. While it runs, the app tries daily to check with your server. A try is not a received request, and there is no maximum delivery delay.",
+    "An app that is not running does not check. It learns of this request only when it next runs and checks.",
     "If your server is offline, the app cannot learn of the request until your server answers.",
     processing
       ? "If your server never answers again before the app receives this request, the app may keep the data but gains no use or processing authority."
@@ -129,8 +129,8 @@ export function deleteStatements(
             : "with no time limit, because it stated none"
         }.`,
     "If the app offers deletion, deleting inside it binds the app at once. That is an instruction, not instant physical deletion.",
-    "The request covers all data the app received under this grant, its derivatives, and copies held by parties acting for the app and in backups. Learned model parameters, data made non-identifiable before the request, copies acquired independently under another grant, and legally required copies may remain.",
-    "These are duties of a conforming app, not proof of remote deletion.",
+    "The request covers all data the app received through this access, its derivatives (everything made from it), and copies held by parties acting for the app and in backups. Model parameters the app has learned, data made non-identifiable before the request, copies acquired independently through other access, and legally required copies may remain.",
+    "These are duties the app must follow. They are not proof of remote deletion, and your server cannot check that the app followed them.",
   ];
 }
 
@@ -138,31 +138,32 @@ export function deleteStatements(
 export function narrowingStatements(): { keep: string; delete: string } {
   return {
     delete:
-      "Delete: the app must delete its copy from the old grant, subject to the stated exclusions. Only what the new grant covers can come back, by being read again under the new grant.",
-    keep: "Keep: the app's existing copy stays usable under the old grant's terms after it ends, including data that the new grant does not cover.",
+      "Delete: the app must delete its copy of the data from the old access. The usual exceptions apply, such as copies the law requires it to keep. Only data that the new access covers can come back, by the app reading it again.",
+    keep: "Keep: after the old access ends, the app keeps its existing copy of the data and may keep using it on that access's terms, including data that the new access does not cover.",
   };
 }
 
 /** L1804: what lifecycle recovery permits. */
 export const RECOVERY_STATEMENT =
-  "Approving lets this app check whether it may keep the data of the grants listed, report that it received and completed deletion requests, and pass on deletion requests you made inside the app. It gives the app no access to read your data and no processing authority.";
+  "Approving lets this app check whether it may keep the data from the access listed, tell your server that it received deletion requests and finished deleting, and pass on deletion requests you made inside the app. It does not give the app any new way to read or process your data.";
 
 /** L1827: the owner surface for an action recorded while history is unavailable. */
 export const PENDING_HISTORY_STATEMENT =
-  "Your server cannot yet confirm that its authorization history is complete. Your request is recorded and pending: it will be applied before your server answers anything about the affected grants. Meanwhile your server issues no tokens or processing authority and returns no positive assessments or answers for them. Read access ends within 60 seconds; a resource server may still use an answer it received earlier only within that answer's original cache lifetime and the read deadline that applies to it.";
+  "Your server cannot yet confirm that its history of approvals and changes is complete. Your request is recorded and pending. It will take effect before your server answers anything about the access it affects. Until then, your server issues no tokens and gives no positive answers about that access. Read access ends within 60 seconds. A service that already checked the access may keep relying on that answer, but only for as long as the answer was valid.";
 
 /**
  * L1810-L1829, AS item 44: the durability this server actually provides,
  * served to the owner (lifecycle history and the delete review) so Account
- * can show it, not only documented. Mirrors
- * docs/pdpp-durability-statement.md; keep the two in step.
+ * can show it, not only documented. A plain-language version of
+ * docs/pdpp-durability-statement.md; keep the facts in step (the document
+ * says "anchor file" where this text says "checkpoint file").
  */
 export const DURABILITY_STATEMENT: string[] = [
-  "Your server records revocations, deletion requests, grant issuance, code redemption, single-use consumption and refresh-token supersession in a hash-chained history log in the same transaction as the change itself, then durably rewrites an anchor file outside the database before it acknowledges the event. If that write fails, your server does not acknowledge the event.",
-  "When your server starts, it compares the database with the anchor. If the database was restored alone from an older copy, replaced, or the anchor is missing or unreadable, your server detects it, fails closed (it issues no tokens and returns no positive answers), and waits for you to re-establish the history; re-establishing restores recorded deletion instructions and ends every grant that is still active, so each app must obtain a new grant.",
-  "The database, the anchor and the pending-action journal live on one disk by default. Your server does not claim that any record survives loss of that disk, or loss of the host unless a copy is kept elsewhere.",
-  "A rollback that restores the anchor together with the database is not detected: reverting a virtual-machine, container-volume, filesystem or disk snapshot, restoring the whole storage directory from a backup, or copying an older storage directory onto a new host leaves them consistent with each other.",
-  "After such a revert, your server can act on an authorization history that is missing an event it had already acknowledged. Such an undetected snapshot revert can revive revoked grants (with their access tokens and refresh-token families), revive consumed single_use grants, revive redeemed authorization codes while their expiry has not passed, and revive superseded refresh tokens without reuse detection; it can also lose recorded dispositions, erasure instructions and erasure reports.",
+  "Your server records each revoked access, deletion request, approval, redeemed code, used-up single-use approval and replaced refresh token in a history log, in the same step as the change itself. Each log entry is chained to the one before it. Before your server confirms the change, it saves a checkpoint file outside the database. If that save fails, your server does not confirm the change.",
+  "When your server starts, it compares the database with the checkpoint. If the database was restored alone from an older copy, was replaced, or the checkpoint is missing or unreadable, your server notices. It then stops issuing tokens and giving positive answers, and waits for you to re-establish the history. Re-establishing the history restores the recorded deletion requests and ends every access that is still active, so each app must ask for new access.",
+  "By default the database, the checkpoint and the list of actions waiting to be applied are on one disk. Your server does not promise that any record survives the loss of that disk, or of the whole machine, unless a copy is kept elsewhere.",
+  "Your server cannot notice a rollback that puts the checkpoint back together with the database. This happens if you revert a virtual-machine, container-volume, filesystem or disk snapshot, restore the whole storage folder from a backup, or copy an older storage folder onto a new machine. The two then agree with each other.",
+  "After such a rollback, your server can act on a history that is missing an event it had already confirmed. A rollback it cannot notice can bring back access you had revoked (with its access tokens and refresh tokens), single-use approvals that were already used, and codes that were already redeemed while they have not expired. It can bring back refresh tokens that were already replaced, without noticing their reuse. It can also lose recorded keep or delete choices, deletion requests and deletion reports.",
 ];
 
 /** L1662: "sent on 2 November; no receipt reported". */

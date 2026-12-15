@@ -1646,8 +1646,8 @@ export class GrantLifecycleService {
           ? { stopUseBy: stopUseBy(effective) }
           : {
               advanceEvent: stored.expiresAt
-                ? `the grant ends (at the latest ${stored.expiresAt})`
-                : "the grant ends",
+                ? `this access ends (at the latest ${stored.expiresAt})`
+                : "this access ends",
             }),
       }),
     };
@@ -2189,7 +2189,7 @@ export class GrantLifecycleService {
       const ending = {
         reason: "history_restore" as const,
         detail:
-          "the server could not confirm its authorization history was complete",
+          "your server could not confirm its history of approvals and changes was complete",
       };
       for (const entry of toEnd) {
         const grantId = entry.grant_id;
