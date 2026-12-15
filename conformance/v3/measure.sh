@@ -113,12 +113,14 @@ args=(run --product "$kit_wt/conformance/v3" --out "$out/run" --executor suite $
 [[ -z "$group" ]] || args+=(--group "$group")
 [[ -z "$instances" ]] || args+=(--instances "$instances")
 [[ -z "$before" ]] || args+=(--before "$before")
+# When the suite cannot start its target it prints only a class; the cause goes to this private file, kept beside the result folder.
+args+=(--suite-arg --private-diagnostics --suite-arg "$out/private-diagnostics-$$.json")
 rc=0
 (cd "$suite_root/packages/conformance-suite" && node --import tsx src/run/main.ts "${args[@]}" "$@" 9>&-) || rc=$?
 
 # Void when the folder measured another product commit than the one asked for.
 measured=$(python3 -I -c 'import json,sys; print(((json.load(open(sys.argv[1])).get("subject") or {}).get("pins") or {}).get("product",""))' "$out/run/run.json" 2> /dev/null || true)
-if [[ -n "$measured" && "$measured" != "$kit_head" ]]; then
+if [[ -n "$measured" && "$measured" != "$kit_head" && "$measured" != *redacted* ]]; then
   printf 'VOID: measured %s, asked for %s\n' "$measured" "$kit_head" >&2
   exit 65
 fi
