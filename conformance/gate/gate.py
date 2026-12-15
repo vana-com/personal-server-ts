@@ -550,33 +550,66 @@ def _check_node_modules(p, kind, root, suite):
 
 # Names a pnpm install leaves in a node_modules folder that are not packages (node never resolves a package from them): the
 # bin folder, the virtual store, and pnpm's own state files. Every other entry of the three folders the join reads must be a link.
+# These names are recorded unbound (a real folder or file by name only): node does not resolve a package from them and no
+# consumer runs anything in .bin, so what they hold is not part of the digest.
 NOT_PACKAGES = frozenset({'.bin', '.pnpm', '.modules.yaml', '.pnpm-workspace-state-v1.json', '.pnpm-workspace-state.json'})
+ISOLATED = 'the gate needs a pnpm isolated install (node-linker=isolated): every package entry a link into .pnpm or to a workspace folder of the deps tree'
 
 
-def _links(d):
-    """Every link of a node_modules folder with its target, one level into @scope folders: which version a name resolves to.
-    An entry that is not a link (a real folder node would resolve a package from, whose package.json nothing hashes) refuses,
-    unless its name is one pnpm leaves that is not a package (NOT_PACKAGES)."""
+def _links(d, deps, workspaces=None):
+    """Every package entry of a node_modules folder, one level into @scope folders, with its link string and the sha256 of the
+    package.json of the folder it resolves to (the real path: a chain of links is followed to its end). An entry that is not a
+    link refuses (a real folder is resolved by node and nothing hashes it); so does a link whose real path is not a folder of the
+    deps tree (DEPS/node_modules/.pnpm or a workspace folder such as DEPS/packages/x) holding a package.json (a dangling link
+    too: its folder could appear later), and a scope name that is a link (pnpm makes real scope folders). A name in NOT_PACKAGES
+    that is not a link is listed by name only."""
+    root = os.path.realpath(deps)
+
     def target(f):
         if not os.path.islink(f):
-            raise Refused(f'{f}: an entry of a node_modules folder that is not a link into .pnpm (node resolves it from here, and its package.json is not bound)')
-        return os.readlink(f)
+            raise Refused(f'{f}: an entry of a node_modules folder that is not a link into .pnpm (node resolves it from here, and its package.json is not bound); {ISOLATED}')
+        rp = os.path.realpath(f)
+        if not rp.startswith(root + os.sep):
+            raise Refused(f'{f}: a link to {rp}, outside the deps tree {root} (node resolves it from there and nothing binds it); {ISOLATED}')
+        pj = os.path.join(rp, 'package.json')
+        if not os.path.isdir(rp) or not os.path.isfile(pj):
+            raise Refused(f'{f}: a link to {rp}, which is not a folder with a package.json (a missing folder could appear later)')
+        if workspaces is not None and not rp.startswith(os.path.join(root, 'node_modules', '.pnpm') + os.sep):
+            workspaces.add(rp)   # a workspace folder of the deps tree (DEPS/packages/x): its source runs, so deps_digest binds its git tree
+        return [os.readlink(f), _sha(pj)]
     out = []
     for n in sorted(os.listdir(d)):
         f = os.path.join(d, n)
         if n in NOT_PACKAGES and not os.path.islink(f):
             out.append([n, None])
-        elif n.startswith('@') and os.path.isdir(f) and not os.path.islink(f):
-            out.append([n, [[m, target(os.path.join(f, m))] for m in sorted(os.listdir(f))]])
+        elif n.startswith('@') and os.path.islink(f):
+            raise Refused(f'{f}: a scope name that is a link (its members are not listed, so nothing binds them); {ISOLATED}')
+        elif n.startswith('@') and os.path.isdir(f):
+            out.append([n, [[m] + target(os.path.join(f, m)) for m in sorted(os.listdir(f))]])
         else:
-            out.append([n, target(f)])
+            out.append([n] + target(f))
     return out
 
 
-def deps_digest(p):
-    """What the deps tree is: the package.json of every installed package (a package folder without one refuses), the link
-    targets of the two node_modules folders the join reads and of the hoisted .pnpm/node_modules (scoped names included: which
-    version each name resolves to), and the tsx loader's entry file. (Not every file of a 1 GB tree.)"""
+BUILT_FROM = 'built-from.json'   # written by build-deps-tree.sh: the suite commit and lockfile the tree was installed from
+
+
+def _built_from(deps):
+    """built-from.json of the deps tree (a regular file inside it): {suite, lockfileBlob, lockfileSha256, pnpm}."""
+    b = _json(os.path.join(deps, BUILT_FROM), deps)
+    ok = isinstance(b, dict) and HEX40.fullmatch(str(b.get('suite'))) and HEX40.fullmatch(str(b.get('lockfileBlob'))) \
+        and re.fullmatch(r'[0-9a-f]{64}', str(b.get('lockfileSha256'))) and isinstance(b.get('pnpm'), str)
+    if not ok:
+        raise Refused(f'{os.path.join(deps, BUILT_FROM)}: not {{suite, lockfileBlob, lockfileSha256, pnpm}} (build the deps tree with build-deps-tree.sh)')
+    return {k: b[k] for k in ('suite', 'lockfileBlob', 'lockfileSha256', 'pnpm')}
+
+
+def deps_digest(p, suite=None):
+    """What the deps tree is: the package.json of every installed package (a package folder without one refuses), for every
+    package entry of the three node_modules folders the join reads the link string and the package.json of the folder it
+    resolves to, the git tree of each workspace folder those entries link to, built-from.json, and the tsx loader's entry file.
+    (Not every file of a 1 GB tree.) With the run's suite commit, the tree must have been built from that commit's lockfile and
+    each workspace folder must be that commit's own folder (the same git tree id)."""
     root = os.path.join(p['DEPS'], 'node_modules')
     pnpm = os.path.join(root, '.pnpm')
     if not os.path.isdir(pnpm) or os.path.islink(root):
@@ -584,7 +617,7 @@ def deps_digest(p):
     entries = []
     for d in sorted(os.listdir(pnpm)):
         nm = os.path.join(pnpm, d, 'node_modules')
-        if not os.path.isdir(nm):
+        if not os.path.isdir(nm):   # a .pnpm entry without a node_modules level (lock.yaml, a stray folder): node resolves no package from it
             continue
         for n in sorted(os.listdir(nm)):
             if n.startswith('@') and not os.path.isdir(os.path.join(nm, n)):
@@ -595,15 +628,26 @@ def deps_digest(p):
                     entries.append([f'{d}/{x}', _sha(pj)])
                 elif n not in NOT_PACKAGES:
                     raise Refused(f'{pj}: an installed package without package.json')
+    workspaces = set()
     for rel in ('node_modules', os.path.join('packages', 'conformance-suite', 'node_modules'), os.path.join('node_modules', '.pnpm', 'node_modules')):
         d = os.path.join(p['DEPS'], rel)
         if not os.path.isdir(d):
             raise Refused(f'{d}: missing')
-        entries.append([rel, _links(d)])
+        entries.append([rel, _links(d, p['DEPS'], workspaces)])
+    built = _built_from(p['DEPS'])
+    entries.append(['built-from', built])
+    top = os.path.realpath(p['DEPS'])
+    for rp in sorted(workspaces):
+        rel, got = os.path.relpath(rp, top), _oid(rp)
+        entries.append(['workspace', rel, got])
+        if suite and _git(p['PDPP'], 'rev-parse', f'{suite}:{rel}') != got:
+            raise Refused(f'{rp}: a workspace folder that is not {rel} of suite {suite[:12]} (git tree {got[:12]}): rebuild the deps tree with build-deps-tree.sh')
+    if suite and _git(p['PDPP'], 'rev-parse', f'{suite}:pnpm-lock.yaml') != built['lockfileBlob']:
+        raise Refused(f'{p["DEPS"]} was built from another lockfile than suite {suite[:12]} (built from suite {built["suite"][:12]}): rebuild it with build-deps-tree.sh')
     tsx = os.path.realpath(os.path.join(root, 'tsx'))
     entry = os.path.join(tsx, 'dist', 'esm', 'index.mjs')
     entries.append(['tsx', _sha(entry)])
-    return hashlib.sha256(_canon(entries).encode()).hexdigest(), tsx
+    return hashlib.sha256(_canon(entries).encode()).hexdigest(), tsx, built
 
 
 def gate_scripts():
@@ -707,8 +751,8 @@ def _resolve(run, p, node):
            'artifactSha256': _artifacts(shards), 'carried': [s['origin'] for s in shards if s.get('origin')],
            'began': _run_start(start, min(s['started'] for s in shards if not s['carried'])), 'carryWindow': CARRY_WINDOW}
     caches = [verify_cache(p, 'kit', head['kit'], head['suite']), verify_cache(p, 'suite', head['suite'])]
-    deps, tsx = deps_digest(p)
-    out.update(deps=p['DEPS'], tsx=tsx, depsDigest=deps, scripts=gate_scripts(), pdpp=p['PDPP'], psr=p['PSR'], cache=p['CACHE'], v=p['V'])
+    deps, tsx, built = deps_digest(p, head['suite'])
+    out.update(deps=p['DEPS'], tsx=tsx, depsDigest=deps, depsBuiltFrom=built, scripts=gate_scripts(), pdpp=p['PDPP'], psr=p['PSR'], cache=p['CACHE'], v=p['V'])
     signed_at = _signed_at(p)
     if signed_at:
         out.update(_signed(p, run, shards, head, node, start, signed_at), mode='signed')

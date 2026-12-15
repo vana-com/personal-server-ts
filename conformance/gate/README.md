@@ -38,6 +38,17 @@ is not a setting. Node children of the gate run under the allow-listed environme
 
 The threat model, the state table and every finding are in `GUARANTEE.md`.
 
+## The deps tree
+
+`PDPP_GATE_DEPS` (the fixed `DEPS` path) is a pnpm isolated install of the suite, built by one script and nothing else:
+
+    bash conformance/gate/build-deps-tree.sh SUITE_COMMIT /absolute/path/of/a/new/folder
+
+It needs the pdpp checkout (`PDPP`, default `~/code/pdpp`) and pnpm of the version the suite commit names; it installs offline from the pnpm store
+(`--frozen-lockfile --offline --ignore-scripts`, filtered to the conformance suite and the workspace packages it depends on) and stops, leaving the folder, when pnpm fails or a
+link would dangle. It writes `built-from.json` and prints the deps digest. The gate refuses a tree whose `built-from.json` is missing or names another lockfile than
+the run's suite commit. The one file of this folder that holds the path of the tree is `gate.py` (`official`, the `DEPS` default); `pagejoin.sh` reads it from `gate.py --heads`.
+
 ## Mode
 
 `lead/signed-at.txt` non-blank means signed (every check must hold). Absent or blank means unsigned **only when no signed
