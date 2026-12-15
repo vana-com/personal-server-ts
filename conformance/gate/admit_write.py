@@ -5,7 +5,8 @@ written. Only a signed run that is no test run is counted (an unsigned run is a 
 official join of this very gate answer, both the public and the private page. No statements dir is passed from here:
 run.sh's admit-gate.sh takes it from gate.py itself. The answer is verified again after run.sh read it. Whatever goes wrong
 (a refusal, a timeout, an unreadable file) is a refusal string, never an exception."""
-import hashlib, os, subprocess
+import hashlib, os, subprocess, sys
+sys.dont_write_bytecode = True   # nothing is written into the gate folder (a __pycache__ there would be a file no digest names)
 import importlib.util as _ilu
 HERE = os.path.dirname(os.path.abspath(__file__))
 _spec = _ilu.spec_from_file_location('gate', os.path.join(HERE, 'gate.py'))
@@ -24,7 +25,8 @@ def gate_line(g):
 def _child_env(digest):
     """The whole environment of the run.sh child: a base, the gate's own settings, and the flags; nothing else is inherited."""
     env = {k: v for k, v in os.environ.items() if k in ('PATH', 'HOME', 'TMPDIR', 'LANG') or k.startswith('PDPP_GATE_')}
-    env.update(ADMIT_SUMMARY='1', PDPP_GATE_EXPECT_DIGEST=digest)
+    # GATE_PY: run.sh and everything it starts use the python this answer was made under (its path is in the answer)
+    env.update(ADMIT_SUMMARY='1', PDPP_GATE_EXPECT_DIGEST=digest, GATE_PY=os.path.realpath(sys.executable))
     if os.environ.get('ADMIT_MISSIDS'):
         env['ADMIT_MISSIDS'] = os.environ['ADMIT_MISSIDS']
     return env
@@ -60,7 +62,7 @@ def _write(run, out):
     kit, suite = g['kit'], g['suite']
     results = g['shards'][0] + '/run/evidence/private/results.json'
     kd, sd = os.path.join(P['CACHE'], 'kit-' + kit[:12]), os.path.join(P['CACHE'], 'suite-' + suite[:12])
-    r = subprocess.run(['nice', 'bash', RUN, src, results, kd, sd], env=_child_env(g['digest']),
+    r = subprocess.run(['nice', 'bash', RUN, src, results, kd, sd], env=_child_env(g['digest']), cwd='/',
                        capture_output=True, text=True, timeout=900)
     body = r.stdout
     if r.returncode != 0 or 'SUMMARY-BEGIN' not in body:

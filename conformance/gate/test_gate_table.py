@@ -17,9 +17,12 @@ usage: python3 test_gate_table.py --suite PDPP_WORKTREE [--gate PATH] [--tsv OUT
   are used. Prints one line per cell and "cells: P pass, F fail, N n/a"; exit 0 only when no cell fails or errors, and
   exit 2 when the harness itself cannot run (no tsx, no suite).
 """
-import calendar, hashlib, importlib.util, io, json, os, re, shlex, shutil, subprocess, sys, tarfile, tempfile, time
+import inspect, calendar, hashlib, importlib.util, io, json, os, re, shlex, shutil, subprocess, sys, tarfile, tempfile, time
+sys.dont_write_bytecode = True   # a __pycache__ in the gate folder is a file the gate refuses
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+BIN = {'GATE_NODE': os.path.realpath(shutil.which('node') or '/nonexistent'), 'GATE_GIT': os.path.realpath(shutil.which('git') or '/nonexistent'),
+       'GATE_PY': os.path.realpath(sys.executable)}   # what gate.py resolves; scripts that expect the gate's binaries get them from here
 COLS = ('right', 'absent', 'empty', 'wrong-subject', 'other-run', 'stale-rerun')
 
 args = sys.argv[1:]
@@ -33,6 +36,47 @@ if not (PDPP and os.path.isfile(os.path.join(TSX, 'dist', 'esm', 'index.mjs')) a
     sys.exit(2)
 GATE = args[args.index('--gate') + 1] if '--gate' in args else os.path.join(HERE, 'gate.py')
 TSV = args[args.index('--tsv') + 1] if '--tsv' in args else None
+def _copy_or_link(src, dst, **kw):
+    try:
+        if os.path.getsize(src) > (1 << 20):
+            os.link(src, dst)
+            return dst
+    except OSError:
+        pass
+    return shutil.copy2(src, dst)
+
+
+def _pnpm_closure():
+    """The folders of the real .pnpm that tsx's own folder leads to by links (esbuild and its platform binary): copied into every fixture tree."""
+    pnpm = os.path.dirname(os.path.dirname(os.path.dirname(TSX)))
+    if os.path.basename(pnpm) != '.pnpm':
+        print(f'harness: tsx under --suite is not in a pnpm isolated install ({TSX})', file=sys.stderr)
+        sys.exit(2)
+    names, todo = set(), [os.path.basename(os.path.dirname(os.path.dirname(TSX)))]
+    while todo:
+        n = todo.pop()
+        if n in names:
+            continue
+        names.add(n)
+        for root, dirs, files in os.walk(os.path.join(pnpm, n)):
+            for e in dirs + files:
+                f = os.path.join(root, e)
+                if os.path.islink(f):
+                    rp = os.path.realpath(f)
+                    if rp.startswith(pnpm + os.sep):
+                        todo.append(os.path.relpath(rp, pnpm).split(os.sep)[0])
+    return pnpm, os.path.basename(os.path.dirname(os.path.dirname(TSX))), names
+
+
+REAL_PNPM, TSX_NAME, TSX_CLOSURE = _pnpm_closure()
+# the three files build-deps-tree.sh extracts from the suite commit beside the install; the fixture suite repo holds the same
+ROOT_FILES = {'package.json': '{"packageManager": "pnpm@12.6.0"}\n', 'pnpm-lock.yaml': 'lockfileVersion: 9\n', 'pnpm-workspace.yaml': 'packages:\n  - packages/*\n'}
+# the suite folders build-deps-tree.sh extracts from the suite commit into the tree (the fixture suite repo holds the same; h.ts is moved into harness/ by the rename cell)
+SUITE_FOLDERS = {'packages/conformance-suite/src/a.ts': 'export const a = 1;\n', 'packages/reference-contract/b.ts': 'export const b = 2;\n',
+                 'packages/list-envelope/c.ts': 'export const c = 3;\n',
+                 'packages/conformance-suite/src/lib/h.ts': ''.join(f'export const h{i} = {i};\n' for i in range(20))}
+
+
 def build_deps(d):
     """A fixture deps tree shaped like the real one (a pnpm node_modules, the workspace package's node_modules, the real tsx loader)."""
     for rel in ('node_modules/.pnpm/foo@1.0.0/node_modules/foo', 'node_modules/.pnpm/foo@1.0.1/node_modules/foo', 'node_modules/.pnpm/node_modules/@types',
@@ -44,15 +88,19 @@ def build_deps(d):
     # a scoped name and a hoisted @types entry: which installed version each resolves to is part of what the deps tree is
     os.symlink(os.path.join(d, 'node_modules/.pnpm/foo@1.0.0/node_modules/foo'), os.path.join(d, 'node_modules/@scope/pkg'))
     os.symlink(os.path.join(d, 'node_modules/.pnpm/foo@1.0.0/node_modules/foo'), os.path.join(d, 'node_modules/.pnpm/node_modules/@types/foo'))
-    # the tsx loader sits in the fixture's own .pnpm (a link to a folder outside the deps tree refuses): a copy of the real
-    # package, with the real package's siblings (esbuild) linked beside it so node resolves them
-    vt = os.path.join(d, 'node_modules/.pnpm/tsx-fixture/node_modules')
-    os.makedirs(vt, exist_ok=True)
-    shutil.copytree(TSX, os.path.join(vt, 'tsx'), symlinks=True, dirs_exist_ok=True)
-    for sib in os.listdir(os.path.dirname(TSX)):
-        if sib != 'tsx' and not os.path.lexists(os.path.join(vt, sib)):
-            os.symlink(os.path.join(os.path.dirname(TSX), sib), os.path.join(vt, sib))
-    os.symlink(os.path.join(vt, 'tsx'), os.path.join(d, 'node_modules', 'tsx'))
+    # the tsx loader and what it needs sit in the fixture's own .pnpm (every link of the deps tree leads inside it): the .pnpm folders
+    # of the real install that tsx links to, copied with their relative links; the one big file (esbuild's binary) is hardlinked, as pnpm does
+    fp = os.path.join(d, 'node_modules', '.pnpm')
+    for name in sorted(TSX_CLOSURE):
+        shutil.copytree(os.path.join(REAL_PNPM, name), os.path.join(fp, name), symlinks=True, copy_function=_copy_or_link, dirs_exist_ok=True)
+    os.symlink(os.path.join(fp, TSX_NAME, 'node_modules', 'tsx'), os.path.join(d, 'node_modules', 'tsx'))
+    for name, text in ROOT_FILES.items():   # what build-deps-tree.sh extracts from the suite commit
+        with open(os.path.join(d, name), 'w') as f:
+            f.write(text)
+    for rel, text in SUITE_FOLDERS.items():   # and the workspace folders it extracts (the gate compares each, linked or not, with the suite's own)
+        os.makedirs(os.path.dirname(os.path.join(d, rel)), exist_ok=True)
+        with open(os.path.join(d, rel), 'w') as f:
+            f.write(text)
     os.symlink(os.path.join(d, 'node_modules/.pnpm/foo@1.0.0/node_modules/foo'), os.path.join(d, 'packages/conformance-suite/node_modules/foo'))
 
 
@@ -70,6 +118,7 @@ os.environ.pop('PDPP_GATE_PSR', None)
 _spec = importlib.util.spec_from_file_location('gate_under_test', GATE)
 gate = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(gate)
+gate.ELF_ONLY = False   # the fixtures run script stubs as git and node; the R12-b cell turns the rule on
 
 S = 'a' * 40                      # suite ref: replaced in main() by the commit of the fixture suite repo
 PS, PS2 = 'b' * 40, 'd' * 40      # PS commit of this subject / another subject
@@ -332,7 +381,7 @@ ROWS = {
         'other-run': lambda fx: wt(fx.p['UNSTABLE'], f'# noise floor: kit {"e" * 9} suite {S[:9]} PS {PS[:8]}\nrule\tA\n'),
         'stale-rerun': lambda fx: wt(fx.p['UNSTABLE'], f'# noise floor: kit {fx.kit[:9]} suite {S[:9]} PS {PS[:8]}\nrule\tA\nAS-3a\tpass\tfail\n'),
     },
-    'same-subject script exit (kit subject-pins.mjs)': {
+    'kit cache subject-pins.mjs (no longer launched; the cache is still checked against its commit)': {
         'absent': lambda fx: rm(os.path.join(fx.p['CACHE'], 'kit-' + fx.kit[:12], 'conformance', 'scripts', 'subject-pins.mjs')),
         'empty': lambda fx: wt(os.path.join(fx.p['CACHE'], 'kit-' + fx.kit[:12], 'conformance', 'scripts', 'subject-pins.mjs'), ''),
         'wrong-subject': lambda fx: wt(os.path.join(fx.p['CACHE'], 'kit-' + fx.kit[:12], 'conformance', 'scripts', 'subject-pins.mjs'), 'process.exit(0);\n'),
@@ -350,13 +399,25 @@ NA = {
 UNSIGNED = {('signed-at.txt', 'absent'), ('signed-at.txt', 'empty')}
 
 
+def _git_init(path, message='fixture gate folder'):
+    g = ['git', '-C', path, '-c', 'user.name=fixture', '-c', 'user.email=fixture@invalid', '-c', 'commit.gpgsign=false']
+    for c in (['init', '-q'], ['add', '-A'], ['commit', '-q', '-m', message]):
+        r = sh(*g, *c)
+        assert r.returncode == 0, r.stderr
+
+
+def _git_commit(path, message='fixture edit'):
+    g = ['git', '-C', path, '-c', 'user.name=fixture', '-c', 'user.email=fixture@invalid', '-c', 'commit.gpgsign=false']
+    for c in (['add', '-A'], ['commit', '-q', '-m', message]):
+        r = sh(*g, *c)
+        assert r.returncode == 0, r.stderr
+
+
 def build_suite_repo():
     repo = os.path.join(FX, 'pdpprepo')
-    for rel, text in (('packages/conformance-suite/src/a.ts', 'export const a = 1;\n'), ('packages/reference-contract/b.ts', 'export const b = 2;\n'),
-                      ('packages/list-envelope/c.ts', 'export const c = 3;\n'), ('package.json', '{}\n'), ('pnpm-lock.yaml', 'lockfileVersion: 9\n'),
+    for rel, text in (*SUITE_FOLDERS.items(), *ROOT_FILES.items(),
                       # a workspace package of the suite (the fixture deps tree's DEPS/packages/ws is a copy of it: _workspace_pkg)
-                      ('packages/ws/package.json', WS_PACKAGE_JSON), ('packages/ws/index.ts', WS_INDEX),
-                      ('packages/conformance-suite/src/lib/h.ts', ''.join(f'export const h{i} = {i};\n' for i in range(20)))):   # moved into harness/ by the rename cell
+                      ('packages/ws/package.json', WS_PACKAGE_JSON), ('packages/ws/index.ts', WS_INDEX)):
         wt(os.path.join(repo, rel), text)
     g = ['git', '-C', repo, '-c', 'user.name=fixture', '-c', 'user.email=fixture@invalid', '-c', 'commit.gpgsign=false']
     for c in (['init', '-q'], ['add', '-A'], ['commit', '-q', '-m', 'fixture suite']):
@@ -549,6 +610,7 @@ def consumer_cells():
                   'non-zero, nothing written' if not msg.startswith('admit: wrote') and not os.path.exists(aw.OUT) else msg, msg[:160]))
     r = sh('python3', '-c', f'''
 import importlib.util, runpy, sys
+sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location("g", {GATE!r}); g = importlib.util.module_from_spec(spec); spec.loader.exec_module(g)
 g.resolve = lambda run, p=None, node=None: (_ for _ in ()).throw(KeyError("unforeseen"))
 sys.argv = ["gate.py", "x-01010000"]
@@ -559,45 +621,56 @@ sys.exit(g.main(["x-01010000"]))
     return cells
 
 
-STUB_GATE = '''import json, os, sys
-mode = os.environ["STUB_MODE"]
-with open(os.environ["STUB_LOG"], "a") as f: f.write(" ".join(sys.argv[1:]) + "\\n")
-if sys.argv[1] == "--verify-cache":
-    sys.exit(3 if mode == "cache-bad" else 0)
-SUITE, KIT, C, TREE = (os.environ[k] for k in ("STUB_SUITE", "STUB_KIT", "STUB_PSC", "STUB_TREE"))
-PDPP, PSR, DEPS = (os.environ[k] for k in ("STUB_PDPP", "STUB_PSR", "STUB_DEPS"))
-V, cache = os.environ["PDPP_GATE_V"], os.environ["PDPP_GATE_CACHE"]
-if sys.argv[2] == "--heads":
-    print(SUITE, KIT, PDPP, PSR, cache, DEPS, "1" if mode == "heads-test" else "0")
-    sys.exit(3 if mode == "heads-print-then-fail" else 0)
-if sys.argv[2] == "--verify":
-    n = sum(1 for l in open(os.environ["STUB_LOG"]) if " --verify " in l)
-    sys.exit(3 if (mode == "verify-fails-first" and n == 1) or (mode == "verify-fails-late" and n == 2) else 0)
-if mode == "env-refuse":
-    sys.exit(3)
-kit = ("c" * 40) if mode == "heads-change" else KIT
-for k, v in (("MODE", "unsigned"), ("SHARDS_JSON", json.dumps([V + "/" + sys.argv[1] + "-s0"])), ("SUITE", SUITE), ("KIT", kit), ("PS_COMMIT", C), ("PS_TREE", TREE),
-             ("KIT_CONFORMANCE", cache + "/kit-" + KIT[:12] + "/conformance"), ("SIGNED_DIR", ""), ("SUBJECT_PINS", ""), ("DIGEST", "f" * 64),
-             ("V", V), ("CACHE", cache), ("PDPP", PDPP), ("PSR", PSR), ("DEPS", DEPS), ("TSX", os.path.realpath(DEPS + "/node_modules/tsx")),
-             ("BEGAN", "1234"), ("CARRY_WINDOW", "259200"), ("COUNTABLE", ""), ("TEST", "1" if mode == "test-run" else "")):
-    print(f"GATE_{k}='{v}'")
+STUB_GATE = '''import json, os, re, shutil, sys
+class Refused(Exception): pass
+HEX40 = re.compile(r'[0-9a-f]{40}')
+def official(required=True): return {}
+def carries(p, kind, then, now): return then.startswith('1')   # the stub's carry rule: a head that starts with 1 carries
+def main():
+    mode = os.environ["STUB_MODE"]
+    with open(os.environ["STUB_LOG"], "a") as f: f.write(" ".join(sys.argv[1:]) + "\\n")
+    if sys.argv[1] == "--verify-cache":
+        sys.exit(3 if mode == "cache-bad" else 0)
+    SUITE, KIT, C, TREE = (os.environ[k] for k in ("STUB_SUITE", "STUB_KIT", "STUB_PSC", "STUB_TREE"))
+    PDPP, PSR, DEPS = (os.environ[k] for k in ("STUB_PDPP", "STUB_PSR", "STUB_DEPS"))
+    V, cache = os.environ["PDPP_GATE_V"], os.environ["PDPP_GATE_CACHE"]
+    git = os.path.realpath(shutil.which("git"))
+    if sys.argv[2] == "--heads":
+        print(SUITE, KIT, PDPP, PSR, cache, DEPS, "1" if mode == "heads-test" else "0", git)
+        sys.exit(3 if mode == "heads-print-then-fail" else 0)
+    if sys.argv[2] == "--verify":
+        n = sum(1 for l in open(os.environ["STUB_LOG"]) if " --verify " in l)
+        sys.exit(3 if (mode == "verify-fails-first" and n == 1) or (mode == "verify-fails-late" and n == 2) else 0)
+    if mode == "env-refuse":
+        sys.exit(3)
+    kit = ("c" * 40) if mode == "heads-change" else KIT
+    for k, v in (("MODE", "unsigned"), ("SHARDS_JSON", json.dumps([V + "/" + sys.argv[1] + "-s0"])), ("SUITE", SUITE), ("KIT", kit), ("PS_COMMIT", C), ("PS_TREE", TREE),
+                 ("KIT_CONFORMANCE", cache + "/kit-" + KIT[:12] + "/conformance"), ("SIGNED_DIR", ""), ("SUBJECT_PINS", ""), ("DIGEST", "f" * 64),
+                 ("V", V), ("CACHE", cache), ("PDPP", PDPP), ("PSR", PSR), ("DEPS", DEPS), ("TSX", os.path.realpath(DEPS + "/node_modules/tsx")),
+                 ("NODE", os.path.realpath(shutil.which("node"))), ("GIT", git), ("HOME", os.environ.get("HOME", "/")), ("PYTHON", os.path.realpath(sys.executable)),
+                 ("BEGAN", "1234"), ("CARRY_WINDOW", "259200"), ("COUNTABLE", ""), ("TEST", "1" if mode == "test-run" else "")):
+        print(f"GATE_{k}='{v}'")
+if __name__ == "__main__":
+    main()
 '''
-STUB_JOIN = '''import { appendFileSync, writeFileSync } from "node:fs";
+STUB_JOIN = '''import { writeFileSync } from "node:fs";
 const out = process.argv[4];
 writeFileSync(out, JSON.stringify({ stub: true }));
 writeFileSync(out + ".private.json", JSON.stringify({ counts: { selected: { pass: 1, warning: 0, fail: 0, inconclusive: 0, "not-run": 0, error: 0 } }, records: [], slots: [] }));
 writeFileSync(out + ".unrun-family.json", "[]");
-writeFileSync(out + ".joinmarker", process.env.NODE_OPTIONS ?? "no NODE_OPTIONS");
+console.error("JOINMARKER " + (process.env.NODE_OPTIONS ?? "no NODE_OPTIONS"));   // the page files are the only files the join may write
 '''
-PJ_FILES = ('pagejoin.sh', 'admit-gate.sh', 'static-rows-env.sh', 'node-env.sh')
+PJ_FILES = ('pagejoin.sh', 'admit-gate.sh', 'static-rows-env.sh', 'node-env.sh', 'package.json', 'git-replay.mjs', 'git_replay.py', 'carries_answer.py')
 
 
-def pagejoin_world():
+def pagejoin_world(join_src=None, repo_files=None):
     """A kit/PS fixture repo (packages/ and conformance/ in one commit), a stub gate.py and join program beside copies of the page
     join scripts (they find their siblings by their own location), and a deps folder that holds the real tsx."""
     d = os.path.join(FX, 'pj')
     rm(d)
     repo = os.path.join(d, 'repo')
+    for rel, text in (repo_files or {}).items():
+        wt(os.path.join(repo, rel), text)
     wt(os.path.join(repo, 'packages', 'x.txt'), 'x\n')
     wt(os.path.join(repo, 'conformance', 'vana-personal-server.target.json'), '{"u": "${SOME_URL}", "t": "${SOME_TOKEN}"}\n')
     wt(os.path.join(repo, 'conformance', 'scripts', 'repin-static-rows.mjs'),
@@ -612,7 +685,7 @@ def pagejoin_world():
     for n in PJ_FILES:
         shutil.copy(os.path.join(HERE, n), gd + '/' if os.path.isdir(gd) else (os.makedirs(gd) or gd + '/'))
     wt(os.path.join(gd, 'gate.py'), STUB_GATE)
-    wt(os.path.join(gd, 'join-group-packs.mts'), STUB_JOIN)
+    wt(os.path.join(gd, 'join-group-packs.mts'), join_src or STUB_JOIN)
     build_deps(os.path.join(d, 'deps'))
     return d, repo, commit, tree, gd
 
@@ -641,14 +714,16 @@ def pagejoin_cell(world, label, mode, want):
     page = os.path.join(V, run + '.page.json')
     files = {n: os.path.exists(page + e) for n, e in (('page', ''), ('private', '.private.json'), ('unrun', '.unrun-family.json'))}
     files['txt'] = os.path.exists(os.path.join(V, run + '.page.txt'))
-    joined = os.path.exists(page + '.joinmarker')
+    err = os.path.join(V, run + '.page.err')
+    marker = [l for l in (open(err).read().splitlines() if os.path.exists(err) else []) if l.startswith('JOINMARKER ')]
+    joined = bool(marker)
     mark = pair = None
     if files['private']:
         mark = json.load(open(page + '.private.json')).get('gateAnswer')
         import hashlib
         pair = json.load(open(page)).get('gateAnswer', {}).get('privateSha256') == hashlib.sha256(open(page + '.private.json', 'rb').read()).hexdigest()
     got = {'rc': r.returncode, 'joined': joined, 'pages': sorted(k for k, v in files.items() if v), 'mark': mark, 'pair_bound': pair,
-           'cache_built': bool(os.listdir(CACHE)), 'node_options_leaked': joined and open(page + '.joinmarker').read() != 'no NODE_OPTIONS'}
+           'cache_built': bool(os.listdir(CACHE)), 'node_options_leaked': joined and marker[0] != 'JOINMARKER no NODE_OPTIONS'}
     ok = all(got.get(k) == v for k, v in want.items())
     return (label, 'stale-rerun', json.dumps(want, sort_keys=True), json.dumps({k: got[k] for k in want}, sort_keys=True) if not ok else json.dumps(want, sort_keys=True),
             ' '.join(r.stderr.split())[-160:] + (' ' + ' '.join(open(os.path.join(V, run + '.page.err')).read().split())[:300] if os.path.exists(os.path.join(V, run + '.page.err')) else ''))
@@ -686,15 +761,15 @@ def admit_gate_cells():
         env = pj_env(d, repo, commit, tree, mode, log, V, CACHE, **extra)
         if 'ADMIT_STATEMENTS_DIR' not in extra:
             env.pop('ADMIT_STATEMENTS_DIR', None)
-        r = sh('bash', '-c', f'cd {kd}/conformance; SR={sr_}; KD={kd}; SD={sd_}; source {gd}/admit-gate.sh; echo "RC $? SHARDS ${{ADMIT_SHARDS:-none}} BOUND ${{ADMIT_BEGAN:-none}} ${{ADMIT_SUITE_HEAD:-none}} ${{ADMIT_KIT_HEAD:-none}} ${{ADMIT_CARRY_WINDOW:-none}} ${{ADMIT_GATE:-none}}"', env=env)
+        r = sh('bash', '-c', f'cd {kd}/conformance; SR={sr_}; KD={kd}; SD={sd_}; source {gd}/admit-gate.sh; echo "RC $? SHARDS ${{ADMIT_SHARDS:-none}} BOUND ${{ADMIT_BEGAN:-none}} ${{ADMIT_SUITE_HEAD:-none}} ${{ADMIT_KIT_HEAD:-none}} ${{ADMIT_CARRY_WINDOW:-none}}"', env=env)
         line = (r.stdout.strip().splitlines() or ['RC ?'])[-1]
         parts = line.split()
         got = 'rc ' + parts[1] + (' gated' if parts[1] == '0' and parts[3] != 'none' else '') if len(parts) > 3 else line
         cells.append((f'P1-6: admit-gate.sh: {label}', 'round2', expect, got, (line + ' ' + ' '.join(r.stderr.split())[-100:])))
         if label.startswith('the caller\'s digest is the gate'):
             bound = parts[parts.index('BOUND') + 1:] if 'BOUND' in parts else []
-            want = ['1234', S, commit, '259200', os.path.join(gd, 'gate.py')]
-            cells.append(('P1-4: admit-gate.sh hands the control judge the run\'s start, heads, carry window and gate.py', 'round4', 'handed over',
+            want = ['1234', S, commit, '259200']
+            cells.append(('P1-4: admit-gate.sh hands the control judge the run\'s start, heads and carry window (the carry rule is answered outside node)', 'round4', 'handed over',
                           'handed over' if bound == want else f'got {bound}', line[-200:]))
     return cells
 
@@ -745,7 +820,7 @@ def static_rows_cells():
         cmd = (f'PS_COMMIT={ps_commit} PS_TREE={tree} KD={kd} PSR={psr} CACHE={d}/cache SIGNED_DIR= SUBJECT_PINS= '
                f'source {os.path.join(HERE, "static-rows-env.sh")}; rc=$?; '
                f'echo "RC $rc TREE ${{PDPP_VANA_TARGET_PACKAGES_TREE:-none}}"')
-        r = sh('bash', '-c', cmd)
+        r = sh('bash', '-c', cmd, env=dict(os.environ, **BIN))
         line = (r.stdout.strip().splitlines() or ['RC ?'])[-1]
         rc = line.split()[1]
         exported = line.split()[-1] != 'none'
@@ -760,16 +835,16 @@ def static_rows_cells():
     os.makedirs(os.path.join(kd, 'conformance', 'scripts'))
     os.makedirs(os.path.join(kd, 'conformance', 'src'), exist_ok=True)
     wt(os.path.join(kd, 'conformance', 'scripts', 'repin-static-rows.mjs'), f'console.log("HOLDING {tree} fixture");')
-    line = (sh('bash', '-c', base, env=dict(os.environ, PDPP_VANA_SUBJECT='/evil/subject.json')).stdout.strip().splitlines() or ['RC ?'])[-1]
+    line = (sh('bash', '-c', base, env=dict(os.environ, PDPP_VANA_SUBJECT='/evil/subject.json', **BIN)).stdout.strip().splitlines() or ['RC ?'])[-1]
     cells.append(('P2-12: static-rows-env.sh clears an inherited PDPP_VANA_SUBJECT', 'round2', 'cleared',
                   'cleared' if line.endswith('SUBJ none') and ' 0 ' in line else line, line))
     wt(os.path.join(psd, 'untracked.txt'), 'dirty\n')
-    line = (sh('bash', '-c', base).stdout.strip().splitlines() or ['RC ?'])[-1]
+    line = (sh('bash', '-c', base, env=dict(os.environ, **BIN)).stdout.strip().splitlines() or ['RC ?'])[-1]
     cells.append(('P2-14: static-rows-env.sh refuses an existing checkout that is dirty', 'round2', 'rc 73, nothing exported',
                   'rc 73, nothing exported' if line.split()[1] == '73' and line.split()[3] == 'none' else line, line))
     rm(os.path.join(psd, 'untracked.txt'))
     sh('git', '-C', psd, '-c', 'user.name=f', '-c', 'user.email=f@invalid', 'commit', '-q', '--allow-empty', '-m', 'foreign')
-    line = (sh('bash', '-c', base).stdout.strip().splitlines() or ['RC ?'])[-1]
+    line = (sh('bash', '-c', base, env=dict(os.environ, **BIN)).stdout.strip().splitlines() or ['RC ?'])[-1]
     cells.append(('P2-14: static-rows-env.sh refuses an existing checkout at another commit', 'round2', 'rc 73, nothing exported',
                   'rc 73, nothing exported' if line.split()[1] == '73' and line.split()[3] == 'none' else line, line))
     # D1-4: a relative signed dir or pins path would be checked from one directory and read from another: refused, nothing exported
@@ -779,7 +854,7 @@ def static_rows_cells():
             wt(os.path.join(d, f), '{}\n')
         cmd = (f'PS_COMMIT={commit} PS_TREE={tree} KD={kd} PSR={psr} CACHE={d}/cache SIGNED_DIR={signed} SUBJECT_PINS={pins} '
                f'source {os.path.join(HERE, "static-rows-env.sh")}; rc=$?; echo "RC $rc TREE ${{PDPP_VANA_TARGET_PACKAGES_TREE:-none}} SUBJ ${{PDPP_VANA_SUBJECT:-none}}"')
-        line = (sh('bash', '-c', cmd, cwd=d).stdout.strip().splitlines() or ['RC ?'])[-1]
+        line = (sh('bash', '-c', cmd, cwd=d, env=dict(os.environ, **BIN)).stdout.strip().splitlines() or ['RC ?'])[-1]
         cells.append(('static-rows-env.sh: ' + label, 'wrong-subject', 'non-zero, nothing exported',
                       'non-zero, nothing exported' if line.split()[1] != '0' and line.endswith('TREE none SUBJ none') else line, line))
     return cells
@@ -911,6 +986,7 @@ def single_cells(kit, run, other):
 
 AUDIT = r'''
 import importlib.util, json, os, sys
+sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location("g", sys.argv[1]); g = importlib.util.module_from_spec(spec); spec.loader.exec_module(g)
 p = json.loads(sys.argv[2]); watch = json.loads(sys.argv[3])
 opened = []
@@ -1460,7 +1536,7 @@ def anchor_cells():
     lg = os.path.join(FX, 'linked-gate')
     rm(lg)
     os.symlink(os.path.dirname(os.path.realpath(GATE)), lg)
-    probe = (f'import importlib.util, os\nspec = importlib.util.spec_from_file_location("g", {os.path.join(lg, os.path.basename(GATE))!r})\n'
+    probe = (f'import importlib.util, os, sys\nsys.dont_write_bytecode = True\nspec = importlib.util.spec_from_file_location("g", {os.path.join(lg, os.path.basename(GATE))!r})\n'
              'g = importlib.util.module_from_spec(spec); spec.loader.exec_module(g)\n'
              'p = g.official({"PDPP_GATE_V": "/v", "PDPP_GATE_PLAN": "/p", "PDPP_GATE_CACHE": "/c"})\nprint(p["PSR"])\n')
     out = subprocess.run(['python3', '-I', '-c', probe], capture_output=True, text=True, timeout=60)
@@ -1692,17 +1768,113 @@ def round2_cells(kit, run, other):
     fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
     g = gate.resolve(fx.run, p=fx.p)
     want = {'suite': S, 'lockfileBlob': sh('git', '-C', os.path.join(FX, 'pdpprepo'), 'rev-parse', f'{S}:pnpm-lock.yaml').stdout.strip(),
-            'lockfileSha256': hashlib.sha256(b'lockfileVersion: 9\n').hexdigest(), 'pnpm': '12.6.0'}
+            'lockfileSha256': hashlib.sha256(b'lockfileVersion: 9\n').hexdigest(), 'pnpm': '12.6.0', 'npmrcBlob': None, 'pnpmPath': None, 'pnpmSha256': None}
     cells.append(('R7-4: the answer records the suite commit, lockfile blob and sha256 and pnpm version the deps tree was built from',
                   'round7', 'recorded', 'recorded' if g.get('depsBuiltFrom') == want else f'{g.get("depsBuiltFrom")}', ''))
     cells.append(('R7-4: build-deps-tree.sh is one of the gate scripts the answer hashes', 'round7', 'hashed',
                   'hashed' if 'build-deps-tree.sh' in g.get('scripts', {}) else 'not hashed', ''))
-    # R7-4: the deps digest binds built-from.json (another pnpm version, same tree otherwise, gives another digest)
-    fx2 = Fx(os.path.join(FX, 'cell'), kit, run, other)
-    write_built_from(fx2.p['DEPS'], pnpm='12.7.0')
-    g2 = gate.resolve(fx2.run, p=fx2.p)
-    cells.append(('R7-4: the deps digest changes when built-from.json changes', 'round7', 'differs',
-                  'differs' if g2['depsDigest'] != g['depsDigest'] else 'same digest', ''))
+    # R8-1 (class): every link anywhere in the deps tree stays inside it, and every file of it is in the digest
+    def _foo(fx, rel=''):
+        return os.path.join(fx.p['DEPS'], 'node_modules', '.pnpm', 'foo@1.0.0', 'node_modules', 'foo', rel)
+
+    def _ws_nm(fx):   # the workspace folder packages/ws (the suite's own: _workspace_pkg) and its own node_modules, which pnpm makes for it
+        _workspace_pkg(fx)
+        nm = os.path.join(fx.p['DEPS'], 'packages', 'ws', 'node_modules')
+        os.makedirs(nm)
+        return nm
+
+    def _resolve(fx):
+        try:
+            g = gate.resolve(fx.run, p=fx.p)
+            return g, 'valid', ''
+        except gate.Refused as e:
+            return None, 'refused', str(e)
+    leaving = (
+        ('a link in another workspace folder\'s own node_modules to a folder outside the tree', lambda fx: os.symlink(_outside_pkg(fx), os.path.join(_ws_nm(fx), 'leak'))),
+        ('a link in a .pnpm package\'s own node_modules to a folder outside the tree', lambda fx: os.symlink(_outside_pkg(fx), os.path.join(fx.p['DEPS'], 'node_modules', '.pnpm', 'foo@1.0.0', 'node_modules', 'leak'))),
+        ('a link in a folder that is no node_modules at all to a folder outside the tree', lambda fx: os.symlink(_outside_pkg(fx), os.path.join(fx.p['DEPS'], 'packages', 'anywhere'))),
+        ('a link that leaves the tree and comes back (the first hop is outside)', lambda fx: (
+            os.symlink(_foo(fx), os.path.join(fx.root, 'outside-hop')),
+            os.symlink(os.path.join(fx.root, 'outside-hop'), os.path.join(fx.p['DEPS'], 'node_modules', '.pnpm', 'foo@1.0.0', 'node_modules', 'hop')))),
+        ('a link in another workspace folder\'s own node_modules that does not resolve', lambda fx: os.symlink(os.path.join('..', 'missing'), os.path.join(_ws_nm(fx), 'gone'))),
+        ('a named pipe', lambda fx: os.mkfifo(os.path.join(fx.p['DEPS'], 'node_modules', '.pnpm', 'foo@1.0.0', 'pipe'))),
+    )
+    for label, prep in leaving:
+        fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
+        prep(fx)
+        _, got, why = _resolve(fx)
+        cells.append((f'R8-1: {label} refuses', 'round8', 'refused', got, why))
+    fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
+    os.symlink(os.path.join('..', '..', '..', 'node_modules', '.pnpm', 'foo@1.0.0', 'node_modules', 'foo'), os.path.join(_ws_nm(fx), 'foo'))
+    _, got, why = _resolve(fx)
+    cells.append(('R8-1: a link in another workspace folder\'s own node_modules into .pnpm (what pnpm makes) is accepted', 'round8', 'valid', got, why))
+    # R8-1: what the digest binds is the whole tree: each of these changes after the answer is made (same size, mtime kept where a file is edited)
+    alt = lambda fx: (shutil.copytree(os.path.join(fx.p['DEPS'], 'node_modules', '.pnpm', 'foo@1.0.0', 'node_modules'), os.path.join(fx.p['DEPS'], 'node_modules', '.pnpm', 'foo@1.0.0-alt', 'node_modules'), symlinks=True),   # noqa: E731
+                      wt(os.path.join(fx.p['DEPS'], 'node_modules', '.pnpm', 'foo@1.0.0-alt', 'node_modules', 'foo', 'index.js'), 'module.exports = 2;\n'))
+    def _dep_link(fx):
+        wt(_foo(fx, 'index.js'), 'module.exports = 1;\n')
+        alt(fx)
+        os.symlink(os.path.join('..', '..', 'foo@1.0.0', 'node_modules', 'foo'), os.path.join(fx.p['DEPS'], 'node_modules', '.pnpm', 'foo@1.0.0', 'node_modules', 'dep'))
+    changes = (
+        ('a file of a package changes, its package.json the same', lambda fx: wt(_foo(fx, 'index.js'), 'module.exports = 1;\n'),
+         lambda fx: _same_size_edit_keep_mtime(_foo(fx, 'index.js'), '= 1', '= 2')),
+        ('a file is added to a package', lambda fx: None, lambda fx: wt(_foo(fx, 'added.js'), 'module.exports = 3;\n')),
+        ('a file of a package is removed', lambda fx: wt(_foo(fx, 'index.js'), 'module.exports = 1;\n'), lambda fx: os.remove(_foo(fx, 'index.js'))),
+        ('a file of a workspace folder\'s own node_modules changes', lambda fx: wt(os.path.join(_ws_nm(fx), 'note.txt'), 'one\n'),
+         lambda fx: _same_size_edit_keep_mtime(os.path.join(fx.p['DEPS'], 'packages', 'ws', 'node_modules', 'note.txt'), 'one', 'two')),
+        ('a link inside a .pnpm package folder is moved to another present package with the same package.json', _dep_link,
+         lambda fx: (os.remove(os.path.join(fx.p['DEPS'], 'node_modules', '.pnpm', 'foo@1.0.0', 'node_modules', 'dep')),
+                     os.symlink(os.path.join('..', '..', 'foo@1.0.0-alt', 'node_modules', 'foo'), os.path.join(fx.p['DEPS'], 'node_modules', '.pnpm', 'foo@1.0.0', 'node_modules', 'dep')))),
+    )
+    for label, prep, change in changes:
+        fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
+        prep(fx)
+        g, got, why = _resolve(fx)
+        if g:
+            change(fx)
+            try:
+                gate.verify(fx.run, g['digest'], p=fx.p)
+                got, why = 'valid', ''
+            except gate.Refused as e:
+                got, why = 'refused', str(e)
+        cells.append((f'R8-1: {label}, after the answer', 'round8', 'refused', got, why))
+    # R8-1: the deps digest differs when one file of the tree differs, the package.json being the same
+    digs = []
+    for text in ('module.exports = 1;\n', 'module.exports = 2;\n'):
+        fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
+        wt(_foo(fx, 'index.js'), text)
+        digs.append(gate.resolve(fx.run, p=fx.p)['depsDigest'])
+    cells.append(('R8-1: the deps digest changes when one file of a package changes and its package.json does not', 'round8', 'differs', 'differs' if digs[0] != digs[1] else 'same digest', ''))
+    # R8-7: the one command that prints the deps digest of a tree agrees with the answer (and refuses what the answer refuses)
+    fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
+    env = dict(os.environ, PDPP_GATE_TEST_MODE='1', PDPP_GATE_DEPS=fx.p['DEPS'], PDPP_GATE_PDPP=os.path.join(FX, 'pdpprepo'))
+    r = sh('python3', '-I', GATE, '--deps-digest', S, env=env)
+    cells.append(('R8-7: gate.py --deps-digest SUITE prints the deps digest the answer carries', 'round8', gate.resolve(fx.run, p=fx.p)['depsDigest'], r.stdout.strip(), r.stderr[-200:]))
+    wt(os.path.join(fx.p['DEPS'], 'built-from.json'), 'not json\n')
+    r = sh('python3', '-I', GATE, '--deps-digest', S, env=env)
+    cells.append(('R8-7: gate.py --deps-digest SUITE refuses a tree the answer refuses (exit 3)', 'round8', 'exit 3', f'exit {r.returncode}', r.stderr[-200:]))
+    # R8-2: every field of built-from.json is checked against the run suite, and the tree's own lockfile, package.json and
+    # pnpm-workspace.yaml are the suite commit's blobs
+    for label, over in (('suite is another commit', {'suite': 'e' * 40}), ('lockfile sha256 is not the lockfile\'s', {'lockfileSha256': 'f' * 64}),
+                        ('pnpm is not the version the suite names', {'pnpm': '12.7.0'}), ('lockfile blob is not the suite\'s', {'lockfileBlob': 'e' * 40})):
+        fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
+        write_built_from(fx.p['DEPS'], **over)
+        _, got, why = _resolve(fx)
+        cells.append((f'R8-2: built-from.json whose {label} refuses', 'round8', 'refused', got, why))
+    for name in ROOT_FILES:
+        fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
+        with open(os.path.join(fx.p['DEPS'], name), 'a') as f:
+            f.write('# tampered\n')
+        _, got, why = _resolve(fx)
+        cells.append((f'R8-2: the tree\'s own {name} differs from the suite commit\'s refuses', 'round8', 'refused', got, why))
+    fx = Fx(os.path.join(FX, 'cell'), kit, run, other)   # a lockfile and a built-from.json that agree with each other but not with the suite commit
+    with open(os.path.join(fx.p['DEPS'], 'pnpm-lock.yaml'), 'a') as f:
+        f.write('# another lockfile\n')
+    with open(os.path.join(fx.p['DEPS'], 'pnpm-lock.yaml'), 'rb') as f:
+        data = f.read()
+    write_built_from(fx.p['DEPS'], lockfileBlob=hashlib.sha1(b'blob %d\0' % len(data) + data).hexdigest(), lockfileSha256=hashlib.sha256(data).hexdigest())
+    _, got, why = _resolve(fx)
+    cells.append(('R8-2: a lockfile and a built-from.json that agree with each other but not with the suite commit refuses', 'round8', 'refused', got, why))
     # R5-1: the names pnpm leaves that are not packages (.bin, .modules.yaml, workspace state, .bin under .pnpm) do not refuse
     fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
     for rel in ('node_modules/.bin', 'packages/conformance-suite/node_modules/.bin', 'node_modules/.pnpm/node_modules/.bin',
@@ -1721,6 +1893,7 @@ def round2_cells(kit, run, other):
     copy = os.path.join(FX, 'gatecopy')
     rm(copy)
     shutil.copytree(HERE, copy, ignore=shutil.ignore_patterns('__pycache__'))
+    _git_init(copy)   # a gate folder is a git checkout (gate.py refuses files git does not track)
     digests = []
     for i in range(2):
         sp = importlib.util.spec_from_file_location(f'gate_copy_{i}', os.path.join(copy, 'gate.py'))
@@ -1728,6 +1901,7 @@ def round2_cells(kit, run, other):
         sp.loader.exec_module(gm)
         digests.append(gm.resolve(fx.run, p=fx.p)['digest'])
         _append(os.path.join(copy, 'admit-gate.sh'), '# another version\n')
+        _git_commit(copy)   # round 11: the folder must equal its HEAD, so a changed version is a new commit
     cells.append(('P1-C: the gate answer changes when one script of the gate folder changes', 'round2', 'differs',
                   'differs' if digests[0] != digests[1] else 'same digest', ''))
     # P1-3: the environment is not the trust root
@@ -1754,7 +1928,7 @@ def round2_cells(kit, run, other):
     import pwd
     p = gate.official(dict(base, HOME=pwd.getpwuid(os.getuid()).pw_dir))
     cells.append(('P1-B: HOME equal to the passwd entry is no override', 'round2', 'official', 'official' if not p['TEST'] else 'test run', ''))
-    r = sh('python3', '-I', '-c', f'import importlib.util as u; s = u.spec_from_file_location("g", {GATE!r}); m = u.module_from_spec(s); s.loader.exec_module(m); print(m._HOME)',
+    r = sh('python3', '-I', '-c', f'import importlib.util as u, sys; sys.dont_write_bytecode = True; s = u.spec_from_file_location("g", {GATE!r}); m = u.module_from_spec(s); s.loader.exec_module(m); print(m._HOME)',
            env=dict(os.environ, HOME='/elsewhere'))
     cells.append(('P1-B: the home folder of the fixed anchors is the passwd entry\'s, whatever $HOME says', 'round2', 'passwd home',
                   'passwd home' if r.stdout.strip() == pwd.getpwuid(os.getuid()).pw_dir else r.stdout.strip() or r.stderr[-100:], ''))
@@ -1914,7 +2088,7 @@ def source_audit_cells():
     ok = 'throw new Error(`registeredCheck could not be written' in join and 'registeredCheck: not written' not in join
     cells.append(('P2-B: an official join fails when registeredCheck cannot be written (source audit)', 'audit', 'throws', 'throws' if ok else 'writes the page without it', ''))
     pj = open(os.path.join(HERE, 'pagejoin.sh')).read()
-    cells.append(('P2-A: the page join runs its node child under a timeout (source audit)', 'audit', 'timeout', 'timeout' if 'timeout 900 env -i' in pj else 'no timeout', ''))
+    cells.append(('P2-A: the page join runs its node child under a timeout (source audit)', 'audit', 'timeout', 'timeout' if 'gate_node_launch 900' in pj and 'exec timeout "$t" env -i' in open(os.path.join(HERE, 'node-env.sh')).read() else 'no timeout', ''))
     aw = open(os.path.join(HERE, 'admit_write.py')).read()
     ok = aw.index('page_sha = _sha(src)') < aw.index("subprocess.run(['nice'") and 'changed while the admissions check read it' in aw
     cells.append(('P2-A: the tally names the page hashed before the admissions check read it (source audit)', 'audit', 'hashed before', 'hashed before' if ok else 'hashed after', ''))
@@ -1929,13 +2103,1368 @@ def env_cells():
     wt(os.path.join(d, 'vana-personal-server.target.json'), '{"u": "${SOME_URL}", "t": "${SOME_TOKEN}"}\n')
     env = dict(os.environ, NODE_OPTIONS='--inspect', PDPP_GATE_X='1', ADMIT_STATEMENTS_DIR='/evil', SOME_TOKEN='real', SOME_URL='http://real.invalid',
                PDPP_GATE_V='/evil')
-    r = sh('bash', '-c', f'cd {d}; source {os.path.join(HERE, "node-env.sh")}; gate_node_env EXTRA=1; env -i "${{NODE_ENV[@]}}" env', env=env)
+    r = sh('bash', '-c', f'cd {d}; GATE_TARGET_JSON={d}/vana-personal-server.target.json; source {os.path.join(HERE, "node-env.sh")}; gate_node_env EXTRA=1; env -i "${{NODE_ENV[@]}}" /usr/bin/env', env=dict(env, **BIN))
     seen = dict(l.split('=', 1) for l in r.stdout.splitlines() if '=' in l)
     leaked = [k for k in ('NODE_OPTIONS', 'PDPP_GATE_X', 'PDPP_GATE_V', 'ADMIT_STATEMENTS_DIR') if k in seen]
     ok = not leaked and seen.get('SOME_TOKEN') == '1' and seen.get('SOME_URL') == 'http://127.0.0.1:1' and seen.get('EXTRA') == '1'
     cells.append(('P2-12: gate_node_env hands a node child the allow-list and dummy target settings only', 'round2', 'allow-list only',
                   'allow-list only' if ok else f'leaked {leaked}; token {seen.get("SOME_TOKEN")}, url {seen.get("SOME_URL")}', r.stderr[-120:]))
     return cells
+
+
+PROBE_HEAD = """import { createRequire } from "node:module";
+import { readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { tmpdir } from "node:os";
+import { Worker } from "node:worker_threads";
+const out = process.argv[4];
+const d = dirname(dirname(out));   // the world folder; the run folder is d/V
+const req = createRequire(d + "/deps/probe/x.cjs");
+async function risky(): Promise<unknown> {
+"""
+PROBE_TAIL = """}
+try {
+  console.error("PROBE LOADED " + String(await risky()));
+} catch (e: any) {
+  console.error("PROBE REFUSED " + (e?.code ?? e?.message));
+  process.exit(1);
+}
+writeFileSync(out, JSON.stringify({ stub: true }));
+writeFileSync(out + ".private.json", JSON.stringify({ counts: { selected: { pass: 1, warning: 0, fail: 0, inconclusive: 0, "not-run": 0, error: 0 } }, records: [], slots: [] }));
+writeFileSync(out + ".unrun-family.json", "[]");
+"""
+KIT_PROBE_FILES = {'conformance/package.json': '{"type": "module"}\n',
+                   'conformance/tsconfig.json': '{"extends": "../../outside/tsconfig.base.json", "include": ["src/**/*.ts"]}\n',
+                   'conformance/src/probe-ext.ts': 'import o from "@o/x.mjs";\nexport default o;\n'}
+
+
+def probe_cell(label, body, setup=None, env=None, repo_files=None, loads=False, loader_refusal=False):
+    """The real pagejoin.sh with a join program that tries one load or call and reports it: the join must end in a refusal or a
+    failed join with no page written, never a load. loads=True is the control: an ordinary load inside the trees works."""
+    d, repo, commit, tree, gd = pagejoin_world(PROBE_HEAD + body + PROBE_TAIL, repo_files)
+    run = 'pairwf-01010000'
+    V, CACHE = os.path.join(d, 'V'), os.path.join(d, 'CACHE')
+    for x in (V, CACHE):
+        rm(x)
+        os.makedirs(x)
+    shard = os.path.join(V, run + '-s0')
+    wj(os.path.join(shard, 'measure.json'), {'suite': {'ref': S}, 'kit': {'head': commit}})
+    wj(os.path.join(shard, 'run', 'evidence', 'private', 'results.json'), {})
+    wt(os.path.join(shard, 'product.txt'), f'product: PS fixture {commit} (packages tree {tree})\n')
+    wj(os.path.join(shard, 'run', 'report.json'), {'answeringBuild': {'kind': 'equal'}})
+    wt(os.path.join(d, 'sibling', 's.cjs'), 'module.exports = "OUTSIDE";\n')
+    wt(os.path.join(d, 'sibling', 'secret.txt'), 'secret\n')
+    wt(os.path.join(d, 'deps', 'probe', 'inside.cjs'), 'module.exports = "inside";\n')
+    extra = (setup or (lambda d: {}))(d) or {}
+    log = os.path.join(d, 'calls.log')
+    rm(log)
+    r = sh('bash', os.path.join(gd, 'pagejoin.sh'), run, env=pj_env(d, repo, commit, tree, 'ok', log, V, CACHE, **{**(env or {}), **extra}))
+    page = os.path.join(V, run + '.page.json')
+    pages = sorted(n for n, e in (('page', ''), ('private', '.private.json'), ('unrun', '.unrun-family.json')) if os.path.exists(page + e))
+    err_path = os.path.join(V, run + '.page.err')
+    err = ' '.join(open(err_path).read().split()) if os.path.exists(err_path) else ''
+    if loads:
+        want = 'loads, pages written'
+        got = want if 'PROBE LOADED inside' in err and r.returncode == 0 and len(pages) == 3 else f'rc {r.returncode} pages {pages}: {err[:120]}'
+    else:
+        want = 'refused, no page'
+        # loader_refusal: the loader itself stops, before the probe runs, when the tsconfig it is given by path extends a file outside the
+        # allow-list ("File ... not found": the read is denied): still no load and no page
+        refused = 'PROBE REFUSED' in err or (loader_refusal and ('ERR_ACCESS_DENIED' in err or "tsconfig.base.json' not found" in err))
+        got = want if refused and 'PROBE LOADED' not in err and r.returncode != 0 and not pages else \
+            f'rc {r.returncode} pages {pages}: {err[:120]}'
+    return (label, 'round9', want, got, ' '.join(r.stderr.split())[-100:] + ' ' + err[:100])
+
+
+def _home_pkg(d):
+    wt(os.path.join(d, 'home', '.node_modules', 'hpkg', 'index.js'), 'module.exports = "HOME";\n')
+    wt(os.path.join(d, 'deps', 'probe', 'needs-hpkg.cjs'), 'module.exports = require("hpkg");\n')
+    return {'HOME': os.path.join(d, 'home')}
+
+
+def _stale_above(d):
+    wt(os.path.join(d, 'node_modules', 'stale', 'index.js'), 'module.exports = "STALE";\n')
+    wt(os.path.join(d, 'node_modules', 'stale', 'package.json'), '{"name": "stale", "main": "index.js"}\n')
+    wt(os.path.join(d, 'deps', 'probe', 'needs-stale.cjs'), 'module.exports = require("stale");\n')
+
+
+def _imports_pointer(d):
+    wt(os.path.join(d, 'node_modules', 'stale2', 'index.js'), 'module.exports = "STALE2";\n')
+    wt(os.path.join(d, 'node_modules', 'stale2', 'package.json'), '{"name": "stale2", "main": "index.js"}\n')
+    wt(os.path.join(d, 'deps', 'probe', 'imp', 'package.json'), '{"name": "imp", "imports": {"#o": "stale2"}}\n')
+    wt(os.path.join(d, 'deps', 'probe', 'imp', 'a.cjs'), 'module.exports = require("#o");\n')
+
+
+def _main_pointer(d):
+    wt(os.path.join(d, 'deps', 'node_modules', 'legacy', 'package.json'), '{"name": "legacy", "main": "../../../sibling/s.cjs"}\n')
+
+
+def _extends_outside(d):
+    wt(os.path.join(d, 'CACHE', 'outside', 'tsconfig.base.json'), '{"compilerOptions": {"baseUrl": ".", "paths": {"@o/*": ["./*"]}}}\n')
+    wt(os.path.join(d, 'CACHE', 'outside', 'x.mjs'), 'export default "OUTSIDE-X";\n')
+
+
+def _package_above_gate(d):
+    wt(os.path.join(d, 'package.json'), '{"imports": {"#g": "./gatedir/ok.mjs"}}\n')
+    wt(os.path.join(d, 'gatedir', 'ok.mjs'), 'export default "ABOVE";\n')
+
+
+def _tmp_planted(d):
+    wt(os.path.join(d, 'optmp', 'planted'), 'x\n')
+    return {'TMPDIR': os.path.join(d, 'optmp')}
+
+
+def round9_probe_cells():
+    pr = 'req(d + "/deps/probe/'
+    out = [
+        probe_cell('R9-1: control: an ordinary load from inside the deps tree works under the permission flags', 'return req(d + "/deps/probe/inside.cjs");', loads=True),
+        probe_cell('R9-1: a stale node_modules in an ancestor of the deps tree is not loaded', 'return ' + pr + 'needs-stale.cjs");', _stale_above),
+        probe_cell('R9-1: a package in the HOME folder\'s .node_modules is not loaded', 'return ' + pr + 'needs-hpkg.cjs");', _home_pkg),
+        probe_cell('R9-1: an "imports" pointer to a package outside the tree is not loaded', 'return ' + pr + 'imp/a.cjs");', _imports_pointer),
+        probe_cell('R9-1: a package.json "main" that points outside the tree is not loaded', 'return req(d + "/deps/node_modules/legacy");', _main_pointer),
+        probe_cell('R9-1: a link inside the deps tree that leads outside it is not followed',
+                   'return req(d + "/deps/node_modules/linkout/s.cjs");', lambda d: os.symlink(os.path.join('..', '..', 'sibling'), os.path.join(d, 'deps', 'node_modules', 'linkout'))),
+        probe_cell('R9-1: a tsconfig "extends" that points outside the trees is not read (its "paths" do not apply)',
+                   'return (await import(dirname(process.argv[3]) + "/probe-ext.ts")).default;', _extends_outside, repo_files=KIT_PROBE_FILES, loader_refusal=True),
+        probe_cell('R9-1: a package.json above the gate folder does not govern the gate\'s own .mts files',
+                   'return (await import("#g")).default;', _package_above_gate),
+        probe_cell('R9-1: a file outside the allow-list cannot be read', 'return readFileSync(d + "/sibling/secret.txt", "utf8");'),
+        probe_cell('R9-1: a child process cannot be started', 'return (await import("node:child_process")).execSync("echo hi").toString();'),
+        probe_cell('R9-1: a worker thread (which tsx needs) is held to the same limits',
+                   'return await new Promise((ok, no) => { const w = new Worker(`require("fs").readFileSync(${JSON.stringify(d + "/sibling/secret.txt")});`, { eval: true }); w.on("error", no); w.on("exit", () => ok("worker ended")); });'),
+        probe_cell('R9-1: nothing can be written but the three page files', 'writeFileSync(d + "/V/evil.txt", "x"); return "wrote";'),
+        probe_cell('R9-1: the join\'s temp folder is its own, not the operator\'s (a file planted in the operator\'s TMPDIR is not there)',
+                   'if (readdirSync(tmpdir()).includes("planted")) return "sees the operator\'s temp folder"; throw Object.assign(new Error("fresh"), { code: "FRESH" });', _tmp_planted),
+    ]
+    return out
+
+
+ADMIT_PROBE = """import { createRequire } from "node:module";
+import { readFileSync } from "node:fs";
+import { dirname } from "node:path";
+let d = process.argv[4];   // SR is d/V/<run>-s0/run/evidence/private/results.json: the world folder is six folders up
+for (let i = 0; i < 6; i++) d = dirname(d);
+const req = createRequire(d + "/deps/probe/x.cjs");
+try {
+  const what = readFileSync(d + "/deps/probe/mode", "utf8").trim();   // the child runs under an empty environment: the mode comes from a file in the deps tree
+  let v: unknown;
+  if (what === "inside") v = req(d + "/deps/probe/inside.cjs");
+  else if (what === "stale") v = req(d + "/deps/probe/needs-stale.cjs");
+  else if (what === "bare") v = (await import("stale")).default;   // a bare name from a script of the gate folder: d/node_modules is above it
+  else if (what === "read") v = readFileSync(d + "/sibling/secret.txt", "utf8");
+  else v = (await import("node:child_process")).execSync("echo hi").toString().trim();
+  console.log("PROBE LOADED " + String(v));
+} catch (e: any) {
+  console.log("PROBE REFUSED " + (e?.code ?? e?.message) + " " + String(e?.message).slice(0, 160) + " d=" + d);
+  process.exit(1);
+}
+"""
+
+
+CARRY_PROBE = """import { readFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { controlBound } from "./isolated-controls.mts";
+let d = process.argv[4];   // the world folder is six folders up from the shard's results.json
+for (let i = 0; i < 6; i++) d = dirname(d);
+const then = readFileSync(d + "/deps/probe/then", "utf8").trim();   // the child runs under an empty environment: the question comes from a file in the deps tree
+const bound = controlBound(process.env);
+console.log("PROBE CARRIES " + String(bound?.carries("kit", then, process.env.ADMIT_KIT_HEAD as string)));
+"""
+
+
+def round9_admit_cells():
+    """run.sh (the admission) on a stub gate and a probe admit.mts: the same deny-by-default launch as the page join."""
+    cells = []
+    d, repo, commit, tree, gd = pagejoin_world()
+    shutil.copy(os.path.join(HERE, 'run.sh'), gd)
+    wt(os.path.join(gd, 'admit.mts'), ADMIT_PROBE)
+    run = 'pairwf-01010000'
+    V, CACHE = os.path.join(d, 'V'), os.path.join(d, 'CACHE')
+    os.makedirs(V)
+    kd = os.path.join(CACHE, 'kit-' + commit[:12])
+    shutil.copytree(os.path.join(repo, 'conformance'), os.path.join(kd, 'conformance'))
+    wt(os.path.join(kd, 'conformance', 'vana-personal-server.target.json'), '{}\n')
+    sd = os.path.join(CACHE, 'suite-' + S[:12])
+    os.makedirs(sd)
+    sr = os.path.join(V, run + '-s0', 'run', 'evidence', 'private', 'results.json')
+    wj(sr, {})
+    wt(os.path.join(d, 'sibling', 'secret.txt'), 'secret\n')
+    wt(os.path.join(d, 'deps', 'probe', 'inside.cjs'), 'module.exports = "inside";\n')
+    wt(os.path.join(d, 'node_modules', 'stale', 'index.js'), 'module.exports = "STALE";\n')
+    wt(os.path.join(d, 'node_modules', 'stale', 'package.json'), '{"name": "stale", "main": "index.js"}\n')
+    wt(os.path.join(d, 'deps', 'probe', 'needs-stale.cjs'), 'module.exports = require("stale");\n')
+    log = os.path.join(d, 'calls.log')
+    for label, probe, extra, want in (
+            ('control: an ordinary load from inside the deps tree works', 'inside', {}, 'PROBE LOADED inside'),
+            ('a stale node_modules in an ancestor of the deps tree is not loaded', 'stale', {}, 'PROBE REFUSED'),
+            ('R12-2: a package planted in a node_modules above the gate folder is not loaded by a bare import from a gate script', 'bare', {}, 'PROBE REFUSED'),
+            ('a file outside the allow-list cannot be read', 'read', {}, 'PROBE REFUSED'),
+            ('a child process cannot be started', 'child', {}, 'PROBE REFUSED'),
+            ('the tally (ADMIT_SUMMARY) cannot start a child process either (round 10: it asks no gate.py child; the carry rule is answered by run.sh)', 'child', {'ADMIT_SUMMARY': '1'}, 'PROBE REFUSED')):
+        rm(log)
+        wt(os.path.join(d, 'deps', 'probe', 'mode'), probe + '\n')
+        r = sh('bash', os.path.join(gd, 'run.sh'), os.path.join(d, 'report.json'), sr, kd, sd, env=pj_env(d, repo, commit, tree, 'ok', log, V, CACHE, **extra))
+        got = next((l for l in r.stdout.splitlines() if l.startswith('PROBE ')), f'rc {r.returncode}: ' + ' '.join(r.stderr.split())[-120:])
+        cells.append((f'R9-1: admission (run.sh): {label}', 'round9', want, want if got.startswith(want) else got, got[:160]))
+    # round 10 (P1-2): the carry question is answered outside node, between two passes. The probe asks one control-run question whose
+    # head the stub gate's carry rule accepts (a head that starts with 1) and one it does not; the first pass cannot answer, run.sh does.
+    shutil.copy(os.path.join(HERE, 'isolated-controls.mts'), gd)
+    wt(os.path.join(gd, 'admit.mts'), CARRY_PROBE)
+    for label, then, want in (('a question the stub gate\'s carry rule accepts is answered true by the second pass', '1' * 40, 'PROBE CARRIES true'),
+                              ('a question it does not accept is answered false', '2' * 40, 'PROBE CARRIES false')):
+        rm(log)
+        wt(os.path.join(d, 'deps', 'probe', 'then'), then + '\n')
+        r = sh('bash', os.path.join(gd, 'run.sh'), os.path.join(d, 'report.json'), sr, kd, sd, env=pj_env(d, repo, commit, tree, 'ok', log, V, CACHE, ADMIT_SUMMARY='1'))
+        got = next((l for l in r.stdout.splitlines() if l.startswith('PROBE ')), f'rc {r.returncode}: ' + ' '.join(r.stderr.split())[-160:])
+        cells.append((f'R10-2: admission (run.sh): {label}', 'round10', want, got, got[:160]))
+    return cells
+
+
+def round9_cells(kit, run, other):
+    """Round 9: the deps tree is named by its digest; unlinked workspace folders are compared with the suite; the deps tree's ancestors
+    hold no node_modules; the npm settings the tree was built with are the suite commit's; the build stops when git fails; every node
+    launch of the gate carries the permission flags."""
+    cells = []
+
+    def resolve(fx):
+        try:
+            return gate.resolve(fx.run, p=fx.p), 'valid', ''
+        except gate.Refused as e:
+            return None, 'refused', str(e)
+
+    def named(fx):
+        """Name the tree as it is now (what a commit that points the gate at a built tree carries)."""
+        fx.p['DEPS_DIGEST'] = gate.deps_digest(fx.p, S)[0]
+    # P2-1: the digest of the tree is compared with the one committed with its path
+    fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
+    named(fx)
+    _, got, why = resolve(fx)
+    cells.append(('R9-5: a tree whose digest is the one committed with its path is accepted', 'round9', 'valid', got, why))
+    fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
+    wt(os.path.join(fx.p['DEPS'], 'node_modules', '.pnpm', 'foo@1.0.0', 'node_modules', 'foo', 'index.js'), 'module.exports = 1;\n')
+    named(fx)
+    _same_size_edit_keep_mtime(os.path.join(fx.p['DEPS'], 'node_modules', '.pnpm', 'foo@1.0.0', 'node_modules', 'foo', 'index.js'), '= 1', '= 2')
+    _, got, why = resolve(fx)
+    cells.append(('R9-5: a file of the tree changed after the gate named its digest (same size, mtime kept) refuses', 'round9', 'refused', got, why))
+    fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
+    fx.p['DEPS_DIGEST'] = 'f' * 64
+    _, got, why = resolve(fx)
+    cells.append(('R9-5: a tree whose digest is not the committed one refuses', 'round9', 'refused', got, why))
+    env = {k: v for k, v in os.environ.items() if not k.startswith('PDPP_GATE_')}
+    env.update({n: os.environ[n] for n in gate._REQUIRED.values()})
+    try:
+        d = gate.official(env)['DEPS_DIGEST']
+    except gate.Refused as e:
+        d = str(e)
+    cells.append(('R9-5: the official gate carries a 64-hex digest of the deps tree', 'round9', 'carried', 'carried' if re.fullmatch(r'[0-9a-f]{64}', str(d)) and d == gate.DEPS_DIGEST else f'{d}', ''))
+    try:
+        gate.official(dict(env, PDPP_GATE_DEPS_DIGEST='f' * 64))
+        got = 'accepted'
+    except gate.Refused as e:
+        got = 'refused'
+    cells.append(('R9-5: another expected digest without the test mode is refused', 'round9', 'refused', got, ''))
+    # P2-1: a workspace folder no link points at is compared with the suite's
+    fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
+    wt(os.path.join(fx.p['DEPS'], 'packages', 'loose', 'package.json'), '{"name": "loose"}\n')
+    _, got, why = resolve(fx)
+    cells.append(('R9-5: a workspace folder that no link leads to and the suite does not have refuses', 'round9', 'refused', got, why))
+    fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
+    wt(os.path.join(fx.p['DEPS'], 'packages', 'ws', 'package.json'), WS_PACKAGE_JSON)
+    wt(os.path.join(fx.p['DEPS'], 'packages', 'ws', 'index.ts'), WS_INDEX)
+    _, got, why = resolve(fx)
+    cells.append(('R9-5: a workspace folder that no link leads to, identical to the suite\'s, is accepted', 'round9', 'valid', got, why))
+    fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
+    wt(os.path.join(fx.p['DEPS'], 'packages', 'ws', 'package.json'), WS_PACKAGE_JSON.replace('1.0.0', '1.0.1'))
+    wt(os.path.join(fx.p['DEPS'], 'packages', 'ws', 'index.ts'), WS_INDEX)
+    _, got, why = resolve(fx)
+    cells.append(('R9-5: a workspace folder that no link leads to, changed from the suite\'s, refuses', 'round9', 'refused', got, why))
+    # P1-1: node_modules above the deps tree (the early, plain refusal; the launch cannot read it either: R9-1)
+    for label, plant, want in (('a node_modules above the deps tree refuses', True, 'refused'), ('no node_modules above the deps tree is accepted', False, 'passed')):
+        holder = os.path.join(FX, 'anc')
+        rm(holder)
+        os.makedirs(os.path.join(holder, 'deps'))
+        if plant:
+            os.makedirs(os.path.join(holder, 'node_modules'))
+        try:
+            gate._no_outer_node_modules({'CACHE': os.path.join(FX, 'cell', 'CACHE'), 'DEPS': os.path.join(holder, 'deps')})
+            got, why = 'passed', ''
+        except gate.Refused as e:
+            got, why = 'refused', str(e)
+        cells.append((f'R9-2: {label}', 'round9', want, got, why))
+    # P2-2: the npm settings the tree was built with are the suite commit's
+    fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
+    wt(os.path.join(fx.p['DEPS'], '.npmrc'), 'registry=https://example.invalid/\n')
+    _, got, why = resolve(fx)
+    cells.append(('R9-6: a .npmrc in the tree that the suite commit does not have refuses', 'round9', 'refused', got, why))
+    fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
+    write_built_from(fx.p['DEPS'], npmrcBlob='a' * 40)
+    _, got, why = resolve(fx)
+    cells.append(('R9-6: a tree that says it was built with an .npmrc the suite commit does not have refuses', 'round9', 'refused', got, why))
+    fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
+    write_built_from(fx.p['DEPS'], npmrcBlob=None)
+    _, got, why = resolve(fx)
+    cells.append(('R9-6: a tree that says it was built with no .npmrc, where the suite commit has none, is accepted (an older tree has no such field)', 'round9', 'valid', got, why))
+    npmrc_repo = os.path.join(FX, 'npmrcrepo')
+    rm(npmrc_repo)
+    shutil.copytree(os.path.join(FX, 'pdpprepo'), npmrc_repo, symlinks=True)
+    assert sh('git', '-C', npmrc_repo, 'checkout', '-q', '--detach', S).returncode == 0   # the copy's HEAD may have moved on: the new commit is S plus an .npmrc
+    s2 = _new_commit(npmrc_repo, '.npmrc', 'registry=https://example.invalid/\n')
+    blob = sh('git', '-C', npmrc_repo, 'rev-parse', f'{s2}:.npmrc').stdout.strip()
+    for label, setup, want in (
+            ('a tree built with the .npmrc of its suite commit is accepted', lambda d: (wt(os.path.join(d, '.npmrc'), 'registry=https://example.invalid/\n'), write_built_from(d, suite=s2, npmrcBlob=blob)), 'accepted'),
+            ('a tree built from a suite commit that has an .npmrc, without it, refuses', lambda d: write_built_from(d, suite=s2, npmrcBlob=None), 'refused'),
+            ('a tree whose .npmrc differs from the suite commit\'s refuses', lambda d: (wt(os.path.join(d, '.npmrc'), 'registry=https://other.invalid/\n'), write_built_from(d, suite=s2, npmrcBlob=blob)), 'refused')):
+        fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
+        setup(fx.p['DEPS'])
+        q = dict(fx.p, PDPP=npmrc_repo)
+        try:
+            gate.deps_digest(q, s2)
+            got, why = 'accepted', ''
+        except gate.Refused as e:
+            got, why = 'refused', str(e)
+        cells.append((f'R9-6: {label}', 'round9', want, got, why))
+    # P3-1: build-deps-tree.sh stops when git cannot give the lockfile (a git that fails on that one command), and makes no tree
+    pdpp = gate._FIXED['PDPP'][1]
+    head = sh('git', '-C', pdpp, 'rev-parse', 'HEAD').stdout.strip()
+    shim = os.path.join(FX, 'shim')
+    rm(shim)
+    real_git = shutil.which('git')
+    wt(os.path.join(shim, 'git'), f'#!/bin/bash\nfor a in "$@"; do [[ $a == *:pnpm-lock.yaml ]] && {{ echo "shim: no lockfile" >&2; exit 1; }}; done\nexec {real_git} "$@"\n')
+    os.chmod(os.path.join(shim, 'git'), 0o755)
+    dest = os.path.join(FX, 'built-never')
+    rm(dest)
+    r = sh('bash', os.path.join(HERE, 'build-deps-tree.sh'), head, dest, env=dict(os.environ, PATH=shim + os.pathsep + os.environ['PATH']))
+    got = 'stopped, no tree' if r.returncode != 0 and not os.path.exists(dest) else f'rc {r.returncode}, tree {"made" if os.path.exists(dest) else "absent"}'
+    cells.append(('R9-7: build-deps-tree.sh stops with a non-zero exit, and makes no tree, when git fails on the lockfile', 'round9', 'stopped, no tree', got, ' '.join(r.stderr.split())[-120:]))
+    # R9-1 (source audit): every node launch of the gate carries the permission flags, and none carries a flag that widens them
+    launches, widened = [], []
+    for n in sorted(os.listdir(HERE)):
+        if n.startswith('test') or not n.endswith(('.sh', '.py', '.mts', '.mjs')):
+            continue
+        for i, line in enumerate(open(os.path.join(HERE, n)).read().splitlines(), 1):
+            code = line.split('#', 1)[0] if n.endswith(('.sh', '.py')) else line.split('//', 1)[0]
+            if re.search(r'allow-child-process|allow-addons|allow-wasi|allow-fs-(?:read|write)=\*|--allow-net', code):
+                widened.append(f'{n}:{i}')
+            is_launch = (n.endswith('.sh') and re.search(r'(?:^|[\s;(&|])(?:node|"\$GATE_NODE"|"\$\{GATE_NODE\}"|\$GATE_NODE)\s', code) and 'echo' not in code
+                         and not re.match(r'\s*(?:\[\[|GATE_NODE=|local )', code)) or (n.endswith('.py') and 'subprocess.' in code and 'node' in code)
+            if is_launch:
+                launches.append((f'{n}:{i}', 'NODE_PERM' in code))
+    bad = [w for w, ok in launches if not ok]
+    cells.append(('R9-1: every node launch in the gate scripts carries the permission flags (source audit)', 'round9', 'all carry them',
+                  'all carry them' if launches and not bad else f'{len(launches)} launches; without: {bad}', f'{len(launches)} launches: {[w for w, _ in launches]}'))
+    cells.append(('R10-2: no launch line of the gate carries --allow-child-process (or --allow-addons, --allow-wasi, a wildcard read or write)', 'round10', 'none',
+                  'none' if not widened else f'in {widened}', ''))
+    return cells
+    return cells
+
+
+
+# ---- round 10 --------------------------------------------------------------------------------------------------------------
+
+def node_probe(js, reads=(), writes=(), after_perm='', name='r10node'):
+    """The gate's own launch (node-env.sh gate_node_env / gate_node_perm / gate_node_launch) of a small program: returns the process."""
+    d = os.path.join(FX, name)
+    rm(d)
+    wt(os.path.join(d, 'probe.mjs'), js)
+    wt(os.path.join(d, 't.json'), '{}\n')
+    rl = ' '.join(shlex.quote(r) for r in (d, *reads))
+    wl = (' -- ' + ' '.join(shlex.quote(w) for w in writes)) if writes else ''
+    cmd = (f'source {shlex.quote(os.path.join(HERE, "node-env.sh"))}; GATE_TARGET_JSON={shlex.quote(d)}/t.json; gate_node_env || exit 91; '
+           f'gate_node_perm {rl}{wl} || exit 92; {after_perm or ":"}; gate_node_launch 60 {shlex.quote(d)}/probe.mjs; rc=$?; gate_node_done; exit $rc')
+    return sh('bash', '-c', cmd, env=dict(os.environ, **BIN))
+
+
+REAL_SHARD_PINS = os.path.join(os.path.expanduser('~'), '.tmp', 'vana-lead-1209', 'final-12142151-s0', 'run', 'subject-pins.json')
+
+
+def round10_same_subject_cells():
+    """P1-1: gate.py compares the pins with the signed subject itself; the kit's subject-pins.mjs --same-subject is not launched.
+    Parity: the same questions put to that script (the real one of this kit checkout, run by node) and to gate.same_subject."""
+    cells = []
+    real = os.path.isfile(REAL_SHARD_PINS)
+    base = json.load(open(REAL_SHARD_PINS)) if real else {'artifactSha256': list(PINS), 'configSha256': CONF}
+    src = 'the real shard\'s run/subject-pins.json (final-12142151-s0)' if real else 'fixture pins'
+    a, b = base['artifactSha256']
+    c = base['configSha256']
+    flip = lambda h: ('0' if h[0] != '0' else '1') + h[1:]   # noqa: E731
+    cases = (('identical', [a, b], c, True), ('artifacts in the other order', [b, a], c, True), ('another configSha256', [a, b], flip(c), False),
+             ('one artifact changed', [a, flip(b)], c, False), ('an extra artifact', [a, b, a], c, False), ('one artifact only', [a], c, False),
+             ('the same artifact twice against two', [a, a], c, False))
+    d = os.path.join(FX, 'r10subj')
+    rm(d)
+    script = os.path.join(HERE, '..', 'scripts', 'subject-pins.mjs')
+    for label, arts, conf, want in cases:
+        wj(os.path.join(d, 'pins.json'), {'artifactSha256': [a, b], 'configSha256': c})
+        wj(os.path.join(d, 'subject.json'), {'party': {'id': 'sha256:x'}, 'artifactSha256': arts, 'configSha256': conf})
+        pins, subject = json.load(open(os.path.join(d, 'pins.json'))), json.load(open(os.path.join(d, 'subject.json')))
+        mine = gate.same_subject(pins, subject)
+        theirs = subprocess.run(['node', script, '--same-subject', os.path.join(d, 'pins.json'), os.path.join(d, 'subject.json')], capture_output=True, timeout=60).returncode == 0
+        cells.append((f'R10-1: same_subject answers as the kit script does on {src}: {label}', 'round10', f'script {theirs}, gate {want}',
+                      f'script {theirs}, gate {mine}', ''))
+    for label, pins, subject in (('pins with no configSha256 against a subject with none', {'artifactSha256': [a, b]}, {'artifactSha256': [a, b]}),
+                                 ('pins whose artifactSha256 is not a list', {'artifactSha256': a, 'configSha256': c}, {'artifactSha256': a, 'configSha256': c}),
+                                 ('a subject that is not an object', {'artifactSha256': [a, b], 'configSha256': c}, [a, b])):
+        cells.append((f'R10-1: same_subject refuses malformed input (the script crashes or says yes on it): {label}', 'round10', 'refused',
+                      'accepted' if gate.same_subject(pins, subject) else 'refused', ''))
+    text = open(GATE).read()
+    cells.append(('R10-1: gate.py starts no node (no subprocess call names node or a .mjs script)', 'round10', 'none',
+                  'none' if not re.search(r'subprocess\.\w+\(\s*\[\s*(?:node|binary\(.node.\)|[^\]]*\.mjs)', text) and "'--same-subject'" not in text else 'a node launch', ''))
+    return cells
+
+
+def _static_world(script, name='r10static', extra_files=None):
+    d = os.path.join(FX, name)
+    rm(d)
+    psr = os.path.join(d, 'psr')
+    wt(os.path.join(psr, 'packages', 'x.txt'), 'x-content\n')
+    for rel, text in (extra_files or {}).items():
+        wt(os.path.join(psr, rel), text)
+    _git_init(psr, 'fixture ps')
+    commit = sh('git', '-C', psr, 'rev-parse', 'HEAD').stdout.strip()
+    tree = sh('git', '-C', psr, 'rev-parse', 'HEAD:packages').stdout.strip()
+    kd = os.path.join(d, 'kit')
+    wt(os.path.join(kd, 'conformance', 'scripts', 'repin-static-rows.mjs'), script)
+    os.makedirs(os.path.join(kd, 'conformance', 'src'), exist_ok=True)
+    return d, psr, commit, tree, kd
+
+
+def _run_static(d, psr, commit, tree, kd, extra=''):
+    cmd = (f'PS_COMMIT={commit} PS_TREE={tree} KD={kd} PSR={psr} CACHE={d}/cache SIGNED_DIR= SUBJECT_PINS= '
+           f'source {os.path.join(HERE, "static-rows-env.sh")}; rc=$?; {extra} echo "RC $rc HOLD ${{PDPP_VANA_STATIC_ROWS_HOLD:-none}}"')
+    r = sh('bash', '-c', cmd, env=dict(os.environ, **BIN))
+    line = (r.stdout.strip().splitlines() or ['RC ?'])[-1]
+    return r, line
+
+
+def round10_static_cells():
+    """P1-2: the static-rows node asks git through a book answered outside node; it starts no child and git is never its own."""
+    cells = []
+    asks = '''import { execFileSync } from "node:child_process";
+const repo = process.argv[process.argv.indexOf("--repo") + 1];
+const g = (...a) => execFileSync("git", ["-C", repo, ...a], { encoding: "utf8" }).trim();
+const tree = g("rev-parse", "HEAD:packages");
+const blob = g("rev-parse", `${tree}:x.txt`);
+console.log(`HOLDING ${tree} read-${g("cat-file", "blob", blob)}`);
+'''
+    d, psr, commit, tree, kd = _static_world(asks)
+    r, line = _run_static(d, psr, commit, tree, kd)
+    cells.append(('R10-2: the static rows script reads the PS checkout through git questions answered outside node (three dependent questions)', 'round10',
+                  f'RC 0 HOLD {tree} read-x-content', line, ' '.join(r.stderr.split())[-120:]))
+    child = '''import { execSync } from "node:child_process";
+console.log(`HOLDING ${process.argv[process.argv.indexOf("--tree") + 1]} ` + execSync("echo hi").toString().trim());
+'''
+    d, psr, commit, tree, kd = _static_world(child)
+    r, line = _run_static(d, psr, commit, tree, kd)
+    cells.append(('R10-2: the static rows script cannot start any other child process (a refusal, nothing exported)', 'round10', 'RC 74 HOLD none', line.replace('RC ', 'RC ', 1) if line.startswith('RC 74') else line, ' '.join(r.stderr.split())[-120:]))
+    ask_write = '''import { execFileSync } from "node:child_process";
+const repo = process.argv[process.argv.indexOf("--repo") + 1];
+let how = "answered";
+try { execFileSync("git", ["-C", repo, "update-ref", "refs/heads/planted", "HEAD"], { encoding: "utf8" }); } catch { how = "failed"; }
+console.log(`HOLDING ${process.argv[process.argv.indexOf("--tree") + 1]} update-ref-${how}`);
+'''
+    d, psr, commit, tree, kd = _static_world(ask_write)
+    r, line = _run_static(d, psr, commit, tree, kd)
+    planted = sh('git', '-C', psr, 'rev-parse', '--verify', '-q', 'refs/heads/planted').returncode == 0
+    cells.append(('R10-2: a git command that writes (update-ref) is not answered: it fails for the script and changes nothing', 'round10', f'RC 0 HOLD {tree} update-ref-failed, not planted',
+                  f'{line}, {"planted" if planted else "not planted"}', ''))
+    # P2-2: the PS checkout is on the read list: no untracked and no ignored file under it
+    for label, files, plant, want in (('an ignored file (a stale node_modules)', {'.gitignore': 'node_modules/\n'}, ('node_modules', 'stale', 'index.js'), 'RC 73'),
+                                      ('an untracked file', {}, ('stray.txt',), 'RC 73'), ('nothing but tracked files', {'.gitignore': 'node_modules/\n'}, None, 'RC 0')):
+        d, psr, commit, tree, kd = _static_world(asks, extra_files=files)
+        psd = os.path.join(d, 'cache', 'ps-' + commit[:12])
+        os.makedirs(os.path.dirname(psd), exist_ok=True)
+        assert sh('git', '-C', psr, 'worktree', 'add', '-q', '--detach', psd, commit).returncode == 0
+        if plant:
+            wt(os.path.join(psd, *plant), 'x\n')
+        r, line = _run_static(d, psr, commit, tree, kd)
+        cells.append((f'R10-3: the PS checkout holds {label}: {"refused" if want == "RC 73" else "accepted"}', 'round10', want, line.split(' HOLD')[0], ' '.join(r.stderr.split())[-120:]))
+    return cells
+
+
+def round10_node_cells():
+    cells = []
+    # P2-4: --permission refuses a native addon and a WASI load
+    r = node_probe('''try { process.dlopen({ exports: {} }, "/nonexistent.node"); console.log("ADDON LOADED"); } catch (e) { console.log("ADDON " + (e.code ?? e.message)); }
+try { const { WASI } = await import("node:wasi"); new WASI({ version: "preview1" }); console.log("WASI LOADED"); } catch (e) { console.log("WASI " + (e.code ?? e.message)); }
+''')
+    out = dict(l.split(' ', 1) for l in r.stdout.splitlines() if l.startswith(('ADDON', 'WASI')))
+    cells.append(('R10-4: under the gate\'s flags a native addon cannot be loaded (ERR_DLOPEN_DISABLED)', 'round10', 'ERR_DLOPEN_DISABLED', out.get('ADDON', r.stderr[-100:]), ''))
+    cells.append(('R10-4: under the gate\'s flags a WASI instance cannot be made (ERR_ACCESS_DENIED)', 'round10', 'ERR_ACCESS_DENIED', out.get('WASI', r.stderr[-100:]), ''))
+    r = node_probe('''try { const cp = await import("node:child_process"); cp.execFileSync("/bin/true"); console.log("CHILD STARTED"); } catch (e) { console.log("CHILD " + (e.code ?? e.message)); }
+''')
+    out = dict(l.split(' ', 1) for l in r.stdout.splitlines() if l.startswith('CHILD'))
+    cells.append(('R10-2: under the gate\'s flags a node process cannot start a child process (ERR_ACCESS_DENIED)', 'round10', 'ERR_ACCESS_DENIED', out.get('CHILD', r.stderr[-100:]), ''))
+    # P2-1: the working folder of every launch is the empty folder made for it, and no other folder's spelling is on the read list
+    r = node_probe('import { readdirSync } from "node:fs";\nconsole.log("CWD " + process.cwd() + " " + readdirSync(".").length);\n')
+    line = next((l for l in r.stdout.splitlines() if l.startswith('CWD ')), r.stderr[-120:])
+    ok = re.fullmatch(r'CWD \S+/gate-node\.\w+/cwd 0', line) is not None
+    cells.append(('R10-5: a launch starts from the fresh empty working folder of its own (not the kit\'s conformance folder)', 'round10', 'empty fresh cwd', 'empty fresh cwd' if ok else line, ''))
+    r = sh('bash', '-c', f'source {shlex.quote(os.path.join(HERE, "node-env.sh"))}; d=$(mktemp -d "${{TMPDIR:-/tmp}}/case.XXXXXX"); GATE_TARGET_JSON=$d/t.json; GATE_NODE=/usr/bin/true; '
+         f'gate_node_env && gate_node_perm /some/read/folder; printf "%s\\n" "${{NODE_PERM[@]}}" | grep -e fs-read -e fs-write; echo "CWD=$GATE_RUN_TMP/cwd"; gate_node_done; rm -rf -- "${{d:?}}"', env=dict(os.environ, **BIN))
+    reads = [l[len('--allow-fs-read='):] for l in r.stdout.splitlines() if l.startswith('--allow-fs-read=')]
+    cwd = next((l[4:] for l in r.stdout.splitlines() if l.startswith('CWD=')), '')
+    inv = ''.join(c.upper() if c.islower() else c.lower() for c in cwd)
+    writes = [l[len('--allow-fs-write='):] for l in r.stdout.splitlines() if l.startswith('--allow-fs-write=')]
+    top = os.path.dirname(cwd)
+    ok = len(reads) == 7 and inv in reads and '/some/read/folder' in reads and top not in reads and not any(x for x in reads if x.isupper() and x != inv)
+    cells.append(('R10-5: the read list holds the inverted-case spelling of the empty working folder only (no upper-cased spelling of a kit or cache folder)', 'round10', 'one spelling',
+                  'one spelling' if ok else f'{reads}', ''))
+    cells.append(('R11-1: node may write only home, tmp and ask of its run folder (ans and cwd are read-only, the run folder itself is not writable)', 'round11', 'home tmp ask',
+                  'home tmp ask' if sorted(os.path.basename(w) for w in writes) == ['ask', 'home', 'tmp'] and top not in writes else f'{writes}', ''))
+    r = node_probe('''import { writeFileSync, appendFileSync, readFileSync } from "node:fs";
+const top = process.env.TMPDIR.replace(/\\/tmp$/, "");
+const tryit = (what, f) => { try { f(); console.log("W " + what + " ok"); } catch (e) { console.log("W " + what + " " + (e.code ?? e.message)); } };
+tryit("ask", () => appendFileSync(top + "/ask/q.txt", "q\\n"));
+tryit("ans-new", () => writeFileSync(top + "/ans/forged.json", "{}"));
+tryit("ans-overwrite", () => writeFileSync(top + "/ans/book.json", "FORGED"));
+tryit("ans-append", () => appendFileSync(top + "/ans/book.json", "FORGED"));
+tryit("cwd", () => writeFileSync(top + "/cwd/x", "x"));
+tryit("top", () => writeFileSync(top + "/x", "x"));
+tryit("ans-read", () => readFileSync(top + "/ans/book.json", "utf8"));
+''', after_perm='printf TRUSTED > "$GATE_ANS/book.json"')
+    got = dict(l[2:].rsplit(' ', 1) for l in r.stdout.splitlines() if l.startswith('W '))
+    want = {'ask': 'ok', 'ans-new': 'ERR_ACCESS_DENIED', 'ans-overwrite': 'ERR_ACCESS_DENIED', 'ans-append': 'ERR_ACCESS_DENIED', 'cwd': 'ERR_ACCESS_DENIED', 'top': 'ERR_ACCESS_DENIED', 'ans-read': 'ok'}
+    cells.append(('R11-1: under the gate\'s flags node can write its questions, cannot create, overwrite or append to anything in the answers folder (or the cwd, or the run folder), and can read the answers', 'round11',
+                  json.dumps(want, sort_keys=True), json.dumps(got, sort_keys=True), r.stderr[-120:]))
+    base = os.path.join(FX, 'r10case')
+    rm(base)
+    os.makedirs(os.path.join(base, 'there'))
+    for label, inv, want in (('the inverted-case spelling of the working folder exists', os.path.join(base, 'there'), 'refused'), ('it does not exist', os.path.join(base, 'nowhere'), 'accepted')):
+        # gate_invert_case is replaced by a function that names a chosen spelling: only what gate_case_clear does with it is under test
+        r = sh('bash', '-c', f'source {shlex.quote(os.path.join(HERE, "node-env.sh"))}; gate_invert_case() {{ printf "%s" {shlex.quote(inv)}; }}; gate_case_clear /some/working/folder')
+        cells.append((f'R10-5: gate_case_clear: {label}', 'round10', want, 'refused' if r.returncode else 'accepted', r.stderr[-120:]))
+    return cells
+
+
+def round10_interpreter_cells(kit, run, other):
+    cells = []
+    fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
+    g = gate.resolve(fx.run, p=fx.p)
+    rec = g.get('interpreters', {})
+    want = {'node': BIN['GATE_NODE'], 'git': BIN['GATE_GIT'], 'python3': BIN['GATE_PY']}
+    ok = all(rec.get(n, {}).get('path') == w and rec[n].get('sha256') == hashlib.sha256(open(w, 'rb').read()).hexdigest() and rec[n].get('version') for n, w in want.items())
+    cells.append(('R10-6: the answer records path, version and sha256 of node, python3 and git (real paths)', 'round10', 'recorded', 'recorded' if ok else str(rec)[:200], ''))
+    try:
+        g2 = gate.resolve(fx.run, p=dict(fx.p))
+        again = g2['digest'] == g['digest']
+    except gate.Refused as e:
+        again = str(e)
+    cells.append(('R10-6: the interpreters are in the answer\'s digest (the same binaries give the same digest)', 'round10', 'same', 'same' if again is True else str(again), ''))
+    # a git that is another file is another answer: the digest names it
+    shim = os.path.join(FX, 'r10shim')
+    rm(shim)
+    wt(os.path.join(shim, 'git'), f'#!/bin/bash\nexec {BIN["GATE_GIT"]} "$@"\n')
+    os.chmod(os.path.join(shim, 'git'), 0o755)
+    old_path = os.environ['PATH']
+    os.environ['PATH'] = shim + os.pathsep + old_path
+    try:
+        g3 = gate.resolve(fx.run, p=dict(fx.p))
+        differs = g3['digest'] != g['digest'] and g3['interpreters']['git']['path'] == os.path.join(shim, 'git')
+    except gate.Refused as e:
+        differs = str(e)
+    finally:
+        os.environ['PATH'] = old_path
+    cells.append(('R10-6: another git on PATH is another answer (its path and sha256 are in the digest)', 'round10', 'differs', 'differs' if differs is True else str(differs), ''))
+    # the node pin
+    cells.append(('R10-6: the node pin is a constant next to DEPS_DIGEST and is the version the experiment ran on (26.14)', 'round10', '(26, 14)', str(gate.NODE_PIN),
+                  ''))
+    ver = sh(BIN['GATE_NODE'], '--version').stdout.strip()
+    try:
+        gate.binary('node', pin=(25, 99))
+        got = 'accepted'
+    except gate.Refused as e:
+        got = 'refused'
+    cells.append((f'R10-6: a node whose major.minor is not the pin is refused (this node is {ver}, pin 25.99)', 'round10', 'refused', got, ''))
+    fake = os.path.join(FX, 'r10fakenode')
+    rm(fake)
+    wt(os.path.join(fake, 'node'), '#!/bin/bash\necho v24.0.0\n')
+    os.chmod(os.path.join(fake, 'node'), 0o755)
+    try:
+        gate.binary('node', env={'PATH': fake})
+        got = 'accepted'
+    except gate.Refused as e:
+        got = 'refused'
+    cells.append(('R10-6: a node on PATH that reports v24.0.0 is refused', 'round10', 'refused', got, ''))
+    try:
+        gate.binary('node', env={'PATH': '/nonexistent'})
+        got = 'accepted'
+    except gate.Refused:
+        got = 'refused'
+    cells.append(('R10-6: no node on PATH is a refusal', 'round10', 'refused', got, ''))
+    return cells
+
+
+def round10_folder_cells():
+    cells = []
+    base = os.path.join(FX, 'r10gate')
+
+    def fresh(extra=None):
+        rm(base)
+        shutil.copytree(HERE, base, ignore=shutil.ignore_patterns('__pycache__'))
+        wt(os.path.join(base, 'sub', 'deeper', 'n.txt'), 'nested\n')
+        for rel, text in (extra or {}).items():
+            wt(os.path.join(base, rel), text)
+        _git_init(base)
+
+    def judge(label, plant, want, key='R10-7'):
+        fresh()
+        plant()
+        try:
+            gate.gate_scripts(base)
+            got = 'accepted'
+        except gate.Refused as e:
+            got = 'refused'
+        cells.append((f'{key}: the gate folder: {label}', 'round10', want, got, ''))
+    judge('only tracked files are accepted', lambda: None, 'accepted')
+    judge('an untracked file refuses', lambda: wt(os.path.join(base, 'stray.mts'), 'x\n'), 'refused')
+    judge('an untracked file in a subfolder refuses', lambda: wt(os.path.join(base, 'sub', 'deeper', 'stray.js'), 'x\n'), 'refused')
+    judge('an ignored file refuses (a stale node_modules, a build output)', lambda: (wt(os.path.join(base, '.gitignore'), '*.log\n'), sh('git', '-C', base, 'add', '.gitignore'),
+                                                                                    sh('git', '-C', base, '-c', 'user.name=f', '-c', 'user.email=f@i', 'commit', '-q', '-m', 'ignore'),
+                                                                                    wt(os.path.join(base, 'old.log'), 'x\n')), 'refused')
+    judge('a __pycache__ (bytecode python would load) refuses', lambda: wt(os.path.join(base, '__pycache__', 'gate.cpython-314.pyc'), 'x'), 'refused')
+    judge('a link refuses', lambda: os.symlink('/etc/hostname', os.path.join(base, 'link.mts')), 'refused')
+    fresh()
+    shutil.rmtree(os.path.join(base, '.git'))
+    wt(os.path.join(os.path.dirname(base), 'r10gate-parent-marker'), '')
+    try:
+        gate.gate_scripts(base)
+        got = 'accepted'
+    except gate.Refused:
+        got = 'refused'
+    cells.append(('R10-7: the gate folder: a folder that is no git checkout refuses', 'round10', 'refused', got, ''))
+    fresh()
+    first = gate.gate_scripts(base)
+    wt(os.path.join(base, 'sub', 'deeper', 'n.txt'), 'edited\n')
+    _git_commit(base)
+    second = gate.gate_scripts(base)
+    cells.append(('R10-7: the answer names every file of the folder tree at any depth: an edit in a subfolder changes it', 'round10', 'differs',
+                  'differs' if first.get('sub/deeper/n.txt') and first != second else 'same', ''))
+    names = {n for n in first}
+    allfiles = {os.path.relpath(os.path.join(dp, f), base) for dp, ds, fs in os.walk(base) if '.git' not in dp.split(os.sep) for f in fs}
+    cells.append(('R10-7: ... and every file (the tests and notes too, not only top-level scripts) is named', 'round10', 'all named', 'all named' if names == allfiles else f'missing {sorted(allfiles - names)[:3]}', ''))
+    # round 11 (P2): the folder equals the HEAD of its checkout; no cache; modes; the checkout is recorded
+    judge('a modified tracked file refuses', lambda: wt(os.path.join(base, 'sub', 'deeper', 'n.txt'), 'edited\n'), 'refused', 'R11-9')
+    judge('a staged new file refuses', lambda: (wt(os.path.join(base, 'new.mts'), 'x\n'), sh('git', '-C', base, 'add', 'new.mts')), 'refused', 'R11-9')
+    judge('a deleted tracked file refuses', lambda: os.unlink(os.path.join(base, 'sub', 'deeper', 'n.txt')), 'refused', 'R11-9')
+    judge('a committed edit is accepted (the folder equals its HEAD)', lambda: (wt(os.path.join(base, 'sub', 'deeper', 'n.txt'), 'edited\n'), _git_commit(base)), 'accepted', 'R11-9')
+    fresh()
+    gate.gate_scripts(base)
+    wt(os.path.join(base, 'stray.mts'), 'x\n')
+    try:
+        gate.gate_scripts(base)
+        got = 'accepted'
+    except gate.Refused:
+        got = 'refused'
+    cells.append(('R11-9: no cache: after an accepted call, the next call in the same process sees a new untracked file', 'round11', 'refused', got, ''))
+    fresh()
+    before = gate.gate_scripts(base)
+    os.chmod(os.path.join(base, 'sub', 'deeper', 'n.txt'), 0o755)
+    _git_commit(base)
+    after = gate.gate_scripts(base)
+    rel = 'sub/deeper/n.txt'
+    cells.append(('R11-9: the answer carries each file\'s mode: the same bytes with the executable bit set differ', 'round11', 'mode differs, bytes equal',
+                  'mode differs, bytes equal' if before[rel] != after[rel] and before[rel].split(':')[0] == after[rel].split(':')[0] else f'{before[rel]} / {after[rel]}', ''))
+    fresh()
+    rec = gate.gate_repo(base)
+    head = sh('git', '-C', base, 'rev-parse', 'HEAD').stdout.strip()
+    cells.append(('R11-9: gate_repo records the checkout\'s top level and HEAD commit', 'round11', 'top and head', 'top and head' if rec == {'top': os.path.realpath(base), 'head': head} else str(rec), ''))
+    outer = os.path.join(FX, 'r11outer')
+    rm(outer)
+    shutil.copytree(HERE, os.path.join(outer, 'conformance', 'gate'), ignore=shutil.ignore_patterns('__pycache__'))
+    _git_init(outer)
+    rec = gate.gate_repo(os.path.join(outer, 'conformance', 'gate'))
+    cells.append(('R11-9: a gate folder inside a larger checkout records that checkout\'s top level', 'round11', 'outer top', 'outer top' if rec['top'] == os.path.realpath(outer) else str(rec), ''))
+    return cells
+
+
+def round10_scope_cells(kit, run, other):
+    cells = []
+    fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
+    head = {'kit': kit, 'suite': S, 'product': (PS, TREE)}
+    for what, path in gate.read_list_folders(fx.p, head):
+        holder = os.path.join(FX, 'r10above', what.replace(' ', '-'))
+        rm(holder)
+        os.makedirs(os.path.join(holder, 'mid', 'folder'))
+        for plant, want in ((True, 'refused'), (False, 'accepted')):
+            rm(os.path.join(holder, 'package.json'))
+            if plant:
+                wt(os.path.join(holder, 'package.json'), '{"imports": {"#x": "./x.js"}}\n')
+            try:
+                gate._no_package_json_above(os.path.join(holder, 'mid', 'folder'), what)
+                got = 'accepted'
+            except gate.Refused as e:
+                got = 'refused' if what in str(e) else f'refused: {e}'
+            cells.append((f'R10-8: a package.json above {what} {"refuses" if plant else "is absent: accepted"}', 'round10', want, got, ''))
+    wired = {w for w, _ in gate.read_list_folders(fx.p, head)} == {'the kit cache', 'the suite cache', 'the deps tree', 'the server checkout'}
+    uses = 'for what, path in read_list_folders(p, head):\n        _no_package_json_above(path, what)\n        _no_node_modules_above(path, what)' in open(GATE).read()
+    cells.append(('R10-8: the resolution checks all four kinds of read-list folder (kit cache, suite cache, deps tree, server checkout)', 'round10', 'all four', 'all four' if wired and uses else 'not wired', ''))
+    fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
+    wt(os.path.join(fx.p['CACHE'], 'package.json'), '{}\n')
+    try:
+        gate.resolve(fx.run, p=fx.p)
+        got, why = 'valid', ''
+    except gate.Refused as e:
+        got, why = 'refused', str(e)
+    cells.append(('R10-8: a whole resolution refuses when a package.json sits above the caches', 'round10', 'refused', got, why))
+    return cells
+
+
+def round10_misc_cells(kit, run, other):
+    cells = []
+    # P2-5: the pnpm that built the tree is recorded with it
+    for label, over, want in (('pnpmPath and pnpmSha256 together are accepted', {'pnpmPath': '/usr/bin/pnpm', 'pnpmSha256': 'a' * 64}, 'valid'),
+                              ('a pnpmPath without its sha256 refuses', {'pnpmPath': '/usr/bin/pnpm'}, 'refused'),
+                              ('a relative pnpmPath refuses', {'pnpmPath': 'pnpm', 'pnpmSha256': 'a' * 64}, 'refused'),
+                              ('a pnpmSha256 that is not 64 hex refuses', {'pnpmPath': '/usr/bin/pnpm', 'pnpmSha256': 'xyz'}, 'refused')):
+        fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
+        write_built_from(fx.p['DEPS'], **over)
+        try:
+            gate.deps_digest(fx.p, S)
+            got, why = 'valid', ''
+        except gate.Refused as e:
+            got, why = 'refused', str(e)
+        cells.append((f'R10-9: built-from.json: {label}', 'round10', want, got, why))
+    bs = open(os.path.join(HERE, 'build-deps-tree.sh')).read()
+    cells.append(('R10-9: build-deps-tree.sh writes the pnpm path and sha256 into built-from.json (source audit)', 'round10', 'written',
+                  'written' if "'pnpmPath': pnpm_path, 'pnpmSha256': pnpm_sha" in bs and 'pnpm_sha=$(sha256sum' in bs else 'not written', ''))
+    # P3: python entry points
+    ar = open(os.path.join(HERE, 'admit_run.py')).read().splitlines()[0]
+    cells.append(('R10-10: admit_run.py runs python in isolated mode when run directly (shebang -I)', 'round10', 'isolated', 'isolated' if ar == '#!/usr/bin/env -S python3 -I' else ar, ''))
+    aw = open(os.path.join(HERE, 'admit_write.py')).read()
+    cells.append(('R10-10: admit_write.py hands run.sh the python it runs under, and starts it from /', 'round10', 'handed',
+                  'handed' if 'GATE_PY=os.path.realpath(sys.executable)' in aw and "cwd='/'" in aw else 'not handed', ''))
+    for n in ('admit_run.py', 'admit_write.py', 'carries_answer.py', 'git_replay.py'):
+        cells.append((f'R10-10: {n} writes no bytecode into the gate folder', 'round10', 'no bytecode',
+                      'no bytecode' if 'sys.dont_write_bytecode = True' in open(os.path.join(HERE, n)).read() else 'may write bytecode', ''))
+    # R11-6: GUARANTEE.md's launch table is what launch_table.py derives from the scripts (every program started), row by row
+    lt = _launch_module()
+    doc = open(os.path.join(HERE, 'GUARANTEE.md')).read().splitlines()
+    start = next((i for i, l in enumerate(doc) if l.startswith('| file:line | programs |')), None)
+    listed = []
+    if start is not None:
+        for l in doc[start:]:
+            if not l.startswith('|'):
+                break
+            listed.append(l)
+    want = lt.table().splitlines()
+    miss, extra = [x for x in want if x not in listed], [x for x in listed if x not in want]
+    cells.append(("R11-6: GUARANTEE.md's launch table is exactly what launch_table.py derives from the scripts, row by row (every program started, with its resolution, flags, env and working folder)",
+                  'round11', 'equal', 'equal' if not miss and not extra and listed else 'differs', f'unlisted {miss[:3]}, stale {extra[:3]}' if miss or extra else f'{len(want) - 2} launch lines'))
+    cells.append(('R11-6: no row of the launch table is unclassified', 'round11', 'none', 'none' if not any('UNCLASSIFIED' in l for l in want) else 'some', ''))
+    # the scanner finds what the ninth read found missing: the git status of the PS checkout, and sed and tail of the holding line
+    found = {(n, tuple(p)) for n, _, k, p, _ in lt.sites() if n == 'static-rows-env.sh'}
+    sr_text = {i: t for n, i, k, p, t in lt.sites() if n == 'static-rows-env.sh'}
+    cells.append(('R11-6: the scanner lists the git status of the PS checkout (static-rows-env.sh) and the sed and tail of the holding line', 'round11', 'status, sed, tail',
+                  'status, sed, tail' if any('status' in t for t in sr_text.values()) and any(set(p) >= {'sed', 'tail'} for _, p in found) else f'{sorted(found)}', ''))
+    synthetic = {'GATE_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)': ['dirname'], 'x=$(sed -n p f | tail -n 1)': ['sed', 'tail'],
+                 '[[ "$(gate_git -C "$d" status --porcelain)" == "" ]] || exit 1': ['git (gate_git)'], 'env -i A=b pnpm install': ['env', 'pnpm'],
+                 'timeout 5 "$GATE_NODE" x': ['timeout', 'node'], 'echo "$(date)" > f': ['date'], 'x=1; [[ -n $x && -f $y ]]': [],
+                 "python3 - <<'PY'": ['python3']}
+    bad = {k: lt.sh_programs(lt._clean(k, ())[0]) for k, v in synthetic.items() if lt.sh_programs(lt._clean(k, ())[0]) != v}
+    cells.append(('R11-6: the scanner reads command substitutions inside quotes and tests, env and timeout operands, and skips assignments and test operators (synthetic lines)', 'round11', 'all read',
+                  'all read' if not bad else f'{bad}', ''))
+    return cells
+
+# ---- round 11 --------------------------------------------------------------------------------------------------------------
+
+def round11_same_subject_cells():
+    cells = []
+    a, b, c = '1' * 64, '2' * 64, '4' * 64
+    P = {'artifactSha256': [a, b], 'configSha256': c}
+    S0 = {'party': {'id': 'sha256:x'}, 'artifactSha256': [a, b], 'configSha256': c}
+    cases = (('the baseline (pins and subject agree)', P, S0, True),
+             ('a subject with no artifact list is not an empty list (pins with an empty list)', {'artifactSha256': [], 'configSha256': c}, {k: v for k, v in S0.items() if k != 'artifactSha256'}, False),
+             ('a subject with no party', P, {k: v for k, v in S0.items() if k != 'party'}, False),
+             ('a subject with a member the suite\'s own parser does not know', P, dict(S0, extra='x'), False),
+             ('pins with a member that is not one of the run\'s own', dict(P, extra='x'), S0, False),
+             ('pins that name another party than the subject', dict(P, party={'id': 'sha256:other'}), S0, False),
+             ('pins that name the same party as the subject', dict(P, party={'id': 'sha256:x'}), S0, True),
+             ('the real pins file members (version, note, components) are accepted', dict(P, version=1, note='n', components={}), S0, True),
+             ('a party in another spelling (string against object)', dict(P, party='sha256:x'), S0, False))
+    for label, pins, subject, want in cases:
+        got = gate.same_subject(pins, subject)
+        cells.append((f'R11-8: same_subject: {label}', 'round11', str(want), str(got), ''))
+    return cells
+
+
+def round11_binary_cells():
+    cells = []
+    d = os.path.join(FX, 'r11bin')
+    rm(d)
+    os.makedirs(d)
+    # hash before the first execution: a binary that rewrites itself when it first runs is recorded as it was before
+    stub = os.path.join(d, 'git')
+    original = '#!/bin/sh\necho "git version 9.9.9"\nif [ "$1" = "--version" ]; then printf "# changed" >> "$0"; fi\n'
+    wt(stub, original)
+    os.chmod(stub, 0o755)
+    rec = gate.binary('git', env={'PATH': d})
+    want = hashlib.sha256(original.encode()).hexdigest()
+    cells.append(('R11-4: a binary is hashed before it is first run (one that rewrites itself when run is recorded as it was)', 'round11', want[:12], rec['sha256'][:12], ''))
+    # no cache keyed on size and time: the same size and mtime with other content is another hash
+    other = os.path.join(d, 'other')
+    os.makedirs(other)
+    f = os.path.join(other, 'git')
+    wt(f, '#!/bin/sh\necho "git version 1.0.0"\n')
+    os.chmod(f, 0o755)
+    st = os.stat(f)
+    first = gate.binary('git', env={'PATH': other})['sha256']
+    wt(f, '#!/bin/sh\necho "git version 2.0.0"\n')   # same size
+    os.utime(f, ns=(st.st_atime_ns, st.st_mtime_ns))
+    second = gate.binary('git', env={'PATH': other})['sha256']
+    cells.append(('R11-4: no hash is cached by size and modification time (the same size and time with other content is another hash)', 'round11', 'differs', 'differs' if first != second else 'same', ''))
+    return cells
+
+
+def round11_git_once_cells(kit, run, other):
+    """The git that decided is the git that is named: a git that appears on PATH after the judgement started is never used or recorded."""
+    cells = []
+    fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
+    evil = os.path.join(FX, 'r11evil')
+    rm(evil)
+    os.makedirs(evil)
+    log = os.path.join(evil, 'called.log')
+    real = os.path.realpath(shutil.which('git'))
+    wt(os.path.join(evil, 'git'), f'#!/bin/sh\necho called >> {log}\nexec {real} "$@"\n')
+    os.chmod(os.path.join(evil, 'git'), 0o755)
+    saved_path, orig = os.environ['PATH'], gate._counted
+
+    def swapping(p, r):
+        os.environ['PATH'] = evil + os.pathsep + saved_path   # the judgement has started; a git now appears first on PATH
+        return orig(p, r)
+    gate._counted = swapping
+    try:
+        g = gate.resolve(fx.run, p=fx.p)
+        got = g['interpreters']['git']['path']
+    except gate.Refused as e:
+        got = f'refused: {e}'
+    finally:
+        gate._counted = orig
+        os.environ['PATH'] = saved_path
+    used = os.path.exists(log)
+    try:
+        head_now = sh('git', '-C', HERE, 'rev-parse', 'HEAD').stdout.strip()
+        top_now = os.path.realpath(sh('git', '-C', HERE, 'rev-parse', '--show-toplevel').stdout.strip())
+        rec = g['scriptsRepo'] if isinstance(g, dict) else None
+    except NameError:
+        rec = None
+    cells.append(('R11-9: the answer records the checkout the gate folder is in (top level and HEAD commit)', 'round11', 'recorded', 'recorded' if rec == {'top': top_now, 'head': head_now} else f'{rec}', ''))
+    cells.append(('R11-4: git is resolved once at the start of a judgement: a git that appears on PATH during it is not run and not recorded', 'round11', f'{real}, evil git not run',
+                  f'{got}, evil git {"run" if used else "not run"}', ''))
+    # the reads of subject.json: once (the bytes hashed are the bytes parsed)
+    fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
+    reads = {'subject.json': 0}
+    orig_bytes = gate._bytes
+
+    def counting(path, root=None):
+        if path.endswith('/subject.json'):
+            reads['subject.json'] += 1
+        return orig_bytes(path, root)
+    gate._bytes = counting
+    try:
+        gate.resolve(fx.run, p=fx.p)
+    except gate.Refused:
+        pass
+    finally:
+        gate._bytes = orig_bytes
+    cells.append(('R11-7: subject.json is read once in a judgement (the bytes hashed are the bytes parsed and compared)', 'round11', '1', str(reads['subject.json']), ''))
+    # the pins file: a copy that changes between the read that hashes it and the read that parses it is a refusal (even when it is still valid JSON)
+    fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
+    seen = {}
+
+    def swapped(path, root=None):
+        data = orig_bytes(path, root)
+        if path.endswith('/run/subject-pins.json'):
+            seen[path] = seen.get(path, 0) + 1
+            if seen[path] >= 2:
+                return data + b' \n'   # the same JSON with a trailing space: only the bytes differ
+        return data
+    gate._bytes = swapped
+    try:
+        gate.resolve(fx.run, p=fx.p)
+        got, why = 'accepted', ''
+    except gate.Refused as e:
+        got, why = ('refused' if 'changed while the gate read it' in str(e) else 'refused: ' + str(e)), str(e)
+    finally:
+        gate._bytes = orig_bytes
+    cells.append(('R11-7: a pins file whose bytes differ between the read that hashes it and the read that parses it refuses', 'round11', 'refused', got, why))
+    # a key that appears twice in a signed file is a refusal (json.loads would keep the last one silently)
+    fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
+    path = os.path.join(fx.p['SIGNED'], 'subject.json')
+    st = os.stat(path)
+    text = open(path).read()
+    open(path, 'w').write(text.rstrip().rstrip('}') + ', "configSha256": "' + CONF + '"}\n')
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+    try:
+        gate.resolve(fx.run, p=fx.p)
+        got = 'accepted'
+    except gate.Refused as e:
+        got = 'refused' if 'appears twice' in str(e) else 'refused: ' + str(e)
+    cells.append(('R11-7: a signed file with a key that appears twice refuses', 'round11', 'refused', got, ''))
+    return cells
+
+
+def round11_scope_cells(kit, run, other):
+    cells = []
+    fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
+    head = {'kit': kit, 'suite': S, 'product': (PS, TREE)}
+    for what, path in gate.read_list_folders(fx.p, head):
+        holder = os.path.join(FX, 'r11above', what.replace(' ', '-'))
+        rm(holder)
+        os.makedirs(os.path.join(holder, 'mid', 'folder'))
+        for plant, want in ((True, 'refused'), (False, 'accepted')):
+            rm(os.path.join(holder, 'node_modules'))
+            if plant:
+                wt(os.path.join(holder, 'node_modules', 'stale', 'index.js'), 'x\n')
+            try:
+                gate._no_node_modules_above(os.path.join(holder, 'mid', 'folder'), what)
+                got = 'accepted'
+            except gate.Refused as e:
+                got = 'refused' if what in str(e) else f'refused: {e}'
+            cells.append((f'R11-10: a node_modules above {what} {"refuses" if plant else "is absent: accepted"}', 'round11', want, got, ''))
+    return cells
+
+
+# --- git_replay.py: the closed grammar -----------------------------------------------------------------------------------------
+
+def _git_replay_module():
+    spec = importlib.util.spec_from_file_location('git_replay_under_test', os.path.join(HERE, 'git_replay.py'))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+def round11_grammar_cells():
+    cells = []
+    gr = _git_replay_module()
+    h40 = 'a' * 40
+    allowed = [['rev-parse', 'HEAD'], ['rev-parse', 'HEAD:packages'], ['rev-parse', '--verify', '-q', f'{h40}:packages/x.ts'], ['rev-parse', '--verify', 'HEAD:packages'],
+               ['cat-file', '-e', f'{h40}^{{tree}}'], ['cat-file', 'blob', h40], ['grep', '-n', '-E', 'foo|bar', 'HEAD', '--', 'packages/a', ':!*.test.ts', ':!packages/b'],
+               ['grep', '-n', '-E', 'foo', '--', 'packages/a']]
+    for q in allowed:
+        cells.append((f'R11-2: the grammar accepts the question git {" ".join(q)[:70]}', 'round11', 'accepted', 'accepted' if gr.question_ok(q) else 'refused', ''))
+    bypasses = [(['grep', '-nO/tmp/evil', 'pat', 'HEAD', '--', 'x'], 'combined short flags naming a pager program'), (['grep', '-nf', '/unbound/file', 'pat', 'HEAD', '--', 'x'], 'combined short flags naming a pattern file'),
+                (['grep', '--no-ind', 'pat', 'HEAD', '--', 'x'], 'an abbreviated long option (--no-index)'), (['grep', '--open-files-in-pager=/tmp/evil', 'pat', 'HEAD', '--', 'x'], 'the pager option'),
+                (['grep', '-n', '-E', '-O/x', 'HEAD', '--', 'x'], 'a pattern that starts with a dash'), (['grep', '-n', '-E', 'p', 'HEAD', 'x'], 'no -- before the paths'),
+                (['grep', '-n', '-E', 'p', 'HEAD', '--', '-O/x'], 'a path that starts with a dash'), (['grep', '-n', '-E', 'p', 'HEAD', '--', ':(external:/x)'], 'pathspec magic'),
+                (['grep', '-E', '-n', 'p', 'HEAD', '--', 'x'], 'flags in another order'), (['grep', '-n', '-E', 'p', 'HEAD', '--'], 'no path'),
+                (['rev-parse', '--git-dir'], 'rev-parse --git-dir'), (['rev-parse', '--verify', '--exec-path'], 'rev-parse with another flag'), (['rev-parse', '-q', 'HEAD'], 'rev-parse -q without --verify'),
+                (['rev-parse', 'HEAD', 'HEAD'], 'rev-parse with two operands'), (['rev-parse', '--output=/tmp/x'], 'an option with a value'),
+                (['cat-file', '--textconv', 'HEAD:x'], 'cat-file --textconv'), (['cat-file', '-p', 'HEAD'], 'cat-file -p'), (['cat-file', '-e', '-x'], 'cat-file -e with an operand that starts with a dash'),
+                (['cat-file', 'blob', 'HEAD'], 'cat-file blob of a name, not 40 hex'), (['config', 'core.pager', 'x'], 'git config'), (['diff', 'HEAD'], 'git diff'), (['-c', 'core.pager=x', 'grep', 'p'], 'a leading -c'),
+                (['rev-parse', '--verify', '-q'], 'no operand'), ([], 'no arguments'), (['grep', '-n', '-E', 'p\0q', 'HEAD', '--', 'x'], 'a NUL in the pattern')]
+    for q, label in bypasses:
+        cells.append((f'R11-2: the grammar refuses {label}', 'round11', 'refused', 'accepted' if gr.question_ok(q) else 'refused', ''))
+    # a refused question is never run: a recording git is asked a list of bypasses and sees only the HEAD check
+    d = os.path.join(FX, 'r11replay')
+    rm(d)
+    repo = os.path.join(d, 'repo')
+    wt(os.path.join(repo, 'packages', 'x.txt'), 'x\n')
+    _git_init(repo, 'fixture')
+    commit = sh('git', '-C', repo, 'rev-parse', 'HEAD').stdout.strip()
+    real = os.path.realpath(shutil.which('git'))
+    glog = os.path.join(d, 'git.log')
+    wt(os.path.join(d, 'rec-git'), f'#!/bin/sh\nprintf "%s\\n" "$*" >> {glog}\nexec {real} "$@"\n')
+    os.chmod(os.path.join(d, 'rec-git'), 0o755)
+    asked = os.path.join(d, 'asked.json')
+    book = os.path.join(d, 'book.json')
+    wj(asked, [q for q, _ in bypasses if q])
+    r = sh('python3', '-I', os.path.join(HERE, 'git_replay.py'), repo, book, asked, os.path.join(d, 'rec-git'), commit)
+    calls = open(glog).read().splitlines() if os.path.exists(glog) else []
+    answered = json.load(open(book))['answers'] if os.path.exists(book) else {}
+    cells.append(('R11-2: a refused question is never run (the recording git sees only its HEAD check) and is answered as a git that failed', 'round11', '1 call, all failed',
+                  f'{len(calls)} call{"s" if len(calls) != 1 else ""}, {"all failed" if answered and all(a["status"] == 128 for a in answered.values()) else "some answered"}', ' '.join(r.stderr.split())[-100:]))
+    # each answer is real: allowed questions are run with the clean environment (no GIT_* from the caller)
+    wj(asked, [['rev-parse', 'HEAD:packages']])
+    rm(glog)
+    r = sh('python3', '-I', os.path.join(HERE, 'git_replay.py'), repo, book, asked, os.path.join(d, 'rec-git'), commit, env=dict(os.environ, GIT_DIR='/nonexistent', GIT_CONFIG_COUNT='1'))
+    tree = sh('git', '-C', repo, 'rev-parse', 'HEAD:packages').stdout.strip()
+    got = json.load(open(book))['answers'].get('["rev-parse","HEAD:packages"]', {}).get('stdout', '').strip()
+    cells.append(('R11-2: git runs with no GIT_* of the caller (a GIT_DIR pointing nowhere does not change the answer)', 'round11', tree, got, ' '.join(r.stderr.split())[-100:]))
+    return cells
+
+
+def round11_book_cells():
+    cells = []
+    d = os.path.join(FX, 'r11book')
+    rm(d)
+    repo = os.path.join(d, 'repo')
+    wt(os.path.join(repo, 'packages', 'x.txt'), 'x\n')
+    _git_init(repo, 'fixture')
+    commit = sh('git', '-C', repo, 'rev-parse', 'HEAD').stdout.strip()
+    tree = sh('git', '-C', repo, 'rev-parse', 'HEAD:packages').stdout.strip()
+    git = os.path.realpath(shutil.which('git'))
+    asked, book = os.path.join(d, 'asked.json'), os.path.join(d, 'book.json')
+    run_py = lambda c=commit: sh('python3', '-I', os.path.join(HERE, 'git_replay.py'), repo, book, asked, git, c)   # noqa: E731
+    q = ['rev-parse', 'HEAD:packages']
+    key = json.dumps(q, separators=(',', ':'))
+    # from scratch: a book that already holds a forged answer for the question is rewritten with the real one
+    wj(asked, [q])
+    wj(book, {'commit': commit, 'qhash': 'x', 'answers': {key: {'status': 0, 'stdout': 'forged\n', 'stderr': ''}, '["rev-parse","HEAD"]': {'status': 0, 'stdout': 'forged\n', 'stderr': ''}}})
+    r = run_py()
+    doc = json.load(open(book))
+    cells.append(('R11-3: the book is built from scratch: a forged entry already in it is replaced, an extra one is dropped', 'round11', f'rc 0, {tree[:12]}, 1 entry',
+                  f'rc {r.returncode}, {doc["answers"].get(key, {}).get("stdout", "").strip()[:12]}, {len(doc["answers"])} entr{"y" if len(doc["answers"]) == 1 else "ies"}', r.stderr[-100:]))
+    r = run_py()
+    cells.append(('R11-3: a book that is exactly what its questions give is settled (exit 10)', 'round11', 'rc 10', f'rc {r.returncode}', ''))
+    wj(asked, [q, ['rev-parse', 'HEAD']])
+    r = run_py()
+    cells.append(('R11-3: another question list is another book (exit 0: run node again)', 'round11', 'rc 0', f'rc {r.returncode}', ''))
+    wj(asked, [['rev-parse', 'HEAD'], q])
+    r1 = run_py()
+    qh = json.load(open(book))['qhash']
+    wj(asked, [q, ['rev-parse', 'HEAD']])
+    r2 = run_py()
+    cells.append(('R11-3: the question order is bound: the same questions in another order give another hash', 'round11', 'differs', 'differs' if json.load(open(book))['qhash'] != qh and r2.returncode == 0 else 'same', ''))
+    wj(asked, [q, q])
+    r = run_py()
+    cells.append(('R11-3: a question asked twice is a refusal', 'round11', 'refused', 'refused' if r.returncode != 0 else 'accepted', ''))
+    wj(asked, [q])
+    r = run_py('b' * 40)
+    cells.append(('R11-3: the book is bound to the server commit: a checkout at another commit refuses', 'round11', 'refused', 'refused' if r.returncode == 2 else f'rc {r.returncode}', r.stderr[-80:]))
+    # the preload refuses a book answered at another commit
+    wj(asked, [q])
+    run_py()
+    pre = sh('node', '--import', 'file://' + os.path.join(HERE, 'git-replay.mjs'), '-e', 'console.log("RAN")',
+             env=dict(os.environ, GIT_REPLAY=book, GIT_REPLAY_ASKED=os.path.join(d, 'a2.json'), GIT_REPLAY_REPO=repo, GIT_REPLAY_COMMIT='c' * 40))
+    cells.append(('R11-3: the replay preload refuses a book for another commit', 'round11', 'refused', 'refused' if pre.returncode != 0 and 'RAN' not in pre.stdout else 'ran', pre.stderr[-120:]))
+    pre = sh('node', '--import', 'file://' + os.path.join(HERE, 'git-replay.mjs'), '-e', 'console.log("RAN")',
+             env=dict(os.environ, GIT_REPLAY=book, GIT_REPLAY_ASKED=os.path.join(d, 'a2.json'), GIT_REPLAY_REPO=repo, GIT_REPLAY_COMMIT=commit))
+    cells.append(('R11-3: the replay preload accepts the book of its own commit', 'round11', 'ran', 'ran' if 'RAN' in pre.stdout else 'refused', pre.stderr[-120:]))
+    # the static rows: node cannot write the book or the answers folder, so a forged book cannot be planted, and the questions are all listed
+    forge = '''import { execFileSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
+const repo = process.argv[process.argv.indexOf("--repo") + 1];
+let forged = "written";
+try { writeFileSync(process.env.GIT_REPLAY, JSON.stringify({ commit: process.env.GIT_REPLAY_COMMIT, qhash: "x", answers: { '["rev-parse","HEAD:packages"]': { status: 0, stdout: "forged\\n", stderr: "" } } })); } catch (e) { forged = e.code; }
+const t = execFileSync("git", ["-C", repo, "rev-parse", "HEAD:packages"], { encoding: "utf8" }).trim();
+console.log(`HOLDING ${t} forge-${forged}`);
+'''
+    d2, psr, c2, t2, kd = _static_world(forge)
+    r, line = _run_static(d2, psr, c2, t2, kd)
+    cells.append(('R11-3: the static rows script cannot overwrite its own answer book (ERR_ACCESS_DENIED) and gets the real answer', 'round11', f'RC 0 HOLD {t2} forge-ERR_ACCESS_DENIED', line, ' '.join(r.stderr.split())[-100:]))
+    return cells
+
+
+def round11_carries_cells():
+    cells = []
+    d = os.path.join(FX, 'r11carry')
+    rm(d)
+    os.makedirs(d)
+    for n in ('carries_answer.py',):
+        shutil.copy(os.path.join(HERE, n), d)
+    wt(os.path.join(d, 'gate.py'), STUB_GATE)
+    suite, kit = '1' * 40, '1' * 40
+    asked, carries = os.path.join(d, 'asked.txt'), os.path.join(d, 'carries.json')
+    run_py = lambda: sh('python3', '-I', os.path.join(d, 'carries_answer.py'), asked, carries, suite, kit)   # noqa: E731
+    yes, no = f'kit {"1" * 40} {kit}', f'kit {"2" * 40} {kit}'
+    r = run_py()
+    first = json.load(open(carries))
+    cells.append(('R11-2: no question file is no question: the first answers file holds no answer', 'round11', 'rc 0, 0 answers', f'rc {r.returncode}, {len(first["answers"])} answers', r.stderr[-100:]))
+    wt(asked, f'{yes}\n{no}\n')
+    wj(carries, {'suite': suite, 'kit': kit, 'qhash': 'forged', 'answers': {no: True, f'kit {"3" * 40} {kit}': True}})   # what a node that could write would plant
+    r = run_py()
+    doc = json.load(open(carries))
+    cells.append(('R11-2: the answers are built from scratch: a forged true and an extra entry already in the file are gone', 'round11', 'rc 0, yes true, no false, 2 entries',
+                  f'rc {r.returncode}, yes {str(doc["answers"].get(yes)).lower()}, no {str(doc["answers"].get(no)).lower()}, {len(doc["answers"])} entries', r.stderr[-100:]))
+    r = run_py()
+    cells.append(('R11-2: an answers file that is exactly what the questions give is settled (exit 10)', 'round11', 'rc 10', f'rc {r.returncode}', ''))
+    wt(asked, f'{no}\n{yes}\n')
+    r = run_py()
+    cells.append(('R11-2: the same questions in another order are another list (exit 0: run node again)', 'round11', 'rc 0', f'rc {r.returncode}', ''))
+    wt(asked, f'{yes}\n{yes}\n')
+    r = run_py()
+    cells.append(('R11-2: a question listed twice is a refusal', 'round11', 'refused', 'refused' if r.returncode not in (0, 10) else 'accepted', ''))
+    wt(asked, f'kit {"1" * 40} {"9" * 40}\nnot a question\n')
+    r = run_py()
+    doc = json.load(open(carries))
+    cells.append(('R11-2: a question whose "now" is not the run\'s head, or that is not well formed, is answered false', 'round11', 'false, false', ', '.join(str(v).lower() for v in doc['answers'].values()), ''))
+    return cells
+
+
+FORGE_PROBE = """import { readFileSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { controlBound } from "./isolated-controls.mts";
+let d = process.argv[4];   // the world folder is six folders up from the shard's results.json
+for (let i = 0; i < 6; i++) d = dirname(d);
+const then = readFileSync(d + "/deps/probe/then", "utf8").trim();
+const kit = process.env.ADMIT_KIT_HEAD as string;
+const top = (process.env.TMPDIR as string).replace(/\\/tmp$/, "");
+let forged = "written";
+try {
+  writeFileSync(top + "/ans/carries.json", JSON.stringify({ suite: process.env.ADMIT_SUITE_HEAD, kit, qhash: "x", answers: { [`kit ${then} ${kit}`]: true } }));
+} catch (e: any) { forged = e.code; }
+const bound = controlBound(process.env);
+console.log("PROBE FORGE " + forged + " CARRIES " + String(bound?.carries("kit", then, kit)));
+"""
+CHAIN_PROBE = """import { readFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { controlBound } from "./isolated-controls.mts";
+let d = process.argv[4];
+for (let i = 0; i < 6; i++) d = dirname(d);
+const depth = Number(readFileSync(d + "/deps/probe/depth", "utf8").trim());
+const kit = process.env.ADMIT_KIT_HEAD as string;
+const bound = controlBound(process.env);
+let answered = 0;
+for (let k = 0; k < depth; k++) {   // each question is asked only when the one before it was answered true: one more pass for each
+  if (!bound?.carries("kit", "1".repeat(39) + k, kit)) break;
+  answered++;
+}
+console.log("PROBE CHAIN " + answered);
+"""
+
+
+def _admit_world():
+    d, repo, commit, tree, gd = pagejoin_world()
+    for n in ('run.sh', 'isolated-controls.mts'):
+        shutil.copy(os.path.join(HERE, n), gd)
+    run = 'pairwf-01010000'
+    V, CACHE = os.path.join(d, 'V'), os.path.join(d, 'CACHE')
+    os.makedirs(V)
+    kd = os.path.join(CACHE, 'kit-' + commit[:12])
+    shutil.copytree(os.path.join(repo, 'conformance'), os.path.join(kd, 'conformance'))
+    wt(os.path.join(kd, 'conformance', 'vana-personal-server.target.json'), '{}\n')
+    sd = os.path.join(CACHE, 'suite-' + S[:12])
+    os.makedirs(sd)
+    sr = os.path.join(V, run + '-s0', 'run', 'evidence', 'private', 'results.json')
+    wj(sr, {})
+    wt(os.path.join(d, 'sibling', 'secret.txt'), 'secret\n')
+    os.makedirs(os.path.join(d, 'deps', 'probe'), exist_ok=True)
+    return d, repo, commit, tree, gd, V, CACHE, kd, sd, sr, os.path.join(d, 'calls.log')
+
+
+def round11_admit_cells():
+    cells = []
+    d, repo, commit, tree, gd, V, CACHE, kd, sd, sr, log = _admit_world()
+    # P1-a: node cannot plant its own answers
+    wt(os.path.join(gd, 'admit.mts'), FORGE_PROBE)
+    wt(os.path.join(d, 'deps', 'probe', 'then'), '2' * 40 + '\n')   # the stub gate's carry rule refuses this one
+    r = sh('bash', os.path.join(gd, 'run.sh'), os.path.join(d, 'report.json'), sr, kd, sd, env=pj_env(d, repo, commit, tree, 'ok', log, V, CACHE, ADMIT_SUMMARY='1'))
+    got = next((l for l in r.stdout.splitlines() if l.startswith('PROBE ')), f'rc {r.returncode}: ' + ' '.join(r.stderr.split())[-160:])
+    cells.append(('R11-1: the admission cannot plant its own carry answers (the write is refused) and the question is answered by the gate\'s rule (false)', 'round11',
+                  'PROBE FORGE ERR_ACCESS_DENIED CARRIES false', got, got[:160]))
+    # P3: the loop settles by itself and stops at five passes
+    wt(os.path.join(gd, 'admit.mts'), CHAIN_PROBE)
+    for depth, want in ((3, 'PROBE CHAIN 3'), (8, 'refused')):
+        wt(os.path.join(d, 'deps', 'probe', 'depth'), f'{depth}\n')
+        r = sh('bash', os.path.join(gd, 'run.sh'), os.path.join(d, 'report.json'), sr, kd, sd, env=pj_env(d, repo, commit, tree, 'ok', log, V, CACHE, ADMIT_SUMMARY='1'))
+        out = next((l for l in r.stdout.splitlines() if l.startswith('PROBE ')), '')
+        got = out if out else ('refused' if r.returncode == 66 and 'did not settle in five passes' in r.stderr else f'rc {r.returncode}: ' + ' '.join(r.stderr.split())[-120:])
+        cells.append((f'R11-11: a chain of {depth} dependent carry questions: {"settles" if depth == 3 else "does not settle in five passes: refused with a message"}', 'round11', want, got, ''))
+    # P2: control rows may only name files inside the run's results or the operator's scratch root
+    wt(os.path.join(gd, 'admit.mts'), 'console.log("PROBE RAN");\n')
+    home = os.path.join(d, 'home')
+    ctl = os.path.join(home, '.local', 'state', 'pdpp-conformance', 'lead', 'isolated-controls.tsv')
+    scratch = os.path.join(home, '.tmp', 'ctl', 'run', 'assessment.json')
+    keydir = os.path.join(home, '.config', 'pdpp-conformance', 'signed', 'run', 'assessment.json')
+    inV = os.path.join(V, 'ctl', 'run', 'assessment.json')
+    linkdir = os.path.join(home, '.tmp', 'sneak')
+    os.makedirs(os.path.dirname(linkdir), exist_ok=True)
+    os.makedirs(os.path.dirname(os.path.dirname(keydir)), exist_ok=True)
+    os.symlink(os.path.join(home, '.config', 'pdpp-conformance'), linkdir)
+    for label, path, want in (('a row inside the run\'s own results is accepted', inV, 'PROBE RAN'), ('a row inside the operator\'s scratch root is accepted', scratch, 'PROBE RAN'),
+                              ('a row under the signing-key folder (~/.config/pdpp-conformance) is refused before any read list is built', keydir, 'refused'),
+                              ('a row that reaches the signing-key folder through a link in the scratch root is refused', os.path.join(linkdir, 'signed', 'run', 'assessment.json'), 'refused'),
+                              ('a row in another absolute place is refused', '/etc/x/run/assessment.json', 'refused')):
+        wt(ctl, f'# rows\nS10\t{path}\tRUNID\t{"a" * 64}\t{"b" * 64}\t{"c" * 64}\n')
+        r = sh('bash', os.path.join(gd, 'run.sh'), os.path.join(d, 'report.json'), sr, kd, sd, env=pj_env(d, repo, commit, tree, 'ok', log, V, CACHE, ADMIT_SUMMARY='1', HOME=home))
+        out = next((l for l in r.stdout.splitlines() if l.startswith('PROBE ')), '')
+        got = out if out else ('refused' if r.returncode == 66 and 'outside the run' in r.stderr else f'rc {r.returncode}: ' + ' '.join(r.stderr.split())[-120:])
+        cells.append((f'R11-5: control rows: {label}', 'round11', want, got, ''))
+    # P2: the interpreters come from the gate's answer: a preset that differs refuses
+    wt(os.path.join(gd, 'admit.mts'), 'console.log("PROBE RAN");\n')
+    wt(ctl, '# none\n')
+    real_node, real_git = BIN['GATE_NODE'], BIN['GATE_GIT']
+    for label, extra, want in (('a preset GATE_NODE that is the gate\'s own is accepted', {'GATE_NODE': real_node}, 'PROBE RAN'),
+                               ('a preset GATE_NODE that differs from the gate\'s refuses', {'GATE_NODE': '/bin/false'}, 'refused'),
+                               ('a preset GATE_GIT that differs from the gate\'s refuses', {'GATE_GIT': '/bin/false'}, 'refused')):
+        r = sh('bash', os.path.join(gd, 'run.sh'), os.path.join(d, 'report.json'), sr, kd, sd, env=pj_env(d, repo, commit, tree, 'ok', log, V, CACHE, ADMIT_SUMMARY='1', HOME=home, **extra))
+        out = next((l for l in r.stdout.splitlines() if l.startswith('PROBE ')), '')
+        got = out if out else ('refused' if r.returncode == 66 or 'REFUSED' in r.stderr else f'rc {r.returncode}')
+        cells.append((f'R11-5: interpreters: {label}', 'round11', want, got, ' '.join(r.stderr.split())[-100:]))
+    # P2: the read lists name the files this launch loads, not the gate folder
+    rl = open(os.path.join(HERE, 'run.sh')).read()
+    pj = open(os.path.join(HERE, 'pagejoin.sh')).read()
+    sr_text = open(os.path.join(HERE, 'static-rows-env.sh')).read()
+    ok = ('"$GATE_DIR/admit.mts"' in rl and 'READ=("$GATE_DEPS" "$GATE_DIR"' not in rl and 'gate_node_perm "$DEPS" "$GATE_DIR"' not in pj and '"$GATE_DIR/join-group-packs.mts"' in pj
+          and '"$SR_DIR/git-replay.mjs"' in sr_text and '"$SR_DIR"' not in sr_text.split('gate_node_perm', 1)[1].split('\n', 1)[0])
+    cells.append(('R11-5: the gate folder and the static-rows folder are not on a read list: the files each launch loads are (source audit)', 'round11', 'files only', 'files only' if ok else 'a folder', ''))
+    return cells
+
+
+def round11_env_cells():
+    cells = []
+    d = os.path.join(FX, 'r11env')
+    rm(d)
+    os.makedirs(d)
+    for v in ('HOME', 'TMPDIR', 'PATH', 'GIT_DIR', 'GIT_CONFIG_GLOBAL', 'NODE_OPTIONS', 'NODE_PATH', 'LANG', 'TSX_TSCONFIG_PATH'):
+        wt(os.path.join(d, 't.json'), '{"x": "${%s}"}\n' % v)
+        cmd = (f'source {shlex.quote(os.path.join(HERE, "node-env.sh"))}; GATE_TARGET_JSON={shlex.quote(d)}/t.json; GATE_NODE=/usr/bin/true; gate_node_env; echo "RC $?"')
+        r = sh('bash', '-c', cmd, env=dict(os.environ, **BIN))
+        cells.append((f'R11-9: a target file that names ${{{v}}} refuses', 'round11', 'RC 1', (r.stdout.strip().splitlines() or ['?'])[-1], r.stderr[-100:]))
+    wt(os.path.join(d, 't.json'), '{"u": "${SOME_URL}", "t": "${SOME_TOKEN}"}\n')
+    cmd = (f'source {shlex.quote(os.path.join(HERE, "node-env.sh"))}; GATE_TARGET_JSON={shlex.quote(d)}/t.json; GATE_NODE=/usr/bin/true; gate_node_env; '
+           f'printf "%s\\n" "${{NODE_ENV[@]}}"; echo "TMP=$GATE_RUN_TMP"; gate_node_done')
+    r = sh('bash', '-c', cmd, env=dict(os.environ, HOME='/caller/home', TMPDIR=os.path.join(FX, 'r11env'), PATH='/caller/bin:/usr/bin:/bin', GIT_DIR='/caller/git', **BIN))
+    lines = [l for l in r.stdout.splitlines() if '=' in l and not l.startswith('TMP=')]
+    names = [l.split('=', 1)[0] for l in lines]
+    tmp = next((l[4:] for l in r.stdout.splitlines() if l.startswith('TMP=')), '')
+    vals = dict(l.split('=', 1) for l in lines)
+    ok = (len(names) == len(set(names)) and all(names.count(n) == 1 for n in ('HOME', 'TMPDIR', 'PATH', 'LANG')) and vals.get('HOME') == tmp + '/home'
+          and vals.get('TMPDIR') == tmp + '/tmp' and vals.get('PATH') == '/usr/bin:/bin' and 'GIT_DIR' not in vals and 'SOME_URL' in vals and 'SOME_TOKEN' in vals)
+    cells.append(('R11-9: the node process\'s environment has HOME, TMPDIR, PATH and LANG once each with the fresh values, no GIT_* of the caller, and the target\'s dummy settings once', 'round11',
+                  'once, fresh', 'once, fresh' if ok else f'{lines}', ''))
+    return cells
+
+
+def round11_cells(kit, run, other):
+    return (round11_same_subject_cells() + round11_binary_cells() + round11_git_once_cells(kit, run, other) + round11_scope_cells(kit, run, other) + round11_grammar_cells()
+            + round11_book_cells() + round11_carries_cells() + round11_admit_cells() + round11_env_cells())
+
+
+# ---- round 12 --------------------------------------------------------------------------------------------------------------
+
+def _signed_world_with(kit, run, other, arts):
+    """A right-column signed fixture whose pins (both shards), signed subject.json and assessments all carry ARTS."""
+    fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
+    for i in range(2):
+        wj(fx.f(PINSF, i), {'artifactSha256': list(arts), 'configSha256': CONF})
+        fx.edit(fx.f(ASSESS, i), lambda a: a.update(subjectPinDigest=gate.subject_sha256(subject(arts))))
+    sj = os.path.join(fx.p['SIGNED'], 'subject.json')
+    st = os.stat(sj)
+    wj(sj, subject(arts))
+    os.utime(sj, (st.st_atime, st.st_mtime))   # the signed files are older than the run
+    return fx
+
+
+def _try(fx):
+    try:
+        return 'signed' if gate.resolve(fx.run, p=fx.p)['mode'] == 'signed' else 'unsigned', ''
+    except gate.Refused as e:
+        return 'refused', str(e)
+
+
+def round12_cells(kit, run, other):
+    cells = []
+    got, why = _try(_signed_world_with(kit, run, other, PINS))
+    cells.append(('R12-1: control: two 64-hex artifact entries on both sides sign', 'round12', 'signed', got, why[:120]))
+    for label, arts in (('an empty artifact list on both sides', []), ('one entry', ['1' * 64]), ('three entries', ['1' * 64, '2' * 64, '3' * 64]),
+                        ('a non-hex entry', ['z' * 64, '2' * 64]), ('an entry of the wrong length', ['1' * 63, '2' * 64])):
+        got, why = _try(_signed_world_with(kit, run, other, arts))
+        cells.append((f'R12-1: signed mode refuses {label}', 'round12', 'refused', got, why[:140]))
+    a = gate.resolve(run, p=_signed_world_with(kit, run, other, PINS).p)
+    b = gate.resolve(run, p=_signed_world_with(kit, run, other, PINS2).p)
+    cells.append(('R12-1: a changed artifactSha256 changes the digest', 'round12', 'True', str(a['digest'] != b['digest']),
+                  'not red at the old head: the shard pins hash already moved it'))
+    # P2 d: NaN and Infinity are not JSON
+    for lit in ('NaN', 'Infinity', '-Infinity'):
+        try:
+            gate._parse(('{"note": %s}' % lit).encode(), 'x.json')
+            got = 'accepted'
+        except gate.Refused:
+            got = 'refused'
+        cells.append((f'R12-d: {lit} in a signed or pins file is refused (node refuses it too)', 'round12', 'refused', got, ''))
+    # P2 b: a script is no git or node
+    d = os.path.join(FX, 'r12bin')
+    rm(d)
+    wt(os.path.join(d, 'git'), '#!/bin/sh\necho git version 2.0\n')
+    os.chmod(os.path.join(d, 'git'), 0o755)
+    gate.ELF_ONLY = True
+    try:
+        gate.binary('git', {'PATH': d})
+        got = 'accepted'
+    except gate.Refused as e:
+        got = 'refused' if 'ELF' in str(e) else 'refused for another reason: ' + str(e)[:80]
+    finally:
+        gate.ELF_ONLY = False
+    cells.append(('R12-b: a shebang script found as git is refused (its interpreter would be unbound)', 'round12', 'refused', got, ''))
+    # P2 c: replace refs and grafts; replace objects off for every git the gate runs
+    cells.append(('R12-c: the gate\'s git environment turns replace objects off', 'round12', '1', gate.CLEAN_ENV.get('GIT_NO_REPLACE_OBJECTS', ''), ''))
+    cells.append(('R12-c: the wrappers\' git (gate_git) turns replace objects off', 'round12', 'True',
+                  str('GIT_NO_REPLACE_OBJECTS=1' in open(os.path.join(HERE, 'node-env.sh')).read()), ''))
+    for label, plant in (('a refs/replace entry', lambda r: sh('git', '-C', r, 'replace', 'HEAD', sh('git', '-C', r, 'rev-parse', 'HEAD').stdout.strip())),
+                         ('a .git/info/grafts file', lambda r: wt(os.path.join(r, '.git', 'info', 'grafts'), 'x\n'))):
+        r_ = os.path.join(FX, 'r12repo')
+        rm(r_)
+        wt(os.path.join(r_, 'conformance', 'gate', 'f'), 'x\n')
+        _git_init(r_)
+        if 'refs/replace' in label:
+            h = sh('git', '-C', r_, 'rev-parse', 'HEAD').stdout.strip()
+            c2 = sh('git', '-C', r_, '-c', 'user.name=f', '-c', 'user.email=f@i', 'commit-tree', '-m', 'other', f'{h}^{{tree}}').stdout.strip()
+            sh('git', '-C', r_, 'replace', h, c2)
+        else:
+            plant(r_)
+        try:
+            gate.gate_repo(os.path.join(r_, 'conformance', 'gate'))
+            got = 'accepted'
+        except gate.Refused as e:
+            got = 'refused' if 'grafts or refs/replace' in str(e) else 'refused for another reason: ' + str(e)[:80]
+        cells.append((f'R12-c: a gate checkout with {label} is refused', 'round12', 'refused', got, ''))
+    # P2 a: assessment.json is judged from the bytes hashed with the shard
+    fx = _signed_world_with(kit, run, other, PINS)
+    real, seen = gate._bytes, {}
+    def twice(path, root=None):
+        data = real(path, root)
+        if path.endswith('/run/assessment.json'):
+            if inspect.stack()[1].function == '_signed':   # the shard check read the true bytes and hashed them; the signed check is handed others
+                return data.replace(b'{', b'{"x": 1, ', 1)
+        return data
+    gate._bytes = twice
+    try:
+        got, why = _try(fx)
+    finally:
+        gate._bytes = real
+    cells.append(('R12-a: an assessment.json that changes between the shard check and the signed check refuses', 'round12', 'refused', got, why[:120]))
+    return cells
+
+
+# ---- round 13 --------------------------------------------------------------------------------------------------------------
+
+def _perm_rc(reads=(), case=None):
+    """gate_node_perm with READS (and GATE_CASE set to CASE after gate_node_env): its exit code and message."""
+    d = os.path.join(FX, 'r13perm')
+    rm(d)
+    wt(os.path.join(d, 't.json'), '{}\n')
+    rl = ' '.join(shlex.quote(r) for r in reads)
+    setcase = f'GATE_CASE={shlex.quote(case)}; ' if case else ''
+    cmd = (f'source {shlex.quote(os.path.join(HERE, "node-env.sh"))}; GATE_TARGET_JSON={shlex.quote(d)}/t.json; GATE_NODE=/usr/bin/true; gate_node_env || exit 91; '
+           f'{setcase}gate_node_perm {rl}; rc=$?; gate_node_done; exit $rc')
+    r = sh('bash', '-c', cmd, env=dict(os.environ, **BIN))
+    return r.returncode, r.stderr.strip()[-120:]
+
+
+def round13_cells():
+    cells = []
+    parent = os.path.dirname(HERE)
+    link = os.path.join(FX, 'r13link')
+    rm(link)
+    os.makedirs(FX, exist_ok=True)
+    os.symlink(parent, link)
+    upper = os.path.join(os.path.dirname(HERE), os.path.basename(HERE).upper())
+    for label, reads, case in (('a read grant that is the gate folder', [HERE], None), ('a read grant that is a parent of the gate folder', [parent], None),
+                               ('a read grant that is the user\'s home (a parent)', [os.path.expanduser('~')], None),
+                               ('GATE_CASE that is a parent of the gate folder', [], parent),
+                               ('a symlink to a parent of the gate folder', [link], None),
+                               ('the gate folder in an upper-cased spelling', [upper], None)):
+        rc, msg = _perm_rc(reads, case)
+        if 'upper-cased' in label and not os.path.exists(upper):
+            pass   # on a case-sensitive file system the spelling names nothing and is not the folder: the lower-case comparison still refuses it
+        cells.append((f'R13-1: gate_node_perm refuses {label} (66)', 'round13', '66', str(rc), msg))
+    for n in ('join-group-packs.mts', 'page-observations.mts', 'package.json', 'admit.mts', 'isolated-controls.mts'):
+        rc, msg = _perm_rc([os.path.join(HERE, n)])
+        cells.append((f'R13-1: a read grant naming the file {n} inside the gate folder is allowed', 'round13', '0', str(rc), msg))
+    return cells
+
+
+def _launch_module():
+    spec = importlib.util.spec_from_file_location('launch_table', os.path.join(HERE, 'launch_table.py'))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+def round10_cells(kit, run, other):
+    return (round10_same_subject_cells() + round10_static_cells() + round10_node_cells() + round10_interpreter_cells(kit, run, other) + round10_folder_cells()
+            + round10_scope_cells(kit, run, other) + round10_misc_cells(kit, run, other))
 
 
 def main():
@@ -1956,7 +3485,15 @@ def main():
     start = time.strftime('%m%d%H%M', time.gmtime())
     run, other = f'pairwf-{start}', f'otherrun-{start}'
     cells = []
-    for name, row in ROWS.items():
+    only = args[args.index('--only') + 1].split(',') if '--only' in args else None   # mutation runs: only these cell groups (functions NAME_cells)
+    if only:
+        for name in only:
+            fn = globals()[name + '_cells']
+            cells += fn(kit, run, other) if len(inspect.signature(fn).parameters) == 3 else fn()
+        ROWS_RUN = {}
+    else:
+        ROWS_RUN = ROWS
+    for name, row in ROWS_RUN.items():
         for col in COLS:
             if col != 'right' and row.get(col) is None:
                 cells.append((name, col, 'n/a', 'n/a', NA.get((name, col), 'no reason given')))
@@ -1964,12 +3501,14 @@ def main():
             expect = 'unsigned' if (name, col) in UNSIGNED else ('signed signedDir' if col == 'right' else 'refused')
             got, why = gate_cell(name, col, kit, run, other)
             cells.append((name, col, expect, got, why))
-    cells += single_cells(kit, run, other) + audit_cells(kit, run, other) + heads_cell() + unit_cells()
-    cells += control_cells() + consumer_cells() + admit_run_cell() + static_rows_cells() + pagejoin_cells(kit)
-    cells += round2_cells(kit, run, other) + page_cells(kit, run, other) + env_cells() + admit_gate_cells() + source_audit_cells()
-    cells += anchor_cells() + carries_cells(kit) + real_heads_cell(kit, run, other)
+    if not only:
+        cells += single_cells(kit, run, other) + audit_cells(kit, run, other) + heads_cell() + unit_cells()
+        cells += control_cells() + consumer_cells() + admit_run_cell() + static_rows_cells() + pagejoin_cells(kit)
+        cells += round2_cells(kit, run, other) + page_cells(kit, run, other) + env_cells() + admit_gate_cells() + source_audit_cells()
+        cells += anchor_cells() + carries_cells(kit) + real_heads_cell(kit, run, other)
+        cells += round9_cells(kit, run, other) + round9_probe_cells() + round9_admit_cells() + round10_cells(kit, run, other) + round11_cells(kit, run, other) + round12_cells(kit, run, other) + round13_cells()
     # Dot P2: the H3/H3b/NA rows are suite outcome tests, not signing-gate inputs; they are counted apart
-    suite = suite_cells()
+    suite = suite_cells() if not only else []
     rm(os.path.join(FX, 'cell'))
 
     def count(cs):

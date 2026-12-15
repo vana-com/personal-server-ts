@@ -1,0 +1,6 @@
+{
+  "name": "pdpp-conformance-gate",
+  "private": true,
+  "type": "module",
+  "description": "The gate folder's own package scope: node and tsx look for the nearest package.json above a .mts file, and this one (hashed with the gate's scripts) is found first, so no file above this folder can govern the gate's programs."
+}
