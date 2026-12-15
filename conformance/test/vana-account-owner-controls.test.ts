@@ -4,7 +4,7 @@
 // Account's narrowing and erasure controls: what the kit presses and reads, and which asks stay on a route.
 
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
@@ -183,6 +183,7 @@ it("a grant that ends by itself within what the screen takes stays on its route 
 // ── The ledger line of a narrowing or erasure, the window before the press, the dialog's rows, and the observed answer ──
 
 const withLedger = async (fake: () => ReturnType<typeof fakeScreen>, body: () => Promise<void>): Promise<Record<string, unknown>[]> => {
+  mkdirSync(join(homedir(), ".tmp"), { recursive: true });
   const dir = mkdtempSync(join(homedir(), ".tmp", "owner-controls-"));
   const before = { entry: process.env.PDPP_VANA_ENTRY, dir: process.env.PDPP_VANA_PAGE_DIR };
   process.env.PDPP_VANA_ENTRY = "account";
