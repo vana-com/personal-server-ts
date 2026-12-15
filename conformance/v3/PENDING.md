@@ -23,8 +23,10 @@ The items below are written as the contract says but do not work yet. Each names
    `<peer>/callback` for `music_recommendations` and `music_recommendations_other` beside the fixed redirect URI. The
    suite does not start a client peer for a launcher yet (its authorization journey listens on its own port), and the
    contract names no callback path; `/callback` is the path the suite's journey uses.
-7. **The `narrow` page task** clicks `input[type=checkbox][value='{decision.dropStream}']` after the customize
-   button. The selector has not been checked against the Account page.
+7. **The `narrow` page task.** Checked against Account at `ACCOUNT_COMMIT` (`pdpp-consent-review.tsx`) and fixed: the
+   stream checkbox has no `value`; it is `data-testid="pdpp-stream-keep-<stream>"`, shown once the
+   `pdpp-customize` disclosure is open, and the task opens it by its `summary`. Not yet run in a case: the suite's
+   generic target is what drives page tasks.
 8. **Account checkout.** Closed: `launch prepare` installs Account at `ACCOUNT_COMMIT` (`scripts/vana-account.sh
    install`, which `run.sh` uses too) and `up` takes that install (`vana-account.sh checkout`), with no network.
 9. **Not written yet:** `blobUpload` (the contract does not define a raw-bytes body), `contractDocument` (the server's

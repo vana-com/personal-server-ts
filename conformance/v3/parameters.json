@@ -233,12 +233,12 @@
         [
           "click",
           "css",
-          "[data-testid=\"pdpp-customize\"]"
+          "[data-testid=\"pdpp-customize\"] > summary"
         ],
         [
           "click",
           "css",
-          "input[type=checkbox][value='{decision.dropStream}']"
+          "[data-testid=\"pdpp-stream-keep-{decision.dropStream}\"]"
         ],
         [
           "click",
