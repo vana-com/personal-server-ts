@@ -55,6 +55,7 @@ import { vanaOwnerHistory } from "./vana-w5-hist.ts";
 import { viaServerRoute, WHY } from "./vana-owner-action-path.ts";
 import { ACCOUNT_DECOMMISSION_PATH, accountDecommissionReply } from "./vana-account-screens.ts";
 import { compareSecurityEndingScreen, endingReviewThroughAccount, noticeOnAccount, pendingShownOnAccount, securityEndingOnAccount } from "./vana-account-owner-screens.ts";
+import { openTimedWindow, timedWindowOpen } from "./vana-timed-window.ts";
 import { affectedReader, type EndingDeps, endingSoonReader, endThroughAccount } from "./vana-account-end-on-screen.ts";
 import { eraseThroughAccount, narrowThroughAccount } from "./vana-account-owner-controls.ts";
 import { operatorSecurityEnd } from "./vana-ps-security-ending.ts";
@@ -212,6 +213,8 @@ function list(value: unknown): readonly Record<string, unknown>[] {
   return Array.isArray(value) ? value.map(object) : [];
 }
 
+/** A held request ends on the suite's own 30 s request timeout; the window that keeps owner actions on their route never outlasts it by more than this. */
+const HELD_REQUEST_LIMIT_MS = 35_000;
 const FORM = { "content-type": "application/x-www-form-urlencoded" } as const;
 const JSON_BODY = { "content-type": "application/json" } as const;
 
@@ -410,7 +413,7 @@ function fixtureFor(
     baseUrl: process.baseUrl,
     sourceId: process.sourceId,
     affected: affectedReader((path) => ownerGet(path)),
-    timed: () => childWrites.heldOwnerToken() !== undefined,
+    timed: () => childWrites.heldOwnerToken() !== undefined || timedWindowOpen(),
     endsSoon: endingSoonReader((path) => ownerGet(path)),
   };
 
@@ -1054,7 +1057,18 @@ function fixtureFor(
     // pauses it after it arrives and before the server sees it, then forwards it unchanged.
     holdLifecycleRequest: async (operation) => {
       const hold = process.proxy.hold((request) => classifyLifecycleRequest(request) === operation);
-      return { started: hold.started, release: hold.release };
+      // The held request ends on the client's own request timeout; until it is released the owner's actions stay on their route.
+      const closeWindow = openTimedWindow(Date.now() + HELD_REQUEST_LIMIT_MS);
+      void hold.started.then((started) => {
+        if (!started) closeWindow();
+      }, closeWindow);
+      return {
+        started: hold.started,
+        release: async () => {
+          closeWindow();
+          return await hold.release();
+        },
+      };
     },
     issue: async (options) => {
       delete observedLifetimes.accessTokenSeconds;

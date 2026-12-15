@@ -57,6 +57,7 @@ import { openVanaOwnerLifecycle } from "./vana-ps-lifecycle.ts";
 import { LIFECYCLE_EXPIRY_CLIENT_ID } from "./vana-ps-lifecycle-reads.ts";
 import { narrowThroughAccount } from "./vana-account-owner-controls.ts";
 import { affectedReader, endingSoonReader, endThroughAccount } from "./vana-account-end-on-screen.ts";
+import { timedWindowOpen } from "./vana-timed-window.ts";
 import { type OwnerActionWhy, recordOwnerAction, viaServerRoute, WHY } from "./vana-owner-action-path.ts";
 import { vanaErasureConfirmation, vanaNarrowing, vanaOwnerReceiptView, type OwnerEndingRoutes } from "./vana-ps-owner-ending.ts";
 import type { DisposableResources } from "./vana-wrva.ts";
@@ -1904,7 +1905,7 @@ function ownerEndingRoutes(config: VanaFamilyConfig, http: Fetch, sessions: Sess
         return { status: reply.status, json: await reply.json().catch(() => undefined) };
       };
       const pressed = await narrowThroughAccount(
-        { baseUrl: config.baseUrl, sourceId: serving ?? config.sourceId, affected: affectedReader(asOwner), timed: () => false, endsSoon: endingSoonReader(asOwner) },
+        { baseUrl: config.baseUrl, sourceId: serving ?? config.sourceId, affected: affectedReader(asOwner), timed: timedWindowOpen, endsSoon: endingSoonReader(asOwner) },
         grantId,
         disposition,
         "vana-ps-families.narrowFinish"
@@ -2017,7 +2018,7 @@ async function endGrant(
       return { status: reply.status, json: await reply.json().catch(() => undefined) };
     };
     const pressed = await endThroughAccount(
-      { baseUrl: config.baseUrl, sourceId: serving ?? config.sourceId, affected: affectedReader(asOwner), timed: () => false, endsSoon: endingSoonReader(asOwner) },
+      { baseUrl: config.baseUrl, sourceId: serving ?? config.sourceId, affected: affectedReader(asOwner), timed: timedWindowOpen, endsSoon: endingSoonReader(asOwner) },
       { grantIds: [grantId] },
       { [grantId]: disposition },
       "vana-ps-families.endGrant"

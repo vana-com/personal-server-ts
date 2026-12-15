@@ -15,6 +15,7 @@
 // The hook arranges state and observes files. It never answers for the product: every verdict rests on what the
 // restarted server says over its ordinary routes.
 
+import { openTimedWindow } from "./vana-timed-window.ts";
 import { access, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { CapturedRequest, LifecycleFixture } from "@pdpp/conformance-suite";
@@ -221,8 +222,11 @@ export function stageSingleUseCode(deps: StagingDeps): NonNullable<LifecycleFixt
   return async (): Promise<IssuanceAttempt | null> => {
     const staged = await approveWithoutExchange(deps, "single_use");
     if (!staged) return null;
+    // An unredeemed code lives 60 s: until it is exchanged, the owner's actions stay on their route.
+    const closeWindow = openTimedWindow(Date.now() + CODE_LIFETIME_MS - CODE_MARGIN_MS);
     let redeemed = false;
     return async () => {
+      closeWindow();
       let reply = await staged.exchange();
       if (
         redeemed &&
@@ -258,7 +262,10 @@ export function stageAuthorizationCode(deps: StagingDeps): NonNullable<Lifecycle
     // The approval's answer names the grant it created; without that id the owner cannot end it, so nothing is staged.
     if (staged.grantId === undefined) return null;
     const approvedAt = Date.now();
+    // The code ages from its approval: until it is exchanged, the owner's actions stay on their route.
+    const closeWindow = openTimedWindow(approvedAt + CODE_LIFETIME_MS - CODE_MARGIN_MS);
     const attempt: IssuanceAttempt = async () => {
+      closeWindow();
       if (Date.now() - approvedAt > CODE_LIFETIME_MS - CODE_MARGIN_MS) {
         throw stop.fixture(
           "unexpired-staged-authorization-code",
