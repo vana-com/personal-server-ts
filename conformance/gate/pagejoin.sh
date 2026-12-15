@@ -52,10 +52,13 @@ CARRIED=''; for d in "${dirs[@]}"; do [[ $d == *-s99 ]] && CARRIED=$d; done
 OD=${GATE_V:?}; OUT=$OD/${n:?}.page.json
 PS_COMMIT=$GATE_PS_COMMIT PS_TREE=$GATE_PS_TREE SIGNED_DIR=$GATE_SIGNED_DIR SUBJECT_PINS=$GATE_SUBJECT_PINS CACHE=$GATE_CACHE PSR=$GATE_PSR KD=$KD source "$GATE_DIR/static-rows-env.sh" || exit $?
 source "$GATE_DIR/node-env.sh"
-gate_node_env "JOIN_SUITE_REVISION=$SUITE_SHA" "JOIN_STATEMENTS_DIR=$GATE_SIGNED_DIR" "PDPP_VANA_CONFIG=$KD/conformance/vana-personal-server.target.json"
+gate_node_env "JOIN_SUITE_REVISION=$SUITE_SHA" "JOIN_STATEMENTS_DIR=$GATE_SIGNED_DIR" "PDPP_VANA_CONFIG=$KD/conformance/vana-personal-server.target.json" || exit 66
+# round 9, deny by default: the join can read the deps tree, the gate folder, the two caches, the shards, the signed folder and the pins
+# the gate named, and its own empty temp folder, and write the three page files: nothing else (node-env.sh gate_node_perm)
+gate_node_perm "$DEPS" "$GATE_DIR" "$SD" "$KD" "${dirs[@]}" "$GATE_SIGNED_DIR" "$GATE_SUBJECT_PINS" -- "$OUT" "$OUT.private.json" "$OUT.unrun-family.json" || exit 66
 # nothing a failed join wrote stays: the page files go unless the join ran to its end and the answer still held
 DONE=
-cleanup() { [[ -n $DONE ]] || rm -f -- "${OUT:?}" "${OUT:?}.private.json" "${OUT:?}.unrun-family.json" "${OD:?}/${n:?}.page.txt"; }
+cleanup() { gate_node_done; [[ -n $DONE ]] || rm -f -- "${OUT:?}" "${OUT:?}.private.json" "${OUT:?}.unrun-family.json" "${OD:?}/${n:?}.page.txt"; }
 trap cleanup EXIT
 rm -f -- "${OUT:?}" "${OUT:?}.private.json" "${OUT:?}.unrun-family.json" "${OD:?}/${n:?}.page.txt"
 python3 -I "$GATE" "$n" --verify "$GATE_DIGEST" || { echo "pagejoin: REFUSED: the gate answer changed before the join read" >&2; exit 75; }
@@ -64,7 +67,7 @@ import json, sys
 print('true' if any(json.load(open(d + '/measure.json'))['suite'].get('patchSha256') is not None for d in sys.argv[1:]) else 'false')
 PY
 ) || exit 66
-timeout 900 env -i "${NODE_ENV[@]}" "JOIN_SUITE_DIRTY=$SUITE_DIRTY" node --import "file://$GATE_TSX/dist/esm/index.mjs" "$JOIN" "$SD/packages/conformance-suite/src" "$KD/conformance/src/vana-personal-server.ts" "$OUT" "${dirs[@]}" 2> "$OD/$n.page.err" || { echo "pagejoin: join failed, see $OD/$n.page.err" >&2; exit 70; }
+timeout 900 env -i "${NODE_ENV[@]}" "JOIN_SUITE_DIRTY=$SUITE_DIRTY" node "${NODE_PERM[@]}" --import "file://$GATE_TSX/dist/esm/index.mjs" "$JOIN" "$SD/packages/conformance-suite/src" "$KD/conformance/src/vana-personal-server.ts" "$OUT" "${dirs[@]}" 2> "$OD/$n.page.err" || { echo "pagejoin: join failed, see $OD/$n.page.err" >&2; exit 70; }
 # n-fullrun 12-12 (lead 03:00Z): each shard report carries answeringBuild (which build answered, suite b6d04d331); the
 # joined page keeps it: the shards' comparison when every shard says "equal" with the same declared and answered build,
 # else kind "differs" with each shard's own comparison. A carried one-hour-slot pack ($CARRIED) is listed apart. The gate's

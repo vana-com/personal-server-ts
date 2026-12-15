@@ -20,10 +20,13 @@ PSD=$CACHE/ps-${PS_COMMIT:0:12}
 [[ ! -L $PSD && "$(git -C "$PSD" rev-parse HEAD)" == "$PS_COMMIT" && -z "$(git -C "$PSD" status --porcelain 2>/dev/null)" ]] || { echo "static rows: $PSD is a link, not commit $PS_COMMIT, or not clean" >&2; return 73; }
 [[ "$(git -C "$PSD" rev-parse HEAD:packages)" == "$PS_TREE" ]] || { echo "static rows: $PSD is not packages tree $PS_TREE" >&2; return 73; }
 source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/node-env.sh"
-gate_node_env   # the caller is in the kit conformance folder: the target's dummy settings are the child's whole environment
-if ! HOLD_OUT=$(cd / && env -i "${NODE_ENV[@]}" node "$KD/conformance/scripts/repin-static-rows.mjs" --repo "$PSD" --tree "$PS_TREE" --module "$KD/conformance/src/vana-ps-inapplicable.ts" --holding); then
-  echo "static rows: REFUSED: repin-static-rows.mjs exited non-zero" >&2; return 74
+gate_node_env || return 72   # the caller is in the kit conformance folder: the target's dummy settings are the child's whole environment
+# round 9: the script reads the kit cache and the PS checkout only (it runs git as a child, so child processes are on: the code it
+# runs is the kit cache's, checked against its commit above, and the PS checkout's blobs it reads as text)
+if ! HOLD_OUT=$(cd / && gate_node_perm "$KD" "$PSD" && env -i "${NODE_ENV[@]}" node "${NODE_PERM[@]}" --allow-child-process "$KD/conformance/scripts/repin-static-rows.mjs" --repo "$PSD" --tree "$PS_TREE" --module "$KD/conformance/src/vana-ps-inapplicable.ts" --holding); then
+  gate_node_done; echo "static rows: REFUSED: repin-static-rows.mjs exited non-zero" >&2; return 74
 fi
+gate_node_done
 STATIC_HOLD=$(printf '%s\n' "$HOLD_OUT" | sed -n 's/^HOLDING //p' | tail -n 1)
 if [[ ${STATIC_HOLD%% *} != "$PS_TREE" ]]; then
   echo "static rows: REFUSED: repin-static-rows.mjs printed no HOLDING line for $PS_TREE" >&2; return 75

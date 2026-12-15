@@ -15,5 +15,32 @@ source "$GATE_DIR/node-env.sh"
 # the node child gets only what the gate and static rows decided (node-env.sh): never NODE_OPTIONS, PDPP_GATE_*, or the caller's values
 EXTRA=("PDPP_VANA_CONFIG=$KD/conformance/vana-personal-server.target.json")
 for v in ADMIT_STATEMENTS_DIR ADMIT_SHARDS ADMIT_BEGAN ADMIT_SUITE_HEAD ADMIT_KIT_HEAD ADMIT_CARRY_WINDOW ADMIT_GATE ADMIT_SUMMARY ADMIT_MISSIDS ADMIT_DEBUG; do [[ -z ${!v:-} ]] || EXTRA+=("$v=${!v}"); done
-gate_node_env "${EXTRA[@]}"
-timeout 300 env -i "${NODE_ENV[@]}" node --import "file://$TSX/dist/esm/index.mjs" "$GATE_DIR/admit.mts" "$SD/packages/conformance-suite/src" "$KD/conformance/src/vana-personal-server.ts" "$SR" "$R"
+# the control rows file is read by path (the child's HOME is an empty folder, so the default under HOME is named here)
+CONTROLS=$HOME/.local/state/pdpp-conformance/lead/isolated-controls.tsv
+EXTRA+=("PDPP_GATE_CONTROLS_TSV=$CONTROLS")
+gate_node_env "${EXTRA[@]}" || exit 66
+trap gate_node_done EXIT
+# round 9, deny by default: the admission can read the deps tree, the gate folder, the two caches, the counted shards, the report,
+# the signed folder and the pins the gate named, and its own empty temp folder; it writes nothing. The tally (ADMIT_SUMMARY)
+# also reads the control rows file and the folder of each row's run (data it hashes into its "control inputs" line) and asks
+# gate.py --carries as a child process, so that run (and only that run) has child processes on.
+READ=("$GATE_DEPS" "$GATE_DIR" "$SD" "$KD" "$SR" "$R" "${ADMIT_STATEMENTS_DIR:-}" "${PDPP_VANA_SUBJECT_PINS:-}")
+mapfile -t -O "${#READ[@]}" READ < <(python3 -I -c 'import json,sys; print("\n".join(json.loads(sys.argv[1])))' "${ADMIT_SHARDS:-[]}")
+CHILD=()
+if [[ -n ${ADMIT_SUMMARY:-} ]]; then
+  CHILD=(--allow-child-process)
+  READ+=("$CONTROLS")
+  mapfile -t -O "${#READ[@]}" READ < <(python3 -I - "$CONTROLS" 2>/dev/null <<'PY'
+import os, sys
+try: lines = open(sys.argv[1]).read().splitlines()
+except OSError: lines = []
+for line in lines:
+    cells = line.strip().split('\t')
+    if line.startswith('#') or len(cells) < 2 or not os.path.isabs(cells[1]) or '..' in cells[1].split('/'): continue
+    p = cells[1]
+    print(os.path.dirname(os.path.dirname(p)) if p.endswith('/run/assessment.json') else os.path.dirname(p))
+PY
+)
+fi
+gate_node_perm "${READ[@]}" || exit 66
+timeout 300 env -i "${NODE_ENV[@]}" node "${NODE_PERM[@]}" "${CHILD[@]}" --import "file://$TSX/dist/esm/index.mjs" "$GATE_DIR/admit.mts" "$SD/packages/conformance-suite/src" "$KD/conformance/src/vana-personal-server.ts" "$SR" "$R"

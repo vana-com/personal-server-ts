@@ -48,7 +48,8 @@ move the signed folder away first.
 Caches: the kit cache (CACHE/kit-<head12>/conformance) and the suite cache (CACHE/suite-<ref12>) are checked by git tree
 hash against their commits (.ok aside), not by a marker file; their node_modules are exactly the links the page join makes,
 into the gate's deps tree (DEPS) or this run's suite cache. The deps tree and the tsx loader in it are named by the gate and
-bound by a digest of their package files. (resolve only; --heads runs before the caches exist.)
+bound by a digest of every path, link target and file of the tree, which must equal the digest committed with the path (DEPS_DIGEST).
+(resolve only; --heads runs before the caches exist.)
 Test mode: PDPP_GATE_TEST_MODE=1 is the only way to override SIGNED, PUB, SIGNED_AT, UNSTABLE, PSR, PDPP or DEPS, or to run
 with a $HOME other than the passwd entry's (the fixed anchors are under the passwd home); an override without it refuses. A test run is answered with "testRun": true, and no consumer counts a test run.
 Answer: resolve() returns "digest", the sha256 of one canonical statement of what was checked (run, mode, heads, every shard
@@ -82,8 +83,13 @@ _FIXED = {
     'PSR': ('PDPP_GATE_PSR', os.path.dirname(os.path.dirname(GATE_DIR))),
     'PDPP': ('PDPP_GATE_PDPP', os.path.join(_HOME, 'code', 'pdpp')),
     # the suite's node_modules (a pnpm hardlink clone) and the tsx loader inside it: code that runs in the join and the admission
-    'DEPS': ('PDPP_GATE_DEPS', os.path.join(_HOME, '.local', 'state', 'pdpp-conformance', 'pagejoin-deps')),
+    'DEPS': ('PDPP_GATE_DEPS', os.path.join(_HOME, '.local', 'state', 'pdpp-conformance', 'pagejoin-deps-r7')),
 }
+# round 9 (P2-1): the digest of the deps tree above, as `gate.py --deps-digest SUITE` prints it, committed together with the path.
+# A tree that differs from it (a rebuild, a half-finished update, one changed file) refuses, so "named by its digest" is a
+# comparison. The tree is rebuilt only by build-deps-tree.sh, and the new digest goes into the commit that points at it. A test
+# run may name another expected digest (PDPP_GATE_DEPS_DIGEST) or none; such an answer is no countable result.
+DEPS_DIGEST = 'b981042845a9890d1ecf754422886b264fc8f51d401ef20362ba890cc6d1ec7d'
 START_WINDOW = 2 * 3600    # a shard starts within 2 h of its run's start minute (real runs: at most 25 min)
 FINISH_WINDOW = 6 * 3600   # and finishes within 6 h of it (real runs: at most 40 min)
 SIGNED_AT_SLACK = 10       # seconds: a signed file may be written this long after the marker's second
@@ -109,7 +115,7 @@ OPTIONAL_SIGNED = ('revocations.json',)   # read by the join and the admission w
 SUITE_PATHS = ('packages/conformance-suite', 'packages/reference-contract', 'packages/list-envelope', 'package.json', 'pnpm-lock.yaml')
 SLOT = 99
 CLEAN_ENV = {'PATH': os.environ.get('PATH', '/usr/bin:/bin'), 'HOME': _HOME, 'LANG': 'C'}
-GATE_SCRIPTS = sorted(n for n in os.listdir(GATE_DIR) if n.endswith(('.py', '.sh', '.mts')) and not n.startswith('test'))
+GATE_SCRIPTS = sorted(n for n in os.listdir(GATE_DIR) if (n.endswith(('.py', '.sh', '.mts')) and not n.startswith('test')) or n == 'package.json')
 
 
 class Refused(Exception):
@@ -143,6 +149,8 @@ def official(env=None, required=True):
             continue
         p[key] = env[name]
     overridden = [name for name, _ in _FIXED.values() if env.get(name)]
+    if env.get('PDPP_GATE_DEPS_DIGEST') is not None:
+        overridden.append('PDPP_GATE_DEPS_DIGEST')
     if env.get('HOME') and os.path.realpath(env['HOME']) != os.path.realpath(_HOME):
         overridden.append(f'HOME={env["HOME"]} (the passwd entry says {_HOME})')
     test = env.get('PDPP_GATE_TEST_MODE') == '1'
@@ -151,11 +159,12 @@ def official(env=None, required=True):
     for key, (name, default) in _FIXED.items():
         p[key] = env.get(name) or default
     p['TEST'] = test
+    p['DEPS_DIGEST'] = (env.get('PDPP_GATE_DEPS_DIGEST') or None) if test else DEPS_DIGEST
     for key in _FIXED:   # a link in the path of a trust anchor, repo or deps tree would move it unseen: refused, test mode or not
         if os.path.realpath(p[key]) != os.path.normpath(p[key]):
             raise Refused(f'{key} {p[key]} has a link in its path (it resolves to {os.path.realpath(p[key])})')
     for key, v in p.items():
-        if key != 'TEST':
+        if key not in ('TEST', 'DEPS_DIGEST'):
             _clean_path(key, v)
     for key in _REQUIRED:   # the run, plan and cache folders are compared by their physical paths everywhere
         if key in p:
@@ -513,14 +522,16 @@ def _links_to(path, want):
 
 
 def _no_outer_node_modules(p):
-    """Node looks for a package in every node_modules above the importing file: none may sit in the cache folder or above it."""
-    d = os.path.realpath(p['CACHE'])
-    while True:
-        if os.path.lexists(os.path.join(d, 'node_modules')):
-            raise Refused(f'{os.path.join(d, "node_modules")} sits above the caches: node would resolve packages from it')
-        if os.path.dirname(d) == d:
-            return
-        d = os.path.dirname(d)
+    """Node looks for a package in every node_modules above the importing file: none may sit in the cache folder or above it, or
+    above the deps tree. This is the early, plain message; the guarantee is the deny-by-default launch (node-env.sh): the join and
+    the admission cannot read a folder outside the trees the gate hashed, so a package there fails to load."""
+    for what, d in (('the caches', os.path.realpath(p['CACHE'])), ('the deps tree', os.path.dirname(os.path.realpath(p['DEPS'])))):
+        while True:
+            if os.path.lexists(os.path.join(d, 'node_modules')):
+                raise Refused(f'{os.path.join(d, "node_modules")} sits above {what}: node would resolve packages from it')
+            if os.path.dirname(d) == d:
+                break
+            d = os.path.dirname(d)
 
 
 def _check_node_modules(p, kind, root, suite):
@@ -551,8 +562,9 @@ def _check_node_modules(p, kind, root, suite):
 
 # Names a pnpm install leaves in a node_modules folder that are not packages (node never resolves a package from them): the
 # bin folder, the virtual store, and pnpm's own state files. Every other entry of the three folders the join reads must be a link.
-# These names are recorded unbound (a real folder or file by name only): node does not resolve a package from them and no
-# consumer runs anything in .bin, so what they hold is not part of the digest.
+# These names are exempt from the "must be a link to a package" layout check only (node does not resolve a package from them and
+# no consumer runs anything in .bin). What they hold is hashed like every other file of the tree by _tree, and the deny-by-default
+# launch (node-env.sh) lets nothing outside the tree be read.
 NOT_PACKAGES = frozenset({'.bin', '.pnpm', '.modules.yaml', '.pnpm-workspace-state-v1.json', '.pnpm-workspace-state.json'})
 ISOLATED = 'the gate needs a pnpm isolated install (node-linker=isolated): every package entry a link into .pnpm or to a workspace folder of the deps tree'
 
@@ -597,10 +609,11 @@ def _built_from(deps):
     """built-from.json of the deps tree (a regular file inside it): {suite, lockfileBlob, lockfileSha256, pnpm}."""
     b = _json(os.path.join(deps, BUILT_FROM), deps)
     ok = isinstance(b, dict) and HEX40.fullmatch(str(b.get('suite'))) and HEX40.fullmatch(str(b.get('lockfileBlob'))) \
-        and HEX64.fullmatch(str(b.get('lockfileSha256'))) and isinstance(b.get('pnpm'), str)
+        and HEX64.fullmatch(str(b.get('lockfileSha256'))) and isinstance(b.get('pnpm'), str) \
+        and (b.get('npmrcBlob') is None or HEX40.fullmatch(str(b.get('npmrcBlob'))))   # npmrcBlob: absent in the first trees = none
     if not ok:
-        raise Refused(f'{os.path.join(deps, BUILT_FROM)}: not {{suite, lockfileBlob, lockfileSha256, pnpm}} (build the deps tree with build-deps-tree.sh)')
-    return {k: b[k] for k in ('suite', 'lockfileBlob', 'lockfileSha256', 'pnpm')}
+        raise Refused(f'{os.path.join(deps, BUILT_FROM)}: not {{suite, lockfileBlob, lockfileSha256, pnpm, npmrcBlob}} (build the deps tree with build-deps-tree.sh)')
+    return {k: b.get(k) for k in ('suite', 'lockfileBlob', 'lockfileSha256', 'pnpm', 'npmrcBlob')}
 
 
 def _tree(deps):
@@ -608,7 +621,7 @@ def _tree(deps):
     link's own target string, and the sha256 of every file's content and its executable bit. Every link, wherever it is and
     whatever its folder is called, must lead to an existing path inside the tree (its own target as written and where it ends,
     so a chain of links cannot leave and come back); anything that is not a folder, file or link refuses. Returns the digest
-    of all that and the workspace folders (DEPS/packages/x) the links lead to. A tree is not entered through a link."""
+    of all that and the workspace folders (every DEPS/packages/x, and any folder a link leads to). A tree is not entered through a link."""
     top = os.path.realpath(deps)
     inside = lambda q: q == top or q.startswith(top + os.sep)   # noqa: E731
     h, workspaces, todo = hashlib.sha256(), set(), [top]
@@ -632,6 +645,8 @@ def _tree(deps):
                 rec = ['l', rel, target]
             elif e.is_dir(follow_symlinks=False):
                 subdirs.append(e.path)
+                if d == os.path.join(top, 'packages'):
+                    workspaces.add(rel)   # a workspace folder, linked or not: it is compared with the suite's own
                 rec = ['d', rel]
             elif e.is_file(follow_symlinks=False):
                 fh = hashlib.sha256()
@@ -709,6 +724,11 @@ def deps_digest(p, suite):
             raise Refused(f'{os.path.join(top, name)}: not {name} of suite {suite[:12]} (the tree was built from another one): {again}')
         if name == 'pnpm-lock.yaml' and (built['lockfileBlob'] != _blob_oid(data) or built['lockfileSha256'] != hashlib.sha256(data).hexdigest()):
             raise Refused(f'{p["DEPS"]}/{BUILT_FROM} names a lockfile that is not the tree\'s own pnpm-lock.yaml: {again}')
+    suite_npmrc = _git(p['PDPP'], 'rev-parse', '--verify', '-q', f'{suite}:.npmrc') or None   # the commit's own npm settings, if any
+    tree_npmrc = os.path.join(top, '.npmrc')
+    if built['npmrcBlob'] != suite_npmrc or (suite_npmrc is None) != (not os.path.lexists(tree_npmrc)) or \
+            (suite_npmrc is not None and _blob_oid(_bytes(tree_npmrc, top)) != suite_npmrc):
+        raise Refused(f'{p["DEPS"]}: the npm settings it was built with (.npmrc {built["npmrcBlob"] or "none"}) are not suite {suite[:12]}\'s ({suite_npmrc or "none"}): {again}')
     for rel in sorted(workspaces):
         got = _oid(os.path.join(top, rel))
         if _git(p['PDPP'], 'rev-parse', f'{suite}:{rel}') != got:
@@ -821,6 +841,9 @@ def _resolve(run, p, node):
            'began': _run_start(start, min(s['started'] for s in shards if not s['carried'])), 'carryWindow': CARRY_WINDOW}
     caches = [verify_cache(p, 'kit', head['kit'], head['suite']), verify_cache(p, 'suite', head['suite'])]
     deps, tsx, built = deps_digest(p, head['suite'])
+    if p.get('DEPS_DIGEST') and deps != p['DEPS_DIGEST']:
+        raise Refused(f'the deps tree {p["DEPS"]} has digest {deps[:12]}, the gate names {p["DEPS_DIGEST"][:12]}: it changed (or was rebuilt) after the gate named it; '
+                      f'restore it, or rebuild it with build-deps-tree.sh and commit its new digest (gate.py --deps-digest {head["suite"]})')
     out.update(deps=p['DEPS'], tsx=tsx, depsDigest=deps, depsBuiltFrom=built, scripts=gate_scripts(), pdpp=p['PDPP'], psr=p['PSR'], cache=p['CACHE'], v=p['V'])
     signed_at = _signed_at(p)
     if signed_at:

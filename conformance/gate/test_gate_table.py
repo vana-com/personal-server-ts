@@ -68,6 +68,10 @@ def _pnpm_closure():
 REAL_PNPM, TSX_NAME, TSX_CLOSURE = _pnpm_closure()
 # the three files build-deps-tree.sh extracts from the suite commit beside the install; the fixture suite repo holds the same
 ROOT_FILES = {'package.json': '{"packageManager": "pnpm@12.6.0"}\n', 'pnpm-lock.yaml': 'lockfileVersion: 9\n', 'pnpm-workspace.yaml': 'packages:\n  - packages/*\n'}
+# the suite folders build-deps-tree.sh extracts from the suite commit into the tree (the fixture suite repo holds the same; h.ts is moved into harness/ by the rename cell)
+SUITE_FOLDERS = {'packages/conformance-suite/src/a.ts': 'export const a = 1;\n', 'packages/reference-contract/b.ts': 'export const b = 2;\n',
+                 'packages/list-envelope/c.ts': 'export const c = 3;\n',
+                 'packages/conformance-suite/src/lib/h.ts': ''.join(f'export const h{i} = {i};\n' for i in range(20))}
 
 
 def build_deps(d):
@@ -89,6 +93,10 @@ def build_deps(d):
     os.symlink(os.path.join(fp, TSX_NAME, 'node_modules', 'tsx'), os.path.join(d, 'node_modules', 'tsx'))
     for name, text in ROOT_FILES.items():   # what build-deps-tree.sh extracts from the suite commit
         with open(os.path.join(d, name), 'w') as f:
+            f.write(text)
+    for rel, text in SUITE_FOLDERS.items():   # and the workspace folders it extracts (the gate compares each, linked or not, with the suite's own)
+        os.makedirs(os.path.dirname(os.path.join(d, rel)), exist_ok=True)
+        with open(os.path.join(d, rel), 'w') as f:
             f.write(text)
     os.symlink(os.path.join(d, 'node_modules/.pnpm/foo@1.0.0/node_modules/foo'), os.path.join(d, 'packages/conformance-suite/node_modules/foo'))
 
@@ -389,11 +397,9 @@ UNSIGNED = {('signed-at.txt', 'absent'), ('signed-at.txt', 'empty')}
 
 def build_suite_repo():
     repo = os.path.join(FX, 'pdpprepo')
-    for rel, text in (('packages/conformance-suite/src/a.ts', 'export const a = 1;\n'), ('packages/reference-contract/b.ts', 'export const b = 2;\n'),
-                      ('packages/list-envelope/c.ts', 'export const c = 3;\n'), *ROOT_FILES.items(),
+    for rel, text in (*SUITE_FOLDERS.items(), *ROOT_FILES.items(),
                       # a workspace package of the suite (the fixture deps tree's DEPS/packages/ws is a copy of it: _workspace_pkg)
-                      ('packages/ws/package.json', WS_PACKAGE_JSON), ('packages/ws/index.ts', WS_INDEX),
-                      ('packages/conformance-suite/src/lib/h.ts', ''.join(f'export const h{i} = {i};\n' for i in range(20)))):   # moved into harness/ by the rename cell
+                      ('packages/ws/package.json', WS_PACKAGE_JSON), ('packages/ws/index.ts', WS_INDEX)):
         wt(os.path.join(repo, rel), text)
     g = ['git', '-C', repo, '-c', 'user.name=fixture', '-c', 'user.email=fixture@invalid', '-c', 'commit.gpgsign=false']
     for c in (['init', '-q'], ['add', '-A'], ['commit', '-q', '-m', 'fixture suite']):
@@ -619,22 +625,24 @@ for k, v in (("MODE", "unsigned"), ("SHARDS_JSON", json.dumps([V + "/" + sys.arg
              ("BEGAN", "1234"), ("CARRY_WINDOW", "259200"), ("COUNTABLE", ""), ("TEST", "1" if mode == "test-run" else "")):
     print(f"GATE_{k}='{v}'")
 '''
-STUB_JOIN = '''import { appendFileSync, writeFileSync } from "node:fs";
+STUB_JOIN = '''import { writeFileSync } from "node:fs";
 const out = process.argv[4];
 writeFileSync(out, JSON.stringify({ stub: true }));
 writeFileSync(out + ".private.json", JSON.stringify({ counts: { selected: { pass: 1, warning: 0, fail: 0, inconclusive: 0, "not-run": 0, error: 0 } }, records: [], slots: [] }));
 writeFileSync(out + ".unrun-family.json", "[]");
-writeFileSync(out + ".joinmarker", process.env.NODE_OPTIONS ?? "no NODE_OPTIONS");
+console.error("JOINMARKER " + (process.env.NODE_OPTIONS ?? "no NODE_OPTIONS"));   // the page files are the only files the join may write
 '''
-PJ_FILES = ('pagejoin.sh', 'admit-gate.sh', 'static-rows-env.sh', 'node-env.sh')
+PJ_FILES = ('pagejoin.sh', 'admit-gate.sh', 'static-rows-env.sh', 'node-env.sh', 'package.json')
 
 
-def pagejoin_world():
+def pagejoin_world(join_src=None, repo_files=None):
     """A kit/PS fixture repo (packages/ and conformance/ in one commit), a stub gate.py and join program beside copies of the page
     join scripts (they find their siblings by their own location), and a deps folder that holds the real tsx."""
     d = os.path.join(FX, 'pj')
     rm(d)
     repo = os.path.join(d, 'repo')
+    for rel, text in (repo_files or {}).items():
+        wt(os.path.join(repo, rel), text)
     wt(os.path.join(repo, 'packages', 'x.txt'), 'x\n')
     wt(os.path.join(repo, 'conformance', 'vana-personal-server.target.json'), '{"u": "${SOME_URL}", "t": "${SOME_TOKEN}"}\n')
     wt(os.path.join(repo, 'conformance', 'scripts', 'repin-static-rows.mjs'),
@@ -649,7 +657,7 @@ def pagejoin_world():
     for n in PJ_FILES:
         shutil.copy(os.path.join(HERE, n), gd + '/' if os.path.isdir(gd) else (os.makedirs(gd) or gd + '/'))
     wt(os.path.join(gd, 'gate.py'), STUB_GATE)
-    wt(os.path.join(gd, 'join-group-packs.mts'), STUB_JOIN)
+    wt(os.path.join(gd, 'join-group-packs.mts'), join_src or STUB_JOIN)
     build_deps(os.path.join(d, 'deps'))
     return d, repo, commit, tree, gd
 
@@ -678,14 +686,16 @@ def pagejoin_cell(world, label, mode, want):
     page = os.path.join(V, run + '.page.json')
     files = {n: os.path.exists(page + e) for n, e in (('page', ''), ('private', '.private.json'), ('unrun', '.unrun-family.json'))}
     files['txt'] = os.path.exists(os.path.join(V, run + '.page.txt'))
-    joined = os.path.exists(page + '.joinmarker')
+    err = os.path.join(V, run + '.page.err')
+    marker = [l for l in (open(err).read().splitlines() if os.path.exists(err) else []) if l.startswith('JOINMARKER ')]
+    joined = bool(marker)
     mark = pair = None
     if files['private']:
         mark = json.load(open(page + '.private.json')).get('gateAnswer')
         import hashlib
         pair = json.load(open(page)).get('gateAnswer', {}).get('privateSha256') == hashlib.sha256(open(page + '.private.json', 'rb').read()).hexdigest()
     got = {'rc': r.returncode, 'joined': joined, 'pages': sorted(k for k, v in files.items() if v), 'mark': mark, 'pair_bound': pair,
-           'cache_built': bool(os.listdir(CACHE)), 'node_options_leaked': joined and open(page + '.joinmarker').read() != 'no NODE_OPTIONS'}
+           'cache_built': bool(os.listdir(CACHE)), 'node_options_leaked': joined and marker[0] != 'JOINMARKER no NODE_OPTIONS'}
     ok = all(got.get(k) == v for k, v in want.items())
     return (label, 'stale-rerun', json.dumps(want, sort_keys=True), json.dumps({k: got[k] for k in want}, sort_keys=True) if not ok else json.dumps(want, sort_keys=True),
             ' '.join(r.stderr.split())[-160:] + (' ' + ' '.join(open(os.path.join(V, run + '.page.err')).read().split())[:300] if os.path.exists(os.path.join(V, run + '.page.err')) else ''))
@@ -1729,7 +1739,7 @@ def round2_cells(kit, run, other):
     fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
     g = gate.resolve(fx.run, p=fx.p)
     want = {'suite': S, 'lockfileBlob': sh('git', '-C', os.path.join(FX, 'pdpprepo'), 'rev-parse', f'{S}:pnpm-lock.yaml').stdout.strip(),
-            'lockfileSha256': hashlib.sha256(b'lockfileVersion: 9\n').hexdigest(), 'pnpm': '12.6.0'}
+            'lockfileSha256': hashlib.sha256(b'lockfileVersion: 9\n').hexdigest(), 'pnpm': '12.6.0', 'npmrcBlob': None}
     cells.append(('R7-4: the answer records the suite commit, lockfile blob and sha256 and pnpm version the deps tree was built from',
                   'round7', 'recorded', 'recorded' if g.get('depsBuiltFrom') == want else f'{g.get("depsBuiltFrom")}', ''))
     cells.append(('R7-4: build-deps-tree.sh is one of the gate scripts the answer hashes', 'round7', 'hashed',
@@ -2071,6 +2081,317 @@ def env_cells():
     return cells
 
 
+PROBE_HEAD = """import { createRequire } from "node:module";
+import { readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { tmpdir } from "node:os";
+import { Worker } from "node:worker_threads";
+const out = process.argv[4];
+const d = dirname(dirname(out));   // the world folder; the run folder is d/V
+const req = createRequire(d + "/deps/probe/x.cjs");
+async function risky(): Promise<unknown> {
+"""
+PROBE_TAIL = """}
+try {
+  console.error("PROBE LOADED " + String(await risky()));
+} catch (e: any) {
+  console.error("PROBE REFUSED " + (e?.code ?? e?.message));
+  process.exit(1);
+}
+writeFileSync(out, JSON.stringify({ stub: true }));
+writeFileSync(out + ".private.json", JSON.stringify({ counts: { selected: { pass: 1, warning: 0, fail: 0, inconclusive: 0, "not-run": 0, error: 0 } }, records: [], slots: [] }));
+writeFileSync(out + ".unrun-family.json", "[]");
+"""
+KIT_PROBE_FILES = {'conformance/package.json': '{"type": "module"}\n',
+                   'conformance/tsconfig.json': '{"extends": "../../outside/tsconfig.base.json", "include": ["src/**/*.ts"]}\n',
+                   'conformance/src/probe-ext.ts': 'import o from "@o/x.mjs";\nexport default o;\n'}
+
+
+def probe_cell(label, body, setup=None, env=None, repo_files=None, loads=False):
+    """The real pagejoin.sh with a join program that tries one load or call and reports it: the join must end in a refusal or a
+    failed join with no page written, never a load. loads=True is the control: an ordinary load inside the trees works."""
+    d, repo, commit, tree, gd = pagejoin_world(PROBE_HEAD + body + PROBE_TAIL, repo_files)
+    run = 'pairwf-01010000'
+    V, CACHE = os.path.join(d, 'V'), os.path.join(d, 'CACHE')
+    for x in (V, CACHE):
+        rm(x)
+        os.makedirs(x)
+    shard = os.path.join(V, run + '-s0')
+    wj(os.path.join(shard, 'measure.json'), {'suite': {'ref': S}, 'kit': {'head': commit}})
+    wj(os.path.join(shard, 'run', 'evidence', 'private', 'results.json'), {})
+    wt(os.path.join(shard, 'product.txt'), f'product: PS fixture {commit} (packages tree {tree})\n')
+    wj(os.path.join(shard, 'run', 'report.json'), {'answeringBuild': {'kind': 'equal'}})
+    wt(os.path.join(d, 'sibling', 's.cjs'), 'module.exports = "OUTSIDE";\n')
+    wt(os.path.join(d, 'sibling', 'secret.txt'), 'secret\n')
+    wt(os.path.join(d, 'deps', 'probe', 'inside.cjs'), 'module.exports = "inside";\n')
+    extra = (setup or (lambda d: {}))(d) or {}
+    log = os.path.join(d, 'calls.log')
+    rm(log)
+    r = sh('bash', os.path.join(gd, 'pagejoin.sh'), run, env=pj_env(d, repo, commit, tree, 'ok', log, V, CACHE, **{**(env or {}), **extra}))
+    page = os.path.join(V, run + '.page.json')
+    pages = sorted(n for n, e in (('page', ''), ('private', '.private.json'), ('unrun', '.unrun-family.json')) if os.path.exists(page + e))
+    err_path = os.path.join(V, run + '.page.err')
+    err = ' '.join(open(err_path).read().split()) if os.path.exists(err_path) else ''
+    if loads:
+        want = 'loads, pages written'
+        got = want if 'PROBE LOADED inside' in err and r.returncode == 0 and len(pages) == 3 else f'rc {r.returncode} pages {pages}: {err[:120]}'
+    else:
+        want = 'refused, no page'
+        got = want if 'PROBE REFUSED' in err and 'PROBE LOADED' not in err and r.returncode != 0 and not pages else \
+            f'rc {r.returncode} pages {pages}: {err[:120]}'
+    return (label, 'round9', want, got, ' '.join(r.stderr.split())[-100:] + ' ' + err[:100])
+
+
+def _home_pkg(d):
+    wt(os.path.join(d, 'home', '.node_modules', 'hpkg', 'index.js'), 'module.exports = "HOME";\n')
+    wt(os.path.join(d, 'deps', 'probe', 'needs-hpkg.cjs'), 'module.exports = require("hpkg");\n')
+    return {'HOME': os.path.join(d, 'home')}
+
+
+def _stale_above(d):
+    wt(os.path.join(d, 'node_modules', 'stale', 'index.js'), 'module.exports = "STALE";\n')
+    wt(os.path.join(d, 'node_modules', 'stale', 'package.json'), '{"name": "stale", "main": "index.js"}\n')
+    wt(os.path.join(d, 'deps', 'probe', 'needs-stale.cjs'), 'module.exports = require("stale");\n')
+
+
+def _imports_pointer(d):
+    wt(os.path.join(d, 'node_modules', 'stale2', 'index.js'), 'module.exports = "STALE2";\n')
+    wt(os.path.join(d, 'node_modules', 'stale2', 'package.json'), '{"name": "stale2", "main": "index.js"}\n')
+    wt(os.path.join(d, 'deps', 'probe', 'imp', 'package.json'), '{"name": "imp", "imports": {"#o": "stale2"}}\n')
+    wt(os.path.join(d, 'deps', 'probe', 'imp', 'a.cjs'), 'module.exports = require("#o");\n')
+
+
+def _main_pointer(d):
+    wt(os.path.join(d, 'deps', 'node_modules', 'legacy', 'package.json'), '{"name": "legacy", "main": "../../../sibling/s.cjs"}\n')
+
+
+def _extends_outside(d):
+    wt(os.path.join(d, 'CACHE', 'outside', 'tsconfig.base.json'), '{"compilerOptions": {"baseUrl": ".", "paths": {"@o/*": ["./*"]}}}\n')
+    wt(os.path.join(d, 'CACHE', 'outside', 'x.mjs'), 'export default "OUTSIDE-X";\n')
+
+
+def _package_above_gate(d):
+    wt(os.path.join(d, 'package.json'), '{"imports": {"#g": "./gatedir/ok.mjs"}}\n')
+    wt(os.path.join(d, 'gatedir', 'ok.mjs'), 'export default "ABOVE";\n')
+
+
+def _tmp_planted(d):
+    wt(os.path.join(d, 'optmp', 'planted'), 'x\n')
+    return {'TMPDIR': os.path.join(d, 'optmp')}
+
+
+def round9_probe_cells():
+    pr = 'req(d + "/deps/probe/'
+    out = [
+        probe_cell('R9-1: control: an ordinary load from inside the deps tree works under the permission flags', 'return req(d + "/deps/probe/inside.cjs");', loads=True),
+        probe_cell('R9-1: a stale node_modules in an ancestor of the deps tree is not loaded', 'return ' + pr + 'needs-stale.cjs");', _stale_above),
+        probe_cell('R9-1: a package in the HOME folder\'s .node_modules is not loaded', 'return ' + pr + 'needs-hpkg.cjs");', _home_pkg),
+        probe_cell('R9-1: an "imports" pointer to a package outside the tree is not loaded', 'return ' + pr + 'imp/a.cjs");', _imports_pointer),
+        probe_cell('R9-1: a package.json "main" that points outside the tree is not loaded', 'return req(d + "/deps/node_modules/legacy");', _main_pointer),
+        probe_cell('R9-1: a link inside the deps tree that leads outside it is not followed',
+                   'return req(d + "/deps/node_modules/linkout/s.cjs");', lambda d: os.symlink(os.path.join('..', '..', 'sibling'), os.path.join(d, 'deps', 'node_modules', 'linkout'))),
+        probe_cell('R9-1: a tsconfig "extends" that points outside the trees is not read (its "paths" do not apply)',
+                   'return (await import(dirname(process.argv[3]) + "/probe-ext.ts")).default;', _extends_outside, repo_files=KIT_PROBE_FILES),
+        probe_cell('R9-1: a package.json above the gate folder does not govern the gate\'s own .mts files',
+                   'return (await import("#g")).default;', _package_above_gate),
+        probe_cell('R9-1: a file outside the allow-list cannot be read', 'return readFileSync(d + "/sibling/secret.txt", "utf8");'),
+        probe_cell('R9-1: a child process cannot be started', 'return (await import("node:child_process")).execSync("echo hi").toString();'),
+        probe_cell('R9-1: a worker thread (which tsx needs) is held to the same limits',
+                   'return await new Promise((ok, no) => { const w = new Worker(`require("fs").readFileSync(${JSON.stringify(d + "/sibling/secret.txt")});`, { eval: true }); w.on("error", no); w.on("exit", () => ok("worker ended")); });'),
+        probe_cell('R9-1: nothing can be written but the three page files', 'writeFileSync(d + "/V/evil.txt", "x"); return "wrote";'),
+        probe_cell('R9-1: the join\'s temp folder is its own, not the operator\'s (a file planted in the operator\'s TMPDIR is not there)',
+                   'if (readdirSync(tmpdir()).includes("planted")) return "sees the operator\'s temp folder"; throw Object.assign(new Error("fresh"), { code: "FRESH" });', _tmp_planted),
+    ]
+    return out
+
+
+ADMIT_PROBE = """import { createRequire } from "node:module";
+import { readFileSync } from "node:fs";
+import { dirname } from "node:path";
+let d = process.argv[4];   // SR is d/V/<run>-s0/run/evidence/private/results.json: the world folder is six folders up
+for (let i = 0; i < 6; i++) d = dirname(d);
+const req = createRequire(d + "/deps/probe/x.cjs");
+try {
+  const what = readFileSync(d + "/deps/probe/mode", "utf8").trim();   // the child runs under an empty environment: the mode comes from a file in the deps tree
+  let v: unknown;
+  if (what === "inside") v = req(d + "/deps/probe/inside.cjs");
+  else if (what === "stale") v = req(d + "/deps/probe/needs-stale.cjs");
+  else if (what === "read") v = readFileSync(d + "/sibling/secret.txt", "utf8");
+  else v = (await import("node:child_process")).execSync("echo hi").toString().trim();
+  console.log("PROBE LOADED " + String(v));
+} catch (e: any) {
+  console.log("PROBE REFUSED " + (e?.code ?? e?.message) + " " + String(e?.message).slice(0, 160) + " d=" + d);
+  process.exit(1);
+}
+"""
+
+
+def round9_admit_cells():
+    """run.sh (the admission) on a stub gate and a probe admit.mts: the same deny-by-default launch as the page join."""
+    cells = []
+    d, repo, commit, tree, gd = pagejoin_world()
+    shutil.copy(os.path.join(HERE, 'run.sh'), gd)
+    wt(os.path.join(gd, 'admit.mts'), ADMIT_PROBE)
+    run = 'pairwf-01010000'
+    V, CACHE = os.path.join(d, 'V'), os.path.join(d, 'CACHE')
+    os.makedirs(V)
+    kd = os.path.join(CACHE, 'kit-' + commit[:12])
+    shutil.copytree(os.path.join(repo, 'conformance'), os.path.join(kd, 'conformance'))
+    wt(os.path.join(kd, 'conformance', 'vana-personal-server.target.json'), '{}\n')
+    sd = os.path.join(CACHE, 'suite-' + S[:12])
+    os.makedirs(sd)
+    sr = os.path.join(V, run + '-s0', 'run', 'evidence', 'private', 'results.json')
+    wj(sr, {})
+    wt(os.path.join(d, 'sibling', 'secret.txt'), 'secret\n')
+    wt(os.path.join(d, 'deps', 'probe', 'inside.cjs'), 'module.exports = "inside";\n')
+    wt(os.path.join(d, 'node_modules', 'stale', 'index.js'), 'module.exports = "STALE";\n')
+    wt(os.path.join(d, 'node_modules', 'stale', 'package.json'), '{"name": "stale", "main": "index.js"}\n')
+    wt(os.path.join(d, 'deps', 'probe', 'needs-stale.cjs'), 'module.exports = require("stale");\n')
+    log = os.path.join(d, 'calls.log')
+    for label, probe, extra, want in (
+            ('control: an ordinary load from inside the deps tree works', 'inside', {}, 'PROBE LOADED inside'),
+            ('a stale node_modules in an ancestor of the deps tree is not loaded', 'stale', {}, 'PROBE REFUSED'),
+            ('a file outside the allow-list cannot be read', 'read', {}, 'PROBE REFUSED'),
+            ('a child process cannot be started', 'child', {}, 'PROBE REFUSED'),
+            ('the tally (ADMIT_SUMMARY) is the one run that may start a child process (it asks gate.py --carries)', 'child', {'ADMIT_SUMMARY': '1'}, 'PROBE LOADED hi')):
+        rm(log)
+        wt(os.path.join(d, 'deps', 'probe', 'mode'), probe + '\n')
+        r = sh('bash', os.path.join(gd, 'run.sh'), os.path.join(d, 'report.json'), sr, kd, sd, env=pj_env(d, repo, commit, tree, 'ok', log, V, CACHE, **extra))
+        got = next((l for l in r.stdout.splitlines() if l.startswith('PROBE ')), f'rc {r.returncode}: ' + ' '.join(r.stderr.split())[-120:])
+        cells.append((f'R9-1: admission (run.sh): {label}', 'round9', want, want if got.startswith(want) else got, got[:160]))
+    return cells
+
+
+def round9_cells(kit, run, other):
+    """Round 9: the deps tree is named by its digest; unlinked workspace folders are compared with the suite; the deps tree's ancestors
+    hold no node_modules; the npm settings the tree was built with are the suite commit's; the build stops when git fails; every node
+    launch of the gate carries the permission flags."""
+    cells = []
+
+    def resolve(fx):
+        try:
+            return gate.resolve(fx.run, p=fx.p), 'valid', ''
+        except gate.Refused as e:
+            return None, 'refused', str(e)
+
+    def named(fx):
+        """Name the tree as it is now (what a commit that points the gate at a built tree carries)."""
+        fx.p['DEPS_DIGEST'] = gate.deps_digest(fx.p, S)[0]
+    # P2-1: the digest of the tree is compared with the one committed with its path
+    fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
+    named(fx)
+    _, got, why = resolve(fx)
+    cells.append(('R9-5: a tree whose digest is the one committed with its path is accepted', 'round9', 'valid', got, why))
+    fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
+    wt(os.path.join(fx.p['DEPS'], 'node_modules', '.pnpm', 'foo@1.0.0', 'node_modules', 'foo', 'index.js'), 'module.exports = 1;\n')
+    named(fx)
+    _same_size_edit_keep_mtime(os.path.join(fx.p['DEPS'], 'node_modules', '.pnpm', 'foo@1.0.0', 'node_modules', 'foo', 'index.js'), '= 1', '= 2')
+    _, got, why = resolve(fx)
+    cells.append(('R9-5: a file of the tree changed after the gate named its digest (same size, mtime kept) refuses', 'round9', 'refused', got, why))
+    fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
+    fx.p['DEPS_DIGEST'] = 'f' * 64
+    _, got, why = resolve(fx)
+    cells.append(('R9-5: a tree whose digest is not the committed one refuses', 'round9', 'refused', got, why))
+    env = {k: v for k, v in os.environ.items() if not k.startswith('PDPP_GATE_')}
+    env.update({n: os.environ[n] for n in gate._REQUIRED.values()})
+    try:
+        d = gate.official(env)['DEPS_DIGEST']
+    except gate.Refused as e:
+        d = str(e)
+    cells.append(('R9-5: the official gate carries a 64-hex digest of the deps tree', 'round9', 'carried', 'carried' if re.fullmatch(r'[0-9a-f]{64}', str(d)) and d == gate.DEPS_DIGEST else f'{d}', ''))
+    try:
+        gate.official(dict(env, PDPP_GATE_DEPS_DIGEST='f' * 64))
+        got = 'accepted'
+    except gate.Refused as e:
+        got = 'refused'
+    cells.append(('R9-5: another expected digest without the test mode is refused', 'round9', 'refused', got, ''))
+    # P2-1: a workspace folder no link points at is compared with the suite's
+    fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
+    wt(os.path.join(fx.p['DEPS'], 'packages', 'loose', 'package.json'), '{"name": "loose"}\n')
+    _, got, why = resolve(fx)
+    cells.append(('R9-5: a workspace folder that no link leads to and the suite does not have refuses', 'round9', 'refused', got, why))
+    fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
+    wt(os.path.join(fx.p['DEPS'], 'packages', 'ws', 'package.json'), WS_PACKAGE_JSON)
+    wt(os.path.join(fx.p['DEPS'], 'packages', 'ws', 'index.ts'), WS_INDEX)
+    _, got, why = resolve(fx)
+    cells.append(('R9-5: a workspace folder that no link leads to, identical to the suite\'s, is accepted', 'round9', 'valid', got, why))
+    fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
+    wt(os.path.join(fx.p['DEPS'], 'packages', 'ws', 'package.json'), WS_PACKAGE_JSON.replace('1.0.0', '1.0.1'))
+    wt(os.path.join(fx.p['DEPS'], 'packages', 'ws', 'index.ts'), WS_INDEX)
+    _, got, why = resolve(fx)
+    cells.append(('R9-5: a workspace folder that no link leads to, changed from the suite\'s, refuses', 'round9', 'refused', got, why))
+    # P1-1: node_modules above the deps tree (the early, plain refusal; the launch cannot read it either: R9-1)
+    for label, plant, want in (('a node_modules above the deps tree refuses', True, 'refused'), ('no node_modules above the deps tree is accepted', False, 'passed')):
+        holder = os.path.join(FX, 'anc')
+        rm(holder)
+        os.makedirs(os.path.join(holder, 'deps'))
+        if plant:
+            os.makedirs(os.path.join(holder, 'node_modules'))
+        try:
+            gate._no_outer_node_modules({'CACHE': os.path.join(FX, 'cell', 'CACHE'), 'DEPS': os.path.join(holder, 'deps')})
+            got, why = 'passed', ''
+        except gate.Refused as e:
+            got, why = 'refused', str(e)
+        cells.append((f'R9-2: {label}', 'round9', want, got, why))
+    # P2-2: the npm settings the tree was built with are the suite commit's
+    fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
+    wt(os.path.join(fx.p['DEPS'], '.npmrc'), 'registry=https://example.invalid/\n')
+    _, got, why = resolve(fx)
+    cells.append(('R9-6: a .npmrc in the tree that the suite commit does not have refuses', 'round9', 'refused', got, why))
+    fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
+    write_built_from(fx.p['DEPS'], npmrcBlob='a' * 40)
+    _, got, why = resolve(fx)
+    cells.append(('R9-6: a tree that says it was built with an .npmrc the suite commit does not have refuses', 'round9', 'refused', got, why))
+    fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
+    write_built_from(fx.p['DEPS'], npmrcBlob=None)
+    _, got, why = resolve(fx)
+    cells.append(('R9-6: a tree that says it was built with no .npmrc, where the suite commit has none, is accepted (an older tree has no such field)', 'round9', 'valid', got, why))
+    npmrc_repo = os.path.join(FX, 'npmrcrepo')
+    rm(npmrc_repo)
+    shutil.copytree(os.path.join(FX, 'pdpprepo'), npmrc_repo, symlinks=True)
+    assert sh('git', '-C', npmrc_repo, 'checkout', '-q', '--detach', S).returncode == 0   # the copy's HEAD may have moved on: the new commit is S plus an .npmrc
+    s2 = _new_commit(npmrc_repo, '.npmrc', 'registry=https://example.invalid/\n')
+    blob = sh('git', '-C', npmrc_repo, 'rev-parse', f'{s2}:.npmrc').stdout.strip()
+    for label, setup, want in (
+            ('a tree built with the .npmrc of its suite commit is accepted', lambda d: (wt(os.path.join(d, '.npmrc'), 'registry=https://example.invalid/\n'), write_built_from(d, suite=s2, npmrcBlob=blob)), 'accepted'),
+            ('a tree built from a suite commit that has an .npmrc, without it, refuses', lambda d: write_built_from(d, suite=s2, npmrcBlob=None), 'refused'),
+            ('a tree whose .npmrc differs from the suite commit\'s refuses', lambda d: (wt(os.path.join(d, '.npmrc'), 'registry=https://other.invalid/\n'), write_built_from(d, suite=s2, npmrcBlob=blob)), 'refused')):
+        fx = Fx(os.path.join(FX, 'cell'), kit, run, other)
+        setup(fx.p['DEPS'])
+        q = dict(fx.p, PDPP=npmrc_repo)
+        try:
+            gate.deps_digest(q, s2)
+            got, why = 'accepted', ''
+        except gate.Refused as e:
+            got, why = 'refused', str(e)
+        cells.append((f'R9-6: {label}', 'round9', want, got, why))
+    # P3-1: build-deps-tree.sh stops when git cannot give the lockfile (a git that fails on that one command), and makes no tree
+    pdpp = gate._FIXED['PDPP'][1]
+    head = sh('git', '-C', pdpp, 'rev-parse', 'HEAD').stdout.strip()
+    shim = os.path.join(FX, 'shim')
+    rm(shim)
+    real_git = shutil.which('git')
+    wt(os.path.join(shim, 'git'), f'#!/bin/bash\nfor a in "$@"; do [[ $a == *:pnpm-lock.yaml ]] && {{ echo "shim: no lockfile" >&2; exit 1; }}; done\nexec {real_git} "$@"\n')
+    os.chmod(os.path.join(shim, 'git'), 0o755)
+    dest = os.path.join(FX, 'built-never')
+    rm(dest)
+    r = sh('bash', os.path.join(HERE, 'build-deps-tree.sh'), head, dest, env=dict(os.environ, PATH=shim + os.pathsep + os.environ['PATH']))
+    got = 'stopped, no tree' if r.returncode != 0 and not os.path.exists(dest) else f'rc {r.returncode}, tree {"made" if os.path.exists(dest) else "absent"}'
+    cells.append(('R9-7: build-deps-tree.sh stops with a non-zero exit, and makes no tree, when git fails on the lockfile', 'round9', 'stopped, no tree', got, ' '.join(r.stderr.split())[-120:]))
+    # R9-1 (source audit): every node launch of the gate carries the permission flags
+    launches = []
+    for n in sorted(os.listdir(HERE)):
+        if n.endswith('.sh') and n != 'node-env.sh':
+            for i, line in enumerate(open(os.path.join(HERE, n)).read().splitlines(), 1):
+                if not line.lstrip().startswith('#') and re.search(r'\bnode\s+"\$\{NODE_PERM|\bnode\s+"[^"]*"', line) or re.search(r'\bnode\s+(--|"\$)', line) and not line.lstrip().startswith('#'):
+                    launches.append((n, i, 'NODE_PERM' in line))
+    bad = [f'{n}:{i}' for n, i, ok in launches if not ok]
+    cells.append(('R9-1: every node launch in the gate scripts carries the permission flags (source audit)', 'round9', 'all carry them',
+                  'all carry them' if launches and not bad else f'{len(launches)} launches; without: {bad}', f'{len(launches)} launches'))
+    return cells
+
+
+
 def main():
     global S
     os.makedirs(FX, exist_ok=True)
@@ -2101,6 +2422,7 @@ def main():
     cells += control_cells() + consumer_cells() + admit_run_cell() + static_rows_cells() + pagejoin_cells(kit)
     cells += round2_cells(kit, run, other) + page_cells(kit, run, other) + env_cells() + admit_gate_cells() + source_audit_cells()
     cells += anchor_cells() + carries_cells(kit) + real_heads_cell(kit, run, other)
+    cells += round9_cells(kit, run, other) + round9_probe_cells() + round9_admit_cells()
     # Dot P2: the H3/H3b/NA rows are suite outcome tests, not signing-gate inputs; they are counted apart
     suite = suite_cells()
     rm(os.path.join(FX, 'cell'))

@@ -14,6 +14,13 @@
 # Writes DEST/built-from.json (suite commit, lockfile git blob and sha256, pnpm version): gate.py puts it in its answer and checks
 # every field against the run's suite commit (one tree per suite commit), and the tree's package.json, pnpm-lock.yaml and
 # pnpm-workspace.yaml against that commit's blobs. Prints the deps digest the gate gives the tree (the whole tree, every file).
+# round 9: the install runs with an allow-listed environment (PATH only) and an empty private HOME, so the operator's own npm and
+# pnpm settings (~/.npmrc, ~/.config/pnpm/rc, npm_config_* variables) shape nothing; the one setting taken from the operator is the
+# store folder (`pnpm store path`: where pnpm keeps downloaded packages, checked by the lockfile's integrity hashes, so it changes no
+# byte of the result). The suite commit's own .npmrc, if it has one, is extracted into DEST and used; built-from.json records its
+# git blob (npmrcBlob, null when the commit has none) and gate.py compares it with the commit's. A rebuilt tree has another digest
+# than the tree it replaces (pnpm writes install.log and two state files with timestamps): the new digest is committed with the
+# new path as DEPS_DIGEST in gate.py, and the gate refuses a tree whose digest is not that one.
 set -euo pipefail
 suite=${1:?usage: build-deps-tree.sh SUITE_COMMIT DEST}; dest=${2:?usage: build-deps-tree.sh SUITE_COMMIT DEST}
 [[ $suite =~ ^[0-9a-f]{40}$ ]] || { echo "build-deps-tree: SUITE_COMMIT must be 40 hex" >&2; exit 64; }
@@ -51,22 +58,31 @@ while todo:
 print("\n".join(sorted(want - {"."})))')
 mapfile -t folders <<< "$folder_list"
 [[ -n $folder_list && ${#folders[@]} -gt 0 ]] || { echo "build-deps-tree: no workspace folders found in the lockfile" >&2; exit 67; }
+# the suite commit's npm settings file, if it has one (a blob of the commit, never the operator's)
+npmrc_blob=$(git -C "$PDPP" rev-parse --verify -q "$suite:.npmrc" || true)
+store=$(env -i PATH="$PATH" HOME="$HOME" pnpm store path) && [[ $store == /* ]] || { echo "build-deps-tree: pnpm store path gave '$store'" >&2; exit 66; }
+cache_home=${XDG_CACHE_HOME:-$HOME/.cache}   # where pnpm keeps package metadata (--offline reads it from there); like the store, a folder of downloaded data
+[[ -d $cache_home/pnpm ]] || { echo "build-deps-tree: no pnpm cache folder $cache_home/pnpm (an offline install needs the package metadata it holds)" >&2; exit 66; }
+build_home=$(mktemp -d "${TMPDIR:-/tmp}/build-deps-home.XXXXXX")
+trap 'rm -rf -- "${build_home:?}"' EXIT
 mkdir -p "$dest"
-git -C "$PDPP" archive "$suite" package.json pnpm-lock.yaml pnpm-workspace.yaml "${folders[@]}" | tar -x -C "$dest"
+extract=(package.json pnpm-lock.yaml pnpm-workspace.yaml "${folders[@]}")
+[[ -z $npmrc_blob ]] || extract+=(.npmrc)
+git -C "$PDPP" archive "$suite" "${extract[@]}" | tar -x -C "$dest"
 cd "$dest"
 # pnpm switches to the version the commit's package.json names when it runs inside the project: that must be the one that ran
-have_pnpm=$(env -i PATH="$PATH" HOME="$HOME" pnpm --version)
+have_pnpm=$(env -i PATH="$PATH" HOME="$build_home" pnpm --version)
 [[ -n $want_pnpm && $want_pnpm == "$have_pnpm" ]] || { echo "build-deps-tree: the suite commit names pnpm '$want_pnpm', pnpm here runs '$have_pnpm' (left at $dest)" >&2; exit 66; }
-env -i PATH="$PATH" HOME="$HOME" pnpm install --frozen-lockfile --offline --ignore-scripts --filter '@pdpp/conformance-suite...' > install.log 2>&1 \
+env -i PATH="$PATH" HOME="$build_home" XDG_CACHE_HOME="$cache_home" pnpm install --frozen-lockfile --offline --ignore-scripts --store-dir "$store" --filter '@pdpp/conformance-suite...' > install.log 2>&1 \
   || { echo "build-deps-tree: pnpm install failed; its output is $dest/install.log:" >&2; tail -20 install.log >&2; exit 68; }
 lock_blob=$(git -C "$PDPP" rev-parse "$suite:pnpm-lock.yaml")
-python3 -I - "$suite" "$have_pnpm" "$lock_blob" <<'PY'
+python3 -I - "$suite" "$have_pnpm" "$lock_blob" "$npmrc_blob" <<'PY'
 import hashlib, json, sys
-suite, pnpm, blob = sys.argv[1:]
+suite, pnpm, blob, npmrc = sys.argv[1:]
 with open('pnpm-lock.yaml', 'rb') as f:
     sha = hashlib.sha256(f.read()).hexdigest()
 with open('built-from.json', 'w') as f:
-    json.dump({'suite': suite, 'lockfileBlob': blob, 'lockfileSha256': sha, 'pnpm': pnpm}, f, indent=2)
+    json.dump({'suite': suite, 'lockfileBlob': blob, 'lockfileSha256': sha, 'pnpm': pnpm, 'npmrcBlob': npmrc or None}, f, indent=2)
     f.write('\n')
 PY
 # the strict gate decides: every link of the tree leads to a path inside it, every workspace folder is the suite commit's own, and
@@ -80,5 +96,5 @@ try:
     digest, tsx, built = g.deps_digest({'DEPS': dest, 'PDPP': pdpp}, suite)
 except g.Refused as e:
     print(f'REFUSED: {e}', file=sys.stderr); sys.exit(1)
-print(f'deps digest {digest}\ntsx {tsx}\nbuilt from {built}')
+print(f'deps digest {digest}\ntsx {tsx}\nbuilt from {built}\ncommit this digest with the path: gate.py DEPS_DIGEST (it refuses any other tree)')
 PY
