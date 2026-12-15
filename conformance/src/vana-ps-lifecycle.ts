@@ -58,7 +58,7 @@ import { compareSecurityEndingScreen, endingReviewThroughAccount, noticeOnAccoun
 import { closeTimedWindows, openTimedWindow, timedWindowOpen } from "./vana-timed-window.ts";
 import { affectedReader, type EndingDeps, endingSoonReader, endThroughAccount } from "./vana-account-end-on-screen.ts";
 import { eraseThroughAccount, narrowThroughAccount } from "./vana-account-owner-controls.ts";
-import { operatorSecurityEnd } from "./vana-ps-security-ending.ts";
+import { operatorSecurityEnd } from "./vana-owner-routes.ts";
 import { runProseReadings } from "./vana-ps-readings.ts";
 import { wholeStoreBackup, wholeStoreCopies } from "./vana-ps-whole-store.ts";
 import { inspectStoredCredentials, type StoredCredentialInspection } from "./vana-ps-token-storage.ts";
@@ -88,7 +88,7 @@ const REAL_CLOCK = "The disposable Personal Server runs on the product's real cl
  *   operator attaches strace to the throwaway server just before the owner's ending request and has the kernel fail
  *   the history-anchor rename of the chosen grant (EIO), and those after it. The witness is the tracer's log plus a
  *   read-only look at the order of the store's disposition rows.
- * Supplied (vana-ps-security-ending.ts): securityRevoke and ownerHistory.securityEnd, the operator's POST /pdpp/security-endings with a
+ * Supplied (vana-owner-routes.ts): securityRevoke and ownerHistory.securityEnd, the operator's POST /pdpp/security-endings with a
  *   random credential given to this throwaway server alone (never the run's own operator credential).
  * Supplied: restartFromDurableHistory, the launcher's stop and start of the disposable server on its state directory.
  * Supplied: holdLifecycleRequest, the recording proxy in front of the disposable server pauses the named request after
@@ -1417,7 +1417,7 @@ function fixtureFor(
       // A reply the owner's page relayed has no token-route exchange of the kit's to capture.
       return reply.evidence ? (reply as PdppResponse) : null;
     },
-    // The operator ends the grant for a security reason (POST /pdpp/security-endings, vana-ps-security-ending.ts).
+    // The operator ends the grant for a security reason (POST /pdpp/security-endings, vana-owner-routes.ts).
     ...(operatorToken && {
       securityRevoke: async (grantId: string, reason: string) => {
         const ended = await operatorSecurityEnd(process.baseUrl, operatorToken)(grantId, reason);

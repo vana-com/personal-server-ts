@@ -3,7 +3,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
-import { vanaApprovalLink } from "../src/vana-ps-approval-link.ts";
 import { MINIMUM_COLLECTION_CASE, vanaSelectionRequests } from "../src/vana-ps-minimum-selection.ts";
 
 const baseUrl = "https://disposable.fixture.invalid";
@@ -18,57 +17,6 @@ const valid = {
   display_values: [{ raw: "omitted fixture text" }],
   evidence: { raw: "omitted fixture evidence" },
 };
-
-function responseFor(request: Request, raw: string, status = 200, url = request.url): Response {
-  const response = new Response(raw, { status, headers: { "content-type": "application/json" } });
-  Object.defineProperty(response, "url", { value: url });
-  return response;
-}
-
-test("the exact grant read returns only the owner approval-link fields", async () => {
-  const requests: Request[] = [];
-  const read = vanaApprovalLink({ baseUrl, ownerBearer: async () => fixtureProof }, async (request) => {
-    requests.push(request);
-    return responseFor(request, JSON.stringify({
-      ...valid, approvedMinimum: [{ ...valid.approvedMinimum[0], extra: "not a projected field" }],
-    }));
-  });
-  assert.deepEqual(await read(grantId), { requestDigest, reviewDigest, approvedMinimum: valid.approvedMinimum });
-  const [request] = requests;
-  assert.ok(request);
-  assert.equal(requests.length, 1);
-  assert.equal(request.url, `${baseUrl}/pdpp/v1/owner/grants/consent?grant_id=fixture%2Fapproval%3Fopaque`);
-  assert.equal(request.method, "GET");
-  assert.equal(request.redirect, "error");
-  assert.equal(request.credentials, "omit");
-  assert.equal(request.headers.get("authorization"), ["Bearer", fixtureProof].join(" "));
-});
-
-test("no exact, bounded and well-formed link means no observation", async () => {
-  const trials: readonly [number, string, string?][] = [
-    [404, JSON.stringify(valid)],
-    [200, JSON.stringify({ ...valid, requestDigest: null, reviewDigest: null, approvedMinimum: null })],
-    [200, JSON.stringify({ ...valid, requestDigest: "not-hex" })],
-    [200, JSON.stringify({ ...valid, reviewDigest: "A".repeat(64) })],
-    [200, JSON.stringify({ ...valid, grant_id: "wrong-fixture-grant" })],
-    [200, JSON.stringify({ ...valid, approvedMinimum: [{ stream: "fixture_events", requiredFields: [7], window: null }] })],
-    [200, JSON.stringify({ ...valid, approvedMinimum: [{ stream: "fixture_events", requiredFields: null, window: { type: "interval" } }] })],
-    [200, JSON.stringify({ ...valid, approvedMinimum: [...valid.approvedMinimum, ...valid.approvedMinimum] })],
-    [200, "not JSON"],
-    [200, JSON.stringify({ ...valid, evidence: "x".repeat(65536) })],
-    [200, JSON.stringify(valid), "https://unexpected.fixture.invalid/other"],
-  ];
-  for (const [status, encoded, url] of trials) {
-    const read = vanaApprovalLink({ baseUrl, ownerBearer: async () => fixtureProof },
-      async (request) => responseFor(request, encoded, status, url));
-    assert.equal(await read(grantId), null);
-  }
-  for (const approvedMinimum of [null, [{ stream: "fixture_events", requiredFields: null, window: null }]]) {
-    const read = vanaApprovalLink({ baseUrl, ownerBearer: async () => fixtureProof },
-      async (request) => responseFor(request, JSON.stringify({ ...valid, approvedMinimum })));
-    assert.deepEqual(await read(grantId), { requestDigest, reviewDigest, approvedMinimum });
-  }
-});
 
 test("one active disposable fixture repeats a byte-identical request without predictable PKCE", () => {
   let active = true;

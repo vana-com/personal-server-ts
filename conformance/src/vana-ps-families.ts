@@ -85,7 +85,7 @@ import { vanaRenderHooks } from "./vana-ps-render.ts";
 
 import { hasDisposableCompletenessStore, vanaStoreCompleteness } from "./vana-ps-store-completeness.ts";
 import { disposableAt } from "./vana-ps-operator-log.ts";
-import { vanaApprovalLink } from "./vana-ps-approval-link.ts";
+import { approvalLinkOf } from "./vana-owner-routes.ts";
 import { vanaSelectionRequests } from "./vana-ps-minimum-selection.ts";
 import { publishedDeclaration } from "./vana-ps-published-declarations.ts";
 
@@ -2634,8 +2634,7 @@ export function vanaSelectionFixture(
     return minimumCase && isCurrent() && stateDir !== undefined && hasDisposableCompletenessStore(stateDir);
   };
   const makeSelection = vanaSelectionRequests(mayRepeat);
-  const approvalLink = vanaApprovalLink({ baseUrl: config.baseUrl, ownerBearer: () => ownerBearer(config, http, FIXTURE.source) },
-    (request) => http(request));
+  const approvalLink = approvalLinkOf(config.baseUrl, () => ownerBearer(config, http, FIXTURE.source));
 
   return async () => {
     const instanceId = instance();
