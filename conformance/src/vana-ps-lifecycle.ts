@@ -64,7 +64,6 @@ import { wholeStoreBackup, wholeStoreCopies } from "./vana-ps-whole-store.ts";
 import { inspectStoredCredentials, type StoredCredentialInspection } from "./vana-ps-token-storage.ts";
 import { accountGrant } from "./vana-account-grant.ts";
 import { frontServerWithAccount, inAccountEntry, ownerPageFor } from "./vana-account-routes.ts";
-import { refuseKitOwnerSession } from "./vana-account-routes.ts";
 
 const MISSING_BOOT = "A separate, launcher-built Personal Server with its own state and IPC. This launch did not supply the disposable boot.";
 const REAL_CLOCK = "The disposable Personal Server runs on the product's real clock; the kit does not move it.";
@@ -1109,7 +1108,6 @@ function fixtureFor(
           retention: { maxDuration: `P${options.retentionDays}D`, onExpiry: "delete" },
         }),
       });
-      const answeredAt = Date.now();
       if (!issued) return null;
 
       const token = object(issued.tokenResponseBody);

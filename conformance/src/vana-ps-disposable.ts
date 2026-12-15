@@ -16,7 +16,7 @@
 
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { appendFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DECLARATION_SELECTION_FIXTURE as SEEDS, requestCore, SELECTION_FIXTURE as FIXTURE, stop } from "@pdpp/conformance-suite";

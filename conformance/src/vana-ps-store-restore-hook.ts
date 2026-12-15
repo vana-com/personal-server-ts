@@ -24,14 +24,6 @@ import { copyOrClear, DATABASE_FILES } from "./vana-ltr20.ts";
 import { accountGrant } from "./vana-account-grant.ts";
 import { inAccountEntry, ownerPageFor } from "./vana-account-routes.ts";
 
-/**
- * No longer gates anything here. Kept only because src/vana-personal-server.ts (a file this lane may not edit)
- * still imports it; patches/K0a.patch removes that use, after which this export can go.
- */
-export function testHooksEnabled(env: NodeJS.ProcessEnv): boolean {
-  return env.VANA_TEST_HOOKS === "1";
-}
-
 const STORE_FILE = "pdpp-auth.db";
 
 /** The copy sits next to the data directory, never inside it. */
