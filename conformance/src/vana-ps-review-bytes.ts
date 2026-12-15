@@ -53,31 +53,46 @@ export function keepProductExchange(
 }
 
 /**
- * The review the page fetched, for the model. The browser can drop a reply body once the page has moved on ("No data found for
- * resource"). The review is a read the product answers the same way twice, so the same request is made again, with the owner's
- * session, and that answer is kept.
+ * The review the page fetched, for the model: the bytes read in the route handler, which are the ones the exchange log holds. A
+ * review the handler did not read is the page's own read of the response; no second request is made for it, so the model never
+ * uses a review the log does not hold.
  */
-export function followReview(
-  response: PageResponse,
-  context: { request: { get(url: string): Promise<{ json(): Promise<unknown> }> } },
-  _bodies: CapturedBodies,
-  keepReview: (body: unknown) => void,
-): Promise<void> {
-  return response.json().then(keepReview, () =>
-    context.request.get(response.url()).then(
-      (again) => again.json().then(keepReview, () => undefined),
-      () => undefined,
-    ),
-  );
+export function followReview(response: PageResponse, bodies: CapturedBodies, keepReview: (body: unknown) => void): Promise<void> {
+  const sent = response.request();
+  const captured = bodies.get(sent);
+  if (captured !== undefined) {
+    try {
+      keepReview(JSON.parse(captured));
+    } catch {
+      // Not JSON: nothing for the model, and the log still holds what the browser received.
+    }
+    return Promise.resolve();
+  }
+  return response.json().then(keepReview, () => undefined);
 }
 
-/** The route the browser's request to a context's routes goes through: what the handler may do with it. */
+/** The route the browser's request for the review goes through: what the handler may do with it. */
 export interface PageRoute {
   continue(): Promise<void>;
-  request(): PageRequest & { url(): string };
+  fetch(options?: { maxRedirects?: number }): Promise<{ text(): Promise<string> }>;
+  fulfill(options: { body: string; response: unknown }): Promise<void>;
+  request(): PageRequest;
 }
 
-/** The owner page's request for its review passes on to the product unchanged. */
-export async function handleReviewRoute(route: PageRoute, _bodies: CapturedBodies): Promise<void> {
-  return route.continue();
+/**
+ * The owner page's request for its review is made here and its answer is read once, in full, before the browser has it. The same
+ * bytes go to the page unchanged, to the exchange log and to the review model, so none of them depends on a second read of the
+ * response. When the request cannot be made here, it passes on to the product unchanged.
+ */
+export async function handleReviewRoute(route: PageRoute, bodies: CapturedBodies): Promise<void> {
+  let fetched: Awaited<ReturnType<PageRoute["fetch"]>>;
+  let body: string;
+  try {
+    fetched = await route.fetch({ maxRedirects: 0 });
+    body = await fetched.text();
+  } catch {
+    return route.continue();
+  }
+  bodies.set(route.request(), body);
+  return route.fulfill({ body, response: fetched });
 }

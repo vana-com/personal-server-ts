@@ -39,25 +39,23 @@ const recorder = () => {
  * fetched and fulfilled it. The recorder's own copy of the response (`text`) is lost, as under load; the page's `json` works only
  * when the handler fulfilled the response.
  */
-async function browserLoads(wire: string, bodies: CapturedBodies, keepExchange: never, read: unknown[], fetched: { again: number }) {
+async function browserLoads(wire: string, bodies: CapturedBodies, keepExchange: never, read: unknown[], _fetched: { again: number }) {
   const sent = request();
   let fulfilled: string | undefined;
   const route = {
-    request: () => ({ ...sent, url: () => URL_OF }),
+    request: () => sent,
     continue: async () => undefined,
-    fetch: async () => ({ text: async () => wire, status: () => 200, headers: () => ({ "content-type": "application/json" }) }),
+    fetch: async (_options?: unknown) => ({ text: async () => wire, status: () => 200, headers: () => ({ "content-type": "application/json" }) }),
     fulfill: async (options: { body: string }) => void (fulfilled = options.body),
   };
   // The handler is given the request the response will carry.
-  route.request = () => Object.assign(sent, { url: () => URL_OF });
   await handleReviewRoute(route as never, bodies);
   const response: PageResponse = {
     ...lostBody(sent),
     json: () => (fulfilled === undefined ? Promise.reject(new Error("No data found for resource")) : Promise.resolve(JSON.parse(fulfilled))),
   };
-  const context = { request: { get: async () => ((fetched.again += 1), { json: async () => JSON.parse(wire) }) } };
   await keepProductExchange(response, bodies, keepExchange, new KeptByRequest());
-  await followReview(response, context, bodies, (body) => read.push(body));
+  await followReview(response, bodies, (body) => read.push(body));
 }
 
 describe("the review the model used is in the exchange log", () => {
@@ -65,13 +63,11 @@ describe("the review the model used is in the exchange log", () => {
     const bodies: CapturedBodies = new WeakMap();
     const { log, keepExchange } = recorder();
     const read: unknown[] = [];
-    const fetched = { again: 0 };
     const wire = reviewWith("rev-1");
-    await browserLoads(wire, bodies, keepExchange, read, fetched);
+    await browserLoads(wire, bodies, keepExchange, read, { again: 0 });
     assert.deepEqual(read, [JSON.parse(wire)], "the model gets the review");
     assert.equal(log.length, 1);
     assert.equal(log[0]?.body, wire, "the log holds the bytes the browser received");
-    assert.equal(fetched.again, 0, "no second fetch the log does not hold");
   });
 
   it("two reviews with two declaration revisions stay two exchanges, in order", async () => {
@@ -81,5 +77,36 @@ describe("the review the model used is in the exchange log", () => {
     for (const revision of ["rev-1", "rev-2"]) await browserLoads(reviewWith(revision), bodies, keepExchange, read, { again: 0 });
     assert.deepEqual(log.map((exchange) => JSON.parse(String(exchange.body)).data.source_declaration_version), ["rev-1", "rev-2"]);
     assert.equal(read.length, 2);
+  });
+
+  it("the page is given exactly the bytes the log holds, and a request that cannot be made in the route passes on unrecorded", async () => {
+    const wire = reviewWith("rev-1");
+    const sent = request();
+    const bodies: CapturedBodies = new WeakMap();
+    const given: string[] = [];
+    let continued = 0;
+    const route = (fails: boolean) => ({
+      request: () => sent,
+      continue: async () => void (continued += 1),
+      fetch: async (_options?: unknown) => {
+        if (fails) throw new Error("connection reset");
+        return { text: async () => wire };
+      },
+      fulfill: async (options: { body: string }) => void given.push(options.body),
+    });
+    await handleReviewRoute(route(false) as never, bodies);
+    assert.deepEqual(given, [wire]);
+    assert.equal(bodies.get(sent), wire);
+    const other = request();
+    const failing = { ...route(true), request: () => other };
+    await handleReviewRoute(failing as never, bodies);
+    assert.equal(continued, 1);
+    assert.equal(bodies.has(other), false, "nothing is recorded that the browser did not receive");
+    // With no bytes read here, the model uses the page's own read of the response and makes no second request of its own.
+    const read: unknown[] = [];
+    await followReview({ ...lostBody(other), json: () => Promise.resolve({ ok: true }) }, bodies, (body) => void read.push(body));
+    assert.deepEqual([...read], [{ ok: true }]);
+    await followReview(lostBody(other), bodies, (body) => void read.push(body));
+    assert.equal(read.length, 1, "a review the page could not read and the log does not hold is not used");
   });
 });

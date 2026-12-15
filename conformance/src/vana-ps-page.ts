@@ -21,7 +21,7 @@ import { createHash, randomBytes } from "node:crypto";
 import type { AuthorizationOwnerChoice, EnvelopeConsentFixture } from "@pdpp/conformance-suite";
 import { bindExchangeRecorder, CaseStop, type KeptExchange, recordProductExchange, stop } from "@pdpp/conformance-suite";
 import { isProductRoute, KeptByRequest, recordedOwnerDecision } from "./vana-ps-page-exchanges.ts";
-import { followReview, handleReviewRoute, keepProductExchange, REVIEW_PATH } from "./vana-ps-review-bytes.ts";
+import { followReview, handleReviewRoute, keepProductExchange, type PageRoute, REVIEW_PATH } from "./vana-ps-review-bytes.ts";
 import { serverKey } from "./vana-timed-window.ts";
 import { envelopeKeyStillArrives, type PageObservation } from "./vana-ps-page-read.ts";
 import { completedApprovalGrant } from "./vana-ps-approved-grant.ts";
@@ -1418,7 +1418,7 @@ export class OwnerPage {
           completionBodies.set(sent, body);
           return route.fulfill({ body, response: fetched });
         }
-        if (sent.method() === "GET" && REVIEW_PATH.test(new URL(url).pathname)) return handleReviewRoute(route, completionBodies);
+        if (sent.method() === "GET" && REVIEW_PATH.test(new URL(url).pathname)) return handleReviewRoute(route as unknown as PageRoute, completionBodies);
         return route.continue();
       }
       if (bare(url) === bare(redirectUri)) {
@@ -1655,7 +1655,7 @@ export class OwnerPage {
           seenReviews.push(envelope);
           reviewsRead += 1;
         };
-        void followReview(response, context, completionBodies, keepReview);
+        void followReview(response, completionBodies, keepReview);
       }
       // The page asks the Personal Server for the owner's token for the named source before it opens the session: a refusal there is
       // the server's refusal to open the session for that request (a source it does not serve), the same answer as a refused authorize.
