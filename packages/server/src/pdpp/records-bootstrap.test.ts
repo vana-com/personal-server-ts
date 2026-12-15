@@ -246,36 +246,33 @@ describe("createPdppRecordsDeps: instancesForSubject", () => {
       };
     }
 
-    it("serves the granted projection when the republish removes a granted field (v0.1 grant)", () => {
-      const t = setup();
-      const ctx = t.contextFor("0.1.0");
-      expect(t.scopeFor(ctx).fields).toEqual(["id", "name"]);
+    it.each(["0.1.0", "0.2.0"] as const)(
+      "refuses a %s grant naming a field the republish removed, rather than re-projecting",
+      (version) => {
+        const t = setup();
+        const ctx = t.contextFor(version);
+        expect(t.scopeFor(ctx).fields).toEqual(["id", "name"]);
 
-      t.republish(withoutName);
+        t.republish(withoutName);
 
-      // The owner follows the current declaration (spec-core §5)...
-      expect(
-        t.deps.declarations.forInstance(
-          `spotify:${SERVER_OWNER}`,
-          "top_artists",
-        )?.declaredFields,
-      ).toEqual(["id"]);
-      // ...the client keeps exactly the grant: neither widened nor re-projected.
-      expect(t.scopeFor(ctx).fields).toEqual(["id", "name"]);
-      expect(t.scopeFor(ctx, ["name"]).fields).toEqual(["name", "id"]);
-    });
-
-    it("refuses a v0.2 grant naming a field the republish removed, rather than re-projecting", () => {
-      const t = setup();
-      const ctx = t.contextFor("0.2.0");
-      expect(t.scopeFor(ctx).fields).toEqual(["id", "name"]);
-
-      t.republish(withoutName);
-
-      expect(() => t.scopeFor(ctx)).toThrowError(
-        expect.objectContaining({ code: "disclosure_unavailable" }),
-      );
-    });
+        // The owner follows the current declaration (spec-core §5)...
+        expect(
+          t.deps.declarations.forInstance(
+            `spotify:${SERVER_OWNER}`,
+            "top_artists",
+          )?.declaredFields,
+        ).toEqual(["id"]);
+        // ...and a client grant naming the removed field is refused, whatever
+        // its type: Core 288 has no version limit, and spec-core §5 lets current
+        // serving metadata reject. The grant is neither widened nor re-projected.
+        expect(() => t.scopeFor(ctx)).toThrowError(
+          expect.objectContaining({ code: "disclosure_unavailable" }),
+        );
+        expect(() => t.scopeFor(ctx, ["name"])).toThrowError(
+          expect.objectContaining({ code: "disclosure_unavailable" }),
+        );
+      },
+    );
 
     it.each(["0.1.0", "0.2.0"] as const)(
       "does not let a %s grant read a field the republish adds",

@@ -188,7 +188,7 @@ export function resolveReadScope(
     requiredFloor = frozen;
   }
 
-  // v0.2 only: can this RS actually serve the projection the grant approved?
+  // Every grant: can this RS actually serve the projection the grant approved?
   //
   // The retained declaration is the RS's only authority for what a record of
   // this stream means. A granted member the declaration does not declare has
@@ -202,11 +202,15 @@ export function resolveReadScope(
   // well-formed and this RS cannot serve it, so the answer is to reauthorize
   // against the current declaration, not to treat the grant as corrupt.
   //
+  // Core 288 binds the RS whatever grant type the client holds; a plain
+  // v0.1.0 grant that names a member the declaration no longer declares is as
+  // unservable as a v0.2 one.
+  //
   // Checked here rather than at each endpoint because all three client read
   // surfaces (list, single record, stream metadata) resolve through this
   // function, and a refusal one of them forgot would be a surface that
   // discloses what the other two refuse.
-  if (grantIsV02(context.grant) && declaration.declaredFields) {
+  if (declaration.declaredFields) {
     const declared = new Set(declaration.declaredFields);
     const undeclared = streamGrant.fields.filter((f) => !declared.has(f));
     if (undeclared.length > 0) {
