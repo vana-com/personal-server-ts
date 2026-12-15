@@ -39,13 +39,12 @@ conformance/test.sh --tsc
 
 ## Measure one group
 
-`conformance/measure.sh` runs one group of cases (or `--full`) against a scratch copy of this checkout and says which
-outcomes moved. It builds the server from the scratch copy's HEAD (`PDPP_VANA_REF=self`), not from the pin in
-`suite.env`, so the lifecycle tests that need this branch's test clock can run.
+`conformance/v3/measure.sh` runs one group of tests (or `--full`), in K product instances at once with `--instances K`, against a
+scratch copy of this checkout, through the suite's `run` command; the result folder holds `measure.json` (which outcomes moved).
+`conformance/measure.sh` and `measure-par.sh` call it.
 
 ```sh
-conformance/measure.sh --out DIR (--group FILE | --full) [--suite-ref REF] [--suite-patch FILE] \
-  [--kit-ref REF] [--kit-patch FILE] [--before DIR]
+conformance/v3/measure.sh --out DIR (--group FILE | --full) [--instances K] [--before DIR] [--kit-ref REF] [--suite DIR]
 ```
 
 `FILE` lists case ids (`legacy:<caseId>`, `family:<caseId>`), comma or line separated. The suite and the kit run in

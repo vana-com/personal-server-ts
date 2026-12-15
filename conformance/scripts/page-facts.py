@@ -4,7 +4,7 @@
 usage: page-facts.py <run-name> <joined page.json (public)> <headline.json of that page> <outdir> --shards-glob PREFIX
          [--signed DIR] [--second FILE] [--admit-out FILE] [--account-reading FILE] [--account-repo DIR]
          [--kit-repo DIR] [--repeat-headlines GLOB]
-         --shards-glob PREFIX     the shard dirs are PREFIX-s0 ... PREFIX-sN (each holds run/subject-pins.json and measure.json)
+         --shards-glob PREFIX     the shard dirs are PREFIX-s0 ... PREFIX-sN (each is a `pdpp-conformance run` result folder with run.json and measure.json, or an older shard with run/subject-pins.json)
          --signed DIR             the signed folder (statements.json, declarations.json, ...); without it the page is unsigned
          --second FILE            results measured in a second configuration (default: conformance/second-configurations.json)
          --admit-out FILE         the admissions script's output for the counted run (per-role eligibility and blockers)
@@ -62,15 +62,29 @@ if not shards:
 def fail(msg):
     sys.exit('page-facts: ' + msg)
 
+# ---- where a shard keeps what this reads. A shard is the result folder of one `pdpp-conformance run` (run.json, measure.json,
+# pages/), or an older measure.sh shard (run/subject-pins.json, measure.json, run/pages/). Both are read.
+def pages_dir(d):
+    for sub in ('/pages', '/executor/pages', '/run/pages'):
+        if os.path.isdir(d + sub): return d + sub
+    return d + '/pages'
+def shard_facts(d):
+    """(personal server commit, account commit, dirty flags, (suite ref, kit head, suite patch, kit patch), start time) of a shard."""
+    m = json.load(open(d + '/measure.json'))
+    if os.path.exists(d + '/run/subject-pins.json'):
+        p = json.load(open(d + '/run/subject-pins.json'))['components']
+        return ((p['personalServer']['commit'], p['account']['commit']), (p['personalServer']['dirty'], p['account']['dirty']),
+                (m['suite']['ref'], m['kit']['head'], m['suite'].get('patchSha256'), m['kit'].get('patchSha256')), m['startedAt'])
+    pins = ((m.get('subject') or {}).get('pins')) or {}
+    # The run command checked the product's files against these pins before it started; it records only the suite tree's state.
+    return ((pins['product'], (pins.get('components') or {})['account']), (bool((m.get('suite') or {}).get('dirty')), False),
+            ((m['suite']['revision'], pins['product'], None, None)), m['startedAt'])
+
 # ---- the commits the run measured (each shard computes its own pins from the trees it executed)
 pins = set(); dirty = set(); measure = set(); started = []
 for d in shards:
-    p = json.load(open(d + '/run/subject-pins.json'))['components']
-    pins.add((p['personalServer']['commit'], p['account']['commit']))
-    dirty.add((p['personalServer']['dirty'], p['account']['dirty']))
-    m = json.load(open(d + '/measure.json'))
-    measure.add((m['suite']['ref'], m['kit']['head'], m['suite'].get('patchSha256'), m['kit'].get('patchSha256')))
-    started.append(m['startedAt'])
+    (pins_, dirty_, measure_, start_) = shard_facts(d)
+    pins.add(pins_); dirty.add(dirty_); measure.add(measure_); started.append(start_)
 if len(pins) != 1: fail('shards measured different commits: %s' % sorted(pins))
 if dirty != {(False, False)}: fail('a measured tree was dirty: %s' % sorted(dirty))
 if len(measure) != 1: fail('shards ran different suite or kit commits')
@@ -83,7 +97,7 @@ for x in (ps_commit, account_commit, suite_ref, kit_head):
 # ---- the owner route
 sent = blocked = 0; ledgers = 0; approve = deny = other = 0
 for d in shards:
-    lf = d + '/run/pages/kit-opened-sessions.jsonl'
+    lf = pages_dir(d) + '/kit-opened-sessions.jsonl'
     if os.path.exists(lf):
         ledgers += 1
         for line in open(lf):
@@ -91,7 +105,7 @@ for d in shards:
                 e = json.loads(line)
                 if e.get('blocked'): blocked += 1
                 else: sent += 1
-    for f in glob.glob(d + '/run/pages/**/*.decision-*.json', recursive=True):
+    for f in glob.glob(pages_dir(d) + '/**/*.decision-*.json', recursive=True):
         j = json.load(open(f))
         url = (j.get('request') or {}).get('url', '')
         # Account's consent route, and its recovery route (the owner's page that restores a grant's lifecycle credential)
@@ -248,9 +262,9 @@ def commits_of(name):
     if not ds_: return None
     for d in ds_:
         try:
-            p_ = json.load(open(d + '/run/subject-pins.json'))['components']; m_ = json.load(open(d + '/measure.json'))
+            (pp_, _dirty, mm_, _start) = shard_facts(d)
         except (OSError, ValueError, KeyError): return None
-        ps_.add((p_['personalServer']['commit'], p_['account']['commit'])); ms_.add((m_['suite']['ref'], m_['kit']['head'], m_['suite'].get('patchSha256'), m_['kit'].get('patchSha256')))
+        ps_.add(pp_); ms_.add(mm_)
     if len(ps_) != 1 or len(ms_) != 1: return None
     (ps2, ac2), (su2, ki2, sp2, kp2) = next(iter(ps_)), next(iter(ms_))
     return None if (sp2 or kp2) else {'personalServer': ps2, 'account': ac2, 'suite': su2, 'kit': ki2}
