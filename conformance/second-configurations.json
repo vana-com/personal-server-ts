@@ -1,0 +1,36 @@
+[
+  {
+    "feature": "owner expansion",
+    "description": "owner expansion switched on, on two test streams that declare it (no source Vana ships declares it, so the shipped product has it off). A pass shows the product expands a declared relation correctly; it does not show that any shipped source offers expansion.",
+    "requirementIds": [
+      "8.L2243a",
+      "8.L2243b",
+      "8.L2243c",
+      "8.L2259b",
+      "8.L2259c"
+    ],
+    "kitCommit": "fe2895226f58e7eb96f02d63f5a0ee45a2516acc"
+  },
+  {
+    "feature": "grant lifetime",
+    "description": "an app that is given a grant lifetime: a test app registered in the server's own configuration with one, or a throwaway server started with one (a few seconds to a year). Vana as shipped registers no apps, and an app identified by a client document gets no grant lifetime, so a real Vana app's grants carry no expiry. A pass shows the product ends a grant correctly at its configured lifetime; it does not show that any real app gets one.",
+    "requirementIds": [
+      "6.16-13",
+      "6.16-21",
+      "7.8-1",
+      "8.L2000a",
+      "AS-44c",
+      "AS-42c",
+      "P6-3"
+    ],
+    "kitCommit": "062f6094c75a81f98cee3ee6b1eb88650f483b93"
+  },
+  {
+    "feature": "short access-token lifetime",
+    "description": "a throwaway server started with an access token that lasts two minutes (and a grant lifetime, as above) so the case can wait for the token to end. The product's default access-token lifetime is one hour. A pass shows the product closes the read window at the token's expiry; it does not show that the shipped lifetime does.",
+    "requirementIds": [
+      "7.8-3"
+    ],
+    "kitCommit": "cd790334abbe23bab8c87d698fb0d54e93d6b20f"
+  }
+]

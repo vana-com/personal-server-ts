@@ -1,0 +1,134 @@
+name: Conformance full run (unsigned)
+
+# One unsharded `conformance/run.sh` against the pins in conformance/suite.env, on a hosted runner. It signs nothing and
+# is never started by a pull request: by hand, or weekly. The report goes up as an artifact for a person to read and
+# compare with the published result (conformance/MAINTAINING.md).
+#
+# It needs ONE repository secret, UNITY_SURFACES_READ_TOKEN: a token that can read vana-com/unity-surfaces (Contents,
+# read-only, that repository only). Vana Account is fetched from that private repository. Without the secret the run
+# does not happen, and the workflow says so: a manual start fails, the weekly run ends with a notice and no result.
+#
+# This repository is public, so workflow logs are public. run.sh's output goes to a file, never to the log (Account's
+# build and error output would show private source). Only the report files are uploaded, not the evidence pack or the
+# page screenshots. The Account checkout is never cached.
+on:
+  workflow_dispatch:
+    inputs:
+      show_log_tail:
+        description: "Print the last 40 lines of run.sh's output in this public log (may show Account's private output)"
+        type: boolean
+        default: false
+  schedule:
+    - cron: "23 5 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: conformance-full-run
+  cancel-in-progress: false
+
+jobs:
+  secret:
+    name: Check the secret
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      present: ${{ steps.check.outputs.present }}
+    steps:
+      - id: check
+        env:
+          TOKEN: ${{ secrets.UNITY_SURFACES_READ_TOKEN }}
+        run: |
+          if [ -n "$TOKEN" ]; then echo "present=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          echo "present=false" >> "$GITHUB_OUTPUT"
+          msg="NOT RUN. The repository secret UNITY_SURFACES_READ_TOKEN (read-only on vana-com/unity-surfaces) is missing, so Vana Account cannot be fetched and no conformance result was produced."
+          echo "::warning title=No conformance run happened::$msg"
+          echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+          # A person who started it by hand must see a failure; the weekly run only says so.
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then exit 1; fi
+
+  full-run:
+    name: Full run
+    needs: secret
+    if: needs.secret.outputs.present == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 345
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # run.sh builds the pinned Personal Server commit from this clone's objects.
+          fetch-depth: 0
+          persist-credentials: false
+      # Vana Account needs Node 24; the suite asks for 24.15 or later.
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Let git read Vana Account's repository
+        env:
+          TOKEN: ${{ secrets.UNITY_SURFACES_READ_TOKEN }}
+        run: |
+          header=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+          echo "::add-mask::$header"
+          git config --global "http.https://github.com/vana-com/unity-surfaces.git.extraheader" "AUTHORIZATION: basic $header"
+      - name: Install what the target needs on the runner
+        run: |
+          sudo apt-get update -qq
+          # The clock-process cases preload libfaketime (conformance/src/vana-ps-clock-process.ts).
+          sudo apt-get install -y -qq faketime
+          # The browser libraries headless Chromium needs; the target downloads the browser itself.
+          npx --yes playwright install-deps chromium
+          docker --version
+          df -h / | tail -1
+      - name: Run the assessment
+        id: run
+        env:
+          SHOW_TAIL: ${{ inputs.show_log_tail }}
+        run: |
+          out="$RUNNER_TEMP/conformance-report"
+          mkdir -p "$out"
+          set +e
+          conformance/run.sh --out "$out" > "$RUNNER_TEMP/run.log" 2>&1
+          rc=$?
+          set -e
+          echo "rc=$rc" >> "$GITHUB_OUTPUT"
+          echo "out=$out" >> "$GITHUB_OUTPUT"
+          # Only run.sh's own closing line goes to the log: it names the three commits measured and carries no credential.
+          grep -E '^Suite [0-9a-f]{40}; Personal Server [0-9a-f]{40}; Account [0-9a-f]{40};' "$RUNNER_TEMP/run.log" | tail -n 1 | tee -a "$GITHUB_STEP_SUMMARY" || true
+          if [ "$SHOW_TAIL" = true ]; then tail -n 40 "$RUNNER_TEMP/run.log"; fi
+          {
+            echo
+            case "$rc" in
+              0) echo "Exit 0: every selected case reached a verdict and none failed." ;;
+              1) echo "Exit 1: the suite reports at least one failure. This is a measurement, not a setup problem." ;;
+              2) echo "Exit 2: incomplete evidence." ;;
+              *) echo "Exit $rc: the run did not complete (64 usage, 70 setup). There is no result." ;;
+            esac
+            echo
+            echo "Nothing was signed. Compare this report with the published result by the steps in conformance/MAINTAINING.md."
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ -f "$out/assessment.json" ]; then
+            node -e '
+              const a = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+              console.log("\nSelected records by outcome: `" + JSON.stringify(a.counts && a.counts.selected) + "`");
+            ' "$out/assessment.json" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: conformance-report-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/conformance-report/report.json
+            ${{ runner.temp }}/conformance-report/report.md
+            ${{ runner.temp }}/conformance-report/assessment.json
+            ${{ runner.temp }}/conformance-report/assessment.md
+            ${{ runner.temp }}/conformance-report/provenance.json
+            ${{ runner.temp }}/conformance-report/subject-pins.json
+          if-no-files-found: warn
+          retention-days: 90
+      - name: Fail unless the run was a complete pass
+        if: always()
+        env:
+          RC: ${{ steps.run.outputs.rc }}
+        run: |
+          [ "${RC:-}" = 0 ] || { echo "::error title=Conformance run::run.sh exited ${RC:-without a result}; see the job summary and the artifact"; exit 1; }
