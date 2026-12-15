@@ -21,6 +21,7 @@ import { createHash, randomBytes } from "node:crypto";
 import type { AuthorizationOwnerChoice, EnvelopeConsentFixture } from "@pdpp/conformance-suite";
 import { bindExchangeRecorder, CaseStop, type KeptExchange, recordProductExchange, stop } from "@pdpp/conformance-suite";
 import { isProductRoute, KeptByRequest, recordedOwnerDecision } from "./vana-ps-page-exchanges.ts";
+import { followReview, keepProductExchange } from "./vana-ps-review-bytes.ts";
 import { serverKey } from "./vana-timed-window.ts";
 import { envelopeKeyStillArrives, type PageObservation } from "./vana-ps-page-read.ts";
 import { completedApprovalGrant } from "./vana-ps-approved-grant.ts";
@@ -1574,23 +1575,7 @@ export class OwnerPage {
       // Only the routes the owner's decision goes through, not the page's scripts and styles.
       // The page itself is opened by the name Account's dev server uses for itself, which is not the name in the config.
       if (isProductRoute(response.url(), [psOrigin, accountOrigin, pageOrigin])) {
-        const sent = response.request();
-        const exchange = {
-          method: sent.method(),
-          url: response.url(),
-          requestHeaderNames: Object.keys(sent.headers()),
-          requestHeaders: sent.headers(),
-          ...(sent.postData?.() != null && { requestBody: sent.postData?.() as string }),
-          status: response.status(),
-          headers: response.headers(),
-        };
-        // A redirect has no body to read; the exchange is still kept.
-        keeping.push(
-          (completionBodies.has(sent) ? Promise.resolve(completionBodies.get(sent) as string) : response.text()).then(
-            (body) => keptFor.keep(sent, keepExchange({ ...exchange, body })),
-            () => keptFor.keep(sent, keepExchange(exchange))
-          )
-        );
+        keeping.push(keepProductExchange(response, completionBodies, keepExchange, keptFor));
       }
       if (response.request().method() === "POST" && /^\/api\/pdpp-(?:consent|recovery)\/[^/]+\/(?:approve|deny)$/u.test(url.pathname)) {
         const reading = response.text().then((body) => {
@@ -1669,14 +1654,7 @@ export class OwnerPage {
           seenReviews.push(envelope);
           reviewsRead += 1;
         };
-        // The browser can drop a reply body once the page has moved on ("No data found for resource"). The review is a read the
-        // product answers the same way twice, so the same request is made again, with the owner's session, and that answer is kept.
-        void response.json().then(keepReview, () =>
-          context.request.get(response.url()).then(
-            (again) => again.json().then(keepReview, () => undefined),
-            () => undefined
-          )
-        );
+        void followReview(response, context, completionBodies, keepReview);
       }
       // The page asks the Personal Server for the owner's token for the named source before it opens the session: a refusal there is
       // the server's refusal to open the session for that request (a source it does not serve), the same answer as a refused authorize.
