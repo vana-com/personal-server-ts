@@ -985,11 +985,6 @@
     "comment": "Owner action, disclosure and stored instruction readback on the target"
   },
   {
-    "test": "family:P7-1/security-ending-preserves-owner-choice",
-    "expected-result": "not-run",
-    "comment": "Owner action, disclosure and stored instruction readback on the target"
-  },
-  {
     "test": "family:P9-1/decommission-distinguishes-disposition-progress",
     "expected-result": "not-run",
     "comment": "Owner action, disclosure and stored instruction readback on the target"
@@ -2008,11 +2003,6 @@
     "test": "legacy:AS-46/P3-narrowing-erases-old-grant-and-binds-new-fields",
     "expected-result": "not-run",
     "comment": "No normal owner narrowing flow or independently selected field fixture."
-  },
-  {
-    "test": "legacy:AS-46/P7-security-revocation-offers-later-disposition",
-    "expected-result": "not-run",
-    "comment": "No security revocation and owner display probes."
   },
   {
     "test": "legacy:AS-46/P9-decommission-distinguishes-four-disposition-stages",
