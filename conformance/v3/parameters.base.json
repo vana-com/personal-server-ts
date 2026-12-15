@@ -102,7 +102,7 @@
   "routes": {
     "declarationSubmit": {
       "method": "POST",
-      "url": "{as}/pdpp/declarations",
+      "url": "{rs}/pdpp/declarations",
       "as": "operator",
       "body": "{declaration}"
     },
