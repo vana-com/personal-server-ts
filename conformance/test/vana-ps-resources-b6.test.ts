@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { vanaResourceIntrospection } from "../src/vana-ps-resources-b6.ts";
+import { digestOf } from "../src/vana-ps-token-storage.ts";
 import { stoppedWith } from "./stops.ts";
 
 /** A server whose revocation answers 200 and whose introspection answers come from `introspect`, in order. */
@@ -107,7 +108,7 @@ async function throwaway() {
       reader.close();
     }
   };
-  return { observe, log, read };
+  return { observe, log, read, dir };
 }
 
 const activeClient = { status: 200, body: { active: true, pdpp_token_kind: "client", grant_id: "g1" } };
@@ -196,10 +197,22 @@ test("a stored change stops with the member named when the server is not a throw
   const { observe, log } = await throwaway();
   await assert.rejects(
     async () =>
-      await vanaResourceIntrospection("http://ps.test", "client", server([{ status: 200, body: { active: true, pdpp_token_kind: "owner" } }]).http, owner, observe).answer("t", "kind-case"),
+      await vanaResourceIntrospection("http://ps.test", "client", server([{ status: 200, body: { active: false } }]).http, owner, observe).answer("t", "kind-case"),
     stoppedWith("control:resources.introspection.answer.kind-case")
   );
   assert.deepEqual(log, []);
+});
+
+test("kind-case on an owner bearer rewrites only the stored token with that bearer's digest and reads it back", async () => {
+  const { observe, log, read, dir } = await throwaway();
+  const db = new DatabaseSync(join(dir, "pdpp-auth.db"));
+  db.prepare("INSERT INTO pdpp_access_tokens VALUES (?, NULL, 'owner')").run(digestOf("t"));
+  db.close();
+  const reply = { status: 200, body: { active: true, pdpp_token_kind: "owner" } };
+  await vanaResourceIntrospection("http://ps.test", "client", server([reply]).http, owner, observe).answer("t", "kind-case");
+  assert.deepEqual(log, ["stop", "start"]);
+  assert.deepEqual(read("SELECT token_hash, token_kind FROM pdpp_access_tokens WHERE grant_id IS NULL"), [{ token_hash: digestOf("t"), token_kind: "Client" }]);
+  assert.deepEqual(read("SELECT token_kind FROM pdpp_access_tokens WHERE grant_id = 'g1'"), [{ token_kind: "client" }]);
 });
 
 test("a change this server cannot make in its stored state still stops with the member named", async () => {
