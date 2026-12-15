@@ -1050,7 +1050,11 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
     )
       return;
     const grantId = context.grant?.grant_id;
-    const retryAfter = grantId ? deps.readRateLimit(grantId) : null;
+    // Fail closed: an active client token with no grant has no budget to
+    // charge, so it must not read unmetered.
+    if (!grantId)
+      throw new PdppError("grant_revoked", "Token carries no grant to charge");
+    const retryAfter = deps.readRateLimit(grantId);
     if (retryAfter != null) {
       c.header("Retry-After", String(retryAfter));
       throw new ReadRateLimited();

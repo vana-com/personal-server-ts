@@ -389,7 +389,17 @@ export function pdppBlobsRoutes(deps: PdppBlobsRouteDeps): Hono {
       (c.req.method === "GET" || c.req.method === "HEAD")
     ) {
       const grantId = context.grant?.grant_id;
-      const retryAfter = grantId ? deps.readRateLimit(grantId) : null;
+      // Fail closed: an active client token with no grant has no budget to
+      // charge, so it must not read unmetered.
+      if (!grantId)
+        return {
+          error: jsonError(
+            c,
+            new PdppError("grant_revoked", "Token carries no grant to charge"),
+            reqId,
+          ),
+        };
+      const retryAfter = deps.readRateLimit(grantId);
       if (retryAfter != null) {
         return {
           error: jsonError(

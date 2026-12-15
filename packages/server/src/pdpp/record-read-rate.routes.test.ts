@@ -259,5 +259,15 @@ describe.each(backends)(
       });
     });
 
+    it("refuses an active client token with no grant instead of reading it unmetered", async () => {
+      const { request, blobPath } = setup();
+      const list = await request("client-nogrant", "/v1/streams");
+      expect(list.status).toBe(401);
+      expect((await list.json()).error.code).toBe("grant_revoked");
+      const blob = await request("client-nogrant", blobPath);
+      expect(blob.status).toBeGreaterThanOrEqual(400);
+      expect(blob.status).not.toBe(200);
+    });
+
   },
 );
