@@ -258,6 +258,13 @@ function parseIngestBody(bytes: Uint8Array): unknown {
 /** The record routes read everything a reader serves except completion receipts. */
 type RouteReadStore = Omit<PdppReplicaReadStore, "listStreamCompletions">;
 
+/** A read refused for budget; the route answers 429 and logs no denial. */
+class ReadRateLimited extends PdppError {
+  constructor() {
+    super("rate_limit_exceeded", "Too many reads for this grant");
+  }
+}
+
 export interface PdppRecordsRouteDeps {
   /** Shared per-grant read admission. Returns retry seconds or null. */
   readRateLimit?: (grantId: string) => number | null;
@@ -1028,6 +1035,43 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
     await next();
   });
 
+  /**
+   * Charges one read to a client grant's budget. Each read route calls this
+   * once its scope, instance and query checks have passed and before it
+   * touches storage, so a request that is refused for another reason
+   * (ungranted stream, malformed query) never spends budget and never
+   * answers 429 in place of its real refusal. Throws `ReadRateLimited`.
+   */
+  function chargeReadBudget(c: Context, context: PdppTokenContext): void {
+    if (
+      !deps.readRateLimit ||
+      context.tokenKind !== "client" ||
+      (c.req.method !== "GET" && c.req.method !== "HEAD")
+    )
+      return;
+    const grantId = context.grant?.grant_id;
+    const retryAfter = grantId ? deps.readRateLimit(grantId) : null;
+    if (retryAfter != null) {
+      c.header("Retry-After", String(retryAfter));
+      throw new ReadRateLimited();
+    }
+  }
+
+  /** `chargeReadBudget` for a route that answers the refusal directly. */
+  function chargeOrRefuse(
+    c: Context,
+    context: PdppTokenContext,
+    reqId: string,
+  ): Response | undefined {
+    try {
+      chargeReadBudget(c, context);
+    } catch (err) {
+      if (!(err instanceof PdppError)) throw err;
+      return sendError(c, err, reqId);
+    }
+    return undefined;
+  }
+
   async function authenticate(c: Context, reqId: string) {
     const header = c.req.header("Authorization");
     const token = header?.match(/^Bearer\s+(.+)$/i)?.[1];
@@ -1120,25 +1164,6 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
     const versionFailure = pdppVersionFailure(c);
     if (versionFailure && context?.active) {
       return { error: sendError(c, versionFailure, reqId) };
-    }
-
-    if (
-      context?.active &&
-      context.tokenKind === "client" &&
-      (c.req.method === "GET" || c.req.method === "HEAD")
-    ) {
-      const grantId = context.grant?.grant_id;
-      const retryAfter = grantId ? deps.readRateLimit?.(grantId) : null;
-      if (retryAfter != null) {
-        c.header("Retry-After", String(retryAfter));
-        return {
-          error: sendError(
-            c,
-            new PdppError("rate_limit_exceeded", "Too many reads for this grant"),
-            reqId,
-          ),
-        };
-      }
     }
 
     if (isThisServersOwner(context, deps.ownerSubjectId)) {
@@ -1336,6 +1361,9 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
       );
     }
 
+    const refused = chargeOrRefuse(c, context, reqId);
+    if (refused) return refused;
+
     const localQuery = localRecords();
     if (localQuery) {
       const names =
@@ -1498,6 +1526,9 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
         );
       }
 
+      const refused = chargeOrRefuse(c, context!, reqId);
+      if (refused) return refused;
+
       if (context!.tokenKind === "owner") {
         // spec-core §8 "Get stream metadata", owner token: the full current
         // metadata (RS item 14). `cursor_field` is the declared field, not
@@ -1581,6 +1612,7 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
           requireRegisteredConnections,
           legacy: (plan) => legacyRecordList(context!, plan),
           cursorSeal,
+          admit: () => chargeReadBudget(c, context!),
         },
         {
           url: c.req.url,
@@ -1598,6 +1630,8 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
         await logClientRead(c, context, stream, "completed", reqId);
       return response;
     } catch (err) {
+      // A budget refusal is not an access the owner needs a feed row for.
+      if (err instanceof ReadRateLimited) return sendError(c, err, reqId);
       const mapped = mapAndLog(
         deps,
         "GET /v1/streams/:stream/records",
@@ -1688,6 +1722,9 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
       if (!recordKeyWithinGrantResources(recordKey, scope.streamGrant)) {
         throw new PdppError("not_found", "Record not found");
       }
+
+      const refused = chargeOrRefuse(c, context!, reqId);
+      if (refused) return refused;
 
       const linked =
         context!.grant && tokenKind === "client"

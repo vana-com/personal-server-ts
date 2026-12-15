@@ -265,24 +265,6 @@ export function pdppBlobsRoutes(deps: PdppBlobsRouteDeps): Hono {
       }
     }
 
-    if (
-      context.tokenKind === "client" &&
-      (c.req.method === "GET" || c.req.method === "HEAD")
-    ) {
-      const grantId = context.grant?.grant_id;
-      const retryAfter = grantId ? deps.readRateLimit?.(grantId) : null;
-      if (retryAfter != null) {
-        return {
-          error: jsonError(
-            c,
-            new PdppError("rate_limit_exceeded", "Too many reads for this grant"),
-            reqId,
-            { "Retry-After": String(retryAfter) },
-          ),
-        };
-      }
-    }
-
     // DELETE removes the grant's record references and claim rows. Check its
     // connection before blob metadata so callers still get the K7 refusal.
     if (context.tokenKind !== "owner") {
@@ -397,6 +379,28 @@ export function pdppBlobsRoutes(deps: PdppBlobsRouteDeps): Hono {
         reqId,
       );
     if (!meta) return { error: notFound() };
+    // The budget is charged last: only a read the grant is allowed to make
+    // spends it, so an unknown or ungranted blob answers 404 whatever the
+    // grant's budget, and a depleted budget answers 429 before any bytes
+    // are read.
+    if (
+      deps.readRateLimit &&
+      context.tokenKind === "client" &&
+      (c.req.method === "GET" || c.req.method === "HEAD")
+    ) {
+      const grantId = context.grant?.grant_id;
+      const retryAfter = grantId ? deps.readRateLimit(grantId) : null;
+      if (retryAfter != null) {
+        return {
+          error: jsonError(
+            c,
+            new PdppError("rate_limit_exceeded", "Too many reads for this grant"),
+            reqId,
+            { "Retry-After": String(retryAfter) },
+          ),
+        };
+      }
+    }
     return {
       ok: true,
       store,
