@@ -21,7 +21,7 @@ import { createHash, randomBytes } from "node:crypto";
 import type { AuthorizationOwnerChoice, EnvelopeConsentFixture } from "@pdpp/conformance-suite";
 import { bindExchangeRecorder, CaseStop, type KeptExchange, recordProductExchange, stop } from "@pdpp/conformance-suite";
 import { isProductRoute, KeptByRequest, recordedOwnerDecision } from "./vana-ps-page-exchanges.ts";
-import type { PageObservation } from "./vana-ps-page-read.ts";
+import { envelopeKeyStillArrives, type PageObservation } from "./vana-ps-page-read.ts";
 import { completedApprovalGrant } from "./vana-ps-approved-grant.ts";
 import { type PageRender, renderInPage } from "./vana-ps-render.ts";
 
@@ -2142,9 +2142,7 @@ export function vanaEnvelopeConsentFixture(config: EnvelopeConsentConfig): () =>
         // Read from the page the owner saw: the statement and the identifiers listed for the restricted stream.
         disclosure: {
           identifiesRecord: /record key/iu.test(listed) && /stream name/iu.test(listed),
-          explainsIdentifierRemainsWhenFieldWithheld:
-            /does not hide its value/iu.test(envelope.statement ?? "") &&
-            /outside the shared fields/iu.test(envelope.statement ?? ""),
+          explainsIdentifierRemainsWhenFieldWithheld: envelopeKeyStillArrives(envelope.statement),
         },
         decide: async (envelopeAccepted) => {
           let review = opened;

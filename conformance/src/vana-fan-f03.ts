@@ -9,14 +9,14 @@
 //                              The suite still submits the control to POST /pdpp/declarations and the server's own
 //                              answer decides: a refused control stops the case, so nothing here asserts acceptance.
 //   disclosureTemplate wording (AS-45, AS-56) one sentence the final review prints that states none of the scored
-//                              facets: "The app's stated retention limit, if any, bounds all of this."
-//                              (packages/core/src/pdpp/held-data-statements.ts:71). Without it the case reads every
+//                              facets: "Any retention limit the app stated still applies to all of this."
+//                              (packages/core/src/pdpp/held-data-statements.ts). Without it the case reads every
 //                              review as carrying untested wording. It is listed as wording that conveys no duration
 //                              or action, so a review that drops the real retention sentence still fails.
 
 import type { SelectionFixture, TargetAdapter } from "@pdpp/conformance-suite";
 
-const BOUNDS_SENTENCE = "The app's stated retention limit, if any, bounds all of this.";
+const BOUNDS_SENTENCE = "Any retention limit the app stated still applies to all of this.";
 
 export function vanaFanF03Members(deployment: { readonly sourceId: string }): Pick<TargetAdapter, "providerNativeResourceId"> {
   return { providerNativeResourceId: deployment.sourceId };

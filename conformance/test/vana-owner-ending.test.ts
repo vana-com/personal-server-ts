@@ -70,9 +70,19 @@ test("erasure confirmation reads duties and the no-proof statement from the gran
     routes(() => json({ grants: [{ grant_id: "g1", lifecycle: { erasure: { statements } } }] }));
   assert.deepEqual(
     await vanaErasureConfirmation(
-      view(["The app must stop using covered data as soon as practicable.", "These are duties of a conforming app, not proof of remote deletion."])
+      view([
+        "The app must stop using the data this request covers as soon as practicable after it receives this request: within 48 hours after this access ends if it receives the request by then, and at once if it receives it later.",
+        "These are duties the app must follow. They are not proof of remote deletion, and your server cannot check that the app followed them.",
+      ])
     )("g1"),
     { clientDutiesShown: true, remoteDeletionUnproven: true }
+  );
+  // Near-miss: the duties are stated, but nothing says they are not proof that the app deleted.
+  assert.deepEqual(
+    await vanaErasureConfirmation(
+      view(["It must delete that data within 30 days of receiving the request.", "These are duties the app must follow."])
+    )("g1"),
+    { clientDutiesShown: true, remoteDeletionUnproven: false }
   );
   assert.deepEqual(await vanaErasureConfirmation(view(["The app learns of this request later."]))("g1"), {
     clientDutiesShown: false,
