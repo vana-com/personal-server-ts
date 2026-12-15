@@ -1651,6 +1651,18 @@ describe.each(backends)(
       expect(await bytesOf(res)).toEqual([]);
     });
 
+    it.each(["bytes=,2-3", "bytes=2-3,", "bytes=,,2-3,,", "bytes= , 2-3"])(
+      "ignores empty list elements in %j and serves the one range (RFC 9110 5.6.1.2)",
+      async (header) => {
+        const bytes = payload(10);
+        const { get } = setup(bytes);
+        const res = await get({ Range: header });
+        expect(res.status).toBe(206);
+        expect(res.headers.get("Content-Range")).toBe("bytes 2-3/10");
+        expect(await bytesOf(res)).toEqual(Array.from(bytes.subarray(2, 4)));
+      },
+    );
+
     it("answers a start beyond the end with 416 and the current size", async () => {
       const { get } = setup(payload(10));
       for (const header of ["bytes=10-", "bytes=50-60", "bytes=-0"]) {
