@@ -1125,59 +1125,65 @@ describe("PDPP Core on PS Lite", () => {
       held_data: "erase",
     });
   }, 30_000);
-  describe("how long approved access lasts", () => {
-    const DAY_MS = 24 * 60 * 60 * 1000;
-    async function approvedFor(
-      lifetime: { defaultGrantLifetimeSeconds?: number | null } = {},
-    ) {
-      vi.stubGlobal("indexedDB", new IDBFactory());
-      const ownerSignature = await signOwnerMasterKey(
-        privateKeyToAccount(OWNER.privateKey),
-      );
-      const { runtime } = await createIndexedDbPsLiteRuntime({
-        dbName: "pdpp-grant-lifetime",
-        ownerAddress: OWNER.address,
-        ownerSignature,
-        active: true,
-        runtimeOrigin: LOCAL,
-        configDefaults: { sync: { enabled: false } },
-        pdpp: {
-          sources: SOURCES,
-          clients: [{ client_id: CLIENT, redirect_uris: [REDIRECT] }],
-          ...lifetime,
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  async function approvedFor(
+    lifetime: {
+      defaultGrantLifetimeSeconds?: number | null;
+      recordReadRate?: { enabled?: boolean; burstRequests?: number; requestsPerSecond?: number };
+    } = {},
+  ) {
+    vi.stubGlobal("indexedDB", new IDBFactory());
+    const ownerSignature = await signOwnerMasterKey(
+      privateKeyToAccount(OWNER.privateKey),
+    );
+    const { runtime } = await createIndexedDbPsLiteRuntime({
+      dbName: "pdpp-grant-lifetime",
+      ownerAddress: OWNER.address,
+      ownerSignature,
+      active: true,
+      runtimeOrigin: LOCAL,
+      configDefaults: { sync: { enabled: false } },
+      pdpp: {
+        sources: SOURCES,
+        clients: [{ client_id: CLIENT, redirect_uris: [REDIRECT] }],
+        ...lifetime,
+      },
+    });
+    const call = direct(runtime);
+    const owner = await ownerToken(call, LOCAL);
+    const { session_id: session } = await json(authorize(call, owner), 201);
+    const fields = ["title"];
+    const query = new URLSearchParams(
+      fields.map((field) => ["field[tracks]", field]),
+    );
+    const { review } = await json(
+      call(`${AS}/authorize/${session}/review?${query}`, {
+        headers: auth(owner),
+      }),
+    );
+    const issued = await json(
+      post(
+        call,
+        `${AS}/authorize/${session}/approve`,
+        {
+          review_digest: review.review_digest,
+          owner_choices: { fields: { tracks: fields } },
         },
-      });
-      const call = direct(runtime);
-      const owner = await ownerToken(call, LOCAL);
-      const { session_id: session } = await json(authorize(call, owner), 201);
-      const fields = ["title"];
-      const query = new URLSearchParams(
-        fields.map((field) => ["field[tracks]", field]),
-      );
-      const { review } = await json(
-        call(`${AS}/authorize/${session}/review?${query}`, {
-          headers: auth(owner),
-        }),
-      );
-      const issued = await json(
-        post(
-          call,
-          `${AS}/authorize/${session}/approve`,
-          {
-            review_digest: review.review_digest,
-            owner_choices: { fields: { tracks: fields } },
-          },
-          owner,
-        ),
-      );
-      const code = new URL(issued.redirect_uri).searchParams.get("code")!;
-      const token = await json(redeem(call, code));
-      return {
-        review,
-        grant: token.authorization_details[0].grant,
-      };
-    }
+        owner,
+      ),
+    );
+    const code = new URL(issued.redirect_uri).searchParams.get("code")!;
+    const token = await json(redeem(call, code));
+    return {
+      review,
+      grant: token.authorization_details[0].grant,
+      call,
+      owner,
+      accessToken: token.access_token as string,
+    };
+  }
 
+  describe("how long approved access lasts", () => {
     it("ends approved access 180 days after approval by default, on the review and on the stored grant", async () => {
       const before = Date.now();
       const { review, grant } = await approvedFor();
@@ -1205,6 +1211,52 @@ describe("PDPP Core on PS Lite", () => {
       const never = await approvedFor({ defaultGrantLifetimeSeconds: null });
       expect(never.review.data.expires_at).toBeUndefined();
       expect(never.grant.expires_at).toBeUndefined();
+    });
+  });
+
+  describe("how fast an approved app may read", () => {
+    const readRecords = (
+      access: Awaited<ReturnType<typeof approvedFor>>,
+      token = access.accessToken,
+    ) => access.call(RECORDS, { headers: auth(token) });
+
+    it("limits an app's reads with the server's defaults and answers 429 with a wait", async () => {
+      const access = await approvedFor({
+        recordReadRate: { burstRequests: 2, requestsPerSecond: 1 },
+      });
+      expect((await readRecords(access)).status).toBe(200);
+      expect((await readRecords(access)).status).toBe(200);
+      const refused = await readRecords(access);
+      expect(refused.status).toBe(429);
+      expect(Number(refused.headers.get("Retry-After"))).toBeGreaterThanOrEqual(1);
+      expect(await refused.json()).toMatchObject({
+        error: { code: "rate_limit_exceeded", type: "rate_limit_error" },
+      });
+      // The owner is never limited.
+      for (let attempt = 0; attempt < 4; attempt++) {
+        expect((await readRecords(access, access.owner)).status).toBe(200);
+      }
+    });
+
+    it("lets an app read freely when the limit is switched off", async () => {
+      const access = await approvedFor({
+        recordReadRate: {
+          enabled: false,
+          burstRequests: 1,
+          requestsPerSecond: 1,
+        },
+      });
+      for (let attempt = 0; attempt < 4; attempt++) {
+        expect((await readRecords(access)).status).toBe(200);
+      }
+    });
+
+    it("uses the server's defaults when nothing is configured", () => {
+      expect(DEFAULTS.pdpp.recordReadRate).toEqual({
+        enabled: true,
+        burstRequests: 1000,
+        requestsPerSecond: 100,
+      });
     });
   });
 });

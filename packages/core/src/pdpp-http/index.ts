@@ -8,3 +8,4 @@ export {
   canonicalSourceIdCandidate,
   resolveRetainedSourceId,
 } from "../pdpp/source-id-compat.js";
+export * from "./record-read-rate.js";

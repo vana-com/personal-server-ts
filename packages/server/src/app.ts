@@ -140,7 +140,7 @@ import {
   type PdppConnectionRouteDeps,
 } from "./routes/pdpp-connections.js";
 import { pdppBlobsRoutes } from "./routes/pdpp-blobs.js";
-import { recordReadGrantLimiter } from "./pdpp/record-read-rate.js";
+import { recordReadGrantLimiter } from "@opendatalabs/personal-server-ts-core/pdpp-http";
 import { pdppWellKnownRoutes } from "./routes/pdpp-well-known.js";
 import type { createPdppLookupRecorder } from "@opendatalabs/personal-server-ts-core/pdpp-http/pdpp-lookup-trace";
 import { traceLookups } from "@opendatalabs/personal-server-ts-core/pdpp-http/pdpp-lookup-trace-context";

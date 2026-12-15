@@ -17,7 +17,7 @@ import { pdppRecordsRoutes } from "../routes/pdpp-records.js";
 import {
   recordReadGrantLimiter,
   type RecordReadRatePolicy,
-} from "./record-read-rate.js";
+} from "@opendatalabs/personal-server-ts-core/pdpp-http";
 
 const declarations = createStreamDeclarationRegistry([
   {

@@ -30,9 +30,11 @@ import {
   pdppIssuerIdentifier,
   pdppRecordsRoutes,
   pdppProtectedResourceMetadata,
+  recordReadGrantLimiter,
   resolveRetainedSourceId,
   toStreamDeclarations,
 } from "@opendatalabs/personal-server-ts-core/pdpp-http";
+import { DEFAULTS } from "@opendatalabs/personal-server-ts-core/schemas";
 import type { PdppTokenContext } from "@opendatalabs/personal-server-ts-core/ports/pdpp-auth";
 import type {
   PdppBlobMeta,
@@ -79,6 +81,17 @@ export interface LitePdppOptions {
    * registers no per-app lifetime, so this is the only lifetime.
    */
   defaultGrantLifetimeSeconds?: number | null;
+  /**
+   * How fast each app grant may read records and files. Same meaning and
+   * defaults as the server's `pdpp.recordReadRate` (on, a burst of 1000
+   * reads, then 100 a second); `enabled: false` turns the limit off. The
+   * owner's own reads are never limited.
+   */
+  recordReadRate?: Partial<{
+    enabled: boolean;
+    burstRequests: number;
+    requestsPerSecond: number;
+  }>;
 }
 
 /** Same value as `DEFAULTS.pdpp.defaultGrantLifetimeSeconds` in the server config (pinned by a test). */
@@ -180,6 +193,16 @@ export function createLitePdpp(options: LitePdppOptions, host: HostOptions) {
     error: (fields: object, message: string) =>
       host.logger?.error?.(fields, message),
   };
+
+  // One limiter for the host's lifetime: stored state can be reloaded under
+  // it, and its counters must outlive a reload. Throws on an invalid policy.
+  const readRatePolicy = {
+    ...DEFAULTS.pdpp.recordReadRate,
+    ...options.recordReadRate,
+  };
+  const readRateLimit = readRatePolicy.enabled
+    ? recordReadGrantLimiter(readRatePolicy, () => host.now().getTime())
+    : undefined;
 
   const app = new Hono();
   app.use(
@@ -517,6 +540,7 @@ export function createLitePdpp(options: LitePdppOptions, host: HostOptions) {
     // The shared router resolves grants exactly once and uses the same scope
     // for list, record and blob reads. Legacy owner credentials remain separate.
     const resourceOptions = {
+      readRateLimit,
       ownerSubjectId: owner,
       instancesForSubject,
       instancesForSource,
