@@ -52,6 +52,7 @@ import { vanaDeclaredControls } from "./vana-ctlchan.ts";
 import { historyStorageMember } from "./vana-ps-history-devices.ts";
 import { vanaErasureEvidence } from "./vana-w3-tail2.ts";
 import { vanaOwnerHistory } from "./vana-w5-hist.ts";
+import { viaServerRoute, WHY } from "./vana-owner-action-path.ts";
 import { ACCOUNT_DECOMMISSION_PATH, accountDecommissionReply } from "./vana-account-screens.ts";
 import { endingReviewThroughAccount, noticeOnAccount, pendingShownOnAccount } from "./vana-account-owner-screens.ts";
 import { runProseReadings } from "./vana-ps-readings.ts";
@@ -897,12 +898,16 @@ function fixtureFor(
   // receives this request. The route takes the whole-server owner, which on this server is the boot credential the
   // owner token mint also takes (a source-scoped owner token is refused there).
   const reestablishHistory = async () => {
-    const reply = await pdppRequest(process.baseUrl, "/pdpp/v1/owner/lifecycle/reestablish", {
-      method: "POST",
-      token: process.ownerBootstrapToken,
-      headers: JSON_BODY,
-      body: JSON.stringify({ disposition: "keep" }),
-    });
+    const reply = await viaServerRoute(
+      { action: "operator", route: "POST /pdpp/v1/owner/lifecycle/reestablish", site: "vana-ps-lifecycle.reestablishHistory", why: WHY.operator },
+      () =>
+        pdppRequest(process.baseUrl, "/pdpp/v1/owner/lifecycle/reestablish", {
+          method: "POST",
+          token: process.ownerBootstrapToken,
+          headers: JSON_BODY,
+          body: JSON.stringify({ disposition: "keep" }),
+        })
+    );
     return { status: reply.status, body: reply.json, request: reply.evidence?.request };
   };
   // The owner's ordinary approval, stopping before the code exchange (vana-ps-store-restore-hook.ts).
@@ -1150,7 +1155,10 @@ function fixtureFor(
       const clientId = inspection.client_id;
       if (inspection.active !== true || typeof grantId !== "string" || typeof clientId !== "string")
         throw stop.fixture("disposable-lifecycle-token", "An active client token whose grant and client the server reports");
-      const result = await ownerPost("/pdpp/v1/owner/lifecycle/disable-tokens", { client_id: clientId, grant_ids: [grantId] });
+      const result = await viaServerRoute(
+        { action: "operator", route: "POST /pdpp/v1/owner/lifecycle/disable-tokens", site: "vana-ps-lifecycle.disableToken", grants: 1, why: WHY.operator },
+        () => ownerPost("/pdpp/v1/owner/lifecycle/disable-tokens", { client_id: clientId, grant_ids: [grantId] })
+      );
       if (result.status !== 200)
         throw stop.fixture("disposable-lifecycle-disable", `The server's disable route answered ${result.status}`);
     },
@@ -1232,15 +1240,17 @@ function fixtureFor(
     ownerEnd: async (grants, dispositions) => {
       // An armed child-write fault is attached to the server's process just before this one request is sent.
       await childWrites.beforeOwnerEnd(grants, () => adapter.ownerToken());
-      const result = await ownerPost("/pdpp/v1/owner/grants/end", {
-        action: "revoke", grant_ids: grants, dispositions,
-      });
+      const result = await viaServerRoute(
+        { action: grants.length === 1 ? "end-grant" : "end-grants", route: "POST /pdpp/v1/owner/grants/end", site: "vana-ps-lifecycle.ownerEnd", grants: grants.length, why: WHY.notConverted },
+        () => ownerPost("/pdpp/v1/owner/grants/end", { action: "revoke", grant_ids: grants, dispositions })
+      );
       return { acknowledged: result.status === 200 && object(object(result.json).result).complete === true, status: result.status };
     },
     ownerErase: async (grantId, timing) => {
-      const result = await ownerPost("/pdpp/v1/owner/grants/erasure", {
-        grant_id: grantId, advance: timing === "at-end",
-      });
+      const result = await viaServerRoute(
+        { action: "erase", route: "POST /pdpp/v1/owner/grants/erasure", site: `vana-ps-lifecycle.ownerErase(${timing})`, grants: 1, why: WHY.noControl },
+        () => ownerPost("/pdpp/v1/owner/grants/erasure", { grant_id: grantId, advance: timing === "at-end" })
+      );
       const acknowledged = result.status === 200 && object(object(result.json).result).complete === true;
       // The owner's own reply names the instruction it recorded (packages/core/src/pdpp/lifecycle.ts:1385, the stored
       // instruction id and its acceptance time). It is reported only as the reply stated it.

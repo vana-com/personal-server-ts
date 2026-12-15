@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { requestCore, stop } from "@pdpp/conformance-suite";
+import { viaServerRoute, WHY } from "./vana-owner-action-path.ts";
 import { freshVersion } from "./vana-ps-decl-ops.ts";
 import { connectorOf, mintOwnerToken, writeQuery } from "./vana-ps-owner.ts";
 
@@ -117,11 +118,15 @@ export function vanaOwnerNarrowing<Grant>(deps: NarrowDeps<Grant>) {
       fields: readonly string[],
       disposition: "keep" | "delete"
     ): Promise<Grant | null> => {
-      const ended = await deps.ownerPost("/pdpp/v1/owner/grants/end", {
-        action: "narrowing",
-        grant_ids: [grantId],
-        dispositions: { [grantId]: disposition },
-      });
+      const ended = await viaServerRoute(
+        { action: "narrow", route: "POST /pdpp/v1/owner/grants/end (narrowing)", site: "vana-w4-build-a.ownerNarrow", grants: 1, why: WHY.noControl },
+        () =>
+          deps.ownerPost("/pdpp/v1/owner/grants/end", {
+            action: "narrowing",
+            grant_ids: [grantId],
+            dispositions: { [grantId]: disposition },
+          })
+      );
       if (ended.status !== 200 || object(object(ended.json)?.result)?.complete !== true) return null;
       return await deps.issue({ fields });
     },

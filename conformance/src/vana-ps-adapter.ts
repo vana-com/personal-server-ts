@@ -22,6 +22,7 @@ import { accountEntry } from "./vana-ltrp1.ts";
 import type { OwnerPage, PageReview } from "./vana-ps-page.ts";
 import { refuseKitOwnerSession } from "./vana-account-routes.ts";
 import { ownerHeadersFor } from "./vana-w4-acc-b.ts";
+import { recordOwnerAction, WHY } from "./vana-owner-action-path.ts";
 import { submitDeclarationDocumentTo } from "./vana-s-held6.ts";
 import type {
   BlobFixture,
@@ -1736,6 +1737,7 @@ export class VanaPsAdapter implements TargetAdapter {
     // The route also requires the owner's disposition for the data the client
     // holds and answers 400 without one. "keep" ends the grant and removes
     // nothing, which is all the revocation oracles need.
+    recordOwnerAction({ action: "end-grant", path: "server-route", route: "POST /pdpp/v1/revoke", site: "vana-ps-adapter.revokeGrant", grants: 1, why: WHY.setup });
     await fetch(`${this.config.baseUrl}/pdpp/v1/revoke`, {
       method: "POST",
       headers: {

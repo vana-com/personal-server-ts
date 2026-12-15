@@ -57,6 +57,7 @@
 
 import type { OwnerEndingScope, OwnerEndingSurface, OwnerLifecycleHistory, PdppResponse } from "@pdpp/conformance-suite";
 import { pdppRequest, requestCore, stop } from "@pdpp/conformance-suite";
+import { recordOwnerAction, viaAccountRoute, viaServerRoute, WHY } from "./vana-owner-action-path.ts";
 
 const ENDING_PATH = "/pdpp/v1/owner/grants/end";
 const REVOKE_PATH = "/pdpp/v1/revoke";
@@ -214,12 +215,16 @@ export function vanaOwnerHistory(options: OwnerHistoryEndingOptions): OwnerLifec
         "grantId" in scope
           ? { action: "revoke", grant_ids: [scope.grantId], dispositions: choices }
           : { action: "disconnect_client", client_id: scope.clientId, dispositions: choices };
-      return await pdppRequest(baseUrl, ENDING_PATH, {
-        method: "POST",
-        token,
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(body),
-      });
+      return await viaServerRoute(
+        { action: "grantId" in scope ? "end-grant" : "end-app", route: `POST ${ENDING_PATH}`, site: "vana-ps-owner-history-ending.ownerGrantsEnd", why: WHY.interfaceUnderTest },
+        () =>
+          pdppRequest(baseUrl, ENDING_PATH, {
+            method: "POST",
+            token,
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(body),
+          })
+      );
     }),
   };
 
@@ -243,6 +248,7 @@ export function vanaOwnerHistory(options: OwnerHistoryEndingOptions): OwnerLifec
       }
       const lacking = grantIds.filter((id) => !isChoice(choices[id]));
       const sendFor = lacking.length > 0 ? lacking : grantIds;
+      recordOwnerAction({ action: "grantId" in scope ? "end-grant" : "end-app", path: "server-route", route: `POST ${REVOKE_PATH}`, site: "vana-ps-owner-history-ending.revoke", grants: sendFor.length, why: WHY.interfaceUnderTest });
       const replies: PdppResponse[] = [];
       for (const grantId of sendFor) {
         const form = new URLSearchParams({ grant_id: grantId });
@@ -282,12 +288,16 @@ export function vanaOwnerHistory(options: OwnerHistoryEndingOptions): OwnerLifec
           .filter((grant) => !(inScope(grant) || grant.disposition))
           .map((grant) => [String(grant.grant_id), "keep"])
       );
-      return await pdppRequest(baseUrl, DECOMMISSION_CONFIRM_PATH, {
-        method: "POST",
-        token,
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ dispositions: { ...others, ...choices } }),
-      });
+      return await viaServerRoute(
+        { action: "decommission", route: `POST ${DECOMMISSION_CONFIRM_PATH}`, site: "vana-ps-owner-history-ending.decommission", why: WHY.noControl },
+        () =>
+          pdppRequest(baseUrl, DECOMMISSION_CONFIRM_PATH, {
+            method: "POST",
+            token,
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ dispositions: { ...others, ...choices } }),
+          })
+      );
     },
   };
 
@@ -303,16 +313,20 @@ export function vanaOwnerHistory(options: OwnerHistoryEndingOptions): OwnerLifec
         "grantId" in scope
           ? { action: "revoke", grant_ids: [scope.grantId], action_id: `act_${crypto.randomUUID()}`, dispositions: choices }
           : { action: "disconnect_client", client_id: scope.clientId, action_id: `act_${crypto.randomUUID()}`, dispositions: choices };
-      return await pdppRequest(account.origin, ACCOUNT_END_PATH, {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          cookie: `vana_account_session=${account.sessionCookie}`,
-          "x-pdpp-owner-token": token,
-          "x-personal-server-origin": account.personalServerOrigin,
-        },
-        body: JSON.stringify(body),
-      });
+      return await viaAccountRoute(
+        { action: "grantId" in scope ? "end-grant" : "end-app", route: `POST ${ACCOUNT_END_PATH}`, site: "vana-ps-owner-history-ending.accountEnd", why: WHY.interfaceUnderTest },
+        () =>
+          pdppRequest(account.origin, ACCOUNT_END_PATH, {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              cookie: `vana_account_session=${account.sessionCookie}`,
+              "x-pdpp-owner-token": token,
+              "x-personal-server-origin": account.personalServerOrigin,
+            },
+            body: JSON.stringify(body),
+          })
+      );
     }),
   };
 
