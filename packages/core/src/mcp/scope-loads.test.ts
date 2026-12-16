@@ -118,18 +118,15 @@ describe("requestedDataScopes", () => {
     ).toEqual([CHATS, "github.profile"]);
   });
 
-  it("takes no more scopes than the search may read", () => {
+  it("takes every granted scope a search asks for, whatever its limit", () => {
+    // Only their loads say which of them have data to search.
     const search = (scopes: string[] | undefined, maxScopes: unknown) =>
       call("search_personal_context", { query: "x", scopes, maxScopes });
-    expect(search([PROFILE, CHATS], 1)).toEqual([PROFILE]);
-    expect(search([PROFILE, CHATS], 2)).toEqual([PROFILE, CHATS]);
-    // What was not granted is not searched, and a pattern may cover nothing.
-    expect(search(["gmail.messages", "github.*", PROFILE, CHATS], 1)).toEqual([
-      "github.*",
+    expect(search(["gmail.messages", PROFILE, CHATS], 1)).toEqual([
       PROFILE,
+      CHATS,
     ]);
-    expect(search(undefined, 1)).toEqual([CHATS]);
-    expect(search(undefined, "1")).toEqual(everything);
+    expect(search(undefined, 1)).toEqual(everything);
   });
 
   it.each([

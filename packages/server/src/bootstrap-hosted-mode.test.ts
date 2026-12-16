@@ -751,6 +751,40 @@ describe("what a hosted server loads", () => {
     expect(new Set(remote.blobReads)).toEqual(new Set([OLD, UNDER_DRK]));
   });
 
+  const OTHER = "chatgpt.memories";
+  it.each([
+    ["a deleted scope", OLD, () => void remote.deleted.add(OLD)],
+    ["a failed scope", OTHER, () => void remote.blobFailures.set(OTHER, 503)],
+    ["an unknown scope", "github.profile", () => {}],
+    ["an empty pattern", "github.*", () => {}],
+    [
+      "a deleted pattern",
+      "chatgpt.*",
+      () => void remote.deleted.add(OLD).add(OTHER),
+    ],
+  ])("searches the next scope in place of %s", async (_what, first, change) => {
+    const granted = ["chatgpt.*", "github.*", "spotify.*"];
+    await putFile(OTHER, "other-secret");
+    const hosted = await boot({}, granted);
+    await hosted.load(OLD);
+    change();
+    for (const next of [UNDER_DRK, "spotify.*"]) {
+      const { body, text } = await hosted.tool("search_personal_context", {
+        query: "secret",
+        scopes: [first, next],
+        maxScopes: 1,
+      });
+      expect(body.searchedScopes, next).toEqual([UNDER_DRK]);
+      expect(text).toContain("spotify-secret");
+      expect(text).not.toContain("old-secret");
+      // A pattern over nothing has nothing to report.
+      if (!first.endsWith(".*"))
+        expect(body.errors).toEqual([
+          expect.objectContaining({ scope: first }),
+        ]);
+    }
+  });
+
   it("lists the scopes a wildcard grant covers with their own state", async () => {
     await putFile("chatgpt.memories", "memory-secret");
     remote.blobFailures.set("chatgpt.memories", 503);

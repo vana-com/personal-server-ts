@@ -320,21 +320,9 @@ const TOOLS_WITHOUT_DATA = new Set([
   "forget",
 ]);
 
-/** The entries a search of at most `maxScopes` scopes can reach. */
-function firstScopes(scopes: readonly string[], maxScopes: number): string[] {
-  let named = 0;
-  return scopes.filter((scope) => {
-    if (named >= maxScopes) return false;
-    // A pattern may turn out to cover nothing, so it does not count.
-    if (wildcardPrefix(scope) === null) named += 1;
-    return true;
-  });
-}
-
 /**
- * How many scopes this MCP message reads at most, for a host that loads them
- * (`requestedDataScopes`): a search stops at `maxScopes`, also within a
- * pattern. Undefined when every scope is read.
+ * How many of its `requestedDataScopes` this MCP message reads at most, for a
+ * host that loads them (`loadPlaces`). Undefined when every scope is read.
  */
 export function searchScopeLimit(message: unknown): number | undefined {
   const { method, params } = (message ?? {}) as {
@@ -353,7 +341,7 @@ export function searchScopeLimit(message: unknown): number | undefined {
 
 /**
  * What a host must load before it runs this MCP message: exactly the granted
- * scopes it will read, taken from the argument its tool reads them from. A
+ * scopes it may read, taken from the argument its tool reads them from. A
  * scope left out here is refused (see `withScopeLoads`), so a message this
  * does not know gets everything the connection may read.
  */
@@ -385,11 +373,8 @@ export function requestedDataScopes(
     const { name, arguments: args } = params ?? {};
     if (SINGLE_SCOPE_TOOLS.has(name as string)) return granted([args?.scope]);
     if (name === SEARCH_PERSONAL_CONTEXT_TOOL)
-      return firstScopes(
-        granted(
-          normalizeRequestedScopes(args?.scopes, connection).requestedScopes,
-        ),
-        searchScopeLimit(message)!,
+      return granted(
+        normalizeRequestedScopes(args?.scopes, connection).requestedScopes,
       );
     if (TOOLS_WITHOUT_DATA.has(name as string)) return [];
   }
@@ -894,7 +879,21 @@ async function resolveSearchScopes({
     scopes.add(scope);
   }
 
-  for (const requested of requestedScopes) {
+  // Non-hosted servers choose here; a hosted one did when it loaded.
+  const chosen = readClient.loadedForSearch?.(
+    requestedScopes.filter((scope) => resolveGrantForScope(connection, scope)),
+    maxScopes,
+  );
+  if (chosen) {
+    for (const scope of requestedScopes)
+      if (!resolveGrantForScope(connection, scope))
+        errors.push({ scope, error: "scope_not_granted" });
+    for (const scope of chosen.scopes) scopes.add(scope);
+    chosen.skipped.forEach(skipScope);
+    unavailable.push(...chosen.unavailable);
+  }
+
+  for (const requested of chosen ? [] : requestedScopes) {
     if (scopes.size >= maxScopes) {
       skipScope(requested);
       continue;
@@ -937,11 +936,6 @@ async function resolveSearchScopes({
         skipScope(`${requested} (more than ${listed.scopes.length})`);
       }
     } catch (err) {
-      const failure = unansweredRead(readClient, requested, err);
-      if (failure) {
-        unavailable.push(failure);
-        continue;
-      }
       errors.push({
         scope: requested,
         error:

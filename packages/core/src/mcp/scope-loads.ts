@@ -6,6 +6,7 @@ import {
   failedLoad,
   isScopePattern,
   scopePatternCovers,
+  takePlaces,
   type ScopeLoad,
   type ScopeLoadFailure,
 } from "../sync/scope-load.js";
@@ -171,6 +172,30 @@ export function withScopeLoads(
             load.state !== "absent" && scopePatternCovers(pattern, load.scope),
         )
         .map((load) => load.scope),
+    loadedForSearch(asked, maxScopes) {
+      const taken = takePlaces(asked, loads, maxScopes);
+      const named = new Set(taken.map(({ scope }) => scope));
+      const scopes: string[] = [];
+      const skipped: string[] = [];
+      const missing: McpScopeUnavailableError[] = [];
+      for (const load of taken)
+        if (load.state === "failed" && load.reason === "over_limit")
+          skipped.push(load.scope);
+        else if (load.state === "failed" || load.state === "deleted")
+          missing.push(unavailableError(load.scope, load));
+        // A scope without data answers so itself when it is read by name.
+        else if (load.state === "loaded" || !isScopePattern(load.scope))
+          scopes.push(load.scope);
+      // Covered by the failed load of a wider pattern, or by no load at all.
+      for (const scope of asked) {
+        const load = named.has(scope) ? undefined : find(scope);
+        const isAnswered =
+          isScopePattern(scope) &&
+          taken.some((other) => scopePatternCovers(scope, other.scope));
+        if (load && !isAnswered) missing.push(unavailableError(scope, load));
+      }
+      return { scopes, skipped, unavailable: missing };
+    },
     async listScopes(params = {}) {
       const prefix = params.scopePrefix ?? "";
       const listing = unavailable.find(

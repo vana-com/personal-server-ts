@@ -24,6 +24,7 @@ import type {
   DataBlockManifest,
   ReadScopeBlocksResponse,
 } from "../storage/blocks/types.js";
+import type { McpScopeUnavailableError } from "./scope-loads.js";
 import type { SearchHit } from "./search/index.js";
 import { decodeDataBlockCursor } from "../storage/blocks/index.js";
 import { buildDataBlocksAsync } from "../storage/blocks/build.js";
@@ -335,6 +336,21 @@ export interface McpDataReadClient {
    * grant pattern, and those it could not load. See `withScopeLoads`.
    */
   scopesUnder?(pattern: string): string[];
+
+  /**
+   * On the same server: what a search of at most `maxScopes` scopes reads of
+   * the granted entries asked for (`takePlaces`). Their loads already chose, so
+   * a search must not choose again.
+   */
+  loadedForSearch?(
+    asked: readonly string[],
+    maxScopes: number,
+  ): {
+    readonly scopes: string[];
+    /** Left out for the limit alone. */
+    readonly skipped: string[];
+    readonly unavailable: McpScopeUnavailableError[];
+  };
 
   /**
    * Perform `GET /v1/data?scopePrefix=…` as the connection grantee. This is
