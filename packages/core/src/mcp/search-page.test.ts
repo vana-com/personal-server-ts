@@ -12,7 +12,7 @@ const search = MCP_TOOLS.find(
   ({ name }) => name === "search_personal_context",
 )!;
 
-/** 2,000 messages; every 50th holds the word, so 40 messages in 11 blocks. */
+/** 2,000 messages; every 50th holds the word, so 40 messages do. */
 async function messageScope() {
   const records = Array.from({ length: 2000 }, (_, i) => ({
     id: `msg-${i}`,
