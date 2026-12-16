@@ -1,5 +1,6 @@
 import { fleetSandboxKey } from "./worker-key.js";
 import { userPsId } from "@opendatalabs/vana-sdk/protocol/identity";
+import { resolveGrantForScope } from "@opendatalabs/personal-server-ts-core/mcp";
 import type { McpWakeupIdentity } from "@opendatalabs/personal-server-ts-server/mcp/tee";
 import { deriveEnclaveIdentity } from "../identity/wallet.js";
 import { unsealOwnerSecret } from "../sealing/owner-secret.js";
@@ -174,10 +175,11 @@ export function createFleetWorkerBackend(options: {
         ).toLowerCase() !== request.assignment.userPsId.toLowerCase()
       )
         throw new Error("Fleet MCP owner mismatch");
-      const granted = new Set(
-        request.connection.grants.flatMap((g) => g.scopes),
-      );
-      if (request.scopes.some((s) => !granted.has(s.scope)))
+      if (
+        request.scopes.some(
+          (s) => resolveGrantForScope(request.connection, s.scope) === null,
+        )
+      )
         throw new Error("Fleet MCP scope mismatch");
       await options.verifyGrants(request);
       signal.throwIfAborted();

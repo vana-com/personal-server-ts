@@ -2,7 +2,10 @@ import {
   userPsId,
   type IdentityResponse,
 } from "@opendatalabs/vana-sdk/protocol/identity";
-import type { McpConnectionRecord } from "@opendatalabs/personal-server-ts-core/mcp";
+import {
+  requestedDataScopes,
+  type McpConnectionRecord,
+} from "@opendatalabs/personal-server-ts-core/mcp";
 import {
   McpOwnerAccessRevokedError,
   type McpDurableState,
@@ -62,6 +65,7 @@ export async function dispatchOwnerMcp(
   binding: McpOwnerBinding,
   deps: McpDispatchDeps,
 ): Promise<Response> {
+  const message: unknown = await request.json();
   const identity = await currentMcpIdentity(binding, deps);
   const derived = await deriveEnclaveIdentity(
     deps.client,
@@ -85,9 +89,7 @@ export async function dispatchOwnerMcp(
           deps,
           accessToken,
           signature,
-          [...new Set(connection.grants.flatMap((grant) => grant.scopes))].join(
-            ",",
-          ),
+          requestedDataScopes(connection, message).join(","),
           () => {},
           () => {},
         ),
@@ -104,7 +106,7 @@ export async function dispatchOwnerMcp(
       body: JSON.stringify({
         owner: binding.owner,
         connection,
-        request: await request.json(),
+        request: message,
       }),
       signal: AbortSignal.any([request.signal, AbortSignal.timeout(120_000)]),
     });
