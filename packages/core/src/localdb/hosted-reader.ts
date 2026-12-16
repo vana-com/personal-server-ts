@@ -7,6 +7,7 @@ import {
   isBodyPieceBlobName,
   isLogStream,
   logScope,
+  maxSegmentRefs,
   parseScope,
   segmentBlobName,
   snapshotPartBlobName,
@@ -282,8 +283,13 @@ const DEFAULT_MAX_SOURCE_BYTES = 10_000_000;
 const DEFAULT_CONCURRENT_LOADS = 2;
 const DEFAULT_WAIT_MS = 20_000;
 const ATTEMPTS = 3;
-/** The newest of them count: each names the ones before it. */
-const MAX_LISTED_ROWS = 100;
+/**
+ * More than a log has between its snapshot and its newest segment. A position
+ * this far behind is covered by the snapshot, so its hash says nothing more.
+ */
+const MAX_LISTED_ROWS = maxSegmentRefs(false) + 2;
+/** Two histories were listed at one position. No log can be held to both. */
+const CONTRADICTED = "";
 
 type Found = Extract<ControlRead, { found: true }>;
 type Settled = Exclude<
@@ -306,10 +312,24 @@ interface Seen {
   control?: { readonly version: number; hash?: string };
   /** The furthest log position shown in the lifetime of `control`. */
   log: number;
-  /** The furthest segment that was checked: its hash vouches for all before. */
-  head?: { readonly position: number; readonly hash: string };
-  /** The hashes of rows listed beyond `head`, by position: nothing checked them. */
+  /**
+   * The furthest segment that was checked: its hash vouches for all before.
+   * `refs` are those after `base`; a position a host gave has none. `hash` is
+   * absent for the end of an earlier lifetime.
+   */
+  head?: {
+    readonly position: number;
+    readonly hash?: string;
+    readonly base?: number;
+    readonly refs?: readonly SegmentRef[];
+  };
+  /**
+   * The hashes of listed rows that no checked log has, by position. The next
+   * log that loads must have them.
+   */
   listed: Map<number, string>;
+  /** The furthest position left out of `listed` to bound it. */
+  unlisted?: number;
   /**
    * The Gateway showed another history. Until it shows this one again, how long
    * a log is listed says nothing about it.
@@ -660,13 +680,55 @@ export async function createHostedStreamReader(
     return read?.found ? read : undefined;
   };
 
-  /** Remember what the Gateway showed of one source, if it is news. */
+  /** The hash the checked log has at a position, where it names one. */
+  const checkedHash = ({ head }: Seen, position: number): string | undefined =>
+    head?.position === position
+      ? head.hash
+      : head?.refs
+          ?.find((ref) => ref.position === position)
+          ?.dataHash.toLowerCase();
+
+  /**
+   * Keep the hash of a row that is not further than the rows seen before it,
+   * unless the checked log has it. `isLate`: the row may have been read before
+   * those, so it counts as much as they do. One asked for after them shows a
+   * Gateway that went back, and that says nothing about what they showed.
+   */
+  function seeEarlier(known: Seen, log: Found, isLate: boolean): void {
+    const { version: position } = log;
+    const hash = log.dataHash.toLowerCase();
+    const checkedTo = known.head?.position ?? 0;
+    if (!isLate && (known.forked || position <= checkedTo)) return;
+    // A snapshot took the place of that segment.
+    if (position <= (known.head?.base ?? 0)) return;
+    if (checkedHash(known, position) === hash) return;
+    const before = known.listed.get(position);
+    if (before === undefined) listRow(known, position, hash);
+    else if (before !== hash && isLate)
+      known.listed.set(position, CONTRADICTED);
+  }
+
+  function listRow(known: Seen, position: number, hash: string): void {
+    known.listed.set(position, hash);
+    if (known.listed.size <= MAX_LISTED_ROWS) return;
+    let first = position;
+    for (const listed of known.listed.keys()) first = Math.min(first, listed);
+    known.listed.delete(first);
+    known.unlisted = Math.max(known.unlisted ?? 0, first);
+  }
+
+  /**
+   * Remember what the Gateway showed of one source, if it is news. `order` is
+   * when it was asked.
+   */
   function see(
     id: string,
     control: Found | undefined,
     log: Found | undefined,
+    order: number,
   ): void {
     let known = seen.get(id);
+    const isLate = known !== undefined && order < known.at;
     if (!known) {
       if (!control && !log) return;
       seen.set(id, (known = { log: 0, listed: new Map(), at: ++clock }));
@@ -683,6 +745,7 @@ export async function createHostedStreamReader(
           known.log = 0;
           known.head = undefined;
           known.listed.clear();
+          known.unlisted = undefined;
           known.forked = false;
         }
         known.control = { version: control.version, hash };
@@ -691,13 +754,12 @@ export async function createHostedStreamReader(
       else if (known.control!.hash === undefined) known.control!.hash = hash;
       else if (known.control!.hash !== hash) return;
     } else if (known.control) return;
-    if (log && log.version > known.log && !known.forked) {
-      known.log = log.version;
-      known.listed.set(log.version, log.dataHash.toLowerCase());
-      if (known.listed.size > MAX_LISTED_ROWS)
-        known.listed.delete(known.listed.keys().next().value!);
-      known.at = ++clock;
-    }
+    if (!log) return;
+    if (log.version <= known.log) return seeEarlier(known, log, isLate);
+    if (known.forked) return;
+    known.log = log.version;
+    listRow(known, log.version, log.dataHash.toLowerCase());
+    known.at = ++clock;
   }
 
   /** Does the Gateway show less of this source than it did, or another one? */
@@ -750,9 +812,12 @@ export async function createHostedStreamReader(
     if (known?.control?.version !== controlVersion) return;
     const hash = log.hash?.toLowerCase();
     const { head } = known;
-    const shown = new Map(known.listed);
-    if (head) shown.set(head.position, head.hash);
-    for (const [position, before] of [...shown].sort(([x], [y]) => x - y)) {
+    // Further back than the log names its segments, and it may not have them.
+    if (known.unlisted !== undefined && known.unlisted > log.base)
+      throw new AnotherHistory();
+    const shown: [number, string][] = [...known.listed];
+    if (head?.hash) shown.push([head.position, head.hash]);
+    for (const [position, before] of shown.sort(([x], [y]) => x - y)) {
       // Rows listed after this log was are for the read that loads them.
       if (position > log.position && position !== head?.position) continue;
       const now =
@@ -772,11 +837,12 @@ export async function createHostedStreamReader(
       }
     }
     known.forked = false;
+    known.unlisted = undefined;
     for (const position of known.listed.keys())
       if (position <= log.position) known.listed.delete(position);
-    if (head?.position === log.position) return;
-    if (!hash) return;
-    known.head = { position: log.position, hash };
+    const { position, base, refs } = log;
+    if (hash || !head) known.head = { position, hash, base, refs };
+    if (!hash || head?.position === position) return;
     if (log.position > known.log) {
       known.log = log.position;
       known.at = ++clock;
@@ -806,10 +872,19 @@ export async function createHostedStreamReader(
     if (!known) return true;
     if (state.state === "absent") return false;
     if (state.state !== "ready" && state.state !== "deleted") return true;
-    const { controlVersion, logPosition } = state.position;
+    const { controlVersion, logPosition, logHash } = state.position;
+    if (controlVersion < (known.control?.version ?? 0)) return false;
+    if (state.state === "deleted") return true;
+    const { head } = known;
     return (
-      controlVersion >= (known.control?.version ?? 0) &&
-      (state.state === "deleted" || logPosition >= known.log)
+      logPosition >= known.log &&
+      // A row of that length or less came late, and this log does not have it.
+      [...known.listed.keys()].every((position) => position > logPosition) &&
+      // The log was found to be another history than the one that counts.
+      (!head?.hash ||
+        !logHash ||
+        logPosition < head.position ||
+        logHash === head.hash)
     );
   }
   function isNewestOf(of: readonly HostedSourceStatus[]): boolean {
@@ -848,7 +923,7 @@ export async function createHostedStreamReader(
     }
     for (const [id, own] of rows) {
       const { connector, ns } = parseScope(id)!;
-      see(id, found(own, id), found(own, logScope(connector, ns)));
+      see(id, found(own, id), found(own, logScope(connector, ns)), order);
     }
     return { order, rows };
   }
@@ -1130,11 +1205,12 @@ export async function createHostedStreamReader(
         ...deps.registry,
         // The engine asks for a row that the listing did not have.
         read: async (scope, signal) => {
+          const order = ++clock;
           const read = await deps.registry.read(scope, signal);
           if (read.found)
-            if (scope === source.id) see(source.id, read, undefined);
+            if (scope === source.id) see(source.id, read, undefined, order);
             else if (`${scope}/` === log && source.control)
-              see(source.id, source.control, read);
+              see(source.id, source.control, read, order);
           return read;
         },
       },
