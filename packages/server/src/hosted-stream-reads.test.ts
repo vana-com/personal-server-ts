@@ -449,6 +449,31 @@ describe("a switched account with reads on", () => {
     expect(connectorsOf(a.remote.gets)).toEqual(new Set(["chatgpt"]));
   });
 
+  it("finds every block that holds a word, though one page holds them all", async () => {
+    const a = await account();
+    await a.collect("chatgpt", {
+      ...chats("garden plans"),
+      messages: Array.from({ length: 2000 }, (_, i) => ({
+        id: i,
+        text:
+          `Line ${i}: ${"lorem ipsum dolor ".repeat(6)}` +
+          (i % 50 === 0 ? " quasarword" : ""),
+      })),
+    });
+    const hosted = await boot([CHAT_MESSAGES]);
+    const holding = (await wholeScope(hosted, CHAT_MESSAGES))
+      .split("block-")
+      .filter((block) => block.includes("quasarword")).length;
+    expect(holding).toBeGreaterThan(5);
+    const found = await hosted.tool("search_personal_context", {
+      query: "quasarword",
+      scopes: [CHAT_MESSAGES],
+      maxResults: 20,
+    });
+    expect(found.body.errors).toEqual([]);
+    expect(found.body.results).toHaveLength(holding);
+  }, 60_000);
+
   it("expands a wildcard grant to what its source holds", async () => {
     const a = await account();
     await a.collect("chatgpt", {
