@@ -623,6 +623,9 @@ export async function createHostedStreamReader(
   // - The earliest call may take a source that later calls only wait in. Only
   //   a call that reads, a stream or a body keeps one from it, and those end
   //   without more room.
+  // - Room that comes free goes to the earliest call that waits for some. A
+  //   later one that took it first would be removed again before its own call
+  //   could read it, and so on without end.
   const reads = new Set<Read>();
   let tickets = 0;
   let uses = 0;
@@ -660,6 +663,12 @@ export async function createHostedStreamReader(
       .sort((a, b) => a.used - b.used)[0];
   }
 
+  const roomWaiters = new Set<Source>();
+  const isBehindAWaiter = (source: Source): boolean =>
+    [...roomWaiters].some(
+      (other) => other !== source && ticketOf(other) < ticketOf(source),
+    );
+
   /** Count what `source` now takes, if the rest leaves or can make room. */
   async function claim(source: Source, need: () => number): Promise<boolean> {
     for (;;) {
@@ -667,6 +676,7 @@ export async function createHostedStreamReader(
       for (const other of sources.values())
         if (other !== source) others += other.bytes;
       const bytes = need();
+      if (bytes > source.bytes && isBehindAWaiter(source)) return false;
       if (others + bytes <= maxTotalBytes) {
         source.bytes = bytes;
         return true;
@@ -947,7 +957,15 @@ export async function createHostedStreamReader(
     };
     let reserved = 0;
     for (let cold = !source.held; ; cold = true) {
-      if (reserved > source.bytes) await awaitRoom(source, reserved);
+      if (reserved > source.bytes) {
+        roomWaiters.add(source);
+        try {
+          await awaitRoom(source, reserved);
+        } finally {
+          roomWaiters.delete(source);
+          roomChanged();
+        }
+      }
       const endTurn = await loadSlot();
       source.held = true;
       const { load, ports, size, measure } = loadPorts(
