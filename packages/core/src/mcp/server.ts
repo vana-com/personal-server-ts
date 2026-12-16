@@ -205,6 +205,25 @@ const DATA_TOOLS = new Set([
   "search_personal_context",
 ]);
 
+/** Tools whose one answer tells of every scope the grants cover. */
+const MANY_SCOPE_TOOLS = new Set([
+  "list_granted_scopes",
+  "search_personal_context",
+]);
+/** How often an answer is made while its grants keep changing. */
+const ANSWER_ATTEMPTS = 2;
+
+function sameGrants(
+  x: McpConnectionRecord["grants"],
+  y: McpConnectionRecord["grants"],
+): boolean {
+  const named = (grants: McpConnectionRecord["grants"]) =>
+    JSON.stringify(
+      grants.map(({ grantId, scopes }) => [grantId, [...scopes].sort()]).sort(),
+    );
+  return named(x) === named(y);
+}
+
 const SCOPE_DELETED_CODE = "scope_deleted";
 
 /**
@@ -535,6 +554,47 @@ export function createMcpServerForConnection(
     };
   }
 
+  /**
+   * Run a tool. Where its scopes load on demand, the answer can come long after
+   * the check above: one that may tell of several scopes, or why one failed, is
+   * released only if the grants still are what it was made for. Otherwise it is
+   * dropped and made again for the grants there are now. (A single read that
+   * succeeds checked its own grant after the load.)
+   */
+  async function answer(
+    tool: (typeof MCP_TOOLS)[number],
+    args: Record<string, unknown>,
+  ): ReturnType<(typeof MCP_TOOLS)[number]["handler"]> {
+    const timeoutMs = toolTimeoutMs(tool.name, args);
+    let callCtx = await liveContext();
+    for (let attempt = 1; ; attempt += 1) {
+      const result = await withToolTimeout(
+        tool.handler(args, callCtx),
+        tool.name,
+        timeoutMs,
+      );
+      if (
+        !options.readClient.scopesChangePerCall ||
+        !(
+          MANY_SCOPE_TOOLS.has(tool.name) ||
+          (DATA_TOOLS.has(tool.name) && result.isError)
+        )
+      )
+        return result;
+      const now = await liveContext();
+      if (sameGrants(callCtx.connection.grants, now.connection.grants))
+        return result;
+      // No grant is left, or the check itself failed: nothing can be told.
+      if (now.connection.grants.length === 0 || attempt === ANSWER_ATTEMPTS)
+        return buildErrorResult({
+          error: "access_not_confirmed",
+          message:
+            "Vana couldn't confirm that this data is still shared with you. Try again shortly.",
+        });
+      callCtx = now;
+    }
+  }
+
   for (const tool of MCP_TOOLS) {
     server.registerTool(
       tool.name,
@@ -550,13 +610,7 @@ export function createMcpServerForConnection(
           : undefined;
         const handlerStartedAt = performance.now();
         try {
-          const timeoutMs = toolTimeoutMs(tool.name, args);
-          const callCtx = await liveContext();
-          const result = await withToolTimeout(
-            tool.handler(args as Record<string, unknown>, callCtx),
-            tool.name,
-            timeoutMs,
-          );
+          const result = await answer(tool, args);
           reportToolDenial(options, tool.name, args, result);
           if (activityId && recorder) {
             const handlerDurationMs = Math.round(

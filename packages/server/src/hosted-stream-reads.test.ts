@@ -581,9 +581,20 @@ describe("a switched account with reads on", () => {
       const a = await account();
       await a.collect("chatgpt", chats("garden plans"));
       await a.collect("spotify", tracks("garden song"));
-      const hosted = await boot([CHAT, SPOTIFY]);
+      const gateway = gatewayClient({ scopes: [], revoked: false });
+      const grants = { down: false };
+      const hosted: Hosted = await boot([CHAT, SPOTIFY], {
+        gatewayClient: {
+          ...gateway,
+          getGrant: async (id: string) => {
+            if (grants.down) throw new Error("the Gateway is down");
+            return gatewayClient(hosted.grant).getGrant(id);
+          },
+        },
+      });
       return {
         hosted,
+        grants,
         /** Runs `change` with the first request `on` picks, once. */
         during(on: (key: string | null) => boolean, change: () => void) {
           a.remote.intercept = async (_url, key) => {
@@ -595,6 +606,8 @@ describe("a switched account with reads on", () => {
         /** Runs `change` with the last answer `call` gets from the Gateway. */
         async atLast<T>(call: () => Promise<T>, change: () => void) {
           let requests = 0;
+          a.remote.intercept = undefined;
+          await call();
           a.remote.intercept = async () => void requests++;
           await call();
           let left = requests;
@@ -643,6 +656,52 @@ describe("a switched account with reads on", () => {
         expect((await hosted.get(path, "grantee")).status).toBe(403);
       },
     );
+
+    /** Every part of a search answer, as text: none may name a lost scope. */
+    const search = async (hosted: Hosted) =>
+      hosted.tool("search_personal_context", { query: "garden" });
+
+    it("gives no search result, name or error of a grant revoked meanwhile", async () => {
+      const { hosted, atLast } = await changing();
+      const { isError, body } = await atLast(
+        () => search(hosted),
+        () => (hosted.grant.revoked = true),
+      );
+      expect(isError).toBe(true);
+      expect(body).toEqual({
+        error: "access_not_confirmed",
+        message: expect.any(String),
+      });
+    });
+
+    it.each([
+      [CHAT, "garden plans", SPOTIFY],
+      [SPOTIFY, "garden song", CHAT],
+    ])(
+      "keeps the results of %s when only the other scope is taken back",
+      async (kept, title, lost) => {
+        const { hosted, atLast } = await changing();
+        const { isError, body } = await atLast(
+          () => search(hosted),
+          () => (hosted.grant.scopes = [kept]),
+        );
+        expect(isError).toBe(false);
+        expect(body.results).toHaveLength(1);
+        expect(body.results[0].preview).toContain(title);
+        expect(body).toMatchObject({ searchedScopes: [kept], errors: [] });
+        expect(JSON.stringify(body)).not.toContain(lost);
+      },
+    );
+
+    it("answers no search when the grant cannot be checked again", async () => {
+      const { hosted, atLast, grants } = await changing();
+      const { isError, body } = await atLast(
+        () => search(hosted),
+        () => (grants.down = true),
+      );
+      expect(isError).toBe(true);
+      expect(body.error).toBe("access_not_confirmed");
+    });
 
     it("gives no list of blocks once it is revoked", async () => {
       const { hosted, atLast } = await changing();
