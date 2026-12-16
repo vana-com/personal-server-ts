@@ -31,6 +31,7 @@ import {
   McpScopeUnavailableError,
   partialResultsNotice,
   partlySearchedNotice,
+  sourceName,
   unansweredScope,
 } from "./scope-loads.js";
 import type { McpDataWriteClient } from "./write-client.js";
@@ -2147,7 +2148,11 @@ const searchPersonalContext: McpToolDefinition = {
     const missing = [
       ...new Set([...unavailable.map((err) => err.scope), ...timedOut]),
     ];
-    const isSearched = (scope: string) => searchedScopes.includes(scope);
+    // The notices name sources, so a source counts as searched if any of its
+    // scopes was: one that matched must not be said to be left out.
+    const searchedSources = new Set(searchedScopes.map(sourceName));
+    const isSearched = (scope: string) =>
+      searchedSources.has(sourceName(scope));
     const unsearched = missing.filter((scope) => !isSearched(scope));
     const partlySearched = missing.filter(isSearched);
     const notices = [

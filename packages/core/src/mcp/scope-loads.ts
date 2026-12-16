@@ -71,7 +71,8 @@ const SOURCE_NAMES: Record<string, string> = {
   icloud: "iCloud",
 };
 
-function sourceName(scope: string): string {
+/** The source a scope belongs to, as the notices name it. */
+export function sourceName(scope: string): string {
   const source = scope.split(".")[0]!;
   if (source === "*") return "Your data";
   return (

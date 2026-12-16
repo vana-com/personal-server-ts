@@ -250,3 +250,87 @@ describe("a search that runs out of time on its only source", () => {
     },
   );
 });
+
+describe("a search whose time runs out between pages and sources", () => {
+  const MESSAGES = "chatgpt.messages";
+  const search = MCP_TOOLS.find(
+    ({ name }) => name === "search_personal_context",
+  )!;
+  /**
+   * Each scope holds one matching block per page, and those in `paged` have a
+   * second page. `late` says where the time runs out: at each page read, or
+   * while the scopes are chosen.
+   */
+  const run = async (
+    scopes: string[],
+    {
+      cursor,
+      late,
+      maxResults,
+      paged = [CHATS],
+    }: {
+      paged?: string[];
+      cursor?: string;
+      late?: "reading" | "choosing";
+      maxResults?: number;
+    } = {},
+  ) => {
+    let now = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const local = localCopy();
+    local.readScopeBlocks.mockImplementation((async ({
+      scope,
+      cursor: page,
+    }: {
+      scope: string;
+      cursor?: string;
+    }) => {
+      if (late === "reading") now += 120_000;
+      return {
+        status: 200,
+        blocks: [{ id: `${scope}#${page ?? "1"}`, path: "$", value: "needle" }],
+        ...(paged.includes(scope) && !page && { nextCursor: "2" }),
+      };
+    }) as never);
+    const loaded = withScopeLoads(
+      local,
+      scopes.map((scope) => ({ scope, state: "loaded" }) as const),
+    );
+    const readClient: McpDataReadClient = {
+      ...loaded,
+      searchScopeIndex: undefined,
+      loadedForSearch(...args) {
+        if (late === "choosing") now += 120_000;
+        return loaded.loadedForSearch!(...args);
+      },
+    };
+    try {
+      const result = await search.handler(
+        { query: "needle", scopes, cursor, maxResults },
+        { connection: connection(scopes), readClient },
+      );
+      const body = JSON.parse((result.content[0] as { text: string }).text);
+      return {
+        ...body,
+        found: (body.results as Array<{ blockRef: string }>).map(
+          ({ blockRef }) => blockRef,
+        ),
+      };
+    } finally {
+      vi.restoreAllMocks();
+    }
+  };
+
+  it("says only a part of a source was searched when one of its scopes was", async () => {
+    const body = await run([CHATS, MESSAGES], { late: "reading", paged: [] });
+    expect(body.found).toEqual([`${CHATS}#1`]);
+    expect(body.errors).toEqual([
+      expect.objectContaining({
+        scope: MESSAGES,
+        error: "search_total_timeout",
+      }),
+    ]);
+    expect(body.notice).toContain("Only a part of ChatGPT could be searched");
+    expect(body.notice).not.toContain("couldn't be loaded");
+  });
+});
