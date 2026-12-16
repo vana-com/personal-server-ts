@@ -63,12 +63,13 @@ describe("hosted reads", () => {
     },
   );
 
-  it("gives the answer it reported, whatever changes during the report", async () => {
+  it("throws away the answer when the account switched while it was reported", async () => {
     const response = await setup({ switchAt: "report" }).request(
       "/v1/data/a.b",
     );
-    expect(response.status).toBe(200);
-    expect(await response.text()).toBe("old-secret");
+    expect(response.status).toBe(503);
+    expect(response.headers.get("x-old")).toBeNull();
+    expect(await response.text()).not.toContain("old-secret");
   });
 
   it.each(["/v1/data", "/v1/data/not-a-scope"])(

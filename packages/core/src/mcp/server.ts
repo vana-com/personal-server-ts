@@ -618,8 +618,14 @@ export function createMcpServerForConnection(
    * before it does, an answer or error is held against the account mode, the
    * grants and the newest known data of its sources. If the grants or the data
    * changed, it is dropped and made again, within the same time limit; what
-   * cannot be confirmed leaves as a retryable error. The decision is final
-   * before the answer is reported: what is reported also leaves.
+   * cannot be confirmed leaves as a retryable error.
+   *
+   * The records of an answer are written before it leaves, and the data may
+   * change while they are. So it is held to the account mode and its sources
+   * once more after that, and refused, to be tried again, if they changed.
+   * Known limit: the records of an answer refused at that last check stay
+   * written; a record of a read that did not leave is safer than data that is
+   * no longer true.
    *
    * An import that does not end would refuse every search. `asOutdated` says in
    * an answer that newer data is not in it; undefined when the answer cannot be
@@ -671,6 +677,13 @@ export function createMcpServerForConnection(
       const { answer } = opened;
       const record = answer?.takeRecords();
       const isNewest = () => answer?.isNewest?.() ?? true;
+      /** Writes the records of what leaves, and checks it once more after. */
+      const leave = async (value: T, isTrue: () => boolean) => {
+        await record?.();
+        assertCurrent();
+        if (!isTrue()) throw new McpNotReleasedError("temporarily_unavailable");
+        return value;
+      };
       assertCurrent();
       const now = await grantsNow();
       assertCurrent();
@@ -684,8 +697,7 @@ export function createMcpServerForConnection(
             return giveOutdated();
           throw made.error;
         }
-        await record?.();
-        return made.value;
+        return leave(made.value, isNewest);
       }
       const outdated = answer?.outdated;
       const value = "value" in made ? asOutdated?.(made.value) : undefined;
@@ -702,8 +714,7 @@ export function createMcpServerForConnection(
             if (!sameGrants(grants, latest.connection.grants))
               throw new McpNotReleasedError("access_not_confirmed");
             if (!outdated.isStillHeld()) continue;
-            await record?.();
-            return value;
+            return leave(value, outdated.isStillHeld);
           }
           throw new McpNotReleasedError("temporarily_unavailable");
         };

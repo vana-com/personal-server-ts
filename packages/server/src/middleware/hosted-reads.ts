@@ -120,7 +120,8 @@ export function hostedReads(deps: HostedReadsDeps): MiddlewareHandler {
    * takes time, and meanwhile the grant can change, and another request can
    * learn of a switch or of newer data. Just before an answer leaves, the
    * caller is authorized again, and a refusal replaces what was made. A stream
-   * read that is no longer true is made again, within the time it has.
+   * read that is no longer true is made again, within the time it has, and is
+   * refused if it stops being true while its records are written.
    */
   async function release<A>(
     c: Context,
@@ -149,8 +150,11 @@ export function hostedReads(deps: HostedReadsDeps): MiddlewareHandler {
         if (readsFiles) assertReadsFiles(accountStorageMode);
         if (isSame(access, now) && isNewest()) {
           if (!answer) throw failure;
-          // Decided: what is reported also leaves.
+          // The data may change while its records are written: what leaves
+          // must still be true after. Known limit: a refusal here keeps them.
           await record!();
+          if (readsFiles) assertReadsFiles(accountStorageMode);
+          if (!isNewest()) throw changedMeanwhile();
           return answer.response;
         }
         const until = readsFiles ? undefined : answer?.againUntil;

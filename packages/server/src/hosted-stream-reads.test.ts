@@ -46,6 +46,7 @@ import {
 import { endRequest } from "@opendatalabs/personal-server-ts-core/test-utils";
 import { acquireInContainer } from "./hosted-sandbox.test-utils.js";
 import { readHostedStreamReadsEnv } from "./hosted-stream-reads.js";
+import * as accessLog from "./logging/access-log.js";
 import {
   createHostedAccount,
   GATEWAY,
@@ -2183,6 +2184,54 @@ describe("the release of an answer", () => {
     expect(reported).toEqual([CHAT]);
     expect(await logged()).toEqual([CHAT]);
   });
+
+  it.each(["http", "mcp"])(
+    "does not give over %s what was deleted while its access was logged",
+    async (route) => {
+      const a = await account();
+      await a.collect("chatgpt", chats("garden before"));
+      const writer = accessLog.createAccessLogWriter;
+      let whileLogged: (() => Promise<void>) | undefined;
+      vi.spyOn(accessLog, "createAccessLogWriter").mockImplementation((dir) => {
+        const logs = writer(dir);
+        return {
+          async write(entry) {
+            const action = whileLogged;
+            whileLogged = undefined;
+            await action?.();
+            await logs.write(entry);
+          },
+        };
+      });
+      try {
+        const hosted = await boot([CHAT]);
+        let seen = false;
+        whileLogged = async () => {
+          await a.deleteSource("chatgpt");
+          const listing = (await (await hosted.get("/v1/data")).json()) as {
+            sources: { state: string }[];
+          };
+          seen = listing.sources.some(({ state }) => state === "deleted");
+        };
+        const answer =
+          route === "http"
+            ? await (async () => {
+                const response = await hosted.get(
+                  `/v1/data/${CHAT}`,
+                  "grantee",
+                );
+                return `${response.status} ${await response.text()}`;
+              })()
+            : JSON.stringify(await hosted.tool("read_scope", { scope: CHAT }));
+        expect(seen).toBe(true);
+        expect(answer).not.toContain("garden before");
+        expect(answer).toMatch(/"retryable":\s?true/);
+        if (route === "http") expect(answer).toMatch(/^503 /);
+      } finally {
+        vi.mocked(accessLog.createAccessLogWriter).mockRestore();
+      }
+    },
+  );
 
   it("says that the last import of a source did not finish", async () => {
     const a = await account();

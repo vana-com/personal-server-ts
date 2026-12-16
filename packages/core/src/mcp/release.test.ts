@@ -124,19 +124,29 @@ describe.each([
     expect(answer.text).not.toContain("too large");
   });
 
-  it("gives the answer it reported, whatever changes during the report", async () => {
-    let changed = false;
-    const answer = await call(request, [BOTH, BOTH], {
-      onLog: () => void (changed = true),
-      isNewest: () => !changed,
-      assertCurrent: () => {
-        if (changed) throw new Error("switched");
-      },
-    });
-    expect(changed).toBe(true);
-    expect(answer.text).toContain("sizeBytes");
-    expect(answer).toMatchObject({ logged: ["1"], reported: ["1"] });
-  });
+  it.each<[string, (changed: () => boolean) => object]>([
+    ["newer data", (changed) => ({ isNewest: () => !changed() })],
+    [
+      "another account mode",
+      (changed) => ({
+        assertCurrent: () => {
+          if (changed()) throw new Error("switched");
+        },
+      }),
+    ],
+  ])(
+    "drops a file when %s is seen while it is reported",
+    async (_what, check) => {
+      let changed = false;
+      const answer = await call(request, [BOTH, BOTH], {
+        onLog: () => void (changed = true),
+        ...check(() => changed),
+      });
+      expect(changed).toBe(true);
+      expect(answer.text).toContain("Vana can't reach your data right now");
+      expect(answer.text).not.toMatch(/sizeBytes|c2VjcmV0/);
+    },
+  );
 
   it("drops a file when the account mode changed during the last check", async () => {
     const assertCurrent = vi
