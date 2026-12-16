@@ -1236,17 +1236,26 @@ export function createApp(deps: AppDeps): Hono {
         execute: async (request, connection) => {
           // `initialize` and `tools/list` need no data and must not fail.
           const message: unknown = await request.clone().json();
-          const loads = isMcpHandshake(message)
-            ? []
-            : await loadScopes(requestedDataScopes(connection, message), {
-                limit: searchScopeLimit(message),
-                signal: request.signal,
-              });
+          const loadFor = async (granted: typeof connection) =>
+            isMcpHandshake(message)
+              ? []
+              : loadScopes(requestedDataScopes(granted, message), {
+                  limit: searchScopeLimit(message),
+                  signal: request.signal,
+                });
+          const scopes = requestedDataScopes(connection, message);
+          const loads = await loadFor(connection);
           return executeMcpConnectionRequest(
             request,
             connection,
             mcpRouteDeps,
             loads,
+            // The places of a limited search go to the scopes granted now.
+            async (granted) =>
+              requestedDataScopes(granted, message).join("\n") ===
+              scopes.join("\n")
+                ? loads
+                : loadFor(granted),
           );
         },
       }),

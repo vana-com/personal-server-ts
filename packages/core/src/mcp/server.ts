@@ -72,8 +72,14 @@ export interface HandleMcpRequestOptions {
    * and every answer passes the release step: see `release`.
    */
   hosted?: {
-    /** Called each time an answer is made; its reads replace `readClient`. */
-    openAnswer(): HostedAnswer;
+    /**
+     * Called each time an answer is made; its reads replace `readClient`.
+     * `connection` holds the grants it is made for, as checked just now: what
+     * was loaded for the stored grants may be the wrong scopes for these.
+     */
+    openAnswer(
+      connection: McpConnectionRecord,
+    ): HostedAnswer | Promise<HostedAnswer>;
   };
   /** Host option; see `McpToolContext.scopeRequestGuidance`. Default off. */
   scopeRequestGuidance?: McpToolContext["scopeRequestGuidance"];
@@ -603,23 +609,31 @@ export function createMcpServerForConnection(
     if (!options.hosted) return make(callCtx);
     const endsAt = Date.now() + timeoutMs;
     for (let attempt = 1; ; attempt += 1) {
-      const answer = options.hosted.openAnswer();
+      const { hosted } = options;
+      const madeFor = callCtx;
+      const opened: { answer?: HostedAnswer } = {};
       const assertCurrent = () => {
         try {
-          answer.assertCurrent();
+          opened.answer?.assertCurrent();
         } catch {
           throw new McpNotReleasedError("temporarily_unavailable");
         }
       };
       const made = await withToolTimeout(
-        make({ ...callCtx, readClient: answer.readClient }),
+        (async () => {
+          const answer = (opened.answer = await hosted.openAnswer(
+            madeFor.connection,
+          ));
+          return make({ ...madeFor, readClient: answer.readClient });
+        })(),
         name,
         Math.max(1, endsAt - Date.now()),
       ).then(
         (value) => ({ value }),
         (error: unknown) => ({ error }),
       );
-      const record = answer.takeRecords();
+      const { answer } = opened;
+      const record = answer?.takeRecords();
       assertCurrent();
       const now = await liveContext(
         Math.min(
@@ -630,7 +644,7 @@ export function createMcpServerForConnection(
       assertCurrent();
       if (sameGrants(callCtx.connection.grants, now.connection.grants)) {
         if ("error" in made) throw made.error;
-        await record();
+        await record?.();
         assertCurrent();
         return made.value;
       }

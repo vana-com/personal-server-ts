@@ -566,13 +566,16 @@ function buildWriteClient(
 /**
  * Shared engine for ordinary MCP connections and authenticated TEE dispatch.
  * `loads` is what an always-on server just loaded for this request: a scope
- * that could not be loaded is named, and nothing can be written.
+ * that could not be loaded is named, and nothing can be written. `loadsFor`
+ * gives the loads for the grants an answer is made for, which may be fewer
+ * than the stored ones `loads` was chosen by.
  */
 export function executeMcpConnectionRequest(
   request: Request,
   connection: McpConnectionRecord,
   deps: McpRouteDeps,
   loads?: readonly ScopeLoad[],
+  loadsFor?: (granted: McpConnectionRecord) => Promise<readonly ScopeLoad[]>,
 ): Promise<Response> {
   const granteeAccount = loadMcpGranteeAccount({
     address: connection.granteeAddress,
@@ -580,11 +583,12 @@ export function executeMcpConnectionRequest(
     encryptedPrivateKey: connection.encryptedGranteePrivateKey,
   });
   const dataApiDeps = buildDataApiDeps(deps, loads);
-  const readClientOver = (records?: ReturnType<typeof holdReadRecords>) =>
+  let chosen = { loads, dataApiDeps };
+  const readClientOver = (over: Partial<PersonalServerDataApiDeps> = {}) =>
     createMcpDataReadClient({
       serverOrigin: resolveOrigin(deps.serverOrigin),
       granteeAccount,
-      dataApiDeps: { ...dataApiDeps, ...records },
+      dataApiDeps: { ...chosen.dataApiDeps, ...over },
     });
   return handleMcpStreamableHttpRequest(request, {
     connection,
@@ -600,10 +604,13 @@ export function executeMcpConnectionRequest(
         ? lookUpLiveMcpGrants(connection, deps.gateway)
         : liveMcpGrants(connection, deps.gateway),
     hosted: loads && {
-      openAnswer() {
-        const records = holdReadRecords(dataApiDeps);
+      async openAnswer(granted) {
+        const now = loadsFor ? await loadsFor(granted) : loads;
+        if (now !== chosen.loads)
+          chosen = { loads: now, dataApiDeps: buildDataApiDeps(deps, now) };
+        const records = holdReadRecords(chosen.dataApiDeps);
         return {
-          readClient: withScopeLoads(readClientOver(records), loads),
+          readClient: withScopeLoads(readClientOver(records), now),
           assertCurrent() {
             // Set once per request; another request may learn of a switch since.
             if (
