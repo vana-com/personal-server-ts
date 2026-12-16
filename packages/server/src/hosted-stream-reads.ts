@@ -22,7 +22,7 @@ import { nodeStreamCrypto } from "./stream-sync/node-stream-crypto.js";
 
 /** Settings of stream reads on an always-on server. Absent: reads are off. */
 export interface HostedStreamReadsSettings {
-  /** The most one source may take in storage. Default 25 MiB. */
+  /** The most one source may take in storage. Default 10 MB. */
   readonly maxSourceBytes?: number;
   /** The most all loaded sources may take together. Default twice that. */
   readonly maxTotalBytes?: number;
@@ -32,7 +32,7 @@ export interface HostedStreamReadsSettings {
   readonly positions?: HostedPositionStore;
 }
 
-const DEFAULT_MAX_SOURCE_BYTES = 25 * 1024 * 1024;
+const DEFAULT_MAX_SOURCE_BYTES = 10_000_000;
 const DEFAULT_WAIT_MS = 20_000;
 /** Below the 30 s an MCP tool call may take, so the reader answers first. */
 const MAX_WAIT_MS = 25_000;

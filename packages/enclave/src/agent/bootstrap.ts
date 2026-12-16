@@ -487,7 +487,8 @@ function readStreamReads(
   const maxSourceBytes = readInteger(
     env.HOSTED_STREAM_MAX_SOURCE_BYTES || undefined,
     "HOSTED_STREAM_MAX_SOURCE_BYTES",
-    25 * 1024 * 1024,
+    // What a 512 MB sandbox loads with memory to spare.
+    10_000_000,
     MIN_POSITIVE_INTEGER,
   );
   const maxTotalBytes = readInteger(

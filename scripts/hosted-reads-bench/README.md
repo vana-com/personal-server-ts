@@ -7,14 +7,14 @@ the server's. Offline; all data and keys are made up.
 
 ```sh
 npm run build
-node scripts/hosted-reads-bench/run.mjs --mb 5    # then 10, 25, 50
+node scripts/hosted-reads-bench/run.mjs --mb 5    # from 10 up, also --max-source-mb
 ```
 
 `--mb` is the encrypted size of the source in millions of bytes, in rows of
 about 2.2 KB. Other options:
 
-- `--max-source-mb 60` raises the size limit (default 25 MiB). 50 MB needs it;
-  without it the calls report the refusal instead.
+- `--max-source-mb 60` raises the size limit, in MiB (default 10 MB). Without it
+  the calls on a larger source report the refusal instead.
 - `--wait-ms` is how long one call waits for a load (default 20000). A call
   that is told the data is still loading is asked again; `firstAnswerMs` is then
   the first answer and `ms` the whole wait.

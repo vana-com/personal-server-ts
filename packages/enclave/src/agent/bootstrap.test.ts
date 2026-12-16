@@ -136,8 +136,8 @@ describe("agentConfigFromEnv", () => {
       streamReads({ HOSTED_STREAM_READS: "", HOSTED_STREAM_WAIT_MS: "" }),
     ).toBeUndefined();
     expect(streamReads({ HOSTED_STREAM_READS: "true" })).toEqual({
-      maxSourceBytes: 25 * 1024 * 1024,
-      maxTotalBytes: 50 * 1024 * 1024,
+      maxSourceBytes: 10_000_000,
+      maxTotalBytes: 20_000_000,
       waitMs: 20_000,
     });
     expect(
