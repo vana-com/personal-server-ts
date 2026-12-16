@@ -12,12 +12,19 @@
  * stored copy.
  */
 
+import type { ByteBudget } from "../additions/budget.js";
 import {
   StoredBlobConflictError,
+  type BoundedStorageAdapter,
   type StorageAdapter,
 } from "../storage/adapters/interface.js";
 import { isDefinitiveNotFound } from "../storage/adapters/sdk.js";
-import type { StreamSyncBlobs } from "./ports.js";
+import {
+  BlobOverLimitError,
+  type BoundedStreamSyncBlobReader,
+  type DownloadRoom,
+  type StreamSyncBlobs,
+} from "./ports.js";
 import {
   DEFAULT_STORAGE_ACCESS_POLICY,
   createStorageAccess,
@@ -48,10 +55,43 @@ function governorFor(
   return governor;
 }
 
+/** The room of one download as the budget a storage adapter reads within. */
+function budgetOf(room: DownloadRoom, signal: AbortSignal): ByteBudget {
+  let arrived = 0;
+  room.took(0);
+  const receive = (bytes: number) => {
+    if (arrived + bytes > room.limit())
+      throw new BlobOverLimitError(arrived + bytes);
+    arrived += bytes;
+    room.took(arrived);
+  };
+  return {
+    signal,
+    chargesCopy: false,
+    get remaining() {
+      return Math.max(0, room.limit() - arrived);
+    },
+    charge(bytes = 0) {
+      signal.throwIfAborted();
+      if (bytes > 0) receive(bytes);
+    },
+    recordSpent: receive,
+  };
+}
+
+/** With an adapter that has no `downloadBounded` there is no `getBounded`. */
+export function createStorageStreamSyncBlobs(
+  storage: BoundedStorageAdapter,
+  policy?: Partial<StorageAccessPolicy>,
+): StreamSyncBlobs & BoundedStreamSyncBlobReader;
+export function createStorageStreamSyncBlobs(
+  storage: StorageAdapter,
+  policy?: Partial<StorageAccessPolicy>,
+): StreamSyncBlobs;
 export function createStorageStreamSyncBlobs(
   storage: StorageAdapter,
   policy: Partial<StorageAccessPolicy> = {},
-): StreamSyncBlobs {
+): StreamSyncBlobs & Partial<BoundedStreamSyncBlobReader> {
   const governor = governorFor(storage, {
     ...DEFAULT_STORAGE_ACCESS_POLICY,
     ...policy,
@@ -60,6 +100,32 @@ export function createStorageStreamSyncBlobs(
     governor.run({ kind: "head", signal }, (signal) =>
       storage.exists(storage.urlForKey(key), signal),
     );
+  async function read(
+    key: string,
+    signal: AbortSignal | undefined,
+    download: (url: string, signal: AbortSignal) => Promise<Uint8Array>,
+  ): Promise<Uint8Array | null> {
+    const url = storage.urlForKey(key);
+    const answer = await governor.run(
+      { kind: "get", signal },
+      async (signal) => {
+        try {
+          return { kind: "bytes" as const, bytes: await download(url, signal) };
+        } catch (error) {
+          // A transient failure is retried, never read as "absent".
+          if (isTransientStorageError(error)) throw error;
+          return { kind: "failure" as const, failure: error };
+        }
+      },
+    );
+    if (answer.kind === "bytes") return answer.bytes;
+    if (answer.failure instanceof BlobOverLimitError) throw answer.failure;
+    if (isDefinitiveNotFound(answer.failure)) return null;
+    // The GET's slot is free by now: the probe asks for its own, so a probe
+    // never waits for a slot while holding one.
+    if (!(await probe(key, signal))) return null;
+    throw answer.failure;
+  }
   return {
     governor,
     put: (key, bytes, beforeAttempt) =>
@@ -74,29 +140,13 @@ export function createStorageStreamSyncBlobs(
     // A HEAD probe through the same retry and limiter as `get`. The adapter
     // answers "absent" only for a definitive not-found.
     exists: probe,
-    get: async (key, signal) => {
-      const url = storage.urlForKey(key);
-      const read = await governor.run(
-        { kind: "get", signal },
-        async (signal) => {
-          try {
-            return {
-              kind: "bytes" as const,
-              bytes: await storage.download(url, signal),
-            };
-          } catch (error) {
-            // A transient failure is retried, never read as "absent".
-            if (isTransientStorageError(error)) throw error;
-            return { kind: "failure" as const, failure: error };
-          }
-        },
-      );
-      if (read.kind === "bytes") return read.bytes;
-      if (isDefinitiveNotFound(read.failure)) return null;
-      // The GET's slot is free by now: the probe asks for its own, so a probe
-      // never waits for a slot while holding one.
-      if (!(await probe(key, signal))) return null;
-      throw read.failure;
-    },
+    get: (key, signal) =>
+      read(key, signal, (url, signal) => storage.download(url, signal)),
+    ...(storage.downloadBounded && {
+      getBounded: (key: string, room: DownloadRoom, signal?: AbortSignal) =>
+        read(key, signal, (url, signal) =>
+          storage.downloadBounded!(url, budgetOf(room, signal)),
+        ),
+    }),
   };
 }
