@@ -1164,6 +1164,7 @@ export function createApp(deps: AppDeps): Hono {
     streamSyncRead,
     history,
     accountStorageMode,
+    refreshAccountMode: deps.refreshAccountMode,
     runtimeAvailability: deps.runtimeAvailability,
     connectionStore: mcpConnectionStore,
     oauthAuthorizationStore: mcpOAuthAuthorizationStore,

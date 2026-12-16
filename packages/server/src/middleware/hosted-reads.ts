@@ -6,6 +6,10 @@ import {
 import { parseDataScopeContract } from "@opendatalabs/personal-server-ts-core/contracts";
 import { ProtocolError } from "@opendatalabs/personal-server-ts-core/errors";
 import {
+  GRANT_LIVENESS_TIMEOUT_MS,
+  withTimeout,
+} from "@opendatalabs/personal-server-ts-core/mcp";
+import {
   assertReadsFiles,
   failedLoad,
   type ScopeLoad,
@@ -50,6 +54,29 @@ export function hostedReads(deps: HostedReadsDeps): MiddlewareHandler {
   const isUnswitched = () => accountStorageMode.read() === "unswitched";
   const nothing = [failedLoad("*", "gateway_unavailable")];
 
+  /**
+   * Nothing tells this server of a switch, so what was made from old files
+   * leaves only once the Gateway says, within the limit of an access lookup,
+   * that the account still reads them.
+   */
+  async function confirmReadsFiles(): Promise<void> {
+    await withTimeout(
+      refreshAccountMode(),
+      GRANT_LIVENESS_TIMEOUT_MS,
+      "account mode check",
+    ).catch((cause: unknown) => {
+      const error = new ProtocolError(
+        503,
+        "ACCOUNT_MODE_UNKNOWN",
+        "The account's storage mode is not known yet. Try again shortly.",
+        { retryable: true },
+      );
+      error.cause = cause;
+      throw error;
+    });
+    assertReadsFiles(accountStorageMode);
+  }
+
   async function loadOrRefuse(
     { signal }: Request,
     scopes: string[],
@@ -84,15 +111,19 @@ export function hostedReads(deps: HostedReadsDeps): MiddlewareHandler {
     let readsFiles = false;
     const made = await (async () => {
       const loads = await load();
-      readsFiles = isUnswitched();
+      // An answer that touched no file holds in either mode.
+      readsFiles =
+        isUnswitched() && loads.some((load) => load.state !== "failed");
       return deps.serveData(c, loads);
     })().then(
       (response) => ({ response }),
       (error: unknown) => ({ error }),
     );
     try {
-      await lookUpAccess(confirm);
-      if (readsFiles) assertReadsFiles(accountStorageMode);
+      await Promise.all([
+        lookUpAccess(confirm),
+        readsFiles && confirmReadsFiles(),
+      ]);
     } catch (refusal) {
       if ("response" in made) await made.response.body?.cancel();
       throw refusal;
@@ -121,10 +152,11 @@ export function hostedReads(deps: HostedReadsDeps): MiddlewareHandler {
       await refreshAccountMode();
       const readsFiles = isUnswitched();
       await next();
-      if (readsFiles && !isUnswitched()) {
-        c.res = undefined;
-        assertReadsFiles(accountStorageMode);
-      }
+      if (readsFiles)
+        await confirmReadsFiles().catch((refusal: unknown) => {
+          c.res = undefined;
+          throw refusal;
+        });
       return;
     }
 

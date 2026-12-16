@@ -97,6 +97,12 @@ export interface HostedAnswer {
   /** Throws when the account no longer reads what this answer read. */
   assertCurrent(): void;
   /**
+   * Asks again, outside this process, whether the account still reads what
+   * this answer read, and throws if not or if that cannot be told in time.
+   * Called once per answer before it is released.
+   */
+  confirmCurrent?(): Promise<void>;
+  /**
    * Take the access records of its reads so far. What this returns writes them,
    * and is called only if the answer is released.
    */
@@ -635,12 +641,21 @@ export function createMcpServerForConnection(
       const { answer } = opened;
       const record = answer?.takeRecords();
       assertCurrent();
-      const now = await liveContext(
-        Math.min(
-          GRANT_LIVENESS_TIMEOUT_MS,
-          Math.max(1, endsAt + GRANT_LIVENESS_TIMEOUT_MS - Date.now()),
-        ),
+      const waitMs = Math.min(
+        GRANT_LIVENESS_TIMEOUT_MS,
+        Math.max(1, endsAt + GRANT_LIVENESS_TIMEOUT_MS - Date.now()),
       );
+      const [now] = await Promise.all([
+        liveContext(waitMs),
+        answer?.confirmCurrent &&
+          withTimeout(
+            answer.confirmCurrent(),
+            waitMs,
+            "account mode check",
+          ).catch(() => {
+            throw new McpNotReleasedError("temporarily_unavailable");
+          }),
+      ]);
       assertCurrent();
       if (sameGrants(callCtx.connection.grants, now.connection.grants)) {
         if ("error" in made) throw made.error;
