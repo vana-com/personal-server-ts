@@ -2233,6 +2233,44 @@ describe("the release of an answer", () => {
     },
   );
 
+  it("leaves no record of a search continuation it refused", async () => {
+    const a = await account();
+    await a.collect(
+      "chatgpt",
+      chats(
+        ...Array.from(
+          { length: 8 },
+          (_, i) => `garden ${i} ${"text".repeat(3000)}`,
+        ),
+      ),
+    );
+    const reported: string[] = [];
+    const hosted = await boot([CHAT], {
+      readFulfillmentReporter: {
+        report: async ({ scope }) => void reported.push(scope),
+      },
+    });
+    const logged = async () => {
+      const response = await hosted.get("/v1/access-logs");
+      return ((await response.json()) as { logs: unknown[] }).logs.length;
+    };
+    const search = (cursor?: string) =>
+      hosted.tool("search_personal_context", {
+        query: "garden",
+        limit: 1,
+        cursor,
+      });
+    const first = await search();
+    expect(first.body.nextSearchCursor).toBeTruthy();
+    const before = await logged();
+    reported.length = 0;
+    await a.collect("chatgpt", chats("garden new"));
+    const second = await search(first.body.nextSearchCursor);
+    expect(second.body.error).toBe("search_cursor_stale");
+    expect(await logged()).toBe(before);
+    expect(reported).toEqual([]);
+  });
+
   it("says that the last import of a source did not finish", async () => {
     const a = await account();
     const { intake } = a.desktop;

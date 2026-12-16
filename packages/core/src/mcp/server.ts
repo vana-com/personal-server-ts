@@ -274,6 +274,15 @@ function sameGrants(
 
 const SCOPE_DELETED_CODE = "scope_deleted";
 
+/** A tool's answer that is an error, such as a refused search continuation. */
+function isToolError(value: unknown): boolean {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    (value as { isError?: unknown }).isError === true
+  );
+}
+
 /**
  * Tool error codes that mean "the read was refused", as opposed to a failure
  * (timeout, storage error). Only these are worth an access record: they are
@@ -618,7 +627,8 @@ export function createMcpServerForConnection(
    * before it does, an answer or error is held against the account mode, the
    * grants and the newest known data of its sources. If the grants or the data
    * changed, it is dropped and made again, within the same time limit; what
-   * cannot be confirmed leaves as a retryable error.
+   * cannot be confirmed leaves as a retryable error. A tool error leaves no
+   * access record.
    *
    * The records of an answer are written before it leaves, and the data may
    * change while they are. So it is held to the account mode and its sources
@@ -679,6 +689,7 @@ export function createMcpServerForConnection(
       const isNewest = () => answer?.isNewest?.() ?? true;
       /** Writes the records of what leaves, and checks it once more after. */
       const leave = async (value: T, isTrue: () => boolean) => {
+        if (isToolError(value)) return value;
         await record?.();
         assertCurrent();
         if (!isTrue()) throw new McpNotReleasedError("temporarily_unavailable");
