@@ -504,4 +504,18 @@ describe("a search that stops early", () => {
     expect(body.notice).toContain("Spotify couldn't be loaded");
     expect(body.notice).not.toContain("Pdpp");
   });
+
+  it.each([
+    ["storage_unavailable", true],
+    ["key_mismatch", false],
+  ] as const)(
+    "advises trying again only where that can help: %s",
+    async (reason, retry) => {
+      const body = await run({
+        loads: [loaded(CHATS), failedLoad(MESSAGES, reason)],
+      });
+      expect(body.notice).toContain("Only a part of ChatGPT could be searched");
+      expect(body.notice.includes("Try again")).toBe(retry);
+    },
+  );
 });

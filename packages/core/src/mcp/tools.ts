@@ -2190,7 +2190,18 @@ const searchPersonalContext: McpToolDefinition = {
     const notices = [
       ...(unsearched.length > 0 ? [partialResultsNotice(unsearched)] : []),
       ...(partlySearched.length > 0
-        ? [partlySearchedNotice(partlySearched)]
+        ? [
+            partlySearchedNotice(
+              partlySearched,
+              partlySearched.some(
+                (scope) =>
+                  timedOut.includes(scope) ||
+                  unavailable.some(
+                    (err) => err.scope === scope && err.retryable,
+                  ),
+              ),
+            ),
+          ]
         : []),
     ];
     errors.push(

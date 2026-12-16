@@ -92,9 +92,15 @@ export function partialResultsNotice(scopes: readonly string[]): string {
   return `${sourceNames(scopes)} couldn't be loaded, so these results don't include ${them}.`;
 }
 
-/** For scopes whose first pages were searched before a later one failed. */
-export function partlySearchedNotice(scopes: readonly string[]): string {
-  return `Only a part of ${sourceNames(scopes)} could be searched. Try again shortly.`;
+/**
+ * For scopes whose first pages were searched before a later one failed.
+ * `retry` says whether trying again can help.
+ */
+export function partlySearchedNotice(
+  scopes: readonly string[],
+  retry: boolean,
+): string {
+  return `Only a part of ${sourceNames(scopes)} could be searched.${retry ? " Try again shortly." : ""}`;
 }
 
 /**
