@@ -2050,7 +2050,9 @@ const searchPersonalContext: McpToolDefinition = {
             // A read given all the time left ran out of the search's time.
             if (
               !(err instanceof OperationTimeoutError) ||
-              perScopeTimeoutMs < remainingMs
+              // A timer that fired late, after the search's deadline, still
+              // used up the time left: the page stays unread.
+              (perScopeTimeoutMs < remainingMs && Date.now() < deadline)
             )
               throw err;
             stopHere();
@@ -2148,8 +2150,9 @@ const searchPersonalContext: McpToolDefinition = {
           });
         }
       }
-      // The cursor points into this scope; a later one must not replace it.
-      if (outOfTimeHere) break;
+      // The cursor points into this scope, whether time ran out or its pages
+      // hit the cap; a later scope must not replace it.
+      if (outOfTimeHere || nextSearchCursor) break;
       if (matches.length >= limit) {
         // Result limit hit — if more scopes remain, offer cursor for next scope.
         // A cursor set inside the scope wins: it still has unread pages, and
@@ -2187,21 +2190,27 @@ const searchPersonalContext: McpToolDefinition = {
       searchedSources.has(sourceName(scope));
     const unsearched = missing.filter((scope) => !isSearched(scope));
     const partlySearched = missing.filter(isSearched);
+    // Retry advice is per source: a permanent failure in one source must not
+    // be told to try again because another source's failure was temporary.
+    const canRetry = (scope: string) =>
+      timedOut.includes(scope) ||
+      unavailable.some((err) => err.scope === scope && err.retryable);
+    const retrySources = new Set(
+      partlySearched.filter(canRetry).map(sourceName),
+    );
+    const retryLater = partlySearched.filter((scope) =>
+      retrySources.has(sourceName(scope)),
+    );
+    const notRetried = partlySearched.filter(
+      (scope) => !retrySources.has(sourceName(scope)),
+    );
     const notices = [
       ...(unsearched.length > 0 ? [partialResultsNotice(unsearched)] : []),
-      ...(partlySearched.length > 0
-        ? [
-            partlySearchedNotice(
-              partlySearched,
-              partlySearched.some(
-                (scope) =>
-                  timedOut.includes(scope) ||
-                  unavailable.some(
-                    (err) => err.scope === scope && err.retryable,
-                  ),
-              ),
-            ),
-          ]
+      ...(notRetried.length > 0
+        ? [partlySearchedNotice(notRetried, false)]
+        : []),
+      ...(retryLater.length > 0
+        ? [partlySearchedNotice(retryLater, true)]
         : []),
     ];
     errors.push(

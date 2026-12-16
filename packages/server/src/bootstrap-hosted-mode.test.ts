@@ -878,12 +878,16 @@ describe("a load that fails", () => {
   });
 
   it.each([
-    ["the blob is missing", () => remote.blobFailures.set(OLD, 404)],
-    ["storage is down", () => remote.blobFailures.set(OLD, 503)],
-    ["the registry is down", () => remote.lookupFailures.add(OLD)],
+    [
+      "the blob is missing",
+      () => remote.blobFailures.set(OLD, 404),
+      "Part of this source is missing from Vana's storage.",
+    ],
+    ["storage is down", () => remote.blobFailures.set(OLD, 503), UNREACHABLE],
+    ["the registry is down", () => remote.lookupFailures.add(OLD), UNREACHABLE],
   ])(
     "is never 'no data' while %s, also when asked again at once",
-    async (_why, breakIt) => {
+    async (_why, breakIt, message) => {
       breakIt();
       const hosted = await boot();
       for (let attempt = 0; attempt < 2; attempt++) {
@@ -894,7 +898,7 @@ describe("a load that fails", () => {
         expect(failed).toMatchObject({
           status: 200,
           isError: true,
-          body: { error: "scope_unavailable", message: UNREACHABLE },
+          body: { error: "scope_unavailable", message },
         });
         const other = await hosted.tool("read_scope", { scope: UNDER_DRK });
         expect(other.text).toContain("spotify-secret");
@@ -903,7 +907,7 @@ describe("a load that fails", () => {
           expect.objectContaining({
             scope: OLD,
             dataStatus: "unavailable",
-            reason: UNREACHABLE,
+            reason: message,
           }),
           expect.objectContaining({ scope: UNDER_DRK, dataStatus: "ready" }),
         ]);

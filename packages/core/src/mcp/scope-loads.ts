@@ -16,7 +16,7 @@ const UNREACHABLE = "Vana can't reach your data right now. Try again shortly.";
 const MESSAGES: Record<ScopeLoadFailure, string> = {
   gateway_unavailable: UNREACHABLE,
   storage_unavailable: UNREACHABLE,
-  object_missing: UNREACHABLE,
+  object_missing: "Part of this source is missing from Vana's storage.",
   unreadable: "Always-on needs to be set up again in Vana.",
   key_mismatch: "Always-on needs to be set up again in Vana.",
   account_mode_unknown:
