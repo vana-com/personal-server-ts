@@ -360,8 +360,13 @@ export function createHostedStreamReads(
           connectors === "all" || under === "all"
             ? "all"
             : new Set([...under, ...connectors]);
+        // Each source keeps the state its first expansion saw: a later batch
+        // of the same answer may see it newer, and must not hide that.
         for (const source of sources)
-          if (under === "all" || under.has(source.connector))
+          if (
+            (connectors === "all" || connectors.includes(source.connector)) &&
+            !found.has(idOf(source))
+          )
             found.set(idOf(source), source);
       },
       isNewest: () =>

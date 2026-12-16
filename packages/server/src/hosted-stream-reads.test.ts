@@ -1990,6 +1990,36 @@ describe("the release of an answer", () => {
       expect(body.notice).toBeUndefined();
     });
 
+    it("finds what an import added between the loads of a limited search", async () => {
+      const a = await account();
+      await a.collect("chatgpt", chats("garden one"));
+      await a.collect("spotify", tracks("garden song"));
+      const hosted = await boot(["*"]);
+      let listings = 0;
+      // The first load expanded ChatGPT; the second, for Spotify, sees more.
+      a.remote.intercept = async (url) => {
+        if (url.pathname === "/v1/data" && ++listings === 2)
+          await a.collect("chatgpt", {
+            ...chats("garden one", "garden two"),
+            messages: [{ id: "m", content: "garden message" }],
+          });
+      };
+      const { body } = await hosted.tool("search_personal_context", {
+        query: "garden",
+        maxScopes: 3,
+        scopes: [
+          "pdpp.chatgpt.*",
+          "pdpp.github.*",
+          "pdpp.slack.*",
+          CHAT,
+          "pdpp.spotify.*",
+        ],
+      });
+      expect(listings).toBeGreaterThan(2);
+      expect(scopesOf(body)).toEqual([CHAT, CHAT_MESSAGES, SPOTIFY]);
+      expect(body.notice).toBeUndefined();
+    });
+
     it("finds a source that another request saw first", async () => {
       const body = await searched(
         // Its discovery has the listing, and loads ChatGPT.
