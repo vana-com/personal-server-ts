@@ -33,7 +33,6 @@
   },
   "configurations": {
     "builds": [
-      "lifetimes",
       "durable",
       "confidentialClient"
     ]

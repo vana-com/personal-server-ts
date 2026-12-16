@@ -72,6 +72,9 @@ case "$verb" in
 up)
   : "${PDPP_ENV_FILE:?the suite sets PDPP_ENV_FILE}"
   # The configuration the case needs (contract section 4.1), as typed values. The default is {}.
+  # Builds: durable needs nothing, because every boot keeps its state under $PDPP_STATE_DIR/server and a stopped server
+  # boots again on it (the stored-state builds below rely on that). lifetimes is not declared and exits 3 below. Any
+  # other name is refused with exit 3 as unknown.
   confidential_secret=""
   applied="$(CONFIG="$config" python3 -I -c '
 import json, os, sys
@@ -126,17 +129,20 @@ print("history-loss" if c.get("historyLoss") else f if isinstance(f, str) else "
   (eval "$target_env" && "$KIT/scripts/vana-account.sh" up) >&2
   account_env="$("$KIT/scripts/vana-account.sh" env)"
 
-  # The env file holds only the names in parameters.json launcher.envNames (contract section 6.4).
+  # The env file holds only the names in launcher.envNames of the assembled parameters (parameters.base.json and
+  # parts/pages.json; contract section 6.4).
   (
     eval "$target_env"
     eval "$account_env"
     # OWNER_ADDRESS: the server owner's address in lower case, the form the server's own connection handles use
-    # (<source>:<owner>); parameters.connectionAliases names it.
+    # (<source>:<owner>); connectionAliases in parts/res.json names it. ACCOUNT_SESSION: the owner's Account session
+    # cookie value (vana_account_session) from vana-account.sh env; parts/pages.json signs the page tasks in with it.
     OWNER_TOKEN="$PDPP_VANA_OWNER_TOKEN" OPERATOR_TOKEN="$PDPP_VANA_OPERATOR_TOKEN" \
       CONFIDENTIAL_CLIENT_SECRET="$confidential_secret" OWNER_SIGNER_KEY="${PDPP_VANA_OWNER_KEY:-}" \
+      ACCOUNT_SESSION="${PDPP_VANA_ACCOUNT_SESSION:-}" \
       OWNER_ADDRESS="$(printf '%s' "${PDPP_VANA_OWNER_ADDRESS:-}" | tr '[:upper:]' '[:lower:]')" python3 -I -c '
 import json, os
-names = ["OWNER_TOKEN", "OPERATOR_TOKEN", "CONFIDENTIAL_CLIENT_SECRET", "OWNER_SIGNER_KEY", "OWNER_ADDRESS"]
+names = ["OWNER_TOKEN", "OPERATOR_TOKEN", "CONFIDENTIAL_CLIENT_SECRET", "OWNER_SIGNER_KEY", "OWNER_ADDRESS", "ACCOUNT_SESSION"]
 print(json.dumps({n: os.environ[n] for n in names if os.environ.get(n)}))'
   ) > "$PDPP_ENV_FILE.tmp"
   chmod 600 -- "$PDPP_ENV_FILE.tmp"

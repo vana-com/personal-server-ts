@@ -119,8 +119,9 @@ feature is never read from a test id). `--verify-declarations` applies the same 
 
 ## Moving the Personal Server pin to this checkout
 
-`PERSONAL_SERVER_COMMIT` pins `31958b7054` (v1.52.1), the commit the suite's earlier in-repository target assessed,
-so this report is comparable with that one. To assess the code beside this directory instead, set
+`PERSONAL_SERVER_COMMIT` in `suite.env` pins `05d57c8d62`, the same commit as `subject.pins.product` in
+`v3/parameters.base.json`. An earlier pin, `31958b7054` (v1.52.1), is the commit the suite's earlier in-repository
+target assessed. To assess the code beside this directory instead, set
 `PERSONAL_SERVER_COMMIT=self` in `suite.env`: the launcher then builds this checkout's `HEAD`, so commit first.
 Uncommitted changes are not under test. Read each moved outcome before committing the new report: a new Fail is a
 product finding, and a new Not verified names an input the launcher or target no longer supplies.
