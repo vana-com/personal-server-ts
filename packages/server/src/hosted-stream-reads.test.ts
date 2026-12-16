@@ -777,10 +777,10 @@ describe("a switched account with reads on", () => {
         () => (hosted.grant.scopes = [SPOTIFY]),
       );
       const narrowed = await hosted.get("/v1/data", "grantee");
-      expect(narrowed.status).toBe(200);
-      const body = await narrowed.json();
-      expect(body).toMatchObject({ total: 1, scopes: [{ scope: SPOTIFY }] });
-      expect(JSON.stringify(body)).not.toContain("chatgpt");
+      expect(narrowed.status).toBe(503);
+      const body = await narrowed.text();
+      expect(body).toContain('"retryable":true');
+      expect(body).not.toContain("chatgpt");
 
       during(
         () => true,
@@ -818,6 +818,7 @@ describe("a switched account with reads on", () => {
       expect(isError).toBe(true);
       expect(body).toEqual({
         error: "access_not_confirmed",
+        retryable: true,
         message: expect.any(String),
       });
     });

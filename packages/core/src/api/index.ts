@@ -2475,6 +2475,7 @@ export function redactEnvelopeForGrantee(
 }
 
 export { redactJsonEnvelopeBytesForGrantee } from "./raw-envelope.js";
+export { holdReadRecords } from "./held-read-records.js";
 export {
   ACCOUNT_MODE_RETRY_AFTER_SECONDS,
   ACCOUNT_MODE_UNKNOWN_CODE,

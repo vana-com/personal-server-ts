@@ -52,8 +52,17 @@ async function call(
         status: "approved",
         grants: BOTH,
       } as unknown as McpConnectionRecord,
-      readClient: onDemand ? withScopeLoads(client, LOADS) : client,
+      readClient: client,
       verifyGrantsLive,
+      hosted: onDemand
+        ? {
+            openAnswer: () => ({
+              readClient: withScopeLoads(client, LOADS),
+              assertCurrent() {},
+              takeRecords: () => async () => {},
+            }),
+          }
+        : undefined,
     },
   );
   const { result } = (await response.json()) as {
@@ -110,7 +119,7 @@ describe("an answer made for grants that changed before it was released", () => 
       const answer = call(
         "read_scope",
         { scope: TRACKS },
-        [BOTH, [TRACK_GRANT]],
+        [BOTH, [TRACK_GRANT], [TRACK_GRANT]],
         true,
         { readScopeBlocks },
       ).then((result) => ({ ...result, after: Date.now() - start }));

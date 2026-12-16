@@ -4,6 +4,11 @@ import {
   type OwnedAccountStorageMode,
 } from "@opendatalabs/personal-server-ts-core/api";
 import { parseDataScopeContract } from "@opendatalabs/personal-server-ts-core/contracts";
+import {
+  GRANT_LIVENESS_TIMEOUT_MS,
+  OperationTimeoutError,
+  withTimeout,
+} from "@opendatalabs/personal-server-ts-core/mcp";
 import { ProtocolError } from "@opendatalabs/personal-server-ts-core/errors";
 import {
   assertReadsFiles,
@@ -71,16 +76,37 @@ export function hostedReads(deps: HostedReadsDeps): MiddlewareHandler {
     return loads;
   }
 
-  /** Another request may learn of the switch while this one answers. */
-  async function serveData(
+  /**
+   * The one way out for every data read, with an answer or an error: loading
+   * takes time, and another request may learn of a switch meanwhile. `confirm`
+   * authorizes the caller again, and its refusal replaces what was made.
+   */
+  async function release(
     c: Context,
-    loads: readonly ScopeLoad[],
     startedAt: number,
+    load: () => Promise<ScopeLoad[]>,
+    confirm: () => Promise<unknown>,
   ): Promise<Response> {
-    const readsFiles = isUnswitched();
-    const response = await deps.serveData(c, loads, startedAt);
-    if (readsFiles) assertReadsFiles(accountStorageMode);
-    return response;
+    let readsFiles = false;
+    const made = await (async () => {
+      const loads = await load();
+      readsFiles = isUnswitched();
+      return deps.serveData(c, loads, startedAt);
+    })().then(
+      (response) => ({ response }),
+      (error: unknown) => ({ error }),
+    );
+    try {
+      await withTimeout(confirm(), GRANT_LIVENESS_TIMEOUT_MS, "grant check");
+      if (readsFiles) assertReadsFiles(accountStorageMode);
+    } catch (refusal) {
+      if ("response" in made) await made.response.body?.cancel();
+      throw refusal instanceof OperationTimeoutError
+        ? accessNotConfirmed()
+        : refusal;
+    }
+    if ("error" in made) throw made.error;
+    return made.response;
   }
 
   return async (c, next) => {
@@ -114,37 +140,62 @@ export function hostedReads(deps: HostedReadsDeps): MiddlewareHandler {
     const grantId = selectedGrantId(request, new URL(request.url));
     if (dataRead[1] === undefined) {
       const builder = await auth.authorizeBuilderList(request, { grantId });
-      if (builder) {
-        return serveData(
-          c,
-          builder.grantedScopes.length > 0
-            ? await loadOrRefuse([...builder.grantedScopes])
-            : [],
-          startedAt,
-        );
-      }
-      await refreshAccountMode();
-      if (isUnswitched())
-        throw new ProtocolError(
-          503,
-          "DATA_LIST_UNAVAILABLE",
-          "This server loads scopes when they are read and cannot list them all.",
-        );
-      return serveData(c, nothing, startedAt);
+      const load = async () => {
+        if (builder)
+          return builder.grantedScopes.length > 0
+            ? loadOrRefuse([...builder.grantedScopes])
+            : [];
+        await refreshAccountMode();
+        if (isUnswitched())
+          throw new ProtocolError(
+            503,
+            "DATA_LIST_UNAVAILABLE",
+            "This server loads scopes when they are read and cannot list them all.",
+          );
+        return nothing;
+      };
+      return release(c, startedAt, load, async () => {
+        const now = await auth.authorizeBuilderList(request, { grantId });
+        if (!sameScopes(builder?.grantedScopes, now?.grantedScopes))
+          throw accessNotConfirmed();
+      });
     }
 
     const parsed = parseDataScopeContract(decodeScope(dataRead[1]));
-    await auth.authorizeBuilderRead({
-      request,
-      scope: parsed.ok ? parsed.scope : decodeScope(dataRead[1]),
-      grantId,
-      metadataOnly: true,
-    });
-    if (parsed.ok)
-      return serveData(c, await loadOrRefuse([parsed.scope]), startedAt);
-    await refreshAccountMode();
-    return serveData(c, nothing, startedAt);
+    const authorize = () =>
+      auth.authorizeBuilderRead({
+        request,
+        scope: parsed.ok ? parsed.scope : decodeScope(dataRead[1]!),
+        grantId,
+        metadataOnly: true,
+      });
+    await authorize();
+    const load = async () => {
+      if (parsed.ok) return loadOrRefuse([parsed.scope]);
+      await refreshAccountMode();
+      return nothing;
+    };
+    return release(c, startedAt, load, authorize);
   };
+}
+
+/** The caller's access changed, or could not be looked up in time. */
+function accessNotConfirmed(): ProtocolError {
+  return new ProtocolError(
+    503,
+    "ACCESS_NOT_CONFIRMED",
+    "This server could not confirm your access to this data. Try again.",
+    { retryable: true },
+  );
+}
+
+function sameScopes(
+  x: readonly string[] | undefined,
+  y: readonly string[] | undefined,
+): boolean {
+  return (
+    JSON.stringify(x && [...x].sort()) === JSON.stringify(y && [...y].sort())
+  );
 }
 
 function decodeScope(segment: string): string {

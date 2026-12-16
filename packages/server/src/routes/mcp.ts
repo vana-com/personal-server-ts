@@ -96,12 +96,13 @@ import {
   type McpActivityRecorder,
   type McpScopeRequestApprovalUrlHook,
 } from "@opendatalabs/personal-server-ts-core/mcp";
-import type {
-  OwnedAccountStorageMode,
-  PersonalServerDataApiDeps,
-  PersonalServerApiAuthPort,
-  PersonalServerReadFulfillmentReporter,
-  StreamSyncReadPort,
+import {
+  holdReadRecords,
+  type OwnedAccountStorageMode,
+  type PersonalServerDataApiDeps,
+  type PersonalServerApiAuthPort,
+  type PersonalServerReadFulfillmentReporter,
+  type StreamSyncReadPort,
 } from "@opendatalabs/personal-server-ts-core/api";
 import { ProtocolError } from "@opendatalabs/personal-server-ts-core/errors";
 import { createServerApiAuth } from "../api-auth.js";
@@ -579,21 +580,16 @@ export function executeMcpConnectionRequest(
     encryptedPrivateKey: connection.encryptedGranteePrivateKey,
   });
   const dataApiDeps = buildDataApiDeps(deps, loads);
-  const readClient = createMcpDataReadClient({
-    serverOrigin: resolveOrigin(deps.serverOrigin),
-    granteeAccount,
-    dataApiDeps,
-  });
+  const readClientOver = (records?: ReturnType<typeof holdReadRecords>) =>
+    createMcpDataReadClient({
+      serverOrigin: resolveOrigin(deps.serverOrigin),
+      granteeAccount,
+      dataApiDeps: { ...dataApiDeps, ...records },
+    });
   const onDemand = deps.streamSyncRead?.onDemand;
   return handleMcpStreamableHttpRequest(request, {
     connection,
-    readClient: loads
-      ? withScopeLoads(
-          readClient,
-          loads,
-          onDemand && ((scope) => onDemand.load([scope])),
-        )
-      : readClient,
+    readClient: readClientOver(),
     writeClient: loads
       ? streamSyncMemoryWriteRefusal(
           "Claude can't save memories through always-on yet.",
@@ -605,13 +601,24 @@ export function executeMcpConnectionRequest(
         ? lookUpLiveMcpGrants(connection, deps.gateway)
         : liveMcpGrants(connection, deps.gateway),
     hosted: loads && {
-      assertCurrent() {
-        // Set once per request; another request may learn of a switch since.
-        if (
-          deps.accountStorageMode &&
-          dataApiDeps.accountStorageMode?.read() === "unswitched"
-        )
-          assertReadsFiles(deps.accountStorageMode);
+      openAnswer() {
+        const records = holdReadRecords(dataApiDeps);
+        return {
+          readClient: withScopeLoads(
+            readClientOver(records),
+            loads,
+            onDemand && ((scope) => onDemand.load([scope])),
+          ),
+          assertCurrent() {
+            // Set once per request; another request may learn of a switch since.
+            if (
+              deps.accountStorageMode &&
+              dataApiDeps.accountStorageMode?.read() === "unswitched"
+            )
+              assertReadsFiles(deps.accountStorageMode);
+          },
+          takeRecords: records.take,
+        };
       },
     },
     // Denied tool calls are recorded by the wrapper, not the read path.
