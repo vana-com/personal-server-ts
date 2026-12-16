@@ -45,8 +45,12 @@ function unavailableError(
 export const unansweredScope = (scope: string): McpScopeUnavailableError =>
   unavailableError(scope, failedLoad(scope, "gateway_unavailable"));
 
+/** The source a scope belongs to, as the notices name it. */
+export const sourceName = (scope: string): string =>
+  scopeSourceName(scope) ?? "Your data";
+
 const namesOf = (scopes: readonly string[]) => [
-  ...new Set(scopes.map((scope) => scopeSourceName(scope) ?? "Your data")),
+  ...new Set(scopes.map(sourceName)),
 ];
 
 function sourceNames(scopes: readonly string[]): string {

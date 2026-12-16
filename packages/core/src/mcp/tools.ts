@@ -32,6 +32,7 @@ import {
   McpScopeUnavailableError,
   partialResultsNotice,
   partlySearchedNotice,
+  sourceName,
   unansweredScope,
 } from "./scope-loads.js";
 import type { McpDataWriteClient } from "./write-client.js";
@@ -2039,6 +2040,19 @@ const searchPersonalContext: McpToolDefinition = {
     const initialBlockCursor = resumeCursor?.blockCursor ?? undefined;
 
     let nextSearchCursor: string | undefined;
+    /** Where to go on from. A continued search that has not moved keeps its own. */
+    const goOnFrom = (
+      scopeIndex: number,
+      blockCursor?: string,
+      inPage: Pick<SearchCursorPayload, "version" | "skip"> = {},
+    ) =>
+      resumeCursor &&
+      scopeIndex === startScopeIndex &&
+      blockCursor === initialBlockCursor &&
+      inPage.version === resumeCursor.version &&
+      (inPage.skip ?? 0) === (resumeCursor.skip ?? 0)
+        ? (args.cursor as string)
+        : cursorAt(scopeIndex, blockCursor, inPage);
     /** Where a read may go unanswered, told as a source that timed out. */
     const timedOut: string[] = [];
     const outOfTime = (scope: string) => {
@@ -2052,10 +2066,20 @@ const searchPersonalContext: McpToolDefinition = {
       scopeIndex += 1
     ) {
       const scope = scopes[scopeIndex];
+      // Use block cursor from resume only for the first scope we process
+      let cursor: string | undefined =
+        scopeIndex === startScopeIndex ? initialBlockCursor : undefined;
+      const resumesHere =
+        search !== undefined && scopeIndex === startScopeIndex
+          ? resumeCursor
+          : null;
+      /** The version the place in this scope is of, once it was read. */
+      let version = resumesHere?.version;
+      let skip = resumesHere?.skip ?? 0;
       const remainingBeforeScope = deadline - Date.now();
       if (remainingBeforeScope <= 0) {
         // Budget exhausted — offer cursor to continue from this scope
-        nextSearchCursor = cursorAt(scopeIndex);
+        nextSearchCursor = goOnFrom(scopeIndex, cursor, { version, skip });
         outOfTime(scope);
         break;
       }
@@ -2074,7 +2098,7 @@ const searchPersonalContext: McpToolDefinition = {
       ) {
         const remainingMs = deadline - Date.now();
         if (remainingMs <= 0) {
-          nextSearchCursor = cursorAt(scopeIndex);
+          nextSearchCursor = goOnFrom(scopeIndex, cursor);
           outOfTime(scope);
           break;
         }
@@ -2134,18 +2158,9 @@ const searchPersonalContext: McpToolDefinition = {
         }
       }
 
-      // Use block cursor from resume only for the first scope we process
-      let cursor: string | undefined =
-        scopeIndex === startScopeIndex ? initialBlockCursor : undefined;
-      const resumesHere =
-        search !== undefined && scopeIndex === startScopeIndex
-          ? resumeCursor
-          : null;
-      /** The version the place in this scope is of, once it was read. */
-      let version = resumesHere?.version;
-      let skip = resumesHere?.skip ?? 0;
       let pageCount = 0;
       let scopeTruncated = false;
+      let outOfTimeHere = false;
       let scopeSearched = false;
       const countAsSearched = () => {
         if (!scopeSearched) searchedScopes.push(scope);
@@ -2156,9 +2171,10 @@ const searchPersonalContext: McpToolDefinition = {
           const remainingMs = deadline - Date.now();
           if (remainingMs <= 0) {
             // Budget hit mid-scope — encode cursor pointing at this scope + block
-            nextSearchCursor = cursorAt(scopeIndex, cursor, { version, skip });
+            nextSearchCursor = goOnFrom(scopeIndex, cursor, { version, skip });
             outOfTime(scope);
             scopeTruncated = Boolean(cursor);
+            outOfTimeHere = true;
             break;
           }
           pageCount += 1;
@@ -2310,6 +2326,8 @@ const searchPersonalContext: McpToolDefinition = {
           });
         }
       }
+      // The cursor points into this scope; a later one must not replace it.
+      if (outOfTimeHere) break;
       if (matches.length >= limit) {
         // Result limit hit — if more scopes remain, offer cursor for next scope.
         // A cursor set inside the scope wins: it still has unread pages, and
@@ -2333,7 +2351,11 @@ const searchPersonalContext: McpToolDefinition = {
     const missing = [
       ...new Set([...unavailable.map((err) => err.scope), ...timedOut]),
     ];
-    const isSearched = (scope: string) => searchedScopes.includes(scope);
+    // The notices name sources, so a source counts as searched if any of its
+    // scopes was: one that matched must not be said to be left out.
+    const searchedSources = new Set(searchedScopes.map(sourceName));
+    const isSearched = (scope: string) =>
+      searchedSources.has(sourceName(scope));
     const unsearched = missing.filter((scope) => !isSearched(scope));
     const partlySearched = missing.filter(isSearched);
     const notices = [

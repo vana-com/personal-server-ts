@@ -46,7 +46,8 @@ asks the Gateway for its owner's switch receipt itself
 | An error, a timeout, or anything that does not check out               | unknown      | Before every read and sync    |
 
 - **A check is never older than the request it serves.** A tool call or a data
-  read makes one check, after the caller is authenticated. A request that
+  read makes one check, after the caller is authenticated, and one more before
+  an answer from old files leaves (see below). A request that
   arrives during a check waits for the next one, and all waiting requests share
   it. Nobody waits longer than 5 seconds. `initialize`, `tools/list` and
   `GET /v1/sync/status` make no check.
@@ -55,11 +56,12 @@ asks the Gateway for its owner's switch receipt itself
 - **Stream rows never mean "switched".** They only contradict "no receipt":
   Account turned some internal accounts on before receipts existed.
 - **An answer is checked again before it leaves.** The mode is read before old
-  files are opened and once more before the answer is released. If the account
-  switched in between, the answer is dropped and the caller is refused. Both
-  looks read what this process knows. One read that is in flight during the
-  switch, while nothing in this process has learned of it, can still answer from
-  the old file. The next read makes its own check.
+  files are opened. Before an answer made from them is released, the Gateway is
+  asked again, with the same 3-second limit as the grant check beside it. If
+  the account switched in between, or the Gateway does not answer in time, the
+  answer is dropped and the caller gets a retryable 503. This costs one more
+  signed Gateway request for each answer from old files. Answers from streams
+  make no such request.
 - **The server stays read-only.** It downloads and never uploads, so it refuses
   a client write or delete with `409 READ_ONLY_SERVER`, also when sync is off or
   the host wired no signer. Reads are then retryable errors. A read publishes

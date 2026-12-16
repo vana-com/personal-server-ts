@@ -6,6 +6,10 @@ import {
 import { parseDataScopeContract } from "@opendatalabs/personal-server-ts-core/contracts";
 import { ProtocolError } from "@opendatalabs/personal-server-ts-core/errors";
 import {
+  GRANT_LIVENESS_TIMEOUT_MS,
+  withTimeout,
+} from "@opendatalabs/personal-server-ts-core/mcp";
+import {
   assertReadsFiles,
   failedLoad,
   type ScopeLoad,
@@ -93,6 +97,29 @@ export function hostedReads(deps: HostedReadsDeps): MiddlewareHandler {
     }
   }
 
+  /**
+   * Nothing tells this server of a switch, so what was made from old files
+   * leaves only once the Gateway says, within the limit of an access lookup,
+   * that the account still reads them.
+   */
+  async function confirmReadsFiles(): Promise<void> {
+    await withTimeout(
+      refreshAccountMode(),
+      GRANT_LIVENESS_TIMEOUT_MS,
+      "account mode check",
+    ).catch((cause: unknown) => {
+      const error = new ProtocolError(
+        503,
+        "ACCOUNT_MODE_UNKNOWN",
+        "The account's storage mode is not known yet. Try again shortly.",
+        { retryable: true },
+      );
+      error.cause = cause;
+      throw error;
+    });
+    assertReadsFiles(accountStorageMode);
+  }
+
   async function loadOrRefuse(
     { signal }: Request,
     scopes: string[],
@@ -138,16 +165,20 @@ export function hostedReads(deps: HostedReadsDeps): MiddlewareHandler {
       let failure: unknown;
       try {
         loads ??= await load(access);
-        readsFiles = isUnswitched();
+        // An answer that touched no file holds in either mode.
+        readsFiles =
+          isUnswitched() && loads.some((load) => load.state !== "failed");
         answer = await deps.serveData(c, loads, startedAt);
       } catch (error) {
         failure = error;
       }
       const record = answer?.takeRecords();
       try {
-        const now = await lookUpAccess(authorize);
+        const [now] = await Promise.all([
+          lookUpAccess(authorize),
+          readsFiles && confirmReadsFiles(),
+        ]);
         const isNewest = () => answer?.isNewest() ?? true;
-        if (readsFiles) assertReadsFiles(accountStorageMode);
         if (isSame(access, now) && isNewest()) {
           if (!answer) throw failure;
           // The data may change while its records are written: what leaves
@@ -193,10 +224,11 @@ export function hostedReads(deps: HostedReadsDeps): MiddlewareHandler {
       await refreshAccountMode();
       const readsFiles = isUnswitched();
       await next();
-      if (readsFiles && !isUnswitched()) {
-        c.res = undefined;
-        assertReadsFiles(accountStorageMode);
-      }
+      if (readsFiles)
+        await confirmReadsFiles().catch((refusal: unknown) => {
+          c.res = undefined;
+          throw refusal;
+        });
       return;
     }
 

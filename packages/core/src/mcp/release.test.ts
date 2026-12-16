@@ -36,6 +36,7 @@ async function call(
     read = async () => FILE as unknown,
     isNewest = () => true,
     onLog = () => {},
+    confirmCurrent = undefined as (() => Promise<void>) | undefined,
   } = {},
 ) {
   const left = [...live];
@@ -89,6 +90,7 @@ async function call(
             } as unknown as McpDataReadClient,
             assertCurrent,
             isNewest,
+            confirmCurrent,
             takeRecords: records.take,
           };
         },
@@ -159,5 +161,32 @@ describe.each([
     expect(answer.text).toContain("Vana can't reach your data right now");
     expect(answer.text).not.toMatch(/sizeBytes|c2VjcmV0/);
     expect(answer).toMatchObject({ logged: [], reported: [] });
+  });
+
+  it.each([
+    ["says the mode changed", () => Promise.reject(new Error("switched"))],
+    ["gets no answer", () => new Promise<void>(() => {})],
+  ])(
+    "drops a file when the mode is asked again and %s",
+    async (_how, confirmCurrent) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const pending = call(request, [BOTH, BOTH], { confirmCurrent });
+        await vi.runAllTimersAsync();
+        const answer = await pending;
+        expect(answer.text).toContain("Vana can't reach your data right now");
+        expect(answer.text).not.toMatch(/sizeBytes|c2VjcmV0/);
+        expect(answer).toMatchObject({ logged: [], reported: [] });
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("asks for the mode once per answer that leaves", async () => {
+    const confirmCurrent = vi.fn(async () => {});
+    const answer = await call(request, [BOTH, BOTH], { confirmCurrent });
+    expect(answer.text).toContain("sizeBytes");
+    expect(confirmCurrent).toHaveBeenCalledTimes(1);
   });
 });

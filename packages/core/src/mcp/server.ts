@@ -107,6 +107,12 @@ export interface HostedAnswer {
     isStillHeld(): boolean;
   };
   /**
+   * Asks again, outside this process, whether the account still reads what
+   * this answer read, and throws if not or if that cannot be told in time.
+   * Called once per answer before it is released.
+   */
+  confirmCurrent?(): Promise<void>;
+  /**
    * Take the access records of its reads so far. What this returns writes them,
    * and is called only if the answer is released.
    */
@@ -650,13 +656,12 @@ export function createMcpServerForConnection(
     let callCtx = await liveContext();
     if (!options.hosted) return make(callCtx);
     const endsAt = Date.now() + timeoutMs;
-    const grantsNow = () =>
-      liveContext(
-        Math.min(
-          GRANT_LIVENESS_TIMEOUT_MS,
-          Math.max(1, endsAt + GRANT_LIVENESS_TIMEOUT_MS - Date.now()),
-        ),
+    const lookupMs = () =>
+      Math.min(
+        GRANT_LIVENESS_TIMEOUT_MS,
+        Math.max(1, endsAt + GRANT_LIVENESS_TIMEOUT_MS - Date.now()),
       );
+    const grantsNow = () => liveContext(lookupMs());
     /** Leaves with the last answer that only lacks newer data. */
     let giveOutdated: (() => Promise<T>) | undefined;
     for (let attempt = 1; ; attempt += 1) {
@@ -696,7 +701,17 @@ export function createMcpServerForConnection(
         return value;
       };
       assertCurrent();
-      const now = await grantsNow();
+      const [now] = await Promise.all([
+        grantsNow(),
+        answer?.confirmCurrent &&
+          withTimeout(
+            answer.confirmCurrent(),
+            lookupMs(),
+            "account mode check",
+          ).catch(() => {
+            throw new McpNotReleasedError("temporarily_unavailable");
+          }),
+      ]);
       assertCurrent();
       const granted = sameGrants(
         callCtx.connection.grants,

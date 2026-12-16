@@ -177,6 +177,11 @@ export interface McpRouteDeps {
   history?: LocalHistory;
   /** The account's storage mode; every MCP engine reads through this one. */
   accountStorageMode?: OwnedAccountStorageMode;
+  /**
+   * An always-on server: establish the mode as of now, from the Gateway. Never
+   * rejects. Asked again before an answer made from old files is released.
+   */
+  refreshAccountMode?: () => Promise<void>;
   runtimeAvailability?: RuntimeAvailabilityPort;
   /** Per-process connection store. Defaults to in-memory. */
   connectionStore?: McpConnectionStore;
@@ -619,6 +624,11 @@ export function executeMcpConnectionRequest(
         if (now !== chosen.loads)
           chosen = { loads: now, dataApiDeps: buildDataApiDeps(deps, now) };
         const { take, ...records } = holdReadRecords(chosen.dataApiDeps);
+        const mode = deps.accountStorageMode;
+        // Set once per request; another request may learn of a switch since.
+        const readsFiles =
+          dataApiDeps.accountStorageMode?.read() === "unswitched";
+        const { refreshAccountMode } = deps;
         return {
           readClient: withScopeLoads(
             readClientOver({
@@ -640,13 +650,18 @@ export function executeMcpConnectionRequest(
             },
           }),
           assertCurrent() {
-            // Set once per request; another request may learn of a switch since.
-            if (
-              deps.accountStorageMode &&
-              dataApiDeps.accountStorageMode?.read() === "unswitched"
-            )
-              assertReadsFiles(deps.accountStorageMode);
+            if (mode && readsFiles) assertReadsFiles(mode);
           },
+          // Nothing tells this server of a switch, so an answer from old files
+          // waits for the Gateway to say the account still reads them.
+          ...(mode &&
+            readsFiles &&
+            refreshAccountMode && {
+              async confirmCurrent() {
+                await refreshAccountMode();
+                assertReadsFiles(mode);
+              },
+            }),
           takeRecords: take,
         };
       },

@@ -131,8 +131,8 @@ let remote: {
   grantHold: { from: number; until: Promise<void> } | null;
   grantReads: number;
   grantRevoked: boolean;
-  /** Called at the start of each download. */
-  onBlobRead: () => void;
+  /** Called at the start of each download, which waits for it. */
+  onBlobRead: () => void | Promise<void>;
   grantLookupDown: boolean;
   /**
    * What happens to the n-th check of a data read from now on, counted from 1.
@@ -223,7 +223,7 @@ const remoteFetch = (async (
       .split("/")
       .map(decodeURIComponent);
     remote.blobReads.push(scope!);
-    remote.onBlobRead();
+    await remote.onBlobRead();
     const failure = remote.blobFailures.get(scope!);
     if (failure) return new Response("down", { status: failure });
     const bytes = remote.files.get(scope!);
@@ -630,7 +630,8 @@ describe("an account that has not switched", () => {
     await hosted.load(OLD);
     const before = remote.statusReads;
     expect((await hosted.ownerRequest(read(OLD))).status).toBe(200);
-    expect(remote.statusReads).toBe(before + 1);
+    // Once to load, and once more before the answer from old files leaves.
+    expect(remote.statusReads).toBe(before + 2);
     for (const status of [500, 403, 404]) {
       remote.statusFailure = status;
       const refused = await hosted.ownerRequest(read(OLD));
@@ -936,7 +937,10 @@ describe("a load that fails", () => {
       scopes: ["chatgpt.*"],
     });
     expect(found.body.searchedScopes).toEqual(["chatgpt.memories"]);
-    expect(found.body.notice).toContain("ChatGPT couldn't be loaded");
+    // Another ChatGPT scope was searched, so ChatGPT is not said to be left out.
+    expect(found.body.notice).toBe(
+      "Only a part of ChatGPT could be searched. Try again shortly.",
+    );
   });
 
   it("is told apart from a scope that has no file", async () => {
@@ -1085,7 +1089,7 @@ describe("a host that starts the server in a container", () => {
 describe("what a call costs the Gateway", () => {
   beforeEach(() => putFile(OLD, "old-secret"));
 
-  it("reads the mode once per tool call, and not for a handshake or a status poll", async () => {
+  it("reads the mode twice per read of old files, and not for a handshake or a status poll", async () => {
     const hosted = await boot({}, [OLD]);
     await vi.waitFor(() =>
       expect(hosted.context.syncManager!.getStatus().lastSync).not.toBeNull(),
@@ -1095,8 +1099,9 @@ describe("what a call costs the Gateway", () => {
       await call();
       return remote.statusReads - before;
     };
-    expect(await cost(() => hosted.tool("read_scope", { scope: OLD }))).toBe(1);
-    expect(await cost(() => hosted.ownerRequest(read(OLD)))).toBe(1);
+    // Once to load, and once more before the answer leaves.
+    expect(await cost(() => hosted.tool("read_scope", { scope: OLD }))).toBe(2);
+    expect(await cost(() => hosted.ownerRequest(read(OLD)))).toBe(2);
     expect(await cost(() => hosted.rpc("initialize", INITIALIZE))).toBe(0);
     expect(await cost(() => hosted.rpc("tools/list", {}))).toBe(0);
     expect(await cost(() => hosted.ownerRequest("/v1/sync/status"))).toBe(0);
@@ -1295,6 +1300,87 @@ describe("a switch that another request learns of", () => {
     expect(answer.text).not.toContain("old-secret");
     expect(answer.text).not.toContain('"blob"');
     expect(answer.text).not.toContain(PDF_BASE64);
+  });
+});
+
+describe("a switch that nothing in the server learns of", () => {
+  beforeEach(() => putFile(OLD, "old-secret"));
+
+  /** The owner switches while the old file downloads, and no one else asks. */
+  async function switchWhileDownloading<T>(call: () => Promise<T>) {
+    let finish = () => {};
+    const held = new Promise<void>((resolve) => (finish = resolve));
+    let downloading = false;
+    remote.onBlobRead = () => {
+      downloading = true;
+      return held;
+    };
+    const answer = call();
+    await vi.waitFor(() => expect(downloading).toBe(true));
+    remote.receipt = await receiptSignedBy(owner);
+    finish();
+    return answer;
+  }
+
+  it.each([
+    ...EVERY_READ.filter(
+      ([name]) => name !== "list_granted_scopes" && name !== "get_scope_file",
+    ),
+    ["get_scope_file", { scope: OLD, includeContent: true }],
+  ] as typeof EVERY_READ)(
+    "does not let %s answer from the old file",
+    async (name, args) => {
+      if (name === "get_scope_file") await putPdf(OLD);
+      const hosted = await boot({}, [OLD]);
+      const answer = await switchWhileDownloading(() =>
+        hosted.tool(name, args),
+      );
+      expect(answer.isError).toBe(true);
+      expect(answer.text).not.toContain("old-secret");
+      expect(answer.text).not.toContain("2026-01-21");
+      expect(answer.text).not.toContain(PDF_BASE64);
+    },
+  );
+
+  it("does not let an HTTP read answer from the old file", async () => {
+    const hosted = await boot({}, [OLD]);
+    const response = await switchWhileDownloading(() =>
+      hosted.granteeRequest(read(OLD)),
+    );
+    expect(response.status).toBe(503);
+    expect(await response.text()).not.toContain("old-secret");
+  });
+
+  it("refuses every one of several reads in flight", async () => {
+    const hosted = await boot({}, [OLD]);
+    const answers = await switchWhileDownloading(() =>
+      Promise.all(
+        Array.from({ length: 5 }, () =>
+          hosted.tool("read_scope", { scope: OLD }),
+        ),
+      ),
+    );
+    for (const answer of answers) {
+      expect(answer.isError).toBe(true);
+      expect(answer.text).not.toContain("old-secret");
+    }
+  });
+
+  it("refuses, to be tried again, when the Gateway cannot say", async () => {
+    const hosted = await boot({}, [OLD]);
+    remote.onBlobRead = () => void (remote.statusFailure = 503);
+    const answer = await hosted.tool("read_scope", { scope: OLD });
+    expect(answer.isError).toBe(true);
+    expect(answer.body.message).toBe(UNREACHABLE);
+    expect(answer.text).not.toContain("old-secret");
+  });
+
+  it("refuses an HTTP read, to be tried again, when the Gateway hangs", async () => {
+    const hosted = await boot({}, [OLD]);
+    remote.onBlobRead = () => void (remote.hang = true);
+    const response = await hosted.granteeRequest(read(OLD));
+    expect(response.status).toBe(503);
+    expect(await errorCode(response)).toBe("ACCOUNT_MODE_UNKNOWN");
   });
 });
 
