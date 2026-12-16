@@ -551,6 +551,32 @@ describe("a search that stops early", () => {
     ]);
   });
 
+  it("tells a source that used up its share of the time as slow, not out of reach", async () => {
+    const body = await run({
+      loads: [loaded(CHATS), loaded(PROFILE)],
+      stall: `${CHATS}#2`,
+    });
+    expect(body.found).toEqual([`${CHATS}#1`, `${PROFILE}#1`, `${PROFILE}#2`]);
+    expect(body.errors).toEqual([
+      expect.objectContaining({ scope: CHATS, error: "scope_search_timeout" }),
+    ]);
+    expect(body.truncatedScopes).toContain(CHATS);
+    expect(body.notice).toBe(
+      "Only a part of ChatGPT could be searched in time. Search it on its own to search all of it.",
+    );
+  });
+
+  it("tells a source that answered no page in its share of the time as slow", async () => {
+    const body = await run({
+      loads: [loaded(CHATS), loaded(PROFILE)],
+      stall: `${CHATS}#1`,
+    });
+    expect(body.found).toEqual([`${PROFILE}#1`, `${PROFILE}#2`]);
+    expect(body.notice).toBe(
+      "ChatGPT took too long to search beside the others. Search it on its own to search all of it.",
+    );
+  });
+
   it("advises trying again only for the source where that can help", async () => {
     const body = await run({
       loads: [

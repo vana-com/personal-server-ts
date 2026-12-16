@@ -104,6 +104,30 @@ export function partlySearchedNotice(
 }
 
 /**
+ * For scopes that took longer than their share of a search's time. Searched
+ * alone, a scope gets all of it, so trying the same search again would not
+ * help.
+ */
+export function slowSourcesNotice(
+  scopes: readonly string[],
+  isSearched: (scope: string) => boolean,
+): string {
+  const partly = scopes.filter(isSearched);
+  const left = scopes.filter((scope) => !isSearched(scope));
+  return [
+    ...(left.length > 0
+      ? [`${sourceNames(left)} took too long to search beside the others.`]
+      : []),
+    ...(partly.length > 0
+      ? [`Only a part of ${sourceNames(partly)} could be searched in time.`]
+      : []),
+    new Set(scopes.map(sourceName)).size === 1
+      ? "Search it on its own to search all of it."
+      : "Search each on its own to search all of them.",
+  ].join(" ");
+}
+
+/**
  * A read can be refused after its scope was loaded, for one because the grant
  * could not be checked. A refusal that says whether to try again is told as
  * any other unavailable scope.
