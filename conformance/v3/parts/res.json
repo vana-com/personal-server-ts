@@ -8,6 +8,7 @@
     "https://fixture.invalid/owner-alternate-source": "seed:${OWNER_ADDRESS}",
     "https://pdpp-conformance.invalid/source/selection": "selection:${OWNER_ADDRESS}"
   },
+  "connectionSetup": "mint-first",
   "seed": {
     "foreign": {
       "stream": "seed_ref_targets",
