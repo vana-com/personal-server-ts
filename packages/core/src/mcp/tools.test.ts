@@ -1488,7 +1488,7 @@ describe("mcp/tools", () => {
     });
   });
 
-  it("search_personal_context returns a per-scope timeout when a read never resolves", async () => {
+  it("search_personal_context stops at a read that never resolves, with a cursor to it", async () => {
     const readClient = createMinimalReadClient({
       readScopeBlocks: vi.fn(
         () =>
@@ -1522,9 +1522,10 @@ describe("mcp/tools", () => {
     expect(payload.errors).toEqual([
       expect.objectContaining({
         scope: "instagram.profile",
-        error: "scope_search_timeout",
+        error: "search_total_timeout",
       }),
     ]);
+    expect(payload.nextSearchCursor).toEqual(expect.any(String));
   });
 
   it("search_personal_context uses an indexed search hit without reading blocks", async () => {

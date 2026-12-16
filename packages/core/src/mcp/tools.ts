@@ -2055,7 +2055,17 @@ const searchPersonalContext: McpToolDefinition = {
         : cursorAt(scopeIndex, blockCursor, inPage);
     /** Where a read may go unanswered, told as a source that timed out. */
     const timedOut: string[] = [];
-    const outOfTime = (scope: string) => {
+    /**
+     * Every stop for want of time: the cursor goes on from the first page not
+     * read, so a continued search neither skips nor repeats a match.
+     */
+    const outOfTime = (
+      scopeIndex: number,
+      scope: string,
+      blockCursor?: string,
+      inPage: Pick<SearchCursorPayload, "version" | "skip"> = {},
+    ) => {
+      nextSearchCursor = goOnFrom(scopeIndex, blockCursor, inPage);
       errors.push({ scope, error: "search_total_timeout" });
       if (readClient.scopesUnder) timedOut.push(scope);
     };
@@ -2078,9 +2088,7 @@ const searchPersonalContext: McpToolDefinition = {
       let skip = resumesHere?.skip ?? 0;
       const remainingBeforeScope = deadline - Date.now();
       if (remainingBeforeScope <= 0) {
-        // Budget exhausted — offer cursor to continue from this scope
-        nextSearchCursor = goOnFrom(scopeIndex, cursor, { version, skip });
-        outOfTime(scope);
+        outOfTime(scopeIndex, scope, cursor, { version, skip });
         break;
       }
       const grant = resolveGrantForScope(connection, scope);
@@ -2098,8 +2106,7 @@ const searchPersonalContext: McpToolDefinition = {
       ) {
         const remainingMs = deadline - Date.now();
         if (remainingMs <= 0) {
-          nextSearchCursor = goOnFrom(scopeIndex, cursor);
-          outOfTime(scope);
+          outOfTime(scopeIndex, scope, cursor, { version, skip });
           break;
         }
         const remainingScopes = scopes.length - scopeIndex;
@@ -2166,15 +2173,16 @@ const searchPersonalContext: McpToolDefinition = {
         if (!scopeSearched) searchedScopes.push(scope);
         scopeSearched = true;
       };
+      const stopHere = () => {
+        outOfTime(scopeIndex, scope, cursor, { version, skip });
+        scopeTruncated = Boolean(cursor);
+        outOfTimeHere = true;
+      };
       try {
         while (pageCount < SEARCH_MAX_PAGES_PER_SCOPE) {
           const remainingMs = deadline - Date.now();
           if (remainingMs <= 0) {
-            // Budget hit mid-scope — encode cursor pointing at this scope + block
-            nextSearchCursor = goOnFrom(scopeIndex, cursor, { version, skip });
-            outOfTime(scope);
-            scopeTruncated = Boolean(cursor);
-            outOfTimeHere = true;
+            stopHere();
             break;
           }
           pageCount += 1;
@@ -2188,19 +2196,31 @@ const searchPersonalContext: McpToolDefinition = {
             ),
             remainingMs,
           );
-          const result = await withDeadline(
-            (signal) =>
-              readClient.readScopeBlocks({
-                signal,
-                scope,
-                grantId: grant.grantId,
-                cursor,
-                maxBytes,
-                tool: SEARCH_PERSONAL_CONTEXT_TOOL,
-              }),
-            perScopeTimeoutMs,
-            `read blocks for ${scope}`,
-          );
+          let result: Awaited<ReturnType<typeof readClient.readScopeBlocks>>;
+          try {
+            result = await withDeadline(
+              (signal) =>
+                readClient.readScopeBlocks({
+                  signal,
+                  scope,
+                  grantId: grant.grantId,
+                  cursor,
+                  maxBytes,
+                  tool: SEARCH_PERSONAL_CONTEXT_TOOL,
+                }),
+              perScopeTimeoutMs,
+              `read blocks for ${scope}`,
+            );
+          } catch (err) {
+            // A read given all the time left ran out of the search's time.
+            if (
+              !(err instanceof OperationTimeoutError) ||
+              perScopeTimeoutMs < remainingMs
+            )
+              throw err;
+            stopHere();
+            break;
+          }
           countAsSearched();
           if (result.incomplete) incompleteScopes.add(scope);
           if (search !== undefined) {
@@ -2342,8 +2362,13 @@ const searchPersonalContext: McpToolDefinition = {
 
     const elapsedMs = Date.now() - startedAt;
 
-    // Nothing was searched: an empty result would read as "no data".
-    if (unavailable.length > 0 && searchedScopes.length === 0) {
+    // Nothing was searched: an empty result would read as "no data". A search
+    // that stopped early says where to go on from instead.
+    if (
+      unavailable.length > 0 &&
+      searchedScopes.length === 0 &&
+      !nextSearchCursor
+    ) {
       return scopeUnavailableResult(
         unavailable.find((err) => err.retryable) ?? unavailable[0]!,
       );
@@ -2361,7 +2386,18 @@ const searchPersonalContext: McpToolDefinition = {
     const notices = [
       ...(unsearched.length > 0 ? [partialResultsNotice(unsearched)] : []),
       ...(partlySearched.length > 0
-        ? [partlySearchedNotice(partlySearched)]
+        ? [
+            partlySearchedNotice(
+              partlySearched,
+              partlySearched.some(
+                (scope) =>
+                  timedOut.includes(scope) ||
+                  unavailable.some(
+                    (err) => err.scope === scope && err.retryable,
+                  ),
+              ),
+            ),
+          ]
         : []),
       ...(incompleteScopes.size > 0
         ? [incompleteNotice([...incompleteScopes])]
