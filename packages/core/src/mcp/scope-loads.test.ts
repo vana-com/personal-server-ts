@@ -556,7 +556,8 @@ describe("a search whose time runs out between pages and sources", () => {
   /**
    * Each scope holds one matching block per page, and those in `paged` have a
    * second page. `late` says where the time runs out: at each page read, or
-   * while the scopes are chosen.
+   * while the scopes are chosen. With `twoInAPage`, each scope is instead one
+   * large page of a version that holds two matches.
    */
   const run = async (
     scopes: string[],
@@ -565,8 +566,10 @@ describe("a search whose time runs out between pages and sources", () => {
       late,
       maxResults,
       paged = [CHATS],
+      twoInAPage = false,
     }: {
       paged?: string[];
+      twoInAPage?: boolean;
       cursor?: string;
       late?: "reading" | "choosing";
       maxResults?: number;
@@ -583,6 +586,19 @@ describe("a search whose time runs out between pages and sources", () => {
       cursor?: string;
     }) => {
       if (late === "reading") now += 120_000;
+      if (twoInAPage)
+        return {
+          status: 200,
+          version: 1,
+          blocks: [
+            { id: `${scope}#a`, path: "$", value: "needle in a needle stack" },
+            {
+              id: `${scope}#b`,
+              path: "$",
+              value: "a needle among other words",
+            },
+          ],
+        };
       return {
         status: 200,
         blocks: [{ id: `${scope}#${page ?? "1"}`, path: "$", value: "needle" }],
@@ -590,7 +606,7 @@ describe("a search whose time runs out between pages and sources", () => {
       };
     }) as never);
     const loaded = withScopeLoads(
-      local,
+      twoInAPage ? { ...local, searchPageBytes: 4 * 1024 * 1024 } : local,
       scopes.map((scope) => ({ scope, state: "loaded" }) as const),
     );
     const readClient: McpDataReadClient = {
@@ -656,5 +672,26 @@ describe("a search whose time runs out between pages and sources", () => {
     expect(late.nextSearchCursor).toBe(first.nextSearchCursor);
     const resumed = await run([CHATS], { cursor: late.nextSearchCursor });
     expect(resumed.found).toEqual([`${CHATS}#2`]);
+  });
+
+  it("keeps its place inside a page when a continued search runs out before it reads", async () => {
+    const options = { twoInAPage: true, maxResults: 1 };
+    const first = await run([CHATS], options);
+    expect(first.found).toHaveLength(1);
+    const late = await run([CHATS], {
+      ...options,
+      cursor: first.nextSearchCursor,
+      late: "choosing",
+    });
+    expect(late.found).toEqual([]);
+    expect(late.nextSearchCursor).toBe(first.nextSearchCursor);
+    const resumed = await run([CHATS], {
+      ...options,
+      cursor: late.nextSearchCursor,
+    });
+    expect([...first.found, ...resumed.found].sort()).toEqual([
+      `${CHATS}#a`,
+      `${CHATS}#b`,
+    ]);
   });
 });
