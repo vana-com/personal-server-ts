@@ -1890,6 +1890,12 @@ const searchPersonalContext: McpToolDefinition = {
     const initialBlockCursor = resumeCursor?.blockCursor ?? undefined;
 
     let nextSearchCursor: string | undefined;
+    /** Where a read may go unanswered, told as a source that timed out. */
+    const timedOut: string[] = [];
+    const outOfTime = (scope: string) => {
+      errors.push({ scope, error: "search_total_timeout" });
+      if (readClient.scopesUnder) timedOut.push(scope);
+    };
 
     for (
       let scopeIndex = startScopeIndex;
@@ -1901,7 +1907,7 @@ const searchPersonalContext: McpToolDefinition = {
       if (remainingBeforeScope <= 0) {
         // Budget exhausted — offer cursor to continue from this scope
         nextSearchCursor = encodeSearchCursor({ scopeIndex });
-        errors.push({ scope, error: "search_total_timeout" });
+        outOfTime(scope);
         break;
       }
       const grant = resolveGrantForScope(connection, scope);
@@ -1918,7 +1924,7 @@ const searchPersonalContext: McpToolDefinition = {
         const remainingMs = deadline - Date.now();
         if (remainingMs <= 0) {
           nextSearchCursor = encodeSearchCursor({ scopeIndex });
-          errors.push({ scope, error: "search_total_timeout" });
+          outOfTime(scope);
           break;
         }
         const remainingScopes = resolved.scopes.length - scopeIndex;
@@ -1998,7 +2004,7 @@ const searchPersonalContext: McpToolDefinition = {
               scopeIndex,
               blockCursor: cursor,
             });
-            errors.push({ scope, error: "search_total_timeout" });
+            outOfTime(scope);
             scopeTruncated = Boolean(cursor);
             break;
           }
@@ -2138,7 +2144,9 @@ const searchPersonalContext: McpToolDefinition = {
         unavailable.find((err) => err.retryable) ?? unavailable[0]!,
       );
     }
-    const missing = unavailable.map((err) => err.scope);
+    const missing = [
+      ...new Set([...unavailable.map((err) => err.scope), ...timedOut]),
+    ];
     const isSearched = (scope: string) => searchedScopes.includes(scope);
     const unsearched = missing.filter((scope) => !isSearched(scope));
     const partlySearched = missing.filter(isSearched);
