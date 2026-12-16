@@ -59,6 +59,9 @@ export PDPP_VANA_SEED=none
 # name Account's authorize page and pushed-request endpoint in its metadata (vana-target.sh, "Account entry"). Without
 # this the server falls back to conformance/vana-entry.json ("personal-server") and advertises its own authorize route.
 export PDPP_VANA_ENTRY=account
+# The suite reaches Account at {app}, http://127.0.0.1:<port>; Next started with -H 127.0.0.1 names itself that way too,
+# so the server's metadata names the same origin.
+export PDPP_VANA_ACCOUNT_HOST=127.0.0.1
 
 stop_all() {
   "$KIT/scripts/vana-account.sh" stop || true
