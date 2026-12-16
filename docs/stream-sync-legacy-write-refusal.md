@@ -82,7 +82,9 @@ asks the Gateway for its owner's switch receipt itself
   asked for it, stores nothing after that, and is over before a stop is.
 - **The grant is checked first.** A tool call checks the live grant before it
   names a scope, even when every load failed. If the check cannot be made, the
-  caller gets a retryable error without details, never an empty result. The
+  caller gets a retryable error without details, never an empty result. Tool
+  calls, resources and `/v1/data` reads check it once more just before the
+  answer leaves, and drop an answer whose grant changed meanwhile. The
   public MCP endpoint answers 503 then, and 403 only for a confirmed rejection.
 - **A load that failed is named, never "no data".** Each scope comes to
   `loaded`, `absent`, `deleted` or `failed` (`core/src/sync/scope-load.ts`). A

@@ -6,7 +6,6 @@ import {
 import { parseDataScopeContract } from "@opendatalabs/personal-server-ts-core/contracts";
 import {
   GRANT_LIVENESS_TIMEOUT_MS,
-  OperationTimeoutError,
   withTimeout,
 } from "@opendatalabs/personal-server-ts-core/mcp";
 import { ProtocolError } from "@opendatalabs/personal-server-ts-core/errors";
@@ -131,7 +130,12 @@ export function hostedReads(deps: HostedReadsDeps): MiddlewareHandler {
           authorize(),
           GRANT_LIVENESS_TIMEOUT_MS,
           "grant check",
-        );
+        ).catch((refusal: unknown) => {
+          // Anything else failed to look: it says nothing about the access.
+          throw refusal instanceof ProtocolError
+            ? refusal
+            : accessNotConfirmed(refusal);
+        });
         const isNewest = () => answer?.isNewest() ?? true;
         if (readsFiles) assertReadsFiles(accountStorageMode);
         if (isSame(access, now) && isNewest()) {
@@ -151,9 +155,7 @@ export function hostedReads(deps: HostedReadsDeps): MiddlewareHandler {
         await answer!.response.body?.cancel();
       } catch (refusal) {
         await answer?.response.body?.cancel();
-        throw refusal instanceof OperationTimeoutError
-          ? accessNotConfirmed()
-          : refusal;
+        throw refusal;
       }
     }
   }
@@ -241,13 +243,15 @@ function changedMeanwhile(): ProtocolError {
 }
 
 /** The caller's access changed, or could not be looked up in time. */
-function accessNotConfirmed(): ProtocolError {
-  return new ProtocolError(
+function accessNotConfirmed(cause?: unknown): ProtocolError {
+  const error = new ProtocolError(
     503,
     "ACCESS_NOT_CONFIRMED",
     "This server could not confirm your access to this data. Try again.",
     { retryable: true },
   );
+  error.cause = cause;
+  return error;
 }
 
 function sameScopes(
