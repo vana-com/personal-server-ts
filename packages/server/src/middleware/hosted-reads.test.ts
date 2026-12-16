@@ -24,7 +24,11 @@ function setup() {
       refreshAccountMode: async () => {},
       loadScopes: async (scopes) =>
         scopes.map((scope) => ({ scope, state: "absent" })),
-      serveData: async () => answer(),
+      serveData: async () => ({
+        response: answer(),
+        isNewest: () => true,
+        takeRecords: () => async () => {},
+      }),
     }),
   );
   app.all("*", answer);

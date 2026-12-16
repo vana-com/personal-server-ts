@@ -2398,7 +2398,8 @@ async function bootstrapServer(
     pdppImporter,
     mcpHydrateScopes:
       isEnclave && jobSyncManager
-        ? (scopes) => jobSyncManager.hydrateScopes(scopes)
+        ? (scopes, checkWithinMs) =>
+            jobSyncManager.hydrateScopes(scopes, checkWithinMs)
         : undefined,
     logger,
     version: pkg.version,

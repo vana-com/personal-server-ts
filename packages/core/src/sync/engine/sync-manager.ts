@@ -278,7 +278,11 @@ export interface SyncManager {
    * fails. When the server may not sync, or the account's mode does not allow
    * it, nothing is looked up and every scope is `failed`.
    */
-  hydrateScopes(scopes: string[]): Promise<ScopeLoad[]>;
+  hydrateScopes(
+    scopes: string[],
+    /** How long `canSync` may take, if less than the load itself may. */
+    checkWithinMs?: number,
+  ): Promise<ScopeLoad[]>;
 
   /**
    * Owner retry: lift the quarantine of uploads that crashed the process, for
@@ -1881,7 +1885,7 @@ export function createSyncManager(
       };
     },
 
-    async hydrateScopes(scopes) {
+    async hydrateScopes(scopes, checkWithinMs) {
       // Asked before the queue: an outage answers at once instead of once per
       // waiting caller, and the mode check is no older than this call.
       const deadline = requestedScopesOnly ? loadDeadline() : undefined;
@@ -1889,13 +1893,19 @@ export function createSyncManager(
         options?.canSync?.() ?? { ok: true },
       );
       const canRun = deadline
-        ? await unlessAborted(checked, deadline).catch(
-            (): SyncCanRunResult => ({
-              ok: false,
-              reason: "registration_check_failed",
-              message: "The server's registration could not be checked in time",
-            }),
-          )
+        ? await unlessAborted(
+            checked,
+            checkWithinMs === undefined
+              ? deadline
+              : AbortSignal.any([
+                  deadline,
+                  AbortSignal.timeout(Math.max(0, Math.ceil(checkWithinMs))),
+                ]),
+          ).catch((): SyncCanRunResult => ({
+            ok: false,
+            reason: "registration_check_failed",
+            message: "The server's registration could not be checked in time",
+          }))
         : await checked;
       if (!canRun.ok) {
         blocked = { reason: canRun.reason, message: canRun.message };

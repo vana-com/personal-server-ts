@@ -51,6 +51,7 @@ import type {
 import {
   accountStorageModeFor,
   deleteCanonicalSource,
+  holdReadRecords,
   type CanonicalSourceDeleteDeps,
 } from "@opendatalabs/personal-server-ts-core/api";
 import type { StreamScopeResolver } from "@opendatalabs/personal-server-ts-core/stream-sync-read";
@@ -349,9 +350,13 @@ export interface AppDeps {
   mcpActivityRecorder?: McpActivityRecorder;
   /**
    * An always-on server: load scopes for one request, and say what each came
-   * to. Checks the account mode first, with a check made after the call.
+   * to. Checks the account mode first, with a check made after the call that
+   * takes `checkWithinMs` at most.
    */
-  mcpHydrateScopes?: (scopes: string[]) => Promise<ScopeLoad[]>;
+  mcpHydrateScopes?: (
+    scopes: string[],
+    checkWithinMs?: number,
+  ) => Promise<ScopeLoad[]>;
   /**
    * The storage of one request on a server whose files are old downloads: only
    * what `loads` verified. `dataStorage` then answers for no scope at all.
@@ -598,27 +603,39 @@ export function createApp(deps: AppDeps): Hono {
         }),
         accountStorageMode,
         refreshAccountMode: deps.refreshAccountMode,
-        loadScopes: deps.mcpHydrateScopes,
+        loadScopes: (scopes, startedAt) =>
+          deps.mcpHydrateScopes!(
+            scopes,
+            onDemand && onDemand.since(startedAt).deadlineAt - Date.now(),
+          ),
         serveData: async (c, loads, startedAt) => {
+          const onDemandReads = onDemand?.since(startedAt);
+          const { take, ...records } = holdReadRecords(dataRouteDeps);
           const reads = new Hono();
           reads.route(
             "/v1/data",
             dataRoutes({
               ...dataRouteDeps,
+              ...records,
               dataStorage: deps.loadedStorage?.(loads) ?? deps.dataStorage,
               legacyScopeView: undefined,
               ...(streamSyncRead &&
-                onDemand && {
+                onDemandReads && {
                   streamSyncRead: {
                     ...streamSyncRead,
-                    onDemand: onDemand.since(startedAt),
+                    onDemand: onDemandReads,
                   },
                 }),
               onDataRead: undefined,
             }),
           );
           reads.onError(onError);
-          return reads.fetch(c.req.raw, c.env);
+          return {
+            response: await reads.fetch(c.req.raw, c.env),
+            isNewest: () => onDemandReads?.isNewest() ?? true,
+            againUntil: onDemandReads?.deadlineAt,
+            takeRecords: take,
+          };
         },
       }),
     );
@@ -1256,7 +1273,12 @@ export function createApp(deps: AppDeps): Hono {
             ? []
             : requestedDataScopes(connection, message);
           let loads =
-            scopes.length > 0 ? await deps.mcpHydrateScopes?.(scopes) : [];
+            scopes.length > 0
+              ? await deps.mcpHydrateScopes?.(
+                  scopes,
+                  reads && reads.deadlineAt - Date.now(),
+                )
+              : [];
           // Another request may have learned of the switch during the load:
           // then what the files say, also that there is none, is old.
           if (
@@ -1278,6 +1300,7 @@ export function createApp(deps: AppDeps): Hono {
                 }
               : mcpRouteDeps,
             loads,
+            (again) => again.load(scopes),
           );
         },
       }),

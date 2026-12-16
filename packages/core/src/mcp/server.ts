@@ -72,8 +72,11 @@ export interface HandleMcpRequestOptions {
    * and every answer passes the release step: see `release`.
    */
   hosted?: {
-    /** Called each time an answer is made; its reads replace `readClient`. */
-    openAnswer(): HostedAnswer;
+    /**
+     * Called each time an answer is made; its reads replace `readClient`.
+     * `afresh`: what the last one was made from may be old.
+     */
+    openAnswer(afresh: boolean): HostedAnswer | Promise<HostedAnswer>;
   };
   /** Host option; see `McpToolContext.scopeRequestGuidance`. Default off. */
   scopeRequestGuidance?: McpToolContext["scopeRequestGuidance"];
@@ -90,6 +93,8 @@ export interface HostedAnswer {
   readonly readClient: McpDataReadClient;
   /** Throws when the account no longer reads what this answer read. */
   assertCurrent(): void;
+  /** Has nothing newer been seen of the sources it read? Absent: always. */
+  isNewest?(): boolean;
   /**
    * Take the access records of its reads so far. What this returns writes them,
    * and is called only if the answer is released.
@@ -242,8 +247,8 @@ const DATA_TOOLS = new Set([
   "search_personal_context",
 ]);
 
-/** How often an answer is made while its grants keep changing. */
-const ANSWER_ATTEMPTS = 2;
+/** How often an answer is made while its grants or sources keep changing. */
+const ANSWER_ATTEMPTS = 3;
 
 function sameGrants(
   x: McpConnectionRecord["grants"],
@@ -599,10 +604,10 @@ export function createMcpServerForConnection(
   /**
    * The one way out for every tool and resource. An always-on server loads
    * while it answers, so the answer can leave long after the check above. Just
-   * before it does, an answer or error is held against the account mode and
-   * the grants as they are now. If the grants changed, it is dropped and made
-   * again for those there are, within the same time limit; what cannot be
-   * confirmed leaves as a retryable error.
+   * before it does, an answer or error is held against the account mode, the
+   * grants and the newest known data of its sources. If the grants or the data
+   * changed, it is dropped and made again, within the same time limit; what
+   * cannot be confirmed leaves as a retryable error.
    */
   async function release<T>(
     name: string,
@@ -613,23 +618,29 @@ export function createMcpServerForConnection(
     if (!options.hosted) return make(callCtx);
     const endsAt = Date.now() + timeoutMs;
     for (let attempt = 1; ; attempt += 1) {
-      const answer = options.hosted.openAnswer();
+      const { hosted } = options;
+      const opened: { answer?: HostedAnswer } = {};
       const assertCurrent = () => {
         try {
-          answer.assertCurrent();
+          opened.answer?.assertCurrent();
         } catch {
           throw new McpNotReleasedError("temporarily_unavailable");
         }
       };
       const made = await withToolTimeout(
-        make({ ...callCtx, readClient: answer.readClient }),
+        (async () => {
+          const answer = (opened.answer = await hosted.openAnswer(attempt > 1));
+          return make({ ...callCtx, readClient: answer.readClient });
+        })(),
         name,
         Math.max(1, endsAt - Date.now()),
       ).then(
         (value) => ({ value }),
         (error: unknown) => ({ error }),
       );
-      const record = answer.takeRecords();
+      const { answer } = opened;
+      const record = answer?.takeRecords();
+      const isNewest = () => answer?.isNewest?.() ?? true;
       assertCurrent();
       const now = await liveContext(
         Math.min(
@@ -638,18 +649,25 @@ export function createMcpServerForConnection(
         ),
       );
       assertCurrent();
-      if (sameGrants(callCtx.connection.grants, now.connection.grants)) {
+      const granted = sameGrants(
+        callCtx.connection.grants,
+        now.connection.grants,
+      );
+      if (granted && isNewest()) {
         if ("error" in made) throw made.error;
-        await record();
+        await record?.();
         assertCurrent();
-        return made.value;
+        if (isNewest()) return made.value;
+        throw new McpNotReleasedError("temporarily_unavailable");
       }
       if (
         now.connection.grants.length === 0 ||
         attempt === ANSWER_ATTEMPTS ||
         Date.now() >= endsAt
       )
-        throw new McpNotReleasedError("access_not_confirmed");
+        throw new McpNotReleasedError(
+          granted ? "temporarily_unavailable" : "access_not_confirmed",
+        );
       callCtx = now;
     }
   }

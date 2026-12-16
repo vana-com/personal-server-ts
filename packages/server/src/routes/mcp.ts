@@ -103,6 +103,7 @@ import {
   type PersonalServerApiAuthPort,
   type PersonalServerReadFulfillmentReporter,
   type StreamSyncReadPort,
+  type OnDemandStreamReads,
 } from "@opendatalabs/personal-server-ts-core/api";
 import { ProtocolError } from "@opendatalabs/personal-server-ts-core/errors";
 import { createServerApiAuth } from "../api-auth.js";
@@ -566,13 +567,15 @@ function buildWriteClient(
 /**
  * Shared engine for ordinary MCP connections and authenticated TEE dispatch.
  * `loads` is what an always-on server just loaded for this request: a scope
- * that could not be loaded is named, and nothing can be written.
+ * that could not be loaded is named, and nothing can be written. `reload`
+ * loads them again, for an answer whose sources changed while it was made.
  */
 export function executeMcpConnectionRequest(
   request: Request,
   connection: McpConnectionRecord,
   deps: McpRouteDeps,
   loads?: readonly ScopeLoad[],
+  reload?: (reads: OnDemandStreamReads) => Promise<readonly ScopeLoad[]>,
 ): Promise<Response> {
   const granteeAccount = loadMcpGranteeAccount({
     address: connection.granteeAddress,
@@ -580,13 +583,15 @@ export function executeMcpConnectionRequest(
     encryptedPrivateKey: connection.encryptedGranteePrivateKey,
   });
   const dataApiDeps = buildDataApiDeps(deps, loads);
-  const readClientOver = (records?: ReturnType<typeof holdReadRecords>) =>
+  const readClientOver = (over: Partial<PersonalServerDataApiDeps> = {}) =>
     createMcpDataReadClient({
       serverOrigin: resolveOrigin(deps.serverOrigin),
       granteeAccount,
-      dataApiDeps: { ...dataApiDeps, ...records },
+      dataApiDeps: { ...dataApiDeps, ...over },
     });
-  const onDemand = deps.streamSyncRead?.onDemand;
+  // Only a switched account reads streams; see `buildDataApiDeps`.
+  const { streamSyncRead } = dataApiDeps;
+  const loaded = streamSyncRead?.onDemand?.forRequest();
   return handleMcpStreamableHttpRequest(request, {
     connection,
     readClient: readClientOver(),
@@ -601,14 +606,22 @@ export function executeMcpConnectionRequest(
         ? lookUpLiveMcpGrants(connection, deps.gateway)
         : liveMcpGrants(connection, deps.gateway),
     hosted: loads && {
-      openAnswer() {
-        const records = holdReadRecords(dataApiDeps);
+      async openAnswer(afresh) {
+        const { take, ...records } = holdReadRecords(dataApiDeps);
+        const reads = loaded?.forAnswer({ afresh });
         return {
           readClient: withScopeLoads(
-            readClientOver(records),
-            loads,
-            onDemand && ((scope) => onDemand.load([scope])),
+            readClientOver({
+              ...records,
+              ...(streamSyncRead &&
+                reads && {
+                  streamSyncRead: { ...streamSyncRead, onDemand: reads },
+                }),
+            }),
+            afresh && reads && reload ? await reload(reads) : loads,
+            reads && ((scope) => reads.load([scope])),
           ),
+          ...(reads && { isNewest: reads.isNewest }),
           assertCurrent() {
             // Set once per request; another request may learn of a switch since.
             if (
@@ -617,7 +630,7 @@ export function executeMcpConnectionRequest(
             )
               assertReadsFiles(deps.accountStorageMode);
           },
-          takeRecords: records.take,
+          takeRecords: take,
         };
       },
     },

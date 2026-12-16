@@ -95,7 +95,7 @@ describe("an answer made for grants that changed before it was released", () => 
 
   it.each([
     ["no grant is left", [BOTH, []]],
-    ["the grants keep changing", [BOTH, [TRACK_GRANT], BOTH]],
+    ["the grants keep changing", [BOTH, [TRACK_GRANT], BOTH, [TRACK_GRANT]]],
   ])("is refused when %s", async (_why, live) => {
     const { isError, text } = await call("list_granted_scopes", {}, live);
     expect(isError).toBe(true);

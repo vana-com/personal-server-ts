@@ -1288,47 +1288,6 @@ function listAuthCovers(
   );
 }
 
-/**
- * A listing that waits for sources to load, made for the grant as it is when
- * the listing is done: one that changed meanwhile is listed again. The grant
- * is also checked before a failure is told, which names sources too.
- */
-async function listOnDemand<T>(
-  onDemand: OnDemandStreamReads,
-  first: PersonalServerListAuthResult | void,
-  authorize: () => Promise<PersonalServerListAuthResult | void>,
-  list: (
-    reads: OnDemandStreamReads,
-    auth: PersonalServerListAuthResult | void,
-  ) => Promise<T>,
-): Promise<T> {
-  if (!first) return list(onDemand, first);
-  const request = onDemand.forRequest();
-  const named = (auth: PersonalServerListAuthResult) =>
-    [...auth.grantedScopes].sort().join("\n");
-  let auth = first;
-  for (let attempt = 1; ; attempt++) {
-    // The sources are loaded by the first listing; the next ones read them.
-    const [listed] = await Promise.allSettled([
-      list(attempt === 1 ? onDemand : request, auth),
-    ]);
-    const now = await authorize();
-    if (now && named(now) === named(auth)) {
-      if (listed.status === "rejected") throw listed.reason;
-      return listed.value;
-    }
-    if (!now || attempt === LISTING_ATTEMPTS)
-      throw new ProtocolError(
-        503,
-        "GRANT_CHANGED",
-        "The grant changed while its scopes were listed. Try again shortly.",
-        { retryable: true },
-      );
-    auth = now;
-  }
-}
-const LISTING_ATTEMPTS = 3;
-
 /** The part of some grant entries (`null`: the owner's all) under a prefix. */
 function scopesWithin(
   entries: readonly string[] | null,
@@ -2947,11 +2906,9 @@ export async function handlePersonalServerDataRequest(
 
     if (pathname === "/" || pathname === "") {
       if (request.method !== "GET") return methodNotAllowed();
-      const authorizeList = () =>
-        deps.auth.authorizeBuilderList(request, {
-          grantId: selectedGrantId(request, url),
-        });
-      const listAuth = await authorizeList();
+      const listAuth = await deps.auth.authorizeBuilderList(request, {
+        grantId: selectedGrantId(request, url),
+      });
       if (mode === "unknown") return accountModeUnknownResponse();
       if (mode === "switched") {
         if (!deps.streamSyncRead?.listScopes)
@@ -2964,31 +2921,21 @@ export async function handlePersonalServerDataRequest(
           !listAuth && url.searchParams.get("publicScopes") !== "true";
         const { listScopes, onDemand } = deps.streamSyncRead;
         const prefix = url.searchParams.get("scopePrefix") ?? "";
-        const inputFor = (
-          auth: typeof listAuth,
-        ): Parameters<typeof listScopes>[0] => ({
+        const input: Parameters<typeof listScopes>[0] = {
           canRead: (scope) =>
-            !isSystemScope(scope) && (!auth || listAuthCovers(auth, scope)),
+            !isSystemScope(scope) &&
+            (!listAuth || listAuthCovers(listAuth, scope)),
           includeLoading: ownerInspection,
           includeIncomplete:
             ownerInspection || options.includeIncomplete === true,
-        });
+        };
         const { scopes, sources } = onDemand
-          ? await listOnDemand(
-              onDemand,
-              listAuth,
-              authorizeList,
-              (reads, auth) =>
-                reads
-                  .forGrant(
-                    scopesWithin(auth ? auth.grantedScopes : null, prefix),
-                  )
-                  .list(inputFor(auth)),
-            )
-          : {
-              scopes: await listScopes(inputFor(listAuth)),
-              sources: undefined,
-            };
+          ? await onDemand
+              .forGrant(
+                scopesWithin(listAuth ? listAuth.grantedScopes : null, prefix),
+              )
+              .list(input)
+          : { scopes: await listScopes(input), sources: undefined };
         const filtered = scopes.filter((row) => row.scope.startsWith(prefix));
         const offset = normalizeLimit(url.searchParams.get("offset"), 0);
         const limit = normalizeLimit(url.searchParams.get("limit"), 20);
@@ -3183,17 +3130,15 @@ export async function handlePersonalServerDataRequest(
       if (request.method !== "GET") return methodNotAllowed();
       const versionsScopeParam = decodePathPart(parts[0]);
       const versionsGrantId = selectedGrantId(request, url);
-      const authorizeVersions = async () =>
-        deps.auth.authorizeScopeVersions
-          ? deps.auth.authorizeScopeVersions({
-              request,
-              scope: versionsScopeParam,
-              grantId: versionsGrantId,
-            })
-          : deps.auth.authorizeBuilderList(request, {
-              grantId: versionsGrantId,
-            });
-      const listAuth = await authorizeVersions();
+      const listAuth = deps.auth.authorizeScopeVersions
+        ? await deps.auth.authorizeScopeVersions({
+            request,
+            scope: versionsScopeParam,
+            grantId: versionsGrantId,
+          })
+        : await deps.auth.authorizeBuilderList(request, {
+            grantId: versionsGrantId,
+          });
       // A scope's version history is as much its data as its content is, so
       // a non-owner needs a grant covering it, exactly like a read.
       // Switched history reads the stream-sync stream the read route names
@@ -3203,14 +3148,16 @@ export async function handlePersonalServerDataRequest(
         mode === "switched"
           ? parseDataReadScopeContract(versionsScopeParam)
           : parseDataScopeContract(versionsScopeParam);
-      const requireCoverage = (auth: typeof listAuth) => {
-        if (scopeResult.ok && auth && !listAuthCovers(auth, scopeResult.scope))
-          throw new GrantRequiredError({
-            reason: "No grant covers this scope",
-            requestedScope: scopeResult.scope,
-          });
-      };
-      requireCoverage(listAuth);
+      if (
+        scopeResult.ok &&
+        listAuth &&
+        !listAuthCovers(listAuth, scopeResult.scope)
+      ) {
+        throw new GrantRequiredError({
+          reason: "No grant covers this scope",
+          requestedScope: scopeResult.scope,
+        });
+      }
       if (mode !== "switched" && mode !== "unswitched") {
         return accountModeUnknownResponse();
       }
@@ -3256,9 +3203,6 @@ export async function handlePersonalServerDataRequest(
           offset,
           ...(cursor === undefined ? {} : { cursor }),
         });
-        // The source may have loaded for this: the grant can have ended since.
-        if (listAuth && deps.streamSyncRead?.onDemand)
-          requireCoverage(await authorizeVersions());
         if (!result.ok) {
           if (result.reason === "deleted") {
             throw new DataDeletedError({ scope: scopeResult.scope });
@@ -3325,13 +3269,10 @@ export async function handlePersonalServerDataRequest(
       // Same gate as a read of the scope: the owner, or a builder whose grant
       // covers it. The gateway then attests the view that grant sees, so a
       // builder only learns the scopes of nodes its grant covers.
-      const lineageAuth = {
+      const authResult = await deps.auth.authorizeBuilderRead({
         request,
         scope: scopeResult.scope,
         grantId: selectedGrantId(request, url),
-      };
-      const authResult = await deps.auth.authorizeBuilderRead({
-        ...lineageAuth,
         // A hosted server refuses to look up a file of a switched account.
         ...(mode === "switched" &&
           deps.streamSyncRead?.onDemand && { metadataOnly: true }),
@@ -3367,12 +3308,6 @@ export async function handlePersonalServerDataRequest(
           scope: scopeResult.scope,
           version: historyVersion,
         });
-        // As for versions, and without a second charge.
-        if (deps.streamSyncRead?.onDemand)
-          await deps.auth.authorizeBuilderRead({
-            ...lineageAuth,
-            metadataOnly: true,
-          });
         if (!result.ok) {
           if (result.reason === "deleted") {
             throw new DataDeletedError({ scope: scopeResult.scope });
@@ -3535,19 +3470,10 @@ export async function handlePersonalServerDataRequest(
       const settle = async (
         served?: { scope: string; version: number } | null,
       ): Promise<void> => {
-        // A metadata read is not charged. Where it waited for its source to
-        // load, the grant is still checked again before the answer.
-        const confirmOnly =
-          !settleLast &&
-          mode === "switched" &&
-          deps.streamSyncRead?.onDemand !== undefined;
-        if (!settleLast && !confirmOnly) return;
-        const settled = deps.auth.authorizeBuilderRead({
-          ...authInput,
-          ...(confirmOnly
-            ? { metadataOnly: true }
-            : served && { servedEntry: served }),
-        });
+        if (!settleLast) return;
+        const settled = deps.auth.authorizeBuilderRead(
+          served ? { ...authInput, servedEntry: served } : authInput,
+        );
         // The body is in memory here: a caller that gave up must not keep it.
         await (inProcess ? untilAborted(settled, request.signal) : settled);
       };
