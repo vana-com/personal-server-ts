@@ -504,8 +504,6 @@ export class McpDataReadError extends Error {
   }
 }
 
-/** How long a read of a loaded source waits for the Gateway to confirm it. */
-const LOADED_READ_WAIT_MS = 5_000;
 const LOADED_SEARCH_PAGE_BYTES = 4 * 1024 * 1024;
 
 export interface CreateMcpDataReadClientOptions {
@@ -609,23 +607,19 @@ export function createMcpDataReadClient(
   given: CreateMcpDataReadClientOptions,
 ): McpDataReadClient {
   const { streamSyncRead } = given.dataApiDeps;
-  // The host loaded the sources before it made this client. A read only checks
-  // that they are still current, so it must not wait as a load does, and least
-  // of all while it holds a turn.
-  const onDemand = streamSyncRead?.onDemand && {
-    ...streamSyncRead.onDemand,
-    forGrant: (scopes: readonly string[] | null) =>
-      streamSyncRead.onDemand!.forGrant(scopes, LOADED_READ_WAIT_MS),
-  };
-  const options = onDemand
-    ? {
-        ...given,
-        dataApiDeps: {
-          ...given.dataApiDeps,
-          streamSyncRead: { ...streamSyncRead, onDemand },
-        },
-      }
-    : given;
+  // One client serves one request. The host loaded the sources before it made
+  // this client, as a part of the same request, so one deadline covers both.
+  const onDemand = streamSyncRead?.onDemand?.forRequest();
+  const options: CreateMcpDataReadClientOptions =
+    streamSyncRead && onDemand
+      ? {
+          ...given,
+          dataApiDeps: {
+            ...given.dataApiDeps,
+            streamSyncRead: { ...streamSyncRead, onDemand },
+          },
+        }
+      : given;
   const basePath = options.basePath ?? "/v1/data";
 
   /**

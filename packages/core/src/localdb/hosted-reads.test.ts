@@ -1,4 +1,7 @@
-import { controlScope } from "@opendatalabs/personal-server-ts-stream-sync";
+import {
+  controlScope,
+  logScope,
+} from "@opendatalabs/personal-server-ts-stream-sync";
 import { describe, expect, it, vi } from "vitest";
 import {
   LEGACY_SCOPE_BINDINGS,
@@ -153,6 +156,21 @@ describe("the sources a grant names", () => {
         await reads({ owned: ["github", "chatgpt"] }).connectors(scopes),
       ).toEqual(["chatgpt", "github"]),
   );
+
+  it("include one whose control row is gone, if it has streams or was read", async () => {
+    const r = reads({
+      registry: {
+        listOwnerRows: async () =>
+          [controlScope("github", ""), logScope("chatgpt", "")].map(
+            (scope) => ({ scope }) as never,
+          ),
+      },
+    });
+    expect(await r.connectors(["*"])).toEqual(["chatgpt", "github"]);
+    r.report(at("spotify", 1, 1));
+    expect(await r.connectors(["*"])).toEqual(["chatgpt", "github", "spotify"]);
+    expect(await r.connectors(["pdpp.strava.*"])).not.toContain("spotify");
+  });
 });
 
 describe("what a person reads about a source", () => {
@@ -304,6 +322,8 @@ describe("the position store", () => {
     for (const position of [floor, newer, at("chatgpt", 1, 9), reconnected])
       r.report(position);
     expect(saved).toEqual([newer, reconnected]);
+    await r.connectors(["pdpp.chatgpt.*"]);
+    expect(r.grants[1]!.floors).toEqual([reconnected]);
   });
 
   it("refuses reads it has no saved positions for, until it has", async () => {
@@ -331,6 +351,63 @@ describe("the position store", () => {
     await r.connectors(["pdpp.chatgpt.*"]);
     r.report(at("chatgpt", 1, 1));
     await vi.waitFor(() => expect(r.warn).toHaveBeenCalledOnce());
+  });
+});
+
+describe("the wait of one request", () => {
+  const scope = "pdpp.chatgpt.conversations";
+  const late = {
+    message: "Your ChatGPT data is still loading. Try again in a few seconds.",
+    details: { retryable: true },
+  };
+
+  it("is shared by its load and the reads after it", async () => {
+    const { made, grants } = reads({ waitMs: 40_000 });
+    const request = made.forRequest();
+    expect(request.forRequest()).toBe(request);
+    await request.load([scope]);
+    // What is left is for the reads, which only confirm what was loaded.
+    expect(grants[0]!.waitMs).toBeGreaterThan(34_000);
+    expect(grants[0]!.waitMs).toBeLessThanOrEqual(35_000);
+    await request.forGrant([scope]).list({ canRead: () => true });
+    expect(grants[1]!.waitMs).toBeLessThanOrEqual(5_000);
+    // A read outside a request still waits for its own load.
+    await made.forGrant([scope]).list({ canRead: () => true });
+    expect(grants[2]!.waitMs).toBeGreaterThan(39_000);
+  });
+
+  it("ends a read that begins late, and a wait for a turn", async () => {
+    const { made } = reads({ waitMs: 60, maxConcurrentBodies: 1 });
+    const giveBack = await made.takeTurn();
+    const request = made.forRequest();
+    await expect(request.takeTurn()).rejects.toMatchObject({
+      code: 503,
+      details: { retryable: true },
+    });
+    await expect(
+      request.forGrant([scope]).list({ canRead: () => true }),
+    ).rejects.toMatchObject(late);
+    giveBack();
+    (await made.forRequest().takeTurn())();
+  });
+
+  it("covers a reader that is slow to open, and a slow listing of sources", async () => {
+    const never = () => new Promise<never>(() => undefined);
+    const start = Date.now();
+    const opening = reads({ open: never, waitMs: 40 }).made.forRequest();
+    const listing = reads({
+      registry: { listOwnerRows: never },
+      waitMs: 40,
+    }).made.forRequest();
+    for (const request of [opening, listing]) {
+      expect(await request.load(["*"])).toMatchObject([
+        { scope: "*", state: "failed", retryable: true },
+      ]);
+      await expect(
+        request.forGrant(["*"]).list({ canRead: () => true }),
+      ).rejects.toMatchObject({ details: { retryable: true } });
+    }
+    expect(Date.now() - start).toBeLessThan(1_000);
   });
 });
 

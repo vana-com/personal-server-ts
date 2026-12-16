@@ -42,14 +42,8 @@ export interface OnDemandStreamReads {
    * pattern answers for each scope under it. Never rejects.
    */
   load(scopes: readonly string[]): Promise<ScopeLoad[]>;
-  /**
-   * `null` is the owner: every source. A read waits `waitMs` for its sources;
-   * by default as long as `load` does.
-   */
-  forGrant(
-    scopes: readonly string[] | null,
-    waitMs?: number,
-  ): OnDemandGrantReads;
+  /** `null` is the owner: every source. Each read waits as `load` does. */
+  forGrant(scopes: readonly string[] | null): OnDemandGrantReads;
   /**
    * Wait for a turn to hold a whole scope in memory; only a few do at a time.
    * Resolves with what gives the turn back. An abort ends only the wait: the
@@ -57,4 +51,15 @@ export interface OnDemandStreamReads {
    * first, because a wait inside a turn keeps every other read out.
    */
   takeTurn(signal?: AbortSignal): Promise<() => void>;
+  /**
+   * The same reads for one request that loads and then reads, from now: all
+   * its waits together end at `deadlineAt`. A read of it only confirms what
+   * `load` loaded, so it waits a few seconds at most, however much is left.
+   */
+  forRequest(): OnDemandRequestReads;
+}
+
+export interface OnDemandRequestReads extends OnDemandStreamReads {
+  /** Epoch milliseconds. */
+  readonly deadlineAt: number;
 }

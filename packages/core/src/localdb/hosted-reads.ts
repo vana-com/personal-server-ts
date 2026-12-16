@@ -4,6 +4,7 @@ import {
 } from "@opendatalabs/personal-server-ts-stream-sync";
 import type {
   OnDemandGrantReads,
+  OnDemandRequestReads,
   OnDemandStreamReads,
   StreamSourceNotice,
 } from "../api/on-demand-reads.js";
@@ -49,6 +50,11 @@ const NO_POSITION_STORE: HostedPositionStore = {
   load: async () => [],
   save: async () => undefined,
 };
+
+/** The most a read of a loaded source waits for the Gateway to confirm it. */
+const CONFIRM_WAIT_MS = 5_000;
+/** The part of a request's wait its load leaves for the reads after it. */
+const CONFIRM_SHARE = 1 / 4;
 
 export interface HostedStreamReadsOptions {
   /** Opens the one reader of this process. Called again after it failed. */
@@ -129,6 +135,7 @@ function failureOf(error: unknown): ScopeLoadFailure | null {
     case "GATEWAY_REFUSED":
       return "invalid_data";
     case "READ_CHANGED":
+    case "SOURCE_LOADING":
       return "loading";
     default:
       return null;
@@ -214,9 +221,9 @@ export function createHostedStreamReads(
   }
 
   const positions = options.positions ?? NO_POSITION_STORE;
-  let floors: readonly HostedSourcePosition[] = [];
+  /** The position each source was last seen at: no read may show less. */
   const newest = new Map<string, HostedSourcePosition>();
-  function onPosition(position: HostedSourcePosition): void {
+  function keepNewest(position: HostedSourcePosition): boolean {
     const id = controlScope(position.connector, position.namespace);
     const known = newest.get(id);
     if (
@@ -225,8 +232,12 @@ export function createHostedStreamReads(
         (position.controlVersion === known.controlVersion &&
           position.logPosition <= known.logPosition))
     )
-      return;
+      return false;
     newest.set(id, position);
+    return true;
+  }
+  function onPosition(position: HostedSourcePosition): void {
+    if (!keepNewest(position)) return;
     void positions
       .save(position)
       .catch((error: unknown) =>
@@ -245,7 +256,7 @@ export function createHostedStreamReads(
         new HostedReadError(503, "READER_CLOSED", "The reader is closed", true),
       );
     opening ??= (async () => {
-      floors = await positions.load().catch((cause: unknown) => {
+      const saved = await positions.load().catch((cause: unknown) => {
         throw new HostedReadError(
           503,
           "GATEWAY_UNAVAILABLE",
@@ -255,11 +266,7 @@ export function createHostedStreamReads(
           { cause },
         );
       });
-      for (const position of floors)
-        newest.set(
-          controlScope(position.connector, position.namespace),
-          position,
-        );
+      for (const position of saved) keepNewest(position);
       return options.open(onPosition);
     })();
     const attempt = opening;
@@ -269,23 +276,42 @@ export function createHostedStreamReads(
     return attempt;
   }
 
-  /** Every connector the owner has, for a grant entry that names them all. */
-  async function ownerConnectors(): Promise<string[]> {
+  const tooLate = () =>
+    new HostedReadError(
+      503,
+      "SOURCE_LOADING",
+      "The time of this read is over",
+      true,
+    );
+
+  /** Gives up at `until`. What it began goes on for other reads. */
+  async function before<T>(until: number, begin: () => Promise<T>): Promise<T> {
+    if (Date.now() >= until) throw tooLate();
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(tooLate()), until - Date.now());
+    });
     try {
-      const rows = await Promise.race([
-        options.registry.listOwnerRows(),
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(
-            () => reject(new Error("the Gateway did not answer in time")),
-            options.waitMs,
-          );
-        }),
-      ]);
-      return rows.flatMap(({ scope }) => {
-        const parsed = parseScope(scope);
-        return parsed?.kind === "control" ? [parsed.connector] : [];
-      });
+      return await Promise.race([begin(), late]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /**
+   * Every connector the owner has, for a grant entry that names them all. One
+   * whose control row is missing still has streams there, or was read before:
+   * the reader then says what is wrong with it, or that it has nothing.
+   */
+  async function ownerConnectors(until: number): Promise<string[]> {
+    try {
+      const rows = await before(until, () => options.registry.listOwnerRows());
+      return [
+        ...new Set([
+          ...rows.flatMap(({ scope }) => parseScope(scope)?.connector ?? []),
+          ...[...newest.values()].map(({ connector }) => connector),
+        ]),
+      ];
     } catch (cause) {
       throw new HostedReadError(
         503,
@@ -295,26 +321,36 @@ export function createHostedStreamReads(
         [],
         { cause },
       );
-    } finally {
-      clearTimeout(timer);
     }
   }
 
-  async function connectorsFor(entries: readonly string[]): Promise<string[]> {
+  async function connectorsFor(
+    entries: readonly string[],
+    until: number,
+  ): Promise<string[]> {
     const sets = entries.map(connectorsOf);
     return sets.includes("all")
-      ? ownerConnectors()
+      ? ownerConnectors(until)
       : [...new Set(sets.flatMap((set) => [...(set as ReadonlySet<string>)]))];
   }
 
   async function readerFor(
     entries: readonly string[],
-    waitMs = options.waitMs,
+    until: number,
   ): Promise<HostedGrantReader> {
-    const open = await reader();
-    const connectors = await connectorsFor(entries);
-    return open.forGrant({ connectors, floors, waitMs });
+    const open = await before(until, reader);
+    return within(open, await connectorsFor(entries, until), until);
   }
+  const within = (
+    open: HostedStreamReader,
+    connectors: readonly string[],
+    until: number,
+  ) =>
+    open.forGrant({
+      connectors,
+      floors: [...newest.values()],
+      waitMs: Math.max(1, until - Date.now()),
+    });
 
   type Listed = Awaited<ReturnType<HostedGrantReader["list"]>>;
   const overBudget = ({ sources }: Listed) =>
@@ -331,30 +367,24 @@ export function createHostedStreamReads(
    */
   async function listInTurn(
     entries: readonly string[],
+    until: number,
   ): Promise<Listed & { readonly fits: boolean }> {
-    const deadline = Date.now() + options.waitMs;
-    const open = await reader();
+    const open = await before(until, reader);
     const list = (connectors: readonly string[]) =>
-      open
-        .forGrant({
-          connectors,
-          floors,
-          waitMs: Math.max(1, deadline - Date.now()),
-        })
-        .list({
-          canRead: (scope) =>
-            !isSystemScope(scope) &&
-            entries.some((entry) => scopePatternCovers(entry, scope)),
-          includeIncomplete: true,
-        });
-    let listed = await list(await connectorsFor(entries));
+      within(open, connectors, until).list({
+        canRead: (scope) =>
+          !isSystemScope(scope) &&
+          entries.some((entry) => scopePatternCovers(entry, scope)),
+        includeIncomplete: true,
+      });
+    let listed = await list(await connectorsFor(entries, until));
     const fits = overBudget(listed).length === 0;
     const patterns = entries.filter(isScopePattern).map(connectorsOf);
     const left = () =>
       overBudget(listed).filter((connector) =>
         patterns.some((named) => named === "all" || named.has(connector)),
       );
-    for (let next = left(); next.length > 0 && Date.now() < deadline;) {
+    for (let next = left(); next.length > 0 && Date.now() < until;) {
       const more = await list(next);
       const again = new Set(next);
       listed = {
@@ -371,12 +401,15 @@ export function createHostedStreamReads(
     return { ...listed, fits };
   }
 
-  async function load(scopes: readonly string[]): Promise<ScopeLoad[]> {
+  async function load(
+    scopes: readonly string[],
+    until: number,
+  ): Promise<ScopeLoad[]> {
     const entries = [...new Set(scopes)];
     if (entries.length === 0) return [];
     let listed: Awaited<ReturnType<typeof listInTurn>>;
     try {
-      listed = await listInTurn(entries);
+      listed = await listInTurn(entries, until);
     } catch (error) {
       options.logger.warn(
         { error: String(error) },
@@ -437,14 +470,14 @@ export function createHostedStreamReads(
 
   function forGrant(
     granted: readonly string[] | null,
-    waitMs?: number,
+    untilOf: () => number,
   ): OnDemandGrantReads {
     const entries = granted ?? ["*"];
     async function ask<T>(
       work: (reader: HostedGrantReader) => Promise<T>,
     ): Promise<T> {
       try {
-        return await work(await readerFor(entries, waitMs));
+        return await work(await readerFor(entries, untilOf()));
       } catch (error) {
         throw refusal(error, entries);
       }
@@ -498,10 +531,47 @@ export function createHostedStreamReads(
       }
     });
   }
+  /** One request: `untilOf` every wait of it stays before its deadline. */
+  function forRequest(): OnDemandRequestReads {
+    const deadlineAt = Date.now() + options.waitMs;
+    const left = () => deadlineAt - Date.now();
+    const request: OnDemandRequestReads = {
+      deadlineAt,
+      forRequest: () => request,
+      // A source that stalls must leave time to read the ones beside it.
+      load: (scopes) =>
+        load(
+          scopes,
+          deadlineAt - Math.min(CONFIRM_WAIT_MS, left() * CONFIRM_SHARE),
+        ),
+      forGrant: (scopes) =>
+        forGrant(scopes, () =>
+          Math.min(deadlineAt, Date.now() + CONFIRM_WAIT_MS),
+        ),
+      async takeTurn(signal) {
+        const late = new AbortController();
+        const timer = setTimeout(
+          () => late.abort(refusal(tooLate(), ["*"])),
+          Math.max(0, left()),
+        );
+        try {
+          return await takeTurn(
+            signal ? AbortSignal.any([signal, late.signal]) : late.signal,
+          );
+        } finally {
+          clearTimeout(timer);
+        }
+      },
+    };
+    return request;
+  }
+
+  const fromNow = () => Date.now() + options.waitMs;
   return {
-    load,
-    forGrant,
+    load: (scopes) => load(scopes, fromNow()),
+    forGrant: (scopes) => forGrant(scopes, fromNow),
     takeTurn,
+    forRequest,
     async close() {
       closed = true;
       const open = await opening?.catch(() => undefined);

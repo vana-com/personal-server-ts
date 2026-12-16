@@ -36,6 +36,7 @@ import { computeDataPointId } from "@opendatalabs/personal-server-ts-core/sync";
 import {
   controlScope,
   logScope,
+  parseScope,
 } from "@opendatalabs/personal-server-ts-stream-sync";
 import {
   createServer,
@@ -609,9 +610,12 @@ describe("a switched account with reads on", () => {
     a.gateway.versions.set(control, rows);
     expect(await wholeScope(hosted, CHAT)).toContain("second");
 
-    // An older log is read as the log it is, never mixed with the newer copy.
+    // Nor is an older log served, once a newer one was read.
     a.gateway.versions.set(log, older);
-    expect(await wholeScope(hosted, CHAT)).not.toContain("second");
+    expect(await hosted.tool("read_scope", { scope: CHAT })).toMatchObject({
+      isError: true,
+      body: { message: CANNOT_REACH, retryable: true },
+    });
     a.gateway.versions.set(log, newest);
     expect(await wholeScope(hosted, CHAT)).toContain("second");
   });
@@ -791,6 +795,70 @@ describe("a switched account with reads on", () => {
       expect(search.body.notice).toContain("ChatGPT couldn't be loaded");
     },
   );
+
+  it.each(["*", "pdpp.*"])(
+    "names the sources of a %s grant that lost their control row",
+    async (pattern) => {
+      const a = await account();
+      await a.collect("chatgpt", chats("garden plans"));
+      await a.collect("spotify", tracks("garden song"));
+      await a.collect("anthropic", chats("garden notes"));
+      await a.deleteSource("anthropic");
+      const search = async (hosted: Hosted) => {
+        const { isError, body } = await hosted.tool("search_personal_context", {
+          query: "garden",
+        });
+        expect(isError).toBe(false);
+        return {
+          found: body.results.map((hit: { scope: string }) => hit.scope),
+          failed: (body.errors ?? []).map(
+            (error: { scope: string }) => error.scope,
+          ),
+        };
+      };
+      const warm = await boot([pattern]);
+      // A source the owner deleted is not a failure.
+      expect(await search(warm)).toEqual({
+        found: expect.arrayContaining([CHAT, SPOTIFY]),
+        failed: [],
+      });
+      a.gateway.versions.delete(controlScope("chatgpt", ""));
+      const lost = { found: [SPOTIFY], failed: ["pdpp.chatgpt.*"] };
+      // One server read the source before; the other never saw it.
+      expect(await search(warm)).toEqual(lost);
+      expect(await search(await boot([pattern]))).toEqual(lost);
+      // The Gateway shows nothing of it, and only one of them can know.
+      for (const scope of [...a.gateway.versions.keys()])
+        if (parseScope(scope)?.connector === "chatgpt")
+          a.gateway.versions.delete(scope);
+      expect(await search(warm)).toEqual(lost);
+      expect(await search(await boot([pattern]))).toEqual({
+        found: [SPOTIFY],
+        failed: [],
+      });
+    },
+  );
+
+  it("ends the load and the read after it within one wait", async () => {
+    const a = await account();
+    await a.collect("chatgpt", chats("garden plans"));
+    const hosted = await boot([CHAT], { hostedStreamReads: { waitMs: 400 } });
+    await vi.waitFor(() => wholeScope(hosted, CHAT), 5_000);
+    const listings = { all: 0, slowFrom: Infinity };
+    a.remote.intercept = async (url, key) => {
+      if (key !== null || url.pathname.includes("cutover")) return;
+      if (++listings.all >= listings.slowFrom)
+        await new Promise((resolve) => setTimeout(resolve, 1_500));
+    };
+    await wholeScope(hosted, CHAT);
+    // The load answers in time, and the Gateway is slow to confirm it.
+    listings.slowFrom = listings.all;
+    listings.all = 0;
+    const start = Date.now();
+    const read = await hosted.tool("read_scope", { scope: CHAT });
+    expect(read).toMatchObject({ isError: true, body: { retryable: true } });
+    expect(Date.now() - start).toBeLessThan(1_000);
+  });
 
   it("answers from a warm source while reads of a stalled one wait", async () => {
     const a = await account();

@@ -1207,6 +1207,8 @@ export function createApp(deps: AppDeps): Hono {
         accessToken: deps.accessToken,
         serverOwner: deps.serverOwner,
         execute: async (request, connection) => {
+          // One deadline for the load and for the reads that follow it.
+          const reads = onDemand?.forRequest();
           // `initialize` and `tools/list` need no data and must not fail.
           const message: unknown = await request.clone().json();
           const scopes = isMcpHandshake(message)
@@ -1214,12 +1216,16 @@ export function createApp(deps: AppDeps): Hono {
             : requestedDataScopes(connection, message);
           let loads =
             scopes.length > 0 ? await deps.mcpHydrateScopes?.(scopes) : [];
-          if (loads && loadsStreams(loads))
-            loads = await onDemand!.load(scopes);
+          if (loads && loadsStreams(loads)) loads = await reads!.load(scopes);
           return executeMcpConnectionRequest(
             request,
             connection,
-            mcpRouteDeps,
+            reads && streamSyncRead
+              ? {
+                  ...mcpRouteDeps,
+                  streamSyncRead: { ...streamSyncRead, onDemand: reads },
+                }
+              : mcpRouteDeps,
             loads,
           );
         },

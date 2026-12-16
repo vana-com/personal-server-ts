@@ -4,6 +4,7 @@ import { encodeDataBlockCursor } from "../storage/blocks/index.js";
 import { buildBinaryEnvelopeData } from "../contracts/binary.js";
 import { createScopeDeletionTracker } from "../sync/scope-deletions.js";
 import { ProtocolError } from "../errors/catalog.js";
+import type { OnDemandRequestReads } from "../api/on-demand-reads.js";
 
 const SERVER_ORIGIN = "https://personal-server.test";
 
@@ -152,21 +153,20 @@ describe("mcp/read-client", () => {
     const unused = async () => {
       throw new Error("not the port of a server that loads on demand");
     };
+    const onDemand: OnDemandRequestReads = {
+      deadlineAt: Infinity,
+      load: unused,
+      takeTurn: unused,
+      forGrant: () => ({ resolve, list }) as never,
+      forRequest: () => onDemand,
+    };
     const client = createMcpDataReadClient({
       serverOrigin: SERVER_ORIGIN,
       granteeAccount: createAccount(),
       dataApiDeps: {
         accountStorageMode: { owner: "fixture", read: () => "switched" },
         storage: {} as never,
-        streamSyncRead: {
-          resolve: unused,
-          listScopes: unused,
-          onDemand: {
-            load: unused,
-            takeTurn: unused,
-            forGrant: () => ({ resolve, list }) as never,
-          },
-        },
+        streamSyncRead: { resolve: unused, listScopes: unused, onDemand },
         auth: {
           authorizeOwner: vi.fn(),
           authorizeBuilderList: vi.fn(),
