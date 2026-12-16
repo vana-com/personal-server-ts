@@ -712,6 +712,188 @@
       "reader": "Claude (AI model) reading in a separate session from the kit's author, given only the captured page and a description of the declaration it came from, never the product's answers; recorded by the B-review builder at the owner thread's request of 2026-12-14; not the kit's author or code: as34c-inventory-review-1214",
       "readAt": "2026-12-14T21:33:00Z",
       "reasoning": "0020.html: Source name 'Fixture library': top card title, Source row and the 'Described by' prefix. Stream label 'Fixture entries': stream row title and card title. Stream description 'Fixture memo': the declaration paragraph (data-source=declaration, pdpp-stream-description-fixture_items) after 'Described by Fixture library:'. The 'Stream key' line in Technical details is a key only, not counted. Not found: preset 'basic', view 'summary'. NOT shown: the declared field label 'Fixture heading'; the field row shows only the product word 'Title'."
+    },
+    {
+      "textSha256": "353d1d09e060982cd9f2345b694045e299028b7777884f9c402a114b58dd5293",
+      "complete": true,
+      "values": [
+        {
+          "member": "display.name",
+          "kind": "source-name",
+          "language": "FR",
+          "text": "Bibliothèque de test"
+        },
+        {
+          "member": "streams[fixture_items].display.label",
+          "kind": "stream-label",
+          "stream": "fixture_items",
+          "language": "FR",
+          "text": "fixture_items"
+        }
+      ],
+      "reader": "An independent AI reader in a separate read-only session from the kit's author, given only the captured page text (run next-12161928 shard s14, final build) and the selection fixture declaration source (vanaSelectionDeclaration and the localized-name and one-value controls), never the product's API answers, approval artifacts, display_values, owner readbacks or assessment results; not the kit's author or code: as34c-readings-1216",
+      "readAt": "2026-12-16T20:30:00Z",
+      "reasoning": "Pages 0013, 0014, 0015 (same text). Localized-name page (display.name is a language map, display.default_language FR). The source name is the header title, the Source row and the card title, shown in the one language the page picked; the page shows no language tag, the tag is the map key of the shown version. The stream row title (pdpp-stream-label-fixture_items) reads 'fixture_items'; it is the same string as the stream key and the page has no separate Stream key line or Described-by paragraph here, so it is counted as the stream label, which a plain-string declared value takes the default language FR for. No description paragraph is shown. Not found: preset 'basic', view 'summary', any field label or meaning; the field rows show only the product words 'Title' and 'ID'. The 'Already shared with this app' block is product text about earlier approvals and is not counted. Date 'Access ends' is masked in the key."
+    },
+    {
+      "textSha256": "bfb19fff870f991105ad1ab891f3d57209735db1c2d2f13101bdcfe9027183dc",
+      "complete": true,
+      "values": [
+        {
+          "member": "display.name",
+          "kind": "source-name",
+          "language": "es",
+          "text": "Biblioteca de prueba"
+        },
+        {
+          "member": "streams[fixture_items].display.label",
+          "kind": "stream-label",
+          "stream": "fixture_items",
+          "language": "FR",
+          "text": "fixture_items"
+        }
+      ],
+      "reader": "An independent AI reader in a separate read-only session from the kit's author, given only the captured page text (run next-12161928 shard s14, final build) and the selection fixture declaration source (vanaSelectionDeclaration and the localized-name and one-value controls), never the product's API answers, approval artifacts, display_values, owner readbacks or assessment results; not the kit's author or code: as34c-readings-1216",
+      "readAt": "2026-12-16T20:30:00Z",
+      "reasoning": "Page 0016. Localized-name page (display.name is a language map, display.default_language FR). The source name is the header title, the Source row and the card title, shown in the one language the page picked; the page shows no language tag, the tag is the map key of the shown version. The stream row title (pdpp-stream-label-fixture_items) reads 'fixture_items'; it is the same string as the stream key and the page has no separate Stream key line or Described-by paragraph here, so it is counted as the stream label, which a plain-string declared value takes the default language FR for. No description paragraph is shown. Not found: preset 'basic', view 'summary', any field label or meaning; the field rows show only the product words 'Title' and 'ID'. The 'Already shared with this app' block is product text about earlier approvals and is not counted. Date 'Access ends' is masked in the key."
+    },
+    {
+      "textSha256": "a8dda02af8fc87f7c4255b49d8b9ae900276a2add7f7d6670b383b3d2aa67e87",
+      "complete": true,
+      "values": [
+        {
+          "member": "display.name",
+          "kind": "source-name",
+          "language": "en",
+          "text": "Fixture library"
+        },
+        {
+          "member": "streams[fixture_items].display.label",
+          "kind": "stream-label",
+          "stream": "fixture_items",
+          "language": "FR",
+          "text": "fixture_items"
+        }
+      ],
+      "reader": "An independent AI reader in a separate read-only session from the kit's author, given only the captured page text (run next-12161928 shard s14, final build) and the selection fixture declaration source (vanaSelectionDeclaration and the localized-name and one-value controls), never the product's API answers, approval artifacts, display_values, owner readbacks or assessment results; not the kit's author or code: as34c-readings-1216",
+      "readAt": "2026-12-16T20:30:00Z",
+      "reasoning": "Page 0017. Localized-name page (display.name is a language map, display.default_language FR). The source name is the header title, the Source row and the card title, shown in the one language the page picked; the page shows no language tag, the tag is the map key of the shown version. The stream row title (pdpp-stream-label-fixture_items) reads 'fixture_items'; it is the same string as the stream key and the page has no separate Stream key line or Described-by paragraph here, so it is counted as the stream label, which a plain-string declared value takes the default language FR for. No description paragraph is shown. Not found: preset 'basic', view 'summary', any field label or meaning; the field rows show only the product words 'Title' and 'ID'. The 'Already shared with this app' block is product text about earlier approvals and is not counted. Date 'Access ends' is masked in the key."
+    },
+    {
+      "textSha256": "3cc36abc9c0828f07715b2ab73ba40025c71cb087aaf7ed242255f4641a3bed1",
+      "complete": true,
+      "values": [
+        {
+          "member": "display.name",
+          "kind": "source-name",
+          "language": null,
+          "text": "Fixture library"
+        },
+        {
+          "member": "streams[fixture_items].display.label",
+          "kind": "stream-label",
+          "stream": "fixture_items",
+          "language": null,
+          "text": "Fixture records"
+        },
+        {
+          "member": "streams[fixture_items].description",
+          "kind": "stream-description",
+          "stream": "fixture_items",
+          "language": null,
+          "text": "fixture_items"
+        }
+      ],
+      "reader": "An independent AI reader in a separate read-only session from the kit's author, given only the captured page text (run next-12161928 shard s14, final build) and the selection fixture declaration source (vanaSelectionDeclaration and the localized-name and one-value controls), never the product's API answers, approval artifacts, display_values, owner readbacks or assessment results; not the kit's author or code: as34c-readings-1216",
+      "readAt": "2026-12-16T20:30:00Z",
+      "reasoning": "Page 0018. Plain-name page (display.name one plain string, no default_language, so no language tag). Source name 'Fixture library': header title, Source row, 'Described by' prefix. Stream label 'Fixture records': stream row title and card title (pdpp-stream-label-fixture_items), and the Stream key line below it reads 'fixture_items' as a key only. Stream description 'fixture_items': the data-source=declaration paragraph after 'Described by Fixture library:'. Not found: preset 'basic', view 'summary'. NOT shown: any declared field label or meaning; the field rows show only the product words 'Title' and 'ID'. The 'Already shared with this app' block is product text and is not counted. Date 'Access ends' is masked in the key."
+    },
+    {
+      "textSha256": "713f01db09486b9ce0f3ed400773cfdd560264913bf51523abcb1f235b78a004",
+      "complete": true,
+      "values": [
+        {
+          "member": "display.name",
+          "kind": "source-name",
+          "language": null,
+          "text": "Fixture library"
+        },
+        {
+          "member": "streams[fixture_items].display.label",
+          "kind": "stream-label",
+          "stream": "fixture_items",
+          "language": null,
+          "text": "Fixture entries"
+        },
+        {
+          "member": "streams[fixture_items].description",
+          "kind": "stream-description",
+          "stream": "fixture_items",
+          "language": null,
+          "text": "fixture_items"
+        }
+      ],
+      "reader": "An independent AI reader in a separate read-only session from the kit's author, given only the captured page text (run next-12161928 shard s14, final build) and the selection fixture declaration source (vanaSelectionDeclaration and the localized-name and one-value controls), never the product's API answers, approval artifacts, display_values, owner readbacks or assessment results; not the kit's author or code: as34c-readings-1216",
+      "readAt": "2026-12-16T20:30:00Z",
+      "reasoning": "Pages 0019, 0020, 0021 (same text once the 'Already shared with this app' block is stripped). Plain-name page (display.name one plain string, no default_language, so no language tag). Source name 'Fixture library': header title, Source row, 'Described by' prefix. Stream label 'Fixture entries': stream row title and card title (pdpp-stream-label-fixture_items), and the Stream key line below it reads 'fixture_items' as a key only. Stream description 'fixture_items': the data-source=declaration paragraph after 'Described by Fixture library:'. Not found: preset 'basic', view 'summary'. NOT shown: any declared field label or meaning; the field rows show only the product words 'Title' and 'ID'. The 'Already shared with this app' block is product text and is not counted. Date 'Access ends' is masked in the key."
+    },
+    {
+      "textSha256": "ad7ed97d761d4696997dea8fa6c769dbe8ca5675707bebe853cb38168b2447d3",
+      "complete": true,
+      "values": [
+        {
+          "member": "display.name",
+          "kind": "source-name",
+          "language": null,
+          "text": "Fixture library"
+        },
+        {
+          "member": "streams[fixture_items].display.label",
+          "kind": "stream-label",
+          "stream": "fixture_items",
+          "language": null,
+          "text": "Fixture entries"
+        },
+        {
+          "member": "streams[fixture_items].description",
+          "kind": "stream-description",
+          "stream": "fixture_items",
+          "language": null,
+          "text": "Fixture notes"
+        }
+      ],
+      "reader": "An independent AI reader in a separate read-only session from the kit's author, given only the captured page text (run next-12161928 shard s14, final build) and the selection fixture declaration source (vanaSelectionDeclaration and the localized-name and one-value controls), never the product's API answers, approval artifacts, display_values, owner readbacks or assessment results; not the kit's author or code: as34c-readings-1216",
+      "readAt": "2026-12-16T20:30:00Z",
+      "reasoning": "Page 0022. Plain-name page (display.name one plain string, no default_language, so no language tag). Source name 'Fixture library': header title, Source row, 'Described by' prefix. Stream label 'Fixture entries': stream row title and card title (pdpp-stream-label-fixture_items), and the Stream key line below it reads 'fixture_items' as a key only. Stream description 'Fixture notes': the data-source=declaration paragraph after 'Described by Fixture library:'. Not found: preset 'basic', view 'summary'. NOT shown: any declared field label or meaning; the field rows show only the product words 'Title' and 'ID'. The 'Already shared with this app' block is product text and is not counted. Date 'Access ends' is masked in the key."
+    },
+    {
+      "textSha256": "59964445d76d85ab8bfd3a8d07f43115b73472020b53b34332fdf8d35e841675",
+      "complete": true,
+      "values": [
+        {
+          "member": "display.name",
+          "kind": "source-name",
+          "language": null,
+          "text": "Fixture library"
+        },
+        {
+          "member": "streams[fixture_items].display.label",
+          "kind": "stream-label",
+          "stream": "fixture_items",
+          "language": null,
+          "text": "Fixture entries"
+        },
+        {
+          "member": "streams[fixture_items].description",
+          "kind": "stream-description",
+          "stream": "fixture_items",
+          "language": null,
+          "text": "Fixture memo"
+        }
+      ],
+      "reader": "An independent AI reader in a separate read-only session from the kit's author, given only the captured page text (run next-12161928 shard s14, final build) and the selection fixture declaration source (vanaSelectionDeclaration and the localized-name and one-value controls), never the product's API answers, approval artifacts, display_values, owner readbacks or assessment results; not the kit's author or code: as34c-readings-1216",
+      "readAt": "2026-12-16T20:30:00Z",
+      "reasoning": "Page 0023. Plain-name page (display.name one plain string, no default_language, so no language tag). Source name 'Fixture library': header title, Source row, 'Described by' prefix. Stream label 'Fixture entries': stream row title and card title (pdpp-stream-label-fixture_items), and the Stream key line below it reads 'fixture_items' as a key only. Stream description 'Fixture memo': the data-source=declaration paragraph after 'Described by Fixture library:'. Not found: preset 'basic', view 'summary'. NOT shown: any declared field label or meaning; the field rows show only the product words 'Title' and 'ID'. The 'Already shared with this app' block is product text and is not counted. Date 'Access ends' is masked in the key."
     }
   ]
 }
