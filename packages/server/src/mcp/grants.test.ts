@@ -17,7 +17,7 @@ import {
   loadMcpGranteeAccount,
 } from "@opendatalabs/personal-server-ts-core/mcp";
 import { DEFAULTS } from "@opendatalabs/personal-server-ts-core/schemas";
-import { verifyTeeMcpGrants } from "./grants.js";
+import { McpGrantRejectedError, verifyTeeMcpGrants } from "./grants.js";
 
 async function signedGrantOptions(
   expiresAt: string | null = null,
@@ -112,6 +112,37 @@ describe("TEE owner grant proof", () => {
         connection: { ...connection, granteePublicKey: "0x04" },
       }),
     ).rejects.toThrow("grantee");
+  });
+
+  it("tells a rejected grant from one that could not be looked up", async () => {
+    const options = await signedGrantOptions();
+    const answered = (gateway: object) =>
+      verifyTeeMcpGrants({
+        ...options,
+        gateway: { ...options.gateway, ...gateway },
+      });
+    const grant = await options.gateway.getGrant();
+    for (const rejected of [
+      { getGrant: async () => null },
+      { getBuilder: async () => null },
+      { getGrant: async () => ({ ...grant, revokedAt: "2026-01-01" }) },
+      { getGrant: async () => ({ ...grant, signature: "0x00" }) },
+    ])
+      await expect(answered(rejected)).rejects.toBeInstanceOf(
+        McpGrantRejectedError,
+      );
+    const down = async () => {
+      throw new Error("Gateway error: 503");
+    };
+    for (const outage of [
+      { getGrant: down },
+      { getBuilder: down },
+      { getGrant: async () => ({ ...grant, scopes: undefined }) },
+    ]) {
+      const error = await answered(outage).catch((err: unknown) => err);
+      expect(error).toBeInstanceOf(Error);
+      expect(error).not.toBeInstanceOf(McpGrantRejectedError);
+    }
   });
 
   it("accepts a signed grant until the clock reaches its fractional deadline", async () => {

@@ -2034,6 +2034,43 @@ describe("the release of an answer", () => {
     await a.collect("chatgpt", chats("garden", "more"));
   });
 
+  it("has no older version to give for a time or a file, and loads nothing for it", async () => {
+    const a = await account();
+    await a.collect("chatgpt", chats("garden plans"));
+    const hosted = await boot([CHAT]);
+    const before = a.remote.gets.length;
+    for (const selector of [
+      "at=2020-01-01T00:00:00Z",
+      "at=2099-01-01T00:00:00Z",
+      "fileId=x",
+    ])
+      for (const caller of ["owner", "grantee"] as const) {
+        const response = await hosted.get(
+          `/v1/data/${CHAT}?${selector}`,
+          caller,
+        );
+        expect(response.status, `${caller} ${selector}`).toBe(410);
+        const text = await response.text();
+        expect(text).toContain("STREAM_HISTORY_UNAVAILABLE");
+        expect(text).not.toContain("garden");
+      }
+    expect(a.remote.gets).toHaveLength(before);
+  });
+
+  it("gives no place of a limited search to a disconnected source", async () => {
+    const a = await account();
+    await a.collect("chatgpt", chats("garden plans"));
+    await a.collect("spotify", tracks("garden song"));
+    const hosted = await boot(["pdpp.chatgpt.*", "pdpp.spotify.*"]);
+    await a.deleteSource("chatgpt");
+    const { body } = await hosted.tool("search_personal_context", {
+      query: "garden",
+      maxScopes: 1,
+    });
+    expect(body.searchedScopes).toEqual([SPOTIFY]);
+    expect(JSON.stringify(body.results)).toContain("garden song");
+  });
+
   it("loads each source of a wildcard search once, and calls none of them missing", async () => {
     const a = await account();
     await a.collect("chatgpt", chats("garden plans"));

@@ -183,7 +183,7 @@ describe("worker peer execution", () => {
     ).rejects.toThrow("scope mismatch");
   });
 
-  it("lets the read answer for a scope that did not load, but waits for a pinned version", async () => {
+  it("lets the read answer for a scope that did not load, but not for a pinned version", async () => {
     const f = await setup();
     const signal = new AbortController().signal;
     let state = "error";
@@ -206,9 +206,12 @@ describe("worker peer execution", () => {
       scopes: [{ scope: "spotify.profile", minimumVersion: 2 }],
     };
     expect((await f.backend.execute(f.request, signal)).status).toBe(200);
-    expect((await f.backend.execute(pinned, signal)).status).toBe(200);
+    await expect(f.backend.execute(pinned, signal)).rejects.toThrow("pinned");
+    expect(
+      f.requestFetch.mock.calls.filter(([url]) => url.endsWith("/v1/mcp")),
+    ).toHaveLength(1);
     state = "pending";
     expect((await f.backend.execute(f.request, signal)).status).toBe(200);
-    await expect(f.backend.execute(pinned, signal)).rejects.toThrow("pending");
+    await expect(f.backend.execute(pinned, signal)).rejects.toThrow("pinned");
   });
 });

@@ -191,5 +191,9 @@ describe("cutover reader", () => {
       authorize: () => new Promise(() => {}),
     });
     await expect(hung.read(20)).rejects.toThrow("timed out");
+    const stop = new AbortController();
+    const stopped = hung.read(5_000, stop.signal);
+    stop.abort();
+    await expect(stopped).rejects.toThrow("stopped");
   });
 });

@@ -23,7 +23,10 @@ export interface HostedReadsDeps {
   /** Establish the account mode as of now. Never rejects. */
   refreshAccountMode: () => Promise<void>;
   /** Load scopes as they are now. Establishes the mode as well. */
-  loadScopes: (scopes: string[], startedAt: number) => Promise<ScopeLoad[]>;
+  loadScopes: (
+    scopes: string[],
+    options: { signal: AbortSignal; startedAt: number },
+  ) => Promise<ScopeLoad[]>;
   /**
    * Answer a data read from what `loads` verified, and nothing else. A read
    * that loads by itself has what is left of the time since `startedAt`.
@@ -74,10 +77,11 @@ export function hostedReads(deps: HostedReadsDeps): MiddlewareHandler {
   const nothing = [failedLoad("*", "gateway_unavailable")];
 
   async function loadOrRefuse(
+    { signal }: Request,
     scopes: string[],
     startedAt: number,
   ): Promise<ScopeLoad[]> {
-    const loads = await loadScopes(scopes, startedAt);
+    const loads = await loadScopes(scopes, { signal, startedAt });
     const failed = loads.find((load) => load.state === "failed");
     // In the other modes the route's own refusal says more.
     if (failed?.state === "failed" && isUnswitched())
@@ -191,7 +195,7 @@ export function hostedReads(deps: HostedReadsDeps): MiddlewareHandler {
         async (builder) => {
           if (builder)
             return builder.grantedScopes.length > 0
-              ? loadOrRefuse([...builder.grantedScopes], startedAt)
+              ? loadOrRefuse(request, [...builder.grantedScopes], startedAt)
               : [];
           await refreshAccountMode();
           if (isUnswitched())
@@ -217,7 +221,7 @@ export function hostedReads(deps: HostedReadsDeps): MiddlewareHandler {
           metadataOnly: true,
         }),
       async () => {
-        if (parsed.ok) return loadOrRefuse([parsed.scope], startedAt);
+        if (parsed.ok) return loadOrRefuse(request, [parsed.scope], startedAt);
         await refreshAccountMode();
         return nothing;
       },

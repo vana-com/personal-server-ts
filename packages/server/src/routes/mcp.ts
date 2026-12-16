@@ -619,7 +619,8 @@ export function executeMcpConnectionRequest(
                 }),
             }),
             afresh && reads && reload ? await reload(reads) : loads,
-            reads && ((scope) => reads.load([scope])),
+            reads &&
+              ((scope) => reads.load([scope], { signal: request.signal })),
           ),
           ...(reads && { isNewest: reads.isNewest }),
           assertCurrent() {

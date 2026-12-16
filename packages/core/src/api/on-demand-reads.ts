@@ -40,8 +40,15 @@ export interface OnDemandStreamReads {
   /**
    * Load what some scopes or patterns read from, and say what each came to. A
    * pattern answers for each scope under it. Never rejects.
+   *
+   * At most `limit` scopes get an answer, in the order they were asked for and
+   * by name within a pattern; the others are `over_limit`. Once `signal` aborts
+   * nothing more is begun.
    */
-  load(scopes: readonly string[]): Promise<ScopeLoad[]>;
+  load(
+    scopes: readonly string[],
+    options?: { limit?: number; signal?: AbortSignal },
+  ): Promise<ScopeLoad[]>;
   /** `null` is the owner: every source. Each read waits as `load` does. */
   forGrant(scopes: readonly string[] | null): OnDemandGrantReads;
   /**

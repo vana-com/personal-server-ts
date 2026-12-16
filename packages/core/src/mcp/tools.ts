@@ -1,4 +1,4 @@
-import { incompleteNotice } from "../sync/scope-load.js";
+import { compareNames, incompleteNotice } from "../sync/scope-load.js";
 import {
   decodeBase64UrlUtf8,
   encodeBase64UrlUtf8,
@@ -29,7 +29,6 @@ import {
 import type { McpDataReadClient } from "./read-client.js";
 import { McpDataReadError } from "./read-client.js";
 import {
-  compareNames,
   McpScopeUnavailableError,
   partialResultsNotice,
 } from "./scope-loads.js";
@@ -316,6 +315,26 @@ function firstScopes(scopes: readonly string[], maxScopes: number): string[] {
 }
 
 /**
+ * How many scopes this MCP message reads at most, for a host that loads them
+ * (`requestedDataScopes`): a search stops at `maxScopes`, also within a
+ * pattern. Undefined when every scope is read.
+ */
+export function searchScopeLimit(message: unknown): number | undefined {
+  const { method, params } = (message ?? {}) as {
+    method?: unknown;
+    params?: { name?: unknown; arguments?: { maxScopes?: unknown } };
+  };
+  if (method !== "tools/call" || params?.name !== SEARCH_PERSONAL_CONTEXT_TOOL)
+    return undefined;
+  return clampInteger(
+    params.arguments?.maxScopes,
+    DEFAULT_SEARCH_MAX_SCOPES,
+    1,
+    MAX_SEARCH_SCOPES,
+  );
+}
+
+/**
  * What a host must load before it runs this MCP message: exactly the granted
  * scopes it will read, taken from the argument its tool reads them from. A
  * scope left out here is refused (see `withScopeLoads`), so a message this
@@ -353,12 +372,7 @@ export function requestedDataScopes(
         granted(
           normalizeRequestedScopes(args?.scopes, connection).requestedScopes,
         ),
-        clampInteger(
-          args?.maxScopes,
-          DEFAULT_SEARCH_MAX_SCOPES,
-          1,
-          MAX_SEARCH_SCOPES,
-        ),
+        searchScopeLimit(message)!,
       );
     if (TOOLS_WITHOUT_DATA.has(name as string)) return [];
   }
@@ -896,7 +910,9 @@ async function resolveSearchScopes({
       continue;
     }
 
-    if (wildcardDiscoveries >= maxScopes) {
+    // Where the call has loaded its scopes, to list them asks nobody, and a
+    // pattern with nothing to read must not keep the next one out.
+    if (!readClient.scopesChangePerCall && wildcardDiscoveries >= maxScopes) {
       skipScope(`${requested} (wildcard discovery cap reached)`);
       continue;
     }
@@ -917,6 +933,8 @@ async function resolveSearchScopes({
           addScope(summary.scope);
         }
       }
+      for (const err of listed.unavailable ?? [])
+        if (err instanceof McpScopeUnavailableError) unavailable.push(err);
       if (listed.total > listed.scopes.length) {
         skipScope(`${requested} (more than ${listed.scopes.length})`);
       }
@@ -953,7 +971,10 @@ async function resolveSearchScopes({
     scopes: Array.from(scopes),
     skippedScopes: Array.from(new Set(skippedScopes)),
     errors,
-    unavailable,
+    // One asked for by name is read, and names itself then.
+    unavailable: [
+      ...new Map(unavailable.map((err) => [err.scope, err])).values(),
+    ].filter((err) => !scopes.has(err.scope)),
   };
 }
 

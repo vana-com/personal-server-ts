@@ -367,7 +367,7 @@ export interface McpDataReadClient {
     limit?: number;
     offset?: number;
     grantId?: string;
-  }): Promise<McpDataListResult>;
+  }): Promise<McpDataListResult & { unavailable?: McpDataReadError[] }>;
 
   /**
    * Every scope this server holds data for, owner-wide and in process (no

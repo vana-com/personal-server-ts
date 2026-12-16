@@ -12,7 +12,7 @@ const owner = "0xAaAaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const key = owner.toLowerCase();
 
 function hosted(
-  readCutover: (limitMs: number) => Promise<CutoverAnswer>,
+  readCutover: (limitMs: number, stop: AbortSignal) => Promise<CutoverAnswer>,
   store: ModeRecordStore = createMemoryModeRecordStore(),
 ) {
   const onAnswer = vi.fn(async () => {});
@@ -212,5 +212,28 @@ describe("hosted mode authority", () => {
     expect(limits[0]).toBe(MODE_CHECK_LIMIT_MS);
     expect(limits[1]).toBeGreaterThan(0);
     expect(limits[1]).toBeLessThanOrEqual(MODE_CHECK_LIMIT_MS - 30);
+  });
+
+  it("stops its running check when it closes, and is closed only after it", async () => {
+    let stop: AbortSignal | undefined;
+    let ended = false;
+    const { mode } = hosted((_limitMs, signal) => {
+      stop = signal;
+      return new Promise((_, reject) =>
+        signal.addEventListener("abort", () =>
+          setTimeout(() => {
+            ended = true;
+            reject(signal.reason as Error);
+          }, 10),
+        ),
+      );
+    });
+    const checking = mode.refresh();
+    await tick();
+    await mode.close();
+    expect(stop?.aborted).toBe(true);
+    expect(ended).toBe(true);
+    await checking;
+    expect(mode.read(owner).kind).toBe("refuse");
   });
 });

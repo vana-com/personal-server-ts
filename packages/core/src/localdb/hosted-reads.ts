@@ -13,6 +13,7 @@ import {
   type SourceStreamDeclaration,
 } from "../stream-sync-read/scope-resolution.js";
 import {
+  compareNames,
   failedLoad,
   isScopePattern,
   scopeLoadMessage,
@@ -21,6 +22,7 @@ import {
   type ScopeLoad,
   type ScopeLoadFailure,
 } from "../sync/scope-load.js";
+import { unlessAborted } from "../sync/workers/download.js";
 import {
   HostedReadError,
   type HostedGrantReader,
@@ -118,6 +120,34 @@ function unavailable(
       }
     }
   }
+}
+
+/**
+ * Leave out what is beyond a search's limit, as the load of files does: each
+ * scope asked for takes a place, and under a pattern each that has data or
+ * failed by itself. A whole source that failed is named without one.
+ */
+function withinLimit(
+  loads: ReadonlyMap<string, ScopeLoad>,
+  entries: readonly string[],
+  limit: number,
+): ScopeLoad[] {
+  const named = new Set(entries);
+  const usesPlace = (load: ScopeLoad) =>
+    !isScopePattern(load.scope) &&
+    (named.has(load.scope) ||
+      (load.state !== "absent" && load.state !== "deleted"));
+  const chosen = new Set<ScopeLoad>();
+  for (const entry of entries)
+    for (const load of [...loads.values()]
+      .filter(({ scope }) => scopePatternCovers(entry, scope))
+      .sort((x, y) => compareNames(x.scope, y.scope)))
+      if (chosen.size < limit && usesPlace(load)) chosen.add(load);
+  return [...loads.values()].map((load) =>
+    chosen.has(load) || !usesPlace(load)
+      ? load
+      : failedLoad(load.scope, "over_limit"),
+  );
 }
 
 /** Why a read failed before it could say how any one source stands. */
@@ -371,6 +401,7 @@ export function createHostedStreamReads(
     entries: readonly string[],
     until: number,
     made: MadeFrom,
+    signal?: AbortSignal,
   ): Promise<Listed & { readonly fits: boolean }> {
     const open = await before(until, reader);
     const list = (connectors: readonly string[] | "all") =>
@@ -387,7 +418,10 @@ export function createHostedStreamReads(
       overBudget(listed).filter((connector) =>
         patterns.some((named) => named === "all" || named.has(connector)),
       );
-    for (let next = left(); next.length > 0 && Date.now() < until;) {
+    for (
+      let next = left();
+      next.length > 0 && Date.now() < until && !signal?.aborted;
+    ) {
       const more = await list(next);
       const again = new Set(next);
       listed = {
@@ -408,13 +442,22 @@ export function createHostedStreamReads(
     scopes: readonly string[],
     until: number,
     made: MadeFrom,
+    {
+      limit = Infinity,
+      signal,
+    }: Parameters<OnDemandStreamReads["load"]>[1] = {},
   ): Promise<ScopeLoad[]> {
     const entries = [...new Set(scopes)];
     if (entries.length === 0) return [];
     let listed: Awaited<ReturnType<typeof listInTurn>>;
     try {
-      listed = await listInTurn(entries, until, made);
+      signal?.throwIfAborted();
+      const listing = listInTurn(entries, until, made, signal);
+      listed = await (signal ? unlessAborted(listing, signal) : listing);
     } catch (error) {
+      // The caller left: that says nothing about the sources.
+      if (signal?.aborted)
+        return entries.map((entry) => failedLoad(entry, "loading"));
       options.logger.warn(
         { error: String(error) },
         "hosted reads: the sources of a read could not be loaded",
@@ -470,7 +513,7 @@ export function createHostedStreamReads(
       if (rows.length === 0 && missing.length === 0)
         loads.set(entry, { scope: entry, state: "absent" });
     }
-    return [...loads.values()];
+    return withinLimit(loads, entries, limit);
   }
 
   function forGrant(
@@ -558,7 +601,7 @@ export function createHostedStreamReads(
       isNewest: made.isNewest,
       forAnswer: ({ afresh = false } = {}) =>
         forRequest(deadlineAt, loads, afresh ? madeFrom() : made.copy()),
-      load: (scopes) =>
+      load: (scopes, asked) =>
         load(
           scopes,
           // A source that stalls must leave time to read the ones beside it.
@@ -566,6 +609,7 @@ export function createHostedStreamReads(
             ? deadlineAt - Math.min(CONFIRM_WAIT_MS, left() * CONFIRM_SHARE)
             : deadlineAt,
           made,
+          asked,
         ),
       forGrant: (scopes) =>
         forGrant(
@@ -596,7 +640,7 @@ export function createHostedStreamReads(
 
   const fromNow = () => Date.now() + options.waitMs;
   return {
-    load: (scopes) => load(scopes, fromNow(), madeFrom()),
+    load: (scopes, asked) => load(scopes, fromNow(), madeFrom(), asked),
     forGrant: (scopes) => forGrant(scopes, fromNow, madeFrom()),
     takeTurn,
     forRequest: () => forRequest(fromNow(), true),

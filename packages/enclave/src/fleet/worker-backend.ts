@@ -187,10 +187,12 @@ export function createFleetWorkerBackend(options: {
       try {
         // The read loads its scopes and names the ones it cannot. Only a
         // version the caller already saw needs a check before it.
-        if (request.scopes.some((s) => s.minimumVersion !== undefined)) {
+        const isPinned = (index: number) =>
+          request.scopes[index]!.minimumVersion !== undefined;
+        if (request.scopes.some((_, i) => isPinned(i))) {
           const reports = await observe(request, sandbox, signal, true);
-          if (reports.some((r) => r.state === "pending"))
-            throw new Error("Fleet MCP data pending");
+          if (reports.some((r, i) => isPinned(i) && r.state !== "ready"))
+            throw new Error("Fleet MCP pinned version unavailable");
         }
         const response = await requestFetch(
           `${sandbox.handle.origin}/enclave/v1/mcp`,

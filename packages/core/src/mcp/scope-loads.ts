@@ -4,6 +4,7 @@
  * answered as "no data".
  */
 import {
+  compareNames,
   failedLoad,
   isScopePattern,
   scopeLoadMessage,
@@ -87,10 +88,6 @@ type ListedRow = Awaited<
   ReturnType<McpDataReadClient["listScopes"]>
 >["scopes"][number];
 
-/** The same order on every server, whatever its locale. */
-export const compareNames = (x: string, y: string) =>
-  x < y ? -1 : x > y ? 1 : 0;
-
 /**
  * Refuse, per scope, what `loads` says could not be loaded, and whatever it
  * does not cover: the local copy of that is as old as its last load, and may
@@ -167,8 +164,19 @@ export function withScopeLoads(
       // The loads already say which scopes there are, each failed one too. To
       // ask the reader again could wait for a source all over.
       const rows = new Map<string, ListedRow>();
-      for (const load of loads)
-        if (load.state !== "absent" && load.scope.startsWith(prefix))
+      const under = loads.filter(({ scope }) => scope.startsWith(prefix));
+      // Named beside the rows: there is nothing in them for a search to read,
+      // so they must not use up one of its places.
+      const unreadable = under.filter(
+        (load): load is UnavailableLoad =>
+          load.state === "deleted" ||
+          (load.state === "failed" && isScopePattern(load.scope)),
+      );
+      for (const load of under)
+        if (
+          load.state !== "absent" &&
+          !unreadable.some((other) => other === load)
+        )
           rows.set(load.scope, {
             scope: load.scope,
             latestCollectedAt:
@@ -192,6 +200,9 @@ export function withScopeLoads(
         scopes: [...rows.values()]
           .sort((x, y) => compareNames(x.scope, y.scope))
           .slice(offset, offset + limit),
+        unavailable: unreadable.map((load) =>
+          unavailableError(load.scope, load),
+        ),
         total: rows.size,
         limit,
         offset,

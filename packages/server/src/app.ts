@@ -91,10 +91,11 @@ import { enclaveMcpRoutes } from "./routes/enclave-mcp.js";
 import { enclaveFleetRoutes } from "./routes/enclave-fleet.js";
 import {
   McpActivityRecorder,
+  requestedDataScopes,
+  searchScopeLimit,
   createInMemoryMcpConnectionStore,
   createInMemoryMcpOAuthAuthorizationStore,
   isMcpHandshake,
-  requestedDataScopes,
   type McpConnectionStore,
   type McpOAuthAuthorizationStore,
   type McpOAuthClientStore,
@@ -116,6 +117,7 @@ import {
 import { pdppDeclarationRoutes } from "./routes/pdpp-declarations.js";
 import type { MutableDeclarationRegistry } from "./pdpp/declaration-registry.js";
 import type {
+  HydrateScopesOptions,
   PdppImporter,
   ScopeDeletionTracker,
   SyncManager,
@@ -292,8 +294,7 @@ export interface AppDeps {
   accountModeAuthority?: ModeAuthority;
   /**
    * An always-on server: establish the mode as of now. Never rejects: a failed
-   * check leaves the mode unknown. With `mcpHydrateScopes` it puts
-   * `middleware/hosted-reads.ts` before the routes.
+   * check leaves the mode unknown. Absent = the mode stays unknown.
    */
   refreshAccountMode?: () => Promise<void>;
   getTunnelStatus?: HealthDeps["getTunnelStatus"];
@@ -350,12 +351,12 @@ export interface AppDeps {
   mcpActivityRecorder?: McpActivityRecorder;
   /**
    * An always-on server: load scopes for one request, and say what each came
-   * to. Checks the account mode first, with a check made after the call that
-   * takes `checkWithinMs` at most.
+   * to. Checks the account mode first, with a check made after the call.
+   * Absent = nothing can be loaded (sync is off).
    */
   mcpHydrateScopes?: (
     scopes: string[],
-    checkWithinMs?: number,
+    options?: HydrateScopesOptions,
   ) => Promise<ScopeLoad[]>;
   /**
    * The storage of one request on a server whose files are old downloads: only
@@ -373,6 +374,11 @@ export interface AppDeps {
    * in-memory store (api-auth); hosts may supply a shared one.
    */
   writeProofReplayStore?: WriteProofReplayStore;
+  /**
+   * `enclave` is an always-on server: its files are old downloads, so
+   * `middleware/hosted-reads.ts` runs before the routes, every read loads its
+   * scopes first, and every write is refused.
+   */
   profile?: "standard" | "enclave";
   jobWorker?: (envelope: JobRequestEnvelope) => Promise<JobExecuteResponse>;
   /**
@@ -588,7 +594,11 @@ export function createApp(deps: AppDeps): Hono {
       : cors(c, next),
   );
 
-  if (deps.refreshAccountMode && deps.mcpHydrateScopes) {
+  const loadScopes: NonNullable<AppDeps["mcpHydrateScopes"]> =
+    deps.mcpHydrateScopes ??
+    (async (scopes) =>
+      scopes.map((scope) => failedLoad(scope, "gateway_unavailable")));
+  if (deps.profile === "enclave") {
     app.use(
       "*",
       hostedReads({
@@ -602,12 +612,13 @@ export function createApp(deps: AppDeps): Hono {
           runtimeAvailability: deps.runtimeAvailability,
         }),
         accountStorageMode,
-        refreshAccountMode: deps.refreshAccountMode,
-        loadScopes: (scopes, startedAt) =>
-          deps.mcpHydrateScopes!(
-            scopes,
-            onDemand && onDemand.since(startedAt).deadlineAt - Date.now(),
-          ),
+        refreshAccountMode: deps.refreshAccountMode ?? (async () => {}),
+        loadScopes: (scopes, { signal, startedAt }) =>
+          loadScopes(scopes, {
+            signal,
+            checkWithinMs:
+              onDemand && onDemand.since(startedAt).deadlineAt - Date.now(),
+          }),
         serveData: async (c, loads, startedAt) => {
           const onDemandReads = onDemand?.since(startedAt);
           const { take, ...records } = holdReadRecords(dataRouteDeps);
@@ -1222,10 +1233,8 @@ export function createApp(deps: AppDeps): Hono {
       "/enclave/v1/fleet",
       enclaveFleetRoutes({
         accessToken: deps.accessToken,
-        hydrate: async (scopes) => {
-          if (!deps.mcpHydrateScopes)
-            throw new Error("Scoped hydration unavailable");
-          const loads = await deps.mcpHydrateScopes(scopes);
+        hydrate: async (scopes, signal) => {
+          const loads = await loadScopes(scopes, { signal });
           // The read loads a switched account's sources, and it follows.
           return loadsStreams(loads) ? [] : loads;
         },
@@ -1272,21 +1281,22 @@ export function createApp(deps: AppDeps): Hono {
           const scopes = isMcpHandshake(message)
             ? []
             : requestedDataScopes(connection, message);
+          const asked = {
+            limit: searchScopeLimit(message),
+            signal: request.signal,
+          };
           let loads =
             scopes.length > 0
-              ? await deps.mcpHydrateScopes?.(
-                  scopes,
-                  reads && reads.deadlineAt - Date.now(),
-                )
+              ? await loadScopes(scopes, {
+                  ...asked,
+                  checkWithinMs: reads && reads.deadlineAt - Date.now(),
+                })
               : [];
           // Another request may have learned of the switch during the load:
           // then what the files say, also that there is none, is old.
-          if (
-            loads &&
-            (loadsStreams(loads) || accountStorageMode.read() === "switched")
-          )
+          if (loadsStreams(loads) || accountStorageMode.read() === "switched")
             loads = reads
-              ? await reads.load(scopes)
+              ? await reads.load(scopes, asked)
               : scopes.map((scope) =>
                   failedLoad(scope, "stream_sync_unavailable"),
                 );
@@ -1300,7 +1310,7 @@ export function createApp(deps: AppDeps): Hono {
                 }
               : mcpRouteDeps,
             loads,
-            (again) => again.load(scopes),
+            (again) => again.load(scopes, asked),
           );
         },
       }),

@@ -181,6 +181,11 @@ export interface DownloadScopesOptions extends Pick<
   /** Called as each scope's outcome is known. */
   onLoad?: (load: ScopeLoad) => void;
   /**
+   * Download at most this many scopes, in the order they were asked for and by
+   * name within a pattern. The others are `failed` with `over_limit`.
+   */
+  limit?: number;
+  /**
    * For a server whose local files are only a cache: a `loaded` scope names the
    * one local file that is the registry's current version, and a registry that
    * went back to an older version is a failure.
@@ -224,14 +229,28 @@ export async function downloadScopes(
     await deps.localSync.apply();
     return [];
   }
-  const { current } = options;
+  const { current, limit = Infinity } = options;
   const found = await lookUpScopes(deps, scopes, current?.signal);
+  const named = new Set(scopes);
+  // A pattern that covers nothing, or only a deleted copy, uses up no place.
+  const usesPlace = (lookup: ScopeLookup) =>
+    "load" in lookup
+      ? !isScopePattern(lookup.load.scope)
+      : named.has(lookup.scope) ||
+        (lookup.dataPoint !== null &&
+          deletionTimestamp(lookup.dataPoint) === null);
+  const chosen = new Set(found.filter(usesPlace).slice(0, limit));
   const loads: ScopeLoad[] = [];
   let next = 0;
   const loadRest = async () => {
     while (next < found.length) {
       const index = next++;
       const lookup = found[index]!;
+      if (usesPlace(lookup) && !chosen.has(lookup)) {
+        const { scope } = "load" in lookup ? lookup.load : lookup;
+        loads[index] = failedLoad(scope, "over_limit");
+        continue;
+      }
       const load =
         "load" in lookup
           ? lookup.load
@@ -289,18 +308,13 @@ async function loadCurrentVersion(
       }
       const load = await loadDataPoint(deps, scope, dataPoint, options);
       if (load.state !== "loaded") return load;
-      const file = deps.storage
-        .listVersions(scope, {
-          limit: deps.storage.countVersions(scope),
-          offset: 0,
-        })
-        .find(
-          (entry) =>
-            entry.dataPointId === dataPoint!.id &&
-            entry.version === Number(dataPoint!.expectedVersion),
-        );
+      const file = deps.storage.findByDataPointId(dataPoint!.id);
       // A file that names another scope is stored under that one.
-      return file ? { ...load, file } : failedLoad(scope, "unreadable");
+      return file?.scope === scope &&
+        file.dataPointId === dataPoint!.id &&
+        file.version === Number(dataPoint!.expectedVersion)
+        ? { ...load, file }
+        : failedLoad(scope, "unreadable");
     });
   } catch (err) {
     if (!signal.aborted) throw err;
@@ -328,18 +342,21 @@ async function lookUpScopes(
   });
   expired.catch(() => undefined);
 
-  const listed = async (pattern: string): Promise<ScopeLookup[]> => {
-    const found: ScopeLookup[] = [];
+  const patterns = scopes.filter(isScopePattern);
+  /** The points under any of the patterns, by name. */
+  const listAll = async () => {
+    const found: Array<{ scope: string; dataPoint: DataPointFeedRecord }> = [];
     let cursor: string | null = null;
     do {
-      signal.throwIfAborted();
       const page = await feed.listDataPointsByOwner(deps.serverOwner, cursor, {
         includeDeleted: true,
+        signal,
       });
+      signal.throwIfAborted();
       for (const dataPoint of page.dataPoints) {
         const { scope } = dataPoint;
         if (
-          scopePatternCovers(pattern, scope) &&
+          patterns.some((pattern) => scopePatternCovers(pattern, scope)) &&
           !isSystemScope(scope) &&
           !isPhysicalScope(scope) &&
           !isReplicaScope(scope) &&
@@ -351,6 +368,12 @@ async function lookUpScopes(
       }
       cursor = page.cursor;
     } while (cursor);
+    return found.sort((x, y) => (x.scope < y.scope ? -1 : 1));
+  };
+  let listing: ReturnType<typeof listAll> | undefined;
+  const listed = async (pattern: string): Promise<ScopeLookup[]> => {
+    const all = await (listing ??= listAll());
+    const found = all.filter(({ scope }) => scopePatternCovers(pattern, scope));
     return found.length > 0
       ? found
       : [{ load: { scope: pattern, state: "absent" } }];
@@ -399,7 +422,9 @@ async function loadDataPoint(
   if (!dataPoint) return { scope, state: "absent" };
 
   const retryKey = downloadRetryKey(dataPoint);
+  const signal = options.current?.signal;
   try {
+    signal?.throwIfAborted();
     const deletedAt = deletionTimestamp(dataPoint);
     if (deletedAt !== null) {
       deps.scopeDeletions?.markDeleted(scope, {
@@ -422,6 +447,9 @@ async function loadDataPoint(
     // retry-budget failure.
     if (err instanceof LegacyWriteRefusedError)
       return failedLoad(scope, "account_mode_unknown");
+    // The caller left or the server stops: that says nothing about the file.
+    if (signal?.aborted && (signal.reason as Error)?.name !== "TimeoutError")
+      return failedLoad(scope, "storage_unavailable");
     // The keyring lacks the object's key: retry once it holds it, without
     // spending the record's retry budget.
     if (isKeyUnavailableError(err)) return failedLoad(scope, "key_mismatch");
@@ -555,6 +583,7 @@ export async function downloadOne(
   // version must not hide a newer registered one.
   const expectedVersion = Number(record.expectedVersion);
   const existing = storage.findByDataPointId(record.id);
+  current?.signal.throwIfAborted();
   if (existing && !(existing.version < expectedVersion)) {
     const repairResult = await repairMissingBlockSidecars(
       storage,
@@ -678,6 +707,7 @@ export async function downloadOne(
       envelope.collectedAt,
       existingByVersion,
     );
+  current?.signal.throwIfAborted();
   if (
     !storage.commitVersion &&
     existingByVersion !== undefined &&
@@ -758,6 +788,7 @@ export async function downloadOne(
         kind: "replica",
         envelope,
         metadata: replicaMetadata,
+        ...(current && { signal: current.signal }),
       });
       if (committed.kind !== "stored") {
         throw new Error(

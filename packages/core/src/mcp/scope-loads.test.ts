@@ -86,6 +86,47 @@ describe("withScopeLoads", () => {
   });
 });
 
+describe("a search of at most one scope under a wildcard", () => {
+  const search = MCP_TOOLS.find(
+    ({ name }) => name === "search_personal_context",
+  )!;
+  it.each<[string, ScopeLoad]>([
+    ["a deleted scope", { scope: "pdpp.a.x", state: "deleted" }],
+    [
+      "a source that failed as a whole",
+      {
+        scope: "pdpp.a.*",
+        state: "failed",
+        reason: "loading",
+        retryable: true,
+      },
+    ],
+  ])("reads the one that loaded, and names %s", async (_what, other) => {
+    const result = await search.handler(
+      { query: "needle", maxScopes: 1 },
+      {
+        connection: connection(["*"]),
+        readClient: withScopeLoads(localCopy(), [
+          other,
+          { scope: "pdpp.b.x", state: "loaded" },
+          {
+            scope: "pdpp.c.x",
+            state: "failed",
+            reason: "over_limit",
+            retryable: false,
+          },
+        ]),
+      },
+    );
+    const body = JSON.parse((result.content[0] as { text: string }).text);
+    expect(body.searchedScopes).toEqual(["pdpp.b.x"]);
+    expect(body.skippedScopes).toEqual(["pdpp.c.x"]);
+    expect(body.errors).toMatchObject([
+      { scope: other.scope, error: "scope_unavailable" },
+    ]);
+  });
+});
+
 describe("requestedDataScopes", () => {
   const granted = [CHATS, PROFILE, "github.*", "write:memory.claude"];
   const everything = [CHATS, "github.*", PROFILE];

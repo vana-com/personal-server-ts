@@ -55,6 +55,7 @@ export function enclaveMcpRoutes(deps: {
           accept: "application/json, text/event-stream",
         },
         body: JSON.stringify(body.request),
+        signal: c.req.raw.signal,
       }),
       body.connection,
     );

@@ -32,7 +32,7 @@ function isReadable(scope: string): boolean {
 /** Sandbox-local endpoint. Never mounted on a full PS or a public router. */
 export function enclaveFleetRoutes(deps: {
   accessToken: string;
-  hydrate(scopes: string[]): Promise<readonly ScopeLoad[]>;
+  hydrate(scopes: string[], signal: AbortSignal): Promise<readonly ScopeLoad[]>;
   /** What `loads` found under `scope`. */
   observe(
     scope: string,
@@ -69,7 +69,10 @@ export function enclaveFleetRoutes(deps: {
       return c.json({ error: "invalid scopes" }, 400);
     }
     const loads = body.hydrate
-      ? await deps.hydrate(body.scopes.map((s) => s.scope))
+      ? await deps.hydrate(
+          body.scopes.map((s) => s.scope),
+          c.req.raw.signal,
+        )
       : [];
     // Told apart from "pending": waiting does not help, and the read itself
     // says what is wrong.

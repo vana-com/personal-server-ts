@@ -30,7 +30,9 @@ export type ScopeLoadFailure =
   /** The source is in a format this server does not know. */
   | "update_required"
   /** The data decrypts and is not what its log says it is. */
-  | "invalid_data";
+  | "invalid_data"
+  /** The call asked for no more scopes than it got. Nothing is wrong with it. */
+  | "over_limit";
 
 export type ScopeLoad =
   | {
@@ -60,6 +62,10 @@ export type ScopeLoad =
       readonly reason: ScopeLoadFailure;
       readonly retryable: boolean;
     };
+
+/** The same order on every server, whatever its locale. */
+export const compareNames = (x: string, y: string) =>
+  x < y ? -1 : x > y ? 1 : 0;
 
 export type FailedScopeLoad = Extract<ScopeLoad, { state: "failed" }>;
 
@@ -132,6 +138,8 @@ export function scopeLoadMessage(
     case "stream_sync_unavailable":
     case "update_required":
       return "Always-on needs an update before it can read this source.";
+    case "over_limit":
+      return "This source was left out of this search.";
     case "loading":
       return `Your ${data} is still loading. Try again in a few seconds.`;
     case "too_large":

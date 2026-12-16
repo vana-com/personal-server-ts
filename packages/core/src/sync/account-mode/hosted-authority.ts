@@ -28,8 +28,11 @@ import { MODE_CHECK_LIMIT_MS, type CutoverAnswer } from "./cutover-read.js";
 export interface HostedModeAuthorityOptions {
   authority: ReturnType<typeof createModeAuthority>;
   owner: string;
-  /** Throws when the mode could not be established within `limitMs`. */
-  readCutover: (limitMs: number) => Promise<CutoverAnswer>;
+  /**
+   * Throws when the mode could not be established within `limitMs`, or once
+   * `stop` aborts (the authority closes).
+   */
+  readCutover: (limitMs: number, stop: AbortSignal) => Promise<CutoverAnswer>;
   /** Called after an answer took effect, before `refresh` resolves. */
   onAnswer?: () => Promise<void>;
   onWarning?: (message: string, detail?: unknown) => void;
@@ -49,6 +52,7 @@ export function createHostedModeAuthority(
   let offConfirmed = false;
   /** A receipt was verified. The record may still lack it if a save failed. */
   let receiptSeen = false;
+  const closing = new AbortController();
   let running: Promise<void> | null = null;
   let next: Promise<void> | null = null;
 
@@ -74,7 +78,10 @@ export function createHostedModeAuthority(
     try {
       await authority.ready;
       if (isStreams()) return;
-      if (receiptSeen || (await readCutover(limitMs)) === "switched") {
+      if (
+        receiptSeen ||
+        (await readCutover(limitMs, closing.signal)) === "switched"
+      ) {
         receiptSeen = true;
         await submit("on");
       } else {
@@ -137,6 +144,11 @@ export function createHostedModeAuthority(
       return refused ? { ok: false as const, decision: refused } : result;
     },
     commitRemoval: (work) => authority.commitRemoval(work),
-    close: () => authority.close(),
+    async close() {
+      closing.abort(new Error("The server stops"));
+      // Checks do not reject, and the last may still write its answer.
+      await (next ?? running);
+      await authority.close();
+    },
   };
 }

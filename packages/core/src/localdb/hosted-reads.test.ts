@@ -495,4 +495,48 @@ describe("what a load says about each scope", () => {
       { scope: "memory.claude", state: "absent" },
     ]);
   });
+
+  it("answers for no more scopes than asked, and takes none for what has no data", async () => {
+    const { made } = reads({
+      state: ready,
+      states: { anthropic: { state: "loading" }, spotify: deleted },
+      owned: ["chatgpt", "anthropic", "spotify"],
+      held: ["pdpp.chatgpt.messages", "pdpp.chatgpt.memories"],
+    });
+    const over = (scope: string) => ({
+      scope,
+      state: "failed",
+      reason: "over_limit",
+      retryable: false,
+    });
+    expect(await made.load(["*"], { limit: 1 })).toEqual([
+      over("pdpp.chatgpt.messages"),
+      loaded("pdpp.chatgpt.memories"),
+      expect.objectContaining({ scope: "pdpp.claude.*", reason: "loading" }),
+    ]);
+    // A scope asked for by name comes first, also when it has no data.
+    expect(
+      await made.load(["pdpp.spotify.saved_tracks", "pdpp.chatgpt.*"], {
+        limit: 1,
+      }),
+    ).toEqual([
+      { scope: "pdpp.spotify.saved_tracks", state: "deleted" },
+      over("pdpp.chatgpt.messages"),
+      over("pdpp.chatgpt.memories"),
+    ]);
+  });
+
+  it("ends with its caller, and begins nothing for one that left", async () => {
+    const caller = new AbortController();
+    const open = vi.fn(() => new Promise<never>(() => undefined));
+    const { made, warn } = reads({ open, waitMs: 60_000 });
+    const load = made.load(["*"], { signal: caller.signal });
+    caller.abort();
+    expect(await load).toMatchObject([{ scope: "*", state: "failed" }]);
+    expect(open).toHaveBeenCalledTimes(1);
+    const late = reads({ open, waitMs: 60_000 });
+    await late.made.load(["*"], { signal: caller.signal });
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(warn).not.toHaveBeenCalled();
+  });
 });
