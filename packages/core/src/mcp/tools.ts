@@ -672,6 +672,21 @@ function miniSearchMatchIndex(text: string, terms: readonly string[]): number {
   return 0;
 }
 
+/** `withTimeout` for work that stops when it is told its caller gave up. */
+async function withDeadline<T>(
+  work: (signal: AbortSignal) => Promise<T>,
+  timeoutMs: number,
+  operation: string,
+): Promise<T> {
+  const gaveUp = new AbortController();
+  try {
+    return await withTimeout(work(gaveUp.signal), timeoutMs, operation);
+  } catch (err) {
+    gaveUp.abort(err);
+    throw err;
+  }
+}
+
 export async function withTimeout<T>(
   promise: Promise<T>,
   timeoutMs: number,
@@ -1447,16 +1462,18 @@ const readScope: McpToolDefinition = {
     const payment = typeof args.payment === "string" ? args.payment : undefined;
 
     try {
-      const result = await withTimeout(
-        readClient.readScopeBlocks({
-          scope,
-          grantId: grant.grantId,
-          cursor,
-          maxBytes,
-          payment,
-          tool: READ_SCOPE_TOOL,
-          ...(blockIds.length > 0 ? { blockIds } : {}),
-        }),
+      const result = await withDeadline(
+        (signal) =>
+          readClient.readScopeBlocks({
+            signal,
+            scope,
+            grantId: grant.grantId,
+            cursor,
+            maxBytes,
+            payment,
+            tool: READ_SCOPE_TOOL,
+            ...(blockIds.length > 0 ? { blockIds } : {}),
+          }),
         timeoutMs,
         `read blocks for ${scope}`,
       );
@@ -1610,8 +1627,13 @@ const listScopeBlocks: McpToolDefinition = {
     );
 
     try {
-      const manifest = await withTimeout(
-        readClient.readBlockManifest({ scope, grantId: grant.grantId }),
+      const manifest = await withDeadline(
+        (signal) =>
+          readClient.readBlockManifest!({
+            signal,
+            scope,
+            grantId: grant.grantId,
+          }),
         LIST_BLOCKS_TIMEOUT_MS,
         `read block manifest for ${scope}`,
       );
@@ -1998,14 +2020,16 @@ const searchPersonalContext: McpToolDefinition = {
             ),
             remainingMs,
           );
-          const result = await withTimeout(
-            readClient.readScopeBlocks({
-              scope,
-              grantId: grant.grantId,
-              cursor,
-              maxBytes,
-              tool: SEARCH_PERSONAL_CONTEXT_TOOL,
-            }),
+          const result = await withDeadline(
+            (signal) =>
+              readClient.readScopeBlocks({
+                signal,
+                scope,
+                grantId: grant.grantId,
+                cursor,
+                maxBytes,
+                tool: SEARCH_PERSONAL_CONTEXT_TOOL,
+              }),
             perScopeTimeoutMs,
             `read blocks for ${scope}`,
           );

@@ -51,8 +51,10 @@ export interface OnDemandStreamReads {
     waitMs?: number,
   ): OnDemandGrantReads;
   /**
-   * Run work that holds a whole scope in memory, a few at a time. `load` first:
-   * a wait for a source inside `work` keeps every other read out.
+   * Wait for a turn to hold a whole scope in memory; only a few do at a time.
+   * Resolves with what gives the turn back. An abort ends only the wait: the
+   * scope is in memory until its reader is done. `load` and check the grant
+   * first, because a wait inside a turn keeps every other read out.
    */
-  inTurn<T>(work: () => Promise<T>): Promise<T>;
+  takeTurn(signal?: AbortSignal): Promise<() => void>;
 }

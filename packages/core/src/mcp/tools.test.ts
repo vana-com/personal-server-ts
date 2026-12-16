@@ -1450,6 +1450,7 @@ describe("mcp/tools", () => {
     expect(readBlockManifest).toHaveBeenCalledWith({
       scope: "instagram.profile",
       grantId: "grant-1",
+      signal: expect.any(AbortSignal),
     });
     expect(result.isError).not.toBe(true);
     expect(JSON.parse(result.content[0].text)).toMatchObject({

@@ -334,22 +334,41 @@ describe("the position store", () => {
   });
 });
 
-it("lets only so many reads hold a scope at once", async () => {
-  const { made } = reads({ maxConcurrentBodies: 2 });
-  let now = 0;
-  let most = 0;
-  const work = async () => {
-    most = Math.max(most, ++now);
-    await new Promise((resolve) => setTimeout(resolve, 5));
-    now--;
-  };
-  await Promise.allSettled([
-    made.inTurn(async () => {
-      throw new Error("a failed read gives its turn back");
-    }),
-    ...Array.from({ length: 6 }, () => made.inTurn(work)),
-  ]);
-  expect(most).toBe(2);
+describe("turns to hold a scope in memory", () => {
+  it("gives out only so many at once, in the order asked", async () => {
+    const { made } = reads({ maxConcurrentBodies: 2 });
+    const order: number[] = [];
+    let now = 0;
+    let most = 0;
+    await Promise.all(
+      Array.from({ length: 6 }, async (_, i) => {
+        const giveBack = await made.takeTurn();
+        order.push(i);
+        most = Math.max(most, ++now);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        now--;
+        giveBack();
+        // Given back once, however often it is called.
+        giveBack();
+      }),
+    );
+    expect(most).toBe(2);
+    expect(order).toEqual([0, 1, 2, 3, 4, 5]);
+  });
+
+  it("lets a wait be given up, without losing a turn", async () => {
+    const { made } = reads({ maxConcurrentBodies: 1 });
+    const giveBack = await made.takeTurn();
+    const gone = new AbortController();
+    const waiting = made.takeTurn(gone.signal);
+    const next = made.takeTurn();
+    gone.abort(new Error("timed out"));
+    await expect(waiting).rejects.toThrow("timed out");
+    await expect(made.takeTurn(gone.signal)).rejects.toThrow("timed out");
+    giveBack();
+    (await next)();
+    (await made.takeTurn())();
+  });
 });
 
 describe("what a load says about each scope", () => {

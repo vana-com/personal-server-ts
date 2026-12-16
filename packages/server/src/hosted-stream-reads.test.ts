@@ -841,6 +841,80 @@ describe("a switched account with reads on", () => {
     expect((await stalled).isError).toBe(false);
   });
 
+  describe("while the Gateway hangs on a grant", () => {
+    /**
+     * A read asks for its grant when it starts, before it reads and before it
+     * answers. `hang(n)` starts one whose check hangs after `n` have passed.
+     */
+    async function hanging() {
+      const a = await account();
+      await a.collect("chatgpt", chats("garden plans"));
+      await a.collect("spotify", tracks("garden song"));
+      const scopes = [CHAT, SPOTIFY];
+      const gateway = gatewayClient({ scopes, revoked: false });
+      let passes = Infinity;
+      let hung = 0;
+      const hosted = await boot(scopes, {
+        gatewayClient: {
+          ...gateway,
+          getGrant: (id: string) => {
+            if (passes-- > 0) return gateway.getGrant(id);
+            passes = Infinity;
+            hung++;
+            return new Promise<never>(() => {});
+          },
+        },
+      });
+      for (const scope of scopes) await wholeScope(hosted, scope);
+      const hang = async (after: number, args: Record<string, unknown>) => {
+        const before = hung;
+        passes = after;
+        const read = hosted.tool("read_scope", { scope: CHAT, ...args });
+        await vi.waitFor(() => expect(hung).toBe(before + 1));
+        return { read };
+      };
+      /** How long a read of another source takes now. */
+      const otherRead = async () => {
+        const start = Date.now();
+        expect(await wholeScope(hosted, SPOTIFY)).toContain("garden song");
+        return Date.now() - start;
+      };
+      return { hang, otherRead };
+    }
+
+    it.each([
+      ["before they read", 1, 1_000],
+      ["with the data in memory", 2, 7_000],
+    ])(
+      "refuses two reads that hang %s, and answers a third",
+      async (_when, after, limit) => {
+        const { hang, otherRead } = await hanging();
+        const stuck = [await hang(after, {}), await hang(after, {})];
+        expect(await otherRead()).toBeLessThan(limit);
+        for (const { read } of stuck) {
+          const { isError, body } = await read;
+          expect(isError).toBe(true);
+          expect(body).toMatchObject({
+            message: CANNOT_REACH,
+            retryable: true,
+          });
+        }
+      },
+      20_000,
+    );
+
+    it("gives the turn of a read that timed out to the next one", async () => {
+      const { hang, otherRead } = await hanging();
+      const stuck = [
+        await hang(2, { timeoutMs: 1_000 }),
+        await hang(2, { timeoutMs: 1_000 }),
+      ];
+      for (const { read } of stuck)
+        expect((await read).body.error).toBe("scope_read_timeout");
+      expect(await otherRead()).toBeLessThan(1_000);
+    }, 20_000);
+  });
+
   it("checks the mode of an account that may still switch once per call, and never after", async () => {
     const a = await account();
     await a.collect("chatgpt", chats("garden plans"));

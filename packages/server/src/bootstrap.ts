@@ -32,6 +32,7 @@ import { accountStorageModeOf } from "@opendatalabs/personal-server-ts-core/sync
 import { createServerLocalSync } from "./localdb/sync.js";
 import { localDatabaseFile as localDatabaseFileAt } from "./localdb/database-file.js";
 import { createSwitchedSourceDeleteHold } from "./localdb/switched-source-delete.js";
+import { withGatewayDeadlines } from "./gateway-deadlines.js";
 import { createKeepAliveFetch } from "./outbound-fetch.js";
 import {
   createLegacyStoreRunner,
@@ -959,8 +960,11 @@ async function bootstrapServer(
         : logger.info(issue, "Legacy scope projection left rows out"),
   });
 
-  const gatewayClient =
+  const givenGateway =
     options?.gatewayClient ?? createGatewayClient(config.gateway.url);
+  const gatewayClient = isEnclave
+    ? withGatewayDeadlines(givenGateway)
+    : givenGateway;
 
   // X402 payment enforcement on data reads. When config.payment.enabled is
   // true, GET /v1/data/:scope requires builders to supply a signed X-PAYMENT

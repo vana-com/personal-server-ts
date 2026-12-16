@@ -651,6 +651,11 @@ export interface PersonalServerInProcessRead {
     served: { fromStreamView: boolean },
   ) => Promise<void>;
   /**
+   * Runs once the grant is checked and before the stream view is read into
+   * memory. Throwing refuses the read.
+   */
+  beforeBody?: () => Promise<void>;
+  /**
    * Receives the legacy file a raw read selected, before the read is charged.
    * The bytes served are that file's, so its identity is the one to report.
    */
@@ -932,6 +937,24 @@ async function validateStreamBody<
   }
   await inProcess.validateBody(body, { fromStreamView: true });
   return { ...decision, body: new Response(text).body as D["body"] };
+}
+
+/** `work`, or a rejection as soon as `signal` is aborted. */
+async function untilAborted<T>(
+  work: Promise<T>,
+  signal: AbortSignal,
+): Promise<T> {
+  let stop = () => {};
+  const aborted = new Promise<never>((_, reject) => {
+    stop = () => reject(signal.reason);
+  });
+  if (signal.aborted) stop();
+  else signal.addEventListener("abort", stop, { once: true });
+  try {
+    return await Promise.race([work, aborted]);
+  } finally {
+    signal.removeEventListener("abort", stop);
+  }
 }
 
 /**
@@ -3443,9 +3466,11 @@ export async function handlePersonalServerDataRequest(
         served?: { scope: string; version: number } | null,
       ): Promise<void> => {
         if (!settleLast) return;
-        await deps.auth.authorizeBuilderRead(
+        const settled = deps.auth.authorizeBuilderRead(
           served ? { ...authInput, servedEntry: served } : authInput,
         );
+        // The body is in memory here: a caller that gave up must not keep it.
+        await (inProcess ? untilAborted(settled, request.signal) : settled);
       };
 
       // Select the body after auth and before deletion or payment. A file's
@@ -3506,6 +3531,7 @@ export async function handlePersonalServerDataRequest(
         const streamReads =
           deps.streamSyncRead.onDemand?.forGrant([scopeResult.scope]) ??
           deps.streamSyncRead;
+        await inProcess?.beforeBody?.();
         const decision: StreamedReadDecision =
           !inProcess && streamReads.resolveStreaming
             ? await streamReads.resolveStreaming(readInput)

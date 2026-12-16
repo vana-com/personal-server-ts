@@ -468,21 +468,40 @@ export function createHostedStreamReads(
   }
 
   let turnsLeft = options.maxConcurrentBodies ?? 2;
-  const waiting: (() => void)[] = [];
+  const waiting = new Set<() => void>();
+  function takeTurn(signal?: AbortSignal): Promise<() => void> {
+    return new Promise((resolve, reject) => {
+      const giveUp = () => {
+        waiting.delete(start);
+        reject(signal!.reason);
+      };
+      const start = () => {
+        signal?.removeEventListener("abort", giveUp);
+        let held = true;
+        resolve(() => {
+          if (!held) return;
+          held = false;
+          const [next] = waiting;
+          if (next) {
+            waiting.delete(next);
+            next();
+          } else turnsLeft++;
+        });
+      };
+      if (signal?.aborted) giveUp();
+      else if (turnsLeft > 0) {
+        turnsLeft--;
+        start();
+      } else {
+        waiting.add(start);
+        signal?.addEventListener("abort", giveUp, { once: true });
+      }
+    });
+  }
   return {
     load,
     forGrant,
-    async inTurn(work) {
-      if (turnsLeft > 0) turnsLeft--;
-      else await new Promise<void>((resolve) => waiting.push(resolve));
-      try {
-        return await work();
-      } finally {
-        const next = waiting.shift();
-        if (next) next();
-        else turnsLeft++;
-      }
-    },
+    takeTurn,
     async close() {
       closed = true;
       const open = await opening?.catch(() => undefined);

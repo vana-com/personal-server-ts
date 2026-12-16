@@ -406,6 +406,8 @@ export interface McpDataReadClient {
     blockIds?: readonly string[];
     /** MCP tool the read came from, stamped onto the served access record. */
     tool?: string;
+    /** Aborted when the caller gave up, so the read does not hold others up. */
+    signal?: AbortSignal;
   }): Promise<McpDataReadBlocksResult>;
 
   /**
@@ -417,6 +419,7 @@ export interface McpDataReadClient {
   readBlockManifest?(params: {
     scope: string;
     grantId: string;
+    signal?: AbortSignal;
   }): Promise<DataBlockManifest | null>;
 
   /**
@@ -636,6 +639,7 @@ export function createMcpDataReadClient(
     query?: URLSearchParams;
     payment?: string;
     inProcess: PersonalServerInProcessRead;
+    signal?: AbortSignal;
   }): Promise<Response> {
     const signingUri = `${basePath}/${encodeURIComponent(params.scope)}`;
     const authorization = await signMcpGranteeRequest({
@@ -656,6 +660,7 @@ export function createMcpDataReadClient(
         Authorization: authorization,
         ...(params.payment ? { "X-PAYMENT": params.payment } : {}),
       },
+      signal: params.signal,
     });
     return handlePersonalServerDataRequest(request, options.dataApiDeps, {
       basePath,
@@ -677,14 +682,16 @@ export function createMcpDataReadClient(
     payment?: string;
     read: Pick<
       PersonalServerInProcessRead,
-      "metadataOnly" | "logAccess" | "validateBody"
+      "metadataOnly" | "logAccess" | "validateBody" | "beforeBody"
     >;
+    signal?: AbortSignal;
   }): Promise<WholeScopeRead> {
     let served: PersonalServerServedRead | undefined;
     const response = await signedScopeRequest({
       scope: params.scope,
       grantId: params.grantId,
       payment: params.payment,
+      signal: params.signal,
       inProcess: {
         ...params.read,
         onServed: (read) => {
@@ -842,9 +849,30 @@ export function createMcpDataReadClient(
     return { logId, timestamp, ipAddress, userAgent };
   }
 
-  /** A whole scope and its blocks are in memory until `work` ends. */
-  const holdingBody = <T>(work: () => Promise<T>): Promise<T> =>
-    onDemand ? onDemand.inTurn(work) : work();
+  /**
+   * A whole scope and its blocks are in memory until `work` ends. `work` passes
+   * `turn` to its read, which waits for a turn once the grant is checked.
+   */
+  async function holdingBody<T>(
+    given: AbortSignal | undefined,
+    work: (turn: {
+      signal?: AbortSignal;
+      beforeBody?: () => Promise<void>;
+    }) => Promise<T>,
+  ): Promise<T> {
+    if (!onDemand) return work({});
+    let giveBack: (() => void) | undefined;
+    try {
+      return await work({
+        signal: given,
+        beforeBody: async () => {
+          giveBack = await onDemand.takeTurn(given);
+        },
+      });
+    } finally {
+      giveBack?.();
+    }
+  }
 
   return {
     enforcesPayment: options.enforcesPayment ?? false,
@@ -967,6 +995,7 @@ export function createMcpDataReadClient(
       payment,
       blockIds,
       tool,
+      signal: given,
     }) {
       if (options.dataApiDeps.streamSyncRead) {
         // The handler answers the read (decision, grant, charge, access log);
@@ -979,12 +1008,14 @@ export function createMcpDataReadClient(
           Awaited<ReturnType<typeof readBuiltScopeBlocks>> | undefined;
         let cursorRefused = false;
         try {
-          const read = await holdingBody(() =>
+          const read = await holdingBody(given, ({ signal, beforeBody }) =>
             readWholeScope({
               scope,
               grantId,
               payment,
+              signal,
               read: {
+                beforeBody,
                 validateBody: async (body, served) => {
                   const built = await buildDataBlocksAsync({
                     scope,
@@ -1176,16 +1207,17 @@ export function createMcpDataReadClient(
       }
     },
 
-    async readBlockManifest({ scope, grantId }) {
+    async readBlockManifest({ scope, grantId, signal: given }) {
       if (options.dataApiDeps.streamSyncRead) {
         try {
           // A table of contents carries no values: grant-gated and logged,
           // never charged, never reported as fulfilment.
-          return await holdingBody(async () => {
+          return await holdingBody(given, async ({ signal, beforeBody }) => {
             const read = await readWholeScope({
               scope,
               grantId,
-              read: { metadataOnly: true },
+              signal,
+              read: { metadataOnly: true, beforeBody },
             });
             const built = await buildDataBlocksAsync({
               scope,
