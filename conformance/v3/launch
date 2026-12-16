@@ -55,6 +55,10 @@ done
 export PDPP_VANA_PS="$REPO" PDPP_VANA_REF="${VANA_PS_COMMIT:-$PERSONAL_SERVER_COMMIT}"
 export PDPP_VANA_STATE_DIR="$PDPP_STATE_DIR/server" PDPP_VANA_ACCOUNT_STATE_DIR="$PDPP_STATE_DIR/account"
 export PDPP_VANA_SEED=none
+# Account entry: the kit's authorization routes (pushedRequest, consentEntry, review) are Account's, so the server must
+# name Account's authorize page and pushed-request endpoint in its metadata (vana-target.sh, "Account entry"). Without
+# this the server falls back to conformance/vana-entry.json ("personal-server") and advertises its own authorize route.
+export PDPP_VANA_ENTRY=account
 
 stop_all() {
   "$KIT/scripts/vana-account.sh" stop || true
