@@ -333,4 +333,17 @@ describe("a search whose time runs out between pages and sources", () => {
     expect(body.notice).toContain("Only a part of ChatGPT could be searched");
     expect(body.notice).not.toContain("couldn't be loaded");
   });
+
+  it("goes on in the source it stopped in, before the next one", async () => {
+    const first = await run([CHATS, PROFILE], { late: "reading" });
+    expect(first.found).toEqual([`${CHATS}#1`]);
+    expect(first.truncatedScopes).toEqual([CHATS]);
+    expect(first.errors).toEqual([
+      expect.objectContaining({ scope: CHATS, error: "search_total_timeout" }),
+    ]);
+    const next = await run([CHATS, PROFILE], {
+      cursor: first.nextSearchCursor,
+    });
+    expect(next.found).toEqual([`${CHATS}#2`, `${PROFILE}#1`]);
+  });
 });

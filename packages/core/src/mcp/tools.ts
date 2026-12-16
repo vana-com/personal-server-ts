@@ -1991,6 +1991,7 @@ const searchPersonalContext: McpToolDefinition = {
         scopeIndex === startScopeIndex ? initialBlockCursor : undefined;
       let pageCount = 0;
       let scopeTruncated = false;
+      let outOfTimeHere = false;
       let scopeSearched = false;
       const countAsSearched = () => {
         if (!scopeSearched) searchedScopes.push(scope);
@@ -2007,6 +2008,7 @@ const searchPersonalContext: McpToolDefinition = {
             });
             outOfTime(scope);
             scopeTruncated = Boolean(cursor);
+            outOfTimeHere = true;
             break;
           }
           pageCount += 1;
@@ -2123,6 +2125,8 @@ const searchPersonalContext: McpToolDefinition = {
           });
         }
       }
+      // The cursor points into this scope; a later one must not replace it.
+      if (outOfTimeHere) break;
       if (matches.length >= limit) {
         // Result limit hit — if more scopes remain, offer cursor for next scope.
         // A cursor set inside the scope wins: it still has unread pages, and
