@@ -308,3 +308,65 @@ describe("owner page cursor across a changed instance set", () => {
     expect(page.data).toHaveLength(2);
   });
 });
+
+describe("owner sync token on the unswitched (legacy) store", () => {
+  // The legacy store's own token binds stream and epoch, not the instance
+  // set, so only the outer token can tell a changed set apart.
+  const seal = createCursorSeal(new Uint8Array(32).fill(9));
+  const legacyPorts = (
+    instances: string[],
+    calls: string[],
+  ): PdppRecordListPorts => ({
+    accountMode: { read: () => "unswitched" },
+    declarations,
+    ownerInstances: () => instances,
+    cursorSeal: seal,
+    legacy: async (plan) => {
+      calls.push(String(plan.query.changesSince));
+      return {
+        data: [],
+        has_more: false,
+        next_changes_since: "legacy-horizon",
+      };
+    },
+  });
+  const read = (p: PdppRecordListPorts, query: string) =>
+    listPdppRecords(p, {
+      url: `https://ps.test/v1/streams/posts/records?${query}`,
+      stream: "posts",
+      context: owner,
+    });
+
+  it("answers 410 over a changed instance set and never asks the store", async () => {
+    const calls: string[] = [];
+    const { body } = await read(
+      legacyPorts(["a", "b"], calls),
+      "changes_since=beginning",
+    );
+    const token = body.next_changes_since;
+    if (typeof token !== "string") throw new Error("no sync token minted");
+    const before = calls.length;
+    await expect(
+      read(
+        legacyPorts(["a"], calls),
+        `changes_since=${encodeURIComponent(token)}`,
+      ),
+    ).rejects.toMatchObject({ code: "cursor_expired", status: 410 });
+    expect(calls.length).toBe(before);
+  });
+
+  it("hands the store its own token over the same instance set", async () => {
+    const calls: string[] = [];
+    const { body } = await read(
+      legacyPorts(["b", "a"], calls),
+      "changes_since=beginning",
+    );
+    const token = body.next_changes_since;
+    if (typeof token !== "string") throw new Error("no sync token minted");
+    await read(
+      legacyPorts(["a", "b"], calls),
+      `changes_since=${encodeURIComponent(token)}`,
+    );
+    expect(calls.at(-1)).toBe("legacy-horizon");
+  });
+});
