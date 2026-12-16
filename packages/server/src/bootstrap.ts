@@ -42,6 +42,12 @@ import { createSeedStaging } from "./stream-sync/seed-staging.js";
 import { createFsStreamSyncFiles } from "./stream-sync/fs-files.js";
 import { openAliasSpool } from "./localdb/alias-spool.js";
 import { openBetterSqlite3 } from "./localdb/better-sqlite3-driver.js";
+import {
+  createServerHostedStreamReads,
+  hostedStreamSyncRead,
+  withRequestTimeout,
+  type HostedStreamReadsSettings,
+} from "./hosted-stream-reads.js";
 import type { DurableAdditionsOptions } from "@opendatalabs/personal-server-ts-core/additions";
 import {
   createDurableAdditions,
@@ -504,6 +510,11 @@ export interface CreateServerOptions {
    * and before each read. Absent, the mode stays unknown until a host posts it.
    */
   cutoverReadAuthorizer?: CutoverReadAuthorizer;
+  /**
+   * Enclave profile only: read a switched account's stream data into memory
+   * when a request needs it. Absent, those reads are refused.
+   */
+  hostedStreamReads?: HostedStreamReadsSettings;
 }
 
 const DEFAULT_LOCAL_APPROVAL_PORT = 34127;
@@ -1310,6 +1321,41 @@ async function bootstrapServer(
     requireStreamMode();
     return result;
   }
+  // The requests and the storage adapter are its own: they carry timeouts the
+  // legacy file path does not have.
+  const hostedFetch = withRequestTimeout((input, init) =>
+    (outboundFetch ?? fetch)(input, init),
+  );
+  const hostedStreamReads =
+    isEnclave &&
+    options?.hostedStreamReads &&
+    serverOwner &&
+    serverAccount &&
+    ownerKeyring
+      ? createServerHostedStreamReads({
+          settings: options.hostedStreamReads,
+          owner: serverOwner,
+          network: streamSyncNetwork(config.gateway),
+          keyring: ownerKeyring,
+          registry:
+            options.streamSyncRegistry ??
+            createGatewayStreamSyncRegistry({
+              gatewayUrl: config.gateway.url,
+              ownerAddress: serverOwner,
+              fetch: hostedFetch,
+            }),
+          storage: options.streamSyncBlobs
+            ? { blobs: options.streamSyncBlobs }
+            : createSyncStorageAdapter({
+                config,
+                serverOwner,
+                serverAccount,
+                ...storageReads,
+                fetch: hostedFetch,
+              }),
+          logger,
+        })
+      : undefined;
   const localSyncSource =
     !isEnclave && serverOwner && ownerKeyring ? getLocalSync : undefined;
   const switchedSourceDelete = createSwitchedSourceDeleteHold({
@@ -1814,6 +1860,8 @@ async function bootstrapServer(
    * modes the read's own refusal stands.
    */
   const hydrateForRead = async (scopes: string[]): Promise<void> => {
+    // The read itself loads a switched account's sources.
+    if (hostedStreamReads && accountStorageMode.read() === "switched") return;
     if (await jobSyncManager!.hydrateScopes(scopes)) return;
     if (accountStorageMode.read() === "unswitched")
       throw new ProtocolError(
@@ -2340,6 +2388,9 @@ async function bootstrapServer(
     dataStorage,
     additions,
     localSync: localSyncSource,
+    streamSyncRead:
+      hostedStreamReads && hostedStreamSyncRead(hostedStreamReads),
+    hostedReads: hostedStreamReads,
     viewChanges,
     localFile: localSyncSource
       ? async (id) => {
@@ -2492,6 +2543,7 @@ async function bootstrapServer(
     await attempt(() => syncManager?.stop());
     // A request may have started an MCP state write it did not await.
     await attempt(() => mcpState?.close());
+    await attempt(() => hostedStreamReads?.close());
     await attempt(async () => {
       // Finish an outstanding open before releasing the database lock.
       await openingLocalSync?.catch(() => undefined);

@@ -40,6 +40,8 @@ export interface SyncRouteDeps {
     id: string,
   ) => Promise<{ connectionId: string; read: () => Promise<Response> } | null>;
   mountPath?: PersonalServerApiDispatchOptions["basePath"];
+  /** Set by a server that loads stream data when a request needs it. */
+  onDemand?: { check(): Promise<void> };
 }
 
 export function syncRoutes(deps: SyncRouteDeps): Hono {
@@ -164,6 +166,26 @@ export function syncRoutes(deps: SyncRouteDeps): Hono {
     if (legacy()) return next();
     await auth.authorizeOwner(c.req.raw);
     requireStreamMode();
+    if (deps.onDemand) {
+      // Nothing is synced ahead: the server is ready when it can read.
+      let blocked: { reason: string; message: string } | null = null;
+      try {
+        await deps.onDemand.check();
+      } catch (error) {
+        const final =
+          error instanceof ProtocolError && error.details?.retryable === false;
+        if (!final) throw error;
+        blocked = { reason: error.errorCode, message: error.message };
+      }
+      return c.json({
+        syncing: false,
+        lastSync: blocked ? null : new Date().toISOString(),
+        pendingFiles: 0,
+        hydratedScopes: [],
+        errors: [],
+        blocked,
+      });
+    }
     const sync = await local();
     requireStreamMode();
     const status = await sync.listing.status();

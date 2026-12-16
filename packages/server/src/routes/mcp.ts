@@ -438,16 +438,14 @@ function sealedMcpLegacyStorage(mode: "switched" | "unknown"): DataStoragePort {
   });
 }
 
-function streamSyncMemoryWriteRefusal(): McpDataWriteClient {
+function streamSyncMemoryWriteRefusal(
+  message = "Memory writes are not available through stream sync.",
+): McpDataWriteClient {
   return {
     async updateScope() {
       throw new McpDataWriteError(
         409,
-        jsonError(
-          409,
-          "STREAM_SYNC_WRITE_UNAVAILABLE",
-          "Memory writes are not available through stream sync.",
-        ),
+        jsonError(409, "STREAM_SYNC_WRITE_UNAVAILABLE", message),
       );
     },
   };
@@ -512,7 +510,10 @@ function buildWriteClient(
   dataApiDeps: PersonalServerDataApiDeps,
 ): McpDataWriteClient | undefined {
   if (dataApiDeps.accountStorageMode?.read() === "switched") {
-    return streamSyncMemoryWriteRefusal();
+    return streamSyncMemoryWriteRefusal(
+      deps.streamSyncRead?.onDemand &&
+        "Claude can't save memories through always-on yet.",
+    );
   }
   const serverOwner = deps.serverOwner;
   if (!deps.mcpWrites || !serverOwner) return undefined;
@@ -570,6 +571,10 @@ export function executeMcpConnectionRequest(
       serverOrigin: resolveOrigin(deps.serverOrigin),
       granteeAccount,
       dataApiDeps,
+      // Also while the mode is unknown, so that refusal is told as one.
+      ...(dataApiDeps.accountStorageMode?.read() !== "unswitched" && {
+        sourceLoadWaitMs: deps.streamSyncRead?.onDemand?.waitMs,
+      }),
     }),
     writeClient: buildWriteClient(deps, granteeAccount, dataApiDeps),
     activityRecorder: deps.activityRecorder,

@@ -237,6 +237,8 @@ export interface AppDeps {
   canonicalSourceDelete?: CanonicalSourceDeleteDeps;
   /** Stream-sync reads; absent = reads as before. */
   streamSyncRead?: StreamSyncReadPort;
+  /** Says whether `streamSyncRead.onDemand` can read now; see `/v1/sync/status`. */
+  hostedReads?: { check(): Promise<void> };
   /**
    * Gateway base URL — wired into the data route so the GET handler can
    * forward validated X-PAYMENTs to POST /v1/escrow/pay via direct fetch.
@@ -460,6 +462,7 @@ export function createApp(deps: AppDeps): Hono {
           lineage: async (input) => (await localSync()).history.lineage(input),
         }
       : undefined);
+  const onDemand = localSync ? undefined : deps.streamSyncRead?.onDemand;
   // Absence is a missing host capability, not an unresolved connection.
   // Leave the query absent so switched routes use their typed refusal.
   const connectionLink = deps.pdpp?.connectionLink;
@@ -1084,6 +1087,7 @@ export function createApp(deps: AppDeps): Hono {
       ...(deps.viewChanges ? { viewChanges: deps.viewChanges } : {}),
       localFile: deps.localFile,
       accountStorageMode,
+      onDemand: deps.hostedReads,
       mountPath: "/v1/sync",
     }),
   );
@@ -1166,6 +1170,10 @@ export function createApp(deps: AppDeps): Hono {
           await deps.mcpHydrateScopes(scopes);
         },
         observe: async (scope) => {
+          // A switched read asks the Gateway for the newest data itself, so
+          // no version of a local copy stands for it.
+          if (accountStorageMode.read() === "switched" && onDemand)
+            return { dataVersion: null, ready: true, current: true };
           // The local legacy copy is not this account's data in any other mode.
           if (accountStorageMode.read() !== "unswitched")
             return { dataVersion: null, ready: false };

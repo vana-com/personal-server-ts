@@ -23,6 +23,7 @@ import {
   type Hex,
 } from "viem";
 import { createServer } from "./bootstrap.js";
+import { readHostedStreamReadsEnv } from "./hosted-stream-reads.js";
 import { createAccessReporter } from "./jobs/access-reporter.js";
 import { loadConfig } from "./config/index.js";
 import { listenHttpServer } from "./listen.js";
@@ -177,6 +178,7 @@ export async function runEnclaveMain(): Promise<void> {
     ...(await createEnclaveAdditionsPorts(config, enclaveEnv)),
     serverAccount,
     profile: "enclave",
+    hostedStreamReads: readHostedStreamReadsEnv(process.env),
     readFulfillmentReporter: accessReporter,
     jobResultUpload: {
       storageEndpoint: storageApiUrlValue,

@@ -1,0 +1,895 @@
+/**
+ * Always-on reads of an account that uses stream sync. A whole enclave-profile
+ * server over a fake Gateway and storage that hold logs a real Desktop
+ * published, asked as an MCP client of a granted connection asks it.
+ */
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { hexToBytes, type Hex } from "viem";
+import { privateKeyToAccount } from "viem/accounts";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  MASTER_KEY_MESSAGE,
+  buildWeb3SignedHeader,
+  drkId,
+  encryptWithPassword,
+  wrapCapsule,
+  type GatewayClient,
+} from "@opendatalabs/vana-sdk/node";
+import {
+  createOwnerKeyring,
+  createPublicOnlyAccount,
+  openpgpWriteKey,
+} from "@opendatalabs/personal-server-ts-core/keys";
+import { generateMcpGrantee } from "@opendatalabs/personal-server-ts-core/mcp";
+import { ServerConfigSchema } from "@opendatalabs/personal-server-ts-core/schemas";
+import { createMemoryModeRecordStore } from "@opendatalabs/personal-server-ts-core/sync/account-mode";
+import { computeDataPointId } from "@opendatalabs/personal-server-ts-core/sync";
+import {
+  controlScope,
+  logScope,
+} from "@opendatalabs/personal-server-ts-stream-sync";
+import {
+  createServer,
+  type CreateServerOptions,
+  type ServerContext,
+} from "./bootstrap.js";
+import { readHostedStreamReadsEnv } from "./hosted-stream-reads.js";
+import {
+  createHostedAccount,
+  GATEWAY,
+  STORAGE,
+} from "./localdb/hosted-account.test-utils.js";
+
+const TOKEN = "sandbox-token";
+const chainId = 14800;
+const owner = privateKeyToAccount(`0x${"31".repeat(32)}`);
+const server = privateKeyToAccount(`0x${"32".repeat(32)}`);
+const SIGNATURE = await owner.signMessage({ message: MASTER_KEY_MESSAGE });
+const DRK = `0x${"0d".repeat(32)}` as Hex;
+const OTHER_DRK = `0x${"0e".repeat(32)}` as Hex;
+const grantee = generateMcpGrantee();
+const capsule = await wrapCapsule({
+  owner: owner.address,
+  drkId: drkId(hexToBytes(DRK)),
+  drk: hexToBytes(DRK),
+  signature65: hexToBytes(SIGNATURE),
+});
+const legacyDelivery: CreateServerOptions = {
+  ownerSignature: undefined,
+  ownerDrk: {
+    drk: DRK,
+    ownerAddress: owner.address,
+    capsule: { nonce: capsule.nonce, ct: capsule.ct },
+    streamRoot: "legacy-v1",
+    active: true,
+  },
+};
+
+const CHAT = "pdpp.chatgpt.conversations";
+const CHAT_MESSAGES = "pdpp.chatgpt.messages";
+const SPOTIFY = "pdpp.spotify.saved_tracks";
+/** The connector is `anthropic`; the name comes from its declared source. */
+const CLAUDE = "pdpp.claude.conversations";
+const LOADING =
+  "Your ChatGPT data is still loading. Try again in a few seconds.";
+const TOO_LARGE =
+  "Your ChatGPT data is too large for always-on right now. Open Vana on your computer to use it.";
+const CANNOT_REACH = "Vana can't reach your data right now. Try again shortly.";
+
+const config = () =>
+  ServerConfigSchema.parse({
+    tunnel: { enabled: false },
+    sync: { enabled: true },
+    logging: { level: "fatal", pretty: false },
+    gateway: { url: GATEWAY, chainId },
+    storage: { config: { vana: { apiUrl: STORAGE } } },
+  });
+const dataRegistry = config().gateway.contracts.dataRegistry as Hex;
+
+type Account = Awaited<ReturnType<typeof createHostedAccount>>;
+const contexts: ServerContext[] = [];
+const accounts: Account[] = [];
+const directories: string[] = [];
+
+beforeEach(() => {
+  vi.stubEnv("PS_ACCESS_TOKEN", TOKEN);
+  for (const name of ["VANA_OWNER_PRIVATE_KEY", "VANA_DRK", "OWNER_ADDRESS"])
+    vi.stubEnv(name, "");
+});
+afterEach(async () => {
+  for (const context of contexts.splice(0)) await context.cleanup();
+  for (const account of accounts.splice(0)) await account.close();
+  for (const directory of directories.splice(0))
+    await rm(directory, { recursive: true, force: true });
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+});
+
+async function account(
+  streamRoot: "legacy-v1" | "drk" = "legacy-v1",
+  partTargetBytes?: number,
+) {
+  const made = await createHostedAccount({
+    owner,
+    masterSignature: SIGNATURE,
+    drk: DRK,
+    streamRoot,
+    chainId,
+    dataRegistry,
+    partTargetBytes,
+  });
+  accounts.push(made);
+  made.remote.receipt = await made.switchReceipt();
+  vi.stubGlobal("fetch", made.fetch);
+  return made;
+}
+const chats = (...titles: string[]) => ({
+  conversations: titles.map((title, i) => ({ id: `c${i}`, title })),
+});
+const tracks = (...names: string[]) => ({
+  saved_tracks: names.map((name, i) => ({ id: `t${i}`, name })),
+});
+
+/** The grant as the Gateway shows it; a test changes it under the server. */
+interface Grant {
+  scopes: string[];
+  revoked: boolean;
+}
+
+function gatewayClient(grant: Grant): GatewayClient {
+  return {
+    isRegisteredBuilder: async () => true,
+    getBuilder: async () => ({
+      id: grantee.key.address,
+      ownerAddress: owner.address,
+      granteeAddress: grantee.key.address,
+      publicKey: grantee.key.publicKey,
+      appUrl: "https://assistant.test",
+      addedAt: "2026-01-21T10:00:00.000Z",
+    }),
+    getGrant: async () => ({
+      id: "grant-1",
+      grantorAddress: owner.address,
+      granteeId: grantee.key.address,
+      scopes: grant.scopes,
+      status: "confirmed",
+      addedAt: "2026-01-21T10:00:00.000Z",
+      expiresAt: null,
+      expired: false,
+      revokedAt: grant.revoked ? "2026-01-22T10:00:00.000Z" : null,
+      paymentStatus: "paid",
+      grantVersion: "1",
+    }),
+    getServer: async () => ({
+      id: "server",
+      ownerAddress: owner.address,
+      revokedAt: null,
+    }),
+    getDataPoint: async () => null,
+    listDataPointsByOwner: async () => {
+      throw new Error("no listing");
+    },
+    listGrantsByUser: async () => [],
+  } as unknown as GatewayClient;
+}
+
+async function boot(scopes: string[], options: CreateServerOptions = {}) {
+  const root = await mkdtemp(join(tmpdir(), "hosted-reads-"));
+  directories.push(root);
+  const grant: Grant = { scopes, revoked: false };
+  /** What the node agent was asked to sign, by kind. */
+  const signed: string[] = [];
+  const context = await createServer(config(), {
+    rootPath: root,
+    profile: "enclave",
+    ownerSignature: SIGNATURE,
+    accountModeStore: createMemoryModeRecordStore(),
+    gatewayClient: gatewayClient(grant),
+    serverAccount: createPublicOnlyAccount({
+      address: server.address,
+      publicKey: server.publicKey,
+    }),
+    storageReadAuthorizer: async ({ method }) => {
+      signed.push(`storage ${method}`);
+      return "Web3Signed storage";
+    },
+    cutoverReadAuthorizer: ({ aud, uri }) => {
+      signed.push("cutover GET");
+      return buildWeb3SignedHeader({
+        signMessage: (message) => server.signMessage({ message }),
+        aud,
+        method: "GET",
+        uri,
+        nonce: randomUUID(),
+      });
+    },
+    hostedStreamReads: {},
+    ...options,
+  });
+  contexts.push(context);
+  let id = 0;
+  const bearer = {
+    Authorization: `Bearer ${TOKEN}`,
+    "Content-Type": "application/json",
+  };
+  async function rpc(method: string, params: Record<string, unknown> = {}) {
+    const response = await context.app.request("/enclave/v1/mcp", {
+      method: "POST",
+      headers: bearer,
+      body: JSON.stringify({
+        owner: owner.address,
+        connection: {
+          id: "connection",
+          displayName: "Claude",
+          granteeAddress: grantee.key.address,
+          granteePublicKey: grantee.key.publicKey,
+          encryptedGranteePrivateKey: grantee.key.encryptedPrivateKey,
+          tokenHash: "00",
+          status: "approved",
+          grants: [{ grantId: "grant-1", scopes }],
+          createdAt: "2026-01-21T10:00:00.000Z",
+        },
+        request: { jsonrpc: "2.0", id: ++id, method, params },
+      }),
+    });
+    const text = await response.text();
+    if (response.status !== 200)
+      throw new Error(`MCP ${method}: ${response.status} ${text}`);
+    const data = /^data: (.*)$/m.exec(text)?.[1] ?? text;
+    return (JSON.parse(data) as { result: Record<string, unknown> }).result;
+  }
+  return {
+    context,
+    root,
+    grant,
+    signed,
+    rpc,
+    /** A tool's JSON answer, and whether the client sees an error. */
+    async tool(name: string, args: Record<string, unknown> = {}) {
+      const result = (await rpc("tools/call", {
+        name,
+        arguments: args,
+      })) as { isError?: boolean; content: { text: string }[] };
+      return {
+        isError: result.isError === true,
+
+        body: JSON.parse(result.content[0]!.text) as any,
+      };
+    },
+    get: async (path: string, as: "owner" | "grantee" = "owner") => {
+      const uri = path.split("?")[0]!;
+      const sign = (message: string) =>
+        as === "owner"
+          ? owner.signMessage({ message })
+          : grantee.account.signMessage(message);
+      return context.app.request(path, {
+        headers: {
+          Authorization: await buildWeb3SignedHeader({
+            signMessage: sign,
+            aud: context.config.server.origin!,
+            method: "GET",
+            uri,
+            ...(as === "grantee" && { grantId: "grant-1" }),
+          }),
+        },
+      });
+    },
+    status: async () =>
+      (
+        await context.app.request("/v1/sync/status", { headers: bearer })
+      ).json() as Promise<Record<string, unknown>>,
+    ready: async (...wanted: string[]) =>
+      (
+        await context.app.request("/enclave/v1/fleet/readiness", {
+          method: "POST",
+          headers: bearer,
+          body: JSON.stringify({
+            hydrate: true,
+            scopes: wanted.map((scope) => ({ scope, minimumVersion: 7 })),
+          }),
+        })
+      ).json() as Promise<unknown>,
+  };
+}
+type Hosted = Awaited<ReturnType<typeof boot>>;
+
+/** Every block of a scope, page after page. */
+async function wholeScope(hosted: Hosted, scope: string): Promise<string> {
+  let text = "";
+  let cursor: string | undefined;
+  do {
+    const { isError, body } = await hosted.tool("read_scope", {
+      scope,
+      ...(cursor && { cursor }),
+    });
+    expect(isError, JSON.stringify(body)).toBe(false);
+    text += JSON.stringify(body.blocks);
+    cursor = body.nextCursor as string | undefined;
+  } while (cursor);
+  return text;
+}
+const connectorsOf = (keys: readonly string[]) =>
+  new Set(keys.map((key) => key.split("~")[0]!.replace("pdpp.", "")));
+
+describe("a switched account with reads on", () => {
+  it.each([
+    ["legacy-v1", "the master signature", { ownerSignature: SIGNATURE }],
+    ["legacy-v1", "a DRK delivery", legacyDelivery],
+    [
+      "drk",
+      "a DRK delivery",
+      {
+        ownerSignature: undefined,
+        ownerDrk: {
+          drk: DRK,
+          ownerAddress: owner.address,
+          streamRoot: "drk" as const,
+          active: true,
+        },
+      },
+    ],
+  ] as const)(
+    "serves a %s account with %s, through a whole MCP session, as Desktop does",
+    async (streamRoot, _with, delivery) => {
+      const a = await account(streamRoot, 4_096);
+      await a.collect("chatgpt", {
+        conversations: [
+          { id: "gone", title: "deleted later" },
+          { id: "kept", title: "garden plans" },
+          { id: "large", title: "€".repeat(9_000) },
+        ],
+        messages: [{ id: 1, text: "not granted" }],
+      });
+      await a.collect("spotify", tracks("Blue in Green"));
+      await a.collect("anthropic", chats("sourdough"));
+      await a.collect("chatgpt", {}, { conversations: ["gone"] });
+
+      const granted = [CHAT, SPOTIFY, CLAUDE];
+      const hosted = await boot(granted, delivery);
+      const opened = await hosted.rpc("initialize", {
+        protocolVersion: "2025-06-18",
+        capabilities: {},
+        clientInfo: { name: "claude", version: "1" },
+      });
+      expect(opened).toHaveProperty("serverInfo");
+      const { tools } = (await hosted.rpc("tools/list")) as {
+        tools: { name: string }[];
+      };
+      expect(tools.map(({ name }) => name)).toEqual(
+        expect.arrayContaining([
+          "list_granted_scopes",
+          "read_scope",
+          "search_personal_context",
+        ]),
+      );
+
+      const listed = await hosted.tool("list_granted_scopes");
+      expect(listed.isError).toBe(false);
+      expect(
+        listed.body.scopes.map((entry: { scope: string; dataStatus: string }) =>
+          [entry.scope, entry.dataStatus].join(" "),
+        ),
+      ).toEqual(
+        [...granted].sort().map((scope) => expect.stringContaining(scope)),
+      );
+      expect(listed.body.notices).toBeUndefined();
+
+      for (const scope of granted) {
+        const desktop = (await a.desktopBody(scope)) as Record<string, unknown>;
+        const viaGet = await hosted.get(`/v1/data/${scope}`);
+        expect(viaGet.status).toBe(200);
+        expect(await viaGet.json()).toEqual(desktop);
+      }
+      const read = await wholeScope(hosted, CHAT);
+      expect(read).toContain("garden plans");
+      expect(read).not.toContain("deleted later");
+
+      const found = await hosted.tool("search_personal_context", {
+        query: "sourdough",
+      });
+      expect(found.body.results).toHaveLength(1);
+      expect(found.body.results[0]).toMatchObject({ scope: CLAUDE });
+      expect(found.body.errors).toEqual([]);
+
+      const blocks = await hosted.tool("list_scope_blocks", { scope: CHAT });
+      expect(blocks.body.manifestAvailable).toBe(true);
+      expect(blocks.body.blocks.length).toBeGreaterThan(0);
+    },
+    60_000,
+  );
+
+  it("downloads only the granted source, and serves only the granted stream of it", async () => {
+    const a = await account();
+    await a.collect("chatgpt", {
+      ...chats("garden plans"),
+      messages: [{ id: 1, text: "private words" }],
+    });
+    await a.collect("spotify", tracks("Blue in Green"));
+    const hosted = await boot([CHAT]);
+    expect(await wholeScope(hosted, CHAT)).toContain("garden plans");
+    // The other stream is loaded, as it is in the same log. The grant's check
+    // refuses it by name, in a listing, and in a search.
+    const refused = await hosted.tool("read_scope", { scope: CHAT_MESSAGES });
+    expect(refused).toMatchObject({
+      isError: true,
+      body: { error: "scope_not_granted" },
+    });
+    const viaHttp = await hosted.get(`/v1/data/${CHAT_MESSAGES}`, "grantee");
+    expect(viaHttp.status).toBe(403);
+    const listing = await hosted.get("/v1/data", "grantee");
+    expect(await listing.json()).toMatchObject({
+      total: 1,
+      scopes: [{ scope: CHAT }],
+      sources: [{ source: "chatgpt", state: "ready", scopes: [CHAT] }],
+    });
+    const search = await hosted.tool("search_personal_context", {
+      query: "private words",
+      scopes: [CHAT, CHAT_MESSAGES, SPOTIFY],
+    });
+    expect(search.body.results).toEqual([]);
+    expect(connectorsOf(a.remote.gets)).toEqual(new Set(["chatgpt"]));
+  });
+
+  it("expands a wildcard grant to what its source holds", async () => {
+    const a = await account();
+    await a.collect("chatgpt", {
+      ...chats("garden plans"),
+      messages: [{ id: 1, text: "hello" }],
+    });
+    await a.collect("spotify", tracks("Blue in Green"));
+    const hosted = await boot(["pdpp.chatgpt.*"]);
+    const listed = await hosted.tool("list_granted_scopes");
+    expect(
+      listed.body.scopes.map((entry: { scope: string }) => entry.scope),
+    ).toEqual([CHAT, CHAT_MESSAGES]);
+    const search = await hosted.tool("search_personal_context", {
+      query: "hello",
+    });
+    expect(search.body.results).toMatchObject([{ scope: CHAT_MESSAGES }]);
+    expect(connectorsOf(a.remote.gets)).toEqual(new Set(["chatgpt"]));
+  });
+
+  it("searches a large source in few reads, whatever page a client asks for", async () => {
+    const a = await account();
+    await a.collect("chatgpt", {
+      conversations: Array.from({ length: 300 }, (_, id) => ({
+        id,
+        title: id === 299 ? "needle" : `${id} `.repeat(500),
+      })),
+    });
+    const hosted = await boot([CHAT]);
+    await hosted.tool("list_granted_scopes");
+    const before = a.remote.requests.length;
+    const search = await hosted.tool("search_personal_context", {
+      query: "needle",
+      maxBytes: 1_024,
+    });
+    expect(search.body.results).toMatchObject([{ scope: CHAT }]);
+    expect(search.body.truncatedScopes).toEqual([]);
+    // Each read asks the Gateway once; the source is several hundred KB.
+    expect(a.remote.requests.length - before).toBeLessThan(10);
+  });
+
+  it("writes nothing, signs only the two reads, and logs no record content", async () => {
+    const a = await account();
+    await a.collect("chatgpt", chats("garden plans"));
+    const hosted = await boot([CHAT, "memory.claude", "write:memory.claude"]);
+    const before = JSON.stringify([...a.gateway.versions]);
+    const objects = [...a.blobs.keys()];
+    await wholeScope(hosted, CHAT);
+    await hosted.tool("search_personal_context", {
+      query: "garden",
+      scopes: [CHAT],
+    });
+    for (const [tool, args] of [
+      ["remember", { text: "a fact", scope: "memory.claude" }],
+      ["forget", { key: "a", scope: "memory.claude" }],
+    ] as const)
+      expect(await hosted.tool(tool, args)).toMatchObject({
+        isError: true,
+        body: { message: "Claude can't save memories through always-on yet." },
+      });
+    expect(a.remote.writes).toEqual([]);
+    expect(JSON.stringify([...a.gateway.versions])).toBe(before);
+    expect([...a.blobs.keys()]).toEqual(objects);
+    expect(new Set(hosted.signed)).toEqual(
+      new Set(["cutover GET", "storage GET"]),
+    );
+
+    // The access log is the server's own file, not a stream database.
+    const files = (await readdir(hosted.root, { recursive: true })).filter(
+      (name) => !name.endsWith("/"),
+    );
+    expect(files.filter((name) => /stream-sync.*\.sqlite/.test(name))).toEqual(
+      [],
+    );
+    const logs = await Promise.all(
+      files
+        .filter((name) => name.startsWith("logs/"))
+        .map((name) => readFile(join(hosted.root, name), "utf8")),
+    );
+    expect(logs.join("\n")).toContain(CHAT);
+    expect(logs.join("\n")).not.toContain("garden");
+  });
+
+  it("shows new data, a delete and a reconnect on the next read", async () => {
+    const a = await account();
+    await a.collect("chatgpt", chats("first"));
+    const hosted = await boot([CHAT]);
+    expect(await wholeScope(hosted, CHAT)).toContain("first");
+    const gets = a.remote.gets.length;
+    expect(await wholeScope(hosted, CHAT)).toContain("first");
+    expect(a.remote.gets).toHaveLength(gets);
+
+    await a.collect("chatgpt", chats("second"));
+    expect(await wholeScope(hosted, CHAT)).toContain("second");
+
+    await a.deleteSource("chatgpt");
+    const gone = await hosted.tool("read_scope", { scope: CHAT });
+    expect(gone).toMatchObject({
+      isError: true,
+      body: { message: "This source was disconnected.", retryable: false },
+    });
+    const listed = await hosted.tool("list_granted_scopes");
+    expect(listed.body.scopes).toMatchObject([
+      { scope: CHAT, reason: "This source was disconnected." },
+    ]);
+
+    await a.collect("chatgpt", chats("third"));
+    const back = await wholeScope(hosted, CHAT);
+    expect(back).toContain("third");
+    expect(back).not.toContain("second");
+  });
+
+  it("stops at once when the grant is revoked", async () => {
+    const a = await account();
+    await a.collect("chatgpt", chats("garden plans"));
+    const hosted = await boot([CHAT]);
+    expect(await wholeScope(hosted, CHAT)).toContain("garden plans");
+    const before = a.remote.gets.length;
+    hosted.grant.revoked = true;
+    for (const tool of ["read_scope", "list_scope_blocks"])
+      expect(await hosted.tool(tool, { scope: CHAT })).toMatchObject({
+        isError: true,
+        body: { error: "scope_not_granted", grantedScopes: [] },
+      });
+    const search = await hosted.tool("search_personal_context", {
+      query: "garden",
+    });
+    expect(search.body.results ?? []).toEqual([]);
+    const listed = await hosted.tool("list_granted_scopes");
+    expect(listed.body.scopes).toEqual([]);
+    const viaHttp = await hosted.get(`/v1/data/${CHAT}`, "grantee");
+    expect(viaHttp.status).toBe(403);
+    expect(a.remote.gets).toHaveLength(before);
+  });
+
+  it("serves no warm copy while the Gateway is down or shows less", async () => {
+    const a = await account();
+    await a.collect("chatgpt", chats("first"));
+    const log = logScope("chatgpt", "");
+    const older = [...a.gateway.versions.get(log)!];
+    await a.collect("chatgpt", chats("second"));
+    const hosted = await boot([CHAT]);
+    expect(await wholeScope(hosted, CHAT)).toContain("second");
+
+    a.remote.intercept = async (_url, key) =>
+      key === null ? new Response("down", { status: 503 }) : undefined;
+    const down = await hosted.tool("read_scope", { scope: CHAT });
+    expect(down).toMatchObject({
+      isError: true,
+      body: { message: CANNOT_REACH, retryable: true },
+    });
+    const listed = await hosted.tool("list_granted_scopes");
+    expect(listed.body.scopes).toMatchObject([
+      { scope: CHAT, dataStatus: "unavailable", reason: CANNOT_REACH },
+    ]);
+
+    // A Gateway that drops a source's control row has lost a write.
+    a.remote.intercept = undefined;
+    const control = controlScope("chatgpt", "");
+    const rows = a.gateway.versions.get(control)!;
+    const newest = a.gateway.versions.get(log)!;
+    a.gateway.versions.delete(control);
+    const lost = await hosted.tool("read_scope", { scope: CHAT });
+    expect(lost).toMatchObject({
+      isError: true,
+      body: { message: CANNOT_REACH, retryable: true },
+    });
+    a.gateway.versions.set(control, rows);
+    expect(await wholeScope(hosted, CHAT)).toContain("second");
+
+    // An older log is read as the log it is, never mixed with the newer copy.
+    a.gateway.versions.set(log, older);
+    expect(await wholeScope(hosted, CHAT)).not.toContain("second");
+    a.gateway.versions.set(log, newest);
+    expect(await wholeScope(hosted, CHAT)).toContain("second");
+  });
+
+  it("refuses a Gateway behind the positions the host kept, and hands over new ones", async () => {
+    const a = await account();
+    await a.collect("chatgpt", chats("first"));
+    const saved: { connector: string; logPosition: number }[] = [];
+    const first = await boot([CHAT], {
+      hostedStreamReads: {
+        positions: {
+          load: async () => [],
+          save: async (position) => void saved.push(position),
+        },
+      },
+    });
+    await wholeScope(first, CHAT);
+    expect(saved).toMatchObject([{ connector: "chatgpt", namespace: "" }]);
+    const ahead = { ...saved[0]!, logPosition: saved[0]!.logPosition + 1 };
+    const next = await boot([CHAT], {
+      hostedStreamReads: {
+        positions: {
+          load: async () => [ahead as never],
+          save: async () => undefined,
+        },
+      },
+    });
+    expect(await next.tool("read_scope", { scope: CHAT })).toMatchObject({
+      isError: true,
+      body: { message: CANNOT_REACH, retryable: true },
+    });
+  });
+
+  it("names the source that failed and still answers from the others", async () => {
+    const a = await account();
+    await a.collect("chatgpt", chats("garden plans"));
+    await a.collect("spotify", tracks("garden song"));
+    const key = [...a.blobs.keys()].find((name) => name.includes("chatgpt"))!;
+    const good = a.blobs.get(key)!;
+    const hosted = await boot([CHAT, SPOTIFY]);
+
+    for (const [bytes, message, retryable] of [
+      [undefined, CANNOT_REACH, true],
+      [
+        Uint8Array.from(good, (byte, i) => (i > 40 ? byte ^ 1 : byte)),
+        "Always-on needs to be set up again in Vana.",
+        false,
+      ],
+    ] as const) {
+      if (bytes) a.blobs.set(key, bytes);
+      else a.blobs.delete(key);
+      const read = await hosted.tool("read_scope", { scope: CHAT });
+      expect(read).toMatchObject({
+        isError: true,
+        body: { message, retryable },
+      });
+
+      const listed = await hosted.tool("list_granted_scopes");
+      expect(listed.body).toMatchObject({
+        notices: [
+          "ChatGPT couldn't be loaded, so these results don't include it.",
+        ],
+        scopes: [
+          { scope: CHAT, dataStatus: "unavailable", reason: message },
+          { scope: SPOTIFY },
+        ],
+      });
+      const search = await hosted.tool("search_personal_context", {
+        query: "garden",
+      });
+      expect(search.body).toMatchObject({
+        results: [{ scope: SPOTIFY }],
+        errors: [{ scope: CHAT, error: "source_unavailable", message }],
+        notices: [
+          "ChatGPT couldn't be loaded, so these results don't include it.",
+        ],
+      });
+      const viaHttp = await hosted.get("/v1/data");
+      expect(await viaHttp.json()).toMatchObject({
+        scopes: [{ scope: SPOTIFY }],
+        sources: expect.arrayContaining([
+          expect.objectContaining({
+            source: "chatgpt",
+            state: "failed",
+            message,
+          }),
+        ]),
+      });
+    }
+    a.blobs.set(key, good);
+    expect(await wholeScope(hosted, CHAT)).toContain("garden plans");
+  });
+
+  it("refuses a source above the limit, beside one that fits", async () => {
+    const a = await account();
+    await a.collect("chatgpt", {
+      conversations: [{ id: 1, title: randomUUID().repeat(400) }],
+    });
+    await a.collect("spotify", tracks("garden song"));
+    const hosted = await boot([CHAT, SPOTIFY], {
+      hostedStreamReads: { maxSourceBytes: 8_000 },
+    });
+    expect(await hosted.tool("read_scope", { scope: CHAT })).toMatchObject({
+      isError: true,
+      body: { message: TOO_LARGE, retryable: false },
+    });
+    expect(await wholeScope(hosted, SPOTIFY)).toContain("garden song");
+  });
+
+  it("answers within its wait while a source still loads, and shares that load", async () => {
+    const a = await account();
+    await a.collect("chatgpt", chats("garden plans"));
+    await a.collect("spotify", tracks("garden song"));
+    await a.collect("anthropic", chats("garden notes"));
+    const hosted = await boot([CHAT, SPOTIFY, CLAUDE], {
+      hostedStreamReads: { waitMs: 2_000 },
+    });
+    // Requests to storage go one at a time until the first has succeeded.
+    await wholeScope(hosted, SPOTIFY);
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    a.remote.intercept = async (_url, key) => {
+      if (key?.includes("chatgpt")) await held;
+    };
+    const [read, search, other] = await Promise.all([
+      hosted.tool("read_scope", { scope: CHAT }),
+      hosted.tool("search_personal_context", { query: "garden" }),
+      hosted.tool("read_scope", { scope: CLAUDE }),
+    ]);
+    expect(read).toMatchObject({
+      isError: true,
+      body: { message: LOADING, retryable: true },
+    });
+    expect(
+      search.body.results.map((hit: { scope: string }) => hit.scope).sort(),
+    ).toEqual([CLAUDE, SPOTIFY]);
+    expect(search.body.errors).toMatchObject([
+      { scope: CHAT, message: LOADING, retryable: true },
+    ]);
+    expect(other.isError).toBe(false);
+    release();
+    await vi.waitFor(async () =>
+      expect((await hosted.tool("read_scope", { scope: CHAT })).isError).toBe(
+        false,
+      ),
+    );
+    const chatObjects = a.remote.gets.filter((key) => key.includes("chatgpt"));
+    expect(chatObjects).toHaveLength(new Set(chatObjects).size);
+  });
+
+  it("says so when the delivered key is not the account's", async () => {
+    const a = await account("drk");
+    await a.collect("chatgpt", chats("garden plans"));
+    const hosted = await boot([CHAT], {
+      ownerSignature: undefined,
+      ownerDrk: {
+        drk: OTHER_DRK,
+        ownerAddress: owner.address,
+        streamRoot: "drk",
+        active: true,
+      },
+    });
+    expect(await hosted.tool("read_scope", { scope: CHAT })).toMatchObject({
+      isError: true,
+      body: {
+        message: "Always-on needs to be set up again in Vana.",
+        retryable: false,
+      },
+    });
+  });
+
+  it("reports itself ready to its host, and refuses reads once it stops", async () => {
+    const a = await account();
+    await a.collect("chatgpt", chats("garden plans"));
+    const hosted = await boot([CHAT]);
+    expect(await hosted.status()).toMatchObject({
+      syncing: false,
+      lastSync: expect.any(String),
+      pendingFiles: 0,
+      blocked: null,
+    });
+    expect(await hosted.ready("chatgpt.conversations")).toMatchObject([
+      { state: "ready", dataVersion: 7 },
+    ]);
+    expect(await wholeScope(hosted, CHAT)).toContain("garden plans");
+    contexts.splice(contexts.indexOf(hosted.context), 1);
+    await hosted.context.cleanup();
+    const after = await hosted.tool("read_scope", { scope: CHAT });
+    expect(after.isError).toBe(true);
+    expect(JSON.stringify(after.body)).not.toContain("garden plans");
+  });
+});
+
+describe("the switch itself", () => {
+  const OLD = "chatgpt.conversations";
+  /** The old file of an account, as the Gateway and storage hold it. */
+  async function withOldFile(a: Account) {
+    const key = openpgpWriteKey(
+      createOwnerKeyring({ legacySignature: SIGNATURE, drk: hexToBytes(DRK) }),
+      OLD,
+      false,
+    );
+    const bytes = key.store(
+      await encryptWithPassword(
+        new TextEncoder().encode(
+          JSON.stringify({
+            version: "1.0",
+            scope: OLD,
+            collectedAt: "2026-01-21T10:00:00Z",
+            data: { text: "old-secret" },
+          }),
+        ),
+        key.password,
+      ),
+    );
+    a.remote.intercept = async (url, object) => {
+      if (object?.startsWith(`${OLD}/`)) return new Response(bytes.slice());
+      if (url.pathname.endsWith(computeDataPointId(owner.address, OLD)))
+        return Response.json({
+          data: {
+            id: computeDataPointId(owner.address, OLD),
+            ownerAddress: owner.address,
+            scope: OLD,
+            dataHash: `0x${"11".repeat(32)}`,
+            metadataHash: `0x${"22".repeat(32)}`,
+            expectedVersion: "1",
+            addedAt: "2026-01-21T10:00:00.000Z",
+            deletedAt: null,
+          },
+        });
+    };
+  }
+
+  it("moves a warm server from old files to streams on the next read", async () => {
+    const a = await account();
+    const receipt = a.remote.receipt;
+    a.remote.receipt = null;
+    await withOldFile(a);
+    const hosted = await boot([OLD, CHAT]);
+    expect(await wholeScope(hosted, OLD)).toContain("old-secret");
+
+    await a.collect("chatgpt", chats("garden plans"));
+    a.remote.receipt = receipt;
+    expect(await wholeScope(hosted, CHAT)).toContain("garden plans");
+    const old = await hosted.tool("read_scope", { scope: OLD });
+    expect(JSON.stringify(old.body)).not.toContain("old-secret");
+    const listed = await hosted.tool("list_granted_scopes");
+    expect(JSON.stringify(listed.body)).not.toContain("old-secret");
+  });
+
+  it("keeps refusing a switched account when reads are off", async () => {
+    const a = await account();
+    await withOldFile(a);
+    await a.collect("chatgpt", chats("garden plans"));
+    const hosted = await boot([OLD, CHAT], { hostedStreamReads: undefined });
+    for (const scope of [OLD, CHAT]) {
+      expect((await hosted.tool("read_scope", { scope })).isError).toBe(true);
+      const viaHttp = await hosted.get(`/v1/data/${scope}`);
+      expect(viaHttp.status).toBe(503);
+      expect(JSON.stringify(await viaHttp.json())).toContain(
+        "STREAM_READ_UNAVAILABLE",
+      );
+    }
+    expect(a.remote.gets).toEqual([]);
+  });
+});
+
+describe("the settings", () => {
+  it("are off unless turned on, and refuse a value they cannot use", () => {
+    expect(readHostedStreamReadsEnv({})).toBeUndefined();
+    expect(
+      readHostedStreamReadsEnv({ HOSTED_STREAM_WAIT_MS: "5" }),
+    ).toBeUndefined();
+    expect(
+      readHostedStreamReadsEnv({
+        HOSTED_STREAM_READS: "true",
+        HOSTED_STREAM_MAX_SOURCE_BYTES: "1000",
+        HOSTED_STREAM_WAIT_MS: "5000",
+      }),
+    ).toEqual({ maxSourceBytes: 1_000, waitMs: 5_000 });
+    for (const bad of [
+      { HOSTED_STREAM_READS: "yes" },
+      { HOSTED_STREAM_WAIT_MS: "30000" },
+      { HOSTED_STREAM_MAX_SOURCE_BYTES: "-1" },
+    ])
+      expect(() => readHostedStreamReadsEnv(bad)).toThrow(/HOSTED_STREAM/);
+  });
+});

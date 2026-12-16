@@ -4,15 +4,18 @@ import { ScopeSchema } from "@opendatalabs/vana-sdk/protocol/scopes";
 import { isPhysicalScope } from "@opendatalabs/personal-server-ts-core/stream-sync";
 import { createBodyLimit } from "../middleware/body-limit.js";
 
+interface Observed {
+  dataVersion: number | null;
+  ready: boolean;
+  /** Each read gets the newest version itself: any asked-for version is met. */
+  current?: true;
+}
+
 /** Sandbox-local endpoint. Never mounted on a full PS or a public router. */
 export function enclaveFleetRoutes(deps: {
   accessToken: string;
   hydrate(scopes: string[]): Promise<void>;
-  observe(
-    scope: string,
-  ):
-    | { dataVersion: number | null; ready: boolean }
-    | Promise<{ dataVersion: number | null; ready: boolean }>;
+  observe(scope: string): Observed | Promise<Observed>;
 }): Hono {
   const app = new Hono();
   app.use("*", createBodyLimit(16 * 1024));
@@ -50,13 +53,16 @@ export function enclaveFleetRoutes(deps: {
       await Promise.all(
         body.scopes.map(async (s) => {
           const observed = await deps.observe(s.scope);
+          const dataVersion = observed.current
+            ? (s.minimumVersion ?? 1)
+            : observed.dataVersion;
           return {
             scope: s.scope,
-            dataVersion: observed.dataVersion,
+            dataVersion,
             state:
               observed.ready &&
-              observed.dataVersion !== null &&
-              observed.dataVersion >= (s.minimumVersion ?? 1)
+              dataVersion !== null &&
+              dataVersion >= (s.minimumVersion ?? 1)
                 ? "ready"
                 : "pending",
             observedAt: new Date().toISOString(),
