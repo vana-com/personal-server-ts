@@ -28,6 +28,7 @@ function paramsFor(backend: string) {
       address: `0x${"22".repeat(20)}` as const,
       signMessage: async () => "0x00" as const,
     },
+    serverAccountKind: "server-key" as const,
   };
 }
 

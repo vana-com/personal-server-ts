@@ -284,7 +284,9 @@ apps/desktop         ~ collector and owner-local only; one-prompt migration to G
 
 ```text
 auth/gateway-client  ~ adopt the inference relay's liveness predicate; revocation-aware cache (60 s positive cache today)
-middleware/auth      = blob GET/HEAD stay public by decision; security rests on keys
+middleware/auth      ~ blob and job-result GET/HEAD authenticated (READ_AUTH_MODE off | report | enforce,
+                       per-chain override): owner, delegated server, or Account session; read rate limit.
+                       Was: stay public by decision, security rests on keys (reversed 2026-12-09, see Open)
 blobs                = no conditional PUT needed in v1 (single executor per user); range reads only if profiling justifies
 ```
 
@@ -310,7 +312,9 @@ Done in parts on 2026-09-02 (Spikes 1 to 4, `docs/260902-enclave-spike-results.m
 
 1. Anna's sign-off on the June reversal, revocation wording, and the no-second-wrap stance. Blocks ratification.
 
-Resolved 2026-09-02: owner-approved question intents; blob reads stay public; sealed ciphertext in Gateway Postgres; raw-read version pinned at admission; attestation via Gateway admission plus KMS cert chain; no second wrap; 5 min revocation staleness window.
+Resolved 2026-09-02: owner-approved question intents; blob reads stay public (reversed 2026-12-09, below); sealed ciphertext in Gateway Postgres; raw-read version pinned at admission; attestation via Gateway admission plus KMS cert chain; no second wrap; 5 min revocation staleness window.
+
+Reversed 2026-12-09, with team sign-off: **blob reads require authentication.** The 2026-09-02 decision kept ciphertext public because security rests on keys. That does not hold against harvest now, decrypt later: owners are enumerable from chain events and the Gateway's public `GET /v1/data?user=` returns each scope and version, so anyone can derive every blob key and download all ciphertext today, to decrypt whenever a key or the key derivation is broken. vana-storage now authenticates blob and job-result reads (`READ_AUTH_MODE`, rolled out `off` → `report` → `enforce` per chain): the owner, a server registered to the owner, or an Account session for that owner. Clients sign reads with the key they already hold (server key, enclave agent, mobile device wallet, SDK); browser surfaces without a key get a short-lived read-only token from Account. Follow-up: authenticate the Gateway listings (`/v1/data`, `/v1/data/changes`, `/v1/files`).
 
 Step 2 contract (endpoints, SDK types, tables, signing intents, PR order): `260902-identity-contract.md`. Resolved there 2026-09-02: identity endpoints unauthenticated in v1; sealing AAD and key paths carry the epoch; Gateway mirrors SDK identity types with a devDependency shape test.
 
@@ -329,7 +333,7 @@ Checkouts: `personal-server-ts 1ce460d`, `data-gateway 3d0d754`, `vana-sdk 42be9
 - `data-gateway/api/v1/servers.ts:469-482`: 503 when the server-registration fee is enabled on chain.
 - `vana-sdk` ECIES: native `secp256k1` (Node) and `@noble` (browser), eccrypto-compatible; `encryptWithWalletPublicKey` already encrypts to EOA keys. Two direct readers exist. `session-relay` has an init → poll → claim → webhook shape.
 - `unity-surfaces/apps/account/.../personal-server-intent-service.ts` signs registration (EIP-712) and owner binding (`vana-master-key-v1`) via Privy; desktop silent-signing requires a trust token. Web keeps the master signature in `localStorage` for 8 h; desktop in the OS keychain; mobile in secure storage.
-- `vana-storage/src/auth/gateway-client.ts:25-52` checks only owner match, so revoked, pending, failed, and unpaid servers keep writing; positives cached 60 s. Blob `GET/HEAD` skip auth. PUT overwrites; `If-None-Match` exists, range does not.
+- `vana-storage/src/auth/gateway-client.ts:25-52` checks only owner match, so revoked, pending, failed, and unpaid servers keep writing; positives cached 60 s. Blob `GET/HEAD` skip auth (since 2026-12: optional read auth, see Open). PUT overwrites; `If-None-Match` exists, range does not.
 - `IDataPortabilityServers.sol`: `Server { owner, serverAddress, publicKey, url }`, `updateServer(url)` only, no fee, per-user `untrustServer`. Gateway settles via `DataPortabilityServersV2.registerServerWithSignature` and `deregisterServerWithSignature`.
 - Inference E2EE: `derivatives/e2ee/attestation.ts` (report checks, `verifyEvidence` TODO), `phala.ts` (per-field encryption), `suite.ts` (X25519, HKDF, AES-GCM), `aad.ts`, `derivatives/inference.ts` (sign exact bytes); Gateway `api/v1/inference/chat/completions.ts`, `aci/attestation.ts`, `docs/INFERENCE_RELAY.md`. `bootstrap.ts` enables E2EE by default but wires no evidence verifier.
 - PS read path today: `policy/data-read.ts` (builder, grant, scope, grantee, owner, expiry; deliberately ignores `grant.status` and `paymentStatus`), `api/index.ts` (x402 payment then read; tombstones; raw branch skips `reportReadFulfillment`), `sync/workers/download.ts`. Compute: `derivatives/compute.ts`, `prompt.ts`; questions in `server/src/storage/question-store.ts` (SQLite).

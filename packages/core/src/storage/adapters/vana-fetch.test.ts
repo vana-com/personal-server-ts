@@ -34,6 +34,7 @@ it("sends every storage request through the fetch the host gave it, not globalTh
       address: owner,
       signMessage: async () => `0x${"ab".repeat(65)}`,
     },
+    serverAccountKind: "owner-signer",
     fetch: hostFetch,
   });
 

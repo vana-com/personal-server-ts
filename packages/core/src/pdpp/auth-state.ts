@@ -90,11 +90,11 @@ export class PairwiseKeyUnavailableError extends Error {
 }
 
 // Integrity value for each stored grant, kept apart from the grant row:
-// SHA-256 of the exact grant_json bytes written at issuance. A grant whose
-// stored document no longer matches (corrupted, or edited wider than the
-// owner approved) is refused on read, never acted on. Not part of SCHEMA_SQL:
-// it is created in the same transaction that seals pre-existing grants, so
-// the table existing always means that sealing finished.
+// unkeyed SHA-256 of the grant_json written at issuance. It detects
+// corruption of the stored document, not tampering by a party with write
+// access to the store, and revoked_at, expires_at and consumed_at are not
+// covered. Not part of SCHEMA_SQL: created in the same transaction that
+// seals pre-existing grants, so the table existing means sealing finished.
 const GRANT_INTEGRITY_SQL = `
 CREATE TABLE IF NOT EXISTS pdpp_grant_integrity (
   grant_id TEXT PRIMARY KEY,
@@ -1921,11 +1921,11 @@ export class PdppAuthStore {
 
   /**
    * A stored grant row, verified. Returns null when the document fails its
-   * integrity check (altered or corrupted on disk, or missing seal): such a
-   * grant is invalid and must be refused exactly as a revoked or unknown
-   * grant is, never accepted wider than approved. A sealed document that is
-   * not a JSON object stays visible as an unreadable placeholder so the owner
-   * can still end it.
+   * integrity check (corrupted on disk, or missing seal; unkeyed, so not a
+   * defence against a party who can write the store): such a grant is
+   * invalid and must be refused exactly as a revoked or unknown grant is,
+   * never accepted wider than approved. A sealed document that is not a JSON
+   * object stays visible as an unreadable placeholder so the owner can end it.
    */
   private storedGrantFromRow(row: GrantRow): StoredGrant | null {
     const verified = verifiedGrantFromRow(row);

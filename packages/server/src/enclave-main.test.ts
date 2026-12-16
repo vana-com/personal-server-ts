@@ -146,6 +146,37 @@ describe("readEnclaveEnv", () => {
     );
   });
 
+  it("hands server creation the agent's storage read signer", async () => {
+    const config = prepareEnclaveRun();
+    const requestFetch = vi
+      .fn()
+      .mockResolvedValue(Response.json({ authorization: "Web3Signed claim" }));
+    vi.stubGlobal("fetch", requestFetch);
+
+    await runEnclaveMain();
+
+    const options = serviceMocks.createServer.mock.calls.at(-1)?.[1];
+    const url = `https://storage-dev.vana.org/v1/chains/14800/blobs/owner/s/1`;
+    await expect(
+      options.storageReadAuthorizer({ method: "HEAD", url }),
+    ).resolves.toBe("Web3Signed claim");
+    const [endpoint, init] = requestFetch.mock.calls[0]!;
+    expect(endpoint).toBe(`${AGENT_URL}/agent/v1/storage/reads/sign`);
+    expect(init.headers).toMatchObject({
+      Authorization: "Bearer sandbox-token",
+    });
+    expect(JSON.parse(init.body)).toEqual({
+      owner: expect.stringMatching(/^0x[0-9a-fA-F]{40}$/),
+      chainId: config.gateway.chainId,
+      method: "HEAD",
+      uri: "/v1/chains/14800/blobs/owner/s/1",
+    });
+    requestFetch.mockResolvedValueOnce(new Response(null, { status: 403 }));
+    await expect(
+      options.storageReadAuthorizer({ method: "GET", url }),
+    ).rejects.toThrow("Storage read signing refused (403)");
+  });
+
   it("uses the sandbox gateway and adds preview bypass only for its origin", async () => {
     const config = ServerConfigSchema.parse({});
     const context = {

@@ -768,7 +768,7 @@ describe("createGoogleDriveStorageAdapter (loopback Drive v3 HTTP)", () => {
           address: owner,
           signMessage: async () => ("0x" + "11".repeat(65)) as `0x${string}`,
         },
-        reads: "public",
+        serverAccountKind: "owner-signer",
         storageCredentials: provider,
         fallbackReadToVana: true,
       });
@@ -934,7 +934,7 @@ describe("createGoogleDriveStorageAdapter (loopback Drive v3 HTTP)", () => {
           address: owner,
           signMessage: async () => ("0x" + "11".repeat(65)) as `0x${string}`,
         },
-        reads: "signed",
+        serverAccountKind: "server-key",
         storageCredentials: provider,
         fallbackReadToVana: true,
       });
