@@ -953,6 +953,8 @@ export function createMcpDataReadClient(
         const listed = onDemand
           ? (await onDemand.forGrant([scope]).list(listInput)).scopes
           : await options.dataApiDeps.streamSyncRead.listScopes?.(listInput);
+        if (onDemand)
+          await authorizeScopeRead({ scope, grantId, metadataOnly: true });
         const entry = listed?.find((candidate) => candidate.scope === scope);
         return {
           scope,
@@ -1207,18 +1209,30 @@ export function createMcpDataReadClient(
           // A table of contents carries no values: grant-gated and logged,
           // never charged, never reported as fulfilment.
           return await holdingBody(given, async ({ signal, beforeBody }) => {
+            let manifest: DataBlockManifest | null = null;
+            const build = async (collectedAt: string, content: unknown) => {
+              ({ manifest } = await buildDataBlocksAsync({
+                scope,
+                collectedAt,
+                content,
+              }));
+            };
             const read = await readWholeScope({
               scope,
               grantId,
               signal,
-              read: { metadataOnly: true, beforeBody },
+              read: {
+                metadataOnly: true,
+                beforeBody,
+                // Built here, so that the handler checks the grant after it.
+                ...(onDemand && {
+                  validateBody: (body: unknown) =>
+                    build(readCollectedAt(scope, body), body),
+                }),
+              },
             });
-            const built = await buildDataBlocksAsync({
-              scope,
-              collectedAt: read.collectedAt,
-              content: read.body,
-            });
-            return built.manifest;
+            if (!onDemand) await build(read.collectedAt, read.body);
+            return manifest;
           });
         } catch (err) {
           if (err instanceof McpDataReadError && err.status === 404)

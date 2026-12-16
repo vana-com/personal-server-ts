@@ -575,6 +575,88 @@ describe("a switched account with reads on", () => {
     expect(a.remote.gets).toHaveLength(before);
   });
 
+  describe("when the grant changes while the data is read", () => {
+    /** Two sources; `change` runs as the Gateway or storage next answers. */
+    async function changing() {
+      const a = await account();
+      await a.collect("chatgpt", chats("garden plans"));
+      await a.collect("spotify", tracks("garden song"));
+      const hosted = await boot([CHAT, SPOTIFY]);
+      return {
+        hosted,
+        /** Runs `change` with the first request `on` picks, once. */
+        during(on: (key: string | null) => boolean, change: () => void) {
+          a.remote.intercept = async (_url, key) => {
+            if (!on(key)) return;
+            a.remote.intercept = undefined;
+            change();
+          };
+        },
+        /** Runs `change` with the last answer `call` gets from the Gateway. */
+        async atLast<T>(call: () => Promise<T>, change: () => void) {
+          let requests = 0;
+          a.remote.intercept = async () => void requests++;
+          await call();
+          let left = requests;
+          a.remote.intercept = async () => {
+            if (--left === 0) change();
+          };
+          const answer = await call();
+          expect(left).toBeLessThanOrEqual(0);
+          a.remote.intercept = undefined;
+          return answer;
+        },
+      };
+    }
+
+    it("lists only what the grant still covers", async () => {
+      const { hosted, during } = await changing();
+      during(
+        (key) => key !== null,
+        () => (hosted.grant.scopes = [SPOTIFY]),
+      );
+      const narrowed = await hosted.get("/v1/data", "grantee");
+      expect(narrowed.status).toBe(200);
+      const body = await narrowed.json();
+      expect(body).toMatchObject({ total: 1, scopes: [{ scope: SPOTIFY }] });
+      expect(JSON.stringify(body)).not.toContain("chatgpt");
+
+      during(
+        () => true,
+        () => (hosted.grant.revoked = true),
+      );
+      const revoked = await hosted.get("/v1/data", "grantee");
+      expect(revoked.status).toBe(403);
+      expect(await revoked.text()).not.toContain(SPOTIFY);
+    });
+
+    it.each(["versions", "lineage"])(
+      "gives no %s of a scope once it is revoked",
+      async (kind) => {
+        const { hosted, during } = await changing();
+        const path = `/v1/data/${CHAT}/${kind}`;
+        expect((await hosted.get(path, "grantee")).status).toBe(200);
+        during(
+          () => true,
+          () => (hosted.grant.revoked = true),
+        );
+        expect((await hosted.get(path, "grantee")).status).toBe(403);
+      },
+    );
+
+    it("gives no list of blocks once it is revoked", async () => {
+      const { hosted, atLast } = await changing();
+      const list = () => hosted.tool("list_scope_blocks", { scope: CHAT });
+      expect(JSON.stringify((await list()).body)).toContain("$.data");
+      const { isError, body } = await atLast(
+        list,
+        () => (hosted.grant.revoked = true),
+      );
+      expect(isError).toBe(true);
+      expect(JSON.stringify(body)).not.toMatch(/\$\.data|sizeBytes/);
+    });
+  });
+
   it("serves no warm copy while the Gateway is down or shows less", async () => {
     const a = await account();
     await a.collect("chatgpt", chats("first"));
