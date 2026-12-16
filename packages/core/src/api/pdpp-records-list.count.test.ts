@@ -212,9 +212,41 @@ describe("owner sync token after a whole-store restore (RS-20b)", () => {
 
   it("gives 410, not 400, when the instance set differs after restore", async () => {
     const token = await minted();
+    const before = historyCalls;
     await expect(
       sync(rsPorts(["a"]), `changes_since=${encodeURIComponent(token)}`),
     ).rejects.toMatchObject({ code: "cursor_expired", status: 410 });
+    // The set check answers before the store is asked.
+    expect(historyCalls).toBe(before);
+  });
+
+  it("gives 410 for a page cursor of a sync from the beginning after the set changes", async () => {
+    // No sync token rides along, so only the page cursor's own set can refuse,
+    // and the store would serve the page if asked.
+    let calls = 0;
+    const servingHistory = async () => {
+      calls++;
+      return { data: [], hasMore: true, nextCursor: "inner-page" };
+    };
+    const servingPorts = (instances: string[]): PdppRecordListPorts => ({
+      ...rsPorts(instances),
+      recordHistory: servingHistory as never,
+    });
+    const q = "changes_since=beginning";
+    const { body } = await sync(servingPorts(["a", "b"]), q);
+    const cursor = body.next_cursor;
+    if (typeof cursor !== "string") throw new Error("no page cursor minted");
+    const before = calls;
+    await expect(
+      sync(servingPorts(["a"]), `${q}&cursor=${encodeURIComponent(cursor)}`),
+    ).rejects.toMatchObject({ code: "cursor_expired", status: 410 });
+    expect(calls).toBe(before);
+    await expect(
+      sync(
+        servingPorts(["b", "a"]),
+        `${q}&cursor=${encodeURIComponent(cursor)}`,
+      ),
+    ).resolves.toBeTruthy();
   });
 
   it("gives 410, not 400, for a sync token and its page cursor after restore", async () => {
