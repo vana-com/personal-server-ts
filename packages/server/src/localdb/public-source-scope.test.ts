@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { sourceStreams } from "../../../core/src/stream-sync-read/declarations/source-streams.generated.test-helper.js";
+import { sourceStreams } from "../../../core/src/stream-sync-read/declarations/source-streams.generated.js";
 import { databaseReadFixture } from "./read-fixture.test-utils.js";
 
 const completeStreams = [

@@ -212,6 +212,10 @@
       "types": "./dist/stream-sync-read/index.d.ts",
       "import": "./dist/stream-sync-read/index.js"
     },
+    "./stream-sync-read/source-streams": {
+      "types": "./dist/stream-sync-read/declarations/source-streams.generated.d.ts",
+      "import": "./dist/stream-sync-read/declarations/source-streams.generated.js"
+    },
     "./sync/manager": {
       "types": "./dist/sync/engine/sync-manager.d.ts",
       "import": "./dist/sync/engine/sync-manager.js"
