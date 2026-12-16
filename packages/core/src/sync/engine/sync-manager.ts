@@ -256,8 +256,12 @@ export interface SyncManager {
    */
   subscribeStatus(listener: (status: SyncStatus) => void): () => void;
 
-  /** Download exact owner scopes without advancing the registry cursor. */
-  hydrateScopes(scopes: string[]): Promise<void>;
+  /**
+   * Download exact owner scopes without advancing the registry cursor. Resolves
+   * false when the pass was blocked and looked nothing up: a scope that is
+   * absent locally is then not known to be absent.
+   */
+  hydrateScopes(scopes: string[]): Promise<boolean>;
 
   /**
    * Owner retry: lift the quarantine of uploads that crashed the process, for
@@ -1802,26 +1806,27 @@ export function createSyncManager(
           blocked = { reason: canRun.reason, message: canRun.message };
           downloadDeps.logger.warn(blocked, "Scope hydration blocked");
           statusMayHaveChanged();
-          return;
+          return false;
         }
         const mode = options?.accountStorageMode?.read();
         clearBlockBeforePass(mode);
         statusMayHaveChanged();
         if (options?.accountStorageMode && mode !== undefined) {
           if (mode !== "unswitched") {
-            if (mode === "switched" && options.localSync)
+            if (mode === "switched" && options.localSync) {
               await runLocalCycle(options.localSync);
-            else {
-              blocked = {
-                reason: "account_mode_unknown",
-                message: "Waiting for the account or its stream database",
-              };
-              statusMayHaveChanged();
+              return true;
             }
-            return;
+            blocked = {
+              reason: "account_mode_unknown",
+              message: "Waiting for the account or its stream database",
+            };
+            statusMayHaveChanged();
+            return false;
           }
         }
         await hydrateScopesExclusive(scopes);
+        return true;
       });
     },
 

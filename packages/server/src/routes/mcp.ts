@@ -418,15 +418,21 @@ async function parseFormBody(request: Request): Promise<URLSearchParams> {
  * Every operation fails loudly, including optional reads that callers might
  * otherwise treat as a missing entry or an empty listing.
  */
-function sealedMcpLegacyStorage(): DataStoragePort {
+function sealedMcpLegacyStorage(mode: "switched" | "unknown"): DataStoragePort {
   return new Proxy({} as DataStoragePort, {
     get() {
       return () => {
-        throw new ProtocolError(
-          503,
-          "STREAM_SYNC_LEGACY_STORAGE",
-          "Legacy storage is sealed for a switched account.",
-        );
+        throw mode === "unknown"
+          ? new ProtocolError(
+              503,
+              "ACCOUNT_MODE_UNKNOWN",
+              "The account's storage mode is not known yet. Try again shortly.",
+            )
+          : new ProtocolError(
+              503,
+              "STREAM_SYNC_LEGACY_STORAGE",
+              "Legacy storage is sealed for a switched account.",
+            );
       };
     },
   });
@@ -454,7 +460,7 @@ function buildDataApiDeps(deps: McpRouteDeps): PersonalServerDataApiDeps {
   const switched = mode === "switched";
   const dataStorage =
     mode !== "unswitched"
-      ? sealedMcpLegacyStorage()
+      ? sealedMcpLegacyStorage(mode)
       : (deps.dataStorage ??
         (deps.indexManager && deps.hierarchyOptions
           ? withLegacyProjection(

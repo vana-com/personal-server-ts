@@ -281,6 +281,12 @@ export interface AppDeps {
    * legacy write answers a retryable 503.
    */
   accountModeAuthority?: ModeAuthority;
+  /**
+   * Establish the mode as of now. Awaited before every request that can depend
+   * on it, so each read and tool call is judged by a check made after it came.
+   * Never rejects: a failed check leaves the mode unknown.
+   */
+  refreshAccountMode?: () => Promise<void>;
   getTunnelStatus?: HealthDeps["getTunnelStatus"];
   /**
    * Invoked when the /ui/api registration route confirms the server is
@@ -423,6 +429,12 @@ function streamSyncClosing(): ProtocolError {
   );
 }
 
+/** Paths that serve no account data. Every other path checks the mode. */
+const MODE_FREE_PATHS =
+  /^\/(?:health|\.well-known\/.*|auth\/.*|v1\/account-mode\/.*)$/;
+const LEGACY_WRITE_PATHS =
+  /^\/v1\/(?:data|import|derivatives|owner\/connectors)(?:\/|$)/;
+
 export function createApp(deps: AppDeps): Hono {
   const app = new Hono();
   // One mode for every read and legacy write this server serves, derived
@@ -548,6 +560,25 @@ export function createApp(deps: AppDeps): Hono {
       ? next()
       : cors(c, next),
   );
+
+  const refreshAccountMode = deps.refreshAccountMode;
+  if (refreshAccountMode) {
+    app.use("*", async (c, next) => {
+      // This server only holds a downloaded copy. A write accepted here would
+      // never be uploaded, so an unswitched account must not make it "done".
+      if (
+        LEGACY_WRITE_PATHS.test(c.req.path) &&
+        !["GET", "HEAD"].includes(c.req.method)
+      )
+        throw new ProtocolError(
+          409,
+          "READ_ONLY_SERVER",
+          "This server is read-only. Make the change from the Vana app.",
+        );
+      if (!MODE_FREE_PATHS.test(c.req.path)) await refreshAccountMode();
+      await next();
+    });
+  }
 
   const legacyScopeView = deps.legacyScopeView;
 
@@ -1135,6 +1166,9 @@ export function createApp(deps: AppDeps): Hono {
           await deps.mcpHydrateScopes(scopes);
         },
         observe: async (scope) => {
+          // The local legacy copy is not this account's data in any other mode.
+          if (accountStorageMode.read() !== "unswitched")
+            return { dataVersion: null, ready: false };
           const storage = deps.dataStorage;
           const entry = storage?.findEntry({ scope });
           const ready =

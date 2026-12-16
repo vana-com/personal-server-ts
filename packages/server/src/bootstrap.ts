@@ -99,8 +99,11 @@ function takeoverLimit(name: string, fallback: number): number {
 import type { ServerConfig } from "@opendatalabs/personal-server-ts-core/schemas";
 import { type PersonalServerReadFulfillmentReporter } from "@opendatalabs/personal-server-ts-core/api";
 import {
+  createCutoverReader,
+  createHostedModeAuthority,
   createImportWaker,
   createModeAuthority,
+  type CutoverReadAuthorizer,
   type ImportWaker,
   type ModeAuthority,
   type ModeRecordStore,
@@ -495,6 +498,12 @@ export interface CreateServerOptions {
    * its behalf, as the sandbox holds no key. Absent, enclave reads are refused.
    */
   storageReadAuthorizer?: StorageReadAuthorizer;
+  /**
+   * Enclave profile only: signs this server's read of its owner's switch
+   * receipt. With it the server establishes the account mode itself, at start
+   * and before each read. Absent, the mode stays unknown until a host posts it.
+   */
+  cutoverReadAuthorizer?: CutoverReadAuthorizer;
 }
 
 const DEFAULT_LOCAL_APPROVAL_PORT = 34127;
@@ -680,16 +689,38 @@ async function bootstrapServer(
   // makes it known re-runs that recovery (see `recoverLegacyFiles`). Every
   // consumer still sees one authority.
   let modeHeard: () => Promise<void> = async () => {};
-  const accountModeAuthority: ModeAuthority = {
+  const recoverOnceHeard = () =>
+    modeHeard().catch((err: unknown) => {
+      logger.warn(
+        { err },
+        "legacy file recovery after the mode was heard failed",
+      );
+    });
+  // An always-on server has no signed-in host to feed it: it reads the owner's
+  // switch receipt itself, into the same record.
+  const hostedMode =
+    isEnclave && serverOwner && options?.cutoverReadAuthorizer
+      ? createHostedModeAuthority({
+          authority: rawModeAuthority,
+          owner: serverOwner,
+          readCutover: createCutoverReader({
+            gatewayUrl: config.gateway.url,
+            ownerAddress: serverOwner,
+            chainId: config.gateway.chainId,
+            registryAddress: config.gateway.contracts
+              .dataRegistry as `0x${string}`,
+            authorize: options.cutoverReadAuthorizer,
+            fetch: outboundFetch,
+          }),
+          onAnswer: recoverOnceHeard,
+          onWarning: (message, err) => logger.warn({ err }, message),
+        })
+      : undefined;
+  const accountModeAuthority: ModeAuthority = hostedMode ?? {
     ...rawModeAuthority,
     submitEvidence: async (input) => {
       const decision = await rawModeAuthority.submitEvidence(input);
-      await modeHeard().catch((err: unknown) => {
-        logger.warn(
-          { err },
-          "legacy file recovery after the mode was heard failed",
-        );
-      });
+      await recoverOnceHeard();
       return decision;
     },
   };
@@ -1638,7 +1669,10 @@ async function bootstrapServer(
           );
           identity!.serverId = serverInfo?.id ?? null;
           retirementRegistrationReady = Boolean(serverInfo?.id);
-          if (retirementRegistrationReady) return { ok: true };
+          if (retirementRegistrationReady) {
+            await hostedMode?.refresh();
+            return { ok: true };
+          }
           return {
             ok: false,
             reason: "unregistered",
@@ -1774,6 +1808,20 @@ async function bootstrapServer(
   const ecies = new NodeECIESProvider();
   const resultUpload = options?.jobResultUpload;
   const jobSyncManager = syncManager;
+  /**
+   * Load scopes before a hosted read. A blocked pass on an unswitched account
+   * must not let the read answer "no data", so it is refused. In the other
+   * modes the read's own refusal stands.
+   */
+  const hydrateForRead = async (scopes: string[]): Promise<void> => {
+    if (await jobSyncManager!.hydrateScopes(scopes)) return;
+    if (accountStorageMode.read() === "unswitched")
+      throw new ProtocolError(
+        503,
+        "DATA_LOAD_UNAVAILABLE",
+        "This server could not check for the latest data. Try again.",
+      );
+  };
   const jobWorker =
     isEnclave && serverOwner && serverAccount && resultUpload
       ? (envelope: Parameters<typeof executeJob>[0]) =>
@@ -1789,8 +1837,9 @@ async function bootstrapServer(
             logger,
             accessLogWriter,
             scopeDeletions,
+            accountStorageMode,
             hydrateScope: jobSyncManager
-              ? (scope) => jobSyncManager.hydrateScopes([scope])
+              ? (scope) => hydrateForRead([scope])
               : undefined,
             resultUpload,
           })
@@ -2233,6 +2282,7 @@ async function bootstrapServer(
 
   const app = createApp({
     accountModeAuthority,
+    refreshAccountMode: hostedMode?.refresh,
     legacyWriteSeal,
     pdppAuth,
     // Declaration submission, gated on the control-plane credential the
@@ -2264,10 +2314,7 @@ async function bootstrapServer(
     // second importer: both arrival routes must resolve to one importer over
     // one store, and this one is already late-bound to `pdppImporterImpl`.
     pdppImporter,
-    mcpHydrateScopes:
-      isEnclave && jobSyncManager
-        ? (scopes) => jobSyncManager.hydrateScopes(scopes)
-        : undefined,
+    mcpHydrateScopes: isEnclave && jobSyncManager ? hydrateForRead : undefined,
     logger,
     version: pkg.version,
     startedAt,

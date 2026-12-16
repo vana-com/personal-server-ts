@@ -32,6 +32,34 @@ feeds it the Account's answers. Nothing else keeps a copy of the answer.
 - **The authority is built first.** `createServer` loads the account-mode
   records before it opens any index. The seal is made before boot recovery runs.
 
+## An always-on server
+
+An always-on (enclave-profile) server has no signed-in host to post evidence. It
+asks the Gateway for its owner's switch receipt itself
+(`GET /v1/data/stream-cutover/status`) and puts the answer in the same record.
+
+| The Gateway answers                                                    | Mode         | Asked again                   |
+| ---------------------------------------------------------------------- | ------------ | ----------------------------- |
+| A receipt whose signature, owner, chain, registry and policy check out | switched     | Never: a receipt is permanent |
+| "No receipt", and the owner has no stream rows                         | not switched | Before every read and sync    |
+| "No receipt", but stream rows exist                                    | unknown      | Before every read and sync    |
+| An error, a timeout, or anything that does not check out               | unknown      | Before every read and sync    |
+
+- **A check is never older than the request it serves.** The app checks before
+  it handles a request, and the sync manager checks before it loads files. A
+  request that arrives during a check waits for the next one. All waiting
+  requests share that check.
+- **A saved Off is not enough.** It counts only after a check by this process,
+  and only until the next check. An Off that a host posts only causes a check.
+- **Stream rows never mean "switched".** They only contradict "no receipt":
+  Account turned some internal accounts on before receipts existed.
+- **The server stays read-only.** It downloads and never uploads, so it refuses
+  a legacy write or delete from a client with `409 READ_ONLY_SERVER`.
+- **The host signs.** `CreateServerOptions.cutoverReadAuthorizer` returns the
+  proof for this one GET. The sandbox holds no key: the node agent
+  (`enclave/src/agent/cutover-read.ts`) builds and signs the request for the
+  owner it placed. Without the option the mode stays unknown, as before.
+
 ## Answers
 
 | Account                  | Legacy write                                              | Client `DELETE` route      | Pure removal |
