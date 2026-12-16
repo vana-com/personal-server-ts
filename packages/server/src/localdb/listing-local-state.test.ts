@@ -20,7 +20,7 @@ import { referenceListScopes } from "./listing-reference.test-utils.js";
 const mocked = vi.hoisted(() => ({ apply: vi.fn(async () => []) }));
 // The reference listing applies before it reads; with this no-op it sees the
 // local state as it is, which is what the bounded listing reads too.
-vi.mock("../../../core/src/localdb/apply.js", () => ({
+vi.mock("../../../core/src/localdb/device-apply.js", () => ({
   applyConnection: mocked.apply,
 }));
 

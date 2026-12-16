@@ -25,7 +25,7 @@ import { openLocalDb } from "../../../core/src/localdb/open.js";
 import { connectionQueue } from "../../../core/src/localdb/queue.js";
 import { MIGRATIONS } from "../../../core/src/localdb/schema.js";
 import { withOrigin } from "../../../core/src/localdb/merge.js";
-import { applyConnection } from "../../../core/src/localdb/apply.js";
+import { applyConnection } from "../../../core/src/localdb/device-apply.js";
 import { publishLog } from "../../../core/src/localdb/log-publish.js";
 import { purgeConnection } from "../../../core/src/localdb/purge.js";
 import { createRunEndStore } from "../../../core/src/localdb/run-end.js";

@@ -20,7 +20,7 @@ import {
   deriveKeyCheck,
 } from "@opendatalabs/personal-server-ts-stream-sync";
 import { handleOwnerConnectorDelete } from "../../../core/src/api/owner-connector-delete.js";
-import { applyConnection } from "../../../core/src/localdb/apply.js";
+import { applyConnection } from "../../../core/src/localdb/device-apply.js";
 import { bootstrapConnections } from "../../../core/src/localdb/bootstrap.js";
 import {
   ConnectionLifetimeChanged,
@@ -28,7 +28,7 @@ import {
   createConnectionDeleter,
 } from "../../../core/src/localdb/delete.js";
 import { retireLegacyOf } from "../../../core/src/localdb/legacy-delete.js";
-import { createLocalResolver } from "../../../core/src/localdb/resolve.js";
+import { createLocalResolver } from "../../../core/src/localdb/device-resolve.js";
 import { createRecordQuery } from "../../../core/src/localdb/query.js";
 import {
   AmbiguousRegistryReplyError,

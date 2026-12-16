@@ -14,13 +14,9 @@ import {
   RegistryUnavailableBeforeWriteError,
   type StreamSyncFiles,
 } from "../stream-sync/ports.js";
-import {
-  ensureRegisteredRead,
-  registeredReadPosition,
-} from "./registered-read.js";
-import { applyConnection } from "./apply.js";
+import { registeredReadPosition } from "./registered-read.js";
 import { nextApplied } from "./apply-progress.js";
-import type { LocalReadDeps, LocalSyncDeps } from "./deps.js";
+import type { LocalReadDeps } from "./deps.js";
 import { readerOf } from "./driver.js";
 import { pinAliasStreams } from "./alias-view.js";
 import { projectAlias } from "./alias-projection.js";
@@ -306,22 +302,6 @@ export interface ResolverFreshness {
     streams: readonly string[],
     signal?: AbortSignal,
   ) => Promise<boolean>;
-}
-
-/** A device's resolver: a read applies the log, and a paid read may publish. */
-export function createLocalResolver(
-  deps: LocalSyncDeps,
-  parts: LocalResolverParts,
-): LocalResolver {
-  return createResolverWith(
-    {
-      apply: (connectionId) => applyConnection(deps, connectionId),
-      ensureRegistered: (connectionId, streams, signal) =>
-        ensureRegisteredRead(deps, connectionId, streams, signal),
-    },
-    deps,
-    parts,
-  );
 }
 
 export function createResolverWith(

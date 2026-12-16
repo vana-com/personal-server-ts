@@ -75,7 +75,7 @@ import { openSpool, SpooledObjectGoneError, type Spool } from "./log-spool.js";
 import { resolveBodies } from "./log-bodies.js";
 import { announceApplied } from "./apply-progress.js";
 import { cursorApplied } from "./cursor.js";
-import type { LocalReadDeps, LocalSyncDeps } from "./deps.js";
+import type { LocalReadDeps } from "./deps.js";
 import { DeleteEpochChanged } from "./delete-epoch.js";
 import type { SqlStatement } from "./driver.js";
 import {
@@ -104,7 +104,7 @@ import {
   writeLogState,
   type LogState,
 } from "./log-state.js";
-import { deviceRecovery, type LogRecovery } from "./log-recovery.js";
+import type { LogRecovery } from "./log-recovery.js";
 import { UpdateRequiredError } from "./update-required.js";
 import {
   failedRowStatement,
@@ -184,16 +184,6 @@ export interface LogApplyContext {
    */
   readonly read?: Awaited<ReturnType<LocalReadDeps["registry"]["read"]>>;
   readonly controlRead?: Awaited<ReturnType<LocalReadDeps["registry"]["read"]>>;
-}
-
-/** `applyLogWith` for a device, which puts back history the log lost. */
-export function applyLog(
-  deps: LocalSyncDeps,
-  connectionId: string,
-  context: LogApplyContext,
-  evidence?: ConnectionEvidence,
-): Promise<ValidatedOutcome<{ readonly applied: number }>> {
-  return applyLogWith(deviceRecovery, deps, connectionId, context, evidence);
 }
 
 /**

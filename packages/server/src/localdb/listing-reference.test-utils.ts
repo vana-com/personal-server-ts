@@ -2,10 +2,10 @@ import type { LocalSyncDeps } from "../../../core/src/localdb/deps.js";
 import type { ListedScope } from "../../../core/src/localdb/listing.js";
 import { seenStamp } from "../../../core/src/localdb/merge.js";
 import { createRecordQuery } from "../../../core/src/localdb/query.js";
-import {
-  createLocalResolver,
-  type AliasScopes,
-  type AliasTargets,
+import { createLocalResolver } from "../../../core/src/localdb/device-resolve.js";
+import type {
+  AliasScopes,
+  AliasTargets,
 } from "../../../core/src/localdb/resolve.js";
 import { logicalStreamScopeParts } from "../../../core/src/stream-sync-read/routing.js";
 

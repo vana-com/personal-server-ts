@@ -1,7 +1,7 @@
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
-import { createLocalResolver } from "../../../core/src/localdb/resolve.js";
+import { createLocalResolver } from "../../../core/src/localdb/device-resolve.js";
 import { describe, expect, it } from "vitest";
 
 /**
@@ -41,6 +41,7 @@ function diagnosticsOf(source: string): string[] {
 const QUERY = "../../../core/src/localdb/query.js";
 const DEPS = "../../../core/src/localdb/deps.js";
 const RESOLVE = "../../../core/src/localdb/resolve.js";
+const DEVICE_RESOLVE = "../../../core/src/localdb/device-resolve.js";
 const FOUR = `
   listRecords: null as never,
   getRecord: null as never,
@@ -64,7 +65,7 @@ describe("the exported RecordQuery contract", () => {
       diagnosticsOf(
         `import type { RecordQuery, AliasRecordQuery } from "${QUERY}";
          import type { LocalSyncDeps } from "${DEPS}";
-         import { createLocalResolver } from "${RESOLVE}";
+         import { createLocalResolver } from "${DEVICE_RESOLVE}";
          declare const deps: LocalSyncDeps;
          declare const query: RecordQuery;
          declare const aliasQuery: AliasRecordQuery;
@@ -78,7 +79,7 @@ describe("the exported RecordQuery contract", () => {
     const messages = diagnosticsOf(
       `import type { RecordQuery } from "${QUERY}";
        import type { LocalSyncDeps } from "${DEPS}";
-       import { createLocalResolver } from "${RESOLVE}";
+       import { createLocalResolver } from "${DEVICE_RESOLVE}";
        declare const deps: LocalSyncDeps;
        declare const query: RecordQuery;
        export const wrong = createLocalResolver(deps, { query, aliasQuery: query });`,
@@ -95,7 +96,7 @@ describe("the exported RecordQuery contract", () => {
         `import type { RecordQuery, AliasRecordQuery } from "${QUERY}";
          import type { StreamSyncFiles } from "../../../core/src/stream-sync/ports.js";
          import type { LocalSyncDeps } from "${DEPS}";
-         import { createLocalResolver } from "${RESOLVE}";
+         import { createLocalResolver } from "${DEVICE_RESOLVE}";
          declare const deps: LocalSyncDeps;
          declare const query: RecordQuery;
          declare const aliasQuery: AliasRecordQuery;
@@ -120,7 +121,7 @@ describe("the exported RecordQuery contract", () => {
       diagnosticsOf(
         `import type { AliasRecordQuery } from "${QUERY}";
          import type { LocalSyncDeps } from "${DEPS}";
-         import { createLocalResolver } from "${RESOLVE}";
+         import { createLocalResolver } from "${DEVICE_RESOLVE}";
          declare const deps: LocalSyncDeps;
          declare const query: AliasRecordQuery;
          export const main = createLocalResolver(deps, {

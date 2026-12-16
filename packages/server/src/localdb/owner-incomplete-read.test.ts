@@ -1,7 +1,7 @@
 import { afterEach, expect, it } from "vitest";
 import { createLocalListing } from "../../../core/src/localdb/listing.js";
 import { createRecordQuery } from "../../../core/src/localdb/query.js";
-import { createLocalResolver } from "../../../core/src/localdb/resolve.js";
+import { createLocalResolver } from "../../../core/src/localdb/device-resolve.js";
 import {
   world,
   closeWorldDrivers,
