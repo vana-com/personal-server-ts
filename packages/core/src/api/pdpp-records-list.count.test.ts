@@ -238,3 +238,46 @@ describe("owner sync token after a whole-store restore (RS-20b)", () => {
     ).rejects.toMatchObject({ code: "invalid_cursor", status: 400 });
   });
 });
+
+describe("owner page cursor across a changed instance set", () => {
+  // Without record history the list reads by key, and a cursor over one
+  // instance carries no instance set of its own: only the page binding stops
+  // it being read against another set, which would skip rows.
+  async function firstCursor(instances: string[]): Promise<string> {
+    const page = await list(
+      ports(seeded({ a: 3, b: 3 }, {}), instances),
+      "limit=2",
+      undefined,
+    );
+    if (page.next_cursor === undefined) throw new Error("no page cursor");
+    return page.next_cursor;
+  }
+  const replay = (instances: string[], cursor: string) =>
+    list(
+      ports(seeded({ a: 3, b: 3 }, {}), instances),
+      `limit=2&cursor=${encodeURIComponent(cursor)}`,
+      undefined,
+    );
+
+  it("refuses a cursor from two instances replayed over one", async () => {
+    const cursor = await firstCursor(["a", "b"]);
+    await expect(replay(["a"], cursor)).rejects.toMatchObject({
+      code: "invalid_cursor",
+      status: 400,
+    });
+  });
+
+  it("refuses a cursor from one instance replayed over another", async () => {
+    const cursor = await firstCursor(["a"]);
+    await expect(replay(["b"], cursor)).rejects.toMatchObject({
+      code: "invalid_cursor",
+      status: 400,
+    });
+  });
+
+  it("still serves the next page over the same instances", async () => {
+    const cursor = await firstCursor(["a", "b"]);
+    const page = await replay(["a", "b"], cursor);
+    expect(page.data).toHaveLength(2);
+  });
+});

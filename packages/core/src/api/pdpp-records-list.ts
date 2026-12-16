@@ -594,13 +594,14 @@ export async function listPdppRecords(
   const binding = [
     PDPP_VERSION,
     owner
-      ? // The owner's current instance set is deliberately not bound: it is
-        // volatile across a whole-store restore (an instance added after the
-        // copy is gone after it), and binding it made a pre-restore sync
-        // token fail here with 400 `invalid_cursor` instead of reaching the
-        // inner signature, which binds targets/generations and refuses a
-        // horizon the restored store never held with 410 `cursor_expired`
-        // (RS-20b). Subject and source still bind the token to its owner.
+      ? // A sync token does not bind the owner's instance set: the set can
+        // change across a whole-store restore, and binding it made a
+        // pre-restore sync token fail here with 400 `invalid_cursor` instead
+        // of reaching the inner signature, which binds targets/generations
+        // and refuses a horizon the restored store never held with 410
+        // `cursor_expired` (RS-20b). A page cursor binds it (pageBinding):
+        // the keyset fallback's single-instance cursor carries no set of
+        // its own, so a replay under another set would skip rows.
         ["owner", context.subjectId ?? null, context.sourceId ?? null]
       : ["grant", context.grant?.grant_id ?? null],
     stream,
@@ -617,7 +618,11 @@ export async function listPdppRecords(
       ? [["filter", rangeFilterBinding(requested.rangeFilters)]]
       : []),
   ];
-  const pageBinding = [...binding, requested.changesSince ?? null];
+  const pageBinding = [
+    ...binding,
+    requested.changesSince ?? null,
+    ...(owner ? [[...new Set(instanceIds)].sort()] : []),
+  ];
   const query = {
     ...requested,
     // `beginning` is not a token: it is bound only when used (spec-core §4).
