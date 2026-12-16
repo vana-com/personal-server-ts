@@ -191,7 +191,7 @@ export interface HostedStreamReaderOptions {
    */
   readonly maxTotalBytes?: number;
   /** How many sources load at once. Default 2. */
-  readonly loadConcurrency?: number;
+  readonly maxConcurrentLoads?: number;
   /** How long one read waits for the Gateway and for loads. Default 20 s. */
   readonly waitMs?: number;
   readonly streamScopeDeclarations?: readonly SourceStreamDeclaration[];
@@ -246,7 +246,7 @@ export interface HostedStreamReader {
 }
 
 const DEFAULT_MAX_SOURCE_BYTES = 25 * 1024 * 1024;
-const DEFAULT_LOAD_CONCURRENCY = 2;
+const DEFAULT_CONCURRENT_LOADS = 2;
 const DEFAULT_WAIT_MS = 20_000;
 const ATTEMPTS = 3;
 
@@ -703,7 +703,7 @@ export async function createHostedStreamReader(
 
   let freeSlots = Math.max(
     1,
-    options.loadConcurrency ?? DEFAULT_LOAD_CONCURRENCY,
+    options.maxConcurrentLoads ?? DEFAULT_CONCURRENT_LOADS,
   );
   const slotWaiters: (() => void)[] = [];
   /** A turn to load. Who has one waits for the Gateway and storage alone. */

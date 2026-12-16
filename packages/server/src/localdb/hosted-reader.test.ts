@@ -1278,26 +1278,31 @@ describe("hosted reader: what it holds at once", () => {
     [undefined, 2],
     [1, 1],
     [3, 3],
-  ])("loads few sources at a time (%s: %s)", async (loadConcurrency, most) => {
-    const { w } = await six();
-    const live = new Map<string, number>();
-    let peak = 0;
-    const { reader } = await hosted(w, {
-      ...(loadConcurrency && { loadConcurrency }),
-      onGet: async (key) => {
-        const name = connectorOf(key);
-        live.set(name, (live.get(name) ?? 0) + 1);
-        peak = Math.max(peak, live.size);
-        await soon(10);
-        if (live.get(name) === 1) live.delete(name);
-        else live.set(name, live.get(name)! - 1);
-        return undefined;
-      },
-    });
-    const states = await reader.forGrant(grant(...names)).sources();
-    expect(states.map(({ state }) => state)).toEqual(names.map(() => "ready"));
-    expect(peak).toBe(most);
-  });
+  ])(
+    "loads few sources at a time (%s: %s)",
+    async (maxConcurrentLoads, most) => {
+      const { w } = await six();
+      const live = new Map<string, number>();
+      let peak = 0;
+      const { reader } = await hosted(w, {
+        ...(maxConcurrentLoads && { maxConcurrentLoads }),
+        onGet: async (key) => {
+          const name = connectorOf(key);
+          live.set(name, (live.get(name) ?? 0) + 1);
+          peak = Math.max(peak, live.size);
+          await soon(10);
+          if (live.get(name) === 1) live.delete(name);
+          else live.set(name, live.get(name)! - 1);
+          return undefined;
+        },
+      });
+      const states = await reader.forGrant(grant(...names)).sources();
+      expect(states.map(({ state }) => state)).toEqual(
+        names.map(() => "ready"),
+      );
+      expect(peak).toBe(most);
+    },
+  );
 
   it("removes the source read longest ago to make room", async () => {
     const { w } = await six();
