@@ -41,6 +41,21 @@ describe("the places of a limited search", () => {
     ]);
   });
 
+  it("count a scope once when a later pattern loads it again", async () => {
+    const states: Record<string, ScopeLoad[]> = {
+      "b.x": [deleted("b.x")],
+      "a.*": [loaded("a.x"), loaded("a.y")],
+    };
+    const load = vi.fn(async (scopes: string[]) =>
+      scopes.flatMap((scope) => states[scope] ?? [loaded(scope)]),
+    );
+    expect(await loadPlaces(["a.x", "b.x", "a.*"], 2, load)).toEqual([
+      loaded("a.x"),
+      deleted("b.x"),
+      loaded("a.y"),
+    ]);
+  });
+
   it("are filled by loading no more than they need", async () => {
     const states: Record<string, ScopeLoad> = {
       "a.x": deleted("a.x"),

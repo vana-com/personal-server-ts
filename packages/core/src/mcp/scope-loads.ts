@@ -180,6 +180,12 @@ export function withScopeLoads(
         // A scope without data answers so itself when it is read by name.
         else if (load.state === "loaded" || !isScopePattern(load.scope))
           scopes.push(load.scope);
+      // A scope is left out only for one that took its place. Left out with a
+      // place free, it was loaded for other grants: an empty answer would read
+      // as "no data", so it is missing and can be tried again.
+      const placed = taken.filter(({ state }) => state === "loaded").length;
+      if (placed < maxScopes)
+        missing.push(...skipped.splice(0).map(unansweredScope));
       // Covered by the failed load of a wider pattern, or by no load at all.
       for (const scope of asked) {
         const load = named.has(scope) ? undefined : find(scope);

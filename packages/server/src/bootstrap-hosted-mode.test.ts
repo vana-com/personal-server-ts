@@ -1546,6 +1546,28 @@ describe("an answer whose grant changes while it is made", () => {
     expect(answer.text).not.toContain("spotify-secret");
     expect(report.mock.calls.map(([{ scope }]) => scope)).toEqual([OLD]);
   });
+
+  it("gives a limited search's places to the scopes granted now", async () => {
+    await putFile(OLD, "old-secret");
+    await putFile(UNDER_DRK, "spotify-secret");
+    const granted = [OLD, UNDER_DRK];
+    const hosted = await boot({}, granted);
+    // Narrowed after the stored grant chose OLD, before the answer is made.
+    remote.onBlobRead = () => {
+      remote.onBlobRead = () => {};
+      granted.splice(0, 1);
+    };
+    const answer = await hosted.tool(
+      "search_personal_context",
+      { query: "secret", maxScopes: 1 },
+      [OLD, UNDER_DRK],
+    );
+    expect(granted).toEqual([UNDER_DRK]);
+    expect(answer.isError).toBe(false);
+    expect(answer.body.searchedScopes).toEqual([UNDER_DRK]);
+    expect(answer.text).toContain("spotify-secret");
+    expect(answer.text).not.toContain("old-secret");
+  });
 });
 
 describe("an old file whose reader loses access while it is read", () => {

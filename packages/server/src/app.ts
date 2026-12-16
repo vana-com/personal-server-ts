@@ -1280,28 +1280,37 @@ export function createApp(deps: AppDeps): Hono {
           const reads = onDemand?.forRequest();
           // `initialize` and `tools/list` need no data and must not fail.
           const message: unknown = await request.clone().json();
-          const scopes = isMcpHandshake(message)
-            ? []
-            : requestedDataScopes(connection, message);
+          const scopesFor = (granted: typeof connection) =>
+            isMcpHandshake(message)
+              ? []
+              : requestedDataScopes(granted, message);
           const asked = {
             limit: searchScopeLimit(message),
             signal: request.signal,
           };
-          let loads =
-            scopes.length > 0
-              ? await loadScopes(scopes, {
-                  ...asked,
-                  checkWithinMs: reads && reads.deadlineAt - Date.now(),
-                })
-              : [];
-          // Another request may have learned of the switch during the load:
-          // then what the files say, also that there is none, is old.
-          if (loadsStreams(loads) || accountStorageMode.read() === "switched")
-            loads = reads
-              ? await reads.load(scopes, asked)
-              : scopes.map((scope) =>
+          const loadFor = async (some: string[]) => {
+            const files =
+              some.length > 0
+                ? await loadScopes(some, {
+                    ...asked,
+                    checkWithinMs: reads && reads.deadlineAt - Date.now(),
+                  })
+                : [];
+            // Another request may have learned of the switch during the load:
+            // then what the files say, also that there is none, is old.
+            if (
+              !loadsStreams(files) &&
+              accountStorageMode.read() !== "switched"
+            )
+              return files;
+            return reads
+              ? reads.load(some, asked)
+              : some.map((scope) =>
                   failedLoad(scope, "stream_sync_unavailable"),
                 );
+          };
+          const scopes = scopesFor(connection);
+          const loads = await loadFor(scopes);
           return executeMcpConnectionRequest(
             request,
             connection,
@@ -1312,7 +1321,14 @@ export function createApp(deps: AppDeps): Hono {
                 }
               : mcpRouteDeps,
             loads,
-            (again) => again.load(scopes, asked),
+            // Made again, or for fewer grants: the places of a limited search
+            // go to the scopes granted now.
+            async (granted, again, afresh) => {
+              const now = scopesFor(granted);
+              const same = now.join("\n") === scopes.join("\n");
+              if (same && !(afresh && again)) return loads;
+              return again ? again.load(now, asked) : loadFor(now);
+            },
           );
         },
       }),

@@ -567,15 +567,21 @@ function buildWriteClient(
 /**
  * Shared engine for ordinary MCP connections and authenticated TEE dispatch.
  * `loads` is what an always-on server just loaded for this request: a scope
- * that could not be loaded is named, and nothing can be written. `reload`
- * loads them again, for an answer whose sources changed while it was made.
+ * that could not be loaded is named, and nothing can be written. `loadsFor`
+ * gives the loads of an answer made for `granted`, which may be fewer than the
+ * stored grants `loads` was chosen by, or of one made `afresh`, through the
+ * stream reads of that answer.
  */
 export function executeMcpConnectionRequest(
   request: Request,
   connection: McpConnectionRecord,
   deps: McpRouteDeps,
   loads?: readonly ScopeLoad[],
-  reload?: (reads: OnDemandStreamReads) => Promise<readonly ScopeLoad[]>,
+  loadsFor?: (
+    granted: McpConnectionRecord,
+    reads: OnDemandStreamReads | undefined,
+    afresh: boolean,
+  ) => Promise<readonly ScopeLoad[]>,
 ): Promise<Response> {
   const granteeAccount = loadMcpGranteeAccount({
     address: connection.granteeAddress,
@@ -583,11 +589,12 @@ export function executeMcpConnectionRequest(
     encryptedPrivateKey: connection.encryptedGranteePrivateKey,
   });
   const dataApiDeps = buildDataApiDeps(deps, loads);
+  let chosen = { loads, dataApiDeps };
   const readClientOver = (over: Partial<PersonalServerDataApiDeps> = {}) =>
     createMcpDataReadClient({
       serverOrigin: resolveOrigin(deps.serverOrigin),
       granteeAccount,
-      dataApiDeps: { ...dataApiDeps, ...over },
+      dataApiDeps: { ...chosen.dataApiDeps, ...over },
     });
   // Only a switched account reads streams; see `buildDataApiDeps`.
   const { streamSyncRead } = dataApiDeps;
@@ -606,9 +613,12 @@ export function executeMcpConnectionRequest(
         ? lookUpLiveMcpGrants(connection, deps.gateway)
         : liveMcpGrants(connection, deps.gateway),
     hosted: loads && {
-      async openAnswer(afresh) {
-        const { take, ...records } = holdReadRecords(dataApiDeps);
+      async openAnswer(granted, afresh) {
         const reads = loaded?.forAnswer({ afresh });
+        const now = loadsFor ? await loadsFor(granted, reads, afresh) : loads;
+        if (now !== chosen.loads)
+          chosen = { loads: now, dataApiDeps: buildDataApiDeps(deps, now) };
+        const { take, ...records } = holdReadRecords(chosen.dataApiDeps);
         return {
           readClient: withScopeLoads(
             readClientOver({
@@ -618,7 +628,7 @@ export function executeMcpConnectionRequest(
                   streamSyncRead: { ...streamSyncRead, onDemand: reads },
                 }),
             }),
-            afresh && reads && reload ? await reload(reads) : loads,
+            now,
             reads &&
               ((scope) => reads.load([scope], { signal: request.signal })),
           ),

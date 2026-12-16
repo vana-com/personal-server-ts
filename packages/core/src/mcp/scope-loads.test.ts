@@ -84,6 +84,31 @@ describe("withScopeLoads", () => {
     for (const scope of ["chatgpt.*", "github.*"])
       await expect(client.getScopeMetadata(scope)).resolves.toBeTruthy();
   });
+
+  it("does not leave a scope out of a search while it has a place free", () => {
+    // Loaded for a grant that held CHATS, asked for one that no longer does.
+    const client = withScopeLoads(localCopy(), [
+      { scope: CHATS, state: "loaded" },
+      {
+        scope: PROFILE,
+        state: "failed",
+        reason: "over_limit",
+        retryable: false,
+      },
+    ]);
+    const chosen = client.loadedForSearch!([PROFILE], 1);
+    expect(chosen.scopes).toEqual([]);
+    expect(chosen.skipped).toEqual([]);
+    expect(chosen.unavailable).toEqual([
+      expect.objectContaining({ scope: PROFILE, retryable: true }),
+    ]);
+    // With its place taken, it was left out for the limit.
+    expect(client.loadedForSearch!([CHATS, PROFILE], 1)).toMatchObject({
+      scopes: [CHATS],
+      skipped: [PROFILE],
+      unavailable: [],
+    });
+  });
 });
 
 describe("a search of at most one scope under a wildcard", () => {

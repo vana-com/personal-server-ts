@@ -75,9 +75,14 @@ export interface HandleMcpRequestOptions {
   hosted?: {
     /**
      * Called each time an answer is made; its reads replace `readClient`.
+     * `connection` holds the grants it is made for, as checked just now: what
+     * was loaded for the stored grants may be the wrong scopes for these.
      * `afresh`: what the last one was made from may be old.
      */
-    openAnswer(afresh: boolean): HostedAnswer | Promise<HostedAnswer>;
+    openAnswer(
+      connection: McpConnectionRecord,
+      afresh: boolean,
+    ): HostedAnswer | Promise<HostedAnswer>;
   };
   /** Host option; see `McpToolContext.scopeRequestGuidance`. Default off. */
   scopeRequestGuidance?: McpToolContext["scopeRequestGuidance"];
@@ -640,6 +645,7 @@ export function createMcpServerForConnection(
     let giveOutdated: (() => Promise<T>) | undefined;
     for (let attempt = 1; ; attempt += 1) {
       const { hosted } = options;
+      const madeFor = callCtx;
       const opened: { answer?: HostedAnswer } = {};
       const assertCurrent = () => {
         try {
@@ -650,8 +656,11 @@ export function createMcpServerForConnection(
       };
       const made = await withToolTimeout(
         (async () => {
-          const answer = (opened.answer = await hosted.openAnswer(attempt > 1));
-          return make({ ...callCtx, readClient: answer.readClient });
+          const answer = (opened.answer = await hosted.openAnswer(
+            madeFor.connection,
+            attempt > 1,
+          ));
+          return make({ ...madeFor, readClient: answer.readClient });
         })(),
         name,
         Math.max(1, endsAt - Date.now()),
