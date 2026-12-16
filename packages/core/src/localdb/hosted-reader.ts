@@ -4,22 +4,25 @@ import {
   controlHashes,
   controlScope,
   deriveKeyCheck,
+  isBodyPieceBlobName,
   isLogStream,
   logScope,
   parseScope,
   segmentBlobName,
   snapshotPartBlobName,
   type ControlRead,
+  type SegmentRef,
 } from "@opendatalabs/personal-server-ts-stream-sync";
 import { ProtocolError } from "../errors/catalog.js";
 import type { StreamCryptoPort } from "../stream-sync/crypto-port.js";
 import { keccakOf } from "../stream-sync/crypto-port.js";
 import {
+  BlobOverLimitError,
   RegistryOverloadError,
   RegistryReadRefusedError,
   RegistryRefusedError,
   RegistryUnavailableError,
-  type StreamSyncBlobReader,
+  type BoundedStreamSyncBlobReader,
   type StreamSyncFiles,
   type StreamSyncKeyReader,
   type StreamSyncRegistryReader,
@@ -77,12 +80,18 @@ export interface HostedSourceId {
 }
 
 /**
- * How far a source was read. A host keeps it outside the sandbox and passes it
- * back as a floor, so a fresh sandbox refuses a Gateway that shows less.
+ * How far a source was read. A host that keeps it outside the sandbox gives it
+ * to the next reader (`knownPositions`), which then refuses a Gateway that
+ * shows less.
  */
 export interface HostedSourcePosition extends HostedSourceId {
   readonly controlVersion: number;
   readonly logPosition: number;
+  /**
+   * The hash of the segment at `logPosition`, which this reader checked. Absent
+   * when no segment is there: an empty log, a deleted source.
+   */
+  readonly logHash?: string;
 }
 
 export type HostedFailureReason =
@@ -101,7 +110,10 @@ export type HostedFailureReason =
   | "key_mismatch"
   /** The Gateway shows less than the caller's floor. */
   | "behind_floor"
-  /** The Gateway no longer shows a delete or a log that this reader saw. */
+  /**
+   * The Gateway shows an older control row or log than this reader has seen, or
+   * another history. Reads work again once it shows the same or a later one.
+   */
   | "rolled_back"
   /** The Gateway shows streams of the source and not its control row. */
   | "no_control"
@@ -176,24 +188,35 @@ export interface HostedStreamReaderOptions {
   readonly owner: `0x${string}`;
   readonly network: string;
   readonly registry: StreamSyncRegistryReader;
-  readonly blobs: StreamSyncBlobReader;
+  /** `createStorageStreamSyncBlobs` makes one from a bounded storage adapter. */
+  readonly blobs: BoundedStreamSyncBlobReader;
   /** Ports of the one key root the owner delivered. No other key is tried. */
   readonly keys: StreamSyncKeyReader;
   readonly streamCrypto?: StreamCryptoPort;
   readonly logger: LocalReadDeps["logger"];
   readonly now?: () => number;
-  /** The most one source may take in storage. Default 25 MiB. */
+  /** The most one source may take in storage, encrypted. Default 25 MiB. */
   readonly maxSourceBytes?: number;
   /**
    * The most all loaded sources may take in storage together; the database
-   * takes more. Default twice `maxSourceBytes`. To make room, the source read longest ago is removed;
-   * one that a read, a stream or a body uses is not.
+   * takes more. Default twice `maxSourceBytes`. To make room, the source read
+   * longest ago is removed; one that a read, a stream or a body uses is not.
    */
   readonly maxTotalBytes?: number;
   /** How many sources load at once. Default 2. */
   readonly maxConcurrentLoads?: number;
   /** How long one read waits for the Gateway and for loads. Default 20 s. */
   readonly waitMs?: number;
+  /**
+   * What earlier readers of this owner reported to `onPosition`. Every read is
+   * held to them, as if this reader had read that far itself.
+   */
+  readonly knownPositions?: readonly HostedSourcePosition[];
+  /**
+   * Called when a source was read further than before: at once when its newest
+   * segment is checked, also if the rest then does not load, and on a delete.
+   */
+  readonly onPosition?: (position: HostedSourcePosition) => void;
   readonly streamScopeDeclarations?: readonly SourceStreamDeclaration[];
   readonly aliasScopes?: AliasScopes;
   readonly aliasTargets?: AliasTargets;
@@ -203,7 +226,10 @@ export interface HostedStreamReaderOptions {
 export interface HostedGrant {
   /** The connectors this read may see. Nothing of another one is fetched. */
   readonly connectors: readonly string[];
-  /** The least each source must be at; see `HostedSourcePosition`. */
+  /**
+   * The least each source must be at for this grant. Only the numbers are
+   * compared; `knownPositions` holds every grant, and to the same history.
+   */
   readonly floors?: readonly HostedSourcePosition[];
   /** Overrides the reader's `waitMs`. */
   readonly waitMs?: number;
@@ -262,7 +288,27 @@ interface Answer {
   readonly changes: number;
 }
 
-/** An owner listing, its rows by source, and its order among this reader's. */
+/**
+ * What the Gateway has shown of one source, in any listing or read. It outlives
+ * the rows, and nothing older is served.
+ */
+interface Seen {
+  /** `hash` is absent for a row of another key, and for a host's position. */
+  control?: { readonly version: number; hash?: string };
+  /** The furthest log position shown in the lifetime of `control`. */
+  log: number;
+  /** The furthest segment that was checked: its hash vouches for all before. */
+  head?: { readonly position: number; readonly hash: string };
+  /**
+   * The Gateway showed another history. Until it shows this one again, how long
+   * a log is listed says nothing about it.
+   */
+  forked?: boolean;
+  /** When one of these last rose. Only a later listing can show a rollback. */
+  at: number;
+}
+
+/** An owner listing, its rows by source, and when it was asked for. */
 interface Listing {
   readonly order: number;
   readonly rows: ReadonlyMap<string, OwnerRows>;
@@ -283,15 +329,17 @@ interface Source extends HostedSourceId {
   /** Rows of a dropped copy may be left: the removal failed, or runs now. */
   stale: boolean;
   control?: Found;
-  /** The log position of the last copy that was ready in this lifetime. */
-  logPosition: number;
-  /** What this copy takes in storage, as `maxTotalBytes` counts it. */
+  /** The room this copy has of `maxTotalBytes`. */
   bytes: number;
   /**
-   * The objects of this copy that no segment lists with a size, by key. Large
-   * bodies are such objects, and the log can name one many times.
+   * The objects of this copy by key, each once: the encrypted bytes of one that
+   * was fetched, and until then the clear length that the log lists.
    */
-  readonly unlisted: Map<string, number>;
+  readonly objects: Map<string, number>;
+  /** The sum of `objects`. */
+  size: number;
+  /** What downloads under way took beyond what `objects` counts for them. */
+  arriving: number;
   /** The streams and bodies being read from this copy. */
   readonly open: Set<OpenRead>;
   /** When it was last read, in an order of this reader's reads. */
@@ -331,8 +379,11 @@ class NoRoom extends Error {
   }
 }
 
-/** A load waited for room, and every call that wanted the source has ended. */
+/** A load has not begun, and every call that wanted the source has ended. */
 class NobodyWaits extends Error {}
+
+/** The log is of another history than the one this reader checked. */
+class AnotherHistory extends Error {}
 
 // A device puts back history the log lost. This host has no history of its
 // own: it drops the copy and reads the log the Gateway shows.
@@ -509,6 +560,27 @@ export async function createHostedStreamReader(
   }
 
   const { registry, blobs, keys } = options;
+  let clock = 0;
+  const seen = new Map<string, Seen>();
+  for (const known of options.knownPositions ?? []) {
+    const id = controlScope(known.connector, known.namespace);
+    const held = seen.get(id);
+    const ahead =
+      known.controlVersion - (held?.control?.version ?? 0) ||
+      known.logPosition - (held?.log ?? -1);
+    if (ahead <= 0) continue;
+    seen.set(id, {
+      control: { version: known.controlVersion },
+      log: known.logPosition,
+      ...(known.logHash && {
+        head: {
+          position: known.logPosition,
+          hash: known.logHash.toLowerCase(),
+        },
+      }),
+      at: 0,
+    });
+  }
   let operation = 0;
   // Only the read methods are carried, whatever object the host passed.
   const deps: LocalReadDeps = {
@@ -524,7 +596,8 @@ export async function createHostedStreamReader(
     },
     blobs: {
       governor: blobs.governor,
-      get: (key, signal) => blobs.get(key, signal),
+      // `loadPorts` gives each load its own, which counts what it fetches.
+      get: () => Promise.reject(new Error("only a load fetches objects")),
     },
     keys: {
       namespaceHmac: (message) => keys.namespaceHmac(message),
@@ -558,9 +631,10 @@ export async function createHostedStreamReader(
         copy: 0,
         held: false,
         stale: false,
-        logPosition: 0,
         bytes: 0,
-        unlisted: new Map(),
+        objects: new Map(),
+        size: 0,
+        arriving: 0,
         open: new Set(),
         used: 0,
       };
@@ -569,9 +643,151 @@ export async function createHostedStreamReader(
     return source;
   }
 
-  let listings = 0;
+  const found = (rows: OwnerRows, scope: string): Found | undefined => {
+    const read = rows.find((row) => row.scope === scope)?.read;
+    return read?.found ? read : undefined;
+  };
+
+  /** Remember what the Gateway showed of one source, if it is news. */
+  function see(
+    id: string,
+    control: Found | undefined,
+    log: Found | undefined,
+  ): void {
+    let known = seen.get(id);
+    if (!known) {
+      if (!control && !log) return;
+      seen.set(id, (known = { log: 0, at: ++clock }));
+    }
+    if (control) {
+      const hash =
+        classifyControl(control, hashes).kind === "foreign"
+          ? undefined
+          : control.dataHash.toLowerCase();
+      const { version } = known.control ?? { version: 0 };
+      if (control.version > version) {
+        // Another lifetime, or the end of one: its log is counted anew.
+        if (known.control) {
+          known.log = 0;
+          known.head = undefined;
+          known.forked = false;
+        }
+        known.control = { version: control.version, hash };
+        known.at = ++clock;
+      } else if (control.version < version) return;
+      else if (known.control!.hash === undefined) known.control!.hash = hash;
+      else if (known.control!.hash !== hash) return;
+    } else if (known.control) return;
+    if (log && log.version > known.log && !known.forked) {
+      known.log = log.version;
+      known.at = ++clock;
+    }
+  }
+
+  /** Does the Gateway show less of this source than it did, or another one? */
+  function behind(id: string, rows: OwnerRows): boolean {
+    const known = seen.get(id);
+    if (!known) return false;
+    const control = found(rows, id);
+    if (
+      known.control &&
+      (!control ||
+        control.version < known.control.version ||
+        (known.control.hash !== undefined &&
+          control.version === known.control.version &&
+          control.dataHash.toLowerCase() !== known.control.hash))
+    )
+      return true;
+    // Nothing of a deleted source's log is read.
+    if (control && classifyControl(control, hashes).kind === "deleted")
+      return false;
+    const { connector, ns } = parseScope(id)!;
+    const log = found(rows, logScope(connector, ns));
+    return (
+      (log?.version ?? 0) < known.log ||
+      (log !== undefined &&
+        log.version === known.head?.position &&
+        log.dataHash.toLowerCase() !== known.head.hash)
+    );
+  }
+
+  /**
+   * Note the newest segment of a log once it is checked. `refs` are the
+   * segments from `base` on, which its hash vouches for. One that was read
+   * before must be among them, unless a snapshot now covers its position.
+   */
+  function checked(
+    source: Source,
+    controlVersion: number,
+    log: {
+      readonly position: number;
+      readonly base: number;
+      readonly refs: readonly SegmentRef[];
+      /** Absent at the end of a lifetime, which is no segment. */
+      readonly hash?: string;
+    },
+  ): void {
+    const known = seen.get(source.id);
+    // A newer lifetime was listed meanwhile; the next read loads that.
+    if (known?.control?.version !== controlVersion) return;
+    const hash = log.hash?.toLowerCase();
+    if (known.head) {
+      const { position, hash: before } = known.head;
+      const now =
+        position === log.position
+          ? hash
+          : log.refs.find((ref) => ref.position === position)?.dataHash;
+      if (
+        position > log.position ||
+        (position > log.base && now?.toLowerCase() !== before)
+      ) {
+        known.log = position;
+        known.forked = true;
+        throw new AnotherHistory();
+      }
+      known.forked = false;
+      if (position === log.position) return;
+    }
+    if (!hash) return;
+    known.head = { position: log.position, hash };
+    if (log.position > known.log) {
+      known.log = log.position;
+      known.at = ++clock;
+    }
+    report({
+      ...sourceOf(source),
+      controlVersion,
+      logPosition: log.position,
+      logHash: hash,
+    });
+  }
+
+  function report(position: HostedSourcePosition): void {
+    try {
+      options.onPosition?.(position);
+    } catch (error) {
+      options.logger.warn(
+        { connector: position.connector, error: String(error) },
+        "hosted reader: the host did not take a position",
+      );
+    }
+  }
+
+  /** Is the copy that `status` describes still the newest this reader knows? */
+  function isNewest({ id, status }: Source): boolean {
+    const known = seen.get(id);
+    if (!known || !status) return true;
+    if (status.state === "absent") return false;
+    if (status.state !== "ready" && status.state !== "deleted") return true;
+    const { controlVersion, logPosition } = status.position;
+    return (
+      controlVersion >= (known.control?.version ?? 0) &&
+      (status.state === "deleted" || logPosition >= known.log)
+    );
+  }
+
   async function list(): Promise<Listing> {
-    const order = ++listings;
+    const order = ++clock;
     const rows = new Map<string, OwnerRows[number][]>();
     for (const row of await deps.registry.listOwnerRows()) {
       const scope = parseScope(row.scope);
@@ -580,6 +796,10 @@ export async function createHostedStreamReader(
       const own = rows.get(id);
       if (own) own.push(row);
       else rows.set(id, [row]);
+    }
+    for (const [id, own] of rows) {
+      const { connector, ns } = parseScope(id)!;
+      see(id, found(own, id), found(own, logScope(connector, ns)));
     }
     return { order, rows };
   }
@@ -610,7 +830,13 @@ export async function createHostedStreamReader(
     });
     source.stale = false;
     source.held = false;
-    source.unlisted.clear();
+    forget(source);
+  }
+
+  /** Nothing of this source is held any more. */
+  function forget(source: Source): void {
+    source.objects.clear();
+    source.size = 0;
     source.bytes = 0;
     roomChanged();
   }
@@ -658,14 +884,19 @@ export async function createHostedStreamReader(
       .sort((a, b) => a.used - b.used)[0];
   }
 
+  /** What every other source takes, with what is arriving for it. */
+  function besides(source: Source): number {
+    let bytes = 0;
+    for (const other of sources.values())
+      if (other !== source) bytes += other.bytes + other.arriving;
+    return bytes;
+  }
+
   /** Count what `source` now takes, if the rest leaves or can make room. */
   async function claim(source: Source, need: () => number): Promise<boolean> {
     for (;;) {
-      let others = 0;
-      for (const other of sources.values())
-        if (other !== source) others += other.bytes;
       const bytes = need();
-      if (others + bytes <= maxTotalBytes) {
+      if (besides(source) + bytes <= maxTotalBytes) {
         source.bytes = bytes;
         return true;
       }
@@ -705,19 +936,34 @@ export async function createHostedStreamReader(
     1,
     options.maxConcurrentLoads ?? DEFAULT_CONCURRENT_LOADS,
   );
-  const slotWaiters: (() => void)[] = [];
+  let slotWaiters: {
+    readonly source: Source;
+    readonly begin: () => void;
+    readonly giveUp: (reason: Error) => void;
+  }[] = [];
   /** A turn to load. Who has one waits for the Gateway and storage alone. */
-  async function loadSlot(): Promise<() => void> {
+  async function loadSlot(source: Source): Promise<() => void> {
+    if (readsOf(source).length === 0) throw new NobodyWaits();
     if (freeSlots > 0) freeSlots--;
     else
       await untilClosed(
-        new Promise<void>((resolve) => slotWaiters.push(resolve)),
+        new Promise<void>((begin, giveUp) =>
+          slotWaiters.push({ source, begin, giveUp }),
+        ),
       );
     return () => {
       const next = slotWaiters.shift();
-      if (next) next();
+      if (next) next.begin();
       else freeSlots++;
     };
+  }
+  /** Take the loads out of the queue that no call waits for any more. */
+  function dropUnwantedLoads(): void {
+    slotWaiters = slotWaiters.filter(({ source, giveUp }) => {
+      if (readsOf(source).length > 0) return true;
+      giveUp(new NobodyWaits());
+      return false;
+    });
   }
 
   /**
@@ -726,48 +972,113 @@ export async function createHostedStreamReader(
    */
   function loadPorts(source: Source, generation: number, reserved: number) {
     const log = `${logScope(source.connector, source.namespace)}/`;
-    const listed = new Set<string>();
     const load = {
-      listedBytes: 0,
       failure: undefined as HostedFailureReason | undefined,
       /** Kept here, because the engine may wrap what a port throws. */
       stopped: undefined as SourceTooLarge | NoRoom | undefined,
     };
+    // Ends what is still downloading when the load ends.
+    const over = new AbortController();
+    const within = AbortSignal.any([stop.signal, over.signal]);
     let newest: { key: string; bytes: Uint8Array } | undefined;
-    const size = () => {
-      let bytes = load.listedBytes;
-      for (const unlisted of source.unlisted.values()) bytes += unlisted;
-      return bytes;
+    const count = (key: string, bytes: number) => {
+      source.size += bytes - (source.objects.get(key) ?? 0);
+      source.objects.set(key, bytes);
     };
-    const check = async () => {
-      if (size() > maxBytes) load.stopped ??= new SourceTooLarge(size());
-      else if (!(await claim(source, () => Math.max(reserved, size()))))
-        load.stopped ??= new NoRoom(size());
+    /** Have room for `need`, or stop the load. */
+    const ensure = async (need: () => number) => {
+      if (need() > maxBytes) load.stopped ??= new SourceTooLarge(need());
+      else if (!(await claim(source, () => Math.max(reserved, need()))))
+        load.stopped ??= new NoRoom(need());
       if (load.stopped) throw load.stopped;
     };
-    const get = async (key: string, signal?: AbortSignal) => {
+
+    // The equal pieces of a body are one object, asked for at the same time.
+    const downloads = new Map<string, Promise<Uint8Array | null>>();
+    /** Download one object, as far as the limits of the source and the reader. */
+    async function download(key: string): Promise<Uint8Array | null> {
+      for (;;) {
+        const counted = source.objects.get(key) ?? 0;
+        let beyond = 0;
+        const took = (bytes: number) => {
+          if (over.signal.aborted) return;
+          source.arriving -= beyond;
+          beyond = Math.max(0, bytes - counted);
+          source.arriving += beyond;
+        };
+        try {
+          const bytes = await untilClosed(
+            blobs.getBounded(
+              key,
+              {
+                limit: () =>
+                  over.signal.aborted
+                    ? 0
+                    : Math.min(maxBytes, maxTotalBytes - besides(source)) -
+                      (source.size + source.arriving - beyond - counted),
+                took,
+              },
+              within,
+            ),
+          );
+          over.signal.throwIfAborted();
+          took(0);
+          if (bytes) count(key, bytes.length);
+          return bytes;
+        } catch (error) {
+          over.signal.throwIfAborted();
+          took(0);
+          if (!(error instanceof BlobOverLimitError)) throw error;
+          const { bytes } = error;
+          // Other sources may leave, and then it is downloaded again.
+          await ensure(
+            () =>
+              source.size +
+              source.arriving +
+              Math.max(0, bytes - (source.objects.get(key) ?? 0)),
+          );
+        }
+      }
+    }
+
+    const get = async (key: string) => {
       if (!key.startsWith(log))
         throw new Error("a load asked for an object of another source");
       if (newest?.key === key) return newest.bytes.slice();
-      const within = signal
-        ? AbortSignal.any([signal, stop.signal])
-        : stop.signal;
       let bytes: Uint8Array | null;
+      const shared = downloads.get(key);
+      const arriving = shared ?? download(key);
+      downloads.set(key, arriving);
       try {
-        bytes = await untilClosed(deps.blobs.get(key, within));
+        bytes = await arriving;
+        if (shared && bytes) bytes = bytes.slice();
       } catch (error) {
-        load.failure ??= stop.signal.aborted ? "closed" : "storage_unavailable";
+        if (!load.stopped)
+          load.failure ??= stop.signal.aborted
+            ? "closed"
+            : "storage_unavailable";
         throw error;
+      } finally {
+        downloads.delete(key);
       }
       if (bytes === null) load.failure ??= "object_missing";
-      else if (!listed.has(key)) {
-        source.unlisted.set(key, bytes.length);
-        await check();
-      }
+      else await ensure(() => source.size);
       return bytes;
     };
     const ports: LocalReadDeps = {
       ...deps,
+      registry: {
+        ...deps.registry,
+        // The engine asks for a row that the listing did not have.
+        read: async (scope, signal) => {
+          const read = await deps.registry.read(scope, signal);
+          if (read.found)
+            if (scope === source.id) see(source.id, read, undefined);
+            else if (`${scope}/` === log && source.control)
+              see(source.id, source.control, read);
+          return read;
+        },
+      },
       blobs: { governor: deps.blobs.governor, get },
       keys: {
         ...deps.keys,
@@ -784,8 +1095,14 @@ export async function createHostedStreamReader(
     return {
       load,
       ports,
-      size,
-      /** Read the newest segment, which names the size of everything before it. */
+      end() {
+        over.abort();
+        source.arriving = 0;
+      },
+      /**
+       * Read the newest segment. It names the log's history, and the size of
+       * everything before it.
+       */
       async measure(head: Found): Promise<void> {
         const scope = logScope(source.connector, source.namespace);
         const key = `${scope}/${segmentBlobName(head.dataHash.toLowerCase())}`;
@@ -802,26 +1119,32 @@ export async function createHostedStreamReader(
         );
         // The engine reads nothing more of a lifetime that ended.
         if (segment.generation < generation) return;
-        listed.add(key);
-        load.listedBytes = bytes.length;
-        for (const ref of segment.refs) {
-          listed.add(`${scope}/${segmentBlobName(ref.dataHash)}`);
-          load.listedBytes += ref.bytes;
-        }
-        for (const part of segment.snapshot?.parts ?? []) {
-          listed.add(`${scope}/${snapshotPartBlobName(part.dataHash)}`);
-          load.listedBytes += part.bytes;
-        }
-        for (const name of listed) source.unlisted.delete(name);
-        await check();
+        if (segment.generation === generation)
+          checked(source, source.control!.version, {
+            position: head.version,
+            base: segment.base,
+            refs: segment.refs,
+            hash: head.dataHash,
+          });
+        const listed = new Map([[key, bytes.length]]);
+        for (const ref of segment.refs)
+          listed.set(`${scope}/${segmentBlobName(ref.dataHash)}`, ref.bytes);
+        for (const part of segment.snapshot?.parts ?? [])
+          listed.set(
+            `${scope}/${snapshotPartBlobName(part.dataHash)}`,
+            part.bytes,
+          );
+        // A snapshot took the place of what is listed no more.
+        for (const [name, size] of source.objects)
+          if (!listed.has(name) && !isBodyPieceBlobName(name.slice(log.length)))
+            if (source.objects.delete(name)) source.size -= size;
+        for (const [name, size] of listed)
+          if (!source.objects.has(name)) count(name, size);
+        await ensure(() => source.size);
       },
     };
   }
 
-  const found = (rows: OwnerRows, scope: string): Found | undefined => {
-    const read = rows.find((row) => row.scope === scope)?.read;
-    return read?.found ? read : undefined;
-  };
   const sameRow = (a: Found, b: Found) =>
     a.version === b.version &&
     a.dataHash.toLowerCase() === b.dataHash.toLowerCase();
@@ -830,25 +1153,6 @@ export async function createHostedStreamReader(
     reason,
     retryable,
   });
-
-  /** Is what the Gateway shows older than, or other than, the local copy? */
-  async function behind(source: Source, rows: OwnerRows): Promise<boolean> {
-    if (!source.control) return false;
-    const control = found(rows, source.id);
-    if (!control || control.version < source.control.version) return true;
-    if (control.version > source.control.version) return false;
-    if (!sameRow(control, source.control)) return true;
-    const local = await readLogState(deps, source.id);
-    if (local.position === 0) return false;
-    const log = found(rows, logScope(source.connector, source.namespace));
-    if (!log || log.version < local.position) return true;
-    const last = local.refs.at(-1)?.dataHash;
-    return (
-      log.version === local.position &&
-      last !== undefined &&
-      last.toLowerCase() !== log.dataHash.toLowerCase()
-    );
-  }
 
   /** Does the Gateway show a log or a stream of this source? */
   const showsStreams = (rows: OwnerRows): boolean =>
@@ -870,32 +1174,31 @@ export async function createHostedStreamReader(
     if (source.stale) await dropCopy(source);
     const rowsNow = () => basis.listing.rows.get(source.id) ?? [];
     const logAddress = logScope(source.connector, source.namespace);
-    // A listing can arrive after a newer one was applied. Only one that began
-    // after this load took its turn can show a Gateway that went back.
-    let wentBack = await behind(source, rowsNow());
-    if (wentBack) {
+    // A listing can arrive after one that was asked for later. Only one asked
+    // for after the newest rows were seen can show a Gateway that went back.
+    let again = 0;
+    while (behind(source.id, rowsNow())) {
+      if (basis.listing.order > seen.get(source.id)!.at)
+        return failed("rolled_back");
+      if (again++ === ATTEMPTS) return failed("changed");
       basis.listing = await list();
-      if (source.status && source.key === keyOf(rowsNow()))
-        return source.status;
-      wentBack = await behind(source, rowsNow());
     }
+    if (
+      again > 0 &&
+      source.status &&
+      source.key === keyOf(rowsNow()) &&
+      isNewest(source)
+    )
+      return source.status;
     const rows = rowsNow();
     const control = found(rows, source.id);
     const head = found(rows, logAddress);
-    if (wentBack) {
-      await dropCopy(source);
-      // An older control row may be of a lifetime the owner deleted since.
-      if (!control || !source.control || !sameRow(control, source.control))
-        return failed("rolled_back");
-    }
     if (!control)
       return showsStreams(rows) ? failed("no_control") : { state: "absent" };
     if (source.control && !sameRow(source.control, control)) {
       // Another lifetime: nothing of the one this copy is of may stay.
       await dropCopy(source);
-      source.logPosition = 0;
     }
-    if (!head && source.logPosition > 0) return failed("rolled_back");
 
     const failures = new Map<string, unknown>();
     await bootstrapConnections(deps, rows, failures);
@@ -915,11 +1218,11 @@ export async function createHostedStreamReader(
     if (connection?.control_state === "foreign")
       return failed("key_mismatch", false);
     if (connection?.control_state === "deleted") {
+      const isNews = source.control?.version !== control.version;
       source.control = control;
       // The engine removed the rows with the install of this control row.
-      source.bytes = 0;
-      source.unlisted.clear();
-      roomChanged();
+      forget(source);
+      if (isNews) report(position(0));
       return { state: "deleted", position: position(0) };
     }
     if (
@@ -944,59 +1247,88 @@ export async function createHostedStreamReader(
       generation: number;
     };
     let reserved = 0;
-    for (let cold = !source.held; ; cold = true) {
-      if (reserved > source.bytes) await awaitRoom(source, reserved);
-      const endTurn = await loadSlot();
-      source.held = true;
-      const { load, ports, size, measure } = loadPorts(
-        source,
-        generation,
-        reserved,
-      );
-      try {
-        if (head && classifyStreamRow(head, hashes) === "present")
-          await measure(head);
-        else if (!cold) throw new CopySuperseded();
-        const outcome = await applyConnectionWith(
-          readOnlyRecovery,
-          ports,
-          source.id,
-          rows,
-          control,
+    let endTurn: (() => void) | undefined;
+    try {
+      for (let cold = !source.held; ; cold = true) {
+        if (reserved > source.bytes) {
+          endTurn?.();
+          endTurn = undefined;
+          await awaitRoom(source, reserved);
+        }
+        // A load that starts over keeps its turn: it is not one that waits.
+        endTurn ??= await loadSlot(source);
+        source.held = true;
+        const { load, ports, measure, end } = loadPorts(
+          source,
+          generation,
+          reserved,
         );
-        if (load.stopped) throw load.stopped;
-        if (outcome.kind !== "applied") return failed("changed");
-        source.bytes = size();
-        roomChanged();
-        break;
-      } catch (cause) {
-        const error = load.stopped ?? cause;
-        if (error instanceof NoRoom) {
-          await dropCopy(source);
-          reserved = Math.max(reserved, error.bytes);
-          continue;
+        try {
+          if (head && classifyStreamRow(head, hashes) === "present")
+            await measure(head);
+          else if (!cold) throw new CopySuperseded();
+          const outcome = await applyConnectionWith(
+            readOnlyRecovery,
+            ports,
+            source.id,
+            rows,
+            control,
+          );
+          if (load.stopped) throw load.stopped;
+          if (outcome.kind !== "applied") return failed("changed");
+          source.bytes = source.size;
+          roomChanged();
+          break;
+        } catch (cause) {
+          end();
+          const error = load.stopped ?? cause;
+          if (error instanceof NoRoom) {
+            await dropCopy(source);
+            reserved = Math.max(reserved, error.bytes);
+            continue;
+          }
+          // The copy is of the history that was checked. It stays for when the
+          // Gateway shows that one again.
+          if (error instanceof AnotherHistory) return failed("rolled_back");
+          const restart =
+            error instanceof CopySuperseded || error instanceof SourceTooLarge;
+          if (restart) await dropCopy(source);
+          // The same log may fit, or apply, when nothing was held before it.
+          if (restart && !cold) continue;
+          if (error instanceof CopySuperseded) return failed("changed");
+          if (load.failure && !(error instanceof SourceTooLarge)) {
+            if (load.failure === "unreadable") await dropCopy(source);
+            return failed(load.failure, load.failure !== "unreadable");
+          }
+          throw error;
+        } finally {
+          end();
         }
-        const restart =
-          error instanceof CopySuperseded || error instanceof SourceTooLarge;
-        if (restart) await dropCopy(source);
-        // The same log may fit, or apply, when nothing was held before it.
-        if (restart && !cold) continue;
-        if (error instanceof CopySuperseded) return failed("changed");
-        if (load.failure && !(error instanceof SourceTooLarge)) {
-          if (load.failure === "unreadable") await dropCopy(source);
-          return failed(load.failure, load.failure !== "unreadable");
-        }
-        throw error;
-      } finally {
-        endTurn();
       }
+    } finally {
+      endTurn?.();
     }
     const local = await readLogState(deps, source.id);
     // The engine returns without an error when the log is of a lifetime this
     // control row does not name yet.
     if (head && local.position < head.version) return failed("changed");
-    source.logPosition = local.position;
-    return { state: "ready", position: position(local.position) };
+    const last = local.refs.at(-1);
+    const hash = last?.position === local.position ? last.dataHash : undefined;
+    try {
+      // The engine may have read a newer log than was listed.
+      checked(source, control.version, { ...local, hash });
+    } catch (error) {
+      if (!(error instanceof AnotherHistory)) throw error;
+      await dropCopy(source);
+      return failed("rolled_back");
+    }
+    return {
+      state: "ready",
+      position: {
+        ...position(local.position),
+        ...(hash && { logHash: hash.toLowerCase() }),
+      },
+    };
   }
 
   async function failure(
@@ -1109,10 +1441,10 @@ export async function createHostedStreamReader(
       if (source.flight) {
         const joined = source.flight;
         const shared = await joined.done;
-        if (joined.key === key && shared) return shared;
+        if (joined.key === key && shared && isNewest(source)) return shared;
         continue;
       }
-      const known = answer(source);
+      const known = isNewest(source) ? answer(source) : undefined;
       if (known && listing.order <= source.order) return known;
       if (known && source.key === key) {
         source.order = listing.order;
@@ -1138,7 +1470,7 @@ export async function createHostedStreamReader(
         )
           source.key = keyOf(rows);
       });
-      if (loaded) return loaded;
+      if (loaded && isNewest(source)) return loaded;
     }
   }
 
@@ -1280,6 +1612,7 @@ export async function createHostedStreamReader(
             new Promise<Answer>((resolve) =>
               read.overBudget.set(source, () => {
                 read.wanted.delete(source);
+                dropUnwantedLoads();
                 resolve({ state: failed("over_budget", false), changes: 0 });
               }),
             ),
@@ -1304,9 +1637,16 @@ export async function createHostedStreamReader(
           settled[i]!.state.state === "ready" &&
           source.changes !== settled[i]!.changes;
         // An earlier call can take a source while this one waits for another.
-        while (!isLate && wanted.some(moved))
+        // Another call's listing can show that this one's copy is not the newest.
+        const outdated = (source: Source, i: number) =>
+          moved(source, i) ||
+          (settled[i]!.state.state === "ready" && !isNewest(source));
+        while (wanted.some(outdated))
           for (const [i, source] of wanted.entries())
-            if (moved(source, i)) settled[i] = await settledBy(source);
+            if (outdated(source, i))
+              settled[i] = isLate
+                ? { state: { state: "loading" }, changes: 0 }
+                : await settledBy(source);
         const last = attempt === ATTEMPTS;
         if (
           !last &&
@@ -1343,6 +1683,7 @@ export async function createHostedStreamReader(
       clearTimeout(timer);
       reads.delete(read);
       read.wanted.clear();
+      dropUnwantedLoads();
       roomChanged();
     }
   }
@@ -1415,9 +1756,13 @@ export async function createHostedStreamReader(
         )
           own.add(sourceFor(connector, parsed.ns));
       }
-      for (const source of sources.values())
-        if (source.connector === connector && source.control) own.add(source);
-      // The caller read these once, so none of them is absent.
+      // The Gateway showed these once, so none of them is absent.
+      for (const id of seen.keys()) {
+        const parsed = parseScope(id)!;
+        if (parsed.connector === connector)
+          own.add(sourceFor(connector, parsed.ns));
+      }
+      // Nor is one that the caller read.
       for (const floor of floors)
         if (floor.connector === connector)
           own.add(sourceFor(connector, floor.namespace));

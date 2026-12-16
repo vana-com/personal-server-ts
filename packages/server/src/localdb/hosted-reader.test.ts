@@ -12,13 +12,18 @@ import {
   createHostedStreamReader,
   HostedReadError,
   type HostedGrant,
+  type HostedSourcePosition,
   type HostedSourceStatus,
   type HostedStreamReader,
   type HostedStreamReaderOptions,
 } from "../../../core/src/localdb/hosted-reader.js";
 import type { LocalSyncDeps } from "../../../core/src/localdb/index.js";
 import { createStreamSyncKeyPorts } from "../../../core/src/stream-sync/crypto.js";
-import { createGatewayStreamSyncRegistry } from "../../../core/src/stream-sync/index.js";
+import {
+  BlobOverLimitError,
+  createGatewayStreamSyncRegistry,
+  type DownloadRoom,
+} from "../../../core/src/stream-sync/index.js";
 import { openBetterSqlite3 } from "./better-sqlite3-driver.js";
 import {
   closeWorldDrivers,
@@ -49,6 +54,8 @@ const ask = (stream = s, connector = CONNECTOR) => ({
 const link = (instance: string) => ({ connector: instance, namespace: "" });
 const canRead = () => true;
 
+const CHUNK = 500;
+
 const readers: HostedStreamReader[] = [];
 afterEach(async () => {
   await Promise.all(readers.splice(0).map((reader) => reader.close()));
@@ -62,9 +69,13 @@ async function hosted(
     onList?: () => Promise<void> | void;
     wrapList?: (list: ListRows) => ListRows;
     onGet?: (key: string) => Promise<Uint8Array | null | undefined>;
+    /** Storage does not say how long an object is. */
+    undeclared?: boolean;
   } = {},
 ) {
-  const { onList, wrapList, onGet, ...overrides } = options;
+  const { onList, wrapList, onGet, undeclared, ...overrides } = options;
+  /** The bytes that arrived of each object. */
+  const received = new Map<string, number>();
   const requests: string[] = [];
   const gets: string[] = [];
   const writes: string[] = [];
@@ -93,10 +104,22 @@ async function hosted(
       : gateway,
     blobs: {
       governor: w.innerBlobs.governor,
-      async get(key: string) {
+      async getBounded(key: string, room: DownloadRoom, signal?: AbortSignal) {
         gets.push(key);
         const given = await onGet?.(key);
-        return given === undefined ? w.innerBlobs.get(key) : given;
+        const bytes = given === undefined ? await w.innerBlobs.get(key) : given;
+        if (bytes === null) return null;
+        if (!undeclared && bytes.length > room.limit())
+          throw new BlobOverLimitError(bytes.length);
+        for (let at = 0; at < bytes.length;) {
+          await Promise.resolve();
+          signal?.throwIfAborted();
+          const next = Math.min(at + CHUNK, bytes.length);
+          received.set(key, (received.get(key) ?? 0) + next - at);
+          if (next > room.limit()) throw new BlobOverLimitError(next);
+          room.took((at = next));
+        }
+        return bytes;
       },
       put: refuse("put"),
       exists: refuse("exists"),
@@ -111,7 +134,11 @@ async function hosted(
     ...overrides,
   });
   readers.push(reader);
-  return { reader, requests, gets, writes };
+  const arrived = (prefix = "") =>
+    [...received]
+      .filter(([key]) => key.startsWith(prefix))
+      .reduce((sum, [, bytes]) => sum + bytes, 0);
+  return { reader, requests, gets, writes, arrived };
 }
 
 /** Everything the gateway and the storage hold. */
@@ -327,6 +354,7 @@ describe("hosted reader: the same data as Desktop", () => {
         namespace: "",
         controlVersion: 1,
         logPosition: 2,
+        logHash: w.gateway.versions.get(LOG)![1]!.dataHash.toLowerCase(),
       },
     });
   });
@@ -353,7 +381,7 @@ describe("hosted reader: it writes nothing", () => {
     );
     // A device puts a position back that the gateway lost. This does not.
     w.gateway.versions.get(LOG)!.splice(-1);
-    await unchanged(async () => expect(await keysOf(reader)).toEqual(["x"]));
+    await unchanged(() => refused(keysOf(reader)));
     await a.cycle();
     broken = true;
     await unchanged(() => refused(keysOf(reader)));
@@ -788,32 +816,227 @@ describe("hosted reader: the owner's key root", () => {
 });
 
 describe("hosted reader: a gateway that went back", () => {
-  it("drops its copy and loads what the gateway shows", async () => {
-    const { w } = await published(["x", "y", "z"]);
-    const { reader } = await hosted(w);
-    expect(await keysOf(reader)).toEqual(["x", "y", "z"]);
-    w.gateway.versions.get(LOG)!.splice(-2);
-    expect(await keysOf(reader)).toEqual(["x"]);
-    expect(await stateOf(reader)).toMatchObject({
-      state: "ready",
-      position: { logPosition: 1 },
+  const rolledBack = {
+    errorCode: "SOURCE_FAILED",
+    retryable: true,
+    sources: [{ reason: "rolled_back" }],
+  };
+  /** A source whose newest segment deletes "gone", and one beside it. */
+  async function withDelete() {
+    const { w, a } = await published(["gone", "kept"]);
+    await a.run("run-delete", [{ stream: s, id: "gone", remove: true }], {
+      full: false,
     });
+    await a.cycle();
+    await a.run("run-other", [{ stream: s, id: "o" }], { connector: OTHER });
+    await a.cycle();
+    return { w, a, log: w.gateway.versions.get(LOG)! };
+  }
+
+  it("never serves an older log than it read, and recovers by itself", async () => {
+    const { w, a, log } = await withDelete();
+    const { reader, gets } = await hosted(w);
+    expect(await keysOf(reader)).toEqual(["kept"]);
+    const fetched = gets.length;
+    const lost = log.splice(-1);
+    for (const read of [
+      keysOf(reader),
+      reader.forGrant(grant(CONNECTOR, OTHER)).resolve(ask()),
+      reader.forGrant(grant(CONNECTOR)).listScopes({ canRead }),
+    ])
+      expect(await refused(read)).toMatchObject(rolledBack);
+    // Another source of the same owner is not refused.
+    expect(await keysOf(reader, s, OTHER)).toEqual(["o"]);
+    log.push(...lost);
+    expect(await keysOf(reader)).toEqual(["kept"]);
+    // Its rows were kept, so only the newest segment is read again.
+    expect(gets.filter((key) => key.startsWith(`${LOG}/`)).length).toBe(
+      fetched + 1,
+    );
+    await a.run("run-more", [{ stream: s, id: "more" }], { full: false });
+    await a.cycle();
+    expect(await keysOf(reader)).toEqual(["kept", "more"]);
   });
 
-  it("loads another history that reused the positions", async () => {
-    const { w, a } = await published(["x"]);
+  it("remembers what it read after the rows were removed to make room", async () => {
+    const { w, log } = await withDelete();
+    const driver = openBetterSqlite3(":memory:");
+    const all = await hosted(w);
+    await keysOf(all.reader);
+    const bytes = all.arrived();
+    const { reader } = await hosted(w, {
+      driver,
+      maxSourceBytes: bytes,
+      maxTotalBytes: bytes,
+    });
+    expect(await keysOf(reader)).toEqual(["kept"]);
+    expect(await keysOf(reader, s, OTHER)).toEqual(["o"]);
+    expect(
+      await driver.query("SELECT DISTINCT connection_id AS id FROM records"),
+    ).toEqual([{ id: controlScope(OTHER, "") }]);
+    const lost = log.splice(-1);
+    expect(await refused(keysOf(reader))).toMatchObject(rolledBack);
+    log.push(...lost);
+    expect(await keysOf(reader)).toEqual(["kept"]);
+  });
+
+  it("remembers a log whose load failed", async () => {
+    const { w, log } = await withDelete();
+    const first = (await w.segmentKeys()).get(1)!;
+    let broken = true;
+    const { reader } = await hosted(w, {
+      onGet: async (key) => {
+        if (broken && key === first) throw new Error("storage unreachable");
+        return undefined;
+      },
+    });
+    expect(await stateOf(reader)).toMatchObject({
+      reason: "storage_unavailable",
+    });
+    broken = false;
+    const lost = log.splice(-1);
+    expect(await refused(keysOf(reader))).toMatchObject(rolledBack);
+    log.push(...lost);
+    expect(await keysOf(reader)).toEqual(["kept"]);
+  });
+
+  it("remembers what a read of another source listed", async () => {
+    const { w, log } = await withDelete();
+    const lost = log.splice(-1);
+    const { reader, gets } = await hosted(w);
+    expect(await keysOf(reader)).toEqual(["gone", "kept"]);
+    log.push(...lost);
+    expect(await keysOf(reader, s, OTHER)).toEqual(["o"]);
+    log.splice(-1);
+    const fetched = gets.length;
+    expect(await refused(keysOf(reader))).toMatchObject(rolledBack);
+    expect(gets.length).toBe(fetched);
+    // A source that was listed and never loaded.
+    const cold = await hosted(w);
+    expect(await keysOf(cold.reader, s, OTHER)).toEqual(["o"]);
+    const rows = w.gateway.versions.get(CONNECTION_ID)!;
+    w.gateway.versions.delete(CONNECTION_ID);
+    w.gateway.versions.delete(LOG);
+    expect(await refused(keysOf(cold.reader))).toMatchObject(rolledBack);
+    w.gateway.versions.set(CONNECTION_ID, rows);
+    w.gateway.versions.set(LOG, log);
+    expect(await keysOf(cold.reader)).toEqual(["gone", "kept"]);
+  });
+
+  it.each([
+    ["held", false],
+    ["removed", true],
+  ])(
+    "refuses another history at a position it read, its rows %s",
+    async (_name, removed) => {
+      const { w, a } = await published(["x"]);
+      const b = await w.device("b");
+      await b.cycle();
+      await a.run("run-y", [{ stream: s, id: "y" }], { full: false });
+      await a.cycle();
+      await a.run("run-other", [{ stream: s, id: "o" }], { connector: OTHER });
+      await a.cycle();
+      const all = await hosted(w);
+      await keysOf(all.reader);
+      const most = all.arrived();
+      const limit = Math.floor(4.5 * most);
+      const { reader } = await hosted(
+        w,
+        removed ? { maxSourceBytes: limit, maxTotalBytes: limit } : {},
+      );
+      expect(await keysOf(reader)).toEqual(["x", "y"]);
+      if (removed) {
+        await a.run("run-o2", [{ stream: s, id: "o2", pad: 3 * most }], {
+          connector: OTHER,
+          full: false,
+        });
+        await a.cycle();
+        expect(await keysOf(reader, s, OTHER)).toEqual(["o", "o2"]);
+      }
+      const log = w.gateway.versions.get(LOG)!;
+      const lost = log.splice(-1);
+      // The same position, and then one after it.
+      for (const id of ["p", "q"]) {
+        await b.run(`run-${id}`, [{ stream: s, id }], { full: false });
+        await b.cycle();
+        for (let i = 0; i < 2; i++)
+          expect(await refused(keysOf(reader))).toMatchObject(rolledBack);
+        // A read of another source lists that history too.
+        expect(await keysOf(reader, s, OTHER)).toContain("o");
+      }
+      // The longer history was not the owner's, so its length does not count.
+      log.splice(1, log.length, ...lost);
+      expect(await keysOf(reader)).toEqual(["x", "y"]);
+    },
+  );
+
+  it("does not take a late answer for one when another read saw the save", async () => {
+    const { w, a, log } = await withDelete();
+    const { open, wait } = gate();
+    let lists = 0;
+    const { reader } = await hosted(w, {
+      // The second listing is taken before the save and arrives after the
+      // third, which shows it.
+      wrapList: (list) => async () => {
+        const call = ++lists;
+        const rows = await list();
+        if (call === 2) await wait();
+        return rows;
+      },
+    });
+    await keysOf(reader);
+    const late = keysOf(reader);
+    await soon();
+    await a.run("run-more", [{ stream: s, id: "more" }], { full: false });
+    await a.cycle();
+    expect(log.length).toBe(4);
+    expect(await keysOf(reader, s, OTHER)).toEqual(["o"]);
+    open();
+    expect(await late).toEqual(["kept", "more"]);
+  });
+
+  it("holds a new process to the positions it is given", async () => {
+    const { w, a, log } = await withDelete();
+    const seen: HostedSourcePosition[] = [];
+    const warm = await hosted(w, { onPosition: (p) => void seen.push(p) });
+    await keysOf(warm.reader);
+    await keysOf(warm.reader);
+    expect(seen).toEqual([
+      {
+        connector: CONNECTOR,
+        namespace: "",
+        controlVersion: 1,
+        logPosition: 3,
+        logHash: log[2]!.dataHash.toLowerCase(),
+      },
+    ]);
+    const fresh = () => hosted(w, { knownPositions: seen });
+    expect(await keysOf((await fresh()).reader)).toEqual(["kept"]);
+    const lost = log.splice(-1);
+    const { reader, gets } = await fresh();
+    expect(await refused(keysOf(reader))).toMatchObject(rolledBack);
+    expect(gets).toEqual([]);
+    // Another history at the known position.
     const b = await w.device("b");
     await b.cycle();
-    await a.run("run-y", [{ stream: s, id: "y" }], { full: false });
-    await a.cycle();
-    const { reader } = await hosted(w);
-    expect(await keysOf(reader)).toEqual(["x", "y"]);
-    w.gateway.versions.get(LOG)!.splice(-1);
     for (const id of ["p", "q"]) {
       await b.run(`run-${id}`, [{ stream: s, id }], { full: false });
       await b.cycle();
+      expect(await refused(keysOf((await fresh()).reader))).toMatchObject(
+        rolledBack,
+      );
     }
-    expect(await keysOf(reader)).toEqual(["p", "q", "x"]);
+    log.splice(2, log.length, ...lost);
+    expect(await keysOf(reader)).toEqual(["kept"]);
+    // A source no listing shows is not absent, and a delete is reported.
+    const gone = { ...seen[0]!, connector: "lost" };
+    const { reader: other } = await hosted(w, { knownPositions: [gone] });
+    expect(await stateOf(other, grant("lost"))).toMatchObject({
+      reason: "rolled_back",
+    });
+    await deleteSource(a);
+    await refused(keysOf(warm.reader));
+    expect(seen.at(-1)).toMatchObject({ controlVersion: 2, logPosition: 0 });
   });
 
   it("refuses a log or a control row that is gone, and serves it when it is back", async () => {
@@ -898,9 +1121,12 @@ describe("hosted reader: a gateway that went back", () => {
     });
     expect(await keysOf(reader)).toEqual(["x", "y", "z"]);
     w.gateway.versions.get(LOG)!.splice(-1);
-    // Its own listing shows 2, the one of its load 1.
-    expect(await stateOf(reader, floorOf(2))).toMatchObject(belowFloor);
-    expect(await stateOf(reader, floorOf(1))).toMatchObject({ state: "ready" });
+    // Its own listing shows 2, a later one 1, and this reader knows 3.
+    for (const floor of [2, 1])
+      expect(await stateOf(reader, floorOf(floor))).toMatchObject({
+        state: "failed",
+        reason: "rolled_back",
+      });
   });
 
   it("refuses a copy below its floor that another call loaded", async () => {
@@ -920,7 +1146,12 @@ describe("hosted reader: a gateway that went back", () => {
     w.gateway.versions.get(LOG)!.splice(-2);
     expect(await keysOf(reader)).toEqual(["x"]);
     open();
+    // The late listing shows 3, so from now on nobody is served 1.
     expect(await floored).toMatchObject(belowFloor);
+    expect(await stateOf(reader)).toMatchObject({
+      state: "failed",
+      reason: "rolled_back",
+    });
   });
 
   it("refuses when the source goes below the floor during the read", async () => {
@@ -932,7 +1163,7 @@ describe("hosted reader: a gateway that went back", () => {
         if (!went) {
           went = true;
           w.gateway.versions.get(LOG)!.splice(-2);
-          expect(await keysOf(reader)).toEqual(["x"]);
+          expect(await refused(keysOf(reader))).toMatchObject(rolledBack);
         }
         return true;
       },
@@ -1056,6 +1287,44 @@ describe("hosted reader: calls at the same time", () => {
     expect(await slow).toEqual(["o"]);
   });
 
+  it("a load nobody waits for any more does not start", async () => {
+    const { w, a } = await published(["x"]);
+    const names = ["active", "left", "left2", "shared", "live"];
+    for (const connector of names)
+      await a.run(`run-${connector}`, [{ stream: s, id: connector }], {
+        connector,
+      });
+    await a.cycle();
+    const { open, wait } = gate();
+    const { reader, gets } = await hosted(w, {
+      maxConcurrentLoads: 1,
+      onGet: async () => void (await wait()),
+    });
+    const brief = (connector: string) =>
+      stateOf(reader, { ...grant(connector), waitMs: 100 });
+    const leaving = [brief("active")];
+    await soon(30);
+    leaving.push(brief("left"), brief("left2"), brief("shared"));
+    await soon(30);
+    const staying = keysOf(reader, s, "shared");
+    const live = keysOf(reader, s, "live");
+    for (const state of await Promise.all(leaving))
+      expect(state).toMatchObject({ state: "loading" });
+    open();
+    expect(await staying).toEqual(["shared"]);
+    expect(await live).toEqual(["live"]);
+    await soon();
+    const loaded = names.filter((name) =>
+      gets.some((key) => key.startsWith(logScope(name, ""))),
+    );
+    expect(loaded).toEqual(["active", "shared", "live"]);
+    // The active load went on, and one that was given up begins when asked.
+    const fetched = gets.length;
+    expect(await keysOf(reader, s, "active")).toEqual(["active"]);
+    expect(gets.length).toBe(fetched);
+    expect(await keysOf(reader, s, "left")).toEqual(["left"]);
+  });
+
   it("does not take an answer that came late for a gateway that went back", async () => {
     const { w, a } = await published(["x"]);
     const asked = gate();
@@ -1166,7 +1435,11 @@ describe("hosted reader: the size of a source", () => {
   it("drops a warm source that grew past the limit", async () => {
     const { w, a } = await large();
     const driver = openBetterSqlite3(":memory:");
-    const { reader } = await hosted(w, { maxSourceBytes: 20_000, driver });
+    const { reader } = await hosted(w, {
+      maxSourceBytes: 20_000,
+      maxConcurrentLoads: 1,
+      driver,
+    });
     expect(await keysOf(reader)).toEqual(["p", "q", "r"]);
     await a.run("run-more", [{ stream: s, id: "more", pad: 5000 }], {
       full: false,
@@ -1174,6 +1447,10 @@ describe("hosted reader: the size of a source", () => {
     await a.cycle();
     expect(await stateOf(reader)).toMatchObject({ state: "too_large" });
     expect(await driver.query("SELECT 1 FROM records")).toEqual([]);
+    // It was tried twice, in one turn that it gave back.
+    await a.run("run-other", [{ stream: s, id: "o" }], { connector: OTHER });
+    await a.cycle();
+    expect(await keysOf(reader, s, OTHER)).toEqual(["o"]);
   });
 
   const stored = async (w: World) => {
@@ -1226,6 +1503,107 @@ describe("hosted reader: the size of a source", () => {
       },
     });
     expect(await stateOf(reader)).toMatchObject({ state: "too_large" });
+  });
+
+  it("counts every object as storage holds it, encrypted", async () => {
+    const w = await world({ streams: 1 });
+    const a = await w.device("a");
+    // Each object takes 400 bytes more in storage than it has in clear.
+    const keys: LocalSyncDeps["keys"] = {
+      ...a.deps.keys,
+      encrypt: async (_scope, bytes) => padded(bytes),
+      encryptPart: async (_scope, bytes) => padded(bytes),
+      decrypt: async (_scope, bytes) => bytes.slice(0, -400),
+    };
+    const padded = (bytes: Uint8Array) => {
+      const cipher = new Uint8Array(bytes.length + 400);
+      cipher.set(bytes);
+      return cipher;
+    };
+    Object.assign(a.deps, { keys });
+    for (const id of ["p", "q", "r"]) {
+      await a.run(`run-${id}`, [{ stream: s, id }], { full: false });
+      await a.cycle();
+    }
+    const all = await stored(w);
+    const exact = await hosted(w, { keys, maxSourceBytes: all });
+    expect(await keysOf(exact.reader)).toEqual(["p", "q", "r"]);
+    // Read again, nothing is counted twice.
+    expect(await keysOf(exact.reader)).toEqual(["p", "q", "r"]);
+    const { reader } = await hosted(w, { keys, maxSourceBytes: all - 1 });
+    expect(await stateOf(reader)).toMatchObject({
+      state: "too_large",
+      bytes: all,
+    });
+  });
+
+  it("refuses an object by the length storage declares, and takes none of it", async () => {
+    const w = await world({ streams: 1 });
+    const a = await w.device("a");
+    await a.run("run-1", [{ stream: s, id: "big", pad: 40_000 }]);
+    await a.cycle();
+    const { reader, arrived } = await hosted(w, { maxSourceBytes: 10_000 });
+    const state = await stateOf(reader);
+    expect(state).toMatchObject({ state: "too_large" });
+    expect(state.state === "too_large" && state.bytes).toBeGreaterThan(40_000);
+    expect(arrived()).toBe(0);
+  });
+
+  it.each([
+    ["one object", undefined],
+    ["the pieces of a body", 4096],
+  ])(
+    "stops a download of unknown length at the limit: %s",
+    async (_name, partTargetBytes) => {
+      const w = await world({
+        streams: 1,
+        ...(partTargetBytes && { partTargetBytes }),
+      });
+      const a = await w.device("a");
+      await a.run("run-1", [{ stream: s, id: "big", pad: 40_000 }]);
+      await a.cycle();
+      const { reader, arrived } = await hosted(w, {
+        maxSourceBytes: 10_000,
+        undeclared: true,
+      });
+      expect(await stateOf(reader)).toMatchObject({ state: "too_large" });
+      // Up to 16 pieces are on the way at once, one chunk of each too many.
+      expect(arrived()).toBeLessThanOrEqual(10_000 + 16 * CHUNK);
+      expect(arrived()).toBeGreaterThan(9_000);
+    },
+  );
+
+  it("stops a download where the sources together reach the limit", async () => {
+    const w = await world({ streams: 1 });
+    const a = await w.device("a");
+    for (const [connector, pad] of [
+      [CONNECTOR, 4000],
+      [OTHER, 8000],
+    ] as const)
+      await a.run(`run-${connector}`, [{ stream: s, id: "o", pad }], {
+        connector,
+      });
+    await a.cycle();
+    const { reader, arrived } = await hosted(w, {
+      maxSourceBytes: 10_000,
+      maxTotalBytes: 10_000,
+      undeclared: true,
+    });
+    const rows = reader
+      .forGrant(grant(CONNECTOR))
+      .recordsFor(link)
+      .streamRecords(CONNECTOR, s)
+      [Symbol.asyncIterator]();
+    await rows.next();
+    const held = arrived();
+    expect(
+      await stateOf(reader, { ...grant(OTHER), waitMs: 200 }),
+    ).toMatchObject({ state: "loading" });
+    expect(arrived()).toBeLessThanOrEqual(10_000 + CHUNK);
+    expect(held).toBeGreaterThan(0);
+    const waiting = keysOf(reader, s, OTHER);
+    expect((await rows.next()).done).toBe(true);
+    expect(await waiting).toEqual(["o"]);
   });
 
   it("does not count the log of a lifetime that ended", async () => {
