@@ -217,6 +217,33 @@ describe("owner sync token after a whole-store restore (RS-20b)", () => {
     ).rejects.toMatchObject({ code: "cursor_expired", status: 410 });
   });
 
+  it("gives 410, not 400, for a sync token and its page cursor after restore", async () => {
+    const token = await minted();
+    // Before the restore the session's first page hands out a page cursor;
+    // after it, the inner history refuses the old horizon with 410.
+    let restored = false;
+    const sessionHistory = async () => {
+      if (restored)
+        throw new PdppError(
+          "cursor_expired",
+          "changes_since cursor has expired",
+        );
+      return { data: [], hasMore: true, nextCursor: "inner-page" };
+    };
+    const sessionPorts = (instances: string[]): PdppRecordListPorts => ({
+      ...rsPorts(instances),
+      recordHistory: sessionHistory as never,
+    });
+    const q = `changes_since=${encodeURIComponent(token)}`;
+    const { body } = await sync(sessionPorts(["a", "b"]), q);
+    const cursor = body.next_cursor;
+    if (typeof cursor !== "string") throw new Error("no page cursor minted");
+    restored = true;
+    await expect(
+      sync(sessionPorts(["a"]), `${q}&cursor=${encodeURIComponent(cursor)}`),
+    ).rejects.toMatchObject({ code: "cursor_expired", status: 410 });
+  });
+
   it("still gives 400 for a forged token", async () => {
     const token = await minted();
     const forged = token.slice(0, -2) + (token.endsWith("AA") ? "BB" : "AA");
