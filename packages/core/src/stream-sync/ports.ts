@@ -547,6 +547,42 @@ export interface StreamSyncBlobs {
 /** Blob storage as a reader sees it: the GET and the memory budget. */
 export type StreamSyncBlobReader = Pick<StreamSyncBlobs, "governor" | "get">;
 
+/** The room one download has. It may change while the bytes arrive. */
+export interface DownloadRoom {
+  /** The most this whole object may take, as of now. */
+  limit(): number;
+  /** This many of its bytes have arrived. A download that starts over says 0. */
+  took(bytes: number): void;
+}
+
+/** A download stopped because its object is larger than the room it has. */
+export class BlobOverLimitError extends Error {
+  constructor(
+    /** The length storage declared, or what had arrived. */
+    readonly bytes: number,
+  ) {
+    super(`the stored object takes ${bytes} bytes or more, above the limit`);
+    this.name = "BlobOverLimitError";
+  }
+}
+
+/** Blob storage for a reader with a limit on what it holds. */
+export interface BoundedStreamSyncBlobReader extends Pick<
+  StreamSyncBlobs,
+  "governor"
+> {
+  /**
+   * As `get`, within `room`. Rejects with `BlobOverLimitError` before it reads
+   * the body when the declared length is above the limit, and otherwise ends
+   * the transfer at the first bytes that are. Both count encrypted bytes.
+   */
+  getBounded(
+    key: string,
+    room: DownloadRoom,
+    signal?: AbortSignal,
+  ): Promise<Uint8Array | null>;
+}
+
 /**
  * Durable files for the spool, the outbox and local state. Paths are
  * `/`-separated and relative to the adapter's root.

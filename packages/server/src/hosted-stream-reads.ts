@@ -6,11 +6,11 @@ import {
 } from "@opendatalabs/personal-server-ts-core/hosted-stream-reads";
 import { createHostedStreamReader } from "@opendatalabs/personal-server-ts-core/hosted-stream-reader";
 import { legacyAliasScopes } from "@opendatalabs/personal-server-ts-core/legacy-projection";
-import type { StorageAdapter } from "@opendatalabs/personal-server-ts-core/storage/adapters";
+import type { BoundedStorageAdapter } from "@opendatalabs/personal-server-ts-core/storage/adapters";
 import {
   createStorageStreamSyncBlobs,
   createStreamSyncKeyPorts,
-  type StreamSyncBlobReader,
+  type BoundedStreamSyncBlobReader,
   type StreamSyncRegistryReader,
 } from "@opendatalabs/personal-server-ts-core/stream-sync";
 import { sourceStreams } from "@opendatalabs/personal-server-ts-core/stream-sync-read/source-streams";
@@ -94,7 +94,8 @@ export function createServerHostedStreamReads(options: {
   readonly keyring: Keyring;
   readonly registry: StreamSyncRegistryReader;
   /** An adapter of its own: the deadline of its requests is set here. */
-  readonly storage: StorageAdapter | { readonly blobs: StreamSyncBlobReader };
+  readonly storage:
+    BoundedStorageAdapter | { readonly blobs: BoundedStreamSyncBlobReader };
   readonly logger: Logger;
 }): HostedStreamReads {
   const { settings, owner, network, keyring, registry, logger } = options;
@@ -118,7 +119,7 @@ export function createServerHostedStreamReads(options: {
     waitMs,
     logger,
     ...(settings.positions && { positions: settings.positions }),
-    open: async (onPosition) => {
+    open: async (knownPositions, onPosition) => {
       const keys = createStreamSyncKeyPorts(keyring, nodeStreamCrypto);
       const driver = openBetterSqlite3(":memory:");
       try {
@@ -135,11 +136,12 @@ export function createServerHostedStreamReads(options: {
           maxSourceBytes,
           maxTotalBytes: settings.maxTotalBytes,
           waitMs,
+          knownPositions,
           onPosition: (position) => {
             const { rss, heapUsed, external } = process.memoryUsage();
             logger.debug(
               { rss, heapUsed, external },
-              "hosted stream reads: memory after a load",
+              "hosted stream reads: memory as a source is read further",
             );
             onPosition(position);
           },

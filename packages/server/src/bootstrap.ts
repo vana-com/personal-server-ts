@@ -258,6 +258,7 @@ import {
 import { createSqliteQuestionStore } from "./storage/question-store.js";
 import {
   type RunIntake,
+  type BoundedStreamSyncBlobReader,
   type StreamSyncBlobs,
   type StreamSyncRegistry,
   type StampClock,
@@ -356,6 +357,15 @@ async function settledWithin<T>(work: Promise<T>, limitMs: number): Promise<T> {
   } finally {
     clearTimeout(timer);
   }
+}
+
+function requireBounded(
+  blobs: StreamSyncBlobs & Partial<BoundedStreamSyncBlobReader>,
+): BoundedStreamSyncBlobReader {
+  const { governor, getBounded } = blobs;
+  if (!getBounded)
+    throw new Error("hosted stream reads need a blob store with getBounded");
+  return { governor, getBounded: getBounded.bind(blobs) };
 }
 
 export interface CreateServerOptions {
@@ -475,9 +485,9 @@ export interface CreateServerOptions {
   /**
    * The stream-sync blob store. Default: the storage service at `gateway.url`.
    * A test with no storage service passes its own (for example
-   * `createMemoryStreamSyncBlobs()`).
+   * `createMemoryStreamSyncBlobs()`). Hosted stream reads need `getBounded`.
    */
-  streamSyncBlobs?: StreamSyncBlobs;
+  streamSyncBlobs?: StreamSyncBlobs & Partial<BoundedStreamSyncBlobReader>;
   /**
    * Target size, in bytes, of one published log segment. Default: 4 MiB. A test
    * lowers it to get a log of many segments from a small fixture.
@@ -1363,7 +1373,7 @@ async function bootstrapServer(
               fetch: hostedFetch,
             }),
           storage: options.streamSyncBlobs
-            ? { blobs: options.streamSyncBlobs }
+            ? { blobs: requireBounded(options.streamSyncBlobs) }
             : createSyncStorageAdapter({
                 config,
                 serverOwner,

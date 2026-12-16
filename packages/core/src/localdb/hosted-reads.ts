@@ -57,8 +57,12 @@ const CONFIRM_WAIT_MS = 5_000;
 const CONFIRM_SHARE = 1 / 4;
 
 export interface HostedStreamReadsOptions {
-  /** Opens the one reader of this process. Called again after it failed. */
+  /**
+   * Opens the one reader of this process. Called again after it failed. The
+   * reader refuses what is older than `knownPositions`, and all it read since.
+   */
   readonly open: (
+    knownPositions: readonly HostedSourcePosition[],
     onPosition: (position: HostedSourcePosition) => void,
   ) => Promise<HostedStreamReader>;
   readonly registry: Pick<StreamSyncRegistryReader, "listOwnerRows">;
@@ -221,7 +225,7 @@ export function createHostedStreamReads(
   }
 
   const positions = options.positions ?? NO_POSITION_STORE;
-  /** The position each source was last seen at: no read may show less. */
+  /** The furthest position each source was read at, by any reader so far. */
   const newest = new Map<string, HostedSourcePosition>();
   function keepNewest(position: HostedSourcePosition): boolean {
     const id = controlScope(position.connector, position.namespace);
@@ -230,7 +234,9 @@ export function createHostedStreamReads(
       known &&
       (position.controlVersion < known.controlVersion ||
         (position.controlVersion === known.controlVersion &&
-          position.logPosition <= known.logPosition))
+          (position.logPosition < known.logPosition ||
+            (position.logPosition === known.logPosition &&
+              (known.logHash !== undefined || !position.logHash)))))
     )
       return false;
     newest.set(id, position);
@@ -267,7 +273,7 @@ export function createHostedStreamReads(
         );
       });
       for (const position of saved) keepNewest(position);
-      return options.open(onPosition);
+      return options.open([...newest.values()], onPosition);
     })();
     const attempt = opening;
     attempt.catch(() => {
@@ -348,7 +354,6 @@ export function createHostedStreamReads(
   ) =>
     open.forGrant({
       connectors,
-      floors: [...newest.values()],
       waitMs: Math.max(1, until - Date.now()),
     });
 

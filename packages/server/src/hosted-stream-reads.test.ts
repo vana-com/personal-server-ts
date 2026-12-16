@@ -575,6 +575,148 @@ describe("a switched account with reads on", () => {
     expect(a.remote.gets).toHaveLength(before);
   });
 
+  describe("when the Gateway goes back to an older state", () => {
+    /** All rows the Gateway has of one source, to show them again later. */
+    const rowsOf = (a: Account, connector: string) =>
+      [...a.gateway.versions]
+        .filter(([scope]) => parseScope(scope)?.connector === connector)
+        .map(([scope, rows]) => [scope, [...rows]] as const);
+    const show = (a: Account, rows: ReturnType<typeof rowsOf>) => {
+      for (const [scope, versions] of rows)
+        a.gateway.versions.set(scope, [...versions]);
+    };
+    /** No way to ask for the scope may answer with `text`. */
+    async function refusedToAll(hosted: Hosted, text: string) {
+      const read = await hosted.tool("read_scope", { scope: CHAT });
+      expect(read).toMatchObject({
+        isError: true,
+        body: { message: CANNOT_REACH, retryable: true },
+      });
+      const answers = [
+        JSON.stringify(read.body),
+        JSON.stringify(
+          await hosted.tool("search_personal_context", { query: "garden" }),
+        ),
+      ];
+      for (const caller of ["owner", "grantee"] as const) {
+        const response = await hosted.get(`/v1/data/${CHAT}`, caller);
+        expect(response.status).toBe(503);
+        answers.push(await response.text());
+      }
+      for (const answer of answers) expect(answer).not.toContain(text);
+    }
+
+    it.each([
+      ["held in memory", false],
+      ["evicted for another source", true],
+    ])("shows no deleted record again, %s", async (_when, evicted) => {
+      const a = await account();
+      const filler = randomUUID().repeat(40);
+      await a.collect("chatgpt", chats("garden secret", `kept ${filler}`));
+      await a.collect("spotify", tracks(`song ${filler}`));
+      const older = rowsOf(a, "chatgpt");
+      await a.collect("chatgpt", {}, { conversations: ["c0"] });
+      const newer = rowsOf(a, "chatgpt");
+      const stored = [...a.blobs.values()].map(({ length }) => length);
+      const hosted = await boot([CHAT, SPOTIFY], {
+        hostedStreamReads: evicted
+          ? { maxTotalBytes: stored.reduce((sum, bytes) => sum + bytes) - 1 }
+          : {},
+      });
+      const read = await wholeScope(hosted, CHAT);
+      expect(read).toContain("kept");
+      expect(read).not.toContain("garden secret");
+      await wholeScope(hosted, SPOTIFY);
+      const before = a.remote.gets.length;
+      await wholeScope(hosted, CHAT);
+      expect(a.remote.gets.length > before).toBe(evicted);
+      if (evicted) await wholeScope(hosted, SPOTIFY);
+      show(a, older);
+      await refusedToAll(hosted, "garden secret");
+      show(a, newer);
+      expect(await wholeScope(hosted, CHAT)).toContain("kept");
+    });
+
+    it("shows no data of a disconnected source again", async () => {
+      const a = await account();
+      await a.collect("chatgpt", chats("garden secret"));
+      const older = rowsOf(a, "chatgpt");
+      const hosted = await boot([CHAT]);
+      await wholeScope(hosted, CHAT);
+      await a.deleteSource("chatgpt");
+      expect(await hosted.tool("read_scope", { scope: CHAT })).toMatchObject({
+        isError: true,
+        body: { message: "This source was disconnected." },
+      });
+      show(a, older);
+      await refusedToAll(hosted, "garden secret");
+    });
+  });
+
+  it("stops a download at the limit, whatever length storage declares", async () => {
+    const a = await account();
+    await a.collect("chatgpt", chats("garden plans"));
+    const hosted = await boot([CHAT], {
+      hostedStreamReads: { maxSourceBytes: 100_000 },
+    });
+    const chunk = new Uint8Array(10_000);
+    let sent = 0;
+    let cancelled = 0;
+    a.remote.intercept = async (_url, key) =>
+      key === null
+        ? undefined
+        : new Response(
+            new ReadableStream({
+              pull(controller) {
+                // Without the limit this ends only at 20 MB.
+                if (sent >= 20_000_000) return controller.close();
+                sent += chunk.length;
+                controller.enqueue(chunk);
+              },
+              cancel: () => void cancelled++,
+            }),
+          );
+    expect(await hosted.tool("read_scope", { scope: CHAT })).toMatchObject({
+      isError: true,
+      body: { message: TOO_LARGE, retryable: false },
+    });
+    expect(cancelled).toBeGreaterThan(0);
+    expect(sent).toBeLessThan(300_000);
+  });
+
+  it("does not load for a live call what only an abandoned one wanted", async () => {
+    const a = await account();
+    const titles = ["garden plans"];
+    await a.collect("chatgpt", chats(...titles));
+    await a.collect("anthropic", chats(...titles));
+    await a.collect("spotify", tracks(...titles));
+    await a.collect("github", {
+      repositories: [{ id: "r1", name: "garden repo" }],
+    });
+    const REPOSITORIES = "pdpp.github.repositories";
+    const hosted = await boot([CHAT, CLAUDE, SPOTIFY, REPOSITORIES], {
+      hostedStreamReads: { waitMs: 1_000 },
+    });
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    a.remote.intercept = async (_url, key) => {
+      if (key) await held;
+    };
+    const abandoned = await hosted.tool("search_personal_context", {
+      query: "garden",
+      scopes: [CHAT, CLAUDE, SPOTIFY],
+    });
+    expect(abandoned.isError).toBe(true);
+    // Two sources load at once; the third never had its turn.
+    const begun = connectorsOf(a.remote.gets);
+    expect(begun.size).toBe(2);
+    const live = hosted.tool("read_scope", { scope: REPOSITORIES });
+    release();
+    const read = await live;
+    expect(read.isError, JSON.stringify(read.body)).toBe(false);
+    expect(connectorsOf(a.remote.gets)).toEqual(new Set([...begun, "github"]));
+  });
+
   describe("when the grant changes while the data is read", () => {
     /** Two sources; `change` runs as the Gateway or storage next answers. */
     async function changing() {

@@ -61,7 +61,10 @@ function reads(
   const closed = vi.fn(async () => undefined);
   let report: (position: HostedSourcePosition) => void = () => undefined;
   const open = vi.fn(
-    async (onPosition: typeof report): Promise<HostedStreamReader> => {
+    async (
+      _known: readonly HostedSourcePosition[],
+      onPosition: typeof report,
+    ): Promise<HostedStreamReader> => {
       report = onPosition;
       return {
         close: closed,
@@ -306,7 +309,7 @@ it("refuses every read once closed, and closes the reader", async () => {
 });
 
 describe("the position store", () => {
-  it("gives each read the saved positions, and keeps only newer ones", async () => {
+  it("gives each reader the newest positions, and saves only newer ones", async () => {
     const saved: HostedSourcePosition[] = [];
     const floor = at("chatgpt", 2, 5);
     const r = reads({
@@ -316,14 +319,17 @@ describe("the position store", () => {
       },
     });
     await r.connectors(["pdpp.chatgpt.*"]);
-    expect(r.grants[0]!.floors).toEqual([floor]);
+    expect(r.open.mock.lastCall![0]).toEqual([floor]);
     const newer = at("chatgpt", 2, 6);
     const reconnected = at("chatgpt", 4, 1);
     for (const position of [floor, newer, at("chatgpt", 1, 9), reconnected])
       r.report(position);
     expect(saved).toEqual([newer, reconnected]);
-    await r.connectors(["pdpp.chatgpt.*"]);
-    expect(r.grants[1]!.floors).toEqual([reconnected]);
+    // The same place, now with the hash of what is there.
+    const checked = { ...reconnected, logHash: "0x1" };
+    r.report(checked);
+    r.report(reconnected);
+    expect(saved).toEqual([newer, reconnected, checked]);
   });
 
   it("refuses reads it has no saved positions for, until it has", async () => {
