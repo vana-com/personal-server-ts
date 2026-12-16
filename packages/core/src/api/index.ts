@@ -644,11 +644,12 @@ export interface PersonalServerInProcessRead {
   /**
    * Checks the body the handler is about to serve, before the read is charged
    * or logged. Throwing refuses the read: nothing is charged, logged or served.
-   * `fromStreamView` says whether the body came from a stream view.
+   * `fromStreamView` says whether the body came from a stream view, and
+   * `version` which one, when it is registered.
    */
   validateBody?: (
     body: unknown,
-    served: { fromStreamView: boolean },
+    served: { fromStreamView: boolean; version?: number },
   ) => Promise<void>;
   /**
    * Runs once the grant is checked and before the stream view is read into
@@ -935,7 +936,10 @@ async function validateStreamBody<
       "The stream view has no JSON body to read as blocks.",
     );
   }
-  await inProcess.validateBody(body, { fromStreamView: true });
+  await inProcess.validateBody(body, {
+    fromStreamView: true,
+    version: decision.served?.version,
+  });
   return { ...decision, body: new Response(text).body as D["body"] };
 }
 

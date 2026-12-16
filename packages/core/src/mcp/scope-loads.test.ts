@@ -301,3 +301,111 @@ describe("a search continued over a changed scope list", () => {
     expect(seen).toEqual(["pdpp.a.x", "pdpp.a.x", "pdpp.b.x", "pdpp.b.x"]);
   });
 });
+
+describe("a search that stops inside a page", () => {
+  const search = MCP_TOOLS.find(
+    ({ name }) => name === "search_personal_context",
+  )!;
+  /** Blocks of each scope, page by page, and the version they are of. */
+  interface Held {
+    version: number;
+    pages: Record<string, string[][]>;
+  }
+  const held = (): Held => ({
+    version: 1,
+    pages: {
+      "pdpp.a.x": [["a1", "a2", "a3"], ["a4"], ["a5", "a6"]],
+      "pdpp.b.x": [["b1", "b2"]],
+      "pdpp.c.x": [["c1"]],
+    },
+  });
+
+  async function ask(data: Held, args: Record<string, unknown> = {}) {
+    const client = {
+      ...localCopy(),
+      readScopeBlocks: async ({
+        scope,
+        cursor = "0",
+      }: {
+        scope: string;
+        cursor?: string;
+      }) => {
+        const pages = data.pages[scope]!;
+        const next = Number(cursor) + 1;
+        return {
+          status: 200,
+          version: data.version,
+          collectedAt: "2026-01-21T10:00:00Z",
+          blocks: pages[Number(cursor)]!.map((id) => ({
+            id,
+            path: `$.data.${id}`,
+            value: `needle pin ${id}`,
+          })),
+          ...(next < pages.length && { nextCursor: `${next}` }),
+        };
+      },
+    } as unknown as McpDataReadClient;
+    const result = await search.handler(
+      { query: "needle", maxResults: 1, ...args },
+      {
+        connection: connection(["*"]),
+        readClient: withScopeLoads(
+          client,
+          Object.keys(data.pages).map((scope) => ({ scope, state: "loaded" })),
+        ),
+      },
+    );
+    return JSON.parse((result.content[0] as { text: string }).text);
+  }
+
+  it.each([1, 2, 4, 20])(
+    "reaches every match once, %i at a time",
+    async (maxResults) => {
+      const data = held();
+      const seen: string[] = [];
+      let cursor: string | undefined;
+      do {
+        const body = await ask(data, { maxResults, cursor });
+        expect(body.results.length).toBeLessThanOrEqual(maxResults);
+        seen.push(
+          ...body.results.map(({ blockRef }: { blockRef: string }) => blockRef),
+        );
+        cursor = body.nextSearchCursor;
+      } while (cursor && seen.length < 20);
+      expect(seen.sort()).toEqual(Object.values(data.pages).flat(2).sort());
+    },
+  );
+
+  it("says that matches of the page are left", async () => {
+    expect(await ask(held())).toMatchObject({
+      truncatedScopes: ["pdpp.a.x"],
+      results: [{ truncated: true }],
+    });
+  });
+
+  it.each<[string, Record<string, unknown>, number]>([
+    ["another query", { query: "pin" }, 1],
+    ["pages of another size", { maxBytes: 2_000 }, 1],
+    ["a newer version of the scope", {}, 2],
+  ])("does not continue in %s", async (_why, args, version) => {
+    const data = held();
+    const { nextSearchCursor } = await ask(data);
+    data.version = version;
+    expect(await ask(data, { cursor: nextSearchCursor, ...args })).toEqual({
+      error: "search_cursor_stale",
+      message: expect.stringContaining("without the cursor"),
+    });
+  });
+
+  it("names a scope that changes between two of its pages", async () => {
+    const data = held();
+    const versions = [1, 2];
+    Object.defineProperty(data, "version", {
+      get: () => versions.shift() ?? 2,
+    });
+    const body = await ask(data, { maxResults: 20 });
+    expect(body.errors).toMatchObject([
+      { scope: "pdpp.a.x", error: "scope_changed" },
+    ]);
+  });
+});

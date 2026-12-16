@@ -344,6 +344,9 @@ export interface McpDataReadClient {
    */
   scopesChangePerCall?: boolean;
 
+  /** When the wait of the request this client serves is over, as epoch ms. */
+  deadlineAt?: number;
+
   /**
    * On a server that loads scopes per request: the scopes it found under a
    * grant pattern, and those it could not load. See `withScopeLoads`.
@@ -474,6 +477,8 @@ export interface McpDataListResult {
 
 export interface McpDataReadBlocksResult extends ReadScopeBlocksResponse {
   status: number;
+  /** The version of the stream view read. Only where scopes load on demand. */
+  version?: number;
 }
 
 export interface McpDataReadRawFileResult {
@@ -873,6 +878,7 @@ export function createMcpDataReadClient(
     ...(onDemand &&
       options.dataApiDeps.accountStorageMode?.read() === "switched" && {
         searchPageBytes: LOADED_SEARCH_PAGE_BYTES,
+        deadlineAt: onDemand.deadlineAt,
       }),
     async listScopes({ scopePrefix, limit, offset, grantId } = {}) {
       const params = new URLSearchParams();
@@ -1003,6 +1009,7 @@ export function createMcpDataReadClient(
         let checkedPage:
           Awaited<ReturnType<typeof readBuiltScopeBlocks>> | undefined;
         let cursorRefused = false;
+        let version: number | undefined;
         try {
           const read = await holdingBody(given, ({ signal, beforeBody }) =>
             readWholeScope({
@@ -1013,6 +1020,7 @@ export function createMcpDataReadClient(
               read: {
                 beforeBody,
                 validateBody: async (body, served) => {
+                  version = served.version;
                   const built = await buildDataBlocksAsync({
                     scope,
                     collectedAt: readCollectedAt(scope, body),
@@ -1076,7 +1084,11 @@ export function createMcpDataReadClient(
               userAgent: read.served.userAgent,
             });
           }
-          return { status: 200, ...result };
+          return {
+            status: 200,
+            ...result,
+            ...(onDemand && version !== undefined && { version }),
+          };
         } catch (err) {
           if (
             cursorRefused ||
