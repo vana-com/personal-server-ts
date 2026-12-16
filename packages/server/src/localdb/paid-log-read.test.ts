@@ -14,7 +14,7 @@ import {
 import { encodePaymentHeader } from "../../../core/src/payment/x402.js";
 import { computeDataPointId } from "../../../core/src/sync/data-point-id.js";
 import { OWNER } from "./log-world.test-utils.js";
-import { createLocalResolver } from "../../../core/src/localdb/resolve.js";
+import { createLocalResolver } from "../../../core/src/localdb/device-resolve.js";
 import type { ResolveInput } from "../../../core/src/stream-sync-read/service.js";
 
 async function payRegisteredView(served: { scope: string; version: number }) {

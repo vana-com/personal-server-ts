@@ -82,10 +82,14 @@ async function toldAsUnavailable<T>(
   }
 }
 
-/** Refuse, per scope, what `loads` says could not be loaded. */
+/**
+ * Refuse, per scope, what `loads` says could not be loaded. `reload` loads the
+ * scopes that did not fit in memory together, each right before its read.
+ */
 export function withScopeLoads(
   client: McpDataReadClient,
   loads: readonly ScopeLoad[],
+  reload?: (scope: string) => Promise<readonly ScopeLoad[]>,
 ): McpDataReadClient {
   const unavailable = loads.filter(
     (load): load is UnavailableLoad =>
@@ -109,6 +113,14 @@ export function withScopeLoads(
   const check = (scope: string) => {
     const load = find(scope);
     if (load) throw unavailableError(scope, load);
+  };
+
+  const ready = async (scope: string) => {
+    check(scope);
+    if (!loaded.get(scope)?.inTurn || !reload) return;
+    const [load] = await reload(scope);
+    if (load?.state === "failed" || load?.state === "deleted")
+      throw unavailableError(scope, load);
   };
 
   return {
@@ -156,22 +168,23 @@ export function withScopeLoads(
     },
     async getScopeMetadata(scope, grantId) {
       check(scope);
-      const collectedAt = loaded.get(scope)?.collectedAt;
-      return collectedAt === undefined
-        ? client.getScopeMetadata(scope, grantId)
-        : { scope, collectedAt };
+      const load = loaded.get(scope);
+      if (load?.collectedAt !== undefined)
+        return { scope, collectedAt: load.collectedAt };
+      // To ask would load the source, in place of one that a read needs.
+      return load?.inTurn ? { scope } : client.getScopeMetadata(scope, grantId);
     },
     async readScopeBlocks(params) {
-      check(params.scope);
+      await ready(params.scope);
       return toldAsUnavailable(params.scope, client.readScopeBlocks(params));
     },
     async readRawScopeFile(params) {
-      check(params.scope);
+      await ready(params.scope);
       return toldAsUnavailable(params.scope, client.readRawScopeFile(params));
     },
     ...(client.readBlockManifest && {
       async readBlockManifest(params: { scope: string; grantId: string }) {
-        check(params.scope);
+        await ready(params.scope);
         return toldAsUnavailable(
           params.scope,
           client.readBlockManifest!(params),

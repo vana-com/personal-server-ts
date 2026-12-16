@@ -24,6 +24,8 @@ import { nodeStreamCrypto } from "./stream-sync/node-stream-crypto.js";
 export interface HostedStreamReadsSettings {
   /** The most one source may take in storage. Default 25 MiB. */
   readonly maxSourceBytes?: number;
+  /** The most all loaded sources may take together. Default twice that. */
+  readonly maxTotalBytes?: number;
   /** How long one read waits for its sources. Default 20 s. */
   readonly waitMs?: number;
   /** Where the newest position of each source is kept. Default: nowhere. */
@@ -42,7 +44,8 @@ const FIRST_REQUESTS = 4;
 
 /**
  * Read the settings from `HOSTED_STREAM_READS` ("true" turns reads on),
- * `HOSTED_STREAM_MAX_SOURCE_BYTES` and `HOSTED_STREAM_WAIT_MS`.
+ * `HOSTED_STREAM_MAX_SOURCE_BYTES`, `HOSTED_STREAM_MAX_TOTAL_BYTES` and
+ * `HOSTED_STREAM_WAIT_MS`.
  */
 export function readHostedStreamReadsEnv(
   env: NodeJS.ProcessEnv,
@@ -62,8 +65,14 @@ export function readHostedStreamReadsEnv(
     "HOSTED_STREAM_MAX_SOURCE_BYTES",
     Number.MAX_SAFE_INTEGER,
   );
+  const maxTotalBytes = positive(
+    "HOSTED_STREAM_MAX_TOTAL_BYTES",
+    Number.MAX_SAFE_INTEGER,
+  );
   const waitMs = positive("HOSTED_STREAM_WAIT_MS", MAX_WAIT_MS);
-  return flag === "true" ? { maxSourceBytes, waitMs } : undefined;
+  return flag === "true"
+    ? { maxSourceBytes, maxTotalBytes, waitMs }
+    : undefined;
 }
 
 /** A request that never ends must not hold a load, and its source, forever. */
@@ -124,6 +133,7 @@ export function createServerHostedStreamReads(options: {
           streamCrypto: nodeStreamCrypto,
           logger,
           maxSourceBytes,
+          maxTotalBytes: settings.maxTotalBytes,
           waitMs,
           onPosition: (position) => {
             const { rss, heapUsed, external } = process.memoryUsage();

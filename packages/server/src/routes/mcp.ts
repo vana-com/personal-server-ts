@@ -580,9 +580,16 @@ export function executeMcpConnectionRequest(
     loads !== undefined &&
     loads.length > 0 &&
     loads.every((load) => load.state === "failed");
+  const onDemand = deps.streamSyncRead?.onDemand;
   return handleMcpStreamableHttpRequest(request, {
     connection,
-    readClient: loads ? withScopeLoads(readClient, loads) : readClient,
+    readClient: loads
+      ? withScopeLoads(
+          readClient,
+          loads,
+          onDemand && ((scope) => onDemand.load([scope])),
+        )
+      : readClient,
     writeClient: loads
       ? streamSyncMemoryWriteRefusal(
           "Claude can't save memories through always-on yet.",

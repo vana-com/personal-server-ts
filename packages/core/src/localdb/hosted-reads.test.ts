@@ -199,6 +199,26 @@ describe("what a person reads about a source", () => {
       "Always-on can't read your ChatGPT data. Open Vana on your computer to use it.",
       false,
     ],
+    [
+      failed("gateway_refused", false),
+      "Always-on can't read your ChatGPT data. Open Vana on your computer to use it.",
+      false,
+    ],
+    [
+      failed("no_control", true),
+      "Vana can't reach your data right now. Try again shortly.",
+      true,
+    ],
+    [
+      failed("database_failed", true),
+      "Vana can't reach your data right now. Try again shortly.",
+      true,
+    ],
+    [
+      failed("over_budget", false),
+      "That is too much data for always-on to read at once. Ask about one source at a time.",
+      false,
+    ],
   ] as [HostedSourceState, string, boolean][])(
     "%j",
     async (state, message, retryable) => {

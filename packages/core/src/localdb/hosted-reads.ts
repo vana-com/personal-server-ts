@@ -17,6 +17,7 @@ import {
 } from "../stream-sync-read/scope-resolution.js";
 import {
   failedLoad,
+  isScopePattern,
   scopeLoadMessage,
   scopePatternCovers,
   scopeSourceName,
@@ -100,6 +101,7 @@ function unavailable(
         case "object_missing":
         case "unreadable":
         case "key_mismatch":
+        case "over_budget":
           return { scope, state: "failed", reason, retryable };
         default:
           return failedLoad(
@@ -121,6 +123,8 @@ function failureOf(error: unknown): ScopeLoadFailure | null {
   switch (error.errorCode) {
     case "GATEWAY_UNAVAILABLE":
     case "READER_CLOSED":
+    // Outside the load of any one source: the reader's own database.
+    case "SOURCE_FAILED":
       return "gateway_unavailable";
     case "GATEWAY_REFUSED":
       return "invalid_data";
@@ -296,35 +300,83 @@ export function createHostedStreamReads(
     }
   }
 
+  async function connectorsFor(entries: readonly string[]): Promise<string[]> {
+    const sets = entries.map(connectorsOf);
+    return sets.includes("all")
+      ? ownerConnectors()
+      : [...new Set(sets.flatMap((set) => [...(set as ReadonlySet<string>)]))];
+  }
+
   async function readerFor(
     entries: readonly string[],
     waitMs = options.waitMs,
   ): Promise<HostedGrantReader> {
     const open = await reader();
-    const sets = entries.map(connectorsOf);
-    const connectors = sets.includes("all")
-      ? await ownerConnectors()
-      : sets.flatMap((set) => [...(set as ReadonlySet<string>)]);
-    return open.forGrant({
-      connectors: [...new Set(connectors)],
-      floors,
-      waitMs,
-    });
+    const connectors = await connectorsFor(entries);
+    return open.forGrant({ connectors, floors, waitMs });
+  }
+
+  type Listed = Awaited<ReturnType<HostedGrantReader["list"]>>;
+  const overBudget = ({ sources }: Listed) =>
+    sources.flatMap((source) =>
+      source.state === "failed" && source.reason === "over_budget"
+        ? [source.connector]
+        : [],
+    );
+
+  /**
+   * List what the entries name. The sources of a pattern that do not fit
+   * beside the others are loaded after them, in their place: only a loaded
+   * source says which scopes a pattern has.
+   */
+  async function listInTurn(
+    entries: readonly string[],
+  ): Promise<Listed & { readonly fits: boolean }> {
+    const deadline = Date.now() + options.waitMs;
+    const open = await reader();
+    const list = (connectors: readonly string[]) =>
+      open
+        .forGrant({
+          connectors,
+          floors,
+          waitMs: Math.max(1, deadline - Date.now()),
+        })
+        .list({
+          canRead: (scope) =>
+            !isSystemScope(scope) &&
+            entries.some((entry) => scopePatternCovers(entry, scope)),
+          includeIncomplete: true,
+        });
+    let listed = await list(await connectorsFor(entries));
+    const fits = overBudget(listed).length === 0;
+    const patterns = entries.filter(isScopePattern).map(connectorsOf);
+    const left = () =>
+      overBudget(listed).filter((connector) =>
+        patterns.some((named) => named === "all" || named.has(connector)),
+      );
+    for (let next = left(); next.length > 0 && Date.now() < deadline;) {
+      const more = await list(next);
+      const again = new Set(next);
+      listed = {
+        scopes: [...listed.scopes, ...more.scopes],
+        sources: [
+          ...listed.sources.filter(({ connector }) => !again.has(connector)),
+          ...more.sources,
+        ],
+      };
+      const still = left();
+      if (still.length === next.length) break;
+      next = still;
+    }
+    return { ...listed, fits };
   }
 
   async function load(scopes: readonly string[]): Promise<ScopeLoad[]> {
     const entries = [...new Set(scopes)];
     if (entries.length === 0) return [];
-    let listed: Awaited<ReturnType<HostedGrantReader["list"]>>;
+    let listed: Awaited<ReturnType<typeof listInTurn>>;
     try {
-      listed = await (
-        await readerFor(entries)
-      ).list({
-        canRead: (scope) =>
-          !isSystemScope(scope) &&
-          entries.some((entry) => scopePatternCovers(entry, scope)),
-        includeIncomplete: true,
-      });
+      listed = await listInTurn(entries);
     } catch (error) {
       options.logger.warn(
         { error: String(error) },
@@ -335,6 +387,7 @@ export function createHostedStreamReads(
     }
     // Keyed by scope: an exact grant and a pattern may name the same one.
     const loads = new Map<string, ScopeLoad>();
+    const inTurn = !listed.fits && { inTurn: true as const };
     for (const entry of entries) {
       const connectors = connectorsOf(entry);
       const own = listed.sources.filter(
@@ -348,7 +401,17 @@ export function createHostedStreamReads(
           scope,
           state: "loaded",
           collectedAt: latestCollectedAt,
+          ...inTurn,
         });
+      // Left out only for the sources beside it: its own read can load it.
+      if (
+        !isScopePattern(entry) &&
+        own.length < listed.sources.length &&
+        overBudget({ ...listed, sources: own }).length > 0
+      ) {
+        loads.set(entry, { scope: entry, state: "loaded", inTurn: true });
+        continue;
+      }
       const missing = own.flatMap((status) => {
         const why = unavailable(
           connectors === "all" ? patternOf(status.connector) : entry,

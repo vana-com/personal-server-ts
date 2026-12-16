@@ -28,7 +28,7 @@ import { connectionQueue } from "../../../core/src/localdb/queue.js";
 import { createLocalHistory } from "../../../core/src/localdb/history.js";
 import { createLocalListing } from "../../../core/src/localdb/listing.js";
 import { createStreamScopeResolver } from "../../../core/src/stream-sync-read/scope-resolution.js";
-import { createLocalResolver as createResolver } from "../../../core/src/localdb/resolve.js";
+import { createLocalResolver as createResolver } from "../../../core/src/localdb/device-resolve.js";
 import type { LocalSyncDeps } from "../../../core/src/localdb/deps.js";
 import { readerOf, type SqlDriver } from "../../../core/src/localdb/driver.js";
 import {
@@ -51,7 +51,7 @@ const mocked = vi.hoisted(() => ({
   apply: vi.fn(async () => []),
   project: vi.fn(),
 }));
-vi.mock("../../../core/src/localdb/apply.js", () => ({
+vi.mock("../../../core/src/localdb/device-apply.js", () => ({
   applyConnection: mocked.apply,
 }));
 

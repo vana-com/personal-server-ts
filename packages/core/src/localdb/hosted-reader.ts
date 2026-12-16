@@ -16,6 +16,7 @@ import type { StreamCryptoPort } from "../stream-sync/crypto-port.js";
 import { keccakOf } from "../stream-sync/crypto-port.js";
 import {
   RegistryOverloadError,
+  RegistryReadRefusedError,
   RegistryRefusedError,
   RegistryUnavailableError,
   type StreamSyncBlobReader,
@@ -40,7 +41,7 @@ import {
   type ConnectionLink,
 } from "./connection-link.js";
 import type { LocalReadDeps } from "./deps.js";
-import { readerOf, type SqlDriver } from "./driver.js";
+import { readerOf, type SqlDriver, type SqlReader } from "./driver.js";
 import { createLocalHistory, type LocalHistory } from "./history.js";
 import {
   createLocalListing,
@@ -53,6 +54,7 @@ import type { LogRecovery } from "./log-recovery.js";
 import { readLogState } from "./log-state.js";
 import { withOrigin } from "./merge.js";
 import { openLocalDb } from "./open.js";
+import { PartialViewMoved } from "./partial-read.js";
 import {
   createGrantHistory,
   createRecordQuery,
@@ -86,6 +88,8 @@ export interface HostedSourcePosition extends HostedSourceId {
 export type HostedFailureReason =
   /** The Gateway did not answer while the source loaded. */
   | "gateway_unavailable"
+  /** The Gateway answered 401 or 403 while the source loaded. */
+  | "gateway_refused"
   | "storage_unavailable"
   /** The log names an object that storage does not hold. */
   | "object_missing"
@@ -99,10 +103,16 @@ export type HostedFailureReason =
   | "behind_floor"
   /** The Gateway no longer shows a delete or a log that this reader saw. */
   | "rolled_back"
+  /** The Gateway shows streams of the source and not its control row. */
+  | "no_control"
   /** The source has streams in storage and no log, which this reader needs. */
   | "no_log"
   /** The source changed while it loaded. */
   | "changed"
+  /** This reader's own database failed: a full disk, say. */
+  | "database_failed"
+  /** The sources of this one request are together above `maxTotalBytes`. */
+  | "over_budget"
   | "closed";
 
 export type HostedSourceState =
@@ -136,6 +146,7 @@ export type HostedReadErrorCode =
   | "SOURCE_DELETED"
   | "SOURCE_LOADING"
   | "SOURCE_TOO_LARGE"
+  | "REQUEST_TOO_LARGE"
   | "SOURCE_UPDATE_REQUIRED"
   | "SOURCE_FAILED"
   | "READ_CHANGED"
@@ -173,10 +184,16 @@ export interface HostedStreamReaderOptions {
   readonly now?: () => number;
   /** The most one source may take in storage. Default 25 MiB. */
   readonly maxSourceBytes?: number;
+  /**
+   * The most all loaded sources may take in storage together; the database
+   * takes more. Default twice `maxSourceBytes`. To make room, the source read longest ago is removed;
+   * one that a read, a stream or a body uses is not.
+   */
+  readonly maxTotalBytes?: number;
+  /** How many sources load at once. Default 2. */
+  readonly maxConcurrentLoads?: number;
   /** How long one read waits for the Gateway and for loads. Default 20 s. */
   readonly waitMs?: number;
-  /** How many sources may load at once; the others wait. Default 2. */
-  readonly maxConcurrentLoads?: number;
   /** Called with the position of each load that ends ready or deleted. */
   readonly onPosition?: (position: HostedSourcePosition) => void;
   readonly streamScopeDeclarations?: readonly SourceStreamDeclaration[];
@@ -224,15 +241,15 @@ export interface HostedGrantReader {
 export interface HostedStreamReader {
   forGrant(grant: HostedGrant): HostedGrantReader;
   /**
-   * Ends the loads, removes the rows and closes the database. A host that
-   * backed the database with a file deletes the file.
+   * Ends the loads and closes the database. A host that backed the database
+   * with a file deletes the file, which still holds the rows.
    */
   close(): Promise<void>;
 }
 
 const DEFAULT_MAX_SOURCE_BYTES = 25 * 1024 * 1024;
-const DEFAULT_WAIT_MS = 20_000;
 const DEFAULT_CONCURRENT_LOADS = 2;
+const DEFAULT_WAIT_MS = 20_000;
 const ATTEMPTS = 3;
 
 type Found = Extract<ControlRead, { found: true }>;
@@ -265,12 +282,39 @@ interface Source extends HostedSourceId {
   /** Rises when the local copy is dropped. */
   copy: number;
   held: boolean;
+  /** Rows of a dropped copy may be left: the removal failed, or runs now. */
+  stale: boolean;
   control?: Found;
   /** The log position of the last copy that was ready in this lifetime. */
   logPosition: number;
-  /** Bytes of the bodies stored beside the log that this copy fetched. */
-  bodyBytes: number;
-  flight?: { readonly key: string; readonly done: Promise<Answer> };
+  /** What this copy takes in storage, as `maxTotalBytes` counts it. */
+  bytes: number;
+  /**
+   * The objects of this copy that no segment lists with a size, by key. Large
+   * bodies are such objects, and the log can name one many times.
+   */
+  readonly unlisted: Map<string, number>;
+  /** The streams and bodies being read from this copy. */
+  readonly open: Set<OpenRead>;
+  /** When it was last read, in an order of this reader's reads. */
+  used: number;
+  flight?: { readonly key: string; readonly done: Promise<Answer | undefined> };
+}
+
+/** A stream or a body a caller reads after its call was answered. */
+interface OpenRead {
+  touchedAt: number;
+}
+
+/** A call in progress, and the sources it waits for or reads. */
+interface Read {
+  /** An earlier call has the right to room that a later one only waits in. */
+  readonly ticket: number;
+  wanted: Set<Source>;
+  /** Told when what this call wants is together too large. */
+  overBudget: Map<Source, () => void>;
+  /** Every source is there, and the call reads them now. */
+  asking: boolean;
 }
 
 /** The log is not a continuation of the copy this reader holds. */
@@ -281,6 +325,16 @@ class SourceTooLarge extends Error {
     super("the source is larger than this reader loads");
   }
 }
+
+/** Other loaded sources are in use and leave no room for this one. */
+class NoRoom extends Error {
+  constructor(readonly bytes: number) {
+    super("the reader holds no more sources now");
+  }
+}
+
+/** A load waited for room, and every call that wanted the source has ended. */
+class NobodyWaits extends Error {}
 
 // A device puts back history the log lost. This host has no history of its
 // own: it drops the copy and reads the log the Gateway shows.
@@ -306,6 +360,14 @@ function refusal(sources: readonly HostedSourceStatus[]): HostedReadError {
       HostedSourceStatus,
       { state: "failed" }
     >[];
+    if (failed.every(({ reason }) => reason === "over_budget"))
+      return new HostedReadError(
+        413,
+        "REQUEST_TOO_LARGE",
+        "The sources of this request are together larger than this server can load; ask for fewer",
+        false,
+        failed,
+      );
     return new HostedReadError(
       503,
       "SOURCE_FAILED",
@@ -364,6 +426,48 @@ function refusal(sources: readonly HostedSourceStatus[]): HostedReadError {
 }
 
 /**
+ * The host's database, and whether an error is its own. A refused constraint
+ * is not: the data was wrong, and not the database.
+ */
+function watchedDriver(inner: SqlDriver) {
+  const errors = new WeakSet<object>();
+  const watch = async <T>(work: Promise<T>): Promise<T> => {
+    try {
+      return await work;
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        !/constraint|datatype mismatch/i.test(error.message)
+      )
+        errors.add(error);
+      throw error;
+    }
+  };
+  const reader = (of: SqlReader): SqlReader => ({
+    query: (sql, params) => watch(of.query(sql, params)),
+  });
+  const driver: SqlDriver = {
+    info: inner.info,
+    ...reader(inner),
+    batch: (statements) => watch(inner.batch(statements)),
+    close: () => inner.close(),
+    ...(inner.reads && { reads: reader(inner.reads) }),
+  };
+  return {
+    driver,
+    failedIn(error: unknown): boolean {
+      for (
+        let cause = error;
+        cause instanceof Error;
+        cause = (cause as { cause?: unknown }).cause
+      )
+        if (errors.has(cause)) return true;
+      return false;
+    },
+  };
+}
+
+/**
  * A read-only stream-sync reader for a server that holds nothing between
  * runs. It loads the sources a grant covers from the owner's logs, with the
  * engine Desktop uses, and has no port that writes to the Gateway or storage.
@@ -371,8 +475,12 @@ function refusal(sources: readonly HostedSourceStatus[]): HostedReadError {
 export async function createHostedStreamReader(
   options: HostedStreamReaderOptions,
 ): Promise<HostedStreamReader> {
-  const maxBytes = options.maxSourceBytes ?? DEFAULT_MAX_SOURCE_BYTES;
-  const db = await openLocalDb(options.driver, {
+  const maxSourceBytes = options.maxSourceBytes ?? DEFAULT_MAX_SOURCE_BYTES;
+  const maxTotalBytes = options.maxTotalBytes ?? 2 * maxSourceBytes;
+  const maxBytes = Math.min(maxSourceBytes, maxTotalBytes);
+  const waitMs = options.waitMs ?? DEFAULT_WAIT_MS;
+  const { driver, failedIn } = watchedDriver(options.driver);
+  const db = await openLocalDb(driver, {
     owner: options.owner,
     network: options.network,
     deviceId: "hosted-reader",
@@ -451,26 +559,16 @@ export async function createHostedStreamReader(
         changes: 0,
         copy: 0,
         held: false,
+        stale: false,
         logPosition: 0,
-        bodyBytes: 0,
+        bytes: 0,
+        unlisted: new Map(),
+        open: new Set(),
+        used: 0,
       };
       sources.set(id, source);
     }
     return source;
-  }
-
-  let loadsLeft = options.maxConcurrentLoads ?? DEFAULT_CONCURRENT_LOADS;
-  const waitingLoads: (() => void)[] = [];
-  async function inTurn<T>(work: () => Promise<T>): Promise<T> {
-    if (loadsLeft > 0) loadsLeft--;
-    else await new Promise<void>((resolve) => waitingLoads.push(resolve));
-    try {
-      return await work();
-    } finally {
-      const next = waitingLoads.shift();
-      if (next) next();
-      else loadsLeft++;
-    }
   }
 
   let listings = 0;
@@ -490,8 +588,7 @@ export async function createHostedStreamReader(
 
   async function dropCopy(source: Source): Promise<void> {
     source.copy++;
-    source.held = false;
-    source.bodyBytes = 0;
+    source.stale = true;
     await deps.queue.run(source.id, "purge", async () => {
       const tables = await db.query<{ name: string }>(
         `SELECT m.name FROM sqlite_master m JOIN pragma_table_info(m.name) c
@@ -513,20 +610,142 @@ export async function createHostedStreamReader(
         ]),
       );
     });
+    source.stale = false;
+    source.held = false;
+    source.unlisted.clear();
+    source.bytes = 0;
+    roomChanged();
   }
 
-  /** The engine's ports for one load of one source, and why a read failed. */
-  function loadPorts(source: Source) {
+  // What one reader holds is bounded. Room is given by these rules, so that
+  // calls that each want several sources cannot wait for one another:
+  // - A load that finds no room drops what it has, and waits with nothing.
+  // - The earliest call may take a source that later calls only wait in. Only
+  //   a call that reads, a stream or a body keeps one from it, and those end
+  //   without more room.
+  const reads = new Set<Read>();
+  let tickets = 0;
+  let uses = 0;
+  let roomChanged: () => void = () => undefined;
+  let nextRoom: Promise<void>;
+  const expectRoom = () => {
+    nextRoom = new Promise((resolve) => {
+      roomChanged = () => {
+        expectRoom();
+        resolve();
+      };
+    });
+  };
+  expectRoom();
+
+  const readsOf = (source: Source): readonly Read[] =>
+    [...reads].filter((read) => read.wanted.has(source));
+  const ticketOf = (source: Source): number =>
+    Math.min(Infinity, ...readsOf(source).map((read) => read.ticket));
+
+  /** The source read longest ago that `source` may replace. */
+  function replaceable(source: Source): Source | undefined {
+    const ticket = ticketOf(source);
+    // A host can leave a stream without ending it.
+    const abandoned = Date.now() - waitMs;
+    return [...sources.values()]
+      .filter(
+        (other) =>
+          other !== source &&
+          other.bytes > 0 &&
+          !other.flight &&
+          [...other.open].every(({ touchedAt }) => touchedAt <= abandoned) &&
+          readsOf(other).every((read) => !read.asking && read.ticket > ticket),
+      )
+      .sort((a, b) => a.used - b.used)[0];
+  }
+
+  /** Count what `source` now takes, if the rest leaves or can make room. */
+  async function claim(source: Source, need: () => number): Promise<boolean> {
+    for (;;) {
+      let others = 0;
+      for (const other of sources.values())
+        if (other !== source) others += other.bytes;
+      const bytes = need();
+      if (others + bytes <= maxTotalBytes) {
+        source.bytes = bytes;
+        return true;
+      }
+      if (stop.signal.aborted) throw closedError();
+      const replaced = replaceable(source);
+      if (!replaced) return false;
+      await remove(replaced);
+    }
+  }
+
+  /** Wait, with nothing of `source` held, until `need` bytes of it fit. */
+  async function awaitRoom(source: Source, need: number): Promise<void> {
+    for (;;) {
+      const changed = nextRoom;
+      for (const read of readsOf(source)) {
+        let together = need;
+        for (const other of read.wanted)
+          if (other !== source) together += other.bytes;
+        if (together > maxTotalBytes) read.overBudget.get(source)?.();
+      }
+      if (readsOf(source).length === 0) throw new NobodyWaits();
+      if (await claim(source, () => need)) return;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      // An abandoned stream makes room by nothing but time.
+      const later = new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, Math.min(waitMs, 1000));
+      });
+      try {
+        await untilClosed(Promise.race([changed, later]));
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+  }
+
+  let freeSlots = Math.max(
+    1,
+    options.maxConcurrentLoads ?? DEFAULT_CONCURRENT_LOADS,
+  );
+  const slotWaiters: (() => void)[] = [];
+  /** A turn to load. Who has one waits for the Gateway and storage alone. */
+  async function loadSlot(): Promise<() => void> {
+    if (freeSlots > 0) freeSlots--;
+    else
+      await untilClosed(
+        new Promise<void>((resolve) => slotWaiters.push(resolve)),
+      );
+    return () => {
+      const next = slotWaiters.shift();
+      if (next) next();
+      else freeSlots++;
+    };
+  }
+
+  /**
+   * The engine's ports for one load of one source, and why it stopped.
+   * `reserved` is the room this load already has.
+   */
+  function loadPorts(source: Source, generation: number, reserved: number) {
     const log = `${logScope(source.connector, source.namespace)}/`;
     const listed = new Set<string>();
     const load = {
       listedBytes: 0,
       failure: undefined as HostedFailureReason | undefined,
+      /** Kept here, because the engine may wrap what a port throws. */
+      stopped: undefined as SourceTooLarge | NoRoom | undefined,
     };
     let newest: { key: string; bytes: Uint8Array } | undefined;
-    const check = () => {
-      const bytes = load.listedBytes + source.bodyBytes;
-      if (bytes > maxBytes) throw new SourceTooLarge(bytes);
+    const size = () => {
+      let bytes = load.listedBytes;
+      for (const unlisted of source.unlisted.values()) bytes += unlisted;
+      return bytes;
+    };
+    const check = async () => {
+      if (size() > maxBytes) load.stopped ??= new SourceTooLarge(size());
+      else if (!(await claim(source, () => Math.max(reserved, size()))))
+        load.stopped ??= new NoRoom(size());
+      if (load.stopped) throw load.stopped;
     };
     const get = async (key: string, signal?: AbortSignal) => {
       if (!key.startsWith(log))
@@ -543,9 +762,9 @@ export async function createHostedStreamReader(
         throw error;
       }
       if (bytes === null) load.failure ??= "object_missing";
-      else if (listed.size > 0 && !listed.has(key)) {
-        source.bodyBytes += bytes.length;
-        check();
+      else if (!listed.has(key)) {
+        source.unlisted.set(key, bytes.length);
+        await check();
       }
       return bytes;
     };
@@ -567,6 +786,7 @@ export async function createHostedStreamReader(
     return {
       load,
       ports,
+      size,
       /** Read the newest segment, which names the size of everything before it. */
       async measure(head: Found): Promise<void> {
         const scope = logScope(source.connector, source.namespace);
@@ -582,6 +802,8 @@ export async function createHostedStreamReader(
           head.version,
           head.metadataHash,
         );
+        // The engine reads nothing more of a lifetime that ended.
+        if (segment.generation < generation) return;
         listed.add(key);
         load.listedBytes = bytes.length;
         for (const ref of segment.refs) {
@@ -592,7 +814,8 @@ export async function createHostedStreamReader(
           listed.add(`${scope}/${snapshotPartBlobName(part.dataHash)}`);
           load.listedBytes += part.bytes;
         }
-        check();
+        for (const name of listed) source.unlisted.delete(name);
+        await check();
       },
     };
   }
@@ -629,11 +852,24 @@ export async function createHostedStreamReader(
     );
   }
 
+  /** Does the Gateway show a log or a stream of this source? */
+  const showsStreams = (rows: OwnerRows): boolean =>
+    rows.some(({ scope, read }) => {
+      const parsed = parseScope(scope);
+      return (
+        parsed?.kind === "stream" &&
+        read.found &&
+        (isLogStream(parsed.stream) ||
+          classifyStreamRow(read, hashes) === "present")
+      );
+    });
+
   /** `basis` is the listing the answer holds for; a newer one replaces it. */
   async function load(
     source: Source,
     basis: { listing: Listing },
   ): Promise<Settled> {
+    if (source.stale) await dropCopy(source);
     const rowsNow = () => basis.listing.rows.get(source.id) ?? [];
     const logAddress = logScope(source.connector, source.namespace);
     // A listing can arrive after a newer one was applied. Only one that began
@@ -654,7 +890,8 @@ export async function createHostedStreamReader(
       if (!control || !source.control || !sameRow(control, source.control))
         return failed("rolled_back");
     }
-    if (!control) return { state: "absent" };
+    if (!control)
+      return showsStreams(rows) ? failed("no_control") : { state: "absent" };
     if (source.control && !sameRow(source.control, control)) {
       // Another lifetime: nothing of the one this copy is of may stay.
       await dropCopy(source);
@@ -681,6 +918,10 @@ export async function createHostedStreamReader(
       return failed("key_mismatch", false);
     if (connection?.control_state === "deleted") {
       source.control = control;
+      // The engine removed the rows with the install of this control row.
+      source.bytes = 0;
+      source.unlisted.clear();
+      roomChanged();
       return { state: "deleted", position: position(0) };
     }
     if (
@@ -701,9 +942,19 @@ export async function createHostedStreamReader(
       });
       if (legacy) return failed("no_log", false);
     }
+    const { generation } = classifyControl(control, hashes) as {
+      generation: number;
+    };
+    let reserved = 0;
     for (let cold = !source.held; ; cold = true) {
+      if (reserved > source.bytes) await awaitRoom(source, reserved);
+      const endTurn = await loadSlot();
       source.held = true;
-      const { load, ports, measure } = loadPorts(source);
+      const { load, ports, size, measure } = loadPorts(
+        source,
+        generation,
+        reserved,
+      );
       try {
         if (head && classifyStreamRow(head, hashes) === "present")
           await measure(head);
@@ -715,9 +966,18 @@ export async function createHostedStreamReader(
           rows,
           control,
         );
+        if (load.stopped) throw load.stopped;
         if (outcome.kind !== "applied") return failed("changed");
+        source.bytes = size();
+        roomChanged();
         break;
-      } catch (error) {
+      } catch (cause) {
+        const error = load.stopped ?? cause;
+        if (error instanceof NoRoom) {
+          await dropCopy(source);
+          reserved = Math.max(reserved, error.bytes);
+          continue;
+        }
         const restart =
           error instanceof CopySuperseded || error instanceof SourceTooLarge;
         if (restart) await dropCopy(source);
@@ -729,6 +989,8 @@ export async function createHostedStreamReader(
           return failed(load.failure, load.failure !== "unreadable");
         }
         throw error;
+      } finally {
+        endTurn();
       }
     }
     const local = await readLogState(deps, source.id);
@@ -739,27 +1001,65 @@ export async function createHostedStreamReader(
     return { state: "ready", position: position(local.position) };
   }
 
-  async function failure(source: Source, error: unknown): Promise<Settled> {
+  async function failure(
+    source: Source,
+    error: unknown,
+  ): Promise<Settled | undefined> {
     if (stop.signal.aborted) return failed("closed", false);
+    if (error instanceof NobodyWaits) return undefined;
     if (error instanceof SourceTooLarge)
       return { state: "too_large", bytes: error.bytes, maxBytes };
     options.logger.warn(
       { connector: source.connector, error: String(error) },
       "hosted reader: a source did not load",
     );
-    if (error instanceof UpdateRequiredError) {
-      await dropCopy(source);
-      return { state: "update_required" };
-    }
     if (error instanceof LogObservationChanged) return failed("changed");
     if (
       error instanceof RegistryUnavailableError ||
       error instanceof RegistryOverloadError
     )
       return failed("gateway_unavailable");
-    await dropCopy(source);
-    return failed("invalid_data", false);
+    if (isRefusal(error)) return failed("gateway_refused", false);
+    try {
+      await dropCopy(source);
+    } catch {
+      return failed("database_failed");
+    }
+    if (error instanceof UpdateRequiredError)
+      return { state: "update_required" };
+    return failedIn(error)
+      ? failed("database_failed")
+      : failed("invalid_data", false);
   }
+  const isRefusal = (error: unknown): boolean =>
+    error instanceof RegistryReadRefusedError ||
+    error instanceof RegistryRefusedError;
+
+  /** What a caller gets for an error met outside a load. */
+  function readError(error: unknown): unknown {
+    if (stop.signal.aborted) return closedError();
+    if (error instanceof HostedReadError) return error;
+    if (error instanceof PartialViewMoved) return changedError(error);
+    if (failedIn(error))
+      return new HostedReadError(
+        503,
+        "SOURCE_FAILED",
+        "The reader's database failed",
+        true,
+        [],
+        { cause: error },
+      );
+    return error;
+  }
+  const changedError = (cause?: unknown) =>
+    new HostedReadError(
+      503,
+      "READ_CHANGED",
+      "The source changed while it was read; try again shortly",
+      true,
+      [],
+      { cause },
+    );
 
   const keyOf = (rows: OwnerRows): string =>
     JSON.stringify(
@@ -772,16 +1072,15 @@ export async function createHostedStreamReader(
         .sort(),
     );
 
-  const answer = (source: Source): Answer => ({
-    state: source.status!,
-    changes: source.changes,
-  });
+  /** Undefined when the source was removed, or its load given up. */
+  const answer = ({ status, changes }: Source): Answer | undefined =>
+    status && { state: status, changes };
 
   function start(
     source: Source,
     key: string,
     work: () => Promise<void>,
-  ): Promise<Answer> {
+  ): Promise<Answer | undefined> {
     source.changes++;
     const done = (async () => {
       try {
@@ -789,6 +1088,7 @@ export async function createHostedStreamReader(
       } finally {
         source.changes++;
         source.flight = undefined;
+        roomChanged();
       }
       return answer(source);
     })();
@@ -797,31 +1097,40 @@ export async function createHostedStreamReader(
   }
 
   /** Bring one source to a listing. Calls for the same rows share one load. */
-  async function settle(source: Source, listing: Listing): Promise<Answer> {
+  async function settle(
+    read: Read,
+    source: Source,
+    listing: Listing,
+  ): Promise<Answer> {
     const key = keyOf(listing.rows.get(source.id) ?? []);
     for (;;) {
       if (stop.signal.aborted) throw closedError();
+      // The call ended, or has another answer for this source.
+      if (!read.wanted.has(source))
+        return { state: { state: "loading" }, changes: 0 };
       if (source.flight) {
         const joined = source.flight;
         const shared = await joined.done;
-        if (joined.key === key) return shared;
+        if (joined.key === key && shared) return shared;
         continue;
       }
-      if (source.status && listing.order <= source.order) return answer(source);
-      if (source.key === key) {
+      const known = answer(source);
+      if (known && listing.order <= source.order) return known;
+      if (known && source.key === key) {
         source.order = listing.order;
-        return answer(source);
+        return known;
       }
-      return start(source, key, async () => {
+      const loaded = await start(source, key, async () => {
         const basis = { listing };
-        const status = await inTurn(() => load(source, basis)).catch(
-          (error: unknown) => failure(source, error),
+        const status = await load(source, basis).catch((error: unknown) =>
+          failure(source, error),
         );
-        if (status.state === "ready" || status.state === "deleted")
+        if (status?.state === "ready" || status?.state === "deleted")
           options.onPosition?.(status.position);
         source.key = undefined;
         source.status = status;
         source.order = basis.listing.order;
+        if (!status) return;
         // A failure is tried again by the next read. So is a load that went
         // past its listing: its rows are not the ones these were decided on.
         const rows = basis.listing.rows.get(source.id) ?? [];
@@ -833,6 +1142,7 @@ export async function createHostedStreamReader(
         )
           source.key = keyOf(rows);
       });
+      if (loaded) return loaded;
     }
   }
 
@@ -847,15 +1157,50 @@ export async function createHostedStreamReader(
       control.version <= source.control.version
     )
       return;
+    // Another call than the one that reads this source may be here. Its rows
+    // stay marked `stale`, and no read gets them.
+    await remove(source).catch((error: unknown) =>
+      options.logger.warn(
+        { connector: source.connector, error: String(error) },
+        "hosted reader: the rows of an ended source were not removed",
+      ),
+    );
+  }
+
+  /** Remove a copy that no load works on. */
+  async function remove(source: Source): Promise<void> {
+    let failure: { readonly error: unknown } | undefined;
     await start(source, "", async () => {
       source.key = undefined;
       source.status = undefined;
-      await dropCopy(source);
+      await dropCopy(source).catch((error: unknown) => {
+        failure = { error };
+      });
     });
+    if (failure) throw failure.error;
   }
 
   interface View {
     readonly sources: readonly HostedSourceStatus[];
+  }
+
+  /** The state a caller gets: nothing below a floor it named is served. */
+  function aboveFloors(
+    floors: readonly HostedSourcePosition[],
+    state: HostedSourceState,
+  ): HostedSourceState {
+    const at =
+      state.state === "ready" || state.state === "deleted"
+        ? state.position
+        : undefined;
+    const below = at
+      ? floors.some(
+          (floor) =>
+            at.controlVersion < floor.controlVersion ||
+            (state.state === "ready" && at.logPosition < floor.logPosition),
+        )
+      : state.state === "absent" && floors.length > 0;
+    return below ? failed("behind_floor") : state;
   }
 
   function belowFloor(floor: HostedSourcePosition, rows: OwnerRows): boolean {
@@ -877,11 +1222,12 @@ export async function createHostedStreamReader(
     discard: (result: T) => unknown = () => undefined,
   ): Promise<T> {
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let isLate = false;
     const late = new Promise<"late">((resolve) => {
-      timer = setTimeout(
-        () => resolve("late"),
-        grant.waitMs ?? options.waitMs ?? DEFAULT_WAIT_MS,
-      );
+      timer = setTimeout(() => {
+        isLate = true;
+        resolve("late");
+      }, grant.waitMs ?? waitMs);
     });
     const unreachable = (cause?: unknown) =>
       new HostedReadError(
@@ -892,6 +1238,13 @@ export async function createHostedStreamReader(
         [],
         { cause },
       );
+    const read: Read = {
+      ticket: ++tickets,
+      wanted: new Set(),
+      overBudget: new Map(),
+      asking: false,
+    };
+    reads.add(read);
     try {
       for (let attempt = 1; ; attempt++) {
         if (stop.signal.aborted) throw closedError();
@@ -900,7 +1253,7 @@ export async function createHostedStreamReader(
         const listing = await Promise.race([listed, late]).catch(
           (error: unknown) => {
             if (error instanceof HostedReadError) throw error;
-            if (error instanceof RegistryRefusedError)
+            if (isRefusal(error))
               throw new HostedReadError(
                 502,
                 "GATEWAY_REFUSED",
@@ -914,17 +1267,34 @@ export async function createHostedStreamReader(
         );
         if (listing === "late") throw unreachable();
 
-        const wanted = sourcesOf(connectors, listing);
+        const wanted = sourcesOf(connectors, listing, grant.floors ?? []);
+        read.wanted = new Set(wanted);
+        read.overBudget.clear();
         const settledBy = async (source: Source): Promise<Answer> => {
-          const floor = grant.floors?.find(
+          const floors = (grant.floors ?? []).filter(
             (f) => controlScope(f.connector, f.namespace) === source.id,
           );
-          if (floor && belowFloor(floor, listing.rows.get(source.id) ?? []))
+          const rows = listing.rows.get(source.id) ?? [];
+          if (floors.some((floor) => belowFloor(floor, rows))) {
+            read.wanted.delete(source);
             return { state: failed("behind_floor"), changes: 0 };
-          const answered = await Promise.race([settle(source, listing), late]);
+          }
+          const answered = await Promise.race([
+            settle(read, source, listing),
+            new Promise<Answer>((resolve) =>
+              read.overBudget.set(source, () => {
+                read.wanted.delete(source);
+                resolve({ state: failed("over_budget", false), changes: 0 });
+              }),
+            ),
+            late,
+          ]);
           return answered === "late"
             ? { state: { state: "loading" }, changes: 0 }
-            : answered;
+            : {
+                state: aboveFloors(floors, answered.state),
+                changes: answered.changes,
+              };
         };
         const ended = [...sources.values()].filter((s) => !wanted.includes(s));
         const [settled] = await Promise.all([
@@ -934,6 +1304,13 @@ export async function createHostedStreamReader(
             late,
           ]),
         ]);
+        const moved = (source: Source, i: number) =>
+          settled[i]!.state.state === "ready" &&
+          source.changes !== settled[i]!.changes;
+        // An earlier call can take a source while this one waits for another.
+        while (!isLate && wanted.some(moved))
+          for (const [i, source] of wanted.entries())
+            if (moved(source, i)) settled[i] = await settledBy(source);
         const last = attempt === ATTEMPTS;
         if (
           !last &&
@@ -944,21 +1321,18 @@ export async function createHostedStreamReader(
           )
         )
           continue;
+        read.asking = true;
+        for (const source of wanted) source.used = ++uses;
         const result = await ask({
           sources: wanted.map((source, i) => ({
             ...sourceOf(source),
             ...settled[i]!.state,
           })),
         });
-        if (
-          wanted.every(
-            (source, i) =>
-              settled[i]!.state.state !== "ready" ||
-              source.changes === settled[i]!.changes,
-          )
-        )
-          return result;
+        if (!wanted.some(moved)) return result;
         await discard(result);
+        read.asking = false;
+        roomChanged();
         if (last)
           throw new HostedReadError(
             503,
@@ -968,34 +1342,90 @@ export async function createHostedStreamReader(
           );
       }
     } catch (error) {
-      // The database may have closed under the read.
-      throw stop.signal.aborted ? closedError() : error;
+      throw readError(error);
     } finally {
       clearTimeout(timer);
+      reads.delete(read);
+      read.wanted.clear();
+      roomChanged();
     }
+  }
+
+  /** Keep the copies of these sources while a caller reads on from them. */
+  function openOn(of: readonly Source[]) {
+    const opened: OpenRead = { touchedAt: Date.now() };
+    const copies = of.map((source) => source.copy);
+    for (const source of of) source.open.add(opened);
+    return {
+      touch() {
+        opened.touchedAt = Date.now();
+      },
+      /** Throws when a copy was dropped: the rest of its rows is gone. */
+      check() {
+        if (stop.signal.aborted) throw closedError();
+        if (of.some((source, i) => source.copy !== copies[i]))
+          throw changedError();
+      },
+      end() {
+        for (const source of of) source.open.delete(opened);
+        roomChanged();
+      },
+    };
+  }
+
+  function heldOpen(
+    body: ReadableStream<Uint8Array>,
+    of: readonly Source[],
+  ): ReadableStream<Uint8Array> {
+    const opened = openOn(of);
+    const from = body.getReader();
+    return new ReadableStream<Uint8Array>(
+      {
+        async pull(to) {
+          opened.touch();
+          try {
+            const { done, value } = await from.read();
+            opened.touch();
+            if (!done) return to.enqueue(value);
+            opened.end();
+            to.close();
+          } catch (error) {
+            opened.end();
+            throw readError(error);
+          }
+        },
+        async cancel(reason) {
+          opened.end();
+          await from.cancel(reason);
+        },
+      },
+      { highWaterMark: 0 },
+    );
   }
 
   /** The sources of the connectors, with one entry for a connector not listed. */
   function sourcesOf(
     connectors: readonly string[],
     listing: Listing,
+    floors: readonly HostedSourcePosition[],
   ): readonly Source[] {
     return [...new Set(connectors)].flatMap((connector) => {
-      const own: Source[] = [];
-      for (const rows of listing.rows.values())
-        for (const { scope } of rows) {
-          const parsed = parseScope(scope);
-          if (parsed?.kind === "control" && parsed.connector === connector)
-            own.push(sourceFor(connector, parsed.ns));
-        }
-      for (const source of sources.values())
+      const own = new Set<Source>();
+      for (const [id, rows] of listing.rows) {
+        const parsed = parseScope(id)!;
         if (
-          source.connector === connector &&
-          source.control &&
-          !own.includes(source)
+          parsed.connector === connector &&
+          (rows.some(({ scope }) => scope === id) || showsStreams(rows))
         )
-          own.push(source);
-      return own.length > 0 ? own : [sourceFor(connector, "")];
+          own.add(sourceFor(connector, parsed.ns));
+      }
+      for (const source of sources.values())
+        if (source.connector === connector && source.control) own.add(source);
+      // The caller read these once, so none of them is absent.
+      for (const floor of floors)
+        if (floor.connector === connector)
+          own.add(sourceFor(connector, floor.namespace));
+      return own.size > 0 ? [...own] : [sourceFor(connector, "")];
     });
   }
 
@@ -1080,7 +1510,12 @@ export async function createHostedStreamReader(
           refuseUnsettled(view);
           if (view.sources.every(({ state }) => state === "absent"))
             return { kind: "unavailable", reason: "connection_not_found" };
-          return resolve(input);
+          const decision = await resolve(input);
+          if (!("body" in decision)) return decision;
+          const of = view.sources
+            .filter(({ state }) => state === "ready")
+            .map((id) => sourceFor(id.connector, id.namespace));
+          return { ...decision, body: heldOpen(decision.body, of) };
         },
         (decision) => ("body" in decision ? decision.body.cancel() : undefined),
       );
@@ -1143,6 +1578,7 @@ export async function createHostedStreamReader(
       stream: string,
       instances: readonly string[],
       ask: () => Promise<T>,
+      discard?: (result: T) => unknown,
     ): Promise<T> {
       const named = instances.map((instance) => link(instance, stream));
       if (named.some((target) => target === null))
@@ -1155,7 +1591,7 @@ export async function createHostedStreamReader(
       const connectors = named.map((target) => target!.connector);
       const ungranted = connectors.filter((name) => !granted.has(name));
       if (ungranted.length > 0) throw notGranted(ungranted);
-      return readWith(grant, connectors, async (view) => {
+      const refuseOthers = (view: View) => {
         const wanted = named.map((target): HostedSourceStatus => {
           const { connector, namespace } = target!;
           return (
@@ -1168,8 +1604,16 @@ export async function createHostedStreamReader(
         });
         const blocked = wanted.filter(({ state }) => state !== "ready");
         if (blocked.length > 0) throw refusal(blocked);
-        return ask();
-      });
+      };
+      return readWith(
+        grant,
+        connectors,
+        (view) => {
+          refuseOthers(view);
+          return ask();
+        },
+        discard,
+      );
     }
 
     return {
@@ -1214,23 +1658,31 @@ export async function createHostedStreamReader(
             ),
           changesSince: async () => "gone",
           async *streamRecords(instance, stream) {
-            const target = link(instance, stream);
-            const copy = await linked(link, stream, [instance], async () =>
-              copyOf(target!),
+            const opened = await linked(
+              link,
+              stream,
+              [instance],
+              async () => {
+                const { connector, namespace } = link(instance, stream)!;
+                return openOn([sourceFor(connector, namespace)]);
+              },
+              (unused) => unused.end(),
             );
-            for await (const row of query.streamRecords(instance, stream)) {
-              if (copyOf(target!) !== copy) break;
-              yield row;
+            try {
+              // A copy that was dropped ends the rows early, which must not
+              // read as the end of the stream.
+              for await (const row of query.streamRecords(instance, stream)) {
+                opened.check();
+                opened.touch();
+                yield row;
+                opened.touch();
+              }
+              opened.check();
+            } catch (error) {
+              throw readError(error);
+            } finally {
+              opened.end();
             }
-            // A copy that was dropped ends the rows early, which must not
-            // read as the end of the stream.
-            if (copyOf(target!) !== copy)
-              throw new HostedReadError(
-                503,
-                "READ_CHANGED",
-                "The source changed while it was read; try again shortly",
-                true,
-              );
           },
         };
       },
@@ -1247,8 +1699,6 @@ export async function createHostedStreamReader(
       },
     };
   }
-  const copyOf = (id: HostedSourceId): number =>
-    sourceFor(id.connector, id.namespace).copy;
 
   let closing: Promise<void> | undefined;
   return {
@@ -1256,13 +1706,10 @@ export async function createHostedStreamReader(
     close() {
       closing ??= (async () => {
         stop.abort();
-        await Promise.all([...sources.values()].map((s) => s.flight?.done));
-        try {
-          for (const source of sources.values())
-            if (source.held) await dropCopy(source);
-        } finally {
-          await db.close();
-        }
+        await Promise.allSettled(
+          [...sources.values()].map((source) => source.flight?.done),
+        );
+        await db.close();
       })();
       return closing;
     },

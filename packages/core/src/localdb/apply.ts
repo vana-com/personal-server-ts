@@ -15,7 +15,7 @@ import {
 } from "@opendatalabs/personal-server-ts-stream-sync";
 import { keccakOf } from "../stream-sync/crypto-port.js";
 import type { OwnerRows } from "./bootstrap.js";
-import type { ConnectionQueue, LocalReadDeps, LocalSyncDeps } from "./deps.js";
+import type { ConnectionQueue, LocalReadDeps } from "./deps.js";
 import { createApplyMeter } from "./apply-meter.js";
 import { captureDeleteEpochs, fenceApply } from "./delete-epoch.js";
 import { readLogState } from "./log-state.js";
@@ -25,7 +25,7 @@ import {
   type CheckedBatch,
 } from "./driver.js";
 import { applyLogWith } from "./log-apply.js";
-import { deviceRecovery, type LogRecovery } from "./log-recovery.js";
+import type { LogRecovery } from "./log-recovery.js";
 import {
   ConnectionEvidence,
   type ValidatedOutcome,
@@ -481,8 +481,9 @@ function refuseReservedRows(
  * cycle's); without it the apply reads the connection's log row. A caller
  * already holding the connection slot may pass its control read as well.
  */
-export function applyConnection(
-  deps: LocalSyncDeps,
+export function applyConnectionWith(
+  recovery: LogRecovery,
+  deps: LocalReadDeps,
   connectionId: string,
   listed?: OwnerRows,
   observedControl?: ControlRead,
@@ -494,19 +495,8 @@ export function applyConnection(
     listed,
     observedControl,
     options.retry !== false,
-    deviceRecovery,
+    recovery,
   );
-}
-
-/** `applyConnection` with the caller's own recovery. */
-export function applyConnectionWith(
-  recovery: LogRecovery,
-  deps: LocalReadDeps,
-  connectionId: string,
-  listed?: OwnerRows,
-  observedControl?: ControlRead,
-): Promise<ApplyOutcome> {
-  return request(deps, connectionId, listed, observedControl, true, recovery);
 }
 
 async function control(

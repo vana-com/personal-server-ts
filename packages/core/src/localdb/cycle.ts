@@ -1,4 +1,5 @@
-import { applyConnection, type ApplyOutcome } from "./apply.js";
+import { applyConnection } from "./device-apply.js";
+import type { ApplyOutcome } from "./apply.js";
 import {
   bootstrapConnections,
   connectionsWithStreams,

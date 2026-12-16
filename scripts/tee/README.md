@@ -107,8 +107,10 @@ image under one approved compose hash. `SANDBOX_MAX`,
 accepts 1480 or 14800 and defaults to Moksha (14800).
 `HOSTED_STREAM_READS=true` lets a sandbox read accounts that use stream sync
 into memory; it is off by default, and those reads are then refused.
-`HOSTED_STREAM_MAX_SOURCE_BYTES` (default 26214400) refuses a larger source, and
-`HOSTED_STREAM_WAIT_MS` (default 20000, at most 25000) bounds one read's wait.
+`HOSTED_STREAM_MAX_SOURCE_BYTES` (default 26214400) refuses a larger source,
+`HOSTED_STREAM_MAX_TOTAL_BYTES` (default twice that) bounds all loaded sources
+together, and `HOSTED_STREAM_WAIT_MS` (default 20000, at most 25000) bounds one
+read's wait.
 `STORAGE_API_URL` follows the chain when unset: `https://storage-dev.vana.org`
 for Moksha and `https://storage.vana.org` for mainnet. Operators may override
 `DATA_REGISTRY_CONTRACT`, `DATA_PORTABILITY_SERVER_CONTRACT`,

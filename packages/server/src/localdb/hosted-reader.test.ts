@@ -172,6 +172,28 @@ async function published(ids: readonly string[], streams = 1) {
   return { w, a };
 }
 
+/** A storage or a gateway that holds its answers until it is told to go on. */
+function gate() {
+  let open = () => {};
+  const opened = new Promise<void>((resolve) => (open = resolve));
+  return { open, wait: () => opened };
+}
+
+const soon = (ms = 50) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** A database that fails as a full disk does, while `full()` says so. */
+function fullWhen(full: (sql: string) => boolean) {
+  const driver = openBetterSqlite3(":memory:");
+  return {
+    ...driver,
+    batch: async (statements: Parameters<typeof driver.batch>[0]) => {
+      if (statements.some(({ sql }) => full(sql)))
+        throw new Error("database or disk is full");
+      return driver.batch(statements);
+    },
+  };
+}
+
 async function deleteSource(a: Device) {
   await a.sync.deleter.requestConnectionDelete(CONNECTOR);
   expect(await a.sync.deleter.resumeDeletes()).toEqual([]);
@@ -579,6 +601,21 @@ describe("hosted reader: what a grant covers", () => {
       errorCode: "SOURCE_NOT_FOUND",
     });
   });
+
+  it("does not call a source absent when the gateway shows part of it", async () => {
+    const { w } = await published(["x"]);
+    w.gateway.versions.delete(CONNECTION_ID);
+    const { reader, gets } = await hosted(w);
+    const reads = reader.forGrant(grant(CONNECTOR));
+    expect(await stateOf(reader)).toMatchObject({
+      state: "failed",
+      reason: "no_control",
+      retryable: true,
+    });
+    for (const read of [reads.resolve(ask()), reads.listScopes({ canRead })])
+      expect(await refused(read)).toMatchObject({ errorCode: "SOURCE_FAILED" });
+    expect(gets).toEqual([]);
+  });
 });
 
 describe("hosted reader: a load that fails is an error, never no data", () => {
@@ -841,16 +878,108 @@ describe("hosted reader: a gateway that went back", () => {
     expect(await stateOf(cold.reader, given)).toMatchObject({ state: "ready" });
     expect(await keysOf(cold.reader)).toEqual(["new"]);
   });
+
+  const floorOf = (logPosition: number, namespace = ""): HostedGrant => ({
+    connectors: [CONNECTOR],
+    floors: [
+      { connector: CONNECTOR, namespace, controlVersion: 1, logPosition },
+    ],
+  });
+  const belowFloor = { state: "failed", reason: "behind_floor" };
+
+  it("refuses a load that listed again and got less than the floor", async () => {
+    const { w } = await published(["x", "y", "z"]);
+    let lists = 0;
+    const { reader } = await hosted(w, {
+      wrapList: (list) => async () => {
+        if (++lists === 3) w.gateway.versions.get(LOG)!.splice(-1);
+        return list();
+      },
+    });
+    expect(await keysOf(reader)).toEqual(["x", "y", "z"]);
+    w.gateway.versions.get(LOG)!.splice(-1);
+    // Its own listing shows 2, the one of its load 1.
+    expect(await stateOf(reader, floorOf(2))).toMatchObject(belowFloor);
+    expect(await stateOf(reader, floorOf(1))).toMatchObject({ state: "ready" });
+  });
+
+  it("refuses a copy below its floor that another call loaded", async () => {
+    const { w } = await published(["x", "y", "z"]);
+    const { open, wait } = gate();
+    let lists = 0;
+    const { reader } = await hosted(w, {
+      wrapList: (list) => async () => {
+        const first = ++lists === 1;
+        const rows = await list();
+        if (first) await wait();
+        return rows;
+      },
+    });
+    const floored = stateOf(reader, floorOf(3));
+    await soon();
+    w.gateway.versions.get(LOG)!.splice(-2);
+    expect(await keysOf(reader)).toEqual(["x"]);
+    open();
+    expect(await floored).toMatchObject(belowFloor);
+  });
+
+  it("refuses when the source goes below the floor during the read", async () => {
+    const { w } = await published(["x", "y", "z"]);
+    const { reader } = await hosted(w);
+    let went = false;
+    const listed = reader.forGrant(floorOf(3)).listScopes({
+      canRead: async () => {
+        if (!went) {
+          went = true;
+          w.gateway.versions.get(LOG)!.splice(-2);
+          expect(await keysOf(reader)).toEqual(["x"]);
+        }
+        return true;
+      },
+    });
+    expect(await refused(listed)).toMatchObject({
+      errorCode: "SOURCE_FAILED",
+      sources: [{ reason: "behind_floor" }],
+    });
+  });
+
+  it("does not call a source absent that a floor names and no listing does", async () => {
+    const namespace = "00112233445566aa";
+    const { w } = await published(["x"]);
+    const { reader } = await hosted(w);
+    // The connector has another source, or none at all.
+    for (const connector of [CONNECTOR, "lost"]) {
+      const reads = reader.forGrant({
+        connectors: [connector],
+        floors: [{ connector, namespace, controlVersion: 1, logPosition: 3 }],
+      });
+      expect(await reads.sources()).toContainEqual(
+        expect.objectContaining({ connector, namespace, ...belowFloor }),
+      );
+      expect(await refused(reads.listScopes({ canRead }))).toMatchObject({
+        errorCode: "SOURCE_FAILED",
+      });
+      expect(
+        await refused(
+          reads
+            .recordsFor(() => ({ connector, namespace }))
+            .listRecords({ connectionId: "i", stream: s }),
+        ),
+      ).toMatchObject({ errorCode: "SOURCE_FAILED" });
+    }
+  });
+
+  it("holds a source to every floor the caller names for it", async () => {
+    const { w } = await published(["x"]);
+    const { reader } = await hosted(w);
+    const floors = [1, 2].flatMap((position) => floorOf(position).floors!);
+    expect(
+      await stateOf(reader, { connectors: [CONNECTOR], floors }),
+    ).toMatchObject(belowFloor);
+  });
 });
 
 describe("hosted reader: calls at the same time", () => {
-  /** A storage that holds its answers until it is told to go on. */
-  function gate() {
-    let open = () => {};
-    const opened = new Promise<void>((resolve) => (open = resolve));
-    return { open, wait: () => opened };
-  }
-
   it("share one cold load", async () => {
     const { w } = await published(["x", "y", "z"]);
     const alone = await hosted(w);
@@ -1074,6 +1203,416 @@ describe("hosted reader: the size of a source", () => {
     await a.cycle();
     expect(await stateOf(reader)).toMatchObject({ state: "too_large" });
     expect(await driver.query("SELECT 1 FROM records")).toEqual([]);
+  });
+
+  const stored = async (w: World) => {
+    let bytes = 0;
+    for (const key of w.innerBlobs.keys())
+      bytes += (await w.innerBlobs.get(key))!.length;
+    return bytes;
+  };
+
+  it.each([
+    [
+      "a record that goes back and forth",
+      [["a"], ["b"], ["a"], ["b"], ["a"], ["b"]],
+    ],
+    ["a record deleted and added again", [["a"], [null], ["a"], [null], ["a"]]],
+    ["a record two devices save", [["a"], ["a", 1], ["b"], ["a", 1]]],
+  ] as const)("counts a stored body once: %s", async (_name, writes) => {
+    const w = await world({ streams: 1, partTargetBytes: 4096 });
+    const devices = [await w.device("a"), await w.device("b")];
+    for (const [i, [padWith, by]] of writes.entries()) {
+      const device = devices[by ?? 0]!;
+      await device.cycle();
+      await device.run(
+        `run-${i}`,
+        [
+          padWith === null
+            ? { stream: s, id: "big", remove: true }
+            : { stream: s, id: "big", pad: 40_000, padWith },
+        ],
+        { full: false, covered: [s] },
+      );
+      await device.cycle();
+    }
+    const maxSourceBytes = await stored(w);
+    const { reader } = await hosted(w, { maxSourceBytes });
+    expect(await keysOf(reader)).toEqual(["big"]);
+  });
+
+  it("counts what it fetches when the listing did not show the log", async () => {
+    const { w } = await large();
+    let first = true;
+    const { reader } = await hosted(w, {
+      maxSourceBytes: 10_000,
+      // Taken between the commit of the control row and that of the log.
+      wrapList: (list) => async () => {
+        const rows = await list();
+        const shown = first ? rows.filter((r) => r.scope !== LOG) : rows;
+        first = false;
+        return shown;
+      },
+    });
+    expect(await stateOf(reader)).toMatchObject({ state: "too_large" });
+  });
+
+  it("does not count the log of a lifetime that ended", async () => {
+    const { w, a } = await large();
+    const old = w.gateway.versions.get(LOG)!.slice();
+    await deleteSource(a);
+    await a.run("run-new", [{ stream: s, id: "new" }], { connect: true });
+    // Connected again, and nothing of the new lifetime is published.
+    const position = w.gateway.versions.get(LOG)!.length;
+    w.gateway.versions.set(LOG, old);
+    const { reader, gets } = await hosted(w, { maxSourceBytes: 10_000 });
+    expect(await stateOf(reader)).toMatchObject({
+      state: "ready",
+      position: { logPosition: old.length },
+    });
+    expect(await keysOf(reader)).toEqual([]);
+    expect(gets.length).toBe(1);
+    expect(position).toBeGreaterThan(0);
+  });
+});
+
+describe("hosted reader: what it holds at once", () => {
+  const names = ["c1", "c2", "c3", "c4", "c5", "c6"];
+  /** Six sources of some 9 KB each. */
+  async function six() {
+    const w = await world({ streams: 1 });
+    const a = await w.device("a");
+    for (const connector of names)
+      await a.run(
+        `run-${connector}`,
+        [{ stream: s, id: connector, pad: 9000 }],
+        {
+          connector,
+        },
+      );
+    await a.cycle();
+    return { w, a };
+  }
+  const limits = { maxSourceBytes: 12_000, maxTotalBytes: 24_000 };
+  const connectorOf = (key: string) =>
+    names.find((name) => key.startsWith(logScope(name, "")))!;
+  const heldBy = async (driver: ReturnType<typeof openBetterSqlite3>) =>
+    (
+      await driver.query<{ id: string }>(
+        "SELECT DISTINCT connection_id AS id FROM records ORDER BY id",
+      )
+    ).map(({ id }) => names.find((name) => controlScope(name, "") === id));
+
+  it.each([
+    [undefined, 2],
+    [1, 1],
+    [3, 3],
+  ])(
+    "loads few sources at a time (%s: %s)",
+    async (maxConcurrentLoads, most) => {
+      const { w } = await six();
+      const live = new Map<string, number>();
+      let peak = 0;
+      const { reader } = await hosted(w, {
+        ...(maxConcurrentLoads && { maxConcurrentLoads }),
+        onGet: async (key) => {
+          const name = connectorOf(key);
+          live.set(name, (live.get(name) ?? 0) + 1);
+          peak = Math.max(peak, live.size);
+          await soon(10);
+          if (live.get(name) === 1) live.delete(name);
+          else live.set(name, live.get(name)! - 1);
+          return undefined;
+        },
+      });
+      const states = await reader.forGrant(grant(...names)).sources();
+      expect(states.map(({ state }) => state)).toEqual(
+        names.map(() => "ready"),
+      );
+      expect(peak).toBe(most);
+    },
+  );
+
+  it("removes the source read longest ago to make room", async () => {
+    const { w } = await six();
+    const driver = openBetterSqlite3(":memory:");
+    const { reader, gets } = await hosted(w, { ...limits, driver });
+    await keysOf(reader, s, "c1");
+    await keysOf(reader, s, "c2");
+    await keysOf(reader, s, "c1");
+    expect(await keysOf(reader, s, "c3")).toEqual(["c3"]);
+    expect(await heldBy(driver)).toEqual(["c1", "c3"]);
+    // What was removed loads again, with the same data.
+    const fetched = gets.length;
+    expect(await keysOf(reader, s, "c2")).toEqual(["c2"]);
+    expect(gets.length).toBeGreaterThan(fetched);
+    expect(await heldBy(driver)).toEqual(["c2", "c3"]);
+  });
+
+  it("says when one request needs more than it can hold, and serves the rest", async () => {
+    const { w } = await six();
+    const { reader } = await hosted(w, limits);
+    const all = reader.forGrant(grant(...names));
+    const started = Date.now();
+    const { scopes, sources } = await all.list({ canRead });
+    expect(Date.now() - started).toBeLessThan(10_000);
+    const ready = sources.filter(({ state }) => state === "ready");
+    expect(ready.length).toBe(2);
+    expect(scopes.map((entry) => entry.connector).sort()).toEqual(
+      ready.map(({ connector }) => connector).sort(),
+    );
+    for (const source of sources.filter(({ state }) => state !== "ready"))
+      expect(source).toMatchObject({
+        state: "failed",
+        reason: "over_budget",
+        retryable: false,
+      });
+    expect(await refused(all.listScopes({ canRead }))).toMatchObject({
+      code: 413,
+      errorCode: "REQUEST_TOO_LARGE",
+      retryable: false,
+    });
+    // One at a time they all fit.
+    for (const name of names)
+      expect(await keysOf(reader, s, name)).toEqual([name]);
+  });
+
+  it("answers reads of two sources each that cannot all be held", async () => {
+    const { w } = await six();
+    const { reader } = await hosted(w, {
+      ...limits,
+      onGet: async () => void (await soon(5)),
+    });
+    const pairs = [
+      ["c1", "c2"],
+      ["c3", "c4"],
+      ["c5", "c6"],
+      ["c2", "c3"],
+      ["c4", "c1"],
+      ["c6", "c1"],
+    ];
+    const listed = await Promise.all(
+      [...pairs, ...pairs].map((pair) =>
+        reader.forGrant(grant(...pair)).listScopes({ canRead }),
+      ),
+    );
+    expect(
+      listed.map((scopes) => scopes.map((entry) => entry.connector).sort()),
+    ).toEqual([...pairs, ...pairs].map((pair) => [...pair].sort()));
+  }, 30_000);
+
+  it("a source that grows while it loads does not stop another that does", async () => {
+    const w = await world({ streams: 1, partTargetBytes: 4096 });
+    const a = await w.device("a");
+    for (const connector of ["c1", "c2"])
+      await a.run(
+        `run-${connector}`,
+        ["p", "q"].map((id) => ({
+          stream: s,
+          id,
+          pad: 10_000,
+          padWith: id,
+        })),
+        { connector },
+      );
+    await a.cycle();
+    const { reader } = await hosted(w, {
+      maxSourceBytes: 30_000,
+      maxTotalBytes: 30_000,
+      onGet: async () => void (await soon(5)),
+    });
+    expect(
+      await Promise.all(["c1", "c2"].map((name) => keysOf(reader, s, name))),
+    ).toEqual([
+      ["p", "q"],
+      ["p", "q"],
+    ]);
+  });
+
+  it("does not remove a source while a stream or a body of it is read", async () => {
+    const { w } = await six();
+    const driver = openBetterSqlite3(":memory:");
+    const { reader } = await hosted(w, {
+      maxSourceBytes: 12_000,
+      maxTotalBytes: 12_000,
+      driver,
+    });
+    const reads = reader.forGrant(grant("c1"));
+    const rows = reads
+      .recordsFor(link)
+      .streamRecords("c1", s)
+      [Symbol.asyncIterator]();
+    expect((await rows.next()).done).toBe(false);
+    const next = { ...grant("c2"), waitMs: 100 };
+    expect(await stateOf(reader, next)).toMatchObject({ state: "loading" });
+    expect((await rows.next()).done).toBe(true);
+
+    const decision = await reads.resolveStreaming(ask(s, "c1"));
+    expect(await stateOf(reader, next)).toMatchObject({ state: "loading" });
+    const waiting = keysOf(reader, s, "c2");
+    expect(await bodyOf(decision)).toContain('"c1"');
+    expect(await waiting).toEqual(["c2"]);
+    expect(await heldBy(driver)).toEqual(["c2"]);
+  });
+
+  it("takes the source of a stream nobody reads any more", async () => {
+    const { w } = await six();
+    const { reader } = await hosted(w, {
+      maxSourceBytes: 12_000,
+      maxTotalBytes: 12_000,
+      waitMs: 200,
+    });
+    const rows = reader
+      .forGrant(grant("c1"))
+      .recordsFor(link)
+      .streamRecords("c1", s)
+      [Symbol.asyncIterator]();
+    await rows.next();
+    expect(
+      await stateOf(reader, { ...grant("c2"), waitMs: 5000 }),
+    ).toMatchObject({ state: "ready" });
+    expect(await refused(rows.next())).toMatchObject({
+      errorCode: "READ_CHANGED",
+      retryable: true,
+    });
+  });
+});
+
+describe("hosted reader: every refusal is a HostedReadError", () => {
+  it.each([401, 403])("a gateway that answers %s refused", async (status) => {
+    const { w } = await published(["x"]);
+    const registry = createGatewayStreamSyncRegistry({
+      gatewayUrl: "https://gateway.test",
+      ownerAddress: OWNER,
+      fetch: (async () => new Response("{}", { status })) as typeof fetch,
+    });
+    const { reader } = await hosted(w, { registry });
+    expect(await refused(keysOf(reader))).toMatchObject({
+      errorCode: "GATEWAY_REFUSED",
+      retryable: false,
+    });
+  });
+
+  it("a gateway that refuses while a source loads", async () => {
+    const { w } = await published(["x"]);
+    const { reader } = await hosted(w);
+    expect(await keysOf(reader)).toEqual(["x"]);
+    let refuse = false;
+    const real = w.gateway.fetch;
+    w.gateway.fetch = (async (input: string, init?: RequestInit) =>
+      refuse
+        ? new Response("{}", { status: 403 })
+        : real(input, init)) as never;
+    w.gateway.versions.get(LOG)!.length = 0;
+    w.gateway.versions.delete(LOG);
+    let lists = 0;
+    const again = await hosted(w, {
+      wrapList: (list) => async () => {
+        const rows = await list();
+        if (++lists === 1)
+          // The listing missed the log, so the load asks for its row.
+          refuse = true;
+        return rows;
+      },
+    });
+    expect(await stateOf(again.reader)).toMatchObject({
+      state: "failed",
+      reason: "gateway_refused",
+      retryable: false,
+    });
+  });
+
+  it("a full database is not damaged data, and is tried again", async () => {
+    const { w } = await published(["x"]);
+    let full = true;
+    const { reader } = await hosted(w, {
+      driver: fullWhen((sql) => full && /INTO records\b/.test(sql)),
+    });
+    expect(await stateOf(reader)).toMatchObject({
+      state: "failed",
+      reason: "database_failed",
+      retryable: true,
+    });
+    expect(await refused(keysOf(reader))).toMatchObject({
+      errorCode: "SOURCE_FAILED",
+    });
+    full = false;
+    expect(await keysOf(reader)).toEqual(["x"]);
+  });
+
+  it("a copy that cannot be removed is refused until it is", async () => {
+    const { w, a } = await published(["x"]);
+    await a.run("run-other", [{ stream: s, id: "o" }], { connector: OTHER });
+    await a.cycle();
+    let full = false;
+    const { reader } = await hosted(w, {
+      driver: fullWhen((sql) => full && /DELETE FROM "?records/.test(sql)),
+    });
+    expect(await keysOf(reader)).toEqual(["x"]);
+    full = true;
+    await deleteSource(a);
+    await a.run("run-new", [{ stream: s, id: "new" }], { connect: true });
+    await a.cycle();
+    // The read of another source removes ended ones, and is not stopped by it.
+    expect(await keysOf(reader, s, OTHER)).toEqual(["o"]);
+    for (let i = 0; i < 2; i++)
+      expect(await refused(keysOf(reader))).toMatchObject({
+        errorCode: "SOURCE_FAILED",
+        sources: [{ reason: "database_failed", retryable: true }],
+      });
+    full = false;
+    expect(await keysOf(reader)).toEqual(["new"]);
+  });
+
+  it("a database that fails under a query", async () => {
+    const { w } = await published(["x"]);
+    const driver = openBetterSqlite3(":memory:");
+    let broken = false;
+    const { reader } = await hosted(w, {
+      driver: {
+        ...driver,
+        query: (async (...args: Parameters<typeof driver.query>) => {
+          if (broken) throw new Error("disk I/O error");
+          return driver.query(...args);
+        }) as typeof driver.query,
+      },
+    });
+    expect(await keysOf(reader)).toEqual(["x"]);
+    broken = true;
+    expect(await refused(keysOf(reader))).toMatchObject({
+      errorCode: "SOURCE_FAILED",
+      retryable: true,
+    });
+  });
+
+  it("a stream and a body that are open when the reader closes", async () => {
+    const w = await world({ streams: 1 });
+    const a = await w.device("a");
+    await a.run(
+      "run-1",
+      Array.from({ length: 1500 }, (_, id) => ({ stream: s, id: `${id}` })),
+    );
+    await a.cycle();
+    const { reader } = await hosted(w);
+    const reads = reader.forGrant(grant(CONNECTOR));
+    const rows = reads
+      .recordsFor(link)
+      .streamRecords(CONNECTOR, s)
+      [Symbol.asyncIterator]();
+    await rows.next();
+    const decision = await reads.resolveStreaming(ask());
+    if (decision.kind !== "view") throw new Error("no view");
+    const body = decision.body.getReader();
+    await body.read();
+    await reader.close();
+    const drain = async (next: () => Promise<{ done?: boolean }>) => {
+      while (!(await next()).done);
+      return "the end";
+    };
+    for (const next of [() => rows.next(), () => body.read()])
+      expect(await refused(drain(next))).toMatchObject({
+        errorCode: "READER_CLOSED",
+      });
   });
 });
 

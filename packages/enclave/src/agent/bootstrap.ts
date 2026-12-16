@@ -99,6 +99,7 @@ export interface AgentJobsConfig {
 export interface SandboxStreamReads {
   /** The most one source may take in storage. */
   maxSourceBytes: number;
+  maxTotalBytes: number;
   /** How long one read waits for its sources. */
   waitMs: number;
 }
@@ -489,6 +490,12 @@ function readStreamReads(
     25 * 1024 * 1024,
     MIN_POSITIVE_INTEGER,
   );
+  const maxTotalBytes = readInteger(
+    env.HOSTED_STREAM_MAX_TOTAL_BYTES || undefined,
+    "HOSTED_STREAM_MAX_TOTAL_BYTES",
+    Math.min(2 * maxSourceBytes, Number.MAX_SAFE_INTEGER),
+    MIN_POSITIVE_INTEGER,
+  );
   // Under the 30 s an MCP tool call may take.
   const waitMs = readInteger(
     env.HOSTED_STREAM_WAIT_MS || undefined,
@@ -497,7 +504,9 @@ function readStreamReads(
     MIN_POSITIVE_INTEGER,
     25_000,
   );
-  return flag === "true" ? { maxSourceBytes, waitMs } : undefined;
+  return flag === "true"
+    ? { maxSourceBytes, maxTotalBytes, waitMs }
+    : undefined;
 }
 
 function readInteger(

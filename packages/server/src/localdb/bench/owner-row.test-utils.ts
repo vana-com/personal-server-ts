@@ -1,5 +1,5 @@
 import type { LocalSyncDeps } from "../../../../core/src/localdb/deps.js";
-import { createLocalResolver } from "../../../../core/src/localdb/resolve.js";
+import { createLocalResolver } from "../../../../core/src/localdb/device-resolve.js";
 import { createRecordQuery } from "../../../../core/src/localdb/query.js";
 
 /** Read the actual owner decision/body; raw records are never a milestone. */

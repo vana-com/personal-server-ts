@@ -23,6 +23,8 @@ export type ScopeLoadFailure =
   /** Not loaded within one read's wait. The load goes on. */
   | "loading"
   | "too_large"
+  /** What was asked for does not fit in memory together. */
+  | "over_budget"
   /** The source is in a format this server does not know. */
   | "update_required"
   /** The data decrypts and is not what its log says it is. */
@@ -34,6 +36,11 @@ export type ScopeLoad =
       readonly state: "loaded";
       /** Set when the load already knows it, so a listing need not ask. */
       readonly collectedAt?: string;
+      /**
+       * Set when the scopes of one request do not fit in memory together: load
+       * the scope again, by itself, right before it is read.
+       */
+      readonly inTurn?: true;
     }
   /** The registry was asked and has no file for the scope. */
   | { readonly scope: string; readonly state: "absent" }
@@ -120,6 +127,8 @@ export function scopeLoadMessage(
       return `Your ${data} is still loading. Try again in a few seconds.`;
     case "too_large":
       return `Your ${data} is too large for always-on right now. Open Vana on your computer to use it.`;
+    case "over_budget":
+      return "That is too much data for always-on to read at once. Ask about one source at a time.";
     case "invalid_data":
       return `Always-on can't read your ${data}. Open Vana on your computer to use it.`;
   }

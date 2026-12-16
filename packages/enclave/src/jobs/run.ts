@@ -1021,6 +1021,7 @@ export function sandboxSpec(
       ...(deps.streamReads && {
         HOSTED_STREAM_READS: "true",
         HOSTED_STREAM_MAX_SOURCE_BYTES: String(deps.streamReads.maxSourceBytes),
+        HOSTED_STREAM_MAX_TOTAL_BYTES: String(deps.streamReads.maxTotalBytes),
         HOSTED_STREAM_WAIT_MS: String(deps.streamReads.waitMs),
       }),
       ...(deps.gatewayBypassSecret

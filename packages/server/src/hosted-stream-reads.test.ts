@@ -835,6 +835,103 @@ describe("a switched account with reads on", () => {
     expect(await cost(() => hosted.get(`/v1/data/${CHAT}`))).toBe(0);
   });
 
+  describe("with more granted sources than fit in memory together", () => {
+    const CONNECTORS = ["chatgpt", "anthropic", "spotify", "github"];
+    const SCOPES = [CHAT, CLAUDE, SPOTIFY, "pdpp.github.repositories"];
+    async function crowded(scopes: string[]) {
+      const a = await account();
+      for (const [i, connector] of CONNECTORS.entries())
+        await a.collect(connector, {
+          [SCOPES[i]!.split(".")[2]!]: [
+            { id: 1, name: `needle ${randomUUID().repeat(200)}` },
+          ],
+        });
+      const sizes = CONNECTORS.map((connector) =>
+        [...a.blobs]
+          .filter(([key]) => key.startsWith(`pdpp.${connector}`))
+          .reduce((sum, [, bytes]) => sum + bytes.length, 0),
+      );
+      const largest = Math.max(...sizes);
+      // Room for one and a half: no two are ever held at once.
+      expect(Math.min(...sizes) * 2).toBeGreaterThan(largest * 1.5);
+      const hosted = await boot(scopes, {
+        hostedStreamReads: {
+          maxSourceBytes: Math.ceil(largest * 1.2),
+          maxTotalBytes: Math.ceil(largest * 1.5),
+          waitMs: 10_000,
+        },
+      });
+      return { a, hosted };
+    }
+    const found = (body: { results: { scope: string }[] }) =>
+      body.results.map(({ scope }) => scope).sort();
+
+    it("answers each source, alone and to concurrent calls", async () => {
+      const { hosted } = await crowded(SCOPES);
+      for (const scope of [...SCOPES, ...SCOPES])
+        expect(await wholeScope(hosted, scope)).toContain("needle");
+      const answers = await Promise.all(
+        [...SCOPES, ...SCOPES, ...SCOPES].map((scope) =>
+          hosted.tool("read_scope", { scope }),
+        ),
+      );
+      for (const { isError, body } of answers)
+        expect(isError, JSON.stringify(body)).toBe(false);
+    }, 60_000);
+
+    it.each([
+      ["named one by one", SCOPES, SCOPES],
+      // A pattern also finds the source by its connector's name.
+      [
+        "under a pattern",
+        ["pdpp.*"],
+        [...SCOPES, "pdpp.anthropic.conversations"],
+      ],
+    ])(
+      "lists and searches all of them in turn, %s",
+      async (_how, scopes, all) => {
+        const { hosted } = await crowded(scopes);
+        const listed = await hosted.tool("list_granted_scopes");
+        expect(
+          listed.body.scopes.map(
+            (entry: { scope: string; dataStatus: string }) =>
+              `${entry.scope} ${entry.dataStatus}`,
+          ),
+        ).toEqual([...all].sort().map((scope) => `${scope} unknown`));
+        const searches = await Promise.all(
+          Array.from({ length: 3 }, () =>
+            hosted.tool("search_personal_context", { query: "needle" }),
+          ),
+        );
+        for (const { body } of searches) {
+          expect(body.errors).toEqual([]);
+          expect(body.notice).toBeUndefined();
+          expect(found(body)).toEqual([...all].sort());
+        }
+      },
+      60_000,
+    );
+
+    it("lists over HTTP what fits, and says why the rest is left out", async () => {
+      const { hosted } = await crowded(SCOPES);
+      const listing = (await (
+        await hosted.get("/v1/data", "grantee")
+      ).json()) as {
+        scopes: unknown[];
+        sources: { state: string; message?: string; retryable?: boolean }[];
+      };
+      expect(listing.scopes).toHaveLength(1);
+      const left = listing.sources.filter(({ state }) => state === "failed");
+      expect(left).toHaveLength(3);
+      for (const source of left)
+        expect(source).toMatchObject({
+          message:
+            "That is too much data for always-on to read at once. Ask about one source at a time.",
+          retryable: false,
+        });
+    });
+  });
+
   it("says so when the delivered key is not the account's", async () => {
     const a = await account("drk");
     await a.collect("chatgpt", chats("garden plans"));
@@ -1107,9 +1204,10 @@ describe("the settings", () => {
       readHostedStreamReadsEnv({
         HOSTED_STREAM_READS: "true",
         HOSTED_STREAM_MAX_SOURCE_BYTES: "1000",
+        HOSTED_STREAM_MAX_TOTAL_BYTES: "3000",
         HOSTED_STREAM_WAIT_MS: "5000",
       }),
-    ).toEqual({ maxSourceBytes: 1_000, waitMs: 5_000 });
+    ).toEqual({ maxSourceBytes: 1_000, maxTotalBytes: 3_000, waitMs: 5_000 });
     for (const bad of [
       { HOSTED_STREAM_READS: "yes" },
       { HOSTED_STREAM_WAIT_MS: "30000" },
