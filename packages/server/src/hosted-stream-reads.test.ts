@@ -1982,6 +1982,42 @@ describe("the release of an answer", () => {
     expect(reported).toEqual([SPOTIFY]);
   });
 
+  it("leaves no record over HTTP of an answer that was refused", async () => {
+    const a = await account();
+    await a.collect("chatgpt", chats("garden plans"));
+    const grant: Grant = { scopes: [CHAT], revoked: false };
+    const reported: string[] = [];
+    let checks = 0;
+    let revokeAt = Infinity;
+    const hosted = await boot([CHAT], {
+      gatewayClient: {
+        ...gatewayClient(grant),
+        getGrant: async (id: string) => {
+          if (++checks === revokeAt) grant.revoked = true;
+          return gatewayClient(grant).getGrant(id);
+        },
+      },
+      readFulfillmentReporter: {
+        report: async ({ scope }) => void reported.push(scope),
+      },
+    });
+    const logged = async () => {
+      const response = await hosted.get("/v1/access-logs");
+      const { logs } = (await response.json()) as { logs: { scope: string }[] };
+      return logs.map(({ scope }) => scope);
+    };
+    expect((await hosted.get(`/v1/data/${CHAT}`, "grantee")).status).toBe(200);
+    expect(reported).toEqual([CHAT]);
+    expect(await logged()).toEqual([CHAT]);
+
+    // The last check of the same read: its answer is made by then.
+    revokeAt = checks * 2;
+    expect((await hosted.get(`/v1/data/${CHAT}`, "grantee")).status).toBe(403);
+    expect(checks).toBe(revokeAt);
+    expect(reported).toEqual([CHAT]);
+    expect(await logged()).toEqual([CHAT]);
+  });
+
   it("says that the last import of a source did not finish", async () => {
     const a = await account();
     const { intake } = a.desktop;

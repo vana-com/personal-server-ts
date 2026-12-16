@@ -1404,7 +1404,7 @@ describe("an answer whose grant changes while it is made", () => {
   });
   afterEach(() => void vi.restoreAllMocks());
 
-  type FileRead = "readScopeBlocks" | "readScopeBlockManifest";
+  type FileRead = "readScopeBlocks" | "readScopeBlockManifest" | "readDataFile";
   /** Run `change` once, when the file was read and the answer is not yet out. */
   function onceRead(method: FileRead, change: () => void): void {
     const original = fileStore[method] as (...args: any[]) => Promise<any>;
@@ -1477,6 +1477,24 @@ describe("an answer whose grant changes while it is made", () => {
     const text = await answer.text();
     expect(text).toContain('"retryable":true');
     expect(text).not.toContain(UNDER_DRK);
+  });
+
+  it("leaves no record over HTTP unless it was released", async () => {
+    const report = vi.fn(async (_: { scope: string }) => {});
+    const hosted = await boot({ readFulfillmentReporter: { report } }, [OLD]);
+    const logged = async () => {
+      const response = await hosted.ownerRequest("/v1/access-logs");
+      return ((await response.json()) as { logs: unknown[] }).logs;
+    };
+    onceRead("readDataFile", revoke);
+    expect((await hosted.granteeRequest(read(OLD))).status).toBe(403);
+    expect(report).not.toHaveBeenCalled();
+    expect(await logged()).toEqual([]);
+
+    remote.grantRevoked = false;
+    expect((await hosted.granteeRequest(read(OLD))).status).toBe(200);
+    expect(report).toHaveBeenCalledTimes(1);
+    expect(await logged()).toEqual([expect.objectContaining({ scope: OLD })]);
   });
 
   it("is made again for the grant as it is now, and reported once", async () => {
