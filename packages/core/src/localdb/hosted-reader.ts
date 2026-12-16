@@ -175,6 +175,10 @@ export interface HostedStreamReaderOptions {
   readonly maxSourceBytes?: number;
   /** How long one read waits for the Gateway and for loads. Default 20 s. */
   readonly waitMs?: number;
+  /** How many sources may load at once; the others wait. Default 2. */
+  readonly maxConcurrentLoads?: number;
+  /** Called with the position of each load that ends ready or deleted. */
+  readonly onPosition?: (position: HostedSourcePosition) => void;
   readonly streamScopeDeclarations?: readonly SourceStreamDeclaration[];
   readonly aliasScopes?: AliasScopes;
   readonly aliasTargets?: AliasTargets;
@@ -228,6 +232,7 @@ export interface HostedStreamReader {
 
 const DEFAULT_MAX_SOURCE_BYTES = 25 * 1024 * 1024;
 const DEFAULT_WAIT_MS = 20_000;
+const DEFAULT_CONCURRENT_LOADS = 2;
 const ATTEMPTS = 3;
 
 type Found = Extract<ControlRead, { found: true }>;
@@ -452,6 +457,20 @@ export async function createHostedStreamReader(
       sources.set(id, source);
     }
     return source;
+  }
+
+  let loadsLeft = options.maxConcurrentLoads ?? DEFAULT_CONCURRENT_LOADS;
+  const waitingLoads: (() => void)[] = [];
+  async function inTurn<T>(work: () => Promise<T>): Promise<T> {
+    if (loadsLeft > 0) loadsLeft--;
+    else await new Promise<void>((resolve) => waitingLoads.push(resolve));
+    try {
+      return await work();
+    } finally {
+      const next = waitingLoads.shift();
+      if (next) next();
+      else loadsLeft++;
+    }
   }
 
   let listings = 0;
@@ -795,9 +814,11 @@ export async function createHostedStreamReader(
       }
       return start(source, key, async () => {
         const basis = { listing };
-        const status = await load(source, basis).catch((error: unknown) =>
-          failure(source, error),
+        const status = await inTurn(() => load(source, basis)).catch(
+          (error: unknown) => failure(source, error),
         );
+        if (status.state === "ready" || status.state === "deleted")
+          options.onPosition?.(status.position);
         source.key = undefined;
         source.status = status;
         source.order = basis.listing.order;

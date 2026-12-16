@@ -1,0 +1,307 @@
+import { controlScope } from "@opendatalabs/personal-server-ts-stream-sync";
+import { describe, expect, it, vi } from "vitest";
+import {
+  LEGACY_SCOPE_BINDINGS,
+  legacyAliasScopes,
+} from "../legacy-projection/index.js";
+import { sourceStreams } from "../stream-sync-read/declarations/source-streams.generated.js";
+import {
+  HostedReadError,
+  type HostedGrant,
+  type HostedSourcePosition,
+  type HostedSourceState,
+  type HostedSourceStatus,
+  type HostedStreamReader,
+} from "./hosted-reader.js";
+import {
+  createHostedStreamReads,
+  type HostedStreamReadsOptions,
+} from "./hosted-reads.js";
+
+const at = (
+  connector: string,
+  controlVersion: number,
+  logPosition: number,
+): HostedSourcePosition => ({
+  connector,
+  namespace: "",
+  controlVersion,
+  logPosition,
+});
+const input = {
+  scope: "pdpp.chatgpt.conversations",
+  connection: null,
+  cursor: null,
+  legacyFile: false,
+  isOwnerView: false,
+} as Parameters<ReturnType<HostedStreamReader["forGrant"]>["resolve"]>[0];
+
+/** Reads over a reader that only says what it was asked. */
+function reads(
+  options: Partial<HostedStreamReadsOptions> & {
+    state?: HostedSourceState;
+    owned?: string[];
+  } = {},
+) {
+  const { state = { state: "loading" }, owned = [], ...overrides } = options;
+  const grants: HostedGrant[] = [];
+  const closed = vi.fn(async () => undefined);
+  let report: (position: HostedSourcePosition) => void = () => undefined;
+  const open = vi.fn(
+    async (onPosition: typeof report): Promise<HostedStreamReader> => {
+      report = onPosition;
+      return {
+        close: closed,
+        forGrant(grant: HostedGrant) {
+          grants.push(grant);
+          const statuses = grant.connectors.map(
+            (connector) =>
+              ({ connector, namespace: "", ...state }) as HostedSourceStatus,
+          );
+          return {
+            list: async () => ({ scopes: [], sources: statuses }),
+            resolve: async () => {
+              throw new HostedReadError(
+                503,
+                "SOURCE_FAILED",
+                "not for people",
+                true,
+                statuses,
+              );
+            },
+          };
+        },
+      } as unknown as HostedStreamReader;
+    },
+  );
+  const warn = vi.fn();
+  const made = createHostedStreamReads({
+    open,
+    registry: {
+      listOwnerRows: async () =>
+        owned.map(
+          (connector) => ({ scope: controlScope(connector, "") }) as never,
+        ),
+    },
+    streamScopeDeclarations: sourceStreams,
+    aliasScopes: () => LEGACY_SCOPE_BINDINGS.keys(),
+    aliasTargets: legacyAliasScopes,
+    displayNames: { chatgpt: "ChatGPT" },
+    waitMs: 50,
+    logger: { warn },
+    ...overrides,
+  });
+  const list = { canRead: () => true };
+  return {
+    made,
+    open,
+    closed,
+    warn,
+    grants,
+    report: (position: HostedSourcePosition) => report(position),
+    connectors: async (scopes: string[] | null) => {
+      await made.forGrant(scopes).list(list);
+      return [...grants.at(-1)!.connectors].sort();
+    },
+    sources: async (scopes: string[]) =>
+      (await made.forGrant(scopes).list(list)).sources,
+  };
+}
+
+describe("the sources a grant names", () => {
+  it.each([
+    [["pdpp.chatgpt.conversations"], ["chatgpt"]],
+    [["pdpp.chatgpt.*"], ["chatgpt"]],
+    // The connector's own name differs from its source's.
+    [["pdpp.claude.conversations"], ["anthropic"]],
+    [["chatgpt.conversations"], ["chatgpt"]],
+    [["chatgpt.*"], ["chatgpt"]],
+    [["memory.claude"], []],
+    [["pdpp.unheard_of.things"], []],
+    [
+      ["pdpp.chatgpt.messages", "pdpp.spotify.saved_tracks"],
+      ["chatgpt", "spotify"],
+    ],
+  ])("%j", async (scopes, connectors) => {
+    const asked = await reads({ owned: ["github"] }).connectors(scopes);
+    expect(asked).toEqual(expect.arrayContaining(connectors));
+    expect(asked).not.toContain("github");
+  });
+
+  it.each([[null], [["*"]], [["pdpp.*"]]])(
+    "are all the owner has for %j",
+    async (scopes) =>
+      expect(
+        await reads({ owned: ["github", "chatgpt"] }).connectors(scopes),
+      ).toEqual(["chatgpt", "github"]),
+  );
+});
+
+describe("what a person reads about a source", () => {
+  const failed = (reason: string, retryable: boolean) =>
+    ({ state: "failed", reason, retryable }) as HostedSourceState;
+  it.each([
+    [
+      { state: "loading" },
+      "Your ChatGPT data is still loading. Try again in a few seconds.",
+      true,
+    ],
+    [
+      { state: "too_large", bytes: 2, maxBytes: 1 },
+      "Your ChatGPT data is too large for always-on right now. Open Vana on your computer to use it.",
+      false,
+    ],
+    [
+      { state: "update_required" },
+      "Always-on needs an update before it can read this source.",
+      false,
+    ],
+    [
+      { state: "deleted", position: at("chatgpt", 2, 0) },
+      "This source was disconnected.",
+      false,
+    ],
+    [
+      failed("storage_unavailable", true),
+      "Vana can't reach your data right now. Try again shortly.",
+      true,
+    ],
+    [
+      failed("unreadable", false),
+      "Always-on needs to be set up again in Vana.",
+      false,
+    ],
+    [
+      failed("key_mismatch", false),
+      "Always-on needs to be set up again in Vana.",
+      false,
+    ],
+    [
+      failed("invalid_data", false),
+      "Always-on can't read your ChatGPT data. Open Vana on your computer to use it.",
+      false,
+    ],
+  ] as [HostedSourceState, string, boolean][])(
+    "%j",
+    async (state, message, retryable) => {
+      const { sources, made } = reads({ state });
+      const scope = "pdpp.chatgpt.conversations";
+      expect(await sources([scope])).toMatchObject([
+        { source: "chatgpt", name: "ChatGPT", message, retryable },
+      ]);
+      await expect(made.forGrant([scope]).resolve(input)).rejects.toMatchObject(
+        { message, details: { retryable } },
+      );
+    },
+  );
+
+  it("says nothing of a source that loaded, or that the owner has not", async () => {
+    for (const state of [
+      { state: "ready", position: at("chatgpt", 1, 1) },
+      { state: "absent" },
+    ] as const) {
+      const [source] = await reads({ state }).sources(["pdpp.chatgpt.*"]);
+      expect(source).not.toHaveProperty("message");
+    }
+  });
+});
+
+it("says to set always-on up again when the key cannot be used", async () => {
+  const { made } = reads({
+    open: async () => {
+      throw Object.assign(new Error("bad key"), {
+        code: "STREAM_SYNC_KEY_CONFIG",
+      });
+    },
+  });
+  await expect(made.check()).rejects.toMatchObject({
+    errorCode: "ALWAYS_ON_SETUP_REQUIRED",
+    details: { retryable: false },
+  });
+});
+
+it("opens one reader for all reads, and again only after it failed", async () => {
+  const r = reads();
+  r.open.mockRejectedValueOnce(new Error("no memory"));
+  await expect(r.connectors(["pdpp.chatgpt.*"])).rejects.toThrow("no memory");
+  await Promise.all([
+    r.connectors(["pdpp.chatgpt.*"]),
+    r.connectors(["pdpp.spotify.*"]),
+  ]);
+  expect(r.open).toHaveBeenCalledTimes(2);
+});
+
+it("refuses every read once closed, and closes the reader", async () => {
+  const r = reads();
+  await r.connectors(["pdpp.chatgpt.*"]);
+  await r.made.close();
+  expect(r.closed).toHaveBeenCalledOnce();
+  await expect(r.connectors(["pdpp.chatgpt.*"])).rejects.toMatchObject({
+    errorCode: "READER_CLOSED",
+  });
+});
+
+describe("the position store", () => {
+  it("gives each read the saved positions, and keeps only newer ones", async () => {
+    const saved: HostedSourcePosition[] = [];
+    const floor = at("chatgpt", 2, 5);
+    const r = reads({
+      positions: {
+        load: async () => [floor],
+        save: async (position) => void saved.push(position),
+      },
+    });
+    await r.connectors(["pdpp.chatgpt.*"]);
+    expect(r.grants[0]!.floors).toEqual([floor]);
+    const newer = at("chatgpt", 2, 6);
+    const reconnected = at("chatgpt", 4, 1);
+    for (const position of [floor, newer, at("chatgpt", 1, 9), reconnected])
+      r.report(position);
+    expect(saved).toEqual([newer, reconnected]);
+  });
+
+  it("refuses reads it has no saved positions for, until it has", async () => {
+    const load = vi
+      .fn<() => Promise<HostedSourcePosition[]>>()
+      .mockRejectedValueOnce(new Error("store down"))
+      .mockResolvedValue([]);
+    const r = reads({ positions: { load, save: async () => undefined } });
+    await expect(r.connectors(["pdpp.chatgpt.*"])).rejects.toMatchObject({
+      details: { retryable: true },
+    });
+    expect(r.open).not.toHaveBeenCalled();
+    await r.connectors(["pdpp.chatgpt.*"]);
+  });
+
+  it("goes on when a position is not saved", async () => {
+    const r = reads({
+      positions: {
+        load: async () => [],
+        save: async () => {
+          throw new Error("store down");
+        },
+      },
+    });
+    await r.connectors(["pdpp.chatgpt.*"]);
+    r.report(at("chatgpt", 1, 1));
+    await vi.waitFor(() => expect(r.warn).toHaveBeenCalledOnce());
+  });
+});
+
+it("lets only so many reads hold a scope at once", async () => {
+  const { made } = reads({ maxConcurrentBodies: 2 });
+  let now = 0;
+  let most = 0;
+  const work = async () => {
+    most = Math.max(most, ++now);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    now--;
+  };
+  await Promise.allSettled([
+    made.inTurn(async () => {
+      throw new Error("a failed read gives its turn back");
+    }),
+    ...Array.from({ length: 6 }, () => made.inTurn(work)),
+  ]);
+  expect(most).toBe(2);
+});

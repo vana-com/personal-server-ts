@@ -74,11 +74,13 @@ async function reachable(contents: string) {
   };
 }
 
-const READER = `export * from "./localdb/hosted-reader.ts";`;
+const READER = `export * from "./localdb/hosted-reader.ts";
+export * from "./localdb/hosted-reads.ts";`;
 
 it("the hosted reader reaches no code that writes or signs", async () => {
   const { modules, writes, calls, externals } = await reachable(READER);
   expect(modules).toContain("localdb/log-apply.ts");
+  expect(modules).toContain("localdb/hosted-reads.ts");
   expect(writes).toEqual([]);
   expect(calls).toEqual([]);
   expect(externals.filter((path) => !EXTERNAL.test(path))).toEqual([]);

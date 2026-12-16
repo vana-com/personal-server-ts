@@ -1021,6 +1021,35 @@ describe("hosted reader: the size of a source", () => {
     expect(await keysOf(reader, s, OTHER)).toEqual(["o"]);
   });
 
+  it("loads at most so many sources at once", async () => {
+    const { w, a } = await published(["x"]);
+    const connectors = [CONNECTOR, OTHER, "third"];
+    for (const connector of connectors.slice(1))
+      await a.run(`run-${connector}`, [{ stream: s, id: "o" }], { connector });
+    await a.cycle();
+    const positions: string[] = [];
+    let now = 0;
+    let most = 0;
+    const { reader } = await hosted(w, {
+      maxConcurrentLoads: 2,
+      onPosition: ({ connector }) => positions.push(connector),
+      onGet: async () => {
+        most = Math.max(most, ++now);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        now--;
+        return undefined;
+      },
+    });
+    const statuses = await reader.forGrant(grant(...connectors)).sources();
+    expect(statuses.map(({ state }) => state)).toEqual([
+      "ready",
+      "ready",
+      "ready",
+    ]);
+    expect(most).toBe(2);
+    expect(positions.sort()).toEqual([...connectors].sort());
+  });
+
   it("counts bodies stored beside the log as they load, and removes the rows", async () => {
     const w = await world({ streams: 1, partTargetBytes: 4096 });
     const a = await w.device("a");
