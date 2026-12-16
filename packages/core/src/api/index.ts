@@ -3528,9 +3528,29 @@ export async function handlePersonalServerDataRequest(
         // it: it takes the body in memory, and a large alias is refused as it
         // was before alias paging. Only a read answered to a client streams a
         // body that waits in a file.
-        const streamReads =
-          deps.streamSyncRead.onDemand?.forGrant([scopeResult.scope]) ??
-          deps.streamSyncRead;
+        const onDemand = deps.streamSyncRead.onDemand?.forGrant([
+          scopeResult.scope,
+        ]);
+        const streamReads = onDemand ?? deps.streamSyncRead;
+        // A view has no raw bytes. Refused before any charge, log or
+        // fulfilment, so a caller never pays for a read it cannot use.
+        const notRaw = () =>
+          jsonResponse(
+            {
+              error: "STREAM_VIEW_NOT_RAW",
+              message: `Scope "${scopeResult.scope}" is served from its stream view, which has no raw binary content.`,
+              scope: scopeResult.scope,
+            },
+            { status: 409 },
+          );
+        if (inProcess && wantsRawContent && onDemand) {
+          // Its body would fill a server that has little memory for nothing.
+          const { scopes } = await onDemand.list({
+            canRead: (scope) => scope === scopeResult.scope,
+            includeIncomplete: options.includeIncomplete === true,
+          });
+          if (scopes.length > 0) return notRaw();
+        }
         await inProcess?.beforeBody?.();
         const decision: StreamedReadDecision =
           !inProcess && streamReads.resolveStreaming
@@ -3558,17 +3578,8 @@ export async function handlePersonalServerDataRequest(
         const refusal = streamSyncRefusal(decision);
         if (refusal) return refusal;
         if (inProcess && wantsRawContent && decision.kind === "view") {
-          // A view has no raw bytes. Refused before any charge, log or
-          // fulfilment, so a caller never pays for a read it cannot use.
           await decision.body.cancel();
-          return jsonResponse(
-            {
-              error: "STREAM_VIEW_NOT_RAW",
-              message: `Scope "${scopeResult.scope}" is served from its stream view, which has no raw binary content.`,
-              scope: scopeResult.scope,
-            },
-            { status: 409 },
-          );
+          return notRaw();
         }
         if (decision.kind === "view") {
           if (ownApp instanceof Response) {

@@ -144,6 +144,50 @@ describe("mcp/read-client", () => {
     expect(resolve).not.toHaveBeenCalled();
   });
 
+  it("refuses the raw file of a stream scope loaded on demand without reading it", async () => {
+    const scope = "pdpp.oura.sleep";
+    let held = [{ scope, latestCollectedAt: "2026-10-01T00:00:00Z" }];
+    const resolve = vi.fn(async () => ({ kind: "pass" }));
+    const list = vi.fn(async () => ({ scopes: held, sources: [] }));
+    const unused = async () => {
+      throw new Error("not the port of a server that loads on demand");
+    };
+    const client = createMcpDataReadClient({
+      serverOrigin: SERVER_ORIGIN,
+      granteeAccount: createAccount(),
+      dataApiDeps: {
+        accountStorageMode: { owner: "fixture", read: () => "switched" },
+        storage: {} as never,
+        streamSyncRead: {
+          resolve: unused,
+          listScopes: unused,
+          onDemand: {
+            load: unused,
+            takeTurn: unused,
+            forGrant: () => ({ resolve, list }) as never,
+          },
+        },
+        auth: {
+          authorizeOwner: vi.fn(),
+          authorizeBuilderList: vi.fn(),
+          authorizeBuilderRead: vi
+            .fn()
+            .mockResolvedValue({ grantId: "grant-1", builder: "0x1" }),
+        },
+        accessLogWriter: { write: vi.fn() },
+      },
+    });
+    const read = () => client.readRawScopeFile({ scope, grantId: "grant-1" });
+    await expect(read()).rejects.toMatchObject({
+      status: 409,
+      body: { error: "STREAM_VIEW_NOT_RAW" },
+    });
+    expect(resolve).not.toHaveBeenCalled();
+    // Nothing is read for a scope that has no data, which is not a conflict.
+    held = [];
+    await expect(read()).rejects.toMatchObject({ status: 404 });
+  });
+
   it("preserves a projection refusal from the block manifest read", async () => {
     const client = createMcpDataReadClient({
       serverOrigin: SERVER_ORIGIN,

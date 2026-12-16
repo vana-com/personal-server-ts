@@ -205,6 +205,8 @@ const DATA_TOOLS = new Set([
   "search_personal_context",
 ]);
 
+const SCOPE_DELETED_CODE = "scope_deleted";
+
 /**
  * Tool error codes that mean "the read was refused", as opposed to a failure
  * (timeout, storage error). Only these are worth an access record: they are
@@ -212,7 +214,7 @@ const DATA_TOOLS = new Set([
  */
 const DENY_CODES = new Set([
   "payment_required",
-  "scope_deleted",
+  SCOPE_DELETED_CODE,
   "scope_not_granted",
   "unauthorized",
 ]);
@@ -239,6 +241,10 @@ function denyCode(result: {
   } catch {
     return undefined;
   }
+
+  // Most unavailable scopes are incidents. A deleted source is a decision.
+  if (body.error === "scope_unavailable" && body.status === 410)
+    return SCOPE_DELETED_CODE;
 
   if (typeof body.error === "string" && DENY_CODES.has(body.error)) {
     return body.error;
@@ -267,7 +273,11 @@ function reportToolDenial(
   // The denied scope, if the call named one; a multi-scope search records the
   // first, since the owner's decision is one record per tool call.
   const scope =
-    buildActivityStartParams(tool, args).scopes?.[0] ?? READ_FULFILLMENT_NONE;
+    buildActivityStartParams(tool, args).scopes?.[0] ??
+    // Not in the activity of every tool that can meet a deleted source.
+    (reason === SCOPE_DELETED_CODE && typeof args.scope === "string"
+      ? args.scope
+      : READ_FULFILLMENT_NONE);
 
   // A refusal is filed under the grant the call arrived on. A scope no grant
   // covers has no grant of its own, but the connection's grant is the access

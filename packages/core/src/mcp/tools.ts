@@ -222,6 +222,7 @@ function scopeUnavailableResult(err: McpScopeUnavailableError): McpToolResult {
   return textResult(
     {
       error: "scope_unavailable",
+      status: err.status,
       scope: err.scope,
       retryable: err.retryable,
       message: err.message,
