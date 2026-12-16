@@ -29,13 +29,24 @@ import {
 
 export type CutoverAnswer = "switched" | "unswitched";
 
-/** The receipt policies Account signs or has signed. Version 2 was never used. */
+/**
+ * Every receipt policy the Gateway has admitted. They differ in which old-file
+ * deletions stay open after the switch, never in whether the account switched.
+ */
 const RECEIPT_POLICIES: ReadonlyMap<unknown, Hex> = new Map([
   [
     1,
     keccak256(
       toHex(
         `gateway-owner-stream-cutover-v1;${NAMESPACE_CLAUSES};operations=post,batch,status,tombstone;receipt-replay=allowed;pending=let-finish`,
+      ),
+    ),
+  ],
+  [
+    2,
+    keccak256(
+      toHex(
+        `gateway-owner-stream-cutover-v2;${NAMESPACE_CLAUSES};operations=post,batch,status;tombstone=owner-signed-exact-only;exclusive-replay=read-only;receipt-replay=allowed;adoption=first-receipt-only;pending=let-finish`,
       ),
     ),
   ],
@@ -88,7 +99,7 @@ export function createCutoverReader(
     options.fetch ?? ((input, init) => globalThis.fetch(input, init));
 
   const names = (value: Record<string, unknown>) =>
-    String(value.chainId) === String(chainId) &&
+    value.chainId === String(chainId) &&
     sameText(value.registryAddress, registryAddress) &&
     sameText(value.ownerAddress, ownerAddress);
 

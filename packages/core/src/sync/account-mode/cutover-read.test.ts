@@ -104,7 +104,7 @@ describe("cutover reader", () => {
     });
   });
 
-  it.each([1, 3])(
+  it.each([1, 2, 3])(
     "accepts an owner-signed receipt of policy %i",
     async (version) => {
       const receipt = await receiptOf(owner, version);
@@ -131,7 +131,9 @@ describe("cutover reader", () => {
   it("refuses a receipt that this account did not sign for this deployment", async () => {
     const good = await receiptOf();
     const bad: unknown[] = [
-      await receiptOf(owner, 2),
+      { ...good, policyVersion: 2 },
+      { ...good, chainId: [String(chainId)] },
+      { ...good, chainId },
       await receiptOf(owner, 3, { chainId: 1480 }),
       await receiptOf(owner, 3, { registry: otherRegistry }),
       { ...(await receiptOf(stranger)), signerAddress: null },
