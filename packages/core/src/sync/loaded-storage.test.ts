@@ -15,6 +15,7 @@ function setup(loads?: Parameters<typeof loadedScopesStorage>[1]) {
     mode: "unswitched" as AccountStorageModeValue,
     current: entry(1, 1) as IndexEntry | undefined,
     onRead: () => {},
+    onPull: () => {},
   };
   const base = {
     kind: "custom",
@@ -26,6 +27,7 @@ function setup(loads?: Parameters<typeof loadedScopesStorage>[1]) {
     readEnvelopeStream: async () =>
       new ReadableStream({
         pull(controller) {
+          state.onPull();
           controller.enqueue(new Uint8Array(1));
         },
       }),
@@ -76,6 +78,26 @@ describe("the storage of one hosted request", () => {
         for (let i = 0; i < 5; i++) await reader.read();
       })(),
     ).rejects.toMatchObject({ errorCode: "STREAM_READ_UNAVAILABLE" });
+  });
+
+  it("has no file for a time before it was collected", () => {
+    const { view } = setup();
+    const at = (time: string) => view.findEntry({ scope: SCOPE, at: time });
+    expect(at("2025-01-31T00:00:00Z")).toBeUndefined();
+    expect(at("not a time")).toBeUndefined();
+    expect(at(AT)).toMatchObject({ id: 1 });
+    expect(at("2026-01-21T10:00:00.000Z")).toMatchObject({ id: 1 });
+    expect(at("2026-06-01T00:00:00Z")).toMatchObject({ id: 1 });
+  });
+
+  it("ends a stream whose file was replaced after it was handed out", async () => {
+    const { state, view } = setup();
+    const stream = await view.readEnvelopeStream!(SCOPE, AT);
+    // The file is opened by path on the first read, which comes later.
+    state.onPull = () => (state.current = entry(2, 2));
+    await expect(new Response(stream).text()).rejects.toMatchObject({
+      errorCode: "DATA_LOAD_UNAVAILABLE",
+    });
   });
 
   it("is a retryable failure when the file was replaced during the read", async () => {

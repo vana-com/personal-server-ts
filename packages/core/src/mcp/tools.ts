@@ -313,6 +313,26 @@ function firstScopes(scopes: readonly string[], maxScopes: number): string[] {
 }
 
 /**
+ * How many scopes this MCP message reads at most, for a host that loads them
+ * (`requestedDataScopes`): a search stops at `maxScopes`, also within a
+ * pattern. Undefined when every scope is read.
+ */
+export function searchScopeLimit(message: unknown): number | undefined {
+  const { method, params } = (message ?? {}) as {
+    method?: unknown;
+    params?: { name?: unknown; arguments?: { maxScopes?: unknown } };
+  };
+  if (method !== "tools/call" || params?.name !== SEARCH_PERSONAL_CONTEXT_TOOL)
+    return undefined;
+  return clampInteger(
+    params.arguments?.maxScopes,
+    DEFAULT_SEARCH_MAX_SCOPES,
+    1,
+    MAX_SEARCH_SCOPES,
+  );
+}
+
+/**
  * What a host must load before it runs this MCP message: exactly the granted
  * scopes it will read, taken from the argument its tool reads them from. A
  * scope left out here is refused (see `withScopeLoads`), so a message this
@@ -350,12 +370,7 @@ export function requestedDataScopes(
         granted(
           normalizeRequestedScopes(args?.scopes, connection).requestedScopes,
         ),
-        clampInteger(
-          args?.maxScopes,
-          DEFAULT_SEARCH_MAX_SCOPES,
-          1,
-          MAX_SEARCH_SCOPES,
-        ),
+        searchScopeLimit(message)!,
       );
     if (TOOLS_WITHOUT_DATA.has(name as string)) return [];
   }
@@ -1092,7 +1107,17 @@ const listGrantedScopes: McpToolDefinition = {
     _args,
     { connection, readClient, exposeUnsharedScopes, verifyGrantsLive },
   ) {
-    const grantedScopes = uniqueScopes(connection);
+    const grantedScopes = [
+      ...new Set(
+        uniqueScopes(connection).flatMap((scope) => {
+          const under =
+            wildcardPrefix(scope) === null
+              ? []
+              : (readClient.scopesUnder?.(scope) ?? []);
+          return under.length > 0 ? under : [scope];
+        }),
+      ),
+    ].sort();
     const scopeEntries = await Promise.all(
       grantedScopes.map(async (scope) => {
         let meta = null;

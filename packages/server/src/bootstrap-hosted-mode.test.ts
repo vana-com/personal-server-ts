@@ -25,6 +25,7 @@ import {
   createPublicOnlyAccount,
   openpgpWriteKey,
 } from "@opendatalabs/personal-server-ts-core/keys";
+import { buildBinaryEnvelopeData } from "@opendatalabs/personal-server-ts-core/contracts";
 import { generateMcpGrantee } from "@opendatalabs/personal-server-ts-core/mcp";
 import { ServerConfigSchema } from "@opendatalabs/personal-server-ts-core/schemas";
 import {
@@ -54,10 +55,10 @@ const DRK = `0x${"0d".repeat(32)}` as Hex;
 const OLD = "chatgpt.conversations";
 const UNDER_DRK = "spotify.profile";
 const UNGRANTED = "gmail.messages";
-const config = () =>
+const config = (syncEnabled = true) =>
   ServerConfigSchema.parse({
     tunnel: { enabled: false },
-    sync: { enabled: true },
+    sync: { enabled: syncEnabled },
     logging: { level: "fatal", pretty: false },
     gateway: { url: GATEWAY, chainId },
     storage: { config: { vana: { apiUrl: STORAGE } } },
@@ -130,6 +131,10 @@ let remote: {
   grantReads: number;
   grantRevoked: boolean;
   grantLookupDown: boolean;
+  /** Pages of the owner listing that were asked for. */
+  listings: number;
+  /** The signals of the registration lookups that the server sent itself. */
+  registrationSignals: Array<AbortSignal | null | undefined>;
   /** Everything that would change the account: uploads, deletes, registrations. */
   writes: string[];
 };
@@ -154,6 +159,7 @@ async function putFile(
   text: string,
   drkActive = false,
   collectedAt = "2026-01-21T10:00:00Z",
+  data: unknown = { text },
 ) {
   const keyring = createOwnerKeyring({
     legacySignature: SIGNATURE,
@@ -161,7 +167,7 @@ async function putFile(
   });
   const key = openpgpWriteKey(keyring, scope, drkActive);
   const plaintext = new TextEncoder().encode(
-    JSON.stringify({ version: "1.0", scope, collectedAt, data: { text } }),
+    JSON.stringify({ version: "1.0", scope, collectedAt, data }),
   );
   const bytes = await encryptWithPassword(plaintext, key.password);
   const stored = key.store(bytes);
@@ -172,6 +178,23 @@ async function putFile(
   });
   remote.files.set(scope, stored);
 }
+
+const PDF = new TextEncoder().encode("%PDF-1.4 old-secret");
+const PDF_BASE64 = Buffer.from(PDF).toString("base64");
+/** A real binary scope: the raw routes refuse every other kind. */
+const putPdf = (scope: string) =>
+  putFile(
+    scope,
+    "",
+    false,
+    undefined,
+    buildBinaryEnvelopeData({
+      bytes: PDF,
+      mimeType: "application/pdf",
+      filename: "old-secret.pdf",
+      contentHash: keccak256(PDF),
+    }),
+  );
 
 const networkFetch = globalThis.fetch;
 const remoteFetch = (async (
@@ -226,7 +249,8 @@ const remoteFetch = (async (
     });
   }
   // The owner listing names every file, granted or not.
-  if (url.pathname === "/v1/data" && url.searchParams.get("user"))
+  if (url.pathname === "/v1/data" && url.searchParams.get("user")) {
+    remote.listings += 1;
     return Response.json({
       data: { dataPoints: [...remote.files.keys()].map(row) },
       pagination: {
@@ -235,6 +259,12 @@ const remoteFetch = (async (
         nextCursor: null,
       },
     });
+  }
+  if (url.pathname === `/v1/servers/${server.address}`) {
+    remote.registrationSignals.push(init?.signal);
+    if (remote.hang) return never(init?.signal);
+    return Response.json({ data: { id: "server" } });
+  }
   const versions = /^\/v1\/data\/(0x[0-9a-f]{64})\/versions$/.exec(
     url.pathname,
   );
@@ -358,6 +388,8 @@ beforeEach(() => {
     grantReads: 0,
     grantRevoked: false,
     grantLookupDown: false,
+    listings: 0,
+    registrationSignals: [],
     writes: [],
   };
   hashes.clear();
@@ -388,10 +420,11 @@ const signsAsServer: NonNullable<
 async function boot(
   options: CreateServerOptions = {},
   scopes: string[] = [OLD, UNDER_DRK],
+  syncEnabled = true,
 ) {
   const root = await mkdtemp(join(tmpdir(), "hosted-mode-"));
   directories.push(root);
-  const context = await createServer(config(), {
+  const context = await createServer(config(syncEnabled), {
     rootPath: root,
     profile: "enclave",
     ownerSignature: SIGNATURE,
@@ -406,21 +439,31 @@ async function boot(
     ...options,
   });
   contexts.push(context);
-  const post = (path: string, body: unknown) =>
+  const post = (path: string, body: unknown, signal?: AbortSignal) =>
     context.app.request(path, {
       method: "POST",
+      signal,
       headers: {
         Authorization: `Bearer ${TOKEN}`,
         "Content-Type": "application/json",
       },
       body: JSON.stringify(body),
     });
-  const rpc = async (method: string, params: unknown, granted = scopes) => {
-    const response = await post("/enclave/v1/mcp", {
-      owner: owner.address,
-      connection: connection(granted),
-      request: { jsonrpc: "2.0", id: 1, method, params },
-    });
+  const rpc = async (
+    method: string,
+    params: unknown,
+    granted = scopes,
+    signal?: AbortSignal,
+  ) => {
+    const response = await post(
+      "/enclave/v1/mcp",
+      {
+        owner: owner.address,
+        connection: connection(granted),
+        request: { jsonrpc: "2.0", id: 1, method, params },
+      },
+      signal,
+    );
     return { status: response.status, text: await response.text() };
   };
   return {
@@ -650,6 +693,66 @@ describe("what a hosted server loads", () => {
     expect(new Set(remote.blobReads)).toEqual(
       new Set([OLD, "chatgpt.memories"]),
     );
+  });
+
+  it("downloads no more of a wildcard than a search may use, and lists the account once", async () => {
+    await putFile("chatgpt.memories", "memory-secret");
+    const hosted = await boot({}, ["chatgpt.*", "spotify.*"]);
+    remote.listings = 0;
+    const found = await hosted.tool("search_personal_context", {
+      query: "secret",
+      scopes: ["chatgpt.*", "spotify.*"],
+      maxScopes: 1,
+    });
+    expect(found.body.searchedScopes).toEqual([OLD]);
+    expect(remote.blobReads).toEqual([OLD]);
+    expect(remote.listings).toBe(1);
+    // What was left out is said, so the answer does not pass for complete.
+    expect(found.body.skippedScopes).toContain("chatgpt.memories");
+    expect(found.body.errors).toEqual([]);
+    expect(found.body.notice).toBeUndefined();
+
+    const two = await hosted.tool("search_personal_context", {
+      query: "secret",
+      scopes: ["spotify.*", "chatgpt.*"],
+      maxScopes: 2,
+    });
+    expect(two.body.searchedScopes.sort()).toEqual([OLD, UNDER_DRK]);
+    expect(new Set(remote.blobReads)).toEqual(new Set([OLD, UNDER_DRK]));
+  });
+
+  it("lists the scopes a wildcard grant covers with their own state", async () => {
+    await putFile("chatgpt.memories", "memory-secret");
+    remote.blobFailures.set("chatgpt.memories", 503);
+    const hosted = await boot({}, ["chatgpt.*", "github.*"]);
+    const listed = await hosted.tool("list_granted_scopes", {});
+    expect(listed.body.scopes).toEqual([
+      expect.objectContaining({
+        scope: OLD,
+        dataStatus: "ready",
+        recommendedAccess: "read",
+      }),
+      expect.objectContaining({
+        scope: "chatgpt.memories",
+        dataStatus: "unavailable",
+      }),
+      expect.objectContaining({
+        scope: "github.*",
+        dataStatus: "needs_refresh",
+      }),
+    ]);
+  });
+
+  it("serves no file for a time before it was collected", async () => {
+    const hosted = await boot({}, [OLD]);
+    for (const [at, status] of [
+      ["2025-01-31T00:00:00Z", 404],
+      ["2026-01-21T10:00:00Z", 200],
+      ["2026-06-01T00:00:00Z", 200],
+    ] as const) {
+      const response = await hosted.ownerRequest(`${read(OLD)}?at=${at}`);
+      expect(response.status, at).toBe(status);
+    }
   });
 
   it("picks up a newer version and a deletion on the next read", async () => {
@@ -1024,6 +1127,24 @@ describe("an account whose mode is not established", () => {
       },
     });
   });
+  it.each([
+    ["no signer", { cutoverReadAuthorizer: undefined }, true],
+    ["sync off", {}, false],
+  ])(
+    "refuses every write as read-only, and reads retryably, with %s",
+    async (_why, options, syncEnabled) => {
+      const hosted = await boot(options, undefined, syncEnabled);
+      for (const path of [read(OLD), "/v1/data/additions"]) {
+        const refused = await hosted.ownerRequest(path, "POST", "{}");
+        expect(refused.status).toBe(409);
+        expect(await errorCode(refused)).toBe("READ_ONLY_SERVER");
+      }
+      expect((await hosted.ownerRequest(read(OLD))).status).toBe(503);
+      const viaMcp = await hosted.tool("read_scope", { scope: OLD });
+      expect(viaMcp.isError).toBe(true);
+      expect(remote.blobReads).toEqual([]);
+    },
+  );
   it("refuses when the host wired no signer, as before", async () => {
     await expectUnknown({ cutoverReadAuthorizer: undefined });
     expect(remote.statusReads).toBe(0);
@@ -1100,17 +1221,25 @@ describe("a switch that another request learns of", () => {
     return paused;
   }
 
-  it.each(EVERY_READ)(
+  it.each([
+    ...EVERY_READ,
+    ["get_scope_file", { scope: OLD, includeContent: true }],
+  ] as typeof EVERY_READ)(
     "discards what %s was about to answer",
     async (name, args) => {
+      if (name === "get_scope_file") await putPdf(OLD);
       const hosted = await boot({}, [OLD]);
       await hosted.load(OLD);
+      const before = await hosted.tool(name, args);
+      expect(before.isError).toBe(false);
+      expect(before.text).toMatch(/old-secret|2026-01-21/);
       const answer = await switchDuring(hosted, 1, () =>
         hosted.tool(name, args),
       );
       expect(answer.isError).toBe(true);
       expect(answer.text).not.toContain("old-secret");
       expect(answer.text).not.toContain("2026-01-21");
+      expect(answer.text).not.toContain(PDF_BASE64);
     },
   );
 
@@ -1124,14 +1253,18 @@ describe("a switch that another request learns of", () => {
   });
 
   it("discards a raw file resource", async () => {
+    await putPdf(OLD);
     const hosted = await boot({}, [OLD]);
     const uri = `vana://scope/${OLD}/raw`;
+    const before = await hosted.rpc("resources/read", { uri });
+    expect(before.text).toContain(PDF_BASE64);
     const answer = await switchDuring(hosted, 1, () =>
       hosted.rpc("resources/read", { uri }),
     );
     expect(answer.text).toContain("error");
     expect(answer.text).not.toContain("old-secret");
     expect(answer.text).not.toContain('"blob"');
+    expect(answer.text).not.toContain(PDF_BASE64);
   });
 });
 
@@ -1241,16 +1374,18 @@ describe("the grant check of a hosted server", () => {
   });
 
   it.each([
-    ["loads work", () => {}],
+    ["loads work", () => {}, true],
     [
       "every load fails",
       () => void remote.blobFailures.set(OLD, 503).set(UNDER_DRK, 503),
+      true,
     ],
+    ["sync is off", () => {}, false],
   ])(
     "is a retryable error, not an empty answer, when it cannot run and %s",
-    async (_why, arrange) => {
+    async (_why, arrange, syncEnabled) => {
       arrange();
-      const hosted = await boot();
+      const hosted = await boot({}, undefined, syncEnabled);
       remote.grantLookupDown = true;
       for (const [name, args] of [...CALLS, ...EVERY_READ]) {
         const answer = await hosted.tool(name, args);
@@ -1283,6 +1418,51 @@ it("answers other reads while one blob download never ends", async () => {
   expect(await stalled).toMatchObject({
     isError: true,
     body: { message: UNREACHABLE },
+  });
+});
+
+describe("work that nobody waits for any more", () => {
+  beforeEach(() => putFile(OLD, "old-secret"));
+
+  it("ends with the call that asked for it, down to the registration lookup", async () => {
+    const hosted = await boot({ gatewayClient: undefined }, [OLD]);
+    await vi.waitFor(() =>
+      expect(hosted.context.syncManager!.getStatus().lastSync).not.toBeNull(),
+    );
+    remote.hang = true;
+    remote.registrationSignals = [];
+    const caller = new AbortController();
+    const call = hosted.rpc(
+      "tools/call",
+      { name: "read_scope", arguments: { scope: OLD } },
+      [OLD],
+      caller.signal,
+    );
+    await vi.waitFor(() => expect(remote.registrationSignals).toHaveLength(1));
+    caller.abort();
+    await vi.waitFor(() =>
+      expect(remote.registrationSignals[0]?.aborted).toBe(true),
+    );
+    await call.catch(() => undefined);
+    expect(remote.blobReads).toEqual([]);
+  });
+
+  it("is not held against the next call", async () => {
+    remote.stalledBlobs.add(OLD);
+    const hosted = await boot({}, [OLD]);
+    const caller = new AbortController();
+    const call = hosted.rpc(
+      "tools/call",
+      { name: "read_scope", arguments: { scope: OLD } },
+      [OLD],
+      caller.signal,
+    );
+    await vi.waitFor(() => expect(remote.blobReads).toEqual([OLD]));
+    caller.abort();
+    remote.stalledBlobs.clear();
+    const next = await hosted.tool("read_scope", { scope: OLD });
+    expect(next.text).toContain("old-secret");
+    await call.catch(() => undefined);
   });
 });
 

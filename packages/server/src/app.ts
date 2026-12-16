@@ -91,6 +91,7 @@ import { enclaveFleetRoutes } from "./routes/enclave-fleet.js";
 import {
   McpActivityRecorder,
   requestedDataScopes,
+  searchScopeLimit,
   createInMemoryMcpConnectionStore,
   createInMemoryMcpOAuthAuthorizationStore,
   isMcpHandshake,
@@ -115,12 +116,16 @@ import {
 import { pdppDeclarationRoutes } from "./routes/pdpp-declarations.js";
 import type { MutableDeclarationRegistry } from "./pdpp/declaration-registry.js";
 import type {
+  HydrateScopesOptions,
   PdppImporter,
   ScopeDeletionTracker,
   SyncManager,
   ScopeLoad,
 } from "@opendatalabs/personal-server-ts-core/sync";
-import { scopePatternCovers } from "@opendatalabs/personal-server-ts-core/sync";
+import {
+  failedLoad,
+  scopePatternCovers,
+} from "@opendatalabs/personal-server-ts-core/sync";
 import type { ServerSigner } from "@opendatalabs/personal-server-ts-core/signing";
 import type { LineageGatewayPort } from "@opendatalabs/personal-server-ts-core/lineage";
 import type {
@@ -288,8 +293,7 @@ export interface AppDeps {
   accountModeAuthority?: ModeAuthority;
   /**
    * An always-on server: establish the mode as of now. Never rejects: a failed
-   * check leaves the mode unknown. With `mcpHydrateScopes` it puts
-   * `middleware/hosted-reads.ts` before the routes.
+   * check leaves the mode unknown. Absent = the mode stays unknown.
    */
   refreshAccountMode?: () => Promise<void>;
   getTunnelStatus?: HealthDeps["getTunnelStatus"];
@@ -347,8 +351,12 @@ export interface AppDeps {
   /**
    * An always-on server: load scopes for one request, and say what each came
    * to. Checks the account mode first, with a check made after the call.
+   * Absent = nothing can be loaded (sync is off).
    */
-  mcpHydrateScopes?: (scopes: string[]) => Promise<ScopeLoad[]>;
+  mcpHydrateScopes?: (
+    scopes: string[],
+    options?: HydrateScopesOptions,
+  ) => Promise<ScopeLoad[]>;
   /**
    * The storage of one request on a server whose files are old downloads: only
    * what `loads` verified. `dataStorage` then answers for no scope at all.
@@ -365,6 +373,11 @@ export interface AppDeps {
    * in-memory store (api-auth); hosts may supply a shared one.
    */
   writeProofReplayStore?: WriteProofReplayStore;
+  /**
+   * `enclave` is an always-on server: its files are old downloads, so
+   * `middleware/hosted-reads.ts` runs before the routes, every read loads its
+   * scopes first, and every write is refused.
+   */
   profile?: "standard" | "enclave";
   jobWorker?: (envelope: JobRequestEnvelope) => Promise<JobExecuteResponse>;
   /**
@@ -569,7 +582,11 @@ export function createApp(deps: AppDeps): Hono {
       : cors(c, next),
   );
 
-  if (deps.refreshAccountMode && deps.mcpHydrateScopes) {
+  const loadScopes: NonNullable<AppDeps["mcpHydrateScopes"]> =
+    deps.mcpHydrateScopes ??
+    (async (scopes) =>
+      scopes.map((scope) => failedLoad(scope, "gateway_unavailable")));
+  if (deps.profile === "enclave") {
     app.use(
       "*",
       hostedReads({
@@ -583,8 +600,8 @@ export function createApp(deps: AppDeps): Hono {
           runtimeAvailability: deps.runtimeAvailability,
         }),
         accountStorageMode,
-        refreshAccountMode: deps.refreshAccountMode,
-        loadScopes: deps.mcpHydrateScopes,
+        refreshAccountMode: deps.refreshAccountMode ?? (async () => {}),
+        loadScopes,
         serveData: async (c, loads) => {
           const reads = new Hono();
           reads.route(
@@ -1183,11 +1200,7 @@ export function createApp(deps: AppDeps): Hono {
       "/enclave/v1/fleet",
       enclaveFleetRoutes({
         accessToken: deps.accessToken,
-        hydrate: async (scopes) => {
-          if (!deps.mcpHydrateScopes)
-            throw new Error("Scoped hydration unavailable");
-          return deps.mcpHydrateScopes(scopes);
-        },
+        hydrate: (scopes, signal) => loadScopes(scopes, { signal }),
         observe: async (scope, loads) => {
           // The local legacy copy is not this account's data in any other mode.
           if (accountStorageMode.read() !== "unswitched")
@@ -1224,9 +1237,10 @@ export function createApp(deps: AppDeps): Hono {
           const message: unknown = await request.clone().json();
           const loads = isMcpHandshake(message)
             ? []
-            : await deps.mcpHydrateScopes?.(
-                requestedDataScopes(connection, message),
-              );
+            : await loadScopes(requestedDataScopes(connection, message), {
+                limit: searchScopeLimit(message),
+                signal: request.signal,
+              });
           return executeMcpConnectionRequest(
             request,
             connection,

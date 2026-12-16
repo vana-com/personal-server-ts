@@ -18,7 +18,10 @@ export interface HostedReadsDeps {
   /** Establish the account mode as of now. Never rejects. */
   refreshAccountMode: () => Promise<void>;
   /** Load scopes as they are now. Establishes the mode as well. */
-  loadScopes: (scopes: string[]) => Promise<ScopeLoad[]>;
+  loadScopes: (
+    scopes: string[],
+    options: { signal: AbortSignal },
+  ) => Promise<ScopeLoad[]>;
   /** Answer a data read from what `loads` verified, and nothing else. */
   serveData: (c: Context, loads: readonly ScopeLoad[]) => Promise<Response>;
 }
@@ -46,8 +49,11 @@ export function hostedReads(deps: HostedReadsDeps): MiddlewareHandler {
   const isUnswitched = () => accountStorageMode.read() === "unswitched";
   const nothing = [failedLoad("*", "gateway_unavailable")];
 
-  async function loadOrRefuse(scopes: string[]): Promise<ScopeLoad[]> {
-    const loads = await loadScopes(scopes);
+  async function loadOrRefuse(
+    { signal }: Request,
+    scopes: string[],
+  ): Promise<ScopeLoad[]> {
+    const loads = await loadScopes(scopes, { signal });
     const failed = loads.find((load) => load.state === "failed");
     // In the other modes the route's own refusal says more.
     if (failed?.state === "failed" && isUnswitched())
@@ -109,7 +115,7 @@ export function hostedReads(deps: HostedReadsDeps): MiddlewareHandler {
         return serveData(
           c,
           builder.grantedScopes.length > 0
-            ? await loadOrRefuse([...builder.grantedScopes])
+            ? await loadOrRefuse(request, [...builder.grantedScopes])
             : [],
         );
       }
@@ -130,7 +136,8 @@ export function hostedReads(deps: HostedReadsDeps): MiddlewareHandler {
       grantId,
       metadataOnly: true,
     });
-    if (parsed.ok) return serveData(c, await loadOrRefuse([parsed.scope]));
+    if (parsed.ok)
+      return serveData(c, await loadOrRefuse(request, [parsed.scope]));
     await refreshAccountMode();
     return serveData(c, nothing);
   };

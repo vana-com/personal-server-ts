@@ -20,7 +20,9 @@ export type ScopeLoadFailure =
   | "key_mismatch"
   | "account_mode_unknown"
   /** The account reads streams, and this server has no stream reader. */
-  | "stream_sync_unavailable";
+  | "stream_sync_unavailable"
+  /** The call asked for no more scopes than it got. Nothing is wrong with it. */
+  | "over_limit";
 
 export type ScopeLoad =
   | {

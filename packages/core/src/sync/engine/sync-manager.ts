@@ -168,8 +168,14 @@ export interface SyncManagerOptions {
   uploadBatchSize?: number;
   /** Debounce for immediate sync after local ingest (default: 500ms) */
   notifyDebounceMs?: number;
-  /** Optional runtime gate. Returning blocked skips upload/download without an error. */
-  canSync?: () => Promise<SyncCanRunResult> | SyncCanRunResult;
+  /**
+   * Optional runtime gate. Returning blocked skips upload/download without an
+   * error. With `requestedScopesOnly` it is given a signal, which aborts once
+   * nobody waits for the answer.
+   */
+  canSync?: (
+    signal?: AbortSignal,
+  ) => Promise<SyncCanRunResult> | SyncCanRunResult;
   /**
    * Remote deletion (gateway tombstone + storage blobs). Without it
    * `deleteScope` is local-only and reports `durable: false`.
@@ -211,6 +217,20 @@ export interface SyncManagerOptions {
     readonly publisher: { cycle(): Promise<unknown> };
   } | null;
 }
+
+/** Both apply only with `requestedScopesOnly`. */
+export interface HydrateScopesOptions {
+  /** Download at most this many scopes (see `DownloadScopesOptions.limit`). */
+  limit?: number;
+  /** The caller's: once aborted, the work ends and stores nothing. */
+  signal?: AbortSignal;
+}
+
+/**
+ * How many loaded names a server without a full copy reports. Anyone with a
+ * grant may ask for names that do not exist.
+ */
+const MAX_HYDRATED_SCOPES = 256;
 
 export type SyncCanRunResult =
   { ok: true } | { ok: false; reason: string; message: string };
@@ -278,7 +298,10 @@ export interface SyncManager {
    * fails. When the server may not sync, or the account's mode does not allow
    * it, nothing is looked up and every scope is `failed`.
    */
-  hydrateScopes(scopes: string[]): Promise<ScopeLoad[]>;
+  hydrateScopes(
+    scopes: string[],
+    options?: HydrateScopesOptions,
+  ): Promise<ScopeLoad[]>;
 
   /**
    * Owner retry: lift the quarantine of uploads that crashed the process, for
@@ -639,18 +662,34 @@ export function createSyncManager(
     });
     return unlessAborted(turn, signal);
   }
-  const loadDeadline = () =>
+  const loadDeadline = (caller?: AbortSignal) =>
     AbortSignal.any([
       stopLoads.signal,
       AbortSignal.timeout(options?.requestedScopesLimitMs ?? 20_000),
+      ...(caller ? [caller] : []),
     ]);
+
+  function rememberHydrated(scope: string): void {
+    if (requestedScopesOnly) {
+      hydratedScopes.delete(scope);
+      if (hydratedScopes.size >= MAX_HYDRATED_SCOPES)
+        for (const name of hydratedScopes)
+          if (!startupHydrateScopes.includes(name)) {
+            hydratedScopes.delete(name);
+            break;
+          }
+    }
+    hydratedScopes.add(scope);
+  }
 
   function hydrateScopesNow(
     scopes: string[],
     signal = requestedScopesOnly ? loadDeadline() : undefined,
+    limit?: number,
   ): Promise<ScopeLoad[]> {
     return downloadScopes(workerDownloadDeps, scopes, {
       retryMemory: downloadRetryMemory,
+      limit,
       ...(signal && { current: { newestSeen, inTurn: inScopeTurn, signal } }),
       onLoad(load) {
         if (load.state === "failed") {
@@ -662,7 +701,7 @@ export function createSyncManager(
         } else {
           // "Hydrated" means the remote scope was resolved, including an absent
           // data point or tombstone; it does not guarantee local bytes exist.
-          hydratedScopes.add(load.scope);
+          rememberHydrated(load.scope);
           downloadDeps.logger.info(
             { scope: load.scope },
             "Hydrated requested scope",
@@ -934,7 +973,9 @@ export function createSyncManager(
           if (byDelta === "settle") settle();
           continue;
         }
-        const canRun = await (options?.canSync?.() ?? { ok: true });
+        const canRun = await ((requestedScopesOnly
+          ? options?.canSync?.(stopLoads.signal)
+          : options?.canSync?.()) ?? { ok: true });
         if (!canRun.ok) {
           blocked = { reason: canRun.reason, message: canRun.message };
           uploadDeps.logger.warn(blocked, "Sync cycle blocked");
@@ -1776,6 +1817,9 @@ export function createSyncManager(
       if (cycleInFlight) {
         await cycleInFlight;
       }
+      // Aborted above. A turn may outlive its call: it is past its last check
+      // and stores a file, which must end before the storage closes.
+      await Promise.all(scopeTurns.values());
       // Hand the upload markers to the next manager over this store, once no
       // attempt is still running (a running one keeps its entry excluded).
       // Without a stable store namespace a rebuilt manager gets a fresh,
@@ -1881,12 +1925,16 @@ export function createSyncManager(
       };
     },
 
-    async hydrateScopes(scopes) {
+    async hydrateScopes(scopes, asked) {
       // Asked before the queue: an outage answers at once instead of once per
       // waiting caller, and the mode check is no older than this call.
-      const deadline = requestedScopesOnly ? loadDeadline() : undefined;
+      const deadline = requestedScopesOnly
+        ? loadDeadline(asked?.signal)
+        : undefined;
       const checked = Promise.resolve<SyncCanRunResult>(
-        options?.canSync?.() ?? { ok: true },
+        (deadline ? options?.canSync?.(deadline) : options?.canSync?.()) ?? {
+          ok: true,
+        },
       );
       const canRun = deadline
         ? await unlessAborted(checked, deadline).catch(
@@ -1898,9 +1946,12 @@ export function createSyncManager(
           )
         : await checked;
       if (!canRun.ok) {
-        blocked = { reason: canRun.reason, message: canRun.message };
-        downloadDeps.logger.warn(blocked, "Scope hydration blocked");
-        statusMayHaveChanged();
+        // A caller that left says nothing about the registration.
+        if (!asked?.signal?.aborted) {
+          blocked = { reason: canRun.reason, message: canRun.message };
+          downloadDeps.logger.warn(blocked, "Scope hydration blocked");
+          statusMayHaveChanged();
+        }
         return scopes.map((scope) => failedLoad(scope, "gateway_unavailable"));
       }
       const refusedBy = (
@@ -1929,7 +1980,7 @@ export function createSyncManager(
       if (deadline && modeNow !== "switched") {
         clearBlockBeforePass(modeNow);
         statusMayHaveChanged();
-        return hydrateScopesNow(scopes, deadline);
+        return hydrateScopesNow(scopes, deadline, asked?.limit);
       }
       return exclusive(async () => {
         // The mode may have moved while this waited its turn.

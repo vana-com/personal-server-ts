@@ -3,6 +3,7 @@ import type {
   DataPortabilityGatewayConfig,
 } from "@opendatalabs/vana-sdk/node";
 import { gatewayGrantLiveness } from "@opendatalabs/personal-server-ts-core/grants";
+import { ProtocolError } from "@opendatalabs/personal-server-ts-core/errors";
 import { verifySignedArtifacts } from "@opendatalabs/personal-server-ts-core/policy";
 import type {
   McpConnectionGrant,
@@ -10,6 +11,15 @@ import type {
 } from "@opendatalabs/personal-server-ts-core/mcp";
 import type { McpOwnerBinding } from "./durable-state.js";
 
+/**
+ * The Gateway answered, and its answer does not allow the connection. Any other
+ * error of the check says nothing about the grants and is worth a retry.
+ */
+export class McpGrantRejectedError extends Error {
+  override readonly name = "McpGrantRejectedError";
+}
+
+/** Rejects with `McpGrantRejectedError` only for a confirmed rejection. */
 export async function verifyTeeMcpGrants(options: {
   connection: McpConnectionRecord;
   binding: McpOwnerBinding;
@@ -19,7 +29,7 @@ export async function verifyTeeMcpGrants(options: {
   chainId: number;
 }): Promise<void> {
   if (options.binding.chainId !== options.chainId)
-    throw new Error("MCP chain mismatch");
+    throw new McpGrantRejectedError("MCP chain mismatch");
   const builder = await options.gateway.getBuilder(
     options.connection.granteeAddress,
   );
@@ -30,22 +40,28 @@ export async function verifyTeeMcpGrants(options: {
     builder.publicKey.toLowerCase() !==
       options.connection.granteePublicKey.toLowerCase()
   )
-    throw new Error("MCP grantee mismatch");
+    throw new McpGrantRejectedError("MCP grantee mismatch");
   for (const requested of options.grants) {
     const grant = await options.gateway.getGrant(requested.grantId);
     if (!grant || grant.id.toLowerCase() !== requested.grantId.toLowerCase())
-      throw new Error("MCP grant missing");
-    await verifySignedArtifacts({
-      grant,
-      builder,
-      gatewayConfig: options.gatewayConfig,
-      ownerAddress: options.binding.owner,
-    });
+      throw new McpGrantRejectedError("MCP grant missing");
+    try {
+      await verifySignedArtifacts({
+        grant,
+        builder,
+        gatewayConfig: options.gatewayConfig,
+        ownerAddress: options.binding.owner,
+      });
+    } catch (err) {
+      if (err instanceof ProtocolError && err.code < 500)
+        throw new McpGrantRejectedError(err.message, { cause: err });
+      throw err;
+    }
     if (requested.scopes.some((scope) => !grant.scopes.includes(scope)))
-      throw new Error("MCP scope mismatch");
+      throw new McpGrantRejectedError("MCP scope mismatch");
     const liveness = gatewayGrantLiveness(grant, Date.now());
     if (liveness.status !== "live") {
-      throw new Error(
+      throw new McpGrantRejectedError(
         liveness.status === "expired"
           ? "MCP grant expired"
           : "MCP grant is not live",

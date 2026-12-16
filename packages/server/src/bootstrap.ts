@@ -33,7 +33,10 @@ import { createServerLocalSync } from "./localdb/sync.js";
 import { localDatabaseFile as localDatabaseFileAt } from "./localdb/database-file.js";
 import { createSwitchedSourceDeleteHold } from "./localdb/switched-source-delete.js";
 import { createKeepAliveFetch } from "./outbound-fetch.js";
-import { readOnlyGateway } from "./read-only-gateway.js";
+import {
+  readOnlyGateway,
+  withCancellableServerLookup,
+} from "./read-only-gateway.js";
 import {
   createLegacyStoreRunner,
   type LegacyStoreRunner,
@@ -184,6 +187,7 @@ import {
   createSyncManager,
   failedLoad,
   loadedScopesStorage,
+  unlessAborted,
   withCancellableRegistration,
   type PdppImporter,
   type ScopeLoad,
@@ -342,17 +346,21 @@ export interface ServerContext {
   serverOwner?: string;
 }
 
-/** Rejects when `work` takes longer than `limitMs`. The work is not stopped. */
-async function settledWithin<T>(work: Promise<T>, limitMs: number): Promise<T> {
-  let timer: NodeJS.Timeout | undefined;
-  const expired = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error("Timed out")), limitMs);
-  });
-  try {
-    return await Promise.race([work, expired]);
-  } finally {
-    clearTimeout(timer);
-  }
+/** Ends with the caller, or at the limit, also when the client ignores it. */
+async function lookUpHostedServer(
+  gateway: GatewayClient,
+  address: string,
+  caller?: AbortSignal,
+): ReturnType<GatewayClient["getServer"]> {
+  const limit = AbortSignal.timeout(MODE_CHECK_LIMIT_MS);
+  const signal = caller ? AbortSignal.any([caller, limit]) : limit;
+  const client = gateway as {
+    getServer(
+      address: string,
+      options: { signal: AbortSignal },
+    ): ReturnType<GatewayClient["getServer"]>;
+  };
+  return unlessAborted(client.getServer(address, { signal }), signal);
 }
 
 export interface CreateServerOptions {
@@ -969,7 +977,15 @@ async function bootstrapServer(
   const givenGateway =
     options?.gatewayClient ?? createGatewayClient(config.gateway.url);
   const gatewayClient = isEnclave
-    ? readOnlyGateway(givenGateway)
+    ? readOnlyGateway(
+        options?.gatewayClient
+          ? givenGateway
+          : withCancellableServerLookup(
+              givenGateway,
+              config.gateway.url,
+              outboundFetch,
+            ),
+      )
     : givenGateway;
 
   // X402 payment enforcement on data reads. When config.payment.enabled is
@@ -1694,17 +1710,16 @@ async function bootstrapServer(
       tombstoneFinality,
       transferMode: isEnclave ? "download-only" : "upload-download",
       requestedScopesOnly: isEnclave,
-      async canSync() {
+      async canSync(signal) {
         retirementRegistrationReady = false;
         try {
-          const registration = gatewayClient.getServer(serverAccount.address);
+          const registration = isEnclave
+            ? lookUpHostedServer(gatewayClient, serverAccount.address, signal)
+            : gatewayClient.getServer(serverAccount.address);
           // Side by side and bounded, so an outage costs a hosted read one
           // limit and not the sum of two.
           const [serverInfo] = isEnclave
-            ? await Promise.all([
-                settledWithin(registration, MODE_CHECK_LIMIT_MS),
-                hostedMode?.refresh(),
-              ])
+            ? await Promise.all([registration, hostedMode?.refresh()])
             : [await registration];
           identity!.serverId = serverInfo?.id ?? null;
           retirementRegistrationReady = Boolean(serverInfo?.id);
@@ -2341,7 +2356,7 @@ async function bootstrapServer(
     pdppImporter,
     mcpHydrateScopes:
       isEnclave && jobSyncManager
-        ? (scopes) => jobSyncManager.hydrateScopes(scopes)
+        ? (scopes, request) => jobSyncManager.hydrateScopes(scopes, request)
         : undefined,
     logger,
     version: pkg.version,

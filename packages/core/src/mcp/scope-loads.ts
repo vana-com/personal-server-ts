@@ -22,6 +22,7 @@ const MESSAGES: Record<ScopeLoadFailure, string> = {
     "Vana is still checking your account. Try again shortly.",
   stream_sync_unavailable:
     "Always-on needs an update before it can read this source.",
+  over_limit: "This source was left out of this search.",
 };
 
 type UnavailableLoad = Extract<ScopeLoad, { state: "failed" | "deleted" }>;
@@ -105,6 +106,13 @@ export function withScopeLoads(
 
   return {
     ...client,
+    scopesUnder: (pattern) =>
+      loads
+        .filter(
+          (load) =>
+            load.state !== "absent" && scopePatternCovers(pattern, load.scope),
+        )
+        .map((load) => load.scope),
     async listScopes(params = {}) {
       const prefix = params.scopePrefix ?? "";
       const listing = unavailable.find(

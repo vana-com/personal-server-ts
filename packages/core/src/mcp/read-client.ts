@@ -331,6 +331,12 @@ export interface McpDataReadClient {
   enforcesPayment?: boolean;
 
   /**
+   * On a server that loads scopes per request: the scopes it found under a
+   * grant pattern, and those it could not load. See `withScopeLoads`.
+   */
+  scopesUnder?(pattern: string): string[];
+
+  /**
    * Perform `GET /v1/data?scopePrefix=…` as the connection grantee. This is
    * used only for discovery/expanding wildcard grants before a grant-gated
    * read; it does not return scope contents. The listing only shows scopes

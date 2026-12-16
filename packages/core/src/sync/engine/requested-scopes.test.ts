@@ -1,6 +1,11 @@
 /** Loads of a server that downloads only what a request asks for. */
+import { encryptWithPassword } from "@opendatalabs/vana-sdk/node";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { DataStoragePort } from "../../ports/index.js";
+import {
+  createOwnerKeyring,
+  openpgpWriteKey,
+} from "../../keys/owner-keyring.js";
+import type { DataPointFeedPort, DataStoragePort } from "../../ports/index.js";
 import type { DownloadWorkerDeps } from "../workers/download.js";
 import type { UploadWorkerDeps } from "../workers/upload.js";
 import { createSyncManager, type SyncManager } from "./sync-manager.js";
@@ -18,6 +23,18 @@ const point = (scope: string) => ({
   deletedAt: null,
 });
 const never = () => new Promise<never>(() => {});
+const keyring = createOwnerKeyring({
+  legacySignature: `0x${"aa".repeat(65)}`,
+});
+/** A file that decrypts and parses, so that only a cancelled load drops it. */
+async function encryptedFile(scope: string): Promise<Uint8Array> {
+  const key = openpgpWriteKey(keyring, scope, false);
+  const collectedAt = "2026-01-21T10:00:00Z";
+  const text = JSON.stringify({ version: "1.0", scope, collectedAt, data: {} });
+  return key.store(
+    await encryptWithPassword(new TextEncoder().encode(text), key.password),
+  );
+}
 
 const managers: SyncManager[] = [];
 afterEach(async () => {
@@ -27,20 +44,40 @@ afterEach(async () => {
 function build(
   overrides: {
     download?: (url: string, signal?: AbortSignal) => Promise<Uint8Array>;
-    list?: () => Promise<never>;
-    canSync?: () => Promise<never>;
+    list?: DataPointFeedPort["listDataPointsByOwner"];
+    canSync?: (signal?: AbortSignal) => Promise<never>;
+    deleteVersion?: () => Promise<boolean>;
+    limitMs?: number;
   } = {},
 ) {
   const download = vi.fn(overrides.download ?? never);
-  const commitVersion = vi.fn();
+  const stored: Array<Record<string, unknown>> = [];
+  const commitVersion = vi.fn(
+    async ({ envelope, metadata }: Record<string, any>) => {
+      stored.push({ id: stored.length + 1, ...envelope, ...metadata });
+      return {
+        kind: "stored",
+        writeResult: { relativePath: "file", sizeBytes: 1 },
+      };
+    },
+  );
   const logger = { info() {}, warn() {}, error() {}, debug() {} };
   const deps = {
     storage: {
-      findByDataPointId: () => undefined,
+      findByDataPointId: (id: string) =>
+        stored.findLast((entry) => entry.dataPointId === id),
       findUnsynced: () => [],
-      findEntry: () => undefined,
-      listVersions: () => [],
-      countVersions: () => 0,
+      findEntry: () =>
+        overrides.deleteVersion && {
+          version: 0,
+          collectedAt: "2026-01-21T10:00:00Z",
+        },
+      deleteVersion: overrides.deleteVersion,
+      // The history of a scope may be long, and one lookup finds the version.
+      listVersions: () => {
+        throw new Error("no need to list the history");
+      },
+      countVersions: () => 10_000,
       commitVersion,
     } as unknown as DataStoragePort,
     storageAdapter: { urlForKey: (key: string) => key, download },
@@ -51,7 +88,7 @@ function build(
         scope === "stalled.file" ? point(scope) : null,
     },
     cursor: { read: async () => null, write: async () => {} },
-    keyring: { legacyMasterSig: new Uint8Array(65).fill(0xaa) },
+    keyring,
     serverOwner: OWNER,
     logger,
   };
@@ -61,7 +98,7 @@ function build(
     {
       transferMode: "download-only",
       requestedScopesOnly: true,
-      requestedScopesLimitMs: LIMIT_MS,
+      requestedScopesLimitMs: overrides.limitMs ?? LIMIT_MS,
       accountStorageMode: { owner: OWNER, read: () => "unswitched" },
       ...(overrides.canSync && { canSync: overrides.canSync }),
     },
@@ -104,18 +141,36 @@ describe("a load that never answers", () => {
   });
 
   it("tells the storage to stop, and stores nothing that arrives late", async () => {
-    let deliver = (_bytes: Uint8Array) => {};
+    const bytes = await encryptedFile("stalled.file");
+    let deliver = () => {};
     let signal: AbortSignal | undefined;
     const { manager, commitVersion } = build({
       download: (_url, given) => {
         signal = given;
-        return new Promise((resolve) => (deliver = resolve));
+        return new Promise((resolve) => (deliver = () => resolve(bytes)));
       },
     });
     expect(await manager.hydrateScopes(["stalled.file"])).toEqual([FAILED]);
     expect(signal?.aborted).toBe(true);
-    deliver(new Uint8Array(16));
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    deliver();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(commitVersion).not.toHaveBeenCalled();
+  });
+
+  it("stores nothing when its time ends right before the commit", async () => {
+    const bytes = await encryptedFile("stalled.file");
+    const caller = new AbortController();
+    const { manager, commitVersion } = build({
+      limitMs: 5_000,
+      download: async () => bytes,
+      // The last wait before the commit.
+      deleteVersion: async () => {
+        caller.abort();
+        return true;
+      },
+    });
+    await manager.hydrateScopes(["stalled.file"], { signal: caller.signal });
+    await manager.stop();
     expect(commitVersion).not.toHaveBeenCalled();
   });
 
@@ -127,6 +182,89 @@ describe("a load that never answers", () => {
     await manager.stop();
     expect(await load).toEqual([FAILED]);
     expect(performance.now() - started).toBeLessThan(LIMIT_MS);
+  });
+
+  it("stops every request with its caller, and lets the next caller try", async () => {
+    const bytes = await encryptedFile("stalled.file");
+    const signals: Array<AbortSignal | undefined> = [];
+    const { manager, download } = build({
+      limitMs: 5_000,
+      download: (_url, signal) => {
+        signals.push(signal);
+        return signals.length === 1 ? never() : Promise.resolve(bytes);
+      },
+      list: (_owner, _cursor, options) => {
+        signals.push(options?.signal);
+        return never();
+      },
+    });
+    const caller = new AbortController();
+    const load = manager.hydrateScopes(["stalled.file"], {
+      signal: caller.signal,
+    });
+    await vi.waitFor(() => expect(download).toHaveBeenCalled());
+    caller.abort();
+    expect(await load).toEqual([FAILED]);
+    // A caller that left says nothing about the file.
+    expect(await manager.hydrateScopes(["stalled.file"])).toMatchObject([
+      { state: "loaded", file: { scope: "stalled.file", version: 1 } },
+    ]);
+
+    const second = new AbortController();
+    const listing = manager.hydrateScopes(["chatgpt.*"], {
+      signal: second.signal,
+    });
+    await vi.waitFor(() => expect(signals).toHaveLength(3));
+    second.abort();
+    await listing;
+    expect(signals.map((signal) => signal?.aborted)).toEqual([
+      true,
+      false,
+      true,
+    ]);
+  });
+
+  it("passes its deadline to the registration check", async () => {
+    let signal: AbortSignal | undefined;
+    const { manager } = build({
+      canSync: (given) => {
+        signal = given;
+        return never();
+      },
+    });
+    const load = manager.hydrateScopes(["other.file"]);
+    await vi.waitFor(() => expect(signal).toBeDefined());
+    await manager.stop();
+    await load;
+    expect(signal?.aborted).toBe(true);
+  });
+
+  it("is over before a stop is", async () => {
+    const bytes = await encryptedFile("stalled.file");
+    let finish = () => {};
+    const { manager, commitVersion } = build({
+      limitMs: 5_000,
+      download: async () => bytes,
+    });
+    let committed = false;
+    commitVersion.mockImplementation(async () => {
+      await new Promise<void>((resolve) => (finish = resolve));
+      committed = true;
+      return {
+        kind: "stored",
+        writeResult: { relativePath: "file", sizeBytes: 1 },
+      };
+    });
+    const load = manager.hydrateScopes(["stalled.file"]);
+    await vi.waitFor(() => expect(commitVersion).toHaveBeenCalled());
+    let stopped = false;
+    const stop = manager.stop().then(() => (stopped = true));
+    await load;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(stopped).toBe(false);
+    finish();
+    await stop;
+    expect(committed).toBe(true);
   });
 
   it.each([
@@ -143,4 +281,41 @@ describe("a load that never answers", () => {
       },
     ]);
   });
+});
+
+it("does not remember every name it was ever asked for", async () => {
+  const { manager } = build();
+  for (let i = 0; i < 20; i++)
+    await manager.hydrateScopes(
+      Array.from({ length: 50 }, (_, j) => `absent.name_${i}_${j}`),
+    );
+  const { hydratedScopes } = manager.getStatus();
+  expect(hydratedScopes.length).toBeLessThanOrEqual(256);
+  // The host waits for the names it asked for last.
+  expect(hydratedScopes).toContain("absent.name_19_49");
+});
+
+it("lists the account once for all patterns, and downloads up to the limit", async () => {
+  const names = ["b.two", "a.one", "a.two", "b.one", "stalled.file"];
+  const list = vi.fn(async () => ({
+    dataPoints: names.map(point),
+    cursor: null,
+  }));
+  const { manager, download } = build({
+    list,
+    download: async (url) => encryptedFile(url.split("/")[0]!),
+  });
+  const loads = await manager.hydrateScopes(["b.*", "a.*", "stalled.file"], {
+    limit: 3,
+  });
+  expect(list).toHaveBeenCalledOnce();
+  expect(loads.map(({ scope, state }) => [scope, state])).toEqual([
+    ["b.one", "loaded"],
+    ["b.two", "loaded"],
+    ["a.one", "loaded"],
+    ["a.two", "failed"],
+    ["stalled.file", "failed"],
+  ]);
+  expect(loads[3]).toMatchObject({ reason: "over_limit", retryable: false });
+  expect(download).toHaveBeenCalledTimes(3);
 });

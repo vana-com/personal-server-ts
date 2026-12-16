@@ -56,25 +56,34 @@ asks the Gateway for its owner's switch receipt itself
   Account turned some internal accounts on before receipts existed.
 - **An answer is checked again before it leaves.** The mode is read before old
   files are opened and once more before the answer is released. If the account
-  switched in between, the answer is dropped and the caller is refused.
+  switched in between, the answer is dropped and the caller is refused. Both
+  looks read what this process knows. One read that is in flight during the
+  switch, while nothing in this process has learned of it, can still answer from
+  the old file. The next read makes its own check.
 - **The server stays read-only.** It downloads and never uploads, so it refuses
-  a client write or delete with `409 READ_ONLY_SERVER`. A read publishes
+  a client write or delete with `409 READ_ONLY_SERVER`, also when sync is off or
+  the host wired no signer. Reads are then retryable errors. A read publishes
   nothing either: its Gateway client has no write calls, and an additions read
   answers without saving a summary.
 - **It loads only what is asked for.** While the account is not switched, each
   read looks its own scopes up and downloads what changed. The server never
-  copies the whole account.
+  copies the whole account. All patterns (`chatgpt.*`) of one call share one
+  registry listing, and a search downloads at most `maxScopes` of what they
+  cover. It names the others as skipped.
 - **It serves only the version the registry names.** A read sees the files that
   were looked up for that request (`core/src/sync/loaded-storage.ts`). A cached
   copy of another version, or of a scope that is gone, is in no read and no
   listing. A registry that answers with an older version than before is a failed
-  load.
+  load. A read for a time (`at`) before the current version was collected finds
+  nothing: older versions are not downloaded.
 - **One slow download does not hold up the rest.** Reads of different scopes do
   not wait for each other. Waiting, lookup and download together have 20
-  seconds, and then the scope is `failed`.
+  seconds, and then the scope is `failed`. The work ends with the call that
+  asked for it, stores nothing after that, and is over before a stop is.
 - **The grant is checked first.** A tool call checks the live grant before it
   names a scope, even when every load failed. If the check cannot be made, the
-  caller gets a retryable error without details, never an empty result.
+  caller gets a retryable error without details, never an empty result. The
+  public MCP endpoint answers 503 then, and 403 only for a confirmed rejection.
 - **A load that failed is named, never "no data".** Each scope comes to
   `loaded`, `absent`, `deleted` or `failed` (`core/src/sync/scope-load.ts`). A
   tool call names the failed scope and still serves the others. `GET /v1/data`

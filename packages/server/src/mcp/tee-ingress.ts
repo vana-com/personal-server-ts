@@ -25,6 +25,7 @@ import {
 import { mcpOAuthRoutes } from "../routes/mcp.js";
 import { createBodyLimit } from "../middleware/body-limit.js";
 import type { McpDurableState, McpOwnerBinding } from "./durable-state.js";
+import { McpGrantRejectedError } from "./grants.js";
 
 /** Stable, non-retryable code for a caller whose owner withdrew enclave access
  * (server deregistered, identity epoch bumped, delegation revoked). Retrying
@@ -183,8 +184,8 @@ export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
 
       try {
         await deps.verifyGrants(connection, binding, body.grants);
-      } catch {
-        return c.json({ error: "Owner grant verification failed" }, 403);
+      } catch (err) {
+        return grantCheckFailed(c, err, "Owner grant verification failed");
       }
       const approved = await approveMcpConnection(
         { connectionId: id, grants: body.grants },
@@ -281,8 +282,8 @@ export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
       };
       try {
         await deps.verifyGrants(connection, binding, body.grants);
-      } catch {
-        return c.json({ error: "Owner grant verification failed" }, 403);
+      } catch (err) {
+        return grantCheckFailed(c, err, "Owner grant verification failed");
       }
       if (deps.ownerReady && !(await deps.ownerReady(binding)))
         return c.json(
@@ -336,8 +337,8 @@ export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
     if (isMcpHandshake(body)) return handleMcpHandshake(c.req.raw.clone());
     try {
       await deps.verifyGrants(connection, binding, connection.grants);
-    } catch {
-      return c.json({ error: "MCP grants are no longer valid" }, 403);
+    } catch (err) {
+      return grantCheckFailed(c, err, "MCP grants are no longer valid");
     }
     const scopeRequest = parseMcpScopeAccessRequest(body);
     const dispatchConnection = scopeRequest
@@ -399,6 +400,21 @@ async function authorizeOwner(
       return c.json(error.toJSON(), error.code as 401 | 403);
     throw error;
   }
+}
+
+/** Only a confirmed rejection is final. An outage must not read as one. */
+function grantCheckFailed(c: Context, err: unknown, rejected: string) {
+  if (err instanceof McpGrantRejectedError)
+    return c.json({ error: rejected }, 403);
+  return c.json(
+    {
+      error: "MCP_GRANT_CHECK_UNAVAILABLE",
+      message: "Vana could not check the grants. Try again shortly.",
+      retryable: true,
+    },
+    503,
+    { "cache-control": "no-store" },
+  );
 }
 
 function isSameOwner(left: Address, right: Address): boolean {

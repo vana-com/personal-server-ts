@@ -129,10 +129,12 @@ export function loadedScopesStorage(
       );
     },
     countVersions: (scope) => (fileOf(scope) ? 1 : 0),
-    // `at` selects the version closest to it, and there is one.
-    findEntry({ scope, fileId }) {
+    // `at` selects the newest version collected by then, and there is one.
+    findEntry({ scope, fileId, at }) {
       const file = fileOf(scope);
-      return !fileId || file?.fileId === fileId ? file : undefined;
+      if (fileId) return file?.fileId === fileId ? file : undefined;
+      if (!file || at === undefined) return file;
+      return Date.parse(file.collectedAt) <= Date.parse(at) ? file : undefined;
     },
     findByFileId: (fileId) => allFiles().find((file) => file.fileId === fileId),
     findByDataPointId: (id) =>
@@ -155,13 +157,18 @@ export function loadedScopesStorage(
         const stream = await read(scope, at, () =>
           base.readEnvelopeStream!(scope, at),
         );
+        // The file may be opened on the first read, which is after this.
+        const assertSame = () => {
+          assertReadable();
+          if (!isStillThere(fileOf(scope)!)) throw unavailable(scope);
+        };
         return stream.pipeThrough(
           new TransformStream<Uint8Array, Uint8Array>({
             transform(chunk, controller) {
-              assertReadable();
+              assertSame();
               controller.enqueue(chunk);
             },
-            flush: assertReadable,
+            flush: assertSame,
           }),
         );
       },

@@ -90,7 +90,7 @@ const sameText = (a: unknown, b: string) =>
 
 export function createCutoverReader(
   options: CutoverReaderOptions,
-): (limitMs?: number) => Promise<CutoverAnswer> {
+): (limitMs?: number, stop?: AbortSignal) => Promise<CutoverAnswer> {
   const { ownerAddress, chainId, registryAddress } = options;
   const aud = new URL(options.gatewayUrl).origin;
   const uri = cutoverStatusUri(ownerAddress);
@@ -181,13 +181,23 @@ export function createCutoverReader(
     return "unswitched";
   }
 
-  return async (limitMs = MODE_CHECK_LIMIT_MS) => {
-    const signal = AbortSignal.timeout(limitMs);
+  return async (limitMs = MODE_CHECK_LIMIT_MS, stop) => {
+    const limit = AbortSignal.timeout(limitMs);
+    const signal = stop ? AbortSignal.any([limit, stop]) : limit;
     let onAbort: () => void = () => {};
     const expired = new Promise<never>((_, reject) => {
-      onAbort = () => reject(new Error("The switch status read timed out"));
-      signal.addEventListener("abort", onAbort, { once: true });
+      onAbort = () =>
+        reject(
+          new Error(
+            stop?.aborted
+              ? "The switch status read was stopped"
+              : "The switch status read timed out",
+          ),
+        );
+      if (signal.aborted) onAbort();
+      else signal.addEventListener("abort", onAbort, { once: true });
     });
+    expired.catch(() => undefined);
     try {
       // Raced, so a signer that ignores the signal cannot hold a read open.
       return await Promise.race([read(signal), expired]);
