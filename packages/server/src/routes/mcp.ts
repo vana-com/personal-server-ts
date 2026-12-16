@@ -22,6 +22,7 @@ import { randomBytes } from "node:crypto";
 import { Hono } from "hono";
 import type { Context } from "hono";
 import type { Logger } from "pino";
+import type { ScopeLoad } from "@opendatalabs/personal-server-ts-core/sync";
 import type {
   DataPortabilityGatewayConfig,
   GatewayClient,
@@ -54,6 +55,7 @@ import {
   createMcpDataWriteClient,
   McpDataWriteError,
   type McpDataWriteClient,
+  withScopeLoads,
   denyMcpScopeAccessRequest,
   getMcpConnectionView,
   handleMcpStreamableHttpRequest,
@@ -438,16 +440,14 @@ function sealedMcpLegacyStorage(mode: "switched" | "unknown"): DataStoragePort {
   });
 }
 
-function streamSyncMemoryWriteRefusal(): McpDataWriteClient {
+function streamSyncMemoryWriteRefusal(
+  message = "Memory writes are not available through stream sync.",
+): McpDataWriteClient {
   return {
     async updateScope() {
       throw new McpDataWriteError(
         409,
-        jsonError(
-          409,
-          "STREAM_SYNC_WRITE_UNAVAILABLE",
-          "Memory writes are not available through stream sync.",
-        ),
+        jsonError(409, "STREAM_SYNC_WRITE_UNAVAILABLE", message),
       );
     },
   };
@@ -552,11 +552,16 @@ function buildWriteClient(
   });
 }
 
-/** Shared engine for ordinary MCP connections and authenticated TEE dispatch. */
+/**
+ * Shared engine for ordinary MCP connections and authenticated TEE dispatch.
+ * `loads` is what an always-on server just loaded for this request: a scope
+ * that could not be loaded is named, and nothing can be written.
+ */
 export function executeMcpConnectionRequest(
   request: Request,
   connection: McpConnectionRecord,
   deps: McpRouteDeps,
+  loads?: readonly ScopeLoad[],
 ): Promise<Response> {
   const granteeAccount = loadMcpGranteeAccount({
     address: connection.granteeAddress,
@@ -564,16 +569,29 @@ export function executeMcpConnectionRequest(
     encryptedPrivateKey: connection.encryptedGranteePrivateKey,
   });
   const dataApiDeps = buildDataApiDeps(deps);
+  const readClient = createMcpDataReadClient({
+    serverOrigin: resolveOrigin(deps.serverOrigin),
+    granteeAccount,
+    dataApiDeps,
+  });
+  // With nothing loaded there is nothing to protect, and a failed grant check
+  // would hide the reason behind "not granted".
+  const nothingLoaded =
+    loads !== undefined &&
+    loads.length > 0 &&
+    loads.every((load) => load.state === "failed");
   return handleMcpStreamableHttpRequest(request, {
     connection,
-    readClient: createMcpDataReadClient({
-      serverOrigin: resolveOrigin(deps.serverOrigin),
-      granteeAccount,
-      dataApiDeps,
-    }),
-    writeClient: buildWriteClient(deps, granteeAccount, dataApiDeps),
+    readClient: loads ? withScopeLoads(readClient, loads) : readClient,
+    writeClient: loads
+      ? streamSyncMemoryWriteRefusal(
+          "Claude can't save memories through always-on yet.",
+        )
+      : buildWriteClient(deps, granteeAccount, dataApiDeps),
     activityRecorder: deps.activityRecorder,
-    verifyGrantsLive: () => liveMcpGrants(connection, deps.gateway),
+    verifyGrantsLive: nothingLoaded
+      ? async () => connection.grants
+      : () => liveMcpGrants(connection, deps.gateway),
     // Denied tool calls are recorded by the wrapper, not the read path.
     reporterDeps: {
       readFulfillmentReporter: deps.readFulfillmentReporter,

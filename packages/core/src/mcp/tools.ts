@@ -27,6 +27,10 @@ import {
 } from "./types.js";
 import type { McpDataReadClient } from "./read-client.js";
 import { McpDataReadError } from "./read-client.js";
+import {
+  McpScopeUnavailableError,
+  partialResultsNotice,
+} from "./scope-loads.js";
 import type { McpDataWriteClient } from "./write-client.js";
 import { McpDataWriteError } from "./write-client.js";
 import {
@@ -207,6 +211,19 @@ function textResult(value: unknown, isError = false): McpToolResult {
     ...(structuredContent ? { structuredContent } : {}),
     ...(isError ? { isError: true } : {}),
   };
+}
+
+/** The answer for a scope this server could not load for this call. */
+function scopeUnavailableResult(err: McpScopeUnavailableError): McpToolResult {
+  return textResult(
+    {
+      error: "scope_unavailable",
+      scope: err.scope,
+      retryable: err.retryable,
+      message: err.message,
+    },
+    true,
+  );
 }
 
 /** A grant entry that names readable data: not a system scope, not `write:`. */
@@ -725,8 +742,10 @@ async function resolveSearchScopes({
     status?: number;
     bodyPreview?: string;
   }>;
+  unavailable: McpScopeUnavailableError[];
 }> {
   const scopes = new Set<string>();
+  const unavailable: McpScopeUnavailableError[] = [];
   const skippedScopes: string[] = [];
   let skippedScopeOverflow = 0;
   const errors: Array<{
@@ -797,6 +816,10 @@ async function resolveSearchScopes({
         skipScope(`${requested} (more than ${listed.scopes.length})`);
       }
     } catch (err) {
+      if (err instanceof McpScopeUnavailableError) {
+        unavailable.push(err);
+        continue;
+      }
       errors.push({
         scope: requested,
         error:
@@ -825,6 +848,7 @@ async function resolveSearchScopes({
     scopes: Array.from(scopes),
     skippedScopes: Array.from(new Set(skippedScopes)),
     errors,
+    unavailable,
   };
 }
 
@@ -995,7 +1019,17 @@ const listGrantedScopes: McpToolDefinition = {
               DEFAULT_SCOPE_METADATA_TIMEOUT_MS,
               `scope metadata for ${scope}`,
             );
-          } catch {
+          } catch (err) {
+            if (err instanceof McpScopeUnavailableError) {
+              return {
+                scope,
+                source: scope.split(".")[0],
+                dataStatus: "unavailable" as const,
+                sizeClass: "unknown" as SizeClass,
+                recommendedAccess: "wait" as RecommendedAccess,
+                reason: err.message,
+              };
+            }
             return {
               scope,
               source: scope.split(".")[0],
@@ -1387,6 +1421,9 @@ const readScope: McpToolDefinition = {
           true,
         );
       }
+      if (err instanceof McpScopeUnavailableError) {
+        return scopeUnavailableResult(err);
+      }
       if (err instanceof McpDataReadError) {
         if (err.status === 402) {
           const body = err.body as {
@@ -1559,6 +1596,9 @@ const listScopeBlocks: McpToolDefinition = {
           true,
         );
       }
+      if (err instanceof McpScopeUnavailableError) {
+        return scopeUnavailableResult(err);
+      }
       if (err instanceof McpDataReadError) {
         return textResult(
           { error: "data_read_failed", status: err.status, body: err.body },
@@ -1712,6 +1752,7 @@ const searchPersonalContext: McpToolDefinition = {
     // `payment` proof, instead of burying the 402 as an opaque scope error.
     const paymentRequiredScopes: string[] = [];
     const errors = [...resolved.errors];
+    const unavailable = [...resolved.unavailable];
     const deniedScopes = resolved.errors
       .filter((e) => e.error === "scope_not_granted")
       .map((e) => e.scope);
@@ -1924,6 +1965,9 @@ const searchPersonalContext: McpToolDefinition = {
           if (!paymentRequiredScopes.includes(scope)) {
             paymentRequiredScopes.push(scope);
           }
+        } else if (err instanceof McpScopeUnavailableError) {
+          searchedScopes.splice(searchedScopes.indexOf(scope), 1);
+          unavailable.push(err);
         } else {
           errors.push({
             scope,
@@ -1958,6 +2002,19 @@ const searchPersonalContext: McpToolDefinition = {
 
     const elapsedMs = Date.now() - startedAt;
 
+    // Nothing was searched: an empty result would read as "no data".
+    if (unavailable.length > 0 && searchedScopes.length === 0) {
+      return scopeUnavailableResult(unavailable[0]!);
+    }
+    errors.push(
+      ...unavailable.map((err) => ({
+        scope: err.scope,
+        error: "scope_unavailable",
+        status: err.status,
+        bodyPreview: err.message,
+      })),
+    );
+
     // Matches accumulate in page order, so a weak early hit would otherwise
     // outrank a strong later one. Scores are only comparable within one page's
     // index, but best-first is still strictly better than page order for the
@@ -1967,6 +2024,9 @@ const searchPersonalContext: McpToolDefinition = {
 
     return textResult({
       query,
+      ...(unavailable.length > 0
+        ? { notice: partialResultsNotice(unavailable.map((err) => err.scope)) }
+        : {}),
       results: matches,
       // Backward-compatible alias for existing clients/tests. `results` is the
       // canonical field, but removing `matches` is a separate migration.
@@ -2178,6 +2238,9 @@ const getScopeFile: McpToolDefinition = {
           },
           true,
         );
+      }
+      if (err instanceof McpScopeUnavailableError) {
+        return scopeUnavailableResult(err);
       }
       if (err instanceof McpDataReadError) {
         if (err.status === 402) {

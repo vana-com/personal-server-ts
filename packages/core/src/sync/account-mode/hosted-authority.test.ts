@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createModeAuthority } from "./authority.js";
-import type { CutoverAnswer } from "./cutover-read.js";
+import { MODE_CHECK_LIMIT_MS, type CutoverAnswer } from "./cutover-read.js";
 import { createHostedModeAuthority } from "./hosted-authority.js";
 import {
   createMemoryModeRecordStore,
@@ -12,7 +12,7 @@ const owner = "0xAaAaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const key = owner.toLowerCase();
 
 function hosted(
-  readCutover: () => Promise<CutoverAnswer>,
+  readCutover: (limitMs: number) => Promise<CutoverAnswer>,
   store: ModeRecordStore = createMemoryModeRecordStore(),
 ) {
   const onAnswer = vi.fn(async () => {});
@@ -197,5 +197,20 @@ describe("hosted mode authority", () => {
     });
     gateway.calls[1]!.resolve("unswitched");
     await second;
+  });
+
+  it("takes the wait for a running check off the next one, so a caller waits one limit", async () => {
+    const limits: number[] = [];
+    const { mode } = hosted((limitMs) => {
+      limits.push(limitMs);
+      return new Promise((_, reject) =>
+        setTimeout(() => reject(new Error("down")), 60),
+      );
+    });
+    await Promise.all([mode.refresh(), tick().then(() => mode.refresh())]);
+    expect(limits).toHaveLength(2);
+    expect(limits[0]).toBe(MODE_CHECK_LIMIT_MS);
+    expect(limits[1]).toBeGreaterThan(0);
+    expect(limits[1]).toBeLessThanOrEqual(MODE_CHECK_LIMIT_MS - 30);
   });
 });

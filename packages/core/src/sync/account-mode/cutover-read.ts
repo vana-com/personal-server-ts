@@ -41,7 +41,8 @@ const RECEIPT_POLICIES: ReadonlyMap<unknown, Hex> = new Map([
   ],
   [3, STREAM_CUTOVER_POLICY_HASH],
 ]);
-const READ_TIMEOUT_MS = 5_000;
+/** The longest a check of the mode may hold up the read that needs it. */
+export const MODE_CHECK_LIMIT_MS = 5_000;
 const MAX_ANSWER_BYTES = 64 * 1024;
 
 /**
@@ -62,7 +63,6 @@ export interface CutoverReaderOptions {
   registryAddress: Address;
   authorize: CutoverReadAuthorizer;
   fetch?: typeof fetch;
-  timeoutMs?: number;
 }
 
 /** The path and query of the status read, as the Gateway requires it signed. */
@@ -79,7 +79,7 @@ const sameText = (a: unknown, b: string) =>
 
 export function createCutoverReader(
   options: CutoverReaderOptions,
-): () => Promise<CutoverAnswer> {
+): (limitMs?: number) => Promise<CutoverAnswer> {
   const { ownerAddress, chainId, registryAddress } = options;
   const aud = new URL(options.gatewayUrl).origin;
   const uri = cutoverStatusUri(ownerAddress);
@@ -170,8 +170,8 @@ export function createCutoverReader(
     return "unswitched";
   }
 
-  return async () => {
-    const signal = AbortSignal.timeout(options.timeoutMs ?? READ_TIMEOUT_MS);
+  return async (limitMs = MODE_CHECK_LIMIT_MS) => {
+    const signal = AbortSignal.timeout(limitMs);
     let onAbort: () => void = () => {};
     const expired = new Promise<never>((_, reject) => {
       onAbort = () => reject(new Error("The switch status read timed out"));

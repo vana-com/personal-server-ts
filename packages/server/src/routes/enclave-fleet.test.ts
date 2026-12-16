@@ -26,6 +26,7 @@ it("reports requested scope/version readiness only after its scoped hydration se
     accessToken: "local-secret",
     hydrate: async () => {
       hydrated = true;
+      return [];
     },
     observe: async () => ({ dataVersion: hydrated ? 2 : 1, ready: hydrated }),
   });
@@ -45,5 +46,33 @@ it("reports requested scope/version readiness only after its scoped hydration se
       state: "pending",
       observedAt: expect.any(String),
     },
+  ]);
+});
+
+it("tells a scope that failed to load apart from one that is still pending", async () => {
+  const app = enclaveFleetRoutes({
+    accessToken: "local-secret",
+    hydrate: async () => [
+      {
+        scope: "spotify.profile",
+        state: "failed",
+        reason: "storage_unavailable",
+        retryable: true,
+      },
+      { scope: "github.profile", state: "absent" },
+    ],
+    observe: async () => ({ dataVersion: null, ready: false }),
+  });
+  const response = await app.request("/readiness", {
+    method: "POST",
+    headers: { authorization: "Bearer local-secret" },
+    body: JSON.stringify({
+      hydrate: true,
+      scopes: [{ scope: "spotify.profile" }, { scope: "github.profile" }],
+    }),
+  });
+  expect(await response.json()).toMatchObject([
+    { scope: "spotify.profile", state: "error" },
+    { scope: "github.profile", state: "pending" },
   ]);
 });

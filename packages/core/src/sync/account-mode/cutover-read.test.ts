@@ -187,8 +187,7 @@ describe("cutover reader", () => {
     expect(refused.fetch).not.toHaveBeenCalled();
     const hung = readerOver(() => answer({}), {
       authorize: () => new Promise(() => {}),
-      timeoutMs: 20,
     });
-    await expect(hung.read()).rejects.toThrow("timed out");
+    await expect(hung.read(20)).rejects.toThrow("timed out");
   });
 });

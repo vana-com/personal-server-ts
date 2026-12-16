@@ -786,12 +786,16 @@ describe("download worker", () => {
         new TextEncoder().encode(JSON.stringify(envelope)),
       );
 
-      await downloadScopes(deps, [requestedScope]);
+      await expect(downloadScopes(deps, [requestedScope])).resolves.toEqual([
+        { scope: requestedScope, state: "loaded" },
+      ]);
 
-      expect(deps.dataPointFeed.getDataPoint).toHaveBeenCalledWith({
-        ownerAddress: OWNER,
-        scope: requestedScope,
-      });
+      expect(deps.dataPointFeed.getDataPoint).toHaveBeenCalledWith(
+        expect.objectContaining({
+          ownerAddress: OWNER,
+          scope: requestedScope,
+        }),
+      );
       expect(deps.dataPointFeed.listDataPointsByOwner).not.toHaveBeenCalled();
       expect(deps.storageAdapter.download).toHaveBeenCalledTimes(1);
       expect(deps.cursor.read).not.toHaveBeenCalled();
@@ -831,7 +835,9 @@ describe("download worker", () => {
         maxStalenessMs: 0,
       };
 
-      await downloadScopes(deps, [SCOPE]);
+      await expect(downloadScopes(deps, [SCOPE])).resolves.toEqual([
+        { scope: SCOPE, state: "deleted" },
+      ]);
 
       expect(deps.storageAdapter.download).not.toHaveBeenCalled();
       expect(deps.storage.deleteVersion).toHaveBeenCalledWith(
@@ -862,14 +868,72 @@ describe("download worker", () => {
         );
       const retryMemory = createDownloadRetryMemory({ now: () => 0 });
 
-      await expect(
-        downloadScopes(deps, [SCOPE], { retryMemory }),
-      ).resolves.toEqual([]);
+      for (let attempt = 0; attempt < 2; attempt++)
+        await expect(
+          downloadScopes(deps, [SCOPE], { retryMemory }),
+        ).resolves.toEqual([
+          {
+            scope: SCOPE,
+            state: "failed",
+            reason: "object_missing",
+            retryable: false,
+          },
+        ]);
+      expect(deps.storageAdapter.download).toHaveBeenCalledOnce();
 
       expect(deps.logger.warn).toHaveBeenCalledWith(
         expect.objectContaining({ stage: "download", scope: SCOPE }),
         "Quarantined corrupt synced data point",
       );
+    });
+
+    it("gives every scope its own outcome, and a retry after the backoff", async () => {
+      const scopes = [SCOPE, "down.lookup", "no.file"];
+      const deps = makeMockDeps();
+      deps.dataPointFeed = {
+        listDataPointsByOwner: vi.fn(),
+        getDataPoint: vi.fn(async ({ scope }) => {
+          if (scope === "down.lookup") throw new Error("gateway down");
+          return scope === SCOPE ? makeDataPointRecord() : null;
+        }),
+      };
+      const bytes = await deps.storageAdapter.download("any");
+      deps.storageAdapter.download = vi
+        .fn()
+        .mockRejectedValueOnce(
+          Object.assign(new Error("failed: 503 Service Unavailable"), {
+            name: "StorageError",
+          }),
+        )
+        .mockResolvedValue(bytes);
+      let now = 0;
+      const retryMemory = createDownloadRetryMemory({
+        now: () => now,
+        maxTransientAttempts: Infinity,
+        backoffBaseMs: 1_000,
+        backoffMaxMs: 1_000,
+      });
+      const load = () => downloadScopes(deps, scopes, { retryMemory });
+      const failed = (scope: string, reason: string) => ({
+        scope,
+        state: "failed",
+        reason,
+        retryable: true,
+      });
+
+      const during = [
+        failed(SCOPE, "storage_unavailable"),
+        failed("down.lookup", "gateway_unavailable"),
+        { scope: "no.file", state: "absent" },
+      ];
+      await expect(load()).resolves.toEqual(during);
+      await expect(load()).resolves.toEqual(during);
+      expect(deps.storageAdapter.download).toHaveBeenCalledOnce();
+      now = 1_000;
+      await expect(load()).resolves.toContainEqual({
+        scope: SCOPE,
+        state: "loaded",
+      });
     });
   });
 

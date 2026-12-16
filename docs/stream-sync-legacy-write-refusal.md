@@ -45,16 +45,26 @@ asks the Gateway for its owner's switch receipt itself
 | "No receipt", but stream rows exist                                    | unknown      | Before every read and sync    |
 | An error, a timeout, or anything that does not check out               | unknown      | Before every read and sync    |
 
-- **A check is never older than the request it serves.** The app checks before
-  it handles a request, and the sync manager checks before it loads files. A
-  request that arrives during a check waits for the next one. All waiting
-  requests share that check.
+- **A check is never older than the request it serves.** A tool call or a data
+  read makes one check, after the caller is authenticated. A request that
+  arrives during a check waits for the next one, and all waiting requests share
+  it. Nobody waits longer than 5 seconds. `initialize`, `tools/list` and
+  `GET /v1/sync/status` make no check.
 - **A saved Off is not enough.** It counts only after a check by this process,
   and only until the next check. An Off that a host posts only causes a check.
 - **Stream rows never mean "switched".** They only contradict "no receipt":
   Account turned some internal accounts on before receipts existed.
 - **The server stays read-only.** It downloads and never uploads, so it refuses
   a legacy write or delete from a client with `409 READ_ONLY_SERVER`.
+- **It loads only what is asked for.** While the account is not switched, each
+  read looks its own scopes up and downloads what changed. The server never
+  copies the whole account.
+- **A load that failed is named, never "no data".** Each scope comes to
+  `loaded`, `absent`, `deleted` or `failed` (`core/src/sync/scope-load.ts`). A
+  tool call names the failed scope and still serves the others. `GET /v1/data`
+  and `GET /v1/data/:scope` answer 503. A job stays retryable.
+- **A refusal counts as ready.** `GET /v1/sync/status` reports an unknown mode
+  as `blocked`, so the host hands the sandbox over and the read gives the reason.
 - **The host signs.** `CreateServerOptions.cutoverReadAuthorizer` returns the
   proof for this one GET. The sandbox holds no key: the node agent
   (`enclave/src/agent/cutover-read.ts`) builds and signs the request for the

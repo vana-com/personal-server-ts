@@ -2,12 +2,13 @@ import { timingSafeEqual } from "node:crypto";
 import { Hono } from "hono";
 import { ScopeSchema } from "@opendatalabs/vana-sdk/protocol/scopes";
 import { isPhysicalScope } from "@opendatalabs/personal-server-ts-core/stream-sync";
+import type { ScopeLoad } from "@opendatalabs/personal-server-ts-core/sync";
 import { createBodyLimit } from "../middleware/body-limit.js";
 
 /** Sandbox-local endpoint. Never mounted on a full PS or a public router. */
 export function enclaveFleetRoutes(deps: {
   accessToken: string;
-  hydrate(scopes: string[]): Promise<void>;
+  hydrate(scopes: string[]): Promise<readonly ScopeLoad[]>;
   observe(
     scope: string,
   ):
@@ -45,7 +46,16 @@ export function enclaveFleetRoutes(deps: {
     ) {
       return c.json({ error: "invalid scopes" }, 400);
     }
-    if (body.hydrate) await deps.hydrate(body.scopes.map((s) => s.scope));
+    const loads = body.hydrate
+      ? await deps.hydrate(body.scopes.map((s) => s.scope))
+      : [];
+    // Told apart from "pending": waiting does not help, and the read itself
+    // says what is wrong.
+    const unavailable = new Set(
+      loads
+        .filter((load) => load.state === "failed" || load.state === "deleted")
+        .map((load) => load.scope),
+    );
     return c.json(
       await Promise.all(
         body.scopes.map(async (s) => {
@@ -53,10 +63,11 @@ export function enclaveFleetRoutes(deps: {
           return {
             scope: s.scope,
             dataVersion: observed.dataVersion,
-            state:
-              observed.ready &&
-              observed.dataVersion !== null &&
-              observed.dataVersion >= (s.minimumVersion ?? 1)
+            state: unavailable.has(s.scope)
+              ? "error"
+              : observed.ready &&
+                  observed.dataVersion !== null &&
+                  observed.dataVersion >= (s.minimumVersion ?? 1)
                 ? "ready"
                 : "pending",
             observedAt: new Date().toISOString(),

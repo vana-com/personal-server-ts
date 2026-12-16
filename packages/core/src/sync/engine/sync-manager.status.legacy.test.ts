@@ -217,7 +217,15 @@ describe("subscribeStatus inside a long legacy cycle", () => {
 describe("subscribeStatus around hydrate and delete", () => {
   it("each hydrated scope is heard as it lands", async () => {
     const hydrate = held(undefined);
-    vi.mocked(downloadScopes).mockImplementation(hydrate.run as never);
+    vi.mocked(downloadScopes).mockImplementation(
+      async (_deps, scopes, options) => {
+        for (const scope of scopes) {
+          await hydrate.run();
+          options?.onLoad?.({ scope, state: "loaded" });
+        }
+        return [];
+      },
+    );
     const manager = build();
     const events = listen(manager);
     const run = manager.hydrateScopes(["a", "b"]);
