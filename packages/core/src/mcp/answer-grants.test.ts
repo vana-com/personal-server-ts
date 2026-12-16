@@ -22,10 +22,12 @@ async function call(
   args: object,
   live: readonly LiveGrant[][],
   onDemand = true,
+  reads: Partial<McpDataReadClient> = {},
 ) {
   const client = {
     getScopeMetadata: async (scope: string) => ({ scope }),
     listScopes: vi.fn(),
+    ...reads,
   } as unknown as McpDataReadClient;
   const left = [...live];
   const verifyGrantsLive = vi.fn(async () => left.shift()!);
@@ -90,6 +92,37 @@ describe("an answer made for grants that changed before it was released", () => 
     expect(isError).toBe(true);
     expect(JSON.parse(text).error).toBe("access_not_confirmed");
     expect(text).not.toContain("pdpp.");
+  });
+
+  it("has one time limit, however often it is made", async () => {
+    vi.useFakeTimers();
+    try {
+      const readScopeBlocks = vi
+        .fn()
+        .mockImplementationOnce(
+          () =>
+            new Promise((_, reject) =>
+              setTimeout(() => reject(new Error("not now")), 20_000),
+            ),
+        )
+        .mockImplementation(() => new Promise(() => {}));
+      const start = Date.now();
+      const answer = call(
+        "read_scope",
+        { scope: TRACKS },
+        [BOTH, [TRACK_GRANT]],
+        true,
+        { readScopeBlocks },
+      ).then((result) => ({ ...result, after: Date.now() - start }));
+      await vi.advanceTimersByTimeAsync(60_000);
+      const { isError, text, after } = await answer;
+      expect(readScopeBlocks).toHaveBeenCalledTimes(2);
+      expect(isError).toBe(true);
+      expect(text).toContain("timed out");
+      expect(after).toBeLessThanOrEqual(31_000);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("is not checked again on a server with its own copy", async () => {

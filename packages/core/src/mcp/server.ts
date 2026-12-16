@@ -590,13 +590,15 @@ export function createMcpServerForConnection(
     tool: (typeof MCP_TOOLS)[number],
     args: Record<string, unknown>,
   ): ReturnType<(typeof MCP_TOOLS)[number]["handler"]> {
-    const timeoutMs = toolTimeoutMs(tool.name, args);
     let callCtx = await liveContext();
+    // One limit for the call, however often its answer is made.
+    const timeoutMs = toolTimeoutMs(tool.name, args);
+    const startedAt = Date.now();
     for (let attempt = 1; ; attempt += 1) {
       const result = await withToolTimeout(
         tool.handler(args, callCtx),
         tool.name,
-        timeoutMs,
+        Math.max(1, startedAt + timeoutMs - Date.now()),
       );
       if (
         !options.readClient.scopesChangePerCall ||
