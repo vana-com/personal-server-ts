@@ -1891,6 +1891,13 @@ const searchPersonalContext: McpToolDefinition = {
     const initialBlockCursor = resumeCursor?.blockCursor ?? undefined;
 
     let nextSearchCursor: string | undefined;
+    /** Where to go on from. A continued search that has not moved keeps its own. */
+    const goOnFrom = (scopeIndex: number, blockCursor?: string) =>
+      resumeCursor &&
+      scopeIndex === startScopeIndex &&
+      blockCursor === initialBlockCursor
+        ? (args.cursor as string)
+        : encodeSearchCursor({ scopeIndex, blockCursor });
     /** Where a read may go unanswered, told as a source that timed out. */
     const timedOut: string[] = [];
     const outOfTime = (scope: string) => {
@@ -1904,10 +1911,13 @@ const searchPersonalContext: McpToolDefinition = {
       scopeIndex += 1
     ) {
       const scope = resolved.scopes[scopeIndex];
+      // Use block cursor from resume only for the first scope we process
+      let cursor: string | undefined =
+        scopeIndex === startScopeIndex ? initialBlockCursor : undefined;
       const remainingBeforeScope = deadline - Date.now();
       if (remainingBeforeScope <= 0) {
         // Budget exhausted — offer cursor to continue from this scope
-        nextSearchCursor = encodeSearchCursor({ scopeIndex });
+        nextSearchCursor = goOnFrom(scopeIndex, cursor);
         outOfTime(scope);
         break;
       }
@@ -1924,7 +1934,7 @@ const searchPersonalContext: McpToolDefinition = {
       ) {
         const remainingMs = deadline - Date.now();
         if (remainingMs <= 0) {
-          nextSearchCursor = encodeSearchCursor({ scopeIndex });
+          nextSearchCursor = goOnFrom(scopeIndex, cursor);
           outOfTime(scope);
           break;
         }
@@ -1986,9 +1996,6 @@ const searchPersonalContext: McpToolDefinition = {
         }
       }
 
-      // Use block cursor from resume only for the first scope we process
-      let cursor: string | undefined =
-        scopeIndex === startScopeIndex ? initialBlockCursor : undefined;
       let pageCount = 0;
       let scopeTruncated = false;
       let outOfTimeHere = false;
@@ -2002,10 +2009,7 @@ const searchPersonalContext: McpToolDefinition = {
           const remainingMs = deadline - Date.now();
           if (remainingMs <= 0) {
             // Budget hit mid-scope — encode cursor pointing at this scope + block
-            nextSearchCursor = encodeSearchCursor({
-              scopeIndex,
-              blockCursor: cursor,
-            });
+            nextSearchCursor = goOnFrom(scopeIndex, cursor);
             outOfTime(scope);
             scopeTruncated = Boolean(cursor);
             outOfTimeHere = true;

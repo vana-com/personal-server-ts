@@ -346,4 +346,18 @@ describe("a search whose time runs out between pages and sources", () => {
     });
     expect(next.found).toEqual([`${CHATS}#2`, `${PROFILE}#1`]);
   });
+
+  it("keeps its place when a continued search runs out before it reads", async () => {
+    const first = await run([CHATS], { maxResults: 1 });
+    expect(first.found).toEqual([`${CHATS}#1`]);
+    const late = await run([CHATS], {
+      cursor: first.nextSearchCursor,
+      late: "choosing",
+      maxResults: 1,
+    });
+    expect(late.found).toEqual([]);
+    expect(late.nextSearchCursor).toBe(first.nextSearchCursor);
+    const resumed = await run([CHATS], { cursor: late.nextSearchCursor });
+    expect(resumed.found).toEqual([`${CHATS}#2`]);
+  });
 });
