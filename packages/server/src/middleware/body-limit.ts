@@ -25,9 +25,18 @@ export function createBodyLimit(maxSize: number): MiddlewareHandler {
     },
   });
 
-  return (c, next) =>
-    enforceLimit(c, async () => {
-      await cacheRequestBodyBytes(c.req.raw, maxSize);
-      await next();
-    });
+  return async (c, next) => {
+    const received = c.req.raw;
+    try {
+      return await enforceLimit(c, async () => {
+        await cacheRequestBodyBytes(c.req.raw, maxSize);
+        await next();
+      });
+    } finally {
+      // The limit may have put a copy in place of the request. Both are held
+      // until here: once one is collected, the signal of the copy goes silent,
+      // and the work for it would not learn that the caller left.
+      void [received.signal, c.req.raw.signal];
+    }
+  };
 }

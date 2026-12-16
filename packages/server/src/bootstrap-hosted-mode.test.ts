@@ -5,6 +5,9 @@
  */
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { setTimeout as delay } from "node:timers/promises";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { AddressInfo } from "node:net";
@@ -1844,6 +1847,13 @@ describe("work that nobody waits for any more", () => {
       caller.signal,
     );
     await vi.waitFor(() => expect(remote.registrationSignals).toHaveLength(1));
+    // A request that nobody holds is collected, and its signal goes silent.
+    setFlagsFromString("--expose_gc");
+    const collect = runInNewContext("gc") as () => void;
+    for (let i = 0; i < 5; i += 1) {
+      collect();
+      await delay(10);
+    }
     caller.abort();
     await vi.waitFor(() =>
       expect(remote.registrationSignals[0]?.aborted).toBe(true),
