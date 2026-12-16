@@ -163,4 +163,33 @@ describe("worker peer execution", () => {
     expect(f.envelope).not.toHaveBeenCalled();
     expect(f.runtime.start).not.toHaveBeenCalled();
   });
+
+  it("lets the read answer for a scope that did not load, but waits for a pinned version", async () => {
+    const f = await setup();
+    const signal = new AbortController().signal;
+    let state = "error";
+    f.requestFetch.mockImplementation(async (input, init) =>
+      input.endsWith("/readiness")
+        ? Response.json(
+            JSON.parse(String(init.body)).scopes.map(
+              (s: { scope: string }) => ({
+                scope: s.scope,
+                dataVersion: null,
+                state,
+                observedAt: new Date().toISOString(),
+              }),
+            ),
+          )
+        : Response.json({ jsonrpc: "2.0", id: 1, result: { content: [] } }),
+    );
+    const pinned = {
+      ...f.request,
+      scopes: [{ scope: "spotify.profile", minimumVersion: 2 }],
+    };
+    expect((await f.backend.execute(f.request, signal)).status).toBe(200);
+    expect((await f.backend.execute(pinned, signal)).status).toBe(200);
+    state = "pending";
+    expect((await f.backend.execute(f.request, signal)).status).toBe(200);
+    await expect(f.backend.execute(pinned, signal)).rejects.toThrow("pending");
+  });
 });

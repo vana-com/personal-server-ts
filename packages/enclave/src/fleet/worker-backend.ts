@@ -183,9 +183,13 @@ export function createFleetWorkerBackend(options: {
       signal.throwIfAborted();
       const sandbox = await acquire(request, signal);
       try {
-        const reports = await observe(request, sandbox, signal, true);
-        if (reports.some((r) => r.state !== "ready"))
-          throw new Error("Fleet MCP data pending");
+        // The read loads its scopes and names the ones it cannot. Only a
+        // version the caller already saw needs a check before it.
+        if (request.scopes.some((s) => s.minimumVersion !== undefined)) {
+          const reports = await observe(request, sandbox, signal, true);
+          if (reports.some((r) => r.state === "pending"))
+            throw new Error("Fleet MCP data pending");
+        }
         const response = await requestFetch(
           `${sandbox.handle.origin}/enclave/v1/mcp`,
           {

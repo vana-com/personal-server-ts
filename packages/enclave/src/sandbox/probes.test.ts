@@ -94,13 +94,7 @@ describe("sandbox sync probe", () => {
     },
   );
 
-  it.each([
-    ["unregistered", "Register this Personal Server before syncing."],
-    [
-      "registration_check_failed",
-      "Could not verify server registration before syncing.",
-    ],
-  ])(
+  it.each([["unregistered", "Register this Personal Server before syncing."]])(
     "fails immediately when sync is blocked by %s",
     async (reason, message) => {
       vi.stubGlobal(
@@ -127,4 +121,43 @@ describe("sandbox sync probe", () => {
       );
     },
   );
+
+  it.each([
+    "account_mode_unknown",
+    "stream_sync_unavailable",
+    "registration_check_failed",
+  ])("is ready when %s: the read itself refuses", async (reason) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        Response.json({
+          syncing: false,
+          lastSync: null,
+          pendingFiles: 0,
+          blocked: { reason, message: "refused" },
+        }),
+      ),
+    );
+    await expect(probeSync("http://sandbox", "token")).resolves.toBe(true);
+  });
+
+  it("is ready once every scope of a joined list is loaded", async () => {
+    let hydratedScopes = ["chatgpt.conversations"];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        Response.json({ syncing: true, lastSync: null, hydratedScopes }),
+      ),
+    );
+    const probe = () =>
+      probeSync(
+        "http://sandbox",
+        "token",
+        undefined,
+        "chatgpt.conversations,spotify.profile",
+      );
+    await expect(probe()).resolves.toBe(false);
+    hydratedScopes = ["spotify.profile", "chatgpt.conversations"];
+    await expect(probe()).resolves.toBe(true);
+  });
 });
