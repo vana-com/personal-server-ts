@@ -1,3 +1,4 @@
+import { incompleteNotice } from "../sync/scope-load.js";
 import {
   decodeBase64UrlUtf8,
   encodeBase64UrlUtf8,
@@ -1173,8 +1174,9 @@ const listGrantedScopes: McpToolDefinition = {
           scope,
           source: scope.split(".")[0],
           collectedAt: meta.collectedAt,
-          dataStatus:
-            meta.hasBlocks === undefined
+          dataStatus: meta.incomplete
+            ? ("incomplete" as const)
+            : meta.hasBlocks === undefined
               ? ("unknown" as const)
               : meta.hasBlocks
                 ? ("ready" as const)
@@ -1182,7 +1184,9 @@ const listGrantedScopes: McpToolDefinition = {
           sizeBytes: meta.sizeBytes,
           sizeClass,
           recommendedAccess,
-          reason,
+          reason: meta.incomplete
+            ? `${incompleteNotice([scope])} ${reason}`
+            : reason,
         };
       }),
     );
@@ -1959,6 +1963,7 @@ const searchPersonalContext: McpToolDefinition = {
     }> = [];
     const searchedScopes: string[] = [];
     const truncatedScopes: string[] = [];
+    const incompleteScopes = new Set<string>();
     // Chargeable scopes hit on a paid (self-signing) session. Search is a free
     // discovery/preview surface and does not settle x402 payments — it surfaces
     // these explicitly so the client retrieves them via read_scope with a
@@ -2115,6 +2120,7 @@ const searchPersonalContext: McpToolDefinition = {
             perScopeTimeoutMs,
             `read blocks for ${scope}`,
           );
+          if (result.incomplete) incompleteScopes.add(scope);
           if (search !== undefined) {
             const read = String(result.version ?? result.collectedAt);
             if (version !== undefined && version !== read)
@@ -2268,11 +2274,17 @@ const searchPersonalContext: McpToolDefinition = {
     // relative order at the end.
     matches.sort((a, b) => (b.score ?? -1) - (a.score ?? -1));
 
+    const notices = [
+      ...(unavailable.length > 0
+        ? [partialResultsNotice(unavailable.map((err) => err.scope))]
+        : []),
+      ...(incompleteScopes.size > 0
+        ? [incompleteNotice([...incompleteScopes])]
+        : []),
+    ];
     return textResult({
       query,
-      ...(unavailable.length > 0
-        ? { notice: partialResultsNotice(unavailable.map((err) => err.scope)) }
-        : {}),
+      ...(notices.length > 0 ? { notice: notices.join(" ") } : {}),
       results: matches,
       // Backward-compatible alias for existing clients/tests. `results` is the
       // canonical field, but removing `matches` is a separate migration.

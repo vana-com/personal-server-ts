@@ -29,6 +29,7 @@ import { decodeDataBlockCursor } from "../storage/blocks/index.js";
 import { buildDataBlocksAsync } from "../storage/blocks/build.js";
 import { readBuiltScopeBlocks } from "../storage/blocks/page.js";
 import { DataBlockStorageError } from "../storage/blocks/errors.js";
+import { incompleteNotice } from "../sync/scope-load.js";
 import {
   bytesToBase64,
   isBinaryEnvelope,
@@ -319,6 +320,8 @@ export interface McpScopeMetadata {
   sizeBytes?: number;
   /** Omitted when availability has not been established without a body read. */
   hasBlocks?: boolean;
+  /** As `McpDataReadBlocksResult.incomplete`. */
+  incomplete?: true;
 }
 
 export interface McpDataReadClient {
@@ -479,6 +482,11 @@ export interface McpDataReadBlocksResult extends ReadScopeBlocksResponse {
   status: number;
   /** The version of the stream view read. Only where scopes load on demand. */
   version?: number;
+  /**
+   * The last import of the scope did not finish, so some of it may be missing.
+   * Only where scopes load on demand.
+   */
+  incomplete?: true;
 }
 
 export interface McpDataReadRawFileResult {
@@ -508,6 +516,11 @@ export class McpDataReadError extends Error {
     );
   }
 }
+
+const incompleteWarning = (scope: string) => ({
+  code: "incomplete_collection" as const,
+  message: incompleteNotice([scope]),
+});
 
 const LOADED_SEARCH_PAGE_BYTES = 4 * 1024 * 1024;
 
@@ -589,6 +602,8 @@ interface WholeScopeRead {
   body: unknown;
   sizeBytes: number;
   fromStreamView: boolean;
+  /** The view says that the collection behind it did not finish. */
+  incomplete: boolean;
   /** The handler's served-read facts, present when the read was attributed to a grant. */
   served?: PersonalServerServedRead;
 }
@@ -731,6 +746,7 @@ export function createMcpDataReadClient(
       body,
       sizeBytes,
       fromStreamView,
+      incomplete: response.headers.get("X-Stream-Sync-Complete") === "false",
       served,
     };
   }
@@ -959,8 +975,6 @@ export function createMcpDataReadClient(
         const listed = onDemand
           ? (await onDemand.forGrant([scope]).list(listInput)).scopes
           : await options.dataApiDeps.streamSyncRead.listScopes?.(listInput);
-        if (onDemand)
-          await authorizeScopeRead({ scope, grantId, metadataOnly: true });
         const entry = listed?.find((candidate) => candidate.scope === scope);
         return {
           scope,
@@ -1088,6 +1102,11 @@ export function createMcpDataReadClient(
             status: 200,
             ...result,
             ...(onDemand && version !== undefined && { version }),
+            ...(onDemand &&
+              read.incomplete && {
+                incomplete: true as const,
+                warnings: [...result.warnings, incompleteWarning(scope)],
+              }),
           };
         } catch (err) {
           if (
@@ -1244,7 +1263,13 @@ export function createMcpDataReadClient(
               },
             });
             if (!onDemand) await build(read.collectedAt, read.body);
-            return manifest;
+            const built = manifest as DataBlockManifest | null;
+            return built && onDemand && read.incomplete
+              ? {
+                  ...built,
+                  warnings: [...built.warnings, incompleteWarning(scope)],
+                }
+              : built;
           });
         } catch (err) {
           if (err instanceof McpDataReadError && err.status === 404)

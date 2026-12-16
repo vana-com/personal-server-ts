@@ -201,7 +201,11 @@ export function withScopeLoads(
       check(scope);
       const load = loaded.get(scope);
       if (load?.collectedAt !== undefined)
-        return { scope, collectedAt: load.collectedAt };
+        return {
+          scope,
+          collectedAt: load.collectedAt,
+          ...(load.incomplete && { incomplete: true }),
+        };
       // To ask would load the source, in place of one that a read needs.
       return load?.inTurn ? { scope } : client.getScopeMetadata(scope, grantId);
     },
