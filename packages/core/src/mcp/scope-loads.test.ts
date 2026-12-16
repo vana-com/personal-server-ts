@@ -493,4 +493,15 @@ describe("a search that stops early", () => {
       );
     },
   );
+
+  it("names each PDPP source apart", async () => {
+    const body = await run({
+      loads: [
+        loaded(`pdpp.${CHATS}`),
+        failedLoad(`pdpp.${PROFILE}`, "storage_unavailable"),
+      ],
+    });
+    expect(body.notice).toContain("Spotify couldn't be loaded");
+    expect(body.notice).not.toContain("Pdpp");
+  });
 });

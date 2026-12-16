@@ -73,7 +73,7 @@ const SOURCE_NAMES: Record<string, string> = {
 
 /** The source a scope belongs to, as the notices name it. */
 export function sourceName(scope: string): string {
-  const source = scope.split(".")[0]!;
+  const source = scope.replace(/^pdpp\./, "").split(".")[0]!;
   if (source === "*") return "Your data";
   return (
     SOURCE_NAMES[source] ?? source.charAt(0).toUpperCase() + source.slice(1)
