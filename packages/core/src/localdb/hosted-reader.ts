@@ -195,7 +195,7 @@ export interface HostedStreamReaderOptions {
   readonly streamCrypto?: StreamCryptoPort;
   readonly logger: LocalReadDeps["logger"];
   readonly now?: () => number;
-  /** The most one source may take in storage, encrypted. Default 25 MiB. */
+  /** The most one source may take in storage, encrypted. Default 10 MB. */
   readonly maxSourceBytes?: number;
   /**
    * The most all loaded sources may take in storage together; the database
@@ -271,7 +271,7 @@ export interface HostedStreamReader {
   close(): Promise<void>;
 }
 
-const DEFAULT_MAX_SOURCE_BYTES = 25 * 1024 * 1024;
+const DEFAULT_MAX_SOURCE_BYTES = 10_000_000;
 const DEFAULT_CONCURRENT_LOADS = 2;
 const DEFAULT_WAIT_MS = 20_000;
 const ATTEMPTS = 3;
