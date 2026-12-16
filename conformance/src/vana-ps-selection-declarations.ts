@@ -239,7 +239,7 @@ export function vanaSelectionDeclarationHooks(config: SelectionDeclarationConfig
         // The one-value comparison runs on a declaration with no language tags, so the value it changes has none either.
         const changed = changeFixtureDisplayValue(withPlainSourceName(current(), "Fixture library"), FIXTURE.source, FIXTURE.stream, change);
         if (!changed) {
-          throw stop.control("controls.setDeclarationDisplayValue", "One changed label on the declared selection fixture stream or one of its fields");
+          throw stop.control("controls.setDeclarationDisplayValue", "One changed display value on the declared selection fixture: a stream label, description or detail, a field label, a preset label, a view label, or a stream or field meaning");
         }
         const version = nextVersion("selection-display");
         const answer = await publish({ ...changed, declaration_version: version });

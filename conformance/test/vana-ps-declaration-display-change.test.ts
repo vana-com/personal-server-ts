@@ -16,10 +16,12 @@ const fixture = {
     {
       name: stream,
       description: "Things that happened",
-      display: { label: "Events", detail: "All entries", fields: { happened: { meaning: "Date of the event" } } },
+      display: { label: "Events", detail: "All entries", meaning: "What happened", fields: { happened: { meaning: "Date of the event" } } },
+      views: [{ id: "summary", label: "Summary", fields: ["happened"] }],
       schema: { properties: { happened: { type: "string" }, topic: { type: "string" } } },
     },
     { name: "other", display: { label: "Other" }, schema: { properties: {} } },
+    { name: "third", description: "Third things", display: { label: "Third" }, schema: { properties: { note: { type: "string" } } } },
   ],
   selection_presets: [{ id: "basic", label: "Basic" }],
 };
@@ -82,4 +84,37 @@ test("a plain source name replaces a language map and its default language, and 
   const before = structuredClone(localized);
   assert.deepEqual(withPlainSourceName(localized, "Fixture library"), { ...fixture, display: { name: "Fixture library", other: "kept" } });
   assert.deepEqual(localized, before);
+});
+test("changes only the stream detail, preset label, view label, and meanings, and refuses missing targets", () => {
+  const events = fixture.streams[0];
+  assert.ok(events);
+  assert.deepEqual(changeFixtureDisplayValue(fixture, source, stream, { kind: "stream-detail", text: "Every entry" }),
+    { ...fixture, streams: fixture.streams.map((row) => row.name === stream ? { ...row, display: { ...events.display, detail: "Every entry" } } : row) });
+  assert.equal(changeFixtureDisplayValue(fixture, source, stream, { kind: "stream-detail", stream: "other", text: "Anything" }), undefined);
+  assert.deepEqual(changeFixtureDisplayValue(fixture, source, stream, { kind: "preset-label", text: "Essentials" }),
+    { ...fixture, selection_presets: [{ id: "basic", label: "Essentials" }] });
+  assert.deepEqual(changeFixtureDisplayValue(fixture, source, stream, { kind: "preset-label", preset: "basic", text: "Essentials" }),
+    { ...fixture, selection_presets: [{ id: "basic", label: "Essentials" }] });
+  assert.equal(changeFixtureDisplayValue(fixture, source, stream, { kind: "preset-label", preset: "missing", text: "Nope" }), undefined);
+  assert.deepEqual(changeFixtureDisplayValue(fixture, source, stream, { kind: "view-label", text: "Overview" }),
+    { ...fixture, streams: fixture.streams.map((row) => row.name === stream ? { ...row, views: [{ id: "summary", label: "Overview", fields: ["happened"] }] } : row) });
+  assert.equal(changeFixtureDisplayValue(fixture, source, stream, { kind: "view-label", view: "missing", text: "Nope" }), undefined);
+  assert.deepEqual(changeFixtureDisplayValue(fixture, source, stream, { kind: "meaning", field: "happened", text: "When it happened" }),
+    { ...fixture, streams: fixture.streams.map((row) => row.name === stream
+      ? { ...row, display: { ...events.display, fields: { happened: { meaning: "When it happened" } } } } : row) });
+  assert.deepEqual(changeFixtureDisplayValue(fixture, source, stream, { kind: "meaning", text: "Things that took place" }),
+    { ...fixture, streams: fixture.streams.map((row) => row.name === stream ? { ...row, display: { ...events.display, meaning: "Things that took place" } } : row) });
+  assert.equal(changeFixtureDisplayValue(fixture, source, stream, { kind: "meaning", field: "topic", text: "No meaning yet" }), undefined);
+  assert.equal(changeFixtureDisplayValue(fixture, source, stream, { kind: "meaning", stream: "other", text: "No meaning yet" }), undefined);
+});
+
+test("the old kinds can name another stream", () => {
+  assert.deepEqual(changeFixtureDisplayValue(fixture, source, stream, { kind: "stream-label", stream: "third", text: "Third renamed" }),
+    { ...fixture, streams: fixture.streams.map((row) => row.name === "third" ? { ...row, display: { label: "Third renamed" } } : row) });
+  assert.deepEqual(changeFixtureDisplayValue(fixture, source, stream, { kind: "stream-description", stream: "third", text: "More third things" }),
+    { ...fixture, streams: fixture.streams.map((row) => row.name === "third" ? { ...row, description: "More third things" } : row) });
+  assert.deepEqual(changeFixtureDisplayValue(fixture, source, stream, { kind: "field-label", stream: "third", field: "note", text: "Note" }),
+    { ...fixture, streams: fixture.streams.map((row) => row.name === "third"
+      ? { ...row, display: { label: "Third", fields: { note: { label: "Note" } } } } : row) });
+  assert.equal(changeFixtureDisplayValue(fixture, source, stream, { kind: "stream-label", stream: "missing", text: "Nope" }), undefined);
 });
