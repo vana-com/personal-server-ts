@@ -618,6 +618,9 @@ export function executeMcpConnectionRequest(
         // Set once per request; another request may learn of a switch since.
         const readsFiles =
           dataApiDeps.accountStorageMode?.read() === "unswitched";
+        // An answer that touched no file holds in either mode.
+        const touchedFiles =
+          readsFiles && now.some((load) => load.state !== "failed");
         const { refreshAccountMode } = deps;
         return {
           readClient: withScopeLoads(readClientOver(records), now),
@@ -627,7 +630,7 @@ export function executeMcpConnectionRequest(
           // Nothing tells this server of a switch, so an answer from old files
           // waits for the Gateway to say the account still reads them.
           ...(mode &&
-            readsFiles &&
+            touchedFiles &&
             refreshAccountMode && {
               async confirmCurrent() {
                 await refreshAccountMode();

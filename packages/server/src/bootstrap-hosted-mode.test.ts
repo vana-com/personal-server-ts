@@ -1144,6 +1144,15 @@ describe("what a call costs the Gateway", () => {
     expect(await cost(() => hosted.ownerRequest("/v1/sync/status"))).toBe(0);
   });
 
+  it("does not ask again for an answer that no file went into", async () => {
+    remote.blobFailures.set(OLD, 503);
+    const hosted = await boot({}, [OLD]);
+    const before = remote.statusReads;
+    const failed = await hosted.tool("read_scope", { scope: OLD });
+    expect(failed.body.error).toBe("scope_unavailable");
+    expect(remote.statusReads - before).toBe(1);
+  });
+
   it("answers within the limit when the Gateway hangs, however many ask", async () => {
     const hosted = await boot({}, [OLD]);
     await hosted.load(OLD);
