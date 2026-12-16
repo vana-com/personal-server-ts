@@ -214,6 +214,7 @@ cmd_up() {
       PATH="$node_dir:$PATH" DATABASE_URL="$(db_url)" ACCOUNT_DB_DRIVER=postgres \
         ACCOUNT_PDPP_OWNER_AUTH_HEADER_SOURCE=owner-session NEXT_PUBLIC_ACCOUNT_E2E_OWNER_SIGNER=true \
         NEXT_PUBLIC_ACCOUNT_E2E_OWNER_ADDRESS="$OWNER_ADDRESS" \
+        PDPP_OWNER_GRANT_SOURCE_IDS="seed:$OWNER_ADDRESS,selection:$OWNER_ADDRESS" \
         ACCOUNT_PDPP_PERSONAL_SERVER_URL="http://127.0.0.1:$PS_PORT" \
         DP_RPC_URL="http://127.0.0.1:$GATEWAY_PORT" ACCOUNT_OWNER_REQUEST_GATEWAY_URLS="http://127.0.0.1:$GATEWAY_PORT" \
         NEXT_TELEMETRY_DISABLED=1 \
@@ -276,7 +277,22 @@ cmd_up() {
   # presses on. The consent review page is the /pdpp/authorize page compiled just above.
   log "warming Account's grants page (first request compiles it and its scripts)"
   warm_page /apps "$token"
+  warm_routes
   log "ready: http://127.0.0.1:$ACCOUNT_PORT"
+}
+
+# Compile each Account route a press calls on first use (approve, deny, the pushed-request hand-off, the grants actions).
+# `next dev` compiles a route on its first request, which can take longer than a page waits after a press. Each request
+# carries no session, so Account refuses it (401 or 400) and nothing is stored; only the compile is wanted.
+warm_routes() {
+  local route started=$SECONDS
+  for route in /api/pdpp-consent/none/approve /api/pdpp-consent/none/deny /api/pdpp/par/session /api/pdpp/par/complete \
+    /api/pdpp/continue /api/pdpp-grants /api/pdpp-grants/affected /api/pdpp-grants/end /api/pdpp-grants/erasure \
+    /api/pdpp-grants/decommission /api/pdpp-recovery/none/review /api/pdpp-recovery/none/approve /api/pdpp-recovery/none/deny; do
+    curl -s --max-time 180 -o /dev/null -X POST -H 'content-type: application/json' -d '{}' "http://127.0.0.1:$ACCOUNT_PORT$route" ||
+      die "Account's $route did not answer in 180 s during warm-up; see $STATE_DIR/account.log"
+  done
+  log "warmed Account's routes in $((SECONDS - started)) s"
 }
 
 # Load an owner page once, as the signed-in owner, and every script and style sheet its HTML names, so `next dev` has

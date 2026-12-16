@@ -68,7 +68,7 @@
         [
           "click",
           "css",
-          "input[type=checkbox][value='{decision.dropStream}']"
+          "[data-testid=\"pdpp-stream-keep-{decision.dropStream}\"]"
         ],
         [
           "click",
@@ -81,6 +81,11 @@
       "task": "history",
       "match": "{app}/apps*",
       "commands": [
+        [
+          "click",
+          "css",
+          "[data-testid=\"pdpp-grants-show-{sourceAlias}\"]"
+        ],
         [
           "wait",
           "css",
@@ -105,6 +110,11 @@
       "task": "end",
       "match": "{app}/apps*",
       "commands": [
+        [
+          "click",
+          "css",
+          "[data-testid=\"pdpp-grants-show-{sourceAlias}\"]"
+        ],
         [
           "wait",
           "css",
@@ -144,6 +154,11 @@
       "task": "erase",
       "match": "{app}/apps*",
       "commands": [
+        [
+          "click",
+          "css",
+          "[data-testid=\"pdpp-grants-show-{sourceAlias}\"]"
+        ],
         [
           "wait",
           "css",
