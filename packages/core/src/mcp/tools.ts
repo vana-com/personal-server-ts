@@ -1900,7 +1900,16 @@ const searchPersonalContext: McpToolDefinition = {
         : encodeSearchCursor({ scopeIndex, blockCursor });
     /** Where a read may go unanswered, told as a source that timed out. */
     const timedOut: string[] = [];
-    const outOfTime = (scope: string) => {
+    /**
+     * Every stop for want of time: the cursor goes on from the first page not
+     * read, so a continued search neither skips nor repeats a match.
+     */
+    const outOfTime = (
+      scopeIndex: number,
+      scope: string,
+      blockCursor?: string,
+    ) => {
+      nextSearchCursor = goOnFrom(scopeIndex, blockCursor);
       errors.push({ scope, error: "search_total_timeout" });
       if (readClient.scopesUnder) timedOut.push(scope);
     };
@@ -1916,9 +1925,7 @@ const searchPersonalContext: McpToolDefinition = {
         scopeIndex === startScopeIndex ? initialBlockCursor : undefined;
       const remainingBeforeScope = deadline - Date.now();
       if (remainingBeforeScope <= 0) {
-        // Budget exhausted — offer cursor to continue from this scope
-        nextSearchCursor = goOnFrom(scopeIndex, cursor);
-        outOfTime(scope);
+        outOfTime(scopeIndex, scope, cursor);
         break;
       }
       const grant = resolveGrantForScope(connection, scope);
@@ -1934,8 +1941,7 @@ const searchPersonalContext: McpToolDefinition = {
       ) {
         const remainingMs = deadline - Date.now();
         if (remainingMs <= 0) {
-          nextSearchCursor = goOnFrom(scopeIndex, cursor);
-          outOfTime(scope);
+          outOfTime(scopeIndex, scope, cursor);
           break;
         }
         const remainingScopes = resolved.scopes.length - scopeIndex;
@@ -2004,15 +2010,16 @@ const searchPersonalContext: McpToolDefinition = {
         if (!scopeSearched) searchedScopes.push(scope);
         scopeSearched = true;
       };
+      const stopHere = () => {
+        outOfTime(scopeIndex, scope, cursor);
+        scopeTruncated = Boolean(cursor);
+        outOfTimeHere = true;
+      };
       try {
         while (pageCount < SEARCH_MAX_PAGES_PER_SCOPE) {
           const remainingMs = deadline - Date.now();
           if (remainingMs <= 0) {
-            // Budget hit mid-scope — encode cursor pointing at this scope + block
-            nextSearchCursor = goOnFrom(scopeIndex, cursor);
-            outOfTime(scope);
-            scopeTruncated = Boolean(cursor);
-            outOfTimeHere = true;
+            stopHere();
             break;
           }
           pageCount += 1;
@@ -2026,17 +2033,29 @@ const searchPersonalContext: McpToolDefinition = {
             ),
             remainingMs,
           );
-          const result = await withTimeout(
-            readClient.readScopeBlocks({
-              scope,
-              grantId: grant.grantId,
-              cursor,
-              maxBytes,
-              tool: SEARCH_PERSONAL_CONTEXT_TOOL,
-            }),
-            perScopeTimeoutMs,
-            `read blocks for ${scope}`,
-          );
+          let result: Awaited<ReturnType<typeof readClient.readScopeBlocks>>;
+          try {
+            result = await withTimeout(
+              readClient.readScopeBlocks({
+                scope,
+                grantId: grant.grantId,
+                cursor,
+                maxBytes,
+                tool: SEARCH_PERSONAL_CONTEXT_TOOL,
+              }),
+              perScopeTimeoutMs,
+              `read blocks for ${scope}`,
+            );
+          } catch (err) {
+            // A read given all the time left ran out of the search's time.
+            if (
+              !(err instanceof OperationTimeoutError) ||
+              perScopeTimeoutMs < remainingMs
+            )
+              throw err;
+            stopHere();
+            break;
+          }
           countAsSearched();
           const pageText = blockPageSearchText(result.blocks);
           const { documents, textById } = blockPageSearchDocuments(

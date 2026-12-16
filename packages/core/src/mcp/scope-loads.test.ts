@@ -361,3 +361,103 @@ describe("a search whose time runs out between pages and sources", () => {
     expect(resumed.found).toEqual([`${CHATS}#2`]);
   });
 });
+
+describe("a search that stops early", () => {
+  const MESSAGES = "chatgpt.messages";
+  const SOURCES = [CHATS, MESSAGES, PROFILE];
+  const search = MCP_TOOLS.find(
+    ({ name }) => name === "search_personal_context",
+  )!;
+  const loaded = (scope: string): ScopeLoad => ({ scope, state: "loaded" });
+  /**
+   * Each scope holds one matching block on each of two pages, and the search
+   * has one second. The read of `stall` never answers. The read of `slow`
+   * answers 200 ms before the time is up. With `late`, the time runs out
+   * while the scopes are chosen.
+   */
+  const run = async ({
+    loads = SOURCES.map(loaded),
+    cursor,
+    maxResults = 10,
+    stall,
+    slow,
+    late,
+  }: {
+    loads?: ScopeLoad[];
+    cursor?: string;
+    maxResults?: number;
+    stall?: string;
+    slow?: string;
+    late?: boolean;
+  } = {}) => {
+    vi.useFakeTimers();
+    const start = Date.now();
+    const local = localCopy();
+    local.readScopeBlocks.mockImplementation((async ({
+      scope,
+      cursor: page = "1",
+    }: {
+      scope: string;
+      cursor?: string;
+    }) => {
+      const id = `${scope}#${page}`;
+      if (id === stall) return new Promise(() => {});
+      if (id === slow) vi.setSystemTime(start + 800);
+      return {
+        status: 200,
+        blocks: [{ id, path: "$", value: "needle" }],
+        ...(page === "1" && { nextCursor: "2" }),
+      };
+    }) as never);
+    const client = withScopeLoads(local, loads);
+    const readClient: McpDataReadClient = {
+      ...client,
+      searchScopeIndex: undefined,
+      loadedForSearch(...args) {
+        if (late) vi.setSystemTime(start + 1001);
+        return client.loadedForSearch!(...args);
+      },
+    };
+    try {
+      const answer = search.handler(
+        { query: "needle", scopes: ["*"], timeoutMs: 1000, cursor, maxResults },
+        { connection: connection(["*"]), readClient },
+      );
+      await vi.advanceTimersByTimeAsync(1001);
+      const result = await answer;
+      const body = JSON.parse((result.content[0] as { text: string }).text);
+      return {
+        ...body,
+        found: ((body.results ?? []) as Array<{ blockRef: string }>).map(
+          ({ blockRef }) => blockRef,
+        ),
+      };
+    } finally {
+      vi.useRealTimers();
+    }
+  };
+
+  it("goes on from a page whose read used up the time, in the last source", async () => {
+    const first = await run({ stall: `${PROFILE}#2` });
+    expect(first.found).toHaveLength(5);
+    expect(first.errors).toContainEqual(
+      expect.objectContaining({
+        scope: PROFILE,
+        error: "search_total_timeout",
+      }),
+    );
+    const next = await run({ cursor: first.nextSearchCursor });
+    expect(next.found).toEqual([`${PROFILE}#2`]);
+  });
+
+  it("goes on from a page whose read used up the time, before the next source", async () => {
+    const first = await run({ slow: `${MESSAGES}#1`, stall: `${MESSAGES}#2` });
+    expect(first.found).toEqual([`${CHATS}#1`, `${CHATS}#2`, `${MESSAGES}#1`]);
+    const next = await run({ cursor: first.nextSearchCursor });
+    expect(next.found).toEqual([
+      `${MESSAGES}#2`,
+      `${PROFILE}#1`,
+      `${PROFILE}#2`,
+    ]);
+  });
+});
