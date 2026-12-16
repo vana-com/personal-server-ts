@@ -339,6 +339,12 @@ export interface McpDataReadClient {
   searchPageBytes?: number;
 
   /**
+   * Set where every call loads its own scopes: the next page of a search may
+   * meet another list of them, so the search keeps its place by scope name.
+   */
+  scopesChangePerCall?: boolean;
+
+  /**
    * On a server that loads scopes per request: the scopes it found under a
    * grant pattern, and those it could not load. See `withScopeLoads`.
    */

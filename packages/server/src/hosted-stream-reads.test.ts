@@ -758,6 +758,40 @@ describe("a switched account with reads on", () => {
     expect(chatObjects).toHaveLength(new Set(chatObjects).size);
   });
 
+  it.each(["*", "pdpp.*"])(
+    "searches the ready sources of a %s grant and names the stalled one",
+    async (pattern) => {
+      const a = await account();
+      await a.collect("chatgpt", chats("garden plans"));
+      await a.collect("spotify", tracks("garden song"));
+      await a.collect("anthropic", chats("garden notes"));
+      const hosted = await boot([pattern], {
+        hostedStreamReads: { waitMs: 2_000 },
+      });
+      let release = () => {};
+      const held = new Promise<void>((resolve) => (release = resolve));
+      a.remote.intercept = async (_url, key) => {
+        if (key?.includes("chatgpt")) await held;
+      };
+      const search = await hosted.tool("search_personal_context", {
+        query: "garden",
+      });
+      release();
+      expect(search.isError).toBe(false);
+      expect(
+        search.body.results.map((hit: { scope: string }) => hit.scope),
+      ).toEqual(expect.arrayContaining([CLAUDE, SPOTIFY]));
+      expect(search.body.errors).toMatchObject([
+        {
+          scope: "pdpp.chatgpt.*",
+          error: "scope_unavailable",
+          bodyPreview: LOADING,
+        },
+      ]);
+      expect(search.body.notice).toContain("ChatGPT couldn't be loaded");
+    },
+  );
+
   it("answers from a warm source while reads of a stalled one wait", async () => {
     const a = await account();
     await a.collect("spotify", tracks("garden song"));
@@ -838,7 +872,7 @@ describe("a switched account with reads on", () => {
   describe("with more granted sources than fit in memory together", () => {
     const CONNECTORS = ["chatgpt", "anthropic", "spotify", "github"];
     const SCOPES = [CHAT, CLAUDE, SPOTIFY, "pdpp.github.repositories"];
-    async function crowded(scopes: string[]) {
+    async function crowded(scopes: string[], waitMs = 10_000) {
       const a = await account();
       for (const [i, connector] of CONNECTORS.entries())
         await a.collect(connector, {
@@ -858,7 +892,7 @@ describe("a switched account with reads on", () => {
         hostedStreamReads: {
           maxSourceBytes: Math.ceil(largest * 1.2),
           maxTotalBytes: Math.ceil(largest * 1.5),
-          waitMs: 10_000,
+          waitMs,
         },
       });
       return { a, hosted };
@@ -908,6 +942,24 @@ describe("a switched account with reads on", () => {
           expect(body.notice).toBeUndefined();
           expect(found(body)).toEqual([...all].sort());
         }
+      },
+      60_000,
+    );
+
+    it.each(["*", "pdpp.*"])(
+      "searches every source of a %s grant while storage is slow",
+      async (pattern) => {
+        const { a, hosted } = await crowded([pattern], 25_000);
+        a.remote.intercept = async (_url, key) => {
+          if (key) await new Promise((resolve) => setTimeout(resolve, 1_200));
+        };
+        const { body } = await hosted.tool("search_personal_context", {
+          query: "needle",
+          maxResults: 50,
+        });
+        expect(body.errors).toEqual([]);
+        expect(body.notice).toBeUndefined();
+        expect(found(body)).toEqual(expect.arrayContaining([...SCOPES].sort()));
       },
       60_000,
     );

@@ -28,6 +28,7 @@ import {
 import type { McpDataReadClient } from "./read-client.js";
 import { McpDataReadError } from "./read-client.js";
 import {
+  compareNames,
   McpScopeUnavailableError,
   partialResultsNotice,
 } from "./scope-loads.js";
@@ -1692,6 +1693,23 @@ interface SearchCursorPayload {
   scopeIndex: number;
   /** Block cursor within that scope (if partial page was in progress). */
   blockCursor?: string;
+  /**
+   * Under `scopesChangePerCall`: the scope at that index, and a digest of the
+   * names before it. Both must still hold, or the search starts again.
+   */
+  place?: { scope: string; before: string };
+}
+
+/** A place in a list of scopes sorted by name. */
+function searchPlace(
+  scopes: readonly string[],
+  scopeIndex: number,
+): SearchCursorPayload["place"] {
+  // FNV-1a. It finds a changed list; nothing is protected by it.
+  let hash = 0x811c9dc5;
+  for (const char of scopes.slice(0, scopeIndex).join("\n"))
+    hash = Math.imul(hash ^ char.codePointAt(0)!, 0x01000193) >>> 0;
+  return { scope: scopes[scopeIndex]!, before: hash.toString(16) };
 }
 
 function encodeSearchCursor(payload: SearchCursorPayload): string {
@@ -1712,6 +1730,9 @@ function decodeSearchCursor(raw: string): SearchCursorPayload | null {
           typeof payload.blockCursor === "string"
             ? payload.blockCursor
             : undefined,
+        ...(typeof payload.place?.scope === "string" && {
+          place: payload.place,
+        }),
       };
     }
     return null;
@@ -1804,6 +1825,32 @@ const searchPersonalContext: McpToolDefinition = {
       readClient,
       requestedScopes,
     });
+    const scopes = readClient.scopesChangePerCall
+      ? [...resolved.scopes].sort(compareNames)
+      : resolved.scopes;
+    const cursorAt = (scopeIndex: number, blockCursor?: string) =>
+      encodeSearchCursor({
+        scopeIndex,
+        blockCursor,
+        ...(readClient.scopesChangePerCall && {
+          place: searchPlace(scopes, scopeIndex),
+        }),
+      });
+    // With nothing listed at all, the failure below says more.
+    const listFailed = scopes.length === 0 && resolved.unavailable.length > 0;
+    if (resumeCursor && readClient.scopesChangePerCall && !listFailed) {
+      const { scopeIndex, place } = resumeCursor;
+      const now = searchPlace(scopes, scopeIndex);
+      if (place?.scope !== now?.scope || place?.before !== now?.before)
+        return textResult(
+          {
+            error: "search_cursor_stale",
+            message:
+              "The available sources changed since this search began. Search again without the cursor.",
+          },
+          true,
+        );
+    }
     const matches: Array<{
       scope: string;
       grantId: string;
@@ -1830,7 +1877,7 @@ const searchPersonalContext: McpToolDefinition = {
 
     // When resuming, start from the scope index encoded in the cursor
     const startScopeIndex = resumeCursor
-      ? Math.max(0, Math.min(resumeCursor.scopeIndex, resolved.scopes.length))
+      ? Math.max(0, Math.min(resumeCursor.scopeIndex, scopes.length))
       : 0;
     const initialBlockCursor = resumeCursor?.blockCursor ?? undefined;
 
@@ -1838,14 +1885,14 @@ const searchPersonalContext: McpToolDefinition = {
 
     for (
       let scopeIndex = startScopeIndex;
-      scopeIndex < resolved.scopes.length;
+      scopeIndex < scopes.length;
       scopeIndex += 1
     ) {
-      const scope = resolved.scopes[scopeIndex];
+      const scope = scopes[scopeIndex];
       const remainingBeforeScope = deadline - Date.now();
       if (remainingBeforeScope <= 0) {
         // Budget exhausted — offer cursor to continue from this scope
-        nextSearchCursor = encodeSearchCursor({ scopeIndex });
+        nextSearchCursor = cursorAt(scopeIndex);
         errors.push({ scope, error: "search_total_timeout" });
         break;
       }
@@ -1862,11 +1909,11 @@ const searchPersonalContext: McpToolDefinition = {
       ) {
         const remainingMs = deadline - Date.now();
         if (remainingMs <= 0) {
-          nextSearchCursor = encodeSearchCursor({ scopeIndex });
+          nextSearchCursor = cursorAt(scopeIndex);
           errors.push({ scope, error: "search_total_timeout" });
           break;
         }
-        const remainingScopes = resolved.scopes.length - scopeIndex;
+        const remainingScopes = scopes.length - scopeIndex;
         const perScopeTimeoutMs = Math.min(
           Math.max(250, Math.floor(remainingMs / Math.max(1, remainingScopes))),
           remainingMs,
@@ -1899,10 +1946,8 @@ const searchPersonalContext: McpToolDefinition = {
             }
             if (matches.length >= limit) {
               const nextScopeIndex = scopeIndex + 1;
-              if (nextScopeIndex < resolved.scopes.length) {
-                nextSearchCursor = encodeSearchCursor({
-                  scopeIndex: nextScopeIndex,
-                });
+              if (nextScopeIndex < scopes.length) {
+                nextSearchCursor = cursorAt(nextScopeIndex);
               }
               break;
             }
@@ -1935,10 +1980,7 @@ const searchPersonalContext: McpToolDefinition = {
           const remainingMs = deadline - Date.now();
           if (remainingMs <= 0) {
             // Budget hit mid-scope — encode cursor pointing at this scope + block
-            nextSearchCursor = encodeSearchCursor({
-              scopeIndex,
-              blockCursor: cursor,
-            });
+            nextSearchCursor = cursorAt(scopeIndex, cursor);
             errors.push({ scope, error: "search_total_timeout" });
             scopeTruncated = Boolean(cursor);
             break;
@@ -1948,7 +1990,7 @@ const searchPersonalContext: McpToolDefinition = {
             searchedScopes.push(scope);
             scopeSearched = true;
           }
-          const remainingScopes = resolved.scopes.length - scopeIndex;
+          const remainingScopes = scopes.length - scopeIndex;
           const perScopeTimeoutMs = Math.min(
             Math.max(
               250,
@@ -2010,10 +2052,7 @@ const searchPersonalContext: McpToolDefinition = {
             ) {
               scopeTruncated = true;
               // More pages remain in this scope — cursor points here
-              nextSearchCursor = encodeSearchCursor({
-                scopeIndex,
-                blockCursor: cursor,
-              });
+              nextSearchCursor = cursorAt(scopeIndex, cursor);
               break;
             }
             continue;
@@ -2062,10 +2101,8 @@ const searchPersonalContext: McpToolDefinition = {
         // A cursor set inside the scope wins: it still has unread pages, and
         // pointing past it would silently drop them.
         const nextScopeIndex = scopeIndex + 1;
-        if (!nextSearchCursor && nextScopeIndex < resolved.scopes.length) {
-          nextSearchCursor = encodeSearchCursor({
-            scopeIndex: nextScopeIndex,
-          });
+        if (!nextSearchCursor && nextScopeIndex < scopes.length) {
+          nextSearchCursor = cursorAt(nextScopeIndex);
         }
         break;
       }

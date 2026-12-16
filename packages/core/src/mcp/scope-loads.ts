@@ -83,6 +83,14 @@ async function toldAsUnavailable<T>(
   }
 }
 
+type ListedRow = Awaited<
+  ReturnType<McpDataReadClient["listScopes"]>
+>["scopes"][number];
+
+/** The same order on every server, whatever its locale. */
+export const compareNames = (x: string, y: string) =>
+  x < y ? -1 : x > y ? 1 : 0;
+
 /**
  * Refuse, per scope, what `loads` says could not be loaded, and whatever it
  * does not cover: the local copy of that is as old as its last load, and may
@@ -137,6 +145,7 @@ export function withScopeLoads(
 
   return {
     ...client,
+    scopesChangePerCall: true,
     scopesUnder: (pattern) =>
       loads
         .filter(
@@ -155,31 +164,37 @@ export function withScopeLoads(
           ),
       );
       if (listing) throw unavailableError(listing.scope, listing);
-      const listed = await client.listScopes(params);
-      const scopes = listed.scopes.filter((row) => isCovered(row.scope));
-      const known = new Set(scopes.map((row) => row.scope));
-      // Named here so that a caller tries them and learns why they are missing.
-      const missing = loads.filter(
-        (load) =>
-          load.state !== "absent" &&
-          load.scope.startsWith(prefix) &&
-          !known.has(load.scope),
-      );
-      return {
-        ...listed,
-        scopes: [
-          ...scopes,
-          ...missing.map((load) => ({
+      // The loads already say which scopes there are, each failed one too. To
+      // ask the reader again could wait for a source all over.
+      const rows = new Map<string, ListedRow>();
+      for (const load of loads)
+        if (load.state !== "absent" && load.scope.startsWith(prefix))
+          rows.set(load.scope, {
             scope: load.scope,
             latestCollectedAt:
               (load.state === "loaded" && load.collectedAt) || "",
             versionCount: 0,
-          })),
-        ],
-        total:
-          listed.total -
-          (listed.scopes.length - scopes.length) +
-          missing.length,
+          });
+      // A server with its own full copy loads a pattern without naming what is
+      // under it. Its listing waits for nothing.
+      const unnamed = [...loaded.keys()].filter(isScopePattern);
+      if (unnamed.length > 0) {
+        const own = await client.listScopes(params);
+        for (const pattern of unnamed) rows.delete(pattern);
+        for (const row of own.scopes)
+          if (isCovered(row.scope)) rows.set(row.scope, row);
+      }
+      const offset = params.offset ?? 0;
+      const limit = params.limit ?? rows.size;
+      return {
+        status: 200,
+        // By name, so that a search can continue where it stopped.
+        scopes: [...rows.values()]
+          .sort((x, y) => compareNames(x.scope, y.scope))
+          .slice(offset, offset + limit),
+        total: rows.size,
+        limit,
+        offset,
       };
     },
     async getScopeMetadata(scope, grantId) {

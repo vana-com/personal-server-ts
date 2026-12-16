@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { ScopeLoad } from "../sync/scope-load.js";
 import type { McpDataReadClient } from "./read-client.js";
 import { McpScopeUnavailableError, withScopeLoads } from "./scope-loads.js";
-import { requestedDataScopes } from "./tools.js";
+import { MCP_TOOLS, requestedDataScopes } from "./tools.js";
 import type { McpConnectionRecord } from "./types.js";
 
 const CHATS = "chatgpt.conversations";
@@ -151,5 +151,153 @@ describe("requestedDataScopes", () => {
         },
       ]),
     ).toEqual(["github.profile", CHATS]);
+  });
+});
+
+describe("a search continued over a changed scope list", () => {
+  const search = MCP_TOOLS.find(
+    ({ name }) => name === "search_personal_context",
+  )!;
+  const loaded = (scope: string): ScopeLoad => ({ scope, state: "loaded" });
+  const failed: ScopeLoad = {
+    scope: "pdpp.a.*",
+    state: "failed",
+    reason: "loading",
+    retryable: true,
+  };
+
+  /** One page of a search over every scope; each scope holds `blocks` hits. */
+  async function page(
+    loads: readonly ScopeLoad[],
+    cursor?: string,
+    blocks = 1,
+  ) {
+    const client = {
+      ...localCopy(),
+      searchScopeIndex: undefined,
+      readScopeBlocks: vi.fn(
+        async ({ scope, cursor: at }: { scope: string; cursor?: string }) => {
+          const block = Number(at ?? 0);
+          return {
+            status: 200,
+            blocks: [{ id: `${block}`, path: "$", value: `needle ${scope}` }],
+            ...(block + 1 < blocks && { nextCursor: `${block + 1}` }),
+          };
+        },
+      ),
+    } as unknown as McpDataReadClient;
+    const result = await search.handler(
+      { query: "needle", maxResults: 1, ...(cursor && { cursor }) },
+      {
+        connection: connection(["*"]),
+        readClient: withScopeLoads(client, loads),
+      },
+    );
+    const body = JSON.parse((result.content[0] as { text: string }).text);
+    return { isError: result.isError === true, body };
+  }
+  const hits = ({ body }: Awaited<ReturnType<typeof page>>) =>
+    body.results.map(({ scope }: { scope: string }) => scope);
+
+  it("reaches each scope once, whatever order the loads come in", async () => {
+    const loads = ["pdpp.b.x", "pdpp.c.x", "pdpp.a.x"].map(loaded);
+    const seen: string[] = [];
+    let cursor: string | undefined;
+    do {
+      const next = await page(loads.reverse(), cursor);
+      seen.push(...hits(next));
+      cursor = next.body.nextSearchCursor;
+    } while (cursor && seen.length < 10);
+    expect(seen).toEqual(["pdpp.a.x", "pdpp.b.x", "pdpp.c.x"]);
+  });
+
+  it("finds a scope that appeared after the place it stopped at", async () => {
+    const first = await page([loaded("pdpp.a.x"), loaded("pdpp.c.x")]);
+    const second = await page(
+      ["pdpp.a.x", "pdpp.b.x", "pdpp.c.x", "pdpp.d.x"].map(loaded),
+      first.body.nextSearchCursor,
+    );
+    // The place is a name: "b" comes before it, so this is not the same list.
+    expect(second).toMatchObject({
+      isError: true,
+      body: { error: "search_cursor_stale" },
+    });
+    const third = await page(
+      ["pdpp.a.x", "pdpp.c.x", "pdpp.d.x"].map(loaded),
+      first.body.nextSearchCursor,
+    );
+    expect(hits(third)).toEqual(["pdpp.c.x"]);
+    expect(
+      hits(
+        await page(
+          ["pdpp.a.x", "pdpp.c.x", "pdpp.d.x"].map(loaded),
+          third.body.nextSearchCursor,
+        ),
+      ),
+    ).toEqual(["pdpp.d.x"]);
+  });
+
+  it.each([
+    [
+      "a source that was still loading came in before it",
+      [failed, loaded("pdpp.b.x"), loaded("pdpp.c.x")],
+      ["pdpp.a.x", "pdpp.b.x", "pdpp.c.x"].map(loaded),
+    ],
+    [
+      "a scope before it went away",
+      ["pdpp.a.x", "pdpp.b.x", "pdpp.c.x"].map(loaded),
+      ["pdpp.b.x", "pdpp.c.x"].map(loaded),
+    ],
+    [
+      "the scope it stopped at went away",
+      ["pdpp.b.x", "pdpp.c.x"].map(loaded),
+      ["pdpp.b.x", "pdpp.d.x"].map(loaded),
+    ],
+  ])("says to start again when %s", async (_why, before, after) => {
+    let first = await page(before);
+    if (hits(first)[0] === "pdpp.a.x")
+      first = await page(before, first.body.nextSearchCursor);
+    expect(hits(first)).toEqual(["pdpp.b.x"]);
+    const second = await page(after, first.body.nextSearchCursor);
+    expect(second).toMatchObject({
+      isError: true,
+      body: {
+        error: "search_cursor_stale",
+        message: expect.stringContaining("without the cursor"),
+      },
+    });
+  });
+
+  it("keeps the place when nothing could be listed, and says why", async () => {
+    const loads = ["pdpp.a.x", "pdpp.b.x"].map(loaded);
+    const { nextSearchCursor } = (await page(loads)).body;
+    const down = await page(
+      [
+        {
+          scope: "*",
+          state: "failed",
+          reason: "gateway_unavailable",
+          retryable: true,
+        },
+      ],
+      nextSearchCursor,
+    );
+    expect(down).toMatchObject({
+      isError: true,
+      body: { error: "scope_unavailable", retryable: true },
+    });
+    expect(hits(await page(loads, nextSearchCursor))).toEqual(["pdpp.b.x"]);
+  });
+
+  it("continues inside a scope that has more pages", async () => {
+    const loads = ["pdpp.a.x", "pdpp.b.x"].map(loaded);
+    const seen: string[] = [];
+    let cursor: string | undefined;
+    do {
+      const next = await page(loads, cursor, 2);
+      seen.push(...hits(next));
+      cursor = next.body.nextSearchCursor;
+    } while (cursor && seen.length < 10);
+    expect(seen).toEqual(["pdpp.a.x", "pdpp.a.x", "pdpp.b.x", "pdpp.b.x"]);
   });
 });
