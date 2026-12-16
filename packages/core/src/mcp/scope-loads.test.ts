@@ -708,7 +708,9 @@ describe("a search that stops early", () => {
    * has one second. The read of `stall` never answers. The read of `slow`
    * answers 200 ms before the time is up. With `late`, the time runs out
    * while the scopes are chosen. With `twoPerPage`, each page holds a second
-   * matching block.
+   * matching block. `pages` and `match` change how many pages a scope has and
+   * which of them match; `at` sets the clock, in milliseconds after the start,
+   * as the read of a page begins.
    */
   const run = async ({
     loads = SOURCES.map(loaded),
@@ -718,6 +720,9 @@ describe("a search that stops early", () => {
     slow,
     late,
     twoPerPage,
+    pages = () => 2,
+    match = () => true,
+    at = {},
   }: {
     loads?: ScopeLoad[];
     cursor?: string;
@@ -726,6 +731,9 @@ describe("a search that stops early", () => {
     slow?: string;
     late?: boolean;
     twoPerPage?: boolean;
+    pages?: (scope: string) => number;
+    match?: (scope: string, page: number) => boolean;
+    at?: Record<string, number>;
   } = {}) => {
     vi.useFakeTimers();
     const start = Date.now();
@@ -738,15 +746,16 @@ describe("a search that stops early", () => {
       cursor?: string;
     }) => {
       const id = `${scope}#${page}`;
+      if (at[id] !== undefined) vi.setSystemTime(start + at[id]);
       if (id === stall) return new Promise(() => {});
       if (id === slow) vi.setSystemTime(start + 800);
       return {
         status: 200,
         blocks: [
-          { id, path: "$", value: "needle" },
+          { id, path: "$", value: match(scope, +page) ? "needle" : "other" },
           ...(twoPerPage ? [{ id: `${id}b`, path: "$", value: "needle" }] : []),
         ],
-        ...(page === "1" && { nextCursor: "2" }),
+        ...(+page < pages(scope) && { nextCursor: String(+page + 1) }),
       };
     }) as never);
     const client = withScopeLoads(local, loads);
@@ -857,6 +866,75 @@ describe("a search that stops early", () => {
       );
     },
   );
+
+  it("keeps its place in a scope that hit the page cap when a later scope stalls", async () => {
+    const opts = {
+      loads: [loaded(CHATS), loaded(PROFILE)],
+      pages: (scope: string) => (scope === CHATS ? 257 : 1),
+      match: (scope: string, page: number) => scope === PROFILE || page === 257,
+    };
+    const first = await run({ ...opts, stall: `${PROFILE}#1` });
+    const next = await run({ ...opts, cursor: first.nextSearchCursor });
+    expect([...first.found, ...next.found]).toEqual([
+      `${CHATS}#257`,
+      `${PROFILE}#1`,
+    ]);
+  });
+
+  it("does not give a scope twice after the page cap", async () => {
+    const opts = {
+      loads: [loaded(CHATS), loaded(PROFILE)],
+      pages: (scope: string) => (scope === CHATS ? 257 : 1),
+      match: (scope: string, page: number) => scope === PROFILE || page === 257,
+    };
+    const first = await run(opts);
+    const next = await run({ ...opts, cursor: first.nextSearchCursor });
+    expect([...first.found, ...next.found].sort()).toEqual([
+      `${CHATS}#257`,
+      `${PROFILE}#1`,
+    ]);
+  });
+
+  it("keeps the page whose read timed out late, after the time was up", async () => {
+    const opts = { loads: [loaded(CHATS), loaded(PROFILE)] };
+    // 251 ms are left when the second page's read starts, and starting it
+    // takes 6 ms more: its 250 ms timer fires after the search's deadline.
+    const first = await run({
+      ...opts,
+      at: { [`${CHATS}#1`]: 749, [`${CHATS}#2`]: 755 },
+      stall: `${CHATS}#2`,
+    });
+    const next = await run({ ...opts, cursor: first.nextSearchCursor });
+    expect([...first.found, ...next.found]).toEqual([
+      `${CHATS}#1`,
+      `${CHATS}#2`,
+      `${PROFILE}#1`,
+      `${PROFILE}#2`,
+    ]);
+  });
+
+  it("advises trying again only for the source where that can help", async () => {
+    const body = await run({
+      loads: [
+        loaded(CHATS),
+        failedLoad(MESSAGES, "key_mismatch"),
+        loaded(PROFILE),
+        failedLoad("spotify.tracks", "storage_unavailable"),
+      ],
+    });
+    expect(body.notice).toContain("Only a part of ChatGPT could be searched.");
+    expect(body.notice).toContain(
+      "Only a part of Spotify could be searched. Try again shortly.",
+    );
+    expect(body.notice).not.toContain("ChatGPT and Spotify");
+  });
+
+  it("does not advise trying again for a missing object", async () => {
+    const body = await run({
+      loads: [loaded(CHATS), failedLoad(MESSAGES, "object_missing")],
+    });
+    expect(JSON.stringify(body)).not.toContain("Try again");
+  });
 
   it("names each PDPP source apart", async () => {
     const body = await run({

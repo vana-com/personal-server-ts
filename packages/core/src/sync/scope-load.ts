@@ -126,9 +126,13 @@ export function scopeLoadMessage(
   const name = scopeSourceName(load.scope);
   const data = name === null ? "data" : `${name} data`;
   switch (load.reason) {
+    case "object_missing":
+      // Missing for good, unless a rewrite of the source is still settling.
+      if (!load.retryable)
+        return "Part of this source is missing from Vana's storage.";
+      return "Vana can't reach your data right now. Try again shortly.";
     case "gateway_unavailable":
     case "storage_unavailable":
-    case "object_missing":
       return "Vana can't reach your data right now. Try again shortly.";
     case "unreadable":
     case "key_mismatch":
