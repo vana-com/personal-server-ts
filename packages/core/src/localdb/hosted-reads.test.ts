@@ -1,7 +1,3 @@
-import {
-  controlScope,
-  logScope,
-} from "@opendatalabs/personal-server-ts-stream-sync";
 import { describe, expect, it, vi } from "vitest";
 import {
   LEGACY_SCOPE_BINDINGS,
@@ -45,6 +41,7 @@ function reads(
     state?: HostedSourceState;
     /** States that differ from `state`, by connector. */
     states?: Record<string, HostedSourceState>;
+    /** What the reader finds for a grant to everything. */
     owned?: string[];
     /** Every scope the ready sources hold. */
     held?: string[];
@@ -70,7 +67,8 @@ function reads(
         close: closed,
         forGrant(grant: HostedGrant) {
           grants.push(grant);
-          const statuses = grant.connectors.map(
+          const { connectors } = grant;
+          const statuses = (connectors === "all" ? owned : connectors).map(
             (connector) =>
               ({
                 connector,
@@ -102,12 +100,6 @@ function reads(
   const warn = vi.fn();
   const made = createHostedStreamReads({
     open,
-    registry: {
-      listOwnerRows: async () =>
-        owned.map(
-          (connector) => ({ scope: controlScope(connector, "") }) as never,
-        ),
-    },
     streamScopeDeclarations: sourceStreams,
     aliasScopes: () => LEGACY_SCOPE_BINDINGS.keys(),
     aliasTargets: legacyAliasScopes,
@@ -125,7 +117,8 @@ function reads(
     report: (position: HostedSourcePosition) => report(position),
     connectors: async (scopes: string[] | null) => {
       await made.forGrant(scopes).list(list);
-      return [...grants.at(-1)!.connectors].sort();
+      const { connectors: asked } = grants.at(-1)!;
+      return asked === "all" ? asked : [...asked].sort();
     },
     sources: async (scopes: string[]) =>
       (await made.forGrant(scopes).list(list)).sources,
@@ -153,27 +146,9 @@ describe("the sources a grant names", () => {
   });
 
   it.each([[null], [["*"]], [["pdpp.*"]]])(
-    "are all the owner has for %j",
-    async (scopes) =>
-      expect(
-        await reads({ owned: ["github", "chatgpt"] }).connectors(scopes),
-      ).toEqual(["chatgpt", "github"]),
+    "are left to the reader's own listing for %j",
+    async (scopes) => expect(await reads().connectors(scopes)).toBe("all"),
   );
-
-  it("include one whose control row is gone, if it has streams or was read", async () => {
-    const r = reads({
-      registry: {
-        listOwnerRows: async () =>
-          [controlScope("github", ""), logScope("chatgpt", "")].map(
-            (scope) => ({ scope }) as never,
-          ),
-      },
-    });
-    expect(await r.connectors(["*"])).toEqual(["chatgpt", "github"]);
-    r.report(at("spotify", 1, 1));
-    expect(await r.connectors(["*"])).toEqual(["chatgpt", "github", "spotify"]);
-    expect(await r.connectors(["pdpp.strava.*"])).not.toContain("spotify");
-  });
 });
 
 describe("what a person reads about a source", () => {
@@ -390,11 +365,11 @@ describe("the wait of one request", () => {
     await list(request);
     expect(grants[0]!.waitMs).toBeGreaterThan(24_000);
     expect(grants[0]!.waitMs).toBeLessThanOrEqual(25_000);
-    await list(request.forRequest());
-    expect(grants[1]!.waitMs).toBeLessThanOrEqual(5_000);
+    // Made again, it has what is left of the same wait.
+    const again = request.forAnswer({ afresh: true });
+    expect(again.deadlineAt).toBe(request.deadlineAt);
     const over = made.since(Date.now() - 41_000);
     await expect(list(over)).rejects.toMatchObject(late);
-    await expect(list(over.forRequest())).rejects.toMatchObject(late);
   });
 
   it("ends a read that begins late, and a wait for a turn", async () => {
@@ -412,22 +387,16 @@ describe("the wait of one request", () => {
     (await made.forRequest().takeTurn())();
   });
 
-  it("covers a reader that is slow to open, and a slow listing of sources", async () => {
+  it("covers a reader that is slow to open", async () => {
     const never = () => new Promise<never>(() => undefined);
     const start = Date.now();
-    const opening = reads({ open: never, waitMs: 40 }).made.forRequest();
-    const listing = reads({
-      registry: { listOwnerRows: never },
-      waitMs: 40,
-    }).made.forRequest();
-    for (const request of [opening, listing]) {
-      expect(await request.load(["*"])).toMatchObject([
-        { scope: "*", state: "failed", retryable: true },
-      ]);
-      await expect(
-        request.forGrant(["*"]).list({ canRead: () => true }),
-      ).rejects.toMatchObject({ details: { retryable: true } });
-    }
+    const request = reads({ open: never, waitMs: 40 }).made.forRequest();
+    expect(await request.load(["*"])).toMatchObject([
+      { scope: "*", state: "failed", retryable: true },
+    ]);
+    await expect(
+      request.forGrant(["*"]).list({ canRead: () => true }),
+    ).rejects.toMatchObject({ details: { retryable: true } });
     expect(Date.now() - start).toBeLessThan(1_000);
   });
 });

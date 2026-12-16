@@ -224,8 +224,11 @@ export interface HostedStreamReaderOptions {
 }
 
 export interface HostedGrant {
-  /** The connectors this read may see. Nothing of another one is fetched. */
-  readonly connectors: readonly string[];
+  /**
+   * The connectors this read may see. Nothing of another one is fetched. "all"
+   * is each one the listing of the read shows, and each one seen before.
+   */
+  readonly connectors: readonly string[] | "all";
   /**
    * The least each source must be at for this grant. Only the numbers are
    * compared; `knownPositions` holds every grant, and to the same history.
@@ -233,6 +236,8 @@ export interface HostedGrant {
   readonly floors?: readonly HostedSourcePosition[];
   /** Overrides the reader's `waitMs`. */
   readonly waitMs?: number;
+  /** Told, as a read ends, what each source was that its answer is made from. */
+  readonly onSources?: (sources: readonly HostedSourceStatus[]) => void;
 }
 
 type ListInput = Parameters<LocalListing["listScopes"]>[0];
@@ -264,6 +269,8 @@ export interface HostedGrantReader {
 
 export interface HostedStreamReader {
   forGrant(grant: HostedGrant): HostedGrantReader;
+  /** Has this reader seen nothing newer of these sources since? */
+  isNewest(sources: readonly HostedSourceStatus[]): boolean;
   /**
    * Ends the loads and closes the database. A host that backed the database
    * with a file deletes the file, which still holds the rows.
@@ -275,6 +282,8 @@ const DEFAULT_MAX_SOURCE_BYTES = 10_000_000;
 const DEFAULT_CONCURRENT_LOADS = 2;
 const DEFAULT_WAIT_MS = 20_000;
 const ATTEMPTS = 3;
+/** The newest of them count: each names the ones before it. */
+const MAX_LISTED_ROWS = 100;
 
 type Found = Extract<ControlRead, { found: true }>;
 type Settled = Exclude<
@@ -299,6 +308,8 @@ interface Seen {
   log: number;
   /** The furthest segment that was checked: its hash vouches for all before. */
   head?: { readonly position: number; readonly hash: string };
+  /** The hashes of rows listed beyond `head`, by position: nothing checked them. */
+  listed: Map<number, string>;
   /**
    * The Gateway showed another history. Until it shows this one again, how long
    * a log is listed says nothing about it.
@@ -578,6 +589,7 @@ export async function createHostedStreamReader(
           hash: known.logHash.toLowerCase(),
         },
       }),
+      listed: new Map(),
       at: 0,
     });
   }
@@ -657,7 +669,7 @@ export async function createHostedStreamReader(
     let known = seen.get(id);
     if (!known) {
       if (!control && !log) return;
-      seen.set(id, (known = { log: 0, at: ++clock }));
+      seen.set(id, (known = { log: 0, listed: new Map(), at: ++clock }));
     }
     if (control) {
       const hash =
@@ -670,6 +682,7 @@ export async function createHostedStreamReader(
         if (known.control) {
           known.log = 0;
           known.head = undefined;
+          known.listed.clear();
           known.forked = false;
         }
         known.control = { version: control.version, hash };
@@ -680,6 +693,9 @@ export async function createHostedStreamReader(
     } else if (known.control) return;
     if (log && log.version > known.log && !known.forked) {
       known.log = log.version;
+      known.listed.set(log.version, log.dataHash.toLowerCase());
+      if (known.listed.size > MAX_LISTED_ROWS)
+        known.listed.delete(known.listed.keys().next().value!);
       known.at = ++clock;
     }
   }
@@ -703,18 +719,20 @@ export async function createHostedStreamReader(
       return false;
     const { connector, ns } = parseScope(id)!;
     const log = found(rows, logScope(connector, ns));
+    if (!log) return known.log > 0;
+    const shown =
+      known.listed.get(log.version) ??
+      (known.head?.position === log.version ? known.head.hash : undefined);
     return (
-      (log?.version ?? 0) < known.log ||
-      (log !== undefined &&
-        log.version === known.head?.position &&
-        log.dataHash.toLowerCase() !== known.head.hash)
+      log.version < known.log ||
+      (shown !== undefined && log.dataHash.toLowerCase() !== shown)
     );
   }
 
   /**
    * Note the newest segment of a log once it is checked. `refs` are the
-   * segments from `base` on, which its hash vouches for. One that was read
-   * before must be among them, unless a snapshot now covers its position.
+   * segments from `base` on, which its hash vouches for. One that was read or
+   * listed before must be among them, unless a snapshot now covers its position.
    */
   function checked(
     source: Source,
@@ -731,8 +749,12 @@ export async function createHostedStreamReader(
     // A newer lifetime was listed meanwhile; the next read loads that.
     if (known?.control?.version !== controlVersion) return;
     const hash = log.hash?.toLowerCase();
-    if (known.head) {
-      const { position, hash: before } = known.head;
+    const { head } = known;
+    const shown = new Map(known.listed);
+    if (head) shown.set(head.position, head.hash);
+    for (const [position, before] of [...shown].sort(([x], [y]) => x - y)) {
+      // Rows listed after this log was are for the read that loads them.
+      if (position > log.position && position !== head?.position) continue;
       const now =
         position === log.position
           ? hash
@@ -741,13 +763,18 @@ export async function createHostedStreamReader(
         position > log.position ||
         (position > log.base && now?.toLowerCase() !== before)
       ) {
+        // What was listed beyond it may be of this other history.
+        for (const later of known.listed.keys())
+          if (later > position) known.listed.delete(later);
         known.log = position;
         known.forked = true;
         throw new AnotherHistory();
       }
-      known.forked = false;
-      if (position === log.position) return;
     }
+    known.forked = false;
+    for (const position of known.listed.keys())
+      if (position <= log.position) known.listed.delete(position);
+    if (head?.position === log.position) return;
     if (!hash) return;
     known.head = { position: log.position, hash };
     if (log.position > known.log) {
@@ -773,18 +800,40 @@ export async function createHostedStreamReader(
     }
   }
 
-  /** Is the copy that `status` describes still the newest this reader knows? */
-  function isNewest({ id, status }: Source): boolean {
+  /** Is this answer about a source still the newest this reader knows? */
+  function isNewestState(id: string, state: HostedSourceState): boolean {
     const known = seen.get(id);
-    if (!known || !status) return true;
-    if (status.state === "absent") return false;
-    if (status.state !== "ready" && status.state !== "deleted") return true;
-    const { controlVersion, logPosition } = status.position;
+    if (!known) return true;
+    if (state.state === "absent") return false;
+    if (state.state !== "ready" && state.state !== "deleted") return true;
+    const { controlVersion, logPosition } = state.position;
     return (
       controlVersion >= (known.control?.version ?? 0) &&
-      (status.state === "deleted" || logPosition >= known.log)
+      (state.state === "deleted" || logPosition >= known.log)
     );
   }
+  function isNewestOf(of: readonly HostedSourceStatus[]): boolean {
+    const answered = new Set(
+      of.map(({ connector, namespace }) => controlScope(connector, namespace)),
+    );
+    // An absent connector has one entry, whatever namespace shows up later.
+    const absent = new Set(
+      of.flatMap((source) =>
+        source.state === "absent" ? [source.connector] : [],
+      ),
+    );
+    return (
+      of.every((source) =>
+        isNewestState(controlScope(source.connector, source.namespace), source),
+      ) &&
+      (absent.size === 0 ||
+        [...seen.keys()].every(
+          (id) => answered.has(id) || !absent.has(parseScope(id)!.connector),
+        ))
+    );
+  }
+  const isNewest = ({ id, status }: Source): boolean =>
+    !status || isNewestState(id, status);
 
   async function list(): Promise<Listing> {
     const order = ++clock;
@@ -1561,7 +1610,7 @@ export async function createHostedStreamReader(
    */
   async function readWith<T>(
     grant: HostedGrant,
-    connectors: readonly string[],
+    connectors: readonly string[] | "all",
     ask: (view: View) => Promise<T>,
     discard: (result: T) => unknown = () => undefined,
   ): Promise<T> {
@@ -1588,10 +1637,12 @@ export async function createHostedStreamReader(
       overBudget: new Map(),
       asking: false,
     };
+    let view: View | undefined;
     reads.add(read);
     try {
       for (let attempt = 1; ; attempt++) {
         if (stop.signal.aborted) throw closedError();
+        view = undefined;
         const listed = list();
         listed.catch(() => undefined);
         const listing = await Promise.race([listed, late]).catch(
@@ -1675,13 +1726,14 @@ export async function createHostedStreamReader(
           continue;
         read.asking = true;
         for (const source of wanted) source.used = ++uses;
-        const result = await ask({
+        view = {
           sources: wanted.map((source, i) => ({
             ...sourceOf(source),
             ...settled[i]!.state,
           })),
-        });
-        if (!wanted.some(moved)) return result;
+        };
+        const result = await ask(view);
+        if (!wanted.some(moved) && isNewestOf(view.sources)) return result;
         await discard(result);
         read.asking = false;
         roomChanged();
@@ -1697,6 +1749,7 @@ export async function createHostedStreamReader(
       throw readError(error);
     } finally {
       clearTimeout(timer);
+      if (view) grant.onSources?.(view.sources);
       reads.delete(read);
       read.wanted.clear();
       dropUnwantedLoads();
@@ -1758,11 +1811,17 @@ export async function createHostedStreamReader(
 
   /** The sources of the connectors, with one entry for a connector not listed. */
   function sourcesOf(
-    connectors: readonly string[],
+    connectors: readonly string[] | "all",
     listing: Listing,
     floors: readonly HostedSourcePosition[],
   ): readonly Source[] {
-    return [...new Set(connectors)].flatMap((connector) => {
+    const named =
+      connectors === "all"
+        ? [...listing.rows.keys(), ...seen.keys()].map(
+            (id) => parseScope(id)!.connector,
+          )
+        : connectors;
+    return [...new Set(named)].flatMap((connector) => {
       const own = new Set<Source>();
       for (const [id, rows] of listing.rows) {
         const parsed = parseScope(id)!;
@@ -1787,7 +1846,9 @@ export async function createHostedStreamReader(
   }
 
   function forGrant(grant: HostedGrant): HostedGrantReader {
-    const granted = new Set(grant.connectors);
+    const { connectors: given } = grant;
+    const named = given === "all" ? undefined : new Set(given);
+    const granted = { has: (name: string) => !named || named.has(name) };
     // Every local read below goes through these, so rows another grant loaded
     // are not candidates.
     const streamScopes: StreamScopeResolver = {
@@ -1899,7 +1960,7 @@ export async function createHostedStreamReader(
     }
 
     async function list(input: ListInput) {
-      return readWith(grant, [...granted], async (view) => {
+      return readWith(grant, given, async (view) => {
         const readable = new Set(
           view.sources
             .filter(({ state }) => state === "ready")
@@ -1974,11 +2035,14 @@ export async function createHostedStreamReader(
     }
 
     return {
-      async sources(connectors) {
-        const asked = [...new Set(connectors ?? granted)];
+      async sources(named) {
+        const connectors = named ?? given;
+        const asked = connectors === "all" ? [] : [...new Set(connectors)];
         const statuses = await readWith(
           grant,
-          asked.filter((name) => granted.has(name)),
+          connectors === "all"
+            ? connectors
+            : asked.filter((name) => granted.has(name)),
           async (view) => view.sources,
         );
         return [
@@ -2060,6 +2124,7 @@ export async function createHostedStreamReader(
   let closing: Promise<void> | undefined;
   return {
     forGrant,
+    isNewest: isNewestOf,
     close() {
       closing ??= (async () => {
         stop.abort();

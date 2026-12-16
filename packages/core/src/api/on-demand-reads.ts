@@ -61,10 +61,21 @@ export interface OnDemandStreamReads {
    * The same reads for one request that reads without `load`, and that began
    * at `startedAt` (epoch milliseconds): all its waits end together.
    */
-  since(startedAt: number): OnDemandStreamReads;
+  since(startedAt: number): OnDemandRequestReads;
 }
 
 export interface OnDemandRequestReads extends OnDemandStreamReads {
   /** Epoch milliseconds. */
   readonly deadlineAt: number;
+  /**
+   * Is every source these reads answered from still at the newest position this
+   * process has seen? Ask right before the answer leaves.
+   */
+  isNewest(): boolean;
+  /**
+   * The same reads, with the same deadline, for one answer of the request. They
+   * keep what was loaded for it; `afresh`, for an answer that is made again,
+   * keeps nothing.
+   */
+  forAnswer(options?: { afresh?: boolean }): OnDemandRequestReads;
 }

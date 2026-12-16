@@ -115,7 +115,6 @@ export function createServerHostedStreamReads(options: {
   };
   return createHostedStreamReads({
     ...names,
-    registry,
     waitMs,
     logger,
     ...(settings.positions && { positions: settings.positions }),

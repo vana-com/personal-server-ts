@@ -43,6 +43,8 @@ export type ScopeLoad =
       readonly file?: IndexEntry;
       /** Set when the load already knows it, so a listing need not ask. */
       readonly collectedAt?: string;
+      /** The last import of the scope did not finish: some of it may be missing. */
+      readonly incomplete?: true;
       /**
        * Set when the scopes of one request do not fit in memory together: load
        * the scope again, by itself, right before it is read.
@@ -139,6 +141,20 @@ export function scopeLoadMessage(
     case "invalid_data":
       return `Always-on can't read your ${data}. Open Vana on your computer to use it.`;
   }
+}
+
+/** "ChatGPT" or "ChatGPT, Spotify and your data", each source once. */
+export function namedSources(scopes: readonly string[]): string {
+  const names = [
+    ...new Set(scopes.map((scope) => scopeSourceName(scope) ?? "your data")),
+  ];
+  const last = names.pop()!;
+  return names.length === 0 ? last : `${names.join(", ")} and ${last}`;
+}
+
+/** What to tell the person about scopes whose last import did not finish. */
+export function incompleteNotice(scopes: readonly string[]): string {
+  return `The last import of ${namedSources(scopes)} didn't finish, so some of it may be missing.`;
 }
 
 /** A grant may name every scope under a source (`chatgpt.*`), or all (`*`). */
