@@ -2202,6 +2202,9 @@ const searchPersonalContext: McpToolDefinition = {
                   query,
                   // One more than fits, to know whether the page has more.
                   limit: search === undefined ? wanted : skip + wanted + 1,
+                  // A page of the server's size holds many blocks that a page
+                  // of the caller's size, as on Desktop, would search apart.
+                  scoreFloor: readClient.searchPageBytes === undefined,
                 })
               : [];
           const pageHits = ranked.slice(skip, skip + wanted);
