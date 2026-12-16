@@ -115,6 +115,7 @@ node24_dir() {
 #   DATABASE_URL, ACCOUNT_DB_DRIVER                the disposable Postgres
 #   ACCOUNT_PDPP_OWNER_AUTH_HEADER_SOURCE          forward the browser's owner token (else the page refuses)
 #   NEXT_PUBLIC_ACCOUNT_E2E_OWNER_SIGNER           the test signer, off without it (and off under NODE_ENV=production)
+#   NEXT_PUBLIC_ACCOUNT_E2E_OWNER_ADDRESS          the owner address a standard injected wallet (the suite's) signs for
 #   ACCOUNT_PDPP_PERSONAL_SERVER_URL               the server the JSON consent routes use when none is named
 #   DP_RPC_URL, ACCOUNT_OWNER_REQUEST_GATEWAY_URLS the Gateway fake, which Account asks for the owner's server
 #   NEXT_TELEMETRY_DISABLED
@@ -212,6 +213,7 @@ cmd_up() {
       cd "$app_dir"
       PATH="$node_dir:$PATH" DATABASE_URL="$(db_url)" ACCOUNT_DB_DRIVER=postgres \
         ACCOUNT_PDPP_OWNER_AUTH_HEADER_SOURCE=owner-session NEXT_PUBLIC_ACCOUNT_E2E_OWNER_SIGNER=true \
+        NEXT_PUBLIC_ACCOUNT_E2E_OWNER_ADDRESS="$OWNER_ADDRESS" \
         ACCOUNT_PDPP_PERSONAL_SERVER_URL="http://127.0.0.1:$PS_PORT" \
         DP_RPC_URL="http://127.0.0.1:$GATEWAY_PORT" ACCOUNT_OWNER_REQUEST_GATEWAY_URLS="http://127.0.0.1:$GATEWAY_PORT" \
         NEXT_TELEMETRY_DISABLED=1 \
