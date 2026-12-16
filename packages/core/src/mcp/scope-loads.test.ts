@@ -491,3 +491,59 @@ describe("a search that stops inside a page", () => {
     ]);
   });
 });
+
+describe("a search that runs out of time on its only source", () => {
+  const search = MCP_TOOLS.find(
+    ({ name }) => name === "search_personal_context",
+  )!;
+  const run = async (at: "before it" | "after its first page") => {
+    const start = Date.now();
+    let late = false;
+    vi.spyOn(Date, "now").mockImplementation(() =>
+      late ? start + 120_000 : start,
+    );
+    const local = localCopy();
+    local.readScopeBlocks.mockImplementation(async () => {
+      late = true;
+      return { status: 200, blocks: [], nextCursor: "page-2" } as never;
+    });
+    const loaded = withScopeLoads(local, [{ scope: CHATS, state: "loaded" }]);
+    const readClient: McpDataReadClient = {
+      ...loaded,
+      // Searched page by page, as a hosted server does.
+      searchScopeIndex: undefined,
+      loadedForSearch(...args) {
+        if (at === "before it") late = true;
+        return loaded.loadedForSearch!(...args);
+      },
+    };
+    try {
+      const result = await search.handler(
+        { query: "needle", scopes: [CHATS] },
+        { connection: connection([CHATS]), readClient },
+      );
+      return JSON.parse((result.content[0] as { text: string }).text);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  };
+
+  it.each([
+    ["before it", "ChatGPT couldn't be loaded"],
+    ["after its first page", "Only a part of ChatGPT could be searched"],
+  ] as const)(
+    "says so in its notice, as a source that timed out does: %s",
+    async (at, notice) => {
+      const body = await run(at);
+      expect(body.results).toEqual([]);
+      expect(body.nextSearchCursor).toEqual(expect.any(String));
+      expect(body.errors).toEqual([
+        expect.objectContaining({
+          scope: CHATS,
+          error: "search_total_timeout",
+        }),
+      ]);
+      expect(body.notice).toContain(notice);
+    },
+  );
+});
