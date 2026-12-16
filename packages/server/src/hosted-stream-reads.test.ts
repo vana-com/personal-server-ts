@@ -1494,7 +1494,7 @@ describe("a switched account with reads on", () => {
     }, 20_000);
   });
 
-  it("checks the mode of an account that may still switch once per call, and never after", async () => {
+  it("checks the mode of an account that may still switch for each call, and never after", async () => {
     const a = await account();
     await a.collect("chatgpt", chats("garden plans"));
     const { receipt } = a.remote;
@@ -1512,7 +1512,8 @@ describe("a switched account with reads on", () => {
       return reads() - before;
     };
     const read = () => hosted.tool("read_scope", { scope: CHAT });
-    expect(await cost(read)).toBe(1);
+    // Once to load, and once more before an answer from old files leaves.
+    expect(await cost(read)).toBe(2);
     a.remote.receipt = receipt;
     // The call that finds the switch also reads the stream.
     expect(
@@ -2590,11 +2591,15 @@ describe("the switch itself", () => {
     ["off", undefined],
   ])("learned of during a read, with reads %s", (reads, hostedStreamReads) => {
     type Pause = "lookup" | "object" | "grant" | "second grant";
-    /** Pauses `call` where `at` says, and lets another request find the switch. */
+    /**
+     * Pauses `call` where `at` says, and lets another request find the switch
+     * unless `told` is false.
+     */
     async function switchDuring<T>(
       at: Pause,
       call: (hosted: Hosted) => Promise<T>,
       isThere = true,
+      told = true,
     ) {
       const a = await account();
       const receipt = a.remote.receipt;
@@ -2631,8 +2636,10 @@ describe("the switch itself", () => {
       await paused.promise;
       await a.collect("chatgpt", chats("garden plans"));
       a.remote.receipt = receipt;
-      const other = await hosted.get(`/v1/data/${CHAT}`);
-      expect(other.status).toBe(reads === "on" ? 200 : 503);
+      if (told) {
+        const other = await hosted.get(`/v1/data/${CHAT}`);
+        expect(other.status).toBe(reads === "on" ? 200 : 503);
+      }
       resumed.resolve();
       return { hosted, answer: await answer };
     }
@@ -2688,6 +2695,36 @@ describe("the switch itself", () => {
         await expectStreamsNext(hosted);
       },
     );
+
+    it.each([
+      ["read_scope", { scope: OLD }],
+      ["search_personal_context", { query: "secret", scopes: [OLD] }],
+    ] as const)(
+      "gives nothing old from %s when nothing else learns of the switch",
+      async (name, args) => {
+        const { hosted, answer } = await switchDuring(
+          "object",
+          (server) => server.tool(name, args),
+          true,
+          false,
+        );
+        expect(answer.isError).toBe(true);
+        expect(JSON.stringify(answer.body)).not.toContain("old-secret");
+        await expectStreamsNext(hosted);
+      },
+    );
+
+    it("gives nothing old over HTTP when nothing else learns of the switch", async () => {
+      const { hosted, answer } = await switchDuring(
+        "object",
+        (server) => server.get(`/v1/data/${OLD}`, "grantee"),
+        true,
+        false,
+      );
+      expect(answer.status).toBe(503);
+      expect(await answer.text()).not.toContain("old-secret");
+      await expectStreamsNext(hosted);
+    });
 
     it("does not say there is no data when the old files had none", async () => {
       const { answer } = await switchDuring(
