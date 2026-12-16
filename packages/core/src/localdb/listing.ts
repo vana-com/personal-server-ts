@@ -6,7 +6,7 @@ import {
 } from "../stream-sync-read/routing.js";
 import type { StreamScopeResolver } from "../stream-sync-read/scope-resolution.js";
 import type { StreamSyncFiles } from "../stream-sync/ports.js";
-import type { LocalSyncDeps } from "./deps.js";
+import type { LocalReadDeps } from "./deps.js";
 import { readerOf } from "./driver.js";
 import { WINDOW_CLOSED_REASON } from "./import-ledger.js";
 import { SEEN_O } from "./merge.js";
@@ -140,7 +140,7 @@ const AUDIT_ATTEMPTS = 4;
 type Count = { records: number; stampedAt: number | null };
 
 export function createLocalListing(
-  deps: LocalSyncDeps & {
+  deps: LocalReadDeps & {
     readonly aliasScopes?: AliasScopes;
     readonly aliasTargets?: AliasTargets;
     readonly streamScopes?: () => StreamScopeResolver;

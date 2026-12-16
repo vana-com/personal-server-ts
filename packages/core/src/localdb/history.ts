@@ -11,7 +11,7 @@ import {
 } from "@opendatalabs/personal-server-ts-stream-sync";
 import type { StreamScopeResolver } from "../stream-sync-read/scope-resolution.js";
 import { ProtocolError } from "../errors/catalog.js";
-import type { LocalSyncDeps } from "./deps.js";
+import type { LocalReadDeps } from "./deps.js";
 import { readerOf } from "./driver.js";
 import {
   chooseCandidate,
@@ -125,7 +125,7 @@ const trackedSince = (counts: Counts): string | null =>
   counts.first === null ? null : new Date(counts.first).toISOString();
 
 export function createLocalHistory(
-  deps: LocalSyncDeps,
+  deps: LocalReadDeps,
   options: {
     /** Registry freshness is not persisted by the current local database schema. */
     readonly behind?: (connectionId: string) => boolean;

@@ -22,7 +22,7 @@ import {
   RegistryUnavailableError,
 } from "../stream-sync/ports.js";
 import { applyConnection } from "./apply.js";
-import type { ConnectionRow, LocalSyncDeps } from "./deps.js";
+import type { ConnectionRow, LocalReadDeps, LocalSyncDeps } from "./deps.js";
 import { installControl } from "./lifetime.js";
 import { purgeConnection } from "./purge.js";
 import {
@@ -46,7 +46,7 @@ const HAS_STREAMS = `EXISTS (SELECT 1 FROM stream_state s WHERE s.connection_id 
 
 type SqlConnection = ConnectionRow & Record<string, string | number>;
 
-async function cachedConnection(deps: LocalSyncDeps, id: string) {
+async function cachedConnection(deps: LocalReadDeps, id: string) {
   const [row] = await deps.db.query<SqlConnection>(
     `${SELECT_CONNECTIONS} WHERE connection_id = ?`,
     [id],
@@ -54,7 +54,7 @@ async function cachedConnection(deps: LocalSyncDeps, id: string) {
   return row ?? null;
 }
 
-async function hashes(deps: LocalSyncDeps): Promise<ControlHashes> {
+async function hashes(deps: LocalReadDeps): Promise<ControlHashes> {
   const keyCheck = await deriveKeyCheck((message) =>
     deps.keys.namespaceHmac(message),
   );
@@ -62,7 +62,7 @@ async function hashes(deps: LocalSyncDeps): Promise<ControlHashes> {
 }
 
 export async function saveControl(
-  deps: LocalSyncDeps,
+  deps: LocalReadDeps,
   connector: string,
   ns: string,
   read: ControlRead,
@@ -138,7 +138,7 @@ async function partiallyApplied(deps: LocalSyncDeps, id: string) {
 }
 
 async function hasPurgeableRows(
-  deps: LocalSyncDeps,
+  deps: LocalReadDeps,
   id: string,
 ): Promise<boolean> {
   const present = await deps.db.query<{ present: number }>(
@@ -172,11 +172,22 @@ export type OwnerRows = readonly {
  * once every connection was tried.
  * Returns the connections now known. Spec: C.0.
  */
-export async function bootstrapConnections(
+export function bootstrapConnections(
   deps: LocalSyncDeps,
   /** The owner's rows, when the caller already listed them (`listOwnerRows`). */
   listed?: OwnerRows,
   /** Receives the failure of each connection whose save or purge threw. */
+  failures?: Map<string, unknown>,
+): Promise<readonly ConnectionRow[]>;
+/** A host that only reads always passes the rows it listed. */
+export function bootstrapConnections(
+  deps: LocalReadDeps,
+  listed: OwnerRows,
+  failures?: Map<string, unknown>,
+): Promise<readonly ConnectionRow[]>;
+export async function bootstrapConnections(
+  deps: LocalSyncDeps | LocalReadDeps,
+  listed?: OwnerRows,
   failures?: Map<string, unknown>,
 ): Promise<readonly ConnectionRow[]> {
   const planned = {
@@ -184,7 +195,8 @@ export async function bootstrapConnections(
     deleteEpochs: deps.deleteEpochs ?? (await captureDeleteEpochs(deps.db)),
   };
   const control = await hashes(planned);
-  const rows = listed ?? (await planned.registry.listControlRows());
+  const rows =
+    listed ?? (await (deps as LocalSyncDeps).registry.listControlRows());
   const failed = failures ?? new Map<string, unknown>();
   const admit = shareBackgroundWaitBudget(deps.admitBackgroundPhase);
   const controls = rows.flatMap(({ scope, read }) => {

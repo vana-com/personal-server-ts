@@ -20,7 +20,7 @@ import {
 } from "./registered-read.js";
 import { applyConnection } from "./apply.js";
 import { nextApplied } from "./apply-progress.js";
-import type { LocalSyncDeps } from "./deps.js";
+import type { LocalReadDeps, LocalSyncDeps } from "./deps.js";
 import { readerOf } from "./driver.js";
 import { pinAliasStreams } from "./alias-view.js";
 import { projectAlias } from "./alias-projection.js";
@@ -296,8 +296,37 @@ export type LocalResolverParts = {
     }
 );
 
+/** How a resolver brings a connection up to date, supplied by its caller. */
+export interface ResolverFreshness {
+  /** Run before a connection is selected; a rejection ends the read. */
+  readonly apply: (connectionId: string) => Promise<unknown>;
+  /** A paid read needs these streams in the accepted log; false refuses it. */
+  readonly ensureRegistered: (
+    connectionId: string,
+    streams: readonly string[],
+    signal?: AbortSignal,
+  ) => Promise<boolean>;
+}
+
+/** A device's resolver: a read applies the log, and a paid read may publish. */
 export function createLocalResolver(
   deps: LocalSyncDeps,
+  parts: LocalResolverParts,
+): LocalResolver {
+  return createResolverWith(
+    {
+      apply: (connectionId) => applyConnection(deps, connectionId),
+      ensureRegistered: (connectionId, streams, signal) =>
+        ensureRegisteredRead(deps, connectionId, streams, signal),
+    },
+    deps,
+    parts,
+  );
+}
+
+export function createResolverWith(
+  freshness: ResolverFreshness,
+  deps: LocalReadDeps,
   parts: LocalResolverParts,
 ): LocalResolver {
   const aliasQuery: RecordQuery = parts.aliasQuery ?? parts.query;
@@ -339,7 +368,7 @@ export function createLocalResolver(
     progressive: boolean,
   ): Promise<void> {
     const id = connection.connection_id;
-    const flight = applyConnection(deps, id);
+    const flight = freshness.apply(id);
     if (!progressive || target.alias) {
       await flight;
       return;
@@ -697,7 +726,7 @@ export function createLocalResolver(
           (input.connection === null || input.connection === c.ns)
         ) {
           try {
-            if (c.pending_delete) await applyConnection(deps, c.connection_id);
+            if (c.pending_delete) await freshness.apply(c.connection_id);
             else await applyFor(c, target, progressive);
           } catch (error) {
             if (!(error instanceof RegistryUnavailableBeforeWriteError))
@@ -789,8 +818,7 @@ export function createLocalResolver(
     }
     if (
       input.requireRegistered &&
-      !(await ensureRegisteredRead(
-        deps,
+      !(await freshness.ensureRegistered(
         chosen.connection.connection_id,
         chosen.streams.map((s) => s.stream),
         input.signal,
@@ -823,8 +851,7 @@ export function createLocalResolver(
     // A collector can commit between the early coverage check and build.
     // Publish outside the queue and reselect the body once in that case.
     if (decision.kind === "read_not_registered" && input.requireRegistered) {
-      const registered = await ensureRegisteredRead(
-        deps,
+      const registered = await freshness.ensureRegistered(
         chosen.connection.connection_id,
         chosen.target.streams,
         input.signal,
