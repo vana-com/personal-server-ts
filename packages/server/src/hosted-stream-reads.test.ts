@@ -2271,6 +2271,43 @@ describe("the release of an answer", () => {
     expect(reported).toEqual([]);
   });
 
+  it("gives a limited search's places to the scopes granted now", async () => {
+    const a = await account();
+    await a.collect("chatgpt", chats("garden plans"));
+    await a.collect("spotify", tracks("garden song"));
+    const grant: Grant = { scopes: [CHAT, SPOTIFY], revoked: false };
+    const hosted = await boot(grant.scopes, {
+      gatewayClient: gatewayClient(grant),
+    });
+    // The stored grant still names ChatGPT, which comes first.
+    grant.scopes = [SPOTIFY];
+    const answer = await hosted.tool("search_personal_context", {
+      query: "garden",
+      maxScopes: 1,
+    });
+    expect(answer.isError).toBe(false);
+    expect(answer.body.searchedScopes).toEqual([SPOTIFY]);
+    expect(JSON.stringify(answer.body)).not.toContain("garden plans");
+  });
+
+  it("counts a scope once when a later pattern covers it too", async () => {
+    const a = await account();
+    await a.collect("chatgpt", {
+      ...chats("garden plans"),
+      messages: [{ id: "m", content: "garden message" }],
+    });
+    await a.collect("spotify", tracks("garden song"));
+    await a.deleteSource("spotify");
+    const hosted = await boot(["*"]);
+    const { body } = await hosted.tool("search_personal_context", {
+      query: "garden",
+      scopes: [CHAT, SPOTIFY, "pdpp.chatgpt.*"],
+      maxScopes: 2,
+    });
+    expect(body.searchedScopes).toEqual([CHAT, CHAT_MESSAGES]);
+    expect(body.skippedScopes).toEqual([]);
+  });
+
   it("says that the last import of a source did not finish", async () => {
     const a = await account();
     const { intake } = a.desktop;
