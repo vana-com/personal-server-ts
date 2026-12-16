@@ -358,6 +358,19 @@ export class RegistryRefusedError extends Error {
 }
 
 /**
+ * The gateway answered 401 or 403 to a read. Apart from
+ * `RegistryRefusedError`, which says that a write was not accepted.
+ */
+export class RegistryReadRefusedError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
+
+/**
  * The gateway serves no batch contract: `POST /v1/data/batch` answered 404 or
  * 405, or the route advertises no `Batch-Policy`. Stream sync needs it: a
  * connection delete and a log publish each commit in one batch, and there is
