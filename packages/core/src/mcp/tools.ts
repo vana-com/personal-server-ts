@@ -32,6 +32,7 @@ import {
   McpScopeUnavailableError,
   partialResultsNotice,
   partlySearchedNotice,
+  slowSourcesNotice,
   sourceName,
   unansweredScope,
 } from "./scope-loads.js";
@@ -2056,6 +2057,11 @@ const searchPersonalContext: McpToolDefinition = {
     /** Where a read may go unanswered, told as a source that timed out. */
     const timedOut: string[] = [];
     /**
+     * Where a read used up the scope's share of the time, on a server that
+     * loads scopes per request: the scope is slow, not out of reach.
+     */
+    const slow: string[] = [];
+    /**
      * Every stop for want of time: the cursor goes on from the first page not
      * read, so a continued search neither skips nor repeats a match.
      */
@@ -2327,6 +2333,19 @@ const searchPersonalContext: McpToolDefinition = {
             bodyPreview:
               "The scope changed while it was searched, so some of its matches are missing. Search it again.",
           });
+        } else if (
+          err instanceof OperationTimeoutError &&
+          readClient.scopesUnder
+        ) {
+          // The scope used up its share of the time, and the next scopes
+          // still get theirs. Searched alone, it gets all of it.
+          errors.push({
+            scope,
+            error: "scope_search_timeout",
+            bodyPreview: stringifyPreview(err.message),
+          });
+          slow.push(scope);
+          if (scopeSearched) truncatedScopes.push(scope);
         } else if (unanswered) {
           unavailable.push(unanswered);
           if (scopeSearched) truncatedScopes.push(scope);
@@ -2411,6 +2430,7 @@ const searchPersonalContext: McpToolDefinition = {
       ...(incompleteScopes.size > 0
         ? [incompleteNotice([...incompleteScopes])]
         : []),
+      ...(slow.length > 0 ? [slowSourcesNotice(slow, isSearched)] : []),
     ];
     errors.push(
       ...unavailable.map((err) => ({
