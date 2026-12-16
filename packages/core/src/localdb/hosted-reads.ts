@@ -22,7 +22,6 @@ import {
   type ScopeLoad,
   type ScopeLoadFailure,
 } from "../sync/scope-load.js";
-import { unlessAborted } from "../sync/workers/download.js";
 import {
   HostedReadError,
   type HostedGrantReader,
@@ -317,17 +316,31 @@ export function createHostedStreamReads(
       true,
     );
 
-  /** Gives up at `until`. What it began goes on for other reads. */
-  async function before<T>(until: number, begin: () => Promise<T>): Promise<T> {
+  /**
+   * Gives up at `until`, or with the caller. What it began goes on for other
+   * reads.
+   */
+  async function before<T>(
+    until: number,
+    begin: () => Promise<T>,
+    caller?: AbortSignal,
+  ): Promise<T> {
+    caller?.throwIfAborted();
     if (Date.now() >= until) throw tooLate();
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const late = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(tooLate()), until - Date.now());
+    let left = () => {};
+    const over = new Promise<never>((_, reject) => {
+      // A timer takes no infinite delay: it would fire at once.
+      if (until !== Infinity)
+        timer = setTimeout(() => reject(tooLate()), until - Date.now());
+      left = () => reject(caller!.reason);
+      caller?.addEventListener("abort", left, { once: true });
     });
     try {
-      return await Promise.race([begin(), late]);
+      return await Promise.race([begin(), over]);
     } finally {
       clearTimeout(timer);
+      caller?.removeEventListener("abort", left);
     }
   }
 
@@ -451,9 +464,9 @@ export function createHostedStreamReads(
     if (entries.length === 0) return [];
     let listed: Awaited<ReturnType<typeof listInTurn>>;
     try {
-      signal?.throwIfAborted();
-      const listing = listInTurn(entries, until, made, signal);
-      listed = await (signal ? unlessAborted(listing, signal) : listing);
+      const list = () => listInTurn(entries, until, made, signal);
+      // The reader ends its own wait at `until`, and says why for each source.
+      listed = await (signal ? before(Infinity, list, signal) : list());
     } catch (error) {
       // The caller left: that says nothing about the sources.
       if (signal?.aborted)
