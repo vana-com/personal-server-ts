@@ -37,7 +37,10 @@ import type { AliasScopes, AliasTargets } from "./resolve.js";
  * Keeps the newest position seen of each source outside the server, so a new
  * server refuses a Gateway that shows less. A failed `load` refuses reads; a
  * failed `save` is logged. There is no store yet: the default keeps nothing,
- * and then only a rollback within one server's life is noticed.
+ * and then only a rollback within one server's life is noticed. The planned
+ * store, which lands with the shared state work: the attested front door keeps
+ * each owner's highest released positions in the shared encrypted state
+ * database, and hands them to each new sandbox with the key.
  */
 export interface HostedPositionStore {
   load(): Promise<readonly HostedSourcePosition[]>;
