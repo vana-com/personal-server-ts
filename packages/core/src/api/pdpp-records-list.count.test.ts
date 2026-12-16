@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { createRecordQuery, type RecordQuery } from "../localdb/index.js";
 import type { PdppTokenContext } from "../ports/pdpp-auth.js";
 import type { StreamDeclarationRegistry } from "../storage/pdpp-records/stream-declaration.js";
+import { PdppError } from "../errors/pdpp-catalog.js";
+import { createCursorSeal } from "./pdpp-cursor-seal.js";
 import {
   listPdppRecords,
   type PdppRecordListPorts,
@@ -168,5 +170,71 @@ describe("local record list count", () => {
     expect(page.meta?.warnings).toEqual([
       expect.objectContaining({ code: "count_downgraded", param: "count" }),
     ]);
+  });
+});
+
+describe("owner sync token after a whole-store restore (RS-20b)", () => {
+  // One seal for mint and replay, as a persisted key survives the restore:
+  // the kit copies/restores the whole data directory, sidecar included.
+  const seal = createCursorSeal(new Uint8Array(32).fill(7));
+  let historyCalls = 0;
+  const history = async (
+    _stream: string,
+    options: { changesSince?: string },
+  ) => {
+    historyCalls++;
+    if (options.changesSince === undefined)
+      return { data: [], hasMore: false, nextChangesSince: "inner-horizon" };
+    // The inner signature refuses a horizon/target set the restored store
+    // never held (localdb/query.ts) with 410, once the seal lets it through.
+    throw new PdppError("cursor_expired", "changes_since cursor has expired");
+  };
+  const rsPorts = (instances: string[]): PdppRecordListPorts => ({
+    accountMode: { read: () => "switched" },
+    recordQuery: {} as RecordQuery,
+    recordHistory: history as never,
+    declarations,
+    ownerInstances: () => instances,
+    cursorSeal: seal,
+  });
+  const sync = (p: PdppRecordListPorts, query: string, context = owner) =>
+    listPdppRecords(p, {
+      url: `https://ps.test/v1/streams/posts/records?${query}`,
+      stream: "posts",
+      context,
+    });
+  async function minted(): Promise<string> {
+    const { body } = await sync(rsPorts(["a", "b"]), "changes_since=beginning");
+    const token = body.next_changes_since;
+    if (typeof token !== "string") throw new Error("no sync token minted");
+    return token;
+  }
+
+  it("gives 410, not 400, when the instance set differs after restore", async () => {
+    const token = await minted();
+    await expect(
+      sync(rsPorts(["a"]), `changes_since=${encodeURIComponent(token)}`),
+    ).rejects.toMatchObject({ code: "cursor_expired", status: 410 });
+  });
+
+  it("still gives 400 for a forged token", async () => {
+    const token = await minted();
+    const forged = token.slice(0, -2) + (token.endsWith("AA") ? "BB" : "AA");
+    const before = historyCalls;
+    await expect(
+      sync(rsPorts(["a"]), `changes_since=${encodeURIComponent(forged)}`),
+    ).rejects.toMatchObject({ code: "invalid_cursor", status: 400 });
+    expect(historyCalls).toBe(before);
+  });
+
+  it("still gives 400 under a different subject or query", async () => {
+    const token = await minted();
+    const q = `changes_since=${encodeURIComponent(token)}`;
+    await expect(
+      sync(rsPorts(["a"]), q, { ...owner, subjectId: "someone-else" }),
+    ).rejects.toMatchObject({ code: "invalid_cursor", status: 400 });
+    await expect(
+      sync(rsPorts(["a", "b"]), `${q}&order=asc`),
+    ).rejects.toMatchObject({ code: "invalid_cursor", status: 400 });
   });
 });

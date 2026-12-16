@@ -586,7 +586,7 @@ export async function listPdppRecords(
   }
 
   // spec-core §8 "List records": a page cursor is bound to the grant (owner:
-  // subject and effective scope), stream, `fields`, `order`, every filter,
+  // subject and source), stream, `fields`, `order`, every filter,
   // any `changes_since` token and the `PDPP-Version` contract; a sync token
   // to the same context minus its input token. Mismatch → `invalid_cursor`
   // (§9 RS item 21). Tokens are sealed so they reveal no position.
@@ -594,12 +594,14 @@ export async function listPdppRecords(
   const binding = [
     PDPP_VERSION,
     owner
-      ? [
-          "owner",
-          context.subjectId ?? null,
-          context.sourceId ?? null,
-          [...new Set(instanceIds)].sort(),
-        ]
+      ? // The owner's current instance set is deliberately not bound: it is
+        // volatile across a whole-store restore (an instance added after the
+        // copy is gone after it), and binding it made a pre-restore sync
+        // token fail here with 400 `invalid_cursor` instead of reaching the
+        // inner signature, which binds targets/generations and refuses a
+        // horizon the restored store never held with 410 `cursor_expired`
+        // (RS-20b). Subject and source still bind the token to its owner.
+        ["owner", context.subjectId ?? null, context.sourceId ?? null]
       : ["grant", context.grant?.grant_id ?? null],
     stream,
     // For a `view`, the binding includes the resolved field set (§8).
