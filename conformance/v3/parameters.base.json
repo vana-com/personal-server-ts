@@ -6,9 +6,9 @@
     "id": "personal-server",
     "pins": {
       "suite": "63f5ffd5aa666591fb3759c172999930b8c6d79d",
-      "product": "6489446a5d156890790b222ac0134854b735e255",
+      "product": "05d57c8d6238e2ac7442d62b0a3da6037ab0f79e",
       "components": {
-        "account": "204993ae92fc1aa903f86bf53d2b9428a0bdb5ef"
+        "account": "d6fad556e5dc695048dd17226dada0f7b1083a5b"
       }
     }
   },
