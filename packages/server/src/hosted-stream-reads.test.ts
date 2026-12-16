@@ -1448,7 +1448,7 @@ describe("a switched account with reads on", () => {
           const { isError, body } = await read;
           expect(isError).toBe(true);
           expect(body).toMatchObject({
-            message: CANNOT_REACH,
+            message: expect.stringContaining("could not confirm your access"),
             retryable: true,
           });
         }

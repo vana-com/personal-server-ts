@@ -125,6 +125,12 @@ describe("worker peer execution", () => {
     expect(env).not.toHaveProperty("VANA_MASTER_KEY_SIGNATURE");
   });
 
+  it("starts a sandbox that loads nothing before the request it is for", async () => {
+    const f = await setup();
+    await f.backend.execute(f.request, new AbortController().signal);
+    expect(f.runtime.start.mock.calls[0]?.[0].env.PS_HYDRATE_SCOPES).toBe("");
+  });
+
   it("cold-wakes from the authenticated envelope endpoint and reuses the same local generation", async () => {
     const f = await setup();
     const signal = new AbortController().signal;

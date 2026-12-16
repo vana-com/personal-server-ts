@@ -1262,7 +1262,8 @@ export function createApp(deps: AppDeps): Hono {
             ),
           );
           return {
-            dataVersion: Math.max(...files.map((file) => file.version)),
+            // A pin on a pattern holds only if every scope under it meets it.
+            dataVersion: Math.min(...files.map((file) => file.version)),
             ready: ready.every(Boolean),
           };
         },

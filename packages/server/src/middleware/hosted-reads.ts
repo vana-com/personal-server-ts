@@ -4,16 +4,13 @@ import {
   type OwnedAccountStorageMode,
 } from "@opendatalabs/personal-server-ts-core/api";
 import { parseDataScopeContract } from "@opendatalabs/personal-server-ts-core/contracts";
-import {
-  GRANT_LIVENESS_TIMEOUT_MS,
-  withTimeout,
-} from "@opendatalabs/personal-server-ts-core/mcp";
 import { ProtocolError } from "@opendatalabs/personal-server-ts-core/errors";
 import {
   assertReadsFiles,
   failedLoad,
   type ScopeLoad,
 } from "@opendatalabs/personal-server-ts-core/sync";
+import { accessNotConfirmed, lookUpAccess } from "../access-lookups.js";
 import type { createServerApiAuth } from "../api-auth.js";
 
 export interface HostedReadsDeps {
@@ -111,7 +108,7 @@ export function hostedReads(deps: HostedReadsDeps): MiddlewareHandler {
     load: (access: A) => Promise<ScopeLoad[]>,
     isSame: (before: A, now: A) => boolean,
   ): Promise<Response> {
-    let access = await authorize();
+    let access = await lookUpAccess(authorize);
     let loads: ScopeLoad[] | undefined;
     for (let attempt = 1; ; attempt += 1) {
       let readsFiles = false;
@@ -126,16 +123,7 @@ export function hostedReads(deps: HostedReadsDeps): MiddlewareHandler {
       }
       const record = answer?.takeRecords();
       try {
-        const now = await withTimeout(
-          authorize(),
-          GRANT_LIVENESS_TIMEOUT_MS,
-          "grant check",
-        ).catch((refusal: unknown) => {
-          // Anything else failed to look: it says nothing about the access.
-          throw refusal instanceof ProtocolError
-            ? refusal
-            : accessNotConfirmed(refusal);
-        });
+        const now = await lookUpAccess(authorize);
         const isNewest = () => answer?.isNewest() ?? true;
         if (readsFiles) assertReadsFiles(accountStorageMode);
         if (isSame(access, now) && isNewest()) {
@@ -240,18 +228,6 @@ function changedMeanwhile(): ProtocolError {
     "The data changed while it was read. Try again.",
     { retryable: true },
   );
-}
-
-/** The caller's access changed, or could not be looked up in time. */
-function accessNotConfirmed(cause?: unknown): ProtocolError {
-  const error = new ProtocolError(
-    503,
-    "ACCESS_NOT_CONFIRMED",
-    "This server could not confirm your access to this data. Try again.",
-    { retryable: true },
-  );
-  error.cause = cause;
-  return error;
 }
 
 function sameScopes(

@@ -455,8 +455,8 @@ describe("what a load says about each scope", () => {
     expect(
       await made.load(["pdpp.chatgpt.*", "pdpp.chatgpt.messages"]),
     ).toEqual([
-      loaded("pdpp.chatgpt.messages"),
       loaded("pdpp.chatgpt.memories"),
+      loaded("pdpp.chatgpt.messages"),
     ]);
   });
 
@@ -497,7 +497,7 @@ describe("what a load says about each scope", () => {
   });
 
   it("answers for no more scopes than asked, and takes none for what has no data", async () => {
-    const { made } = reads({
+    const { made, grants } = reads({
       state: ready,
       states: { anthropic: { state: "loading" }, spotify: deleted },
       owned: ["chatgpt", "anthropic", "spotify"],
@@ -510,19 +510,26 @@ describe("what a load says about each scope", () => {
       retryable: false,
     });
     expect(await made.load(["*"], { limit: 1 })).toEqual([
-      over("pdpp.chatgpt.messages"),
       loaded("pdpp.chatgpt.memories"),
+      over("pdpp.chatgpt.messages"),
       expect.objectContaining({ scope: "pdpp.claude.*", reason: "loading" }),
     ]);
-    // A scope asked for by name comes first, also when it has no data.
+    // It loads the next one asked for instead, and no more than that.
+    grants.length = 0;
     expect(
-      await made.load(["pdpp.spotify.saved_tracks", "pdpp.chatgpt.*"], {
-        limit: 1,
-      }),
+      await made.load(
+        ["pdpp.spotify.saved_tracks", "pdpp.chatgpt.*", "pdpp.github.*"],
+        { limit: 1 },
+      ),
     ).toEqual([
       { scope: "pdpp.spotify.saved_tracks", state: "deleted" },
+      loaded("pdpp.chatgpt.memories"),
       over("pdpp.chatgpt.messages"),
-      over("pdpp.chatgpt.memories"),
+      over("pdpp.github.*"),
+    ]);
+    expect(grants.map(({ connectors }) => connectors)).toEqual([
+      ["spotify"],
+      ["chatgpt"],
     ]);
   });
 

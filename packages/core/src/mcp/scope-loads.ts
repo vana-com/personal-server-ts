@@ -10,6 +10,7 @@ import {
   scopeLoadMessage,
   scopePatternCovers,
   scopeSourceName,
+  takePlaces,
   type ScopeLoad,
 } from "../sync/scope-load.js";
 import { McpDataReadError, type McpDataReadClient } from "./read-client.js";
@@ -40,20 +41,35 @@ function unavailableError(
   );
 }
 
+/** A scope whose read got no answer, such as one that ran out of time. */
+export const unansweredScope = (scope: string): McpScopeUnavailableError =>
+  unavailableError(scope, failedLoad(scope, "gateway_unavailable"));
+
+const namesOf = (scopes: readonly string[]) => [
+  ...new Set(scopes.map((scope) => scopeSourceName(scope) ?? "Your data")),
+];
+
+function sourceNames(scopes: readonly string[]): string {
+  const names = namesOf(scopes);
+  const last = names.pop()!;
+  return names.length === 0 ? last : `${names.join(", ")} and ${last}`;
+}
+
 /** "ChatGPT couldn't be loaded, so these results don't include it." */
 export function partialResultsNotice(scopes: readonly string[]): string {
-  const names = [
-    ...new Set(scopes.map((scope) => scopeSourceName(scope) ?? "Your data")),
-  ];
-  const last = names.pop()!;
-  return names.length === 0
-    ? `${last} couldn't be loaded, so these results don't include it.`
-    : `${names.join(", ")} and ${last} couldn't be loaded, so these results don't include them.`;
+  const them = namesOf(scopes).length === 1 ? "it" : "them";
+  return `${sourceNames(scopes)} couldn't be loaded, so these results don't include ${them}.`;
+}
+
+/** For scopes whose first pages were searched before a later one failed. */
+export function partlySearchedNotice(scopes: readonly string[]): string {
+  return `Only a part of ${sourceNames(scopes)} could be searched. Try again shortly.`;
 }
 
 /**
- * A source can stop being readable after its load. The refusal of that read
- * says whether to try again, and is told as any other unavailable scope.
+ * A read can be refused after its scope was loaded, for one because the grant
+ * could not be checked. A refusal that says whether to try again is told as
+ * any other unavailable scope.
  */
 async function toldAsUnavailable<T>(
   scope: string,
@@ -150,6 +166,30 @@ export function withScopeLoads(
             load.state !== "absent" && scopePatternCovers(pattern, load.scope),
         )
         .map((load) => load.scope),
+    loadedForSearch(asked, maxScopes) {
+      const taken = takePlaces(asked, loads, maxScopes);
+      const named = new Set(taken.map(({ scope }) => scope));
+      const scopes: string[] = [];
+      const skipped: string[] = [];
+      const missing: McpScopeUnavailableError[] = [];
+      for (const load of taken)
+        if (load.state === "failed" && load.reason === "over_limit")
+          skipped.push(load.scope);
+        else if (load.state === "failed" || load.state === "deleted")
+          missing.push(unavailableError(load.scope, load));
+        // A scope without data answers so itself when it is read by name.
+        else if (load.state === "loaded" || !isScopePattern(load.scope))
+          scopes.push(load.scope);
+      // Covered by the failed load of a wider pattern, or by no load at all.
+      for (const scope of asked) {
+        const load = named.has(scope) ? undefined : find(scope);
+        const isAnswered =
+          isScopePattern(scope) &&
+          taken.some((other) => scopePatternCovers(scope, other.scope));
+        if (load && !isAnswered) missing.push(unavailableError(scope, load));
+      }
+      return { scopes, skipped, unavailable: missing };
+    },
     async listScopes(params = {}) {
       const prefix = params.scopePrefix ?? "";
       const listing = unavailable.find(
@@ -164,19 +204,8 @@ export function withScopeLoads(
       // The loads already say which scopes there are, each failed one too. To
       // ask the reader again could wait for a source all over.
       const rows = new Map<string, ListedRow>();
-      const under = loads.filter(({ scope }) => scope.startsWith(prefix));
-      // Named beside the rows: there is nothing in them for a search to read,
-      // so they must not use up one of its places.
-      const unreadable = under.filter(
-        (load): load is UnavailableLoad =>
-          load.state === "deleted" ||
-          (load.state === "failed" && isScopePattern(load.scope)),
-      );
-      for (const load of under)
-        if (
-          load.state !== "absent" &&
-          !unreadable.some((other) => other === load)
-        )
+      for (const load of loads)
+        if (load.state !== "absent" && load.scope.startsWith(prefix))
           rows.set(load.scope, {
             scope: load.scope,
             latestCollectedAt:
@@ -200,9 +229,6 @@ export function withScopeLoads(
         scopes: [...rows.values()]
           .sort((x, y) => compareNames(x.scope, y.scope))
           .slice(offset, offset + limit),
-        unavailable: unreadable.map((load) =>
-          unavailableError(load.scope, load),
-        ),
         total: rows.size,
         limit,
         offset,

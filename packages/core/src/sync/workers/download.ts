@@ -47,6 +47,7 @@ import { downloadRetryKey, type DownloadRetryMemory } from "../retry-memory.js";
 import {
   failedLoad,
   isScopePattern,
+  loadPlaces,
   scopePatternCovers,
   type ScopeLoad,
   type ScopeLoadFailure,
@@ -181,8 +182,8 @@ export interface DownloadScopesOptions extends Pick<
   /** Called as each scope's outcome is known. */
   onLoad?: (load: ScopeLoad) => void;
   /**
-   * Download at most this many scopes, in the order they were asked for and by
-   * name within a pattern. The others are `failed` with `over_limit`.
+   * Load at most this many scopes, chosen by `takePlaces`. The others are
+   * `failed` with `over_limit`.
    */
   limit?: number;
   /**
@@ -230,46 +231,35 @@ export async function downloadScopes(
     return [];
   }
   const { current, limit = Infinity } = options;
-  const found = await lookUpScopes(deps, scopes, current?.signal);
-  const named = new Set(scopes);
-  // A pattern that covers nothing, or only a deleted copy, uses up no place.
-  const usesPlace = (lookup: ScopeLookup) =>
-    "load" in lookup
-      ? !isScopePattern(lookup.load.scope)
-      : named.has(lookup.scope) ||
-        (lookup.dataPoint !== null &&
-          deletionTimestamp(lookup.dataPoint) === null);
-  const chosen = new Set(found.filter(usesPlace).slice(0, limit));
-  const loads: ScopeLoad[] = [];
-  let next = 0;
-  const loadRest = async () => {
-    while (next < found.length) {
-      const index = next++;
-      const lookup = found[index]!;
-      if (usesPlace(lookup) && !chosen.has(lookup)) {
-        const { scope } = "load" in lookup ? lookup.load : lookup;
-        loads[index] = failedLoad(scope, "over_limit");
-        continue;
-      }
-      const load =
-        "load" in lookup
-          ? lookup.load
-          : current
-            ? await loadCurrentVersion(deps, lookup, options, current)
-            : await loadDataPoint(
-                deps,
-                lookup.scope,
-                lookup.dataPoint,
-                options,
-              );
-      loads[index] = load;
-      options.onLoad?.(load);
-    }
-  };
-  await Promise.all(
-    Array.from({ length: current ? CURRENT_LOADS_AT_ONCE : 1 }, loadRest),
+  const found = new Map(
+    (await lookUpScopes(deps, scopes, current?.signal)).map((lookup) => [
+      "load" in lookup ? lookup.load.scope : lookup.scope,
+      lookup,
+    ]),
   );
-  return loads;
+  const loadOne = async (scope: string): Promise<ScopeLoad> => {
+    const lookup = found.get(scope)!;
+    if ("load" in lookup) return lookup.load;
+    return current
+      ? loadCurrentVersion(deps, lookup, options, current)
+      : loadDataPoint(deps, scope, lookup.dataPoint, options);
+  };
+  return loadPlaces([...found.keys()], limit, async (some) => {
+    const loads: ScopeLoad[] = [];
+    let next = 0;
+    const loadRest = async () => {
+      while (next < some.length) {
+        const index = next++;
+        const load = await loadOne(some[index]!);
+        loads[index] = load;
+        options.onLoad?.(load);
+      }
+    };
+    await Promise.all(
+      Array.from({ length: current ? CURRENT_LOADS_AT_ONCE : 1 }, loadRest),
+    );
+    return loads;
+  });
 }
 
 /** `loadDataPoint`, for the registry's current version and no other. */

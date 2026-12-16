@@ -24,6 +24,7 @@ import type {
   DataBlockManifest,
   ReadScopeBlocksResponse,
 } from "../storage/blocks/types.js";
+import type { McpScopeUnavailableError } from "./scope-loads.js";
 import type { SearchHit } from "./search/index.js";
 import { decodeDataBlockCursor } from "../storage/blocks/index.js";
 import { buildDataBlocksAsync } from "../storage/blocks/build.js";
@@ -357,6 +358,21 @@ export interface McpDataReadClient {
   scopesUnder?(pattern: string): string[];
 
   /**
+   * On the same server: what a search of at most `maxScopes` scopes reads of
+   * the granted entries asked for (`takePlaces`). Their loads already chose, so
+   * a search must not choose again.
+   */
+  loadedForSearch?(
+    asked: readonly string[],
+    maxScopes: number,
+  ): {
+    readonly scopes: string[];
+    /** Left out for the limit alone. */
+    readonly skipped: string[];
+    readonly unavailable: McpScopeUnavailableError[];
+  };
+
+  /**
    * Perform `GET /v1/data?scopePrefix=…` as the connection grantee. This is
    * used only for discovery/expanding wildcard grants before a grant-gated
    * read; it does not return scope contents. The listing only shows scopes
@@ -367,7 +383,7 @@ export interface McpDataReadClient {
     limit?: number;
     offset?: number;
     grantId?: string;
-  }): Promise<McpDataListResult & { unavailable?: McpDataReadError[] }>;
+  }): Promise<McpDataListResult>;
 
   /**
    * Every scope this server holds data for, owner-wide and in process (no

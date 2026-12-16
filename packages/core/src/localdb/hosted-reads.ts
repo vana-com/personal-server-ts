@@ -13,9 +13,9 @@ import {
   type SourceStreamDeclaration,
 } from "../stream-sync-read/scope-resolution.js";
 import {
-  compareNames,
   failedLoad,
   isScopePattern,
+  loadPlaces,
   scopeLoadMessage,
   scopePatternCovers,
   scopeSourceName,
@@ -80,6 +80,7 @@ export interface HostedStreamReads extends OnDemandStreamReads {
   close(): Promise<void>;
 }
 
+type LoadOptions = NonNullable<Parameters<OnDemandStreamReads["load"]>[1]>;
 type UnavailableLoad = Extract<ScopeLoad, { state: "failed" | "deleted" }>;
 
 /** What a source's status means for a scope that reads from it. */
@@ -119,34 +120,6 @@ function unavailable(
       }
     }
   }
-}
-
-/**
- * Leave out what is beyond a search's limit, as the load of files does: each
- * scope asked for takes a place, and under a pattern each that has data or
- * failed by itself. A whole source that failed is named without one.
- */
-function withinLimit(
-  loads: ReadonlyMap<string, ScopeLoad>,
-  entries: readonly string[],
-  limit: number,
-): ScopeLoad[] {
-  const named = new Set(entries);
-  const usesPlace = (load: ScopeLoad) =>
-    !isScopePattern(load.scope) &&
-    (named.has(load.scope) ||
-      (load.state !== "absent" && load.state !== "deleted"));
-  const chosen = new Set<ScopeLoad>();
-  for (const entry of entries)
-    for (const load of [...loads.values()]
-      .filter(({ scope }) => scopePatternCovers(entry, scope))
-      .sort((x, y) => compareNames(x.scope, y.scope)))
-      if (chosen.size < limit && usesPlace(load)) chosen.add(load);
-  return [...loads.values()].map((load) =>
-    chosen.has(load) || !usesPlace(load)
-      ? load
-      : failedLoad(load.scope, "over_limit"),
-  );
 }
 
 /** Why a read failed before it could say how any one source stands. */
@@ -451,17 +424,22 @@ export function createHostedStreamReads(
     return { ...listed, fits };
   }
 
-  async function load(
+  const load = (
     scopes: readonly string[],
     until: number,
     made: MadeFrom,
-    {
-      limit = Infinity,
-      signal,
-    }: Parameters<OnDemandStreamReads["load"]>[1] = {},
+    { limit = Infinity, signal }: LoadOptions = {},
+  ): Promise<ScopeLoad[]> =>
+    loadPlaces([...new Set(scopes)], limit, (entries) =>
+      loadAll(entries, until, made, signal),
+    );
+
+  async function loadAll(
+    entries: readonly string[],
+    until: number,
+    made: MadeFrom,
+    signal?: AbortSignal,
   ): Promise<ScopeLoad[]> {
-    const entries = [...new Set(scopes)];
-    if (entries.length === 0) return [];
     let listed: Awaited<ReturnType<typeof listInTurn>>;
     try {
       const list = () => listInTurn(entries, until, made, signal);
@@ -526,7 +504,7 @@ export function createHostedStreamReads(
       if (rows.length === 0 && missing.length === 0)
         loads.set(entry, { scope: entry, state: "absent" });
     }
-    return withinLimit(loads, entries, limit);
+    return [...loads.values()];
   }
 
   function forGrant(

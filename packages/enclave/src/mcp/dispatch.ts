@@ -2,10 +2,7 @@ import {
   userPsId,
   type IdentityResponse,
 } from "@opendatalabs/vana-sdk/protocol/identity";
-import {
-  requestedDataScopes,
-  type McpConnectionRecord,
-} from "@opendatalabs/personal-server-ts-core/mcp";
+import type { McpConnectionRecord } from "@opendatalabs/personal-server-ts-core/mcp";
 import {
   McpOwnerAccessRevokedError,
   type McpDurableState,
@@ -89,7 +86,8 @@ export async function dispatchOwnerMcp(
           deps,
           accessToken,
           signature,
-          requestedDataScopes(connection, message).join(","),
+          // The request loads its own scopes, within its own limits.
+          "",
           () => {},
           () => {},
         ),

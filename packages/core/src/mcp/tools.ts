@@ -31,6 +31,8 @@ import { McpDataReadError } from "./read-client.js";
 import {
   McpScopeUnavailableError,
   partialResultsNotice,
+  partlySearchedNotice,
+  unansweredScope,
 } from "./scope-loads.js";
 import type { McpDataWriteClient } from "./write-client.js";
 import { McpDataWriteError } from "./write-client.js";
@@ -231,6 +233,23 @@ function scopeUnavailableResult(err: McpScopeUnavailableError): McpToolResult {
   );
 }
 
+/**
+ * On a server that loads scopes per request: a failure that says nothing about
+ * the data, so the scope must be named as missing from the answer. A refusal,
+ * or no such data, is an answer. On other servers this is always null.
+ */
+function unansweredRead(
+  readClient: McpDataReadClient,
+  scope: string,
+  err: unknown,
+): McpScopeUnavailableError | null {
+  if (err instanceof McpScopeUnavailableError) return err;
+  if (!readClient.scopesUnder) return null;
+  return err instanceof McpDataReadError && err.status < 500
+    ? null
+    : unansweredScope(scope);
+}
+
 /** A grant entry that names readable data: not a system scope, not `write:`. */
 function isReadableScopeEntry(scope: string): boolean {
   return !isSystemScope(scope) && !isWriteScopeEntry(scope);
@@ -303,21 +322,9 @@ const TOOLS_WITHOUT_DATA = new Set([
   "forget",
 ]);
 
-/** The entries a search of at most `maxScopes` scopes can reach. */
-function firstScopes(scopes: readonly string[], maxScopes: number): string[] {
-  let named = 0;
-  return scopes.filter((scope) => {
-    if (named >= maxScopes) return false;
-    // A pattern may turn out to cover nothing, so it does not count.
-    if (wildcardPrefix(scope) === null) named += 1;
-    return true;
-  });
-}
-
 /**
- * How many scopes this MCP message reads at most, for a host that loads them
- * (`requestedDataScopes`): a search stops at `maxScopes`, also within a
- * pattern. Undefined when every scope is read.
+ * How many of its `requestedDataScopes` this MCP message reads at most, for a
+ * host that loads them (`loadPlaces`). Undefined when every scope is read.
  */
 export function searchScopeLimit(message: unknown): number | undefined {
   const { method, params } = (message ?? {}) as {
@@ -336,7 +343,7 @@ export function searchScopeLimit(message: unknown): number | undefined {
 
 /**
  * What a host must load before it runs this MCP message: exactly the granted
- * scopes it will read, taken from the argument its tool reads them from. A
+ * scopes it may read, taken from the argument its tool reads them from. A
  * scope left out here is refused (see `withScopeLoads`), so a message this
  * does not know gets everything the connection may read.
  */
@@ -368,11 +375,8 @@ export function requestedDataScopes(
     const { name, arguments: args } = params ?? {};
     if (SINGLE_SCOPE_TOOLS.has(name as string)) return granted([args?.scope]);
     if (name === SEARCH_PERSONAL_CONTEXT_TOOL)
-      return firstScopes(
-        granted(
-          normalizeRequestedScopes(args?.scopes, connection).requestedScopes,
-        ),
-        searchScopeLimit(message)!,
+      return granted(
+        normalizeRequestedScopes(args?.scopes, connection).requestedScopes,
       );
     if (TOOLS_WITHOUT_DATA.has(name as string)) return [];
   }
@@ -892,7 +896,21 @@ async function resolveSearchScopes({
     scopes.add(scope);
   }
 
-  for (const requested of requestedScopes) {
+  // Non-hosted servers choose here; a hosted one did when it loaded.
+  const chosen = readClient.loadedForSearch?.(
+    requestedScopes.filter((scope) => resolveGrantForScope(connection, scope)),
+    maxScopes,
+  );
+  if (chosen) {
+    for (const scope of requestedScopes)
+      if (!resolveGrantForScope(connection, scope))
+        errors.push({ scope, error: "scope_not_granted" });
+    for (const scope of chosen.scopes) scopes.add(scope);
+    chosen.skipped.forEach(skipScope);
+    unavailable.push(...chosen.unavailable);
+  }
+
+  for (const requested of chosen ? [] : requestedScopes) {
     if (scopes.size >= maxScopes) {
       skipScope(requested);
       continue;
@@ -910,9 +928,7 @@ async function resolveSearchScopes({
       continue;
     }
 
-    // Where the call has loaded its scopes, to list them asks nobody, and a
-    // pattern with nothing to read must not keep the next one out.
-    if (!readClient.scopesChangePerCall && wildcardDiscoveries >= maxScopes) {
+    if (wildcardDiscoveries >= maxScopes) {
       skipScope(`${requested} (wildcard discovery cap reached)`);
       continue;
     }
@@ -933,16 +949,10 @@ async function resolveSearchScopes({
           addScope(summary.scope);
         }
       }
-      for (const err of listed.unavailable ?? [])
-        if (err instanceof McpScopeUnavailableError) unavailable.push(err);
       if (listed.total > listed.scopes.length) {
         skipScope(`${requested} (more than ${listed.scopes.length})`);
       }
     } catch (err) {
-      if (err instanceof McpScopeUnavailableError) {
-        unavailable.push(err);
-        continue;
-      }
       errors.push({
         scope: requested,
         error:
@@ -971,10 +981,7 @@ async function resolveSearchScopes({
     scopes: Array.from(scopes),
     skippedScopes: Array.from(new Set(skippedScopes)),
     errors,
-    // One asked for by name is read, and names itself then.
-    unavailable: [
-      ...new Map(unavailable.map((err) => [err.scope, err])).values(),
-    ].filter((err) => !scopes.has(err.scope)),
+    unavailable,
   };
 }
 
@@ -2105,6 +2112,10 @@ const searchPersonalContext: McpToolDefinition = {
       let pageCount = 0;
       let scopeTruncated = false;
       let scopeSearched = false;
+      const countAsSearched = () => {
+        if (!scopeSearched) searchedScopes.push(scope);
+        scopeSearched = true;
+      };
       try {
         while (pageCount < SEARCH_MAX_PAGES_PER_SCOPE) {
           const remainingMs = deadline - Date.now();
@@ -2116,10 +2127,8 @@ const searchPersonalContext: McpToolDefinition = {
             break;
           }
           pageCount += 1;
-          if (!scopeSearched) {
-            searchedScopes.push(scope);
-            scopeSearched = true;
-          }
+          // Where a read may go unanswered, only a page that came back counts.
+          if (!readClient.scopesUnder) countAsSearched();
           const remainingScopes = scopes.length - scopeIndex;
           const perScopeTimeoutMs = Math.min(
             Math.max(
@@ -2141,6 +2150,7 @@ const searchPersonalContext: McpToolDefinition = {
             perScopeTimeoutMs,
             `read blocks for ${scope}`,
           );
+          countAsSearched();
           if (result.incomplete) incompleteScopes.add(scope);
           if (search !== undefined) {
             const read = String(result.version ?? result.collectedAt);
@@ -2216,6 +2226,7 @@ const searchPersonalContext: McpToolDefinition = {
           truncatedScopes.push(scope);
         }
       } catch (err) {
+        const unanswered = unansweredRead(readClient, scope, err);
         const paymentChallenge =
           err instanceof McpDataReadError &&
           err.status === 402 &&
@@ -2240,9 +2251,9 @@ const searchPersonalContext: McpToolDefinition = {
             bodyPreview:
               "The scope changed while it was searched, so some of its matches are missing. Search it again.",
           });
-        } else if (err instanceof McpScopeUnavailableError) {
-          searchedScopes.splice(searchedScopes.indexOf(scope), 1);
-          unavailable.push(err);
+        } else if (unanswered) {
+          unavailable.push(unanswered);
+          if (scopeSearched) truncatedScopes.push(scope);
         } else {
           errors.push({
             scope,
@@ -2277,8 +2288,23 @@ const searchPersonalContext: McpToolDefinition = {
 
     // Nothing was searched: an empty result would read as "no data".
     if (unavailable.length > 0 && searchedScopes.length === 0) {
-      return scopeUnavailableResult(unavailable[0]!);
+      return scopeUnavailableResult(
+        unavailable.find((err) => err.retryable) ?? unavailable[0]!,
+      );
     }
+    const missing = unavailable.map((err) => err.scope);
+    const isSearched = (scope: string) => searchedScopes.includes(scope);
+    const unsearched = missing.filter((scope) => !isSearched(scope));
+    const partlySearched = missing.filter(isSearched);
+    const notices = [
+      ...(unsearched.length > 0 ? [partialResultsNotice(unsearched)] : []),
+      ...(partlySearched.length > 0
+        ? [partlySearchedNotice(partlySearched)]
+        : []),
+      ...(incompleteScopes.size > 0
+        ? [incompleteNotice([...incompleteScopes])]
+        : []),
+    ];
     errors.push(
       ...unavailable.map((err) => ({
         scope: err.scope,
@@ -2295,14 +2321,6 @@ const searchPersonalContext: McpToolDefinition = {
     // relative order at the end.
     matches.sort((a, b) => (b.score ?? -1) - (a.score ?? -1));
 
-    const notices = [
-      ...(unavailable.length > 0
-        ? [partialResultsNotice(unavailable.map((err) => err.scope))]
-        : []),
-      ...(incompleteScopes.size > 0
-        ? [incompleteNotice([...incompleteScopes])]
-        : []),
-    ];
     return textResult({
       query,
       ...(notices.length > 0 ? { notice: notices.join(" ") } : {}),

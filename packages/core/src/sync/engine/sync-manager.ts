@@ -230,7 +230,9 @@ export interface HydrateScopesOptions {
 
 /**
  * How many loaded names a server without a full copy reports. Anyone with a
- * grant may ask for names that do not exist.
+ * grant may ask for names that do not exist. The names this server was started
+ * with are always kept, above the limit too: the host chose them, and its start
+ * probe waits until all of them are reported.
  */
 const MAX_HYDRATED_SCOPES = 256;
 

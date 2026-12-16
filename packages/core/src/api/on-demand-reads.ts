@@ -41,9 +41,8 @@ export interface OnDemandStreamReads {
    * Load what some scopes or patterns read from, and say what each came to. A
    * pattern answers for each scope under it. Never rejects.
    *
-   * At most `limit` scopes get an answer, in the order they were asked for and
-   * by name within a pattern; the others are `over_limit`. Once `signal` aborts
-   * nothing more is begun.
+   * At most `limit` scopes load, chosen by `takePlaces`; the others are
+   * `over_limit`. Once `signal` aborts nothing more is begun.
    */
   load(
     scopes: readonly string[],

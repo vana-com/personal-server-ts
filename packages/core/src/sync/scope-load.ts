@@ -177,3 +177,74 @@ export function scopePatternCovers(pattern: string, scope: string): boolean {
     (pattern.endsWith(".*") && scope.startsWith(pattern.slice(0, -1)))
   );
 }
+
+/**
+ * The one rule for a search of at most `limit` scopes: it takes the first that
+ * loaded, in the order asked and by name within a pattern. What has no data to
+ * search (failed, deleted, absent, or a pattern over nothing) takes no place
+ * and keeps its own state. Loaded scopes beyond the limit are `over_limit`.
+ */
+export function takePlaces(
+  asked: readonly string[],
+  loads: readonly ScopeLoad[],
+  limit: number,
+): ScopeLoad[] {
+  const taken = new Map<string, ScopeLoad>();
+  let left = limit;
+  for (const entry of asked) {
+    const found = loads
+      .filter(
+        ({ scope }) => !taken.has(scope) && scopePatternCovers(entry, scope),
+      )
+      .sort((x, y) => (x.scope < y.scope ? -1 : 1));
+    for (const load of found) {
+      const isOver = load.state === "loaded" && left === 0;
+      taken.set(
+        load.scope,
+        isOver ? failedLoad(load.scope, "over_limit") : load,
+      );
+      if (load.state === "loaded" && !isOver) left -= 1;
+    }
+  }
+  return [...taken.values()];
+}
+
+/** How many scopes may fail beyond the limit before no more are tried. */
+const MAX_FAILED_PLACES = 20;
+
+/**
+ * Load for `takePlaces`, and no more than it needs: as many scopes as places
+ * are left, then the next ones instead of those that had nothing to search. An
+ * outage ends it: what was not tried by then is `over_limit` too.
+ */
+export async function loadPlaces(
+  asked: readonly string[],
+  limit: number,
+  loadSome: (scopes: string[]) => Promise<readonly ScopeLoad[]>,
+): Promise<ScopeLoad[]> {
+  const found: ScopeLoad[] = [];
+  let taken: ScopeLoad[] = [];
+  let next = 0;
+  let left = limit;
+  let failed = 0;
+  while (
+    next < asked.length &&
+    left > 0 &&
+    failed < limit + MAX_FAILED_PLACES
+  ) {
+    const some = asked.slice(next, next + left);
+    next += some.length;
+    found.push(...(await loadSome(some)));
+    failed = found.filter(({ state }) => state === "failed").length;
+    taken = takePlaces(asked.slice(0, next), found, limit);
+    left = limit - taken.filter(({ state }) => state === "loaded").length;
+  }
+  const known = new Set(taken.map(({ scope }) => scope));
+  return [
+    ...taken,
+    ...asked
+      .slice(next)
+      .filter((scope) => !known.has(scope))
+      .map((scope) => failedLoad(scope, "over_limit")),
+  ];
+}

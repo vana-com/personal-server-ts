@@ -126,4 +126,20 @@ describe("a fleet tool call", () => {
       );
     },
   );
+
+  it("carries every scope a limited search may turn to, and loads none", async () => {
+    const message = call("search_personal_context", {
+      query: "x",
+      maxScopes: 1,
+    });
+    const { ensure, execute } = await dispatch(message);
+    expect(ensure).toHaveBeenCalledWith(expect.anything(), []);
+    // Only a pinned version has the worker load before the read.
+    const any = { scope: expect.any(String) };
+    expect(execute).toHaveBeenCalledWith(
+      expect.objectContaining({
+        scopes: Array.from({ length: 72 }, () => any),
+      }),
+    );
+  });
 });
