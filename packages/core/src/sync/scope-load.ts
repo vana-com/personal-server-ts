@@ -87,8 +87,12 @@ export function takePlaces(
 ): ScopeLoad[] {
   const taken = new Map<string, ScopeLoad>();
   let left = limit;
+  // A scope that a name and a later pattern both loaded takes one place.
+  const once = loads.filter(
+    (load, i) => loads.findIndex(({ scope }) => scope === load.scope) === i,
+  );
   for (const entry of asked) {
-    const found = loads
+    const found = once
       .filter(
         ({ scope }) => !taken.has(scope) && scopePatternCovers(entry, scope),
       )
