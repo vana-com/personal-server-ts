@@ -9,6 +9,7 @@ import {
   assertScopeNotDeleted,
   redactEnvelopeForGrantee,
   redactJsonEnvelopeBytesForGrantee,
+  type OwnedAccountStorageMode,
 } from "@opendatalabs/personal-server-ts-core/api";
 import { readDataContract } from "@opendatalabs/personal-server-ts-core/contracts";
 import {
@@ -86,6 +87,8 @@ export interface JobWorkerDeps {
   logger: Logger;
   accessLogWriter: AccessLogWriter;
   scopeDeletions?: ScopeDeletionTracker;
+  /** A job reads legacy storage, so it runs only for an unswitched account. */
+  accountStorageMode: Pick<OwnedAccountStorageMode, "read">;
   /** Refresh one exact scope before retrying a local read selection. */
   hydrateScope?: (scope: string) => Promise<void>;
   resultMaxBytes?: number;
@@ -226,6 +229,7 @@ async function executeJobUnsafe(
   }
 
   let hydrationAttempted = false;
+  let hydrationFailed = false;
   let entry = deps.storage.findEntry({ scope: request.scope });
   if (!entry && deps.hydrateScope) {
     hydrationAttempted = true;
@@ -233,6 +237,7 @@ async function executeJobUnsafe(
       await deps.hydrateScope(request.scope);
       entry = deps.storage.findEntry({ scope: request.scope });
     } catch (error) {
+      hydrationFailed = true;
       deps.logger.warn(
         { jobId, scope: request.scope, error: errorSummary(error) },
         JOB_SCOPE_HYDRATION_FAILED_LOG,
@@ -240,6 +245,10 @@ async function executeJobUnsafe(
     }
   }
 
+  assertLegacyMode(deps);
+  if (!entry && hydrationFailed) {
+    throw new JobFailure("INTERNAL", "the scope could not be loaded", true);
+  }
   const resultMaxBytes =
     deps.resultMaxBytes ??
     readJobResultMaxBytes(process.env.JOB_RESULT_MAX_BYTES);
@@ -286,6 +295,7 @@ async function executeJobUnsafe(
     version: selected.localVersion === 0 ? null : String(selected.localVersion),
     contentType: JSON_CONTENT_TYPE,
   };
+  assertLegacyMode(deps);
   const body = await openRawReadBodyStream(
     deps.storage,
     request.scope,
@@ -392,6 +402,23 @@ async function executeJobUnsafe(
     return { resultObjectKey, resultHash, resultSize };
   } finally {
     await rm(tempDirectory, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Refuses, retryably, unless the account reads legacy files. Checked before an
+ * absent scope is reported and again before its bytes are read.
+ */
+function assertLegacyMode(deps: JobWorkerDeps): void {
+  const mode = deps.accountStorageMode.read();
+  if (mode !== "unswitched") {
+    throw new JobFailure(
+      "INTERNAL",
+      mode === "switched"
+        ? "stream data is not available from this server"
+        : "waiting for the account storage mode",
+      true,
+    );
   }
 }
 

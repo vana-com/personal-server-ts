@@ -267,6 +267,7 @@ async function createFixture(): Promise<Fixture> {
     now: () => NOW,
     logger: { info: vi.fn(), warn: vi.fn() },
     accessLogWriter,
+    accountStorageMode: { read: () => "unswitched" as const },
     resultUpload: {
       storageEndpoint: "https://storage.example",
       agentEndpoint: "http://agent:8787",
@@ -492,14 +493,26 @@ describe("executeJob", () => {
     expect(fixture.deps.hydrateScope).toHaveBeenCalledWith(SCOPE);
   });
 
-  it("keeps SCOPE_NOT_FOUND when hydration fails", async () => {
+  it.each(["unknown", "switched"] as const)(
+    "reads no local copy, present or absent, while the mode is %s",
+    async (mode) => {
+      const fixture = await createFixture();
+      fixture.deps.accountStorageMode = { read: () => mode };
+      await expectFailure(fixture, "INTERNAL", true);
+      vi.mocked(fixture.storage.findEntry).mockReturnValue(undefined);
+      await expectFailure(fixture, "INTERNAL", true);
+      expect(fixture.resultUploadFetch).not.toHaveBeenCalled();
+    },
+  );
+
+  it("asks for a retry, not SCOPE_NOT_FOUND, when hydration fails", async () => {
     const fixture = await createFixture();
     vi.mocked(fixture.storage.findEntry).mockReturnValue(undefined);
     fixture.deps.hydrateScope = vi
       .fn()
       .mockRejectedValue(new Error("gateway unavailable"));
 
-    await expectFailure(fixture, "SCOPE_NOT_FOUND");
+    await expectFailure(fixture, "INTERNAL", true);
 
     expect(fixture.deps.hydrateScope).toHaveBeenCalledOnce();
     expect(fixture.deps.logger.warn).toHaveBeenCalledWith(
