@@ -2166,8 +2166,13 @@ const searchPersonalContext: McpToolDefinition = {
 
     const elapsedMs = Date.now() - startedAt;
 
-    // Nothing was searched: an empty result would read as "no data".
-    if (unavailable.length > 0 && searchedScopes.length === 0) {
+    // Nothing was searched: an empty result would read as "no data". A search
+    // that stopped early says where to go on from instead.
+    if (
+      unavailable.length > 0 &&
+      searchedScopes.length === 0 &&
+      !nextSearchCursor
+    ) {
       return scopeUnavailableResult(
         unavailable.find((err) => err.retryable) ?? unavailable[0]!,
       );

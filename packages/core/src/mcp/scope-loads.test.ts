@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { ScopeLoad } from "../sync/scope-load.js";
+import { failedLoad, type ScopeLoad } from "../sync/scope-load.js";
 import type { McpDataReadClient } from "./read-client.js";
 import { McpScopeUnavailableError, withScopeLoads } from "./scope-loads.js";
 import { MCP_TOOLS, requestedDataScopes } from "./tools.js";
@@ -460,4 +460,37 @@ describe("a search that stops early", () => {
       `${PROFILE}#2`,
     ]);
   });
+
+  it.each(["storage_unavailable", "key_mismatch"] as const)(
+    "gives back its cursor when time ran out before it read, beside a scope that failed: %s",
+    async (reason) => {
+      const loads = [
+        loaded(CHATS),
+        failedLoad(MESSAGES, reason),
+        loaded(PROFILE),
+      ];
+      const first = await run({ loads, maxResults: 1 });
+      expect(first.found).toEqual([`${CHATS}#1`]);
+      const late = await run({
+        loads,
+        cursor: first.nextSearchCursor,
+        maxResults: 1,
+        late: true,
+      });
+      expect(late.error).toBeUndefined();
+      expect(late.nextSearchCursor).toBe(first.nextSearchCursor);
+      expect(late.errors).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            scope: CHATS,
+            error: "search_total_timeout",
+          }),
+          expect.objectContaining({
+            scope: MESSAGES,
+            error: "scope_unavailable",
+          }),
+        ]),
+      );
+    },
+  );
 });
