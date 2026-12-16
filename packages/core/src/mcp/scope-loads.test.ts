@@ -707,7 +707,8 @@ describe("a search that stops early", () => {
    * Each scope holds one matching block on each of two pages, and the search
    * has one second. The read of `stall` never answers. The read of `slow`
    * answers 200 ms before the time is up. With `late`, the time runs out
-   * while the scopes are chosen.
+   * while the scopes are chosen. With `twoPerPage`, each page holds a second
+   * matching block.
    */
   const run = async ({
     loads = SOURCES.map(loaded),
@@ -716,6 +717,7 @@ describe("a search that stops early", () => {
     stall,
     slow,
     late,
+    twoPerPage,
   }: {
     loads?: ScopeLoad[];
     cursor?: string;
@@ -723,6 +725,7 @@ describe("a search that stops early", () => {
     stall?: string;
     slow?: string;
     late?: boolean;
+    twoPerPage?: boolean;
   } = {}) => {
     vi.useFakeTimers();
     const start = Date.now();
@@ -739,7 +742,10 @@ describe("a search that stops early", () => {
       if (id === slow) vi.setSystemTime(start + 800);
       return {
         status: 200,
-        blocks: [{ id, path: "$", value: "needle" }],
+        blocks: [
+          { id, path: "$", value: "needle" },
+          ...(twoPerPage ? [{ id: `${id}b`, path: "$", value: "needle" }] : []),
+        ],
         ...(page === "1" && { nextCursor: "2" }),
       };
     }) as never);
@@ -792,6 +798,30 @@ describe("a search that stops early", () => {
       `${MESSAGES}#2`,
       `${PROFILE}#1`,
       `${PROFILE}#2`,
+    ]);
+  });
+
+  it("keeps its place inside a page whose read used up the time", async () => {
+    const loads = [loaded(CHATS)];
+    const first = await run({ loads, maxResults: 1, twoPerPage: true });
+    expect(first.found).toHaveLength(1);
+    const late = await run({
+      loads,
+      cursor: first.nextSearchCursor,
+      stall: `${CHATS}#1`,
+    });
+    expect(late.found).toEqual([]);
+    expect(late.nextSearchCursor).toBe(first.nextSearchCursor);
+    const next = await run({
+      loads,
+      cursor: late.nextSearchCursor,
+      twoPerPage: true,
+    });
+    expect([...first.found, ...next.found].sort()).toEqual([
+      `${CHATS}#1`,
+      `${CHATS}#1b`,
+      `${CHATS}#2`,
+      `${CHATS}#2b`,
     ]);
   });
 
