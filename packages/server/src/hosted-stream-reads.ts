@@ -26,7 +26,7 @@ export interface HostedStreamReadsSettings {
   readonly maxSourceBytes?: number;
   /** The most all loaded sources may take together. Default twice that. */
   readonly maxTotalBytes?: number;
-  /** How long one read waits for its sources. Default 20 s. */
+  /** How long one request waits for its sources in all. Default 20 s. */
   readonly waitMs?: number;
   /** Where the newest position of each source is kept. Default: nowhere. */
   readonly positions?: HostedPositionStore;
