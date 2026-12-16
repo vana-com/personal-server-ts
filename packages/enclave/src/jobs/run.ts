@@ -19,7 +19,10 @@ import { isNonTransientDockerSandboxError } from "../sandbox/docker-runtime.js";
 import { SandboxSyncBlockedError } from "../sandbox/probes.js";
 import type { SandboxRegistry } from "../sandbox/registry.js";
 import type { SandboxSpec } from "../sandbox/runtime.js";
-import type { SandboxContracts } from "../agent/bootstrap.js";
+import type {
+  SandboxContracts,
+  SandboxStreamReads,
+} from "../agent/bootstrap.js";
 import {
   decodeDrkSecret,
   sealedSecretVersion,
@@ -107,6 +110,7 @@ type SandboxSpecDeps = Pick<
   | "gatewayBypassSecret"
   | "sync"
   | "jobResultMaxBytes"
+  | "streamReads"
 >;
 
 export interface RunJobDeps {
@@ -128,6 +132,8 @@ export interface RunJobDeps {
   logger: JobLogger;
   workDelayMs?: number;
   jobResultMaxBytes: number;
+  /** Stream reads in the sandbox. Absent: off. */
+  streamReads?: SandboxStreamReads;
   fetch?: typeof fetch;
   now?: () => number;
   sleep?: (milliseconds: number) => Promise<void>;
@@ -147,6 +153,7 @@ export type PrewarmDeps = Pick<
   | "sync"
   | "logger"
   | "jobResultMaxBytes"
+  | "streamReads"
   | "now"
 >;
 
@@ -1011,6 +1018,11 @@ export function sandboxSpec(
       DATA_PORTABILITY_PERMISSIONS_CONTRACT:
         deps.contracts.dataPortabilityPermissions,
       ...(deps.storageApiUrl ? { STORAGE_API_URL: deps.storageApiUrl } : {}),
+      ...(deps.streamReads && {
+        HOSTED_STREAM_READS: "true",
+        HOSTED_STREAM_MAX_SOURCE_BYTES: String(deps.streamReads.maxSourceBytes),
+        HOSTED_STREAM_WAIT_MS: String(deps.streamReads.waitMs),
+      }),
       ...(deps.gatewayBypassSecret
         ? { VERCEL_PROTECTION_BYPASS: deps.gatewayBypassSecret }
         : {}),
