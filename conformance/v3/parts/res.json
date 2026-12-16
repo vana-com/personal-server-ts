@@ -4,6 +4,10 @@
     "https://fixture.invalid/owner-alternate-source": "https://pdpp-conformance.invalid/source/seed",
     "https://pdpp-conformance.invalid/source/selection": "https://pdpp-conformance.invalid/source/selection"
   },
+  "connectionAliases": {
+    "https://fixture.invalid/owner-alternate-source": "seed:${OWNER_ADDRESS}",
+    "https://pdpp-conformance.invalid/source/selection": "selection:${OWNER_ADDRESS}"
+  },
   "seed": {
     "foreign": {
       "stream": "seed_ref_targets",

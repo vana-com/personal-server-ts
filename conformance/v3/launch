@@ -123,10 +123,13 @@ print("history-loss" if c.get("historyLoss") else f if isinstance(f, str) else "
   (
     eval "$target_env"
     eval "$account_env"
+    # OWNER_ADDRESS: the server owner's address in lower case, the form the server's own connection handles use
+    # (<source>:<owner>); parameters.connectionAliases names it.
     OWNER_TOKEN="$PDPP_VANA_OWNER_TOKEN" OPERATOR_TOKEN="$PDPP_VANA_OPERATOR_TOKEN" \
-      CONFIDENTIAL_CLIENT_SECRET="$confidential_secret" OWNER_SIGNER_KEY="${PDPP_VANA_OWNER_KEY:-}" python3 -I -c '
+      CONFIDENTIAL_CLIENT_SECRET="$confidential_secret" OWNER_SIGNER_KEY="${PDPP_VANA_OWNER_KEY:-}" \
+      OWNER_ADDRESS="$(printf '%s' "${PDPP_VANA_OWNER_ADDRESS:-}" | tr '[:upper:]' '[:lower:]')" python3 -I -c '
 import json, os
-names = ["OWNER_TOKEN", "OPERATOR_TOKEN", "CONFIDENTIAL_CLIENT_SECRET", "OWNER_SIGNER_KEY"]
+names = ["OWNER_TOKEN", "OPERATOR_TOKEN", "CONFIDENTIAL_CLIENT_SECRET", "OWNER_SIGNER_KEY", "OWNER_ADDRESS"]
 print(json.dumps({n: os.environ[n] for n in names if os.environ.get(n)}))'
   ) > "$PDPP_ENV_FILE.tmp"
   chmod 600 -- "$PDPP_ENV_FILE.tmp"

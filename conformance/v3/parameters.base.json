@@ -27,7 +27,8 @@
     "envNames": [
       "OWNER_TOKEN",
       "OPERATOR_TOKEN",
-      "CONFIDENTIAL_CLIENT_SECRET"
+      "CONFIDENTIAL_CLIENT_SECRET",
+      "OWNER_ADDRESS"
     ]
   },
   "configurations": {
