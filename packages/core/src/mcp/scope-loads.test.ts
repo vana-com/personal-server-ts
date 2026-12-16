@@ -88,7 +88,7 @@ describe("withScopeLoads", () => {
 
 describe("requestedDataScopes", () => {
   const granted = [CHATS, PROFILE, "github.*", "write:memory.claude"];
-  const everything = [CHATS, "github.*", "memory.claude", PROFILE];
+  const everything = [CHATS, "github.*", PROFILE];
   const call = (name: string, args: Record<string, unknown>) =>
     requestedDataScopes(connection(granted), {
       method: "tools/call",
@@ -118,16 +118,35 @@ describe("requestedDataScopes", () => {
     ).toEqual([CHATS, "github.profile"]);
   });
 
+  it("takes no more scopes than the search may read", () => {
+    const search = (scopes: string[] | undefined, maxScopes: unknown) =>
+      call("search_personal_context", { query: "x", scopes, maxScopes });
+    expect(search([PROFILE, CHATS], 1)).toEqual([PROFILE]);
+    expect(search([PROFILE, CHATS], 2)).toEqual([PROFILE, CHATS]);
+    // What was not granted is not searched, and a pattern may cover nothing.
+    expect(search(["gmail.messages", "github.*", PROFILE, CHATS], 1)).toEqual([
+      "github.*",
+      PROFILE,
+    ]);
+    expect(search(undefined, 1)).toEqual([CHATS]);
+    expect(search(undefined, "1")).toEqual(everything);
+  });
+
   it.each([
     "list_granted_sources",
-    "list_granted_scopes",
     "request_scope_access",
     "remember",
     "forget",
-    "a_tool_added_later",
-  ])("takes everything for %s, whatever it was passed", (tool) => {
-    expect(call(tool, { scope: CHATS, scopes: [CHATS] })).toEqual(everything);
+  ])("takes nothing for %s, which reads nothing", (tool) => {
+    expect(call(tool, { scope: CHATS, scopes: [CHATS] })).toEqual([]);
   });
+
+  it.each(["list_granted_scopes", "a_tool_added_later"])(
+    "takes everything readable for %s, whatever it was passed",
+    (tool) => {
+      expect(call(tool, { scope: CHATS, scopes: [CHATS] })).toEqual(everything);
+    },
+  );
 
   it("takes the scope a resource read names, and everything else otherwise", () => {
     const ask = (message: unknown) =>

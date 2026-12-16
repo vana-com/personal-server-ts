@@ -22,7 +22,10 @@ import { randomBytes } from "node:crypto";
 import { Hono } from "hono";
 import type { Context } from "hono";
 import type { Logger } from "pino";
-import type { ScopeLoad } from "@opendatalabs/personal-server-ts-core/sync";
+import {
+  assertReadsFiles,
+  type ScopeLoad,
+} from "@opendatalabs/personal-server-ts-core/sync";
 import type {
   DataPortabilityGatewayConfig,
   GatewayClient,
@@ -35,6 +38,7 @@ import {
   editMcpConnectionAccess,
   liveGrants,
   liveMcpGrants,
+  lookUpLiveMcpGrants,
   narrowGrants,
   buildMcpProtectedResourceMetadataUrl,
   buildMcpUrl,
@@ -165,6 +169,8 @@ export interface McpRouteDeps {
   indexManager?: IndexManager;
   hierarchyOptions?: HierarchyManagerOptions;
   dataStorage?: DataStoragePort;
+  /** See `AppDeps.loadedStorage`. */
+  loadedStorage?: (loads: readonly ScopeLoad[]) => DataStoragePort;
   streamSyncRead?: StreamSyncReadPort;
   history?: LocalHistory;
   /** The account's storage mode; every MCP engine reads through this one. */
@@ -453,7 +459,10 @@ function streamSyncMemoryWriteRefusal(
   };
 }
 
-function buildDataApiDeps(deps: McpRouteDeps): PersonalServerDataApiDeps {
+function buildDataApiDeps(
+  deps: McpRouteDeps,
+  loads?: readonly ScopeLoad[],
+): PersonalServerDataApiDeps {
   // Pin the account's answer before constructing either path. A reader being
   // wired is a runtime capability, not permission to use it.
   const mode = deps.accountStorageMode?.read() ?? "unknown";
@@ -461,7 +470,8 @@ function buildDataApiDeps(deps: McpRouteDeps): PersonalServerDataApiDeps {
   const dataStorage =
     mode !== "unswitched"
       ? sealedMcpLegacyStorage(mode)
-      : (deps.dataStorage ??
+      : ((loads && deps.loadedStorage?.(loads)) ??
+        deps.dataStorage ??
         (deps.indexManager && deps.hierarchyOptions
           ? withLegacyProjection(
               createNodeDataStorage({
@@ -568,18 +578,12 @@ export function executeMcpConnectionRequest(
     publicKey: connection.granteePublicKey,
     encryptedPrivateKey: connection.encryptedGranteePrivateKey,
   });
-  const dataApiDeps = buildDataApiDeps(deps);
+  const dataApiDeps = buildDataApiDeps(deps, loads);
   const readClient = createMcpDataReadClient({
     serverOrigin: resolveOrigin(deps.serverOrigin),
     granteeAccount,
     dataApiDeps,
   });
-  // With nothing loaded there is nothing to protect, and a failed grant check
-  // would hide the reason behind "not granted".
-  const nothingLoaded =
-    loads !== undefined &&
-    loads.length > 0 &&
-    loads.every((load) => load.state === "failed");
   const onDemand = deps.streamSyncRead?.onDemand;
   return handleMcpStreamableHttpRequest(request, {
     connection,
@@ -596,9 +600,20 @@ export function executeMcpConnectionRequest(
         )
       : buildWriteClient(deps, granteeAccount, dataApiDeps),
     activityRecorder: deps.activityRecorder,
-    verifyGrantsLive: nothingLoaded
-      ? async () => connection.grants
-      : () => liveMcpGrants(connection, deps.gateway),
+    verifyGrantsLive: () =>
+      loads
+        ? lookUpLiveMcpGrants(connection, deps.gateway)
+        : liveMcpGrants(connection, deps.gateway),
+    hosted: loads && {
+      assertCurrent() {
+        // Set once per request; another request may learn of a switch since.
+        if (
+          deps.accountStorageMode &&
+          dataApiDeps.accountStorageMode?.read() === "unswitched"
+        )
+          assertReadsFiles(deps.accountStorageMode);
+      },
+    },
     // Denied tool calls are recorded by the wrapper, not the read path.
     reporterDeps: {
       readFulfillmentReporter: deps.readFulfillmentReporter,

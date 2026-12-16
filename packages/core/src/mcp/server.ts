@@ -20,11 +20,13 @@ import { narrowGrants } from "./connection-api.js";
 import type { McpConnectionRecord } from "./types.js";
 import type { McpDataReadClient } from "./read-client.js";
 import {
+  GRANT_LIVENESS_TIMEOUT_MS,
   MAX_MCP_TOOL_TIMEOUT_MS,
   MCP_TOOLS,
   resolveGrantForScope,
   SCOPE_REQUEST_GUIDANCE_TEXT,
   liveGrants,
+  withTimeout,
   UNSHARED_SCOPES_INSTRUCTIONS,
   requestableScopesDescription,
   UNSHARED_SCOPES_TOOL_DESCRIPTION,
@@ -64,6 +66,13 @@ export interface HandleMcpRequestOptions {
    * `McpToolContext.verifyGrantsLive`.
    */
   verifyGrantsLive: NonNullable<McpToolContext["verifyGrantsLive"]>;
+  /**
+   * Set by an always-on server, which must tell "no access" and "no data" from
+   * "could not look". A failed `verifyGrantsLive` is then a retryable error.
+   * `assertCurrent` throws when what a call read is no longer what the account
+   * reads: the result is thrown away.
+   */
+  hosted?: { assertCurrent(): void };
   /** Host option; see `McpToolContext.scopeRequestGuidance`. Default off. */
   scopeRequestGuidance?: McpToolContext["scopeRequestGuidance"];
   /** Host option; see `McpToolContext.requestableScopes`. */
@@ -123,6 +132,14 @@ class McpToolTimeoutError extends Error {
   ) {
     super(`${tool} timed out after ${timeoutMs}ms`);
     this.name = "McpToolTimeoutError";
+  }
+}
+
+/** Says nothing about the connection: the caller's access is not known. */
+class McpTemporarilyUnavailableError extends Error {
+  constructor() {
+    super("Vana can't reach your data right now. Try again shortly.");
+    this.name = "McpTemporarilyUnavailableError";
   }
 }
 
@@ -532,7 +549,15 @@ export function createMcpServerForConnection(
    * then answers as it does for a scope never granted, before any read.
    */
   async function liveContext(): Promise<McpToolContext> {
-    const live = await liveGrants(options.verifyGrantsLive);
+    const live = options.hosted
+      ? await withTimeout(
+          options.verifyGrantsLive(),
+          GRANT_LIVENESS_TIMEOUT_MS,
+          "grant liveness check",
+        ).catch(() => {
+          throw new McpTemporarilyUnavailableError();
+        })
+      : await liveGrants(options.verifyGrantsLive);
     // The gateway keeps a live id while its scopes change, so the stored
     // scopes are cut down to what the gateway holds now.
     const stored = ctx.connection.grants;
@@ -584,7 +609,6 @@ export function createMcpServerForConnection(
       const now = await liveContext();
       if (sameGrants(callCtx.connection.grants, now.connection.grants))
         return result;
-      // No grant is left, or the check itself failed: nothing can be told.
       if (now.connection.grants.length === 0 || attempt === ANSWER_ATTEMPTS)
         return buildErrorResult({
           error: "access_not_confirmed",
@@ -592,6 +616,14 @@ export function createMcpServerForConnection(
             "Vana couldn't confirm that this data is still shared with you. Try again shortly.",
         });
       callCtx = now;
+    }
+  }
+
+  function assertCurrent(): void {
+    try {
+      options.hosted?.assertCurrent();
+    } catch {
+      throw new McpTemporarilyUnavailableError();
     }
   }
 
@@ -611,6 +643,7 @@ export function createMcpServerForConnection(
         const handlerStartedAt = performance.now();
         try {
           const result = await answer(tool, args);
+          assertCurrent();
           reportToolDenial(options, tool.name, args, result);
           if (activityId && recorder) {
             const handlerDurationMs = Math.round(
@@ -649,8 +682,15 @@ export function createMcpServerForConnection(
             }
             return result;
           }
+          const errorCode =
+            err instanceof McpTemporarilyUnavailableError
+              ? "temporarily_unavailable"
+              : "tool_handler_error";
           const result = buildErrorResult({
-            error: "tool_handler_error",
+            error: errorCode,
+            ...(err instanceof McpTemporarilyUnavailableError && {
+              retryable: true,
+            }),
             message: err instanceof Error ? err.message : String(err),
           });
           if (activityId && recorder) {
@@ -660,7 +700,7 @@ export function createMcpServerForConnection(
                 performance.now() - handlerStartedAt,
               ),
               ...estimatePayloadMetrics(result),
-              errorCode: "tool_handler_error",
+              errorCode,
               errorMessage: err instanceof Error ? err.message : String(err),
             };
             markResponsePreparing(recorder, activityId, finish);
@@ -677,7 +717,11 @@ export function createMcpServerForConnection(
       `raw-scope-file-${index}`,
       new ResourceTemplate(template, { list: undefined }),
       RAW_SCOPE_RESOURCE_CONFIG,
-      async (uri) => readRawScopeResource(uri, await liveContext()),
+      async (uri) => {
+        const result = await readRawScopeResource(uri, await liveContext());
+        assertCurrent();
+        return result;
+      },
     );
   });
 

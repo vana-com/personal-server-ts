@@ -120,6 +120,7 @@ import type {
   SyncManager,
   ScopeLoad,
 } from "@opendatalabs/personal-server-ts-core/sync";
+import { scopePatternCovers } from "@opendatalabs/personal-server-ts-core/sync";
 import type { ServerSigner } from "@opendatalabs/personal-server-ts-core/signing";
 import type { LineageGatewayPort } from "@opendatalabs/personal-server-ts-core/lineage";
 import type {
@@ -348,6 +349,11 @@ export interface AppDeps {
    * to. Checks the account mode first, with a check made after the call.
    */
   mcpHydrateScopes?: (scopes: string[]) => Promise<ScopeLoad[]>;
+  /**
+   * The storage of one request on a server whose files are old downloads: only
+   * what `loads` verified. `dataStorage` then answers for no scope at all.
+   */
+  loadedStorage?: (loads: readonly ScopeLoad[]) => DataStoragePort;
   /**
    * Write API session store shared between POST /v1/write/session (which
    * mints tokens) and the ingest endpoint (which redeems them). Defaults to
@@ -590,6 +596,20 @@ export function createApp(deps: AppDeps): Hono {
         accountStorageMode,
         refreshAccountMode: deps.refreshAccountMode,
         loadScopes: deps.mcpHydrateScopes,
+        serveData: async (c, loads) => {
+          const reads = new Hono();
+          reads.route(
+            "/v1/data",
+            dataRoutes({
+              ...dataRouteDeps,
+              dataStorage: deps.loadedStorage?.(loads) ?? deps.dataStorage,
+              legacyScopeView: undefined,
+              onDataRead: undefined,
+            }),
+          );
+          reads.onError(onError);
+          return reads.fetch(c.req.raw, c.env);
+        },
       }),
     );
   }
@@ -944,75 +964,73 @@ export function createApp(deps: AppDeps): Hono {
   }
 
   // Mount data routes (ingest + read + delete)
-  app.route(
-    "/v1/data",
-    dataRoutes({
-      additions: deps.additions,
-      indexManager: deps.indexManager,
-      hierarchyOptions: deps.hierarchyOptions,
-      logger: deps.logger,
-      serverOrigin: deps.serverOrigin,
-      serverOwner: deps.serverOwner,
-      gateway: deps.gateway,
-      accessLogWriter: deps.accessLogWriter,
-      readFulfillmentReporter: deps.readFulfillmentReporter,
-      devToken: deps.devToken,
-      accessToken: deps.accessToken,
-      tokenStore: deps.tokenStore,
-      syncManager: deps.syncManager ?? null,
-      scopeDeletions: deps.scopeDeletions,
-      runtimeAvailability: deps.runtimeAvailability,
-      dataStorage: deps.dataStorage,
-      legacyWriteSeal,
-      legacyScopeView,
-      streamSyncRead,
-      history,
-      // The account's storage mode (see the top of createApp).
-      accountStorageMode,
-      // Powers the RECORD_DATA_ACCESS attestation embedded in X402 challenges.
-      serverSigner: deps.serverSigner,
-      serverAddress: deps.identity?.address,
-      // Required for X402: gatewayConfig provides the EIP-712 domain for
-      // payment signature recovery; gatewayUrl is the forward target for
-      // POST /v1/escrow/pay (direct fetch — bypasses the SDK client to
-      // preserve the gateway's structured error bodies).
-      gatewayConfig: deps.gatewayConfig,
-      gatewayUrl:
-        deps.gatewayUrl ?? deps.config?.gateway.url ?? deps.gatewayConfig?.url,
-      paymentEnabled: deps.paymentEnabled,
-      ownAppAccountUrl: deps.ownAppAccountUrl,
-      lineageGateway: deps.lineageGateway,
-      writeSessionStore,
-      writeProofReplayStore,
-      pdppOwnerBearer: deps.pdpp
-        ? {
-            auth: deps.pdpp.auth,
-            configuredMethods: deps.pdpp.configuredMethods,
-            ownerSubjectId: deps.serverOwner,
-            instancesForSubject: deps.pdpp.instancesForSubject,
-            instancesForSource: deps.pdpp.instancesForSource,
-          }
-        : undefined,
-      // A new local version of a scope marks every question that reads it
-      // stale; the recompute waits for a reader.
-      onDataWritten: deps.derivativeCompute
-        ? (event) =>
-            deps.derivativeCompute?.scheduler.markSourceChanged(event.scope, {
-              lineageSources: event.lineageSources,
-            })
-        : undefined,
-      // And an authorized read of a derived scope is that reader.
-      onDataRead: deps.derivativeCompute
-        ? (event) => deps.derivativeCompute?.scheduler.markDemand(event.scope)
-        : undefined,
-      // The same stable importer delegate the sync download worker holds, so
-      // a local owner-authenticated ingest of a `$pdpp` envelope reaches the
-      // record store the resource server reads — see the importer's note in
-      // core's data API. Undefined when the deployment mounted no PDPP.
-      pdppImporter: deps.pdppImporter,
-      mountPath: "/v1/data",
-    }),
-  );
+  const dataRouteDeps: Parameters<typeof dataRoutes>[0] = {
+    additions: deps.additions,
+    indexManager: deps.indexManager,
+    hierarchyOptions: deps.hierarchyOptions,
+    logger: deps.logger,
+    serverOrigin: deps.serverOrigin,
+    serverOwner: deps.serverOwner,
+    gateway: deps.gateway,
+    accessLogWriter: deps.accessLogWriter,
+    readFulfillmentReporter: deps.readFulfillmentReporter,
+    devToken: deps.devToken,
+    accessToken: deps.accessToken,
+    tokenStore: deps.tokenStore,
+    syncManager: deps.syncManager ?? null,
+    scopeDeletions: deps.scopeDeletions,
+    runtimeAvailability: deps.runtimeAvailability,
+    dataStorage: deps.dataStorage,
+    legacyWriteSeal,
+    legacyScopeView,
+    streamSyncRead,
+    history,
+    // The account's storage mode (see the top of createApp).
+    accountStorageMode,
+    // Powers the RECORD_DATA_ACCESS attestation embedded in X402 challenges.
+    serverSigner: deps.serverSigner,
+    serverAddress: deps.identity?.address,
+    // Required for X402: gatewayConfig provides the EIP-712 domain for
+    // payment signature recovery; gatewayUrl is the forward target for
+    // POST /v1/escrow/pay (direct fetch — bypasses the SDK client to
+    // preserve the gateway's structured error bodies).
+    gatewayConfig: deps.gatewayConfig,
+    gatewayUrl:
+      deps.gatewayUrl ?? deps.config?.gateway.url ?? deps.gatewayConfig?.url,
+    paymentEnabled: deps.paymentEnabled,
+    ownAppAccountUrl: deps.ownAppAccountUrl,
+    lineageGateway: deps.lineageGateway,
+    writeSessionStore,
+    writeProofReplayStore,
+    pdppOwnerBearer: deps.pdpp
+      ? {
+          auth: deps.pdpp.auth,
+          configuredMethods: deps.pdpp.configuredMethods,
+          ownerSubjectId: deps.serverOwner,
+          instancesForSubject: deps.pdpp.instancesForSubject,
+          instancesForSource: deps.pdpp.instancesForSource,
+        }
+      : undefined,
+    // A new local version of a scope marks every question that reads it
+    // stale; the recompute waits for a reader.
+    onDataWritten: deps.derivativeCompute
+      ? (event) =>
+          deps.derivativeCompute?.scheduler.markSourceChanged(event.scope, {
+            lineageSources: event.lineageSources,
+          })
+      : undefined,
+    // And an authorized read of a derived scope is that reader.
+    onDataRead: deps.derivativeCompute
+      ? (event) => deps.derivativeCompute?.scheduler.markDemand(event.scope)
+      : undefined,
+    // The same stable importer delegate the sync download worker holds, so
+    // a local owner-authenticated ingest of a `$pdpp` envelope reaches the
+    // record store the resource server reads — see the importer's note in
+    // core's data API. Undefined when the deployment mounted no PDPP.
+    pdppImporter: deps.pdppImporter,
+    mountPath: "/v1/data",
+  };
+  app.route("/v1/data", dataRoutes(dataRouteDeps));
 
   // Derivative compute: question registration + readiness for builders.
   app.route(
@@ -1136,6 +1154,7 @@ export function createApp(deps: AppDeps): Hono {
     indexManager: deps.indexManager,
     hierarchyOptions: deps.hierarchyOptions,
     dataStorage: deps.dataStorage,
+    loadedStorage: deps.loadedStorage,
     legacyWriteSeal,
     streamSyncRead,
     history,
@@ -1183,7 +1202,7 @@ export function createApp(deps: AppDeps): Hono {
           // The read loads a switched account's sources, and it follows.
           return loadsStreams(loads) ? [] : loads;
         },
-        observe: async (scope) => {
+        observe: async (scope, loads) => {
           // A switched read asks the Gateway for the newest data itself, so
           // no version of a local copy stands for it.
           if (accountStorageMode.read() === "switched" && onDemand)
@@ -1191,13 +1210,25 @@ export function createApp(deps: AppDeps): Hono {
           // The local legacy copy is not this account's data in any other mode.
           if (accountStorageMode.read() !== "unswitched")
             return { dataVersion: null, ready: false };
-          const storage = deps.dataStorage;
-          const entry = storage?.findEntry({ scope });
-          const ready =
-            entry && storage?.hasScopeBlocks
-              ? await storage.hasScopeBlocks(scope, entry.collectedAt)
-              : false;
-          return { dataVersion: entry?.version ?? null, ready };
+          const files = loads.flatMap((load) =>
+            load.state === "loaded" &&
+            load.file &&
+            scopePatternCovers(scope, load.scope)
+              ? [load.file]
+              : [],
+          );
+          const storage = deps.loadedStorage?.(loads);
+          if (files.length === 0 || !storage?.hasScopeBlocks)
+            return { dataVersion: null, ready: false };
+          const ready = await Promise.all(
+            files.map((file) =>
+              storage.hasScopeBlocks!(file.scope, file.collectedAt),
+            ),
+          );
+          return {
+            dataVersion: Math.max(...files.map((file) => file.version)),
+            ready: ready.every(Boolean),
+          };
         },
       }),
     );
@@ -1342,7 +1373,9 @@ export function createApp(deps: AppDeps): Hono {
   }
 
   // Global error handler
-  app.onError((err, c) => {
+  app.onError(onError);
+
+  function onError(err: Error, c: Context): Response {
     if (err instanceof ProtocolError) {
       deps.logger.warn({ err }, err.message);
       return c.json(err.toJSON(), err.code as 401 | 403 | 413 | 503);
@@ -1374,7 +1407,7 @@ export function createApp(deps: AppDeps): Hono {
       },
       500,
     );
-  });
+  }
 
   // 404 fallback
   app.notFound((c) => {

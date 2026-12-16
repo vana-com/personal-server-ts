@@ -164,6 +164,25 @@ describe("worker peer execution", () => {
     expect(f.runtime.start).not.toHaveBeenCalled();
   });
 
+  it("runs a read of a scope that a wildcard grant covers, and of no other", async () => {
+    const f = await setup();
+    const request = (scope: string) => ({
+      ...f.request,
+      scopes: [{ scope }],
+      connection: {
+        status: "approved",
+        grants: [{ grantId: "grant", scopes: ["spotify.*"] }],
+      } as never,
+    });
+    const signal = new AbortController().signal;
+    await expect(
+      f.backend.execute(request("spotify.profile"), signal),
+    ).resolves.toMatchObject({ status: 200 });
+    await expect(
+      f.backend.execute(request("gmail.messages"), signal),
+    ).rejects.toThrow("scope mismatch");
+  });
+
   it("lets the read answer for a scope that did not load, but waits for a pinned version", async () => {
     const f = await setup();
     const signal = new AbortController().signal;

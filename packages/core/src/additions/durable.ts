@@ -131,6 +131,8 @@ export interface DurableAdditionsOptions {
    * it is read). Default false.
    */
   drkActive?: DrkActive;
+  /** Answer reads and publish nothing, neither ledgers nor the summary. */
+  readOnly?: boolean;
   signer: Pick<ServerSigner, "signAddData">;
   gateway: Pick<GatewayClient, "registerDataPoint">;
   fencedPublication?: FencedPublicationPort;
@@ -529,6 +531,7 @@ export function createDurableAdditions(
     data: Record<string, unknown>,
     budget: ReadBudget,
   ): Promise<void> {
+    if (options.readOnly) return;
     budget.check();
     if (budget.limited) {
       if (!options.boundedWork)
@@ -1042,7 +1045,10 @@ export function createDurableAdditions(
         inventory: provenance,
       });
       // Publish one portable UTC summary on reads, never on every source upload.
-      if (coverage === "complete" || coverage === "partial") {
+      if (
+        !options.readOnly &&
+        (coverage === "complete" || coverage === "partial")
+      ) {
         try {
           const portable = await summarizeAdditions({
             ...input,
@@ -1109,7 +1115,7 @@ export function createDurableAdditions(
     async recordUpload(
       ...[version, proof]: Parameters<DurableAdditionsService["recordUpload"]>
     ) {
-      if (isSystemScope(version.scope)) return;
+      if (options.readOnly || isSystemScope(version.scope)) return;
       // Optional optimization only. Correctness always comes from read recovery.
       try {
         const budget = new ReadBudget(options);
@@ -1169,6 +1175,7 @@ export function createDurableAdditions(
       deletion?.signal?.throwIfAborted();
       options.signal?.throwIfAborted();
       if (isSystemScope(scope)) return;
+      if (options.readOnly) throw new Error("This server is read-only");
       // Lite owns a separate bounded registry/journal deleter. This core host
       // only has ordinary cleanup and must not silently use it for durableOnly.
       if (deletion?.durableOnly)

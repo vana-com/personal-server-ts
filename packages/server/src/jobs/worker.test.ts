@@ -506,6 +506,37 @@ describe("executeJob", () => {
     },
   );
 
+  it("signs and uploads nothing when the account switches during the read", async () => {
+    const fixture = await createFixture();
+    let mode: "unswitched" | "switched" = "unswitched";
+    fixture.deps.accountStorageMode = { read: () => mode };
+    const stored = new TextEncoder().encode(
+      JSON.stringify(fixture.dataEnvelope),
+    );
+    Object.assign(fixture.storage, {
+      readEnvelopeStream: vi.fn(async () => {
+        mode = "switched";
+        return new Blob([stored]).stream();
+      }),
+    });
+    await expectFailure(fixture, "INTERNAL", true);
+    expect(fixture.resultUploadFetch).not.toHaveBeenCalled();
+  });
+
+  it("reads only what its own load found, whatever the local copy holds", async () => {
+    const fixture = await createFixture();
+    fixture.deps.hydrateScope = async (scope) => ({ scope, state: "absent" });
+    fixture.deps.loadedStorage = (loads) => ({
+      ...fixture.storage,
+      findEntry: () =>
+        loads.some((load) => load.state === "loaded")
+          ? fixture.storage.findEntry({ scope: SCOPE })
+          : undefined,
+    });
+    await expectFailure(fixture, "SCOPE_NOT_FOUND");
+    expect(fixture.resultUploadFetch).not.toHaveBeenCalled();
+  });
+
   it("asks for a retry, not SCOPE_NOT_FOUND, when hydration fails", async () => {
     const fixture = await createFixture();
     vi.mocked(fixture.storage.findEntry).mockReturnValue(undefined);

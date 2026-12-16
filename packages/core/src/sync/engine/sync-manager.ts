@@ -14,7 +14,11 @@ import {
   type UploadAttemptStore,
 } from "../upload-attempts.js";
 import { requeueLostDataPoints } from "../workers/lost-data-points.js";
-import { downloadAll, downloadScopes } from "../workers/download.js";
+import {
+  downloadAll,
+  downloadScopes,
+  unlessAborted,
+} from "../workers/download.js";
 import {
   deleteScope,
   DeleteCleanupFailedError,
@@ -195,6 +199,8 @@ export interface SyncManagerOptions {
    * cycle: one cycle runs at start, and later ones only when asked for.
    */
   requestedScopesOnly?: boolean;
+  /** Most time one call may take with `requestedScopesOnly`. Default 20 s. */
+  requestedScopesLimitMs?: number;
   /**
    * A host's whole-file publisher hook (default absent). When `write` is
    * true, each upload cycle runs the publisher after the legacy upload. When
@@ -607,9 +613,45 @@ export function createSyncManager(
     return run;
   }
 
-  function hydrateScopesExclusive(scopes: string[]): Promise<ScopeLoad[]> {
+  // With only requested scopes there is nothing to upload or delete, so loads
+  // wait only for another load of the same scope, and each has a deadline.
+  const newestSeen = new Map<string, number>();
+  const scopeTurns = new Map<string, Promise<unknown>>();
+  let stopLoads = new AbortController();
+  async function inScopeTurn<T>(
+    scope: string,
+    signal: AbortSignal,
+    work: () => Promise<T>,
+  ): Promise<T> {
+    const before = scopeTurns.get(scope);
+    const turn = (async () => {
+      await before;
+      signal.throwIfAborted();
+      return work();
+    })();
+    const ended = turn.then(
+      () => undefined,
+      () => undefined,
+    );
+    scopeTurns.set(scope, ended);
+    void ended.then(() => {
+      if (scopeTurns.get(scope) === ended) scopeTurns.delete(scope);
+    });
+    return unlessAborted(turn, signal);
+  }
+  const loadDeadline = () =>
+    AbortSignal.any([
+      stopLoads.signal,
+      AbortSignal.timeout(options?.requestedScopesLimitMs ?? 20_000),
+    ]);
+
+  function hydrateScopesNow(
+    scopes: string[],
+    signal = requestedScopesOnly ? loadDeadline() : undefined,
+  ): Promise<ScopeLoad[]> {
     return downloadScopes(workerDownloadDeps, scopes, {
       retryMemory: downloadRetryMemory,
+      ...(signal && { current: { newestSeen, inTurn: inScopeTurn, signal } }),
       onLoad(load) {
         if (load.state === "failed") {
           hydratedScopes.delete(load.scope);
@@ -953,7 +995,7 @@ export function createSyncManager(
 
         if (needsStartupHydration) {
           try {
-            const loads = await hydrateScopesExclusive(startupHydrateScopes);
+            const loads = await hydrateScopesNow(startupHydrateScopes);
             needsStartupHydration = loads.some(
               (load) => load.state === "failed",
             );
@@ -1684,6 +1726,7 @@ export function createSyncManager(
     start() {
       if (isRunning) return; // Idempotent
       isRunning = true;
+      if (stopLoads.signal.aborted) stopLoads = new AbortController();
       paused = false;
       owedWhilePaused = false;
       nextLifecycle("started");
@@ -1724,6 +1767,7 @@ export function createSyncManager(
       isRunning = false;
       paused = false;
       owedWhilePaused = false;
+      stopLoads.abort(new Error("Sync stopped"));
       // Cancel pulls: a probe that answers later finds a new lifecycle value.
       nextLifecycle("stopped");
       statusMayHaveChanged(); // running: false
@@ -1840,7 +1884,19 @@ export function createSyncManager(
     async hydrateScopes(scopes) {
       // Asked before the queue: an outage answers at once instead of once per
       // waiting caller, and the mode check is no older than this call.
-      const canRun = await (options?.canSync?.() ?? { ok: true });
+      const deadline = requestedScopesOnly ? loadDeadline() : undefined;
+      const checked = Promise.resolve<SyncCanRunResult>(
+        options?.canSync?.() ?? { ok: true },
+      );
+      const canRun = deadline
+        ? await unlessAborted(checked, deadline).catch(
+            (): SyncCanRunResult => ({
+              ok: false,
+              reason: "registration_check_failed",
+              message: "The server's registration could not be checked in time",
+            }),
+          )
+        : await checked;
       if (!canRun.ok) {
         blocked = { reason: canRun.reason, message: canRun.message };
         downloadDeps.logger.warn(blocked, "Scope hydration blocked");
@@ -1867,8 +1923,14 @@ export function createSyncManager(
         statusMayHaveChanged();
         return scopes.map((scope) => failedLoad(scope, reason));
       };
-      const refused = refusedBy(options?.accountStorageMode?.read());
+      const modeNow = options?.accountStorageMode?.read();
+      const refused = refusedBy(modeNow);
       if (refused) return refused;
+      if (deadline && modeNow !== "switched") {
+        clearBlockBeforePass(modeNow);
+        statusMayHaveChanged();
+        return hydrateScopesNow(scopes, deadline);
+      }
       return exclusive(async () => {
         // The mode may have moved while this waited its turn.
         const mode = options?.accountStorageMode?.read();
@@ -1880,7 +1942,7 @@ export function createSyncManager(
           await runLocalCycle(options!.localSync!);
           return scopes.map((scope) => ({ scope, state: "loaded" as const }));
         }
-        return hydrateScopesExclusive(scopes);
+        return hydrateScopesNow(scopes);
       });
     },
 

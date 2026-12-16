@@ -3,6 +3,7 @@ import {
   userPsId,
   type IdentityResponse,
 } from "@opendatalabs/vana-sdk/protocol/identity";
+import { requestedDataScopes } from "@opendatalabs/personal-server-ts-core/mcp";
 import {
   McpOwnerAccessRevokedError,
   type McpOwnerBinding,
@@ -68,10 +69,13 @@ export function createFleetMcpRouting(options: {
     },
     dispatch: async (request, connection, binding) => {
       const owner = await resolveFleetOwner(binding, options);
-      const scopes = [
-        ...new Set(connection.grants.flatMap((g) => g.scopes)),
-      ].map((scope) => ({ scope }));
-      const assignment = await options.controller.ensure(owner, scopes);
+      const message: unknown = await request.json();
+      const scopes = requestedDataScopes(connection, message).map((scope) => ({
+        scope,
+      }));
+      // The call loads what it reads and names what it could not load, so the
+      // placement waits for no data.
+      const assignment = await options.controller.ensure(owner, []);
       const deadline = new Date(Date.now() + 120_000).toISOString();
       const result = await options.controller.worker(assignment).execute({
         assignment,
@@ -80,7 +84,7 @@ export function createFleetMcpRouting(options: {
         deadline,
         connection,
         binding,
-        message: await request.json(),
+        message,
       });
       const current = options.controller.assignment(owner);
       if (

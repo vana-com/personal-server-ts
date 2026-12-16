@@ -7,7 +7,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { hexToBytes, type Hex } from "viem";
+import { hexToBytes, keccak256, stringToHex, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -120,8 +120,18 @@ let remote: {
   versions: Map<string, number>;
   /** Makes the status read and the registration lookup never answer. */
   hang: boolean;
+  /** Scopes whose blob starts to answer and never ends. */
+  stalledBlobs: Set<string>;
+  /** Awaited by the n-th grant lookup from now on, counted from 1. */
+  grantHold: { from: number; until: Promise<void> } | null;
+  grantReads: number;
+  grantRevoked: boolean;
+  grantLookupDown: boolean;
+  /** Everything that would change the account: uploads, deletes, registrations. */
+  writes: string[];
 };
 
+const hashes = new Map<string, { dataHash: Hex; metadataHash: Hex }>();
 const never = (signal?: AbortSignal | null) =>
   new Promise<never>((_, reject) =>
     signal?.addEventListener("abort", () => reject(signal.reason)),
@@ -130,8 +140,7 @@ const row = (scope: string) => ({
   id: computeDataPointId(owner.address, scope),
   ownerAddress: owner.address,
   scope,
-  dataHash: `0x${"11".repeat(32)}`,
-  metadataHash: `0x${"22".repeat(32)}`,
+  ...hashes.get(scope),
   expectedVersion: String(remote.versions.get(scope) ?? 1),
   addedAt: "2026-01-21T10:00:00.000Z",
   deletedAt: remote.deleted.has(scope) ? "2026-01-22T10:00:00.000Z" : null,
@@ -148,18 +157,17 @@ async function putFile(
     drk: hexToBytes(DRK),
   });
   const key = openpgpWriteKey(keyring, scope, drkActive);
-  const bytes = await encryptWithPassword(
-    new TextEncoder().encode(
-      JSON.stringify({
-        version: "1.0",
-        scope,
-        collectedAt,
-        data: { text },
-      }),
-    ),
-    key.password,
+  const plaintext = new TextEncoder().encode(
+    JSON.stringify({ version: "1.0", scope, collectedAt, data: { text } }),
   );
-  remote.files.set(scope, key.store(bytes));
+  const bytes = await encryptWithPassword(plaintext, key.password);
+  const stored = key.store(bytes);
+  const metadata = { scope, collectedAt, sizeBytes: stored.byteLength };
+  hashes.set(scope, {
+    dataHash: keccak256(plaintext),
+    metadataHash: keccak256(stringToHex(JSON.stringify(metadata))),
+  });
+  remote.files.set(scope, stored);
 }
 
 const networkFetch = globalThis.fetch;
@@ -169,6 +177,11 @@ const remoteFetch = (async (
 ) => {
   const url = new URL(String(input instanceof Request ? input.url : input));
   if (url.hostname === "127.0.0.1") return networkFetch(input, init);
+  const method = (
+    input instanceof Request ? input.method : (init?.method ?? "GET")
+  ).toUpperCase();
+  if (method !== "GET" && method !== "HEAD")
+    remote.writes.push(`${method} ${url.href}`);
   if (url.origin === STORAGE) {
     const [scope] = url.pathname
       .split(`/blobs/${ownerPath}/`)[1]!
@@ -178,6 +191,10 @@ const remoteFetch = (async (
     const failure = remote.blobFailures.get(scope!);
     if (failure) return new Response("down", { status: failure });
     const bytes = remote.files.get(scope!);
+    if (remote.stalledBlobs.has(scope!))
+      return new Response(
+        new ReadableStream({ start: (c) => c.enqueue(bytes!.slice(0, 8)) }),
+      );
     return bytes
       ? new Response(new Uint8Array(bytes))
       : new Response(null, { status: 404 });
@@ -209,8 +226,41 @@ const remoteFetch = (async (
   if (url.pathname === "/v1/data" && url.searchParams.get("user"))
     return Response.json({
       data: { dataPoints: [...remote.files.keys()].map(row) },
-      pagination: { hasMore: false, nextCursor: null },
+      pagination: {
+        limit: Number(url.searchParams.get("limit")),
+        hasMore: false,
+        nextCursor: null,
+      },
     });
+  const versions = /^\/v1\/data\/(0x[0-9a-f]{64})\/versions$/.exec(
+    url.pathname,
+  );
+  if (versions) {
+    const scope = url.searchParams.get("scope")!;
+    const known = remote.files.has(scope) ? row(scope) : null;
+    const version = known && {
+      expectedVersion: known.expectedVersion,
+      dataHash: known.dataHash,
+      metadataHash: known.metadataHash,
+      status: "finalized",
+    };
+    return Response.json({
+      data: {
+        dataPointId: versions[1],
+        ownerAddress: owner.address,
+        scope,
+        head: version && { ...version, deletedAt: null },
+        versions: version
+          ? [{ ...version, addedAt: known.addedAt, isTombstone: false }]
+          : [],
+      },
+      pagination: {
+        limit: Number(url.searchParams.get("limit")),
+        hasMore: false,
+        nextAfter: null,
+      },
+    });
+  }
   for (const scope of remote.files.keys())
     if (url.pathname === `/v1/data/${computeDataPointId(owner.address, scope)}`)
       return remote.lookupFailures.has(scope)
@@ -243,19 +293,25 @@ function gatewayClient(scopes: string[]): GatewayClient {
       appUrl: "https://assistant.test",
       addedAt: "2026-01-21T10:00:00.000Z",
     }),
-    getGrant: async () => ({
-      id: "grant-1",
-      grantorAddress: owner.address,
-      granteeId: grantee.key.address,
-      scopes,
-      status: "confirmed",
-      addedAt: "2026-01-21T10:00:00.000Z",
-      expiresAt: null,
-      expired: false,
-      revokedAt: null,
-      paymentStatus: "paid",
-      grantVersion: "1",
-    }),
+    getGrant: async () => {
+      remote.grantReads += 1;
+      const { grantHold } = remote;
+      if (grantHold && --grantHold.from <= 0) await grantHold.until;
+      if (remote.grantLookupDown) throw new Error("gateway down");
+      return {
+        id: "grant-1",
+        grantorAddress: owner.address,
+        granteeId: grantee.key.address,
+        scopes,
+        status: "confirmed",
+        addedAt: "2026-01-21T10:00:00.000Z",
+        expiresAt: null,
+        expired: false,
+        revokedAt: remote.grantRevoked ? "2026-01-22T10:00:00.000Z" : null,
+        paymentStatus: "paid",
+        grantVersion: "1",
+      };
+    },
     getServer: async () => {
       if (remote.hang) return never();
       if (remote.registrationDown) throw new Error("gateway down");
@@ -269,6 +325,10 @@ function gatewayClient(scopes: string[]): GatewayClient {
       cursor: null,
     }),
     listGrantsByUser: async () => [],
+    registerDataPoint: async () => {
+      remote.writes.push("registerDataPoint");
+      throw new Error("no registration expected");
+    },
   } as unknown as GatewayClient;
 }
 
@@ -290,7 +350,14 @@ beforeEach(() => {
     deleted: new Set(),
     versions: new Map(),
     hang: false,
+    stalledBlobs: new Set(),
+    grantHold: null,
+    grantReads: 0,
+    grantRevoked: false,
+    grantLookupDown: false,
+    writes: [],
   };
+  hashes.clear();
   vi.stubEnv("PS_ACCESS_TOKEN", TOKEN);
   for (const name of ["VANA_OWNER_PRIVATE_KEY", "VANA_DRK", "OWNER_ADDRESS"])
     vi.stubEnv(name, "");
@@ -372,7 +439,7 @@ async function boot(
             signMessage: (message) => owner.signMessage({ message }),
             aud: context.config.server.origin,
             method,
-            uri: path,
+            uri: path.split("?")[0]!,
             body: body ? new TextEncoder().encode(body) : undefined,
           }),
         },
@@ -954,4 +1021,308 @@ it("leaves a standard server on its own host's answers", async () => {
     (await hosted.ownerRequest(read(OLD), "POST", body)).status,
   ).toBeLessThan(300);
   expect(remote.statusReads).toBe(0);
+});
+
+const REVOKED_HERE = /chatgpt|spotify|conversations|ChatGPT|Spotify/;
+const TEMPORARILY_UNAVAILABLE = {
+  error: "temporarily_unavailable",
+  retryable: true,
+  message: UNREACHABLE,
+};
+const EVERY_READ: Array<[string, Record<string, unknown>]> = [
+  ["read_scope", { scope: OLD }],
+  ["list_scope_blocks", { scope: OLD }],
+  ["get_scope_file", { scope: OLD }],
+  ["search_personal_context", { query: "secret" }],
+  ["list_granted_scopes", {}],
+];
+
+describe("a switch that another request learns of", () => {
+  beforeEach(() => putFile(OLD, "old-secret"));
+
+  async function switchDuring<T>(
+    hosted: Awaited<ReturnType<typeof boot>>,
+    holdFrom: number,
+    call: () => Promise<T>,
+  ): Promise<T> {
+    let release = () => {};
+    const hold = {
+      from: holdFrom,
+      until: new Promise<void>((resolve) => (release = resolve)),
+    };
+    remote.grantHold = hold;
+    const paused = call();
+    let done = false;
+    void paused.then(() => (done = true));
+    await vi.waitFor(() => expect(done || hold.from <= 0).toBe(true));
+    remote.receipt = await receiptSignedBy(owner);
+    expect(await errorCode(await hosted.ownerRequest(read(OLD)))).toBe(
+      "STREAM_READ_UNAVAILABLE",
+    );
+    release();
+    return paused;
+  }
+
+  it.each(EVERY_READ)(
+    "discards what %s was about to answer",
+    async (name, args) => {
+      const hosted = await boot({}, [OLD]);
+      await hosted.load(OLD);
+      const answer = await switchDuring(hosted, 1, () =>
+        hosted.tool(name, args),
+      );
+      expect(answer.isError).toBe(true);
+      expect(answer.text).not.toContain("old-secret");
+      expect(answer.text).not.toContain("2026-01-21");
+    },
+  );
+
+  it("discards a read paused in the read's own grant check", async () => {
+    const hosted = await boot({}, [OLD]);
+    const answer = await switchDuring(hosted, 2, () =>
+      hosted.tool("read_scope", { scope: OLD }),
+    );
+    expect(answer.isError).toBe(true);
+    expect(answer.text).not.toContain("old-secret");
+  });
+
+  it("discards a raw file resource", async () => {
+    const hosted = await boot({}, [OLD]);
+    const uri = `vana://scope/${OLD}/raw`;
+    const answer = await switchDuring(hosted, 1, () =>
+      hosted.rpc("resources/read", { uri }),
+    );
+    expect(answer.text).toContain("error");
+    expect(answer.text).not.toContain("old-secret");
+    expect(answer.text).not.toContain('"blob"');
+  });
+});
+
+describe("a local copy that is not the registry's current version", () => {
+  const newest = (text: string, version: number, at: string) => {
+    remote.versions.set(OLD, version);
+    return putFile(OLD, text, false, at);
+  };
+
+  async function expectNothingOf(
+    hosted: Awaited<ReturnType<typeof boot>>,
+    secret: string,
+  ) {
+    for (const [name, args] of EVERY_READ) {
+      const answer = await hosted.tool(name, args);
+      expect(answer.text, name).not.toContain(secret);
+      expect(answer.text, name).not.toContain("2026-01-21");
+    }
+    for (const path of [
+      read(OLD),
+      `${read(OLD)}/versions`,
+      `${read(OLD)}?at=2026-01-21T10:00:00Z`,
+    ]) {
+      const text = await (await hosted.ownerRequest(path)).text();
+      expect(text, path).not.toContain(secret);
+      expect(text, path).not.toContain("2026-01-21");
+    }
+  }
+
+  beforeEach(() => putFile(OLD, "old-secret"));
+
+  it.each([
+    ["an exact grant", [OLD]],
+    ["a wildcard grant", ["chatgpt.*"]],
+  ])(
+    "is not served once the registry has no such scope, under %s",
+    async (_name, scopes) => {
+      const hosted = await boot({}, scopes);
+      expect((await hosted.tool("read_scope", { scope: OLD })).text).toContain(
+        "old-secret",
+      );
+      remote.files.delete(OLD);
+      await expectNothingOf(hosted, "old-secret");
+      expect((await hosted.ownerRequest(read(OLD))).status).toBe(404);
+    },
+  );
+
+  it("is not served, nor is the older file, when the registry goes back a version", async () => {
+    await newest("newer-secret", 2, "2026-01-23T10:00:00Z");
+    const hosted = await boot({}, [OLD]);
+    expect((await hosted.tool("read_scope", { scope: OLD })).text).toContain(
+      "newer-secret",
+    );
+    await newest("old-secret", 1, "2026-01-21T10:00:00Z");
+    await expectNothingOf(hosted, "newer-secret");
+    await expectNothingOf(hosted, "old-secret");
+    const failed = await hosted.tool("read_scope", { scope: OLD });
+    expect(failed).toMatchObject({
+      isError: true,
+      body: { message: UNREACHABLE },
+    });
+    expect((await hosted.ownerRequest(read(OLD))).status).toBe(503);
+  });
+
+  it("is not served after a deletion nobody saw and a new file collected earlier", async () => {
+    const hosted = await boot({}, [OLD]);
+    await hosted.tool("read_scope", { scope: OLD });
+    await newest("third-secret", 3, "2026-01-10T10:00:00Z");
+    await expectNothingOf(hosted, "old-secret");
+    expect((await hosted.tool("read_scope", { scope: OLD })).text).toContain(
+      "third-secret",
+    );
+    expect(await (await hosted.ownerRequest(read(OLD))).text()).toContain(
+      "third-secret",
+    );
+  });
+
+  it("is replaced by a new version with the same collection time", async () => {
+    const hosted = await boot({}, [OLD]);
+    await hosted.tool("read_scope", { scope: OLD });
+    await newest("second-secret", 2, "2026-01-21T10:00:00Z");
+    const answer = await hosted.tool("read_scope", { scope: OLD });
+    expect(answer.text).toContain("second-secret");
+    expect(answer.text).not.toContain("old-secret");
+  });
+});
+
+describe("the grant check of a hosted server", () => {
+  beforeEach(async () => {
+    await putFile(OLD, "old-secret");
+    await putFile(UNDER_DRK, "spotify-secret");
+  });
+  const CALLS: typeof EVERY_READ = [
+    ["search_personal_context", { query: "secret" }],
+    ["list_granted_scopes", {}],
+    ["list_granted_sources", {}],
+  ];
+
+  it("comes before any word about a scope, also when every load fails", async () => {
+    remote.blobFailures.set(OLD, 503).set(UNDER_DRK, 503);
+    remote.grantRevoked = true;
+    const hosted = await boot();
+    for (const [name, args] of CALLS) {
+      const answer = await hosted.tool(name, args);
+      expect(answer.text, name).not.toMatch(REVOKED_HERE);
+    }
+  });
+
+  it.each([
+    ["loads work", () => {}],
+    [
+      "every load fails",
+      () => void remote.blobFailures.set(OLD, 503).set(UNDER_DRK, 503),
+    ],
+  ])(
+    "is a retryable error, not an empty answer, when it cannot run and %s",
+    async (_why, arrange) => {
+      arrange();
+      const hosted = await boot();
+      remote.grantLookupDown = true;
+      for (const [name, args] of [...CALLS, ...EVERY_READ]) {
+        const answer = await hosted.tool(name, args);
+        expect(answer.isError, name).toBe(true);
+        expect(answer.body, name).toEqual(TEMPORARILY_UNAVAILABLE);
+      }
+      const raw = await hosted.rpc("resources/read", {
+        uri: `vana://scope/${OLD}/raw`,
+      });
+      expect(raw.text).toContain(UNREACHABLE);
+      expect(raw.text).not.toMatch(REVOKED_HERE);
+    },
+  );
+});
+
+it("answers other reads while one blob download never ends", async () => {
+  await putFile(OLD, "old-secret");
+  await putFile(UNDER_DRK, "spotify-secret");
+  remote.stalledBlobs.add(OLD);
+  const hosted = await boot();
+  const stalled = hosted.tool("read_scope", { scope: OLD });
+  await vi.waitFor(() => expect(remote.blobReads).toContain(OLD));
+  const started = performance.now();
+  const other = await hosted.tool("read_scope", { scope: UNDER_DRK });
+  expect(other.text).toContain("spotify-secret");
+  const viaGet = await hosted.ownerRequest(read(UNDER_DRK));
+  expect(viaGet.status).toBe(200);
+  expect(performance.now() - started).toBeLessThan(3_000);
+  await hosted.context.syncManager!.stop();
+  expect(await stalled).toMatchObject({
+    isError: true,
+    body: { message: UNREACHABLE },
+  });
+});
+
+describe("a hosted server publishes nothing", () => {
+  beforeEach(() => putFile(OLD, "old-secret"));
+
+  const published = (what: string) => async () => {
+    remote.writes.push(what);
+    throw new Error(`${what} is not expected`);
+  };
+  async function bootWithWriters() {
+    const signer = {
+      signAddData: published("signAddData"),
+      signGrantRegistration: published("signGrantRegistration"),
+    };
+    return boot(
+      {
+        additionsInventorySigner: {
+          address: server.address,
+          signRequest: async () => "Web3Signed inventory",
+        } as unknown as CreateServerOptions["additionsInventorySigner"],
+        additionsWriter: {
+          storageAdapter: {
+            urlForKey: (key: string) =>
+              `${STORAGE}/v1/chains/${chainId}/blobs/${ownerPath}/${key}`,
+            download: async (url: string) =>
+              new Uint8Array(await (await fetch(url)).arrayBuffer()),
+            exists: async () => false,
+            upload: published("upload"),
+            delete: published("delete"),
+          },
+          signer,
+          gateway: { registerDataPoint: published("registerDataPoint") },
+        } as unknown as CreateServerOptions["additionsWriter"],
+      },
+      [OLD],
+    );
+  }
+
+  it("when the owner reads what was added", async () => {
+    const hosted = await bootWithWriters();
+    const response = await hosted.ownerRequest("/v1/data/additions");
+    expect(response.status).toBe(200);
+    const summary = await response.json();
+    expect(remote.writes).toEqual([]);
+    expect(summary).toMatchObject({ coverage: "complete" });
+  });
+
+  it("whichever route is asked", async () => {
+    const hosted = await bootWithWriters();
+    // The data routes are one handler, so the app does not list their paths.
+    const asked = new Set<string>();
+    for (const path of ["", "/additions", `/${OLD}`, `/${OLD}/versions`])
+      for (const verb of ["GET", "POST", "PUT", "DELETE"])
+        asked.add(`${verb} /v1/data${path}`);
+    for (const { method, path } of hosted.context.app.routes)
+      for (const verb of method === "ALL" ? ["GET", "POST"] : [method])
+        asked.add(`${verb} ${path.replace(/:\w+(\{[^}]*\})?\??/g, OLD)}`);
+    expect(asked.size).toBeGreaterThan(50);
+    for (const one of asked) {
+      const [verb, path] = one.split(" ") as [string, string];
+      const url = path.replaceAll("*", "x");
+      const isRead = verb === "GET" || verb === "HEAD";
+      const response = await Promise.race([
+        url.startsWith("/enclave/")
+          ? hosted.context.app.request(url, {
+              method: verb,
+              headers: { Authorization: `Bearer ${TOKEN}` },
+              body: isRead ? undefined : "{}",
+            })
+          : hosted.ownerRequest(url, verb, isRead ? undefined : "{}"),
+        new Promise<null>((resolve) => setTimeout(resolve, 5_000, null)),
+      ]);
+      await response?.body?.cancel();
+      if (!isRead && url.startsWith("/v1/") && !url.startsWith("/v1/account-"))
+        expect(response?.status, one).toBe(409);
+    }
+    expect(remote.writes).toEqual([]);
+  }, 60_000);
 });

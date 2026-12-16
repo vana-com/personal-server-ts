@@ -2,7 +2,11 @@ import { timingSafeEqual } from "node:crypto";
 import { Hono } from "hono";
 import { ScopeSchema } from "@opendatalabs/vana-sdk/protocol/scopes";
 import { isPhysicalScope } from "@opendatalabs/personal-server-ts-core/stream-sync";
-import type { ScopeLoad } from "@opendatalabs/personal-server-ts-core/sync";
+import {
+  isScopePattern,
+  scopePatternCovers,
+  type ScopeLoad,
+} from "@opendatalabs/personal-server-ts-core/sync";
 import { createBodyLimit } from "../middleware/body-limit.js";
 
 interface Observed {
@@ -12,14 +16,31 @@ interface Observed {
   current?: true;
 }
 
+/** As many as the fleet controller passes on. */
+const MAX_SCOPES = 64;
+
+/** A scope, or the pattern of a grant (`chatgpt.*`, `*`). */
+function isReadable(scope: string): boolean {
+  if (scope === "*") return true;
+  // Ruling Q7: stream-sync names never reach the SDK ScopeSchema.
+  if (isPhysicalScope(scope)) return false;
+  return ScopeSchema.safeParse(
+    isScopePattern(scope) ? scope.replace(/\*$/, "any") : scope,
+  ).success;
+}
+
 /** Sandbox-local endpoint. Never mounted on a full PS or a public router. */
 export function enclaveFleetRoutes(deps: {
   accessToken: string;
   hydrate(scopes: string[]): Promise<readonly ScopeLoad[]>;
-  observe(scope: string): Observed | Promise<Observed>;
+  /** What `loads` found under `scope`. */
+  observe(
+    scope: string,
+    loads: readonly ScopeLoad[],
+  ): Observed | Promise<Observed>;
 }): Hono {
   const app = new Hono();
-  app.use("*", createBodyLimit(16 * 1024));
+  app.use("*", createBodyLimit(32 * 1024));
   app.post("/readiness", async (c) => {
     const received = Buffer.from(c.req.header("authorization") ?? "");
     const expected = Buffer.from(`Bearer ${deps.accessToken}`);
@@ -35,14 +56,12 @@ export function enclaveFleetRoutes(deps: {
     if (
       !body ||
       !Array.isArray(body.scopes) ||
-      body.scopes.length > 32 ||
+      body.scopes.length > MAX_SCOPES ||
       body.scopes.some(
         (s) =>
           !s ||
           typeof s.scope !== "string" ||
-          // Ruling Q7: stream-sync names never reach the SDK ScopeSchema.
-          isPhysicalScope(s.scope) ||
-          !ScopeSchema.safeParse(s.scope).success ||
+          !isReadable(s.scope) ||
           (s.minimumVersion !== undefined &&
             (!Number.isSafeInteger(s.minimumVersion) || s.minimumVersion < 1)),
       )
@@ -54,22 +73,23 @@ export function enclaveFleetRoutes(deps: {
       : [];
     // Told apart from "pending": waiting does not help, and the read itself
     // says what is wrong.
-    const unavailable = new Set(
-      loads
-        .filter((load) => load.state === "failed" || load.state === "deleted")
-        .map((load) => load.scope),
-    );
+    const isUnavailable = (scope: string) =>
+      loads.some(
+        (load) =>
+          (load.state === "failed" && scopePatternCovers(scope, load.scope)) ||
+          (load.state === "deleted" && load.scope === scope),
+      );
     return c.json(
       await Promise.all(
         body.scopes.map(async (s) => {
-          const observed = await deps.observe(s.scope);
+          const observed = await deps.observe(s.scope, loads);
           const dataVersion = observed.current
             ? (s.minimumVersion ?? 1)
             : observed.dataVersion;
           return {
             scope: s.scope,
             dataVersion,
-            state: unavailable.has(s.scope)
+            state: isUnavailable(s.scope)
               ? "error"
               : observed.ready &&
                   dataVersion !== null &&
