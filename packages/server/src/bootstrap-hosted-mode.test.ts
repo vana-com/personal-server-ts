@@ -40,6 +40,7 @@ import {
   type CreateServerOptions,
   type ServerContext,
 } from "./bootstrap.js";
+import * as fileStore from "./storage/hierarchy.js";
 
 const GATEWAY = "https://gateway.test";
 const STORAGE = "https://storage.test";
@@ -129,6 +130,8 @@ let remote: {
   grantHold: { from: number; until: Promise<void> } | null;
   grantReads: number;
   grantRevoked: boolean;
+  /** Called at the start of each download. */
+  onBlobRead: () => void;
   grantLookupDown: boolean;
   /** Everything that would change the account: uploads, deletes, registrations. */
   writes: string[];
@@ -191,6 +194,7 @@ const remoteFetch = (async (
       .split("/")
       .map(decodeURIComponent);
     remote.blobReads.push(scope!);
+    remote.onBlobRead();
     const failure = remote.blobFailures.get(scope!);
     if (failure) return new Response("down", { status: failure });
     const bytes = remote.files.get(scope!);
@@ -357,6 +361,7 @@ beforeEach(() => {
     grantHold: null,
     grantReads: 0,
     grantRevoked: false,
+    onBlobRead: () => {},
     grantLookupDown: false,
     writes: [],
   };
@@ -433,6 +438,18 @@ async function boot(
           scopes: wanted.map((scope) => ({ scope })),
         })
       ).json(),
+    granteeRequest: async (path: string) =>
+      context.app.request(path, {
+        headers: {
+          Authorization: await buildWeb3SignedHeader({
+            signMessage: (message) => grantee.account.signMessage(message),
+            aud: context.config.server.origin,
+            method: "GET",
+            uri: path.split("?")[0]!,
+            grantId: "grant-1",
+          }),
+        },
+      }),
     ownerRequest: async (path: string, method = "GET", body?: string) =>
       context.app.request(path, {
         method,
@@ -1264,6 +1281,103 @@ describe("the grant check of a hosted server", () => {
       expect(raw.text).not.toMatch(REVOKED_HERE);
     },
   );
+});
+
+describe("an answer whose grant changes while it is made", () => {
+  beforeEach(async () => {
+    await putFile(OLD, "old-secret");
+    await putFile(UNDER_DRK, "spotify-secret");
+  });
+  afterEach(() => void vi.restoreAllMocks());
+
+  type FileRead = "readScopeBlocks" | "readScopeBlockManifest";
+  /** Run `change` once, when the file was read and the answer is not yet out. */
+  function onceRead(method: FileRead, change: () => void): void {
+    const original = fileStore[method] as (...args: any[]) => Promise<any>;
+    let done = false;
+    vi.spyOn(fileStore, method).mockImplementation(async (...args: any[]) => {
+      const read = await original(...args);
+      if (!done) change();
+      done = true;
+      return read;
+    });
+  }
+  const revoke = () => void (remote.grantRevoked = true);
+
+  it.each([
+    ["read_scope", { scope: OLD }, "readScopeBlocks"],
+    ["search_personal_context", { query: "secret" }, "readScopeBlocks"],
+    ["list_scope_blocks", { scope: OLD }, "readScopeBlockManifest"],
+  ] as const)("is not released by %s", async (name, args, method) => {
+    const hosted = await boot({}, [OLD]);
+    onceRead(method, revoke);
+    const answer = await hosted.tool(name, args);
+    expect(remote.grantRevoked).toBe(true);
+    expect(answer.isError).toBe(true);
+    expect(answer.body).toMatchObject({
+      error: "access_not_confirmed",
+      retryable: true,
+    });
+    expect(answer.text).not.toMatch(REVOKED_HERE);
+  });
+
+  it.each(["", "/versions", "/lineage"])(
+    "does not name the scope when its load fails: GET /v1/data/:scope%s",
+    async (suffix) => {
+      const hosted = await boot({}, [OLD]);
+      remote.blobFailures.set(OLD, 404);
+      remote.onBlobRead = revoke;
+      const answer = await hosted.granteeRequest(read(OLD) + suffix);
+      expect(remote.grantRevoked).toBe(true);
+      expect(answer.status).toBe(403);
+      expect(await answer.text()).not.toMatch(REVOKED_HERE);
+    },
+  );
+
+  it("is refused over HTTP, to be tried again, when the grant lookup fails or hangs", async () => {
+    const hosted = await boot({}, [OLD]);
+    remote.onBlobRead = () => void (remote.grantLookupDown = true);
+    const failed = await hosted.granteeRequest(read(OLD));
+    expect(failed.status).toBeGreaterThanOrEqual(500);
+    expect(await failed.text()).not.toMatch(REVOKED_HERE);
+    remote.grantLookupDown = false;
+
+    // The middleware and the route each look once before the file leaves.
+    remote.grantHold = { from: 3, until: new Promise(() => {}) };
+    const startedAt = performance.now();
+    const hung = await hosted.granteeRequest(read(OLD));
+    expect(performance.now() - startedAt).toBeLessThan(4_000);
+    expect(hung.status).toBe(503);
+    expect(await hung.text()).toContain('"retryable":true');
+  });
+
+  it("does not list over HTTP what the grant no longer names", async () => {
+    const granted = [OLD, UNDER_DRK];
+    const hosted = await boot({}, granted);
+    remote.onBlobRead = () => void (granted.length = 1);
+    const answer = await hosted.granteeRequest("/v1/data?grantId=grant-1");
+    expect(granted).toEqual([OLD]);
+    expect(answer.status).toBe(503);
+    const text = await answer.text();
+    expect(text).toContain('"retryable":true');
+    expect(text).not.toContain(UNDER_DRK);
+  });
+
+  it("is made again for the grant as it is now, and reported once", async () => {
+    const granted = [OLD, UNDER_DRK];
+    const report = vi.fn(async (_: { scope: string }) => {});
+    const hosted = await boot({ readFulfillmentReporter: { report } }, granted);
+    onceRead("readScopeBlocks", () => void (granted.length = 1));
+    const answer = await hosted.tool(
+      "search_personal_context",
+      { query: "secret" },
+      [OLD, UNDER_DRK],
+    );
+    expect(answer.isError).toBe(false);
+    expect(answer.body.searchedScopes).toEqual([OLD]);
+    expect(answer.text).not.toContain("spotify-secret");
+    expect(report.mock.calls.map(([{ scope }]) => scope)).toEqual([OLD]);
+  });
 });
 
 it("answers other reads while one blob download never ends", async () => {

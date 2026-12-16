@@ -541,7 +541,7 @@ const SIZE_CLASS_SMALL_BYTES = 100_000;
 const SIZE_CLASS_MEDIUM_BYTES = 1_000_000;
 const SIZE_CLASS_LARGE_BYTES = 10_000_000;
 
-class OperationTimeoutError extends Error {
+export class OperationTimeoutError extends Error {
   constructor(
     public readonly operation: string,
     public readonly timeoutMs: number,
