@@ -622,7 +622,13 @@ export function executeMcpConnectionRequest(
             reads &&
               ((scope) => reads.load([scope], { signal: request.signal })),
           ),
-          ...(reads && { isNewest: reads.isNewest }),
+          ...(reads && {
+            isNewest: reads.isNewest,
+            outdated: {
+              catchUp: reads.catchUp,
+              isStillHeld: reads.isStillHeld,
+            },
+          }),
           assertCurrent() {
             // Set once per request; another request may learn of a switch since.
             if (

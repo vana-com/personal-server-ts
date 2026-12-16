@@ -613,6 +613,7 @@ export function createApp(deps: AppDeps): Hono {
         }),
         accountStorageMode,
         refreshAccountMode: deps.refreshAccountMode ?? (async () => {}),
+        deadlineOf: (startedAt) => onDemand?.since(startedAt).deadlineAt,
         loadScopes: (scopes, { signal, startedAt }) =>
           loadScopes(scopes, {
             signal,

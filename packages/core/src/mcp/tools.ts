@@ -219,6 +219,35 @@ function textResult(value: unknown, isError = false): McpToolResult {
   };
 }
 
+/** The tools that expand a pattern, and so may miss what is newer. */
+const EXPANDING_TOOLS = new Set([
+  SEARCH_PERSONAL_CONTEXT_TOOL,
+  "list_granted_scopes",
+]);
+
+/**
+ * The same answer, saying that newer data is not in it. Undefined for an error,
+ * and for a tool that reads one scope: that one is simply read again.
+ */
+export function outdatedResult(
+  tool: string,
+  result: McpToolResult,
+): McpToolResult | undefined {
+  const [content] = result.content ?? [];
+  if (!EXPANDING_TOOLS.has(tool) || result.isError || content?.type !== "text")
+    return undefined;
+  const { notice, ...body } = JSON.parse(content.text) as {
+    notice?: string;
+  };
+  return textResult({
+    ...body,
+    notice: [NEWER_DATA_NOTICE, ...(notice ? [notice] : [])].join(" "),
+  });
+}
+
+const NEWER_DATA_NOTICE =
+  "New data arrived while this answer was made, so it may not include the newest. Ask again for the latest.";
+
 /** The answer for a scope this server could not load for this call. */
 function scopeUnavailableResult(err: McpScopeUnavailableError): McpToolResult {
   return textResult(

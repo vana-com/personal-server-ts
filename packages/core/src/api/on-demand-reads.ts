@@ -12,7 +12,10 @@ export interface StreamSourceNotice {
   /** The connector, and the name a person knows it by. */
   readonly source: string;
   readonly name: string;
-  /** `ready`, `absent` (the owner has no such source), or why it is neither. */
+  /**
+   * `ready`, `absent` (the owner has no such source), or why it is neither.
+   * `incomplete`: its last import did not finish, so a scope is not listed.
+   */
   readonly state: string;
   readonly message?: string;
   readonly retryable?: boolean;
@@ -75,9 +78,17 @@ export interface OnDemandRequestReads extends OnDemandStreamReads {
   readonly deadlineAt: number;
   /**
    * Is every source these reads answered from still at the newest position this
-   * process has seen? Ask right before the answer leaves.
+   * process has seen, and those that a pattern was expanded to still all there
+   * are? Ask right before the answer leaves.
    */
   isNewest(): boolean;
+  /**
+   * For an answer that is not the newest and cannot be made again: bring its
+   * sources up to date, within a few seconds. Then `isStillHeld` can tell
+   * whether anything it was made from was deleted since. Never rejects.
+   */
+  catchUp(): Promise<void>;
+  isStillHeld(): boolean;
   /**
    * The same reads, with the same deadline, for one answer of the request. They
    * keep what was loaded for it; `afresh`, for an answer that is made again,

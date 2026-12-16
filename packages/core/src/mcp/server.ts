@@ -23,6 +23,7 @@ import {
   GRANT_LIVENESS_TIMEOUT_MS,
   MAX_MCP_TOOL_TIMEOUT_MS,
   MCP_TOOLS,
+  outdatedResult,
   resolveGrantForScope,
   SCOPE_REQUEST_GUIDANCE_TEXT,
   liveGrants,
@@ -95,6 +96,11 @@ export interface HostedAnswer {
   assertCurrent(): void;
   /** Has nothing newer been seen of the sources it read? Absent: always. */
   isNewest?(): boolean;
+  /** For an answer that cannot be made again; see `OnDemandRequestReads`. */
+  readonly outdated?: {
+    catchUp(): Promise<void>;
+    isStillHeld(): boolean;
+  };
   /**
    * Take the access records of its reads so far. What this returns writes them,
    * and is called only if the answer is released.
@@ -607,16 +613,31 @@ export function createMcpServerForConnection(
    * before it does, an answer or error is held against the account mode, the
    * grants and the newest known data of its sources. If the grants or the data
    * changed, it is dropped and made again, within the same time limit; what
-   * cannot be confirmed leaves as a retryable error.
+   * cannot be confirmed leaves as a retryable error. The decision is final
+   * before the answer is reported: what is reported also leaves.
+   *
+   * An import that does not end would refuse every search. `asOutdated` says in
+   * an answer that newer data is not in it; undefined when the answer cannot be
+   * given so. Such an answer leaves only if nothing in it was deleted since.
    */
   async function release<T>(
     name: string,
     timeoutMs: number,
     make: (callCtx: McpToolContext) => Promise<T>,
+    asOutdated?: (value: T) => T | undefined,
   ): Promise<T> {
     let callCtx = await liveContext();
     if (!options.hosted) return make(callCtx);
     const endsAt = Date.now() + timeoutMs;
+    const grantsNow = () =>
+      liveContext(
+        Math.min(
+          GRANT_LIVENESS_TIMEOUT_MS,
+          Math.max(1, endsAt + GRANT_LIVENESS_TIMEOUT_MS - Date.now()),
+        ),
+      );
+    /** Leaves with the last answer that only lacks newer data. */
+    let giveOutdated: (() => Promise<T>) | undefined;
     for (let attempt = 1; ; attempt += 1) {
       const { hosted } = options;
       const opened: { answer?: HostedAnswer } = {};
@@ -642,32 +663,52 @@ export function createMcpServerForConnection(
       const record = answer?.takeRecords();
       const isNewest = () => answer?.isNewest?.() ?? true;
       assertCurrent();
-      const now = await liveContext(
-        Math.min(
-          GRANT_LIVENESS_TIMEOUT_MS,
-          Math.max(1, endsAt + GRANT_LIVENESS_TIMEOUT_MS - Date.now()),
-        ),
-      );
+      const now = await grantsNow();
       assertCurrent();
       const granted = sameGrants(
         callCtx.connection.grants,
         now.connection.grants,
       );
       if (granted && isNewest()) {
-        if ("error" in made) throw made.error;
+        if ("error" in made) {
+          if (giveOutdated && made.error instanceof McpToolTimeoutError)
+            return giveOutdated();
+          throw made.error;
+        }
         await record?.();
-        assertCurrent();
-        if (isNewest()) return made.value;
-        throw new McpNotReleasedError("temporarily_unavailable");
+        return made.value;
+      }
+      const outdated = answer?.outdated;
+      const value = "value" in made ? asOutdated?.(made.value) : undefined;
+      if (!granted) giveOutdated = undefined;
+      else if (outdated && value !== undefined) {
+        const { grants } = callCtx.connection;
+        giveOutdated = async () => {
+          for (let look = 1; look <= ANSWER_ATTEMPTS; look += 1) {
+            const [latest] = await Promise.all([
+              grantsNow(),
+              outdated.catchUp(),
+            ]);
+            assertCurrent();
+            if (!sameGrants(grants, latest.connection.grants))
+              throw new McpNotReleasedError("access_not_confirmed");
+            if (!outdated.isStillHeld()) continue;
+            await record?.();
+            return value;
+          }
+          throw new McpNotReleasedError("temporarily_unavailable");
+        };
       }
       if (
         now.connection.grants.length === 0 ||
         attempt === ANSWER_ATTEMPTS ||
         Date.now() >= endsAt
-      )
+      ) {
+        if (giveOutdated) return giveOutdated();
         throw new McpNotReleasedError(
           granted ? "temporarily_unavailable" : "access_not_confirmed",
         );
+      }
       callCtx = now;
     }
   }
@@ -688,8 +729,16 @@ export function createMcpServerForConnection(
         const handlerStartedAt = performance.now();
         try {
           const timeoutMs = toolTimeoutMs(tool.name, args);
-          const result = await release(tool.name, timeoutMs, (callCtx) =>
-            withToolTimeout(tool.handler(args, callCtx), tool.name, timeoutMs),
+          const result = await release(
+            tool.name,
+            timeoutMs,
+            (callCtx) =>
+              withToolTimeout(
+                tool.handler(args, callCtx),
+                tool.name,
+                timeoutMs,
+              ),
+            (answer) => outdatedResult(tool.name, answer),
           );
           reportToolDenial(options, tool.name, args, result);
           if (activityId && recorder) {

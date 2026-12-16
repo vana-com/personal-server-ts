@@ -270,8 +270,20 @@ export interface HostedGrantReader {
 
 export interface HostedStreamReader {
   forGrant(grant: HostedGrant): HostedGrantReader;
-  /** Has this reader seen nothing newer of these sources since? */
-  isNewest(sources: readonly HostedSourceStatus[]): boolean;
+  /**
+   * Has this reader seen nothing newer of these sources since? With `within`,
+   * also no source of those connectors beside them.
+   */
+  isNewest(
+    sources: readonly HostedSourceStatus[],
+    within?: ReadonlySet<string> | "all",
+  ): boolean;
+  /**
+   * May an answer from these states still be shown, though newer data was seen?
+   * Only if the newest log was checked, continues them, and deletes nothing
+   * after them. A record edited since is shown as it was.
+   */
+  isStillHeld(sources: readonly HostedSourceStatus[]): boolean;
   /**
    * Ends the loads and closes the database. A host that backed the database
    * with a file deletes the file, which still holds the rows.
@@ -887,7 +899,10 @@ export async function createHostedStreamReader(
         logHash === head.hash)
     );
   }
-  function isNewestOf(of: readonly HostedSourceStatus[]): boolean {
+  function isNewestOf(
+    of: readonly HostedSourceStatus[],
+    within: ReadonlySet<string> | "all" = new Set(),
+  ): boolean {
     const answered = new Set(
       of.map(({ connector, namespace }) => controlScope(connector, namespace)),
     );
@@ -901,11 +916,42 @@ export async function createHostedStreamReader(
       of.every((source) =>
         isNewestState(controlScope(source.connector, source.namespace), source),
       ) &&
-      (absent.size === 0 ||
-        [...seen.keys()].every(
-          (id) => answered.has(id) || !absent.has(parseScope(id)!.connector),
-        ))
+      [...seen.keys()].every((id) => {
+        if (answered.has(id)) return true;
+        const { connector } = parseScope(id)!;
+        return !(
+          within === "all" ||
+          within.has(connector) ||
+          absent.has(connector)
+        );
+      })
     );
+  }
+  function isStillHeld(of: readonly HostedSourceStatus[]): boolean {
+    return of.every((source) => {
+      // Nothing of another state is in an answer.
+      if (source.state !== "ready") return true;
+      const id = controlScope(source.connector, source.namespace);
+      if (isNewestState(id, source)) return true;
+      const known = seen.get(id)!;
+      const { controlVersion, logPosition, logHash } = source.position;
+      const { head } = known;
+      if (
+        controlVersion !== known.control?.version ||
+        known.forked ||
+        known.listed.size > 0 ||
+        !head?.hash ||
+        head.position !== known.log ||
+        !logHash ||
+        checkedHash(known, logPosition) !== logHash
+      )
+        return false;
+      const since = head.refs?.filter((ref) => ref.position > logPosition);
+      return (
+        since?.length === head.position - logPosition &&
+        since.every((ref) => ref.removes === false)
+      );
+    });
   }
   const isNewest = ({ id, status }: Source): boolean =>
     !status || isNewestState(id, status);
@@ -2201,6 +2247,7 @@ export async function createHostedStreamReader(
   return {
     forGrant,
     isNewest: isNewestOf,
+    isStillHeld,
     close() {
       closing ??= (async () => {
         stop.abort();

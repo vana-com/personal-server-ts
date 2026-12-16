@@ -14,6 +14,7 @@ import {
 } from "../stream-sync-read/scope-resolution.js";
 import {
   failedLoad,
+  incompleteNotice,
   isScopePattern,
   loadPlaces,
   scopeLoadMessage,
@@ -324,7 +325,17 @@ export function createHostedStreamReads(
   interface MadeFrom {
     loaded(sources: readonly HostedSourceStatus[]): void;
     read(sources: readonly HostedSourceStatus[]): void;
+    /**
+     * A pattern over these connectors was expanded to the scopes these sources
+     * had. No later read stands in for that: it may show a scope more.
+     */
+    expanded(
+      connectors: readonly string[] | "all",
+      sources: readonly HostedSourceStatus[],
+    ): void;
     isNewest(): boolean;
+    isStillHeld(): boolean;
+    catchUp(until: number): Promise<void>;
     copy(): MadeFrom;
   }
   const idOf = (source: HostedSourceStatus) =>
@@ -332,7 +343,10 @@ export function createHostedStreamReads(
   function madeFrom(
     loads = new Map<string, HostedSourceStatus>(),
     reads: HostedSourceStatus[] = [],
+    found = new Map<string, HostedSourceStatus>(),
+    under: ReadonlySet<string> | "all" = new Set(),
   ): MadeFrom {
+    const answeredFrom = () => [...loads.values(), ...reads];
     return {
       loaded(sources) {
         for (const source of sources) loads.set(idOf(source), source);
@@ -341,9 +355,30 @@ export function createHostedStreamReads(
         for (const source of sources) loads.delete(idOf(source));
         reads.push(...sources);
       },
+      expanded(connectors, sources) {
+        under =
+          connectors === "all" || under === "all"
+            ? "all"
+            : new Set([...under, ...connectors]);
+        for (const source of sources)
+          if (under === "all" || under.has(source.connector))
+            found.set(idOf(source), source);
+      },
       isNewest: () =>
-        lastOpened?.isNewest([...loads.values(), ...reads]) ?? true,
-      copy: () => madeFrom(new Map(loads), [...reads]),
+        !lastOpened ||
+        (lastOpened.isNewest(answeredFrom()) &&
+          lastOpened.isNewest([...found.values()], under)),
+      isStillHeld: () => lastOpened?.isStillHeld(answeredFrom()) ?? true,
+      async catchUp(until) {
+        const connectors = [
+          ...new Set(answeredFrom().map(({ connector }) => connector)),
+        ];
+        if (connectors.length === 0) return;
+        await before(until, async () =>
+          within(await reader(), connectors, until).sources(),
+        ).catch(() => undefined);
+      },
+      copy: () => madeFrom(new Map(loads), [...reads], new Map(found), under),
     };
   }
 
@@ -362,12 +397,12 @@ export function createHostedStreamReads(
     open: HostedStreamReader,
     connectors: readonly string[] | "all",
     until: number,
-    onSources: (sources: readonly HostedSourceStatus[]) => void,
+    onSources?: (sources: readonly HostedSourceStatus[]) => void,
   ) =>
     open.forGrant({
       connectors,
       waitMs: Math.max(1, until - Date.now()),
-      onSources,
+      ...(onSources && { onSources }),
     });
 
   type Listed = Awaited<ReturnType<HostedGrantReader["list"]>>;
@@ -421,6 +456,9 @@ export function createHostedStreamReads(
       if (still.length === next.length) break;
       next = still;
     }
+    const expanded = entries.filter(isScopePattern);
+    if (expanded.length > 0)
+      made.expanded(connectorsFor(expanded), listed.sources);
     return { ...listed, fits };
   }
 
@@ -531,10 +569,28 @@ export function createHostedStreamReads(
       resolveStreaming: (input) => ask((r) => r.resolveStreaming(input)),
       list: (input) =>
         ask(async (r) => {
-          const { scopes: listed, sources } = await r.list(input);
+          // Listed with what is left out, to say so of its source.
+          const { scopes: all, sources } = await r.list({
+            ...input,
+            includeIncomplete: true,
+          });
+          const patterns = entries.filter(isScopePattern);
+          if (patterns.length > 0)
+            made.expanded(connectorsFor(patterns), sources);
+          const hidden = input.includeIncomplete
+            ? []
+            : all.filter(({ dataStatus }) => dataStatus === "incomplete");
+          const leftOut = new Set(hidden.flatMap(({ scope }) => named(scope)));
           return {
-            scopes: listed,
-            sources: sources.map((source) => notice(source, entries)),
+            scopes: all.filter((row) => !hidden.includes(row)),
+            sources: sources.map((source) => ({
+              ...notice(source, entries),
+              ...(source.state === "ready" &&
+                leftOut.has(source.connector) && {
+                  state: "incomplete",
+                  message: incompleteNotice([patternOf(source.connector)]),
+                }),
+            })),
           };
         }),
       history: {
@@ -590,6 +646,9 @@ export function createHostedStreamReads(
       forRequest: () => request,
       since: () => request,
       isNewest: made.isNewest,
+      isStillHeld: made.isStillHeld,
+      catchUp: () =>
+        made.catchUp(Math.min(deadlineAt, Date.now() + CONFIRM_WAIT_MS)),
       forAnswer: ({ afresh = false } = {}) =>
         forRequest(deadlineAt, loads, afresh ? madeFrom() : made.copy()),
       load: (scopes, asked) =>

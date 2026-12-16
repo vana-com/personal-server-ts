@@ -5,10 +5,16 @@ import { ProtocolError } from "@opendatalabs/personal-server-ts-core/errors";
 import { hostedReads, type HostedReadsDeps } from "./hosted-reads.js";
 
 /** A server whose route learns of the switch right before it answers. */
-function setup() {
+function setup({
+  switchAt = "answer" as "answer" | "report",
+  ...deps
+}: Partial<HostedReadsDeps> & { switchAt?: "answer" | "report" } = {}) {
   let mode: AccountStorageModeValue = "unswitched";
+  const reach = (point: typeof switchAt) => {
+    if (point === switchAt) mode = "switched";
+  };
   const answer = () => {
-    mode = "switched";
+    reach("answer");
     return new Response("old-secret", { headers: { "x-old": "old-secret" } });
   };
   const app = new Hono();
@@ -26,9 +32,10 @@ function setup() {
         scopes.map((scope) => ({ scope, state: "absent" })),
       serveData: async () => ({
         response: answer(),
-        isNewest: () => true,
-        takeRecords: () => async () => {},
+        isNewest: () => mode === "unswitched",
+        takeRecords: () => async () => reach("report"),
       }),
+      ...deps,
     }),
   );
   app.all("*", answer);
@@ -53,6 +60,32 @@ describe("hosted reads", () => {
       expect(response.status).toBe(503);
       expect(response.headers.get("x-old")).toBeNull();
       expect(await response.text()).toContain("STREAM_READ_UNAVAILABLE");
+    },
+  );
+
+  it("gives the answer it reported, whatever changes during the report", async () => {
+    const response = await setup({ switchAt: "report" }).request(
+      "/v1/data/a.b",
+    );
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe("old-secret");
+  });
+
+  it.each(["/v1/data", "/v1/data/not-a-scope"])(
+    "waits for the check of the account mode no longer than a read may: %s",
+    async (path) => {
+      const startedAt = Date.now();
+      const response = await setup({
+        deadlineOf: (from) => from + 300,
+        auth: {
+          authorizeOwner: async () => undefined,
+          authorizeBuilderRead: async () => undefined,
+          authorizeBuilderList: async () => null,
+        } as unknown as HostedReadsDeps["auth"],
+        refreshAccountMode: () => new Promise(() => {}),
+      }).request(path);
+      expect(Date.now() - startedAt).toBeLessThan(1_500);
+      expect(response.status).toBe(503);
     },
   );
 

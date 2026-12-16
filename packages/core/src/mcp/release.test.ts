@@ -31,7 +31,12 @@ const RESOURCE = {
 async function call(
   request: { method: string; params: object },
   live: readonly LiveGrant[][],
-  { assertCurrent = () => {}, read = async () => FILE as unknown } = {},
+  {
+    assertCurrent = () => {},
+    read = async () => FILE as unknown,
+    isNewest = () => true,
+    onLog = () => {},
+  } = {},
 ) {
   const left = [...live];
   const logged: string[] = [];
@@ -60,8 +65,10 @@ async function call(
           const id = String((made += 1));
           const records = holdReadRecords({
             accessLogWriter: {
-              write: async ({ logId }: { logId: string }) =>
-                void logged.push(logId),
+              write: async ({ logId }: { logId: string }) => {
+                logged.push(logId);
+                onLog();
+              },
             },
             readFulfillmentReporter: {
               report: async ({ logId }: { logId: string }) =>
@@ -81,6 +88,7 @@ async function call(
               getScopeMetadata: async () => null,
             } as unknown as McpDataReadClient,
             assertCurrent,
+            isNewest,
             takeRecords: records.take,
           };
         },
@@ -114,6 +122,20 @@ describe.each([
     });
     expect(answer.text).toContain("couldn't confirm that this data is still");
     expect(answer.text).not.toContain("too large");
+  });
+
+  it("gives the answer it reported, whatever changes during the report", async () => {
+    let changed = false;
+    const answer = await call(request, [BOTH, BOTH], {
+      onLog: () => void (changed = true),
+      isNewest: () => !changed,
+      assertCurrent: () => {
+        if (changed) throw new Error("switched");
+      },
+    });
+    expect(changed).toBe(true);
+    expect(answer.text).toContain("sizeBytes");
+    expect(answer).toMatchObject({ logged: ["1"], reported: ["1"] });
   });
 
   it("drops a file when the account mode changed during the last check", async () => {

@@ -1950,6 +1950,142 @@ describe("the release of an answer", () => {
     expect(await viaHttp.text()).toContain('"retryable":true');
   });
 
+  describe("when the sources of a wildcard search change meanwhile", () => {
+    /** A search that `change` runs in, once `isThen` a request of it. */
+    async function searched(
+      isThen: (url: URL, key: string | null, listings: number) => boolean,
+      change: (a: Account, hosted: Hosted) => unknown,
+    ) {
+      const a = await account();
+      await a.collect("chatgpt", chats("garden plans"));
+      const hosted = await boot(["*"]);
+      let listings = 0;
+      let changed = false;
+      a.remote.intercept = async (url, key) => {
+        if (url.pathname === "/v1/data") listings++;
+        if (changed || !isThen(url, key, listings)) return;
+        changed = true;
+        await change(a, hosted);
+      };
+      const { body } = await hosted.tool("search_personal_context", {
+        query: "garden",
+      });
+      expect(changed).toBe(true);
+      return body;
+    }
+    const scopesOf = (body: { results: { scope: string }[] }) =>
+      [...new Set(body.results.map(({ scope }) => scope))].sort();
+
+    it("finds what an import added to another scope of the source", async () => {
+      const body = await searched(
+        // After its discovery, and before it reads.
+        (_url, _key, listings) => listings === 2,
+        (a) =>
+          a.collect("chatgpt", {
+            ...chats("garden plans", "garden two"),
+            messages: [{ id: "m", content: "garden message" }],
+          }),
+      );
+      expect(scopesOf(body)).toEqual([CHAT, CHAT_MESSAGES]);
+      expect(body.notice).toBeUndefined();
+    });
+
+    it("finds a source that another request saw first", async () => {
+      const body = await searched(
+        // Its discovery has the listing, and loads ChatGPT.
+        (_url, key) => key !== null,
+        async (a, hosted) => {
+          await a.collect("spotify", tracks("garden song"));
+          const other = await hosted.tool("read_scope", { scope: SPOTIFY });
+          expect(other.isError).toBe(false);
+        },
+      );
+      expect(scopesOf(body)).toEqual([CHAT, SPOTIFY]);
+      expect(body.notice).toBeUndefined();
+    });
+
+    /** Before each answer leaves, `change` runs and another request reads it. */
+    async function alwaysChanging(
+      change: (a: Account, n: number) => Promise<void>,
+      call: (hosted: Hosted) => ReturnType<Hosted["tool"]>,
+    ) {
+      const a = await account();
+      await a.collect("chatgpt", chats("garden 0", "garden kept"));
+      const gateway = gatewayClient({ scopes: ["*"], revoked: false });
+      let changes = 0;
+      let isChanging = false;
+      const hosted: Hosted = await boot(["*"], {
+        gatewayClient: {
+          ...gateway,
+          getGrant: async (id: string) => {
+            if (isChanging) {
+              isChanging = false;
+              await change(a, ++changes);
+              await hosted.get("/v1/data");
+              isChanging = true;
+            }
+            return gateway.getGrant(id);
+          },
+        },
+      });
+      isChanging = true;
+      const answer = await call(hosted);
+      isChanging = false;
+      expect(changes).toBeGreaterThanOrEqual(3);
+      return answer;
+    }
+    const CHANGED =
+      "New data arrived while this answer was made, so it may not include the newest. Ask again for the latest.";
+
+    it.each(["search_personal_context", "list_granted_scopes"])(
+      "answers %s during an import that does not end, and says so",
+      async (name) => {
+        const { isError, body } = await alwaysChanging(
+          (a, n) =>
+            a.collect("chatgpt", {
+              conversations: [{ id: `n${n}`, title: `garden ${n}` }],
+            }),
+          (hosted) =>
+            hosted.tool(
+              name,
+              name === "list_granted_scopes" ? {} : { query: "garden" },
+            ),
+        );
+        expect(isError, JSON.stringify(body)).toBe(false);
+        expect(body.notice).toBe(CHANGED);
+        if (name === "search_personal_context")
+          expect(JSON.stringify(body.results)).toContain("garden kept");
+        else expect(JSON.stringify(body.scopes)).toContain(CHAT);
+      },
+    );
+
+    it.each([
+      [
+        "a record",
+        (a: Account, n: number) =>
+          a.collect(
+            "chatgpt",
+            {
+              conversations: [{ id: `c${n + 1}`, title: "garden" }],
+            },
+            { conversations: [`c${n - 1}`] },
+          ),
+      ],
+      [
+        "the source",
+        async (a: Account, n: number) => {
+          await a.deleteSource("chatgpt");
+          await a.collect("chatgpt", chats(`new ${n}`));
+        },
+      ],
+    ])("gives no answer when each change deletes %s", async (_what, change) => {
+      const answer = await alwaysChanging(change, (hosted) =>
+        hosted.tool("search_personal_context", { query: "garden" }),
+      );
+      expect(answer).toEqual({ isError: true, body: UNCONFIRMED });
+    });
+  });
+
   it("reports only the reads of the answer that leaves", async () => {
     const a = await account();
     await a.collect("chatgpt", chats("garden plans"));
@@ -2066,8 +2202,25 @@ describe("the release of an answer", () => {
         reason: expect.stringContaining(message),
       },
     ]);
+    // A grantee's listing leaves the scope out, and says why nothing is there.
+    const viaHttp = await hosted.get("/v1/data", "grantee");
+    expect(await viaHttp.json()).toMatchObject({
+      scopes: [],
+      sources: [
+        { source: "chatgpt", state: "incomplete", message, scopes: [CHAT] },
+      ],
+    });
+    expect((await (await hosted.get("/v1/data")).json()).sources).toMatchObject(
+      [{ source: "chatgpt", state: "ready" }],
+    );
 
     await a.collect("chatgpt", chats("garden", "more"));
+    expect(
+      await (await hosted.get("/v1/data", "grantee")).json(),
+    ).toMatchObject({
+      scopes: [{ scope: CHAT }],
+      sources: [{ source: "chatgpt", state: "ready" }],
+    });
   });
 
   it("has no older version to give for a time or a file, and loads nothing for it", async () => {
@@ -2106,6 +2259,32 @@ describe("the release of an answer", () => {
     expect(body.searchedScopes).toEqual([SPOTIFY]);
     expect(JSON.stringify(body.results)).toContain("garden song");
   });
+
+  it.each([
+    ["disconnected", {}, 410],
+    ["too large", { maxSourceBytes: 900 }, 503],
+  ])(
+    "gives no place of a limited search to a scope asked by name that is %s",
+    async (what, hostedStreamReads, status) => {
+      const a = await account();
+      await a.collect("chatgpt", chats("garden plans ".repeat(200)));
+      await a.collect("spotify", tracks("garden song"));
+      if (what === "disconnected") await a.deleteSource("chatgpt");
+      const hosted = await boot(["*"], { hostedStreamReads });
+      for (const next of [SPOTIFY, "pdpp.spotify.*"]) {
+        const { body } = await hosted.tool("search_personal_context", {
+          query: "garden",
+          scopes: [CHAT, next],
+          maxScopes: 1,
+        });
+        expect(body.searchedScopes, next).toEqual([SPOTIFY]);
+        expect(body.skippedScopes, next).toEqual([]);
+        expect(body.errors, next).toMatchObject([
+          { scope: CHAT, error: "scope_unavailable", status },
+        ]);
+      }
+    },
+  );
 
   it("loads each source of a wildcard search once, and calls none of them missing", async () => {
     const a = await account();

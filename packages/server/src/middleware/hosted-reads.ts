@@ -18,6 +18,8 @@ export interface HostedReadsDeps {
   accountStorageMode: OwnedAccountStorageMode;
   /** Establish the account mode as of now. Never rejects. */
   refreshAccountMode: () => Promise<void>;
+  /** When a data read that began at `startedAt` must end. Absent: no limit. */
+  deadlineOf?: (startedAt: number) => number | undefined;
   /** Load scopes as they are now. Establishes the mode as well. */
   loadScopes: (
     scopes: string[],
@@ -71,6 +73,25 @@ export function hostedReads(deps: HostedReadsDeps): MiddlewareHandler {
   const { auth, accountStorageMode, refreshAccountMode, loadScopes } = deps;
   const isUnswitched = () => accountStorageMode.read() === "unswitched";
   const nothing = [failedLoad("*", "gateway_unavailable")];
+
+  /** The mode as of now, or a retryable refusal at the read's deadline. */
+  async function checkMode(startedAt: number): Promise<void> {
+    const until = deps.deadlineOf?.(startedAt);
+    if (until === undefined) return refreshAccountMode();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const isChecked = await Promise.race([
+        refreshAccountMode().then(() => true),
+        new Promise<false>((resolve) => {
+          timer = setTimeout(resolve, Math.max(0, until - Date.now()), false);
+        }),
+      ]);
+      // An older check does not say how the account is read now.
+      if (!isChecked) assertReadsFiles({ read: () => "unknown" });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
 
   async function loadOrRefuse(
     { signal }: Request,
@@ -128,9 +149,8 @@ export function hostedReads(deps: HostedReadsDeps): MiddlewareHandler {
         if (readsFiles) assertReadsFiles(accountStorageMode);
         if (isSame(access, now) && isNewest()) {
           if (!answer) throw failure;
+          // Decided: what is reported also leaves.
           await record!();
-          if (readsFiles) assertReadsFiles(accountStorageMode);
-          if (!isNewest()) throw changedMeanwhile();
           return answer.response;
         }
         const until = readsFiles ? undefined : answer?.againUntil;
@@ -187,7 +207,7 @@ export function hostedReads(deps: HostedReadsDeps): MiddlewareHandler {
             return builder.grantedScopes.length > 0
               ? loadOrRefuse(request, [...builder.grantedScopes], startedAt)
               : [];
-          await refreshAccountMode();
+          await checkMode(startedAt);
           if (isUnswitched())
             throw new ProtocolError(
               503,
@@ -212,7 +232,7 @@ export function hostedReads(deps: HostedReadsDeps): MiddlewareHandler {
         }),
       async () => {
         if (parsed.ok) return loadOrRefuse(request, [parsed.scope], startedAt);
-        await refreshAccountMode();
+        await checkMode(startedAt);
         return nothing;
       },
       // Its grant still covers the scope, or it would have been refused.
