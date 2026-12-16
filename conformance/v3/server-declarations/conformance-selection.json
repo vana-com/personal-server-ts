@@ -6,33 +6,23 @@
   },
   "declaration_version": "selection-v1",
   "publisher": {
-    "id": "https://pdpp.dev/conformance-suite"
+    "id": "https://pdpp-conformance.invalid/publisher/selection"
   },
   "display": {
     "name": "Conformance selection fixture"
   },
-  "selection_presets": [
-    {
-      "id": "basic",
-      "label": "basic",
-      "streams": [
-        {
-          "name": "fixture_items",
-          "view": "summary"
-        }
-      ]
-    }
-  ],
   "streams": [
     {
       "name": "fixture_items",
-      "description": "fixture_items",
-      "display": {
-        "label": "fixture_items"
-      },
       "semantics": "mutable_state",
+      "selection": {
+        "fields": true,
+        "resources": true
+      },
+      "primary_key": [
+        "id"
+      ],
       "schema": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
         "properties": {
           "id": {
@@ -54,22 +44,14 @@
         },
         "required": [
           "id"
-        ],
-        "additionalProperties": false
+        ]
       },
-      "primary_key": [
-        "id"
-      ],
       "cursor_field": "event_date",
       "consent_time_field": "event_date",
-      "selection": {
-        "fields": true,
-        "resources": true
-      },
       "views": [
         {
           "id": "summary",
-          "label": "summary",
+          "label": "Fixture view summary",
           "fields": [
             "title"
           ]
@@ -78,13 +60,15 @@
     },
     {
       "name": "fixture_optional",
-      "description": "fixture_optional",
-      "display": {
-        "label": "fixture_optional"
-      },
       "semantics": "mutable_state",
+      "selection": {
+        "fields": true,
+        "resources": true
+      },
+      "primary_key": [
+        "id"
+      ],
       "schema": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
         "properties": {
           "id": {
@@ -96,37 +80,23 @@
         },
         "required": [
           "id"
-        ],
-        "additionalProperties": false
-      },
-      "primary_key": [
-        "id"
-      ],
-      "selection": {
-        "fields": true,
-        "resources": true
+        ]
       }
     },
     {
       "name": "fixture_events",
-      "description": "fixture_events",
-      "display": {
-        "label": "fixture_events",
-        "fields": {
-          "event_at": {
-            "meaning": "The instant the source recorded the event."
-          }
-        }
-      },
       "semantics": "mutable_state",
+      "selection": {
+        "fields": true,
+        "resources": true
+      },
+      "primary_key": [
+        "id"
+      ],
       "schema": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
         "properties": {
           "id": {
-            "type": "string"
-          },
-          "title": {
             "type": "string"
           },
           "event_at": {
@@ -136,28 +106,22 @@
         },
         "required": [
           "id"
-        ],
-        "additionalProperties": false
+        ]
+      },
+      "cursor_field": "event_at",
+      "consent_time_field": "event_at"
+    },
+    {
+      "name": "fixture_sort_dates",
+      "semantics": "mutable_state",
+      "selection": {
+        "fields": true,
+        "resources": true
       },
       "primary_key": [
         "id"
       ],
-      "cursor_field": "event_at",
-      "consent_time_field": "event_at",
-      "selection": {
-        "fields": true,
-        "resources": true
-      }
-    },
-    {
-      "name": "fixture_sort_dates",
-      "description": "fixture_sort_dates",
-      "display": {
-        "label": "fixture_sort_dates"
-      },
-      "semantics": "mutable_state",
       "schema": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
         "properties": {
           "id": {
@@ -174,22 +138,14 @@
         },
         "required": [
           "id"
-        ],
-        "additionalProperties": false
+        ]
       },
-      "primary_key": [
-        "id"
-      ],
       "cursor_field": "edited_day",
       "consent_time_field": "created_day",
-      "selection": {
-        "fields": true,
-        "resources": true
-      },
       "views": [
         {
-          "id": "chronological-fixture_sort_dates",
-          "label": "chronological-fixture_sort_dates",
+          "id": "chronological",
+          "label": "Fixture view chronological",
           "fields": [
             "edited_day"
           ]
@@ -198,13 +154,15 @@
     },
     {
       "name": "fixture_sort_instants",
-      "description": "fixture_sort_instants",
-      "display": {
-        "label": "fixture_sort_instants"
-      },
       "semantics": "mutable_state",
+      "selection": {
+        "fields": true,
+        "resources": true
+      },
+      "primary_key": [
+        "id"
+      ],
       "schema": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
         "properties": {
           "id": {
@@ -221,22 +179,14 @@
         },
         "required": [
           "id"
-        ],
-        "additionalProperties": false
+        ]
       },
-      "primary_key": [
-        "id"
-      ],
       "cursor_field": "edited_at",
       "consent_time_field": "created_at",
-      "selection": {
-        "fields": true,
-        "resources": true
-      },
       "views": [
         {
-          "id": "chronological-fixture_sort_instants",
-          "label": "chronological-fixture_sort_instants",
+          "id": "chronological",
+          "label": "Fixture view chronological",
           "fields": [
             "edited_at"
           ]
@@ -245,13 +195,16 @@
     },
     {
       "name": "fixture_editions",
-      "description": "fixture_editions",
-      "display": {
-        "label": "fixture_editions"
-      },
       "semantics": "mutable_state",
+      "selection": {
+        "fields": true,
+        "resources": true
+      },
+      "primary_key": [
+        "id",
+        "edition"
+      ],
       "schema": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
         "properties": {
           "id": {
@@ -264,32 +217,20 @@
         "required": [
           "id",
           "edition"
-        ],
-        "additionalProperties": false
-      },
-      "primary_key": [
-        "id",
-        "edition"
-      ],
-      "selection": {
-        "fields": true,
-        "resources": true
+        ]
       }
     },
     {
       "name": "fixture_statements",
-      "description": "fixture_statements",
-      "display": {
-        "label": "fixture_statements",
-        "fields": {
-          "statement_day": {
-            "meaning": "The statement's posted day."
-          }
-        }
-      },
       "semantics": "mutable_state",
+      "selection": {
+        "fields": true,
+        "resources": true
+      },
+      "primary_key": [
+        "id"
+      ],
       "schema": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
         "properties": {
           "id": {
@@ -302,28 +243,27 @@
         },
         "required": [
           "id"
-        ],
-        "additionalProperties": false
+        ]
       },
-      "primary_key": [
-        "id"
-      ],
-      "consent_time_field": "statement_day",
-      "consent_time_content_may_exceed": true,
-      "selection": {
-        "fields": true,
-        "resources": true
-      }
+      "consent_time_field": "statement_day"
     },
     {
       "name": "fixture_required_editions",
+      "semantics": "mutable_state",
       "description": "fixture_required_editions",
       "display": {
         "label": "fixture_required_editions"
       },
-      "semantics": "mutable_state",
+      "selection": {
+        "fields": true,
+        "resources": true
+      },
+      "primary_key": [
+        "entry_id"
+      ],
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
         "type": "object",
         "properties": {
           "entry_id": {
@@ -339,55 +279,26 @@
         "required": [
           "entry_id",
           "edition"
-        ],
-        "additionalProperties": false
-      },
-      "primary_key": [
-        "entry_id"
-      ],
-      "selection": {
-        "fields": true,
-        "resources": true
-      }
-    },
-    {
-      "name": "fixture_empty_floor",
-      "description": "fixture_empty_floor",
-      "display": {
-        "label": "fixture_empty_floor"
-      },
-      "semantics": "mutable_state",
-      "schema": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "title": {
-            "type": "string"
-          }
-        },
-        "required": [],
-        "additionalProperties": false
-      },
-      "primary_key": [
-        "id"
-      ],
-      "selection": {
-        "fields": true,
-        "resources": true
+        ]
       }
     },
     {
       "name": "fixture_fields_only",
+      "semantics": "mutable_state",
       "description": "fixture_fields_only",
       "display": {
         "label": "fixture_fields_only"
       },
-      "semantics": "mutable_state",
+      "selection": {
+        "fields": true,
+        "resources": false
+      },
+      "primary_key": [
+        "id"
+      ],
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
         "type": "object",
         "properties": {
           "id": {
@@ -399,26 +310,26 @@
         },
         "required": [
           "id"
-        ],
-        "additionalProperties": false
-      },
-      "primary_key": [
-        "id"
-      ],
-      "selection": {
-        "fields": true,
-        "resources": false
+        ]
       }
     },
     {
       "name": "fixture_nullable_time",
+      "semantics": "mutable_state",
       "description": "fixture_nullable_time",
       "display": {
         "label": "fixture_nullable_time"
       },
-      "semantics": "mutable_state",
+      "selection": {
+        "fields": true,
+        "resources": true
+      },
+      "primary_key": [
+        "id"
+      ],
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
         "type": "object",
         "properties": {
           "id": {
@@ -434,27 +345,27 @@
         },
         "required": [
           "id"
-        ],
-        "additionalProperties": false
+        ]
       },
-      "primary_key": [
-        "id"
-      ],
-      "consent_time_field": "reported_day",
-      "selection": {
-        "fields": true,
-        "resources": true
-      }
+      "consent_time_field": "reported_day"
     },
     {
       "name": "fixture_cursor_only",
+      "semantics": "mutable_state",
       "description": "fixture_cursor_only",
       "display": {
         "label": "fixture_cursor_only"
       },
-      "semantics": "mutable_state",
+      "selection": {
+        "fields": true,
+        "resources": true
+      },
+      "primary_key": [
+        "id"
+      ],
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
         "type": "object",
         "properties": {
           "id": {
@@ -466,18 +377,21 @@
         },
         "required": [
           "id"
-        ],
-        "additionalProperties": false
+        ]
       },
-      "primary_key": [
-        "id"
-      ],
-      "cursor_field": "updated_marker",
-      "selection": {
-        "fields": true,
-        "resources": true
-      }
+      "cursor_field": "updated_marker"
     }
   ],
-  "extensions": {}
+  "selection_presets": [
+    {
+      "id": "basic",
+      "streams": [
+        {
+          "name": "fixture_items",
+          "view": "summary"
+        }
+      ],
+      "label": "Basic selection"
+    }
+  ]
 }
