@@ -82,11 +82,6 @@
       "match": "{app}/apps*",
       "commands": [
         [
-          "click",
-          "css",
-          "[data-testid=\"pdpp-grants-show-{sourceAlias}\"]"
-        ],
-        [
           "wait",
           "css",
           "[data-testid=\"pdpp-grants-list-{sourceAlias}\"]",
@@ -110,6 +105,12 @@
       "task": "end",
       "match": "{app}/apps*",
       "commands": [
+        [
+          "wait",
+          "css",
+          "[data-testid=\"pdpp-grants-show-{sourceAlias}\"]",
+          60
+        ],
         [
           "click",
           "css",
@@ -154,6 +155,12 @@
       "task": "erase",
       "match": "{app}/apps*",
       "commands": [
+        [
+          "wait",
+          "css",
+          "[data-testid=\"pdpp-grants-show-{sourceAlias}\"]",
+          60
+        ],
         [
           "click",
           "css",
