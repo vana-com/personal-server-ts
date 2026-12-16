@@ -3329,7 +3329,12 @@ export async function handlePersonalServerDataRequest(
         scope: scopeResult.scope,
         grantId: selectedGrantId(request, url),
       };
-      const authResult = await deps.auth.authorizeBuilderRead(lineageAuth);
+      const authResult = await deps.auth.authorizeBuilderRead({
+        ...lineageAuth,
+        // A hosted server refuses to look up a file of a switched account.
+        ...(mode === "switched" &&
+          deps.streamSyncRead?.onDemand && { metadataOnly: true }),
+      });
       if (mode !== "switched" && mode !== "unswitched") {
         return accountModeUnknownResponse();
       }

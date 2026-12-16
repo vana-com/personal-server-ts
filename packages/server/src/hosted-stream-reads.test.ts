@@ -87,6 +87,12 @@ const LOADING =
 const TOO_LARGE =
   "Your ChatGPT data is too large for always-on right now. Open Vana on your computer to use it.";
 const CANNOT_REACH = "Vana can't reach your data right now. Try again shortly.";
+/** The answer while nobody can say whether the grant still stands. */
+const UNCONFIRMED = {
+  error: "temporarily_unavailable",
+  retryable: true,
+  message: CANNOT_REACH,
+};
 
 const config = () =>
   ServerConfigSchema.parse({
@@ -842,7 +848,7 @@ describe("a switched account with reads on", () => {
         () => (grants.down = true),
       );
       expect(isError).toBe(true);
-      expect(body.error).toBe("access_not_confirmed");
+      expect(body).toEqual(UNCONFIRMED);
     });
 
     it("gives no list of blocks once it is revoked", async () => {
@@ -857,6 +863,176 @@ describe("a switched account with reads on", () => {
       expect(JSON.stringify(body)).not.toMatch(/\$\.data|sizeBytes/);
     });
   });
+
+  describe.each([
+    ["every source loads", false],
+    ["no source loads", true],
+  ])("checks the grant when %s", (_what, storageDown) => {
+    const CALLS: [string, Record<string, unknown>][] = [
+      ["read_scope", { scope: CHAT }],
+      ["list_scope_blocks", { scope: CHAT }],
+      ["search_personal_context", { query: "plans" }],
+      ["list_granted_scopes", {}],
+      ["list_granted_sources", {}],
+    ];
+    async function start() {
+      const a = await account();
+      await a.collect("chatgpt", chats("garden plans"));
+      await a.collect("spotify", tracks("garden song"));
+      if (storageDown)
+        a.remote.intercept = async (_url, key) =>
+          key ? new Response("down", { status: 503 }) : undefined;
+      const gateway = gatewayClient({ scopes: [], revoked: false });
+      const grants = { down: false };
+      const hosted: Hosted = await boot([CHAT, SPOTIFY], {
+        gatewayClient: {
+          ...gateway,
+          getGrant: async (id: string) => {
+            if (grants.down) throw new Error("the Gateway is down");
+            return gatewayClient(hosted.grant).getGrant(id);
+          },
+        },
+        hostedStreamReads: { waitMs: 1_000 },
+      });
+      return { hosted, grants };
+    }
+
+    it("and names nothing of a revoked one", async () => {
+      const { hosted } = await start();
+      hosted.grant.revoked = true;
+      for (const [name, args] of CALLS) {
+        const { body } = await hosted.tool(name, args);
+        // The scope the caller itself named is the only one it may see.
+        const told = JSON.stringify(body).replaceAll(CHAT, "");
+        expect(told, name).not.toMatch(/chatgpt|spotify|garden/i);
+      }
+      for (const path of ["/v1/data", `/v1/data/${CHAT}`])
+        expect((await hosted.get(path, "grantee")).status, path).toBe(403);
+    });
+
+    it("and never takes a check that cannot run for no data", async () => {
+      const { hosted, grants } = await start();
+      grants.down = true;
+      for (const [name, args] of CALLS)
+        expect(await hosted.tool(name, args), name).toEqual({
+          isError: true,
+          body: UNCONFIRMED,
+        });
+      for (const path of ["/v1/data", `/v1/data/${CHAT}`]) {
+        const response = await hosted.get(path, "grantee");
+        expect(response.status, path).toBeGreaterThanOrEqual(500);
+        expect(await response.text(), path).not.toContain("garden");
+      }
+    });
+  });
+
+  it("serves a connection with a wildcard, a write entry and many scopes", async () => {
+    const a = await account();
+    await a.collect("chatgpt", {
+      ...chats("garden plans"),
+      messages: [{ id: 1, text: "garden words" }],
+    });
+    const others = Array.from(
+      { length: 60 },
+      (_, i) => `pdpp.source${i}.entries`,
+    );
+    const hosted = await boot([
+      "write:memory.claude",
+      ...others,
+      "pdpp.chatgpt.*",
+    ]);
+    expect(await wholeScope(hosted, CHAT)).toContain("garden plans");
+    const listed = await hosted.tool("list_granted_scopes");
+    const names = listed.body.scopes.map(
+      ({ scope }: { scope: string }) => scope,
+    );
+    expect(names).toEqual([CHAT, CHAT_MESSAGES, ...others].sort());
+    const search = await hosted.tool("search_personal_context", {
+      query: "garden",
+      scopes: ["pdpp.chatgpt.*"],
+    });
+    expect(search.body).toMatchObject({ errors: [] });
+    expect(
+      search.body.results.map(({ scope }: { scope: string }) => scope).sort(),
+    ).toEqual([CHAT, CHAT_MESSAGES]);
+    const listing = await hosted.get("/v1/data", "grantee");
+    expect(await listing.json()).toMatchObject({ total: 2 });
+  });
+
+  it("uploads, deletes, registers and signs nothing, whichever route is asked", async () => {
+    const a = await account();
+    await a.collect("chatgpt", chats("garden plans"));
+    const published: string[] = [];
+    const publish = (what: string) => async () => {
+      published.push(what);
+      throw new Error(`${what} is not expected`);
+    };
+    const hosted = await boot([CHAT], {
+      gatewayClient: new Proxy(
+        gatewayClient({ scopes: [CHAT], revoked: false }),
+        {
+          get: (target, name, receiver) =>
+            typeof name === "string" && /^(get|is|list|then)/.test(name)
+              ? Reflect.get(target, name, receiver)
+              : publish(String(name)),
+        },
+      ),
+      additionsWriter: {
+        storageAdapter: {
+          urlForKey: (key: string) => `${STORAGE}/${key}`,
+          download: publish("download"),
+          exists: async () => false,
+          upload: publish("upload"),
+          delete: publish("delete"),
+        },
+        signer: {
+          signAddData: publish("signAddData"),
+          signGrantRegistration: publish("signGrantRegistration"),
+        },
+      } as unknown as CreateServerOptions["additionsWriter"],
+    });
+    const before = JSON.stringify([...a.gateway.versions]);
+    const asked = new Set<string>();
+    for (const path of ["", "/additions", `/${CHAT}`, `/${CHAT}/versions`])
+      for (const verb of ["GET", "POST", "PUT", "DELETE"])
+        asked.add(`${verb} /v1/data${path}`);
+    for (const { method, path } of hosted.context.app.routes)
+      for (const verb of method === "ALL" ? ["GET", "POST"] : [method])
+        asked.add(`${verb} ${path.replace(/:\w+(\{[^}]*\})?\??/g, CHAT)}`);
+    expect(asked.size).toBeGreaterThan(50);
+    for (const one of asked) {
+      const [verb, path] = one.split(" ") as [string, string];
+      const url = path.replaceAll("*", "x");
+      const isRead = verb === "GET" || verb === "HEAD";
+      const body = isRead ? undefined : "{}";
+      const response = await Promise.race([
+        hosted.context.app.request(url, {
+          method: verb,
+          body,
+          headers: {
+            Authorization: url.startsWith("/enclave/")
+              ? `Bearer ${TOKEN}`
+              : await buildWeb3SignedHeader({
+                  signMessage: (message) => owner.signMessage({ message }),
+                  aud: hosted.context.config.server.origin!,
+                  method: verb,
+                  uri: url,
+                  ...(body && { body: new TextEncoder().encode(body) }),
+                }),
+          },
+        }),
+        new Promise<null>((resolve) => setTimeout(resolve, 5_000, null)),
+      ]);
+      await response?.body?.cancel();
+    }
+    expect(await wholeScope(hosted, CHAT)).toContain("garden plans");
+    expect(published).toEqual([]);
+    expect(a.remote.writes).toEqual([]);
+    expect(JSON.stringify([...a.gateway.versions])).toBe(before);
+    expect(new Set(hosted.signed)).toEqual(
+      new Set(["cutover GET", "storage GET"]),
+    );
+  }, 60_000);
 
   it("serves no warm copy while the Gateway is down or shows less", async () => {
     const a = await account();
@@ -1142,6 +1318,30 @@ describe("a switched account with reads on", () => {
     expect(read).toMatchObject({ isError: true, body: { retryable: true } });
     expect(Date.now() - start).toBeLessThan(1_000);
   });
+
+  it.each([`/v1/data/${CHAT}`, "/v1/data"])(
+    "ends GET %s within one wait, the check of the mode included",
+    async (path) => {
+      const a = await account();
+      const receipt = a.remote.receipt;
+      a.remote.receipt = null;
+      const hosted = await boot([CHAT], {
+        hostedStreamReads: { waitMs: 2_000 },
+      });
+      await hosted.tool("read_scope", { scope: CHAT });
+      await a.collect("chatgpt", chats("garden plans"));
+      a.remote.receipt = receipt;
+      a.remote.intercept = async (url, key) => {
+        if (key) await new Promise(() => {});
+        if (url.pathname.endsWith("cutover/status"))
+          await new Promise((resolve) => setTimeout(resolve, 1_500));
+      };
+      const start = Date.now();
+      const response = await hosted.get(path, "grantee");
+      expect(Date.now() - start).toBeLessThan(2_500);
+      expect(await response.text()).toContain(LOADING);
+    },
+  );
 
   it("answers from a warm source while reads of a stalled one wait", async () => {
     const a = await account();
@@ -1600,7 +1800,11 @@ it("refuses the jobs of a switched account, and loads nothing for them", async (
 describe("the switch itself", () => {
   const OLD = "chatgpt.conversations";
   /** The old file of an account, as the Gateway and storage hold it. */
-  async function withOldFile(a: Account) {
+  async function withOldFile(
+    a: Account,
+    held?: (what: "lookup" | "object" | "other") => Promise<void>,
+    isThere = true,
+  ) {
     const key = openpgpWriteKey(
       createOwnerKeyring({ legacySignature: SIGNATURE, drk: hexToBytes(DRK) }),
       OLD,
@@ -1620,8 +1824,14 @@ describe("the switch itself", () => {
       ),
     );
     a.remote.intercept = async (url, object) => {
-      if (object?.startsWith(`${OLD}/`)) return new Response(bytes.slice());
-      if (url.pathname.endsWith(computeDataPointId(owner.address, OLD)))
+      const isObject = object?.startsWith(`${OLD}/`) === true;
+      const isLookup = url.pathname.endsWith(
+        computeDataPointId(owner.address, OLD),
+      );
+      await held?.(isObject ? "object" : isLookup ? "lookup" : "other");
+      if (isObject) return new Response(bytes.slice());
+      if (isLookup && !isThere) return new Response("{}", { status: 404 });
+      if (isLookup)
         return Response.json({
           data: {
             id: computeDataPointId(owner.address, OLD),
@@ -1652,6 +1862,124 @@ describe("the switch itself", () => {
     expect(JSON.stringify(old.body)).not.toContain("old-secret");
     const listed = await hosted.tool("list_granted_scopes");
     expect(JSON.stringify(listed.body)).not.toContain("old-secret");
+  });
+
+  describe.each([
+    ["on", {}],
+    ["off", undefined],
+  ])("learned of during a read, with reads %s", (reads, hostedStreamReads) => {
+    type Pause = "lookup" | "object" | "grant" | "second grant";
+    /** Pauses `call` where `at` says, and lets another request find the switch. */
+    async function switchDuring<T>(
+      at: Pause,
+      call: (hosted: Hosted) => Promise<T>,
+      isThere = true,
+    ) {
+      const a = await account();
+      const receipt = a.remote.receipt;
+      a.remote.receipt = null;
+      const paused = Promise.withResolvers<void>();
+      const resumed = Promise.withResolvers<void>();
+      let left = Infinity;
+      const pause = () => {
+        if (--left !== 0) return undefined;
+        paused.resolve();
+        return resumed.promise;
+      };
+      await withOldFile(
+        a,
+        async (what) => {
+          if (what === at) await pause();
+        },
+        isThere,
+      );
+      const gateway = gatewayClient({ scopes: [OLD, CHAT], revoked: false });
+      const hosted = await boot([OLD, CHAT], {
+        hostedStreamReads,
+        gatewayClient: {
+          ...gateway,
+          getGrant: async (id: string) => {
+            if (at.endsWith("grant")) await pause();
+            return gateway.getGrant(id);
+          },
+        },
+      });
+      await hosted.status();
+      left = at === "second grant" ? 2 : 1;
+      const answer = call(hosted);
+      await paused.promise;
+      await a.collect("chatgpt", chats("garden plans"));
+      a.remote.receipt = receipt;
+      const other = await hosted.get(`/v1/data/${CHAT}`);
+      expect(other.status).toBe(reads === "on" ? 200 : 503);
+      resumed.resolve();
+      return { hosted, answer: await answer };
+    }
+    /** The next read of the same server gets the streams, if it reads any. */
+    async function expectStreamsNext(hosted: Hosted) {
+      if (reads === "on")
+        expect(await wholeScope(hosted, CHAT)).toContain("garden plans");
+      const next = await hosted.get(`/v1/data/${CHAT}`, "grantee");
+      expect(next.status).toBe(reads === "on" ? 200 : 503);
+      const old = await hosted.tool("read_scope", { scope: OLD });
+      expect(JSON.stringify(old.body)).not.toContain("old-secret");
+    }
+    const PAUSES: Pause[] = ["lookup", "object", "grant", "second grant"];
+
+    it.each(
+      PAUSES.flatMap((at) =>
+        (
+          [
+            ["read_scope", { scope: OLD }],
+            ["search_personal_context", { query: "secret", scopes: [OLD] }],
+            ["list_granted_scopes", {}],
+          ] as const
+        )
+          // A listing checks no grant of its own: the second check ends it.
+          .map(([name, args]) => [name, at, args] as const),
+      ).filter(
+        ([name, at]) => name !== "list_granted_scopes" || at !== "second grant",
+      ),
+    )("gives nothing old from %s paused at its %s", async (name, at, args) => {
+      const { hosted, answer } = await switchDuring(at, (server) =>
+        server.tool(name, args),
+      );
+      const text = JSON.stringify(answer.body);
+      expect(text).not.toContain("old-secret");
+      expect(text).not.toContain("2026-01-21T10:00:00Z");
+      if (reads === "off")
+        expect(answer.isError || /needs an update/.test(text)).toBe(true);
+      await expectStreamsNext(hosted);
+    });
+
+    it.each(PAUSES)(
+      "gives nothing old over HTTP paused at its %s",
+      async (at) => {
+        const { hosted, answer } = await switchDuring(at, (server) =>
+          server.get(`/v1/data/${OLD}`, "grantee"),
+        );
+        expect(await answer.text()).not.toContain("old-secret");
+        // The streams hold nothing under the old name.
+        expect(answer.status === 404).toBe(
+          reads === "on" && at !== "second grant",
+        );
+        if (answer.status !== 404) expect(answer.status).toBe(503);
+        await expectStreamsNext(hosted);
+      },
+    );
+
+    it("does not say there is no data when the old files had none", async () => {
+      const { answer } = await switchDuring(
+        "lookup",
+        (server) => server.tool("list_granted_scopes"),
+        false,
+      );
+      const found = answer.body.scopes.find(
+        ({ scope }: { scope: string }) => scope === CHAT,
+      );
+      if (reads === "on") expect(found).toHaveProperty("collectedAt");
+      else expect(found.reason).toContain("needs an update");
+    });
   });
 
   it("keeps refusing a switched account when reads are off", async () => {

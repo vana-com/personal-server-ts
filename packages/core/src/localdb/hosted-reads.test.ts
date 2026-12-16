@@ -382,6 +382,21 @@ describe("the wait of one request", () => {
     expect(grants[2]!.waitMs).toBeGreaterThan(39_000);
   });
 
+  it("counts from when the request began, for a read that loads by itself", async () => {
+    const { made, grants } = reads({ waitMs: 40_000 });
+    const request = made.since(Date.now() - 15_000);
+    const list = (from: typeof request) =>
+      from.forGrant([scope]).list({ canRead: () => true });
+    await list(request);
+    expect(grants[0]!.waitMs).toBeGreaterThan(24_000);
+    expect(grants[0]!.waitMs).toBeLessThanOrEqual(25_000);
+    await list(request.forRequest());
+    expect(grants[1]!.waitMs).toBeLessThanOrEqual(5_000);
+    const over = made.since(Date.now() - 41_000);
+    await expect(list(over)).rejects.toMatchObject(late);
+    await expect(list(over.forRequest())).rejects.toMatchObject(late);
+  });
+
   it("ends a read that begins late, and a wait for a turn", async () => {
     const { made } = reads({ waitMs: 60, maxConcurrentBodies: 1 });
     const giveBack = await made.takeTurn();

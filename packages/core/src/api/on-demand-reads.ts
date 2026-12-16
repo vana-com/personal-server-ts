@@ -57,6 +57,11 @@ export interface OnDemandStreamReads {
    * `load` loaded, so it waits a few seconds at most, however much is left.
    */
   forRequest(): OnDemandRequestReads;
+  /**
+   * The same reads for one request that reads without `load`, and that began
+   * at `startedAt` (epoch milliseconds): all its waits end together.
+   */
+  since(startedAt: number): OnDemandStreamReads;
 }
 
 export interface OnDemandRequestReads extends OnDemandStreamReads {

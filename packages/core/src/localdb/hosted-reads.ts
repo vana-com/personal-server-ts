@@ -537,12 +537,14 @@ export function createHostedStreamReads(
     });
   }
   /** One request: `untilOf` every wait of it stays before its deadline. */
-  function forRequest(): OnDemandRequestReads {
-    const deadlineAt = Date.now() + options.waitMs;
+  function forRequest(
+    deadlineAt = Date.now() + options.waitMs,
+  ): OnDemandRequestReads {
     const left = () => deadlineAt - Date.now();
     const request: OnDemandRequestReads = {
       deadlineAt,
       forRequest: () => request,
+      since: () => request,
       // A source that stalls must leave time to read the ones beside it.
       load: (scopes) =>
         load(
@@ -576,7 +578,15 @@ export function createHostedStreamReads(
     load: (scopes) => load(scopes, fromNow()),
     forGrant: (scopes) => forGrant(scopes, fromNow),
     takeTurn,
-    forRequest,
+    forRequest: () => forRequest(),
+    since: (startedAt) => {
+      const request = forRequest(startedAt + options.waitMs);
+      return {
+        ...request,
+        load: (scopes) => load(scopes, request.deadlineAt),
+        forGrant: (scopes) => forGrant(scopes, () => request.deadlineAt),
+      };
+    },
     async close() {
       closed = true;
       const open = await opening?.catch(() => undefined);

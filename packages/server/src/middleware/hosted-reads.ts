@@ -19,8 +19,15 @@ export interface HostedReadsDeps {
   refreshAccountMode: () => Promise<void>;
   /** Load scopes as they are now. Establishes the mode as well. */
   loadScopes: (scopes: string[]) => Promise<ScopeLoad[]>;
-  /** Answer a data read from what `loads` verified, and nothing else. */
-  serveData: (c: Context, loads: readonly ScopeLoad[]) => Promise<Response>;
+  /**
+   * Answer a data read from what `loads` verified, and nothing else. A read
+   * that loads by itself has what is left of the time since `startedAt`.
+   */
+  serveData: (
+    c: Context,
+    loads: readonly ScopeLoad[],
+    startedAt: number,
+  ) => Promise<Response>;
 }
 
 /**
@@ -68,14 +75,16 @@ export function hostedReads(deps: HostedReadsDeps): MiddlewareHandler {
   async function serveData(
     c: Context,
     loads: readonly ScopeLoad[],
+    startedAt: number,
   ): Promise<Response> {
     const readsFiles = isUnswitched();
-    const response = await deps.serveData(c, loads);
+    const response = await deps.serveData(c, loads, startedAt);
     if (readsFiles) assertReadsFiles(accountStorageMode);
     return response;
   }
 
   return async (c, next) => {
+    const startedAt = Date.now();
     const { path, method } = c.req;
     const request = c.req.raw;
     const isRead = method === "GET" || method === "HEAD";
@@ -111,6 +120,7 @@ export function hostedReads(deps: HostedReadsDeps): MiddlewareHandler {
           builder.grantedScopes.length > 0
             ? await loadOrRefuse([...builder.grantedScopes])
             : [],
+          startedAt,
         );
       }
       await refreshAccountMode();
@@ -120,7 +130,7 @@ export function hostedReads(deps: HostedReadsDeps): MiddlewareHandler {
           "DATA_LIST_UNAVAILABLE",
           "This server loads scopes when they are read and cannot list them all.",
         );
-      return serveData(c, nothing);
+      return serveData(c, nothing, startedAt);
     }
 
     const parsed = parseDataScopeContract(decodeScope(dataRead[1]));
@@ -130,9 +140,10 @@ export function hostedReads(deps: HostedReadsDeps): MiddlewareHandler {
       grantId,
       metadataOnly: true,
     });
-    if (parsed.ok) return serveData(c, await loadOrRefuse([parsed.scope]));
+    if (parsed.ok)
+      return serveData(c, await loadOrRefuse([parsed.scope]), startedAt);
     await refreshAccountMode();
-    return serveData(c, nothing);
+    return serveData(c, nothing, startedAt);
   };
 }
 

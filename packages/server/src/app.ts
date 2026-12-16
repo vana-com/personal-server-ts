@@ -120,7 +120,10 @@ import type {
   SyncManager,
   ScopeLoad,
 } from "@opendatalabs/personal-server-ts-core/sync";
-import { scopePatternCovers } from "@opendatalabs/personal-server-ts-core/sync";
+import {
+  failedLoad,
+  scopePatternCovers,
+} from "@opendatalabs/personal-server-ts-core/sync";
 import type { ServerSigner } from "@opendatalabs/personal-server-ts-core/signing";
 import type { LineageGatewayPort } from "@opendatalabs/personal-server-ts-core/lineage";
 import type {
@@ -596,7 +599,7 @@ export function createApp(deps: AppDeps): Hono {
         accountStorageMode,
         refreshAccountMode: deps.refreshAccountMode,
         loadScopes: deps.mcpHydrateScopes,
-        serveData: async (c, loads) => {
+        serveData: async (c, loads, startedAt) => {
           const reads = new Hono();
           reads.route(
             "/v1/data",
@@ -604,6 +607,13 @@ export function createApp(deps: AppDeps): Hono {
               ...dataRouteDeps,
               dataStorage: deps.loadedStorage?.(loads) ?? deps.dataStorage,
               legacyScopeView: undefined,
+              ...(streamSyncRead &&
+                onDemand && {
+                  streamSyncRead: {
+                    ...streamSyncRead,
+                    onDemand: onDemand.since(startedAt),
+                  },
+                }),
               onDataRead: undefined,
             }),
           );
@@ -1247,7 +1257,17 @@ export function createApp(deps: AppDeps): Hono {
             : requestedDataScopes(connection, message);
           let loads =
             scopes.length > 0 ? await deps.mcpHydrateScopes?.(scopes) : [];
-          if (loads && loadsStreams(loads)) loads = await reads!.load(scopes);
+          // Another request may have learned of the switch during the load:
+          // then what the files say, also that there is none, is old.
+          if (
+            loads &&
+            (loadsStreams(loads) || accountStorageMode.read() === "switched")
+          )
+            loads = reads
+              ? await reads.load(scopes)
+              : scopes.map((scope) =>
+                  failedLoad(scope, "stream_sync_unavailable"),
+                );
           return executeMcpConnectionRequest(
             request,
             connection,
