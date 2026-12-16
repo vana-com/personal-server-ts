@@ -52,6 +52,7 @@ import type { McpScopeRequestApprovalUrlHook } from "./approval-url.js";
 import { MiniSearchIndex, type SearchDocument } from "./search/index.js";
 import { MAX_SELECTED_BLOCK_IDS } from "../storage/blocks/index.js";
 import {
+  parseRawScopeResourceUri,
   rawScopeFileInputSchema,
   rawScopeMetadata,
   rawScopeResourceUri,
@@ -181,6 +182,8 @@ export interface McpToolDefinition {
 
 /** Tool names the read path stamps onto access records. */
 const READ_SCOPE_TOOL = "read_scope";
+const LIST_SCOPE_BLOCKS_TOOL = "list_scope_blocks";
+const GET_SCOPE_FILE_TOOL = "get_scope_file";
 const SEARCH_PERSONAL_CONTEXT_TOOL = "search_personal_context";
 
 const STRUCTURED_CONTENT_TEXT_LIMIT_BYTES = 64 * 1024;
@@ -281,6 +284,62 @@ export function connectionDataScopes(
     }
   }
   return Array.from(set).sort();
+}
+
+/** The tools that read the one scope their `scope` argument names. */
+const SINGLE_SCOPE_TOOLS = new Set([
+  READ_SCOPE_TOOL,
+  LIST_SCOPE_BLOCKS_TOOL,
+  GET_SCOPE_FILE_TOOL,
+]);
+
+/**
+ * What a host must load before it runs this MCP message: exactly the granted
+ * scopes it will read, taken from the argument its tool reads them from. A
+ * scope left out here is refused (see `withScopeLoads`), so a message this
+ * does not know gets everything the connection holds.
+ */
+export function requestedDataScopes(
+  connection: McpConnectionRecord,
+  message: unknown,
+): string[] {
+  if (Array.isArray(message))
+    return [
+      ...new Set(
+        message.flatMap((one) => requestedDataScopes(connection, one)),
+      ),
+    ];
+  const { method, params } = (message ?? {}) as {
+    method?: unknown;
+    params?: {
+      name?: unknown;
+      arguments?: { scope?: unknown; scopes?: unknown };
+      uri?: unknown;
+    };
+  };
+  const granted = (scopes: readonly unknown[]) =>
+    scopes.filter(
+      (scope): scope is string =>
+        typeof scope === "string" &&
+        resolveGrantForScope(connection, scope) !== null,
+    );
+  if (method === "tools/call") {
+    const { name, arguments: args } = params ?? {};
+    if (SINGLE_SCOPE_TOOLS.has(name as string)) return granted([args?.scope]);
+    if (name === SEARCH_PERSONAL_CONTEXT_TOOL)
+      return granted(
+        normalizeRequestedScopes(args?.scopes, connection).requestedScopes,
+      );
+  }
+  if (method === "resources/read") {
+    try {
+      const uri = new URL(params?.uri as string);
+      return granted([parseRawScopeResourceUri(uri).scope]);
+    } catch {
+      // Not a resource of ours: the read is refused by its own checks.
+    }
+  }
+  return connectionDataScopes(connection);
 }
 
 /**
@@ -1490,7 +1549,7 @@ const readScope: McpToolDefinition = {
 };
 
 const listScopeBlocks: McpToolDefinition = {
-  name: "list_scope_blocks",
+  name: LIST_SCOPE_BLOCKS_TOOL,
   title: "List scope blocks",
   description:
     "Scope table of contents: block ids, paths, sizes. Feed ids to read_scope blockIds.",
@@ -2070,7 +2129,7 @@ const searchPersonalContext: McpToolDefinition = {
 };
 
 const getScopeFile: McpToolDefinition = {
-  name: "get_scope_file",
+  name: GET_SCOPE_FILE_TOOL,
   title: "Get scope file",
   description:
     "Fetch an approved file/PDF scope. Defaults to metadata plus a resource link; set includeContent=true only when the client supports inline resource blobs. Use search_personal_context for extracted text.",

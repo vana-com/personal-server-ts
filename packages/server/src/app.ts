@@ -90,7 +90,7 @@ import { enclaveMcpRoutes } from "./routes/enclave-mcp.js";
 import { enclaveFleetRoutes } from "./routes/enclave-fleet.js";
 import {
   McpActivityRecorder,
-  connectionDataScopes,
+  requestedDataScopes,
   createInMemoryMcpConnectionStore,
   createInMemoryMcpOAuthAuthorizationStore,
   isMcpHandshake,
@@ -1190,10 +1190,12 @@ export function createApp(deps: AppDeps): Hono {
         serverOwner: deps.serverOwner,
         execute: async (request, connection) => {
           // `initialize` and `tools/list` need no data and must not fail.
-          const handshake = isMcpHandshake(await request.clone().json());
-          const loads = handshake
+          const message: unknown = await request.clone().json();
+          const loads = isMcpHandshake(message)
             ? []
-            : await deps.mcpHydrateScopes?.(connectionDataScopes(connection));
+            : await deps.mcpHydrateScopes?.(
+                requestedDataScopes(connection, message),
+              );
           return executeMcpConnectionRequest(
             request,
             connection,

@@ -1,0 +1,155 @@
+import { describe, expect, it, vi } from "vitest";
+import type { ScopeLoad } from "../sync/scope-load.js";
+import type { McpDataReadClient } from "./read-client.js";
+import { McpScopeUnavailableError, withScopeLoads } from "./scope-loads.js";
+import { requestedDataScopes } from "./tools.js";
+import type { McpConnectionRecord } from "./types.js";
+
+const CHATS = "chatgpt.conversations";
+const PROFILE = "spotify.profile";
+
+const connection = (scopes: string[]) =>
+  ({
+    id: "c",
+    grants: [{ grantId: "g", scopes }],
+  }) as unknown as McpConnectionRecord;
+
+/** A server whose local copy still holds every scope it ever read. */
+function localCopy() {
+  const row = (scope: string) => ({
+    scope,
+    latestCollectedAt: "2026-01-21T10:00:00Z",
+    versionCount: 1,
+  });
+  return {
+    enforcesPayment: false,
+    listScopes: vi.fn(async () => ({
+      scopes: [row(CHATS), row(PROFILE)],
+      total: 2,
+      limit: 200,
+      offset: 0,
+    })),
+    getScopeMetadata: vi.fn(async (scope: string) => ({
+      scope,
+      collectedAt: "",
+    })),
+    readScopeBlocks: vi.fn(async () => ({ status: 200, blocks: [] })),
+    readRawScopeFile: vi.fn(async () => ({ status: 200 })),
+    readBlockManifest: vi.fn(async () => ({ blocks: [] })),
+    searchScopeIndex: vi.fn(async () => ({ status: "hit", hits: [] })),
+  } as unknown as Required<McpDataReadClient>;
+}
+
+describe("withScopeLoads", () => {
+  it.each<[string, ScopeLoad[]]>([
+    ["only another scope was loaded", [{ scope: CHATS, state: "loaded" }]],
+    ["nothing was loaded", []],
+  ])("refuses a scope nobody loaded for this call: %s", async (_why, loads) => {
+    const local = localCopy();
+    const client = withScopeLoads(local, loads) as Required<McpDataReadClient>;
+    const params = { scope: PROFILE, grantId: "g" };
+    for (const read of [
+      () => client.readScopeBlocks(params),
+      () => client.readRawScopeFile(params),
+      () => client.readBlockManifest(params),
+      () => client.getScopeMetadata(PROFILE, "g"),
+    ])
+      await expect(read()).rejects.toBeInstanceOf(McpScopeUnavailableError);
+    expect(
+      await client.searchScopeIndex({ ...params, query: "x", maxResults: 5 }),
+    ).toEqual({ status: "missing" });
+    const listed = await client.listScopes();
+    expect(listed.scopes.map(({ scope }) => scope)).not.toContain(PROFILE);
+    expect(listed.total).toBe(listed.scopes.length);
+    for (const read of [
+      local.readScopeBlocks,
+      local.readRawScopeFile,
+      local.readBlockManifest,
+      local.getScopeMetadata,
+      local.searchScopeIndex,
+    ])
+      expect(read).not.toHaveBeenCalled();
+  });
+
+  it("reads what a load covers, by name or by pattern", async () => {
+    const client = withScopeLoads(localCopy(), [
+      { scope: CHATS, state: "loaded" },
+      { scope: "github.*", state: "absent" },
+    ]);
+    for (const scope of [CHATS, "github.profile"])
+      await expect(
+        client.readScopeBlocks({ scope, grantId: "g" }),
+      ).resolves.toMatchObject({ status: 200 });
+    // A grant entry is described by what was found under it.
+    for (const scope of ["chatgpt.*", "github.*"])
+      await expect(client.getScopeMetadata(scope)).resolves.toBeTruthy();
+  });
+});
+
+describe("requestedDataScopes", () => {
+  const granted = [CHATS, PROFILE, "github.*", "write:memory.claude"];
+  const everything = [CHATS, "github.*", "memory.claude", PROFILE];
+  const call = (name: string, args: Record<string, unknown>) =>
+    requestedDataScopes(connection(granted), {
+      method: "tools/call",
+      params: { name, arguments: args },
+    });
+
+  it.each(["read_scope", "list_scope_blocks", "get_scope_file"])(
+    "takes the one scope %s reads, and no other argument",
+    (tool) => {
+      expect(call(tool, { scope: CHATS, scopes: [PROFILE] })).toEqual([CHATS]);
+      expect(call(tool, { scope: "github.profile" })).toEqual([
+        "github.profile",
+      ]);
+      // The tool refuses these before it reads.
+      expect(call(tool, { scope: "gmail.messages" })).toEqual([]);
+      expect(call(tool, { scopes: [PROFILE] })).toEqual([]);
+    },
+  );
+
+  it("takes the scopes a search reads, as the search reads them", () => {
+    const search = (args: Record<string, unknown>) =>
+      call("search_personal_context", { query: "x", ...args });
+    expect(search({ scope: CHATS })).toEqual([CHATS, "github.*", PROFILE]);
+    expect(search({ scope: CHATS, scopes: [PROFILE] })).toEqual([PROFILE]);
+    expect(
+      search({ scopes: [` ${CHATS} `, "github.profile", "gmail.messages"] }),
+    ).toEqual([CHATS, "github.profile"]);
+  });
+
+  it.each([
+    "list_granted_sources",
+    "list_granted_scopes",
+    "request_scope_access",
+    "remember",
+    "forget",
+    "a_tool_added_later",
+  ])("takes everything for %s, whatever it was passed", (tool) => {
+    expect(call(tool, { scope: CHATS, scopes: [CHATS] })).toEqual(everything);
+  });
+
+  it("takes the scope a resource read names, and everything else otherwise", () => {
+    const ask = (message: unknown) =>
+      requestedDataScopes(connection(granted), message);
+    const read = (uri: unknown) => ({
+      method: "resources/read",
+      params: { uri },
+    });
+    expect(ask(read("vana://scope/github.profile/raw"))).toEqual([
+      "github.profile",
+    ]);
+    expect(ask(read("vana://scope/gmail.messages/raw"))).toEqual([]);
+    expect(ask(read("not a uri"))).toEqual(everything);
+    expect(ask({ method: "resources/list" })).toEqual(everything);
+    expect(
+      ask([
+        read("vana://scope/github.profile/raw"),
+        {
+          method: "tools/call",
+          params: { name: "read_scope", arguments: { scope: CHATS } },
+        },
+      ]),
+    ).toEqual(["github.profile", CHATS]);
+  });
+});

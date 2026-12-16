@@ -3,6 +3,7 @@
  * be loaded must be named to the person, never answered as "no data".
  */
 import {
+  failedLoad,
   isScopePattern,
   scopePatternCovers,
   type ScopeLoad,
@@ -69,7 +70,11 @@ export function partialResultsNotice(scopes: readonly string[]): string {
     : `${names.join(", ")} and ${last} couldn't be loaded, so these results don't include them.`;
 }
 
-/** Refuse, per scope, what `loads` says could not be loaded. */
+/**
+ * Refuse, per scope, what `loads` says could not be loaded, and whatever it
+ * does not cover: the local copy of that is as old as its last load, and may
+ * since have been deleted.
+ */
 export function withScopeLoads(
   client: McpDataReadClient,
   loads: readonly ScopeLoad[],
@@ -78,7 +83,12 @@ export function withScopeLoads(
     (load): load is UnavailableLoad =>
       load.state === "failed" || load.state === "deleted",
   );
-  if (unavailable.length === 0) return client;
+  const isCovered = (scope: string) =>
+    loads.some(
+      (load) =>
+        scopePatternCovers(load.scope, scope) ||
+        (isScopePattern(scope) && scopePatternCovers(scope, load.scope)),
+    );
 
   const find = (scope: string) =>
     unavailable.find((load) => load.scope === scope) ??
@@ -86,7 +96,8 @@ export function withScopeLoads(
     unavailable.find((load) => scopePatternCovers(load.scope, scope)) ??
     (isScopePattern(scope)
       ? unavailable.find((load) => scopePatternCovers(scope, load.scope))
-      : undefined);
+      : undefined) ??
+    (isCovered(scope) ? undefined : failedLoad(scope, "gateway_unavailable"));
   const check = (scope: string) => {
     const load = find(scope);
     if (load) throw new McpScopeUnavailableError(scope, load);
@@ -103,7 +114,8 @@ export function withScopeLoads(
       );
       if (listing) throw new McpScopeUnavailableError(listing.scope, listing);
       const listed = await client.listScopes(params);
-      const known = new Set(listed.scopes.map((row) => row.scope));
+      const scopes = listed.scopes.filter((row) => isCovered(row.scope));
+      const known = new Set(scopes.map((row) => row.scope));
       // Named here so that a caller tries them and learns why they are missing.
       const missing = unavailable.filter(
         (load) => load.scope.startsWith(prefix) && !known.has(load.scope),
@@ -111,14 +123,17 @@ export function withScopeLoads(
       return {
         ...listed,
         scopes: [
-          ...listed.scopes,
+          ...scopes,
           ...missing.map((load) => ({
             scope: load.scope,
             latestCollectedAt: "",
             versionCount: 0,
           })),
         ],
-        total: listed.total + missing.length,
+        total:
+          listed.total -
+          (listed.scopes.length - scopes.length) +
+          missing.length,
       };
     },
     async getScopeMetadata(scope, grantId) {

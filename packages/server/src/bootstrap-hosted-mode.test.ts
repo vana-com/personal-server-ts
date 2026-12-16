@@ -603,6 +603,36 @@ describe("what a hosted server loads", () => {
   });
 });
 
+describe("a tool call with an argument its tool does not read", () => {
+  beforeEach(async () => {
+    await putFile(OLD, "old-secret");
+    await putFile(UNDER_DRK, "spotify-secret");
+  });
+
+  it("still loads what a search reads, so a source deleted since is not served", async () => {
+    const hosted = await boot();
+    const search = () =>
+      hosted.tool("search_personal_context", { query: "secret", scope: OLD });
+    const cold = await search();
+    expect(cold.body.searchedScopes.sort()).toEqual([OLD, UNDER_DRK]);
+    expect(cold.body.errors).toEqual([]);
+    expect(cold.text).toContain("spotify-secret");
+    remote.deleted.add(UNDER_DRK);
+    const warm = await search();
+    expect(warm.text).not.toContain("spotify-secret");
+    expect(warm.body.searchedScopes).toEqual([OLD]);
+    expect(warm.body.errors).toEqual([
+      expect.objectContaining({ scope: UNDER_DRK, error: "scope_unavailable" }),
+    ]);
+  });
+
+  it("loads only the scope a tool reads", async () => {
+    const hosted = await boot();
+    await hosted.tool("read_scope", { scope: OLD, scopes: [UNDER_DRK] });
+    expect(new Set(remote.blobReads)).toEqual(new Set([OLD]));
+  });
+});
+
 describe("a load that fails", () => {
   beforeEach(async () => {
     await putFile(OLD, "old-secret");
