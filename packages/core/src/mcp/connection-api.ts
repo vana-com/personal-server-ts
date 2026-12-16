@@ -1039,32 +1039,37 @@ export async function liveMcpGrants(
   gateway: Pick<GatewayClient, "getGrant"> | undefined,
   now: () => Date = () => new Date(),
 ): Promise<LiveGrant[]> {
+  // No gateway means no authority to say a grant still stands: no grants.
+  if (!gateway) return [];
+  return lookUpLiveMcpGrants(connection, gateway, now).catch(() => []);
+}
+
+/** `liveMcpGrants` that rejects when a lookup fails. */
+export async function lookUpLiveMcpGrants(
+  connection: McpConnectionRecord,
+  gateway: Pick<GatewayClient, "getGrant">,
+  now: () => Date = () => new Date(),
+): Promise<LiveGrant[]> {
   const grantIds = sortedUnique(
     connection.grants.map((grant) => grant.grantId),
   );
   if (connection.status !== "approved") return [];
-  // No gateway means no authority to say a grant still stands: no grants.
-  if (!gateway) return [];
-  try {
-    const looked = await Promise.all(
-      grantIds.map(async (grantId) => ({
-        grantId,
-        live: await gateway.getGrant(grantId),
-      })),
-    );
-    // One clock reading after ALL the lookups: a grant that expired while a
-    // later lookup ran is not live.
-    const checkedAt = now().getTime();
-    return looked.flatMap(({ grantId, live }) => {
-      if (!live) return [];
-      assertGatewayGrantShape(live);
-      return gatewayGrantLiveness(live, checkedAt).status === "live"
-        ? [{ grantId, scopes: [...live.scopes] }]
-        : [];
-    });
-  } catch {
-    return [];
-  }
+  const looked = await Promise.all(
+    grantIds.map(async (grantId) => ({
+      grantId,
+      live: await gateway.getGrant(grantId),
+    })),
+  );
+  // One clock reading after ALL the lookups: a grant that expired while a
+  // later lookup ran is not live.
+  const checkedAt = now().getTime();
+  return looked.flatMap(({ grantId, live }) => {
+    if (!live) return [];
+    assertGatewayGrantShape(live);
+    return gatewayGrantLiveness(live, checkedAt).status === "live"
+      ? [{ grantId, scopes: [...live.scopes] }]
+      : [];
+  });
 }
 
 /** True when the connection has grants and every one is live. */

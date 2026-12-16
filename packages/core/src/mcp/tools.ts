@@ -293,11 +293,30 @@ const SINGLE_SCOPE_TOOLS = new Set([
   GET_SCOPE_FILE_TOOL,
 ]);
 
+/** The tools that read no scope on a server that loads scopes per request. */
+const TOOLS_WITHOUT_DATA = new Set([
+  "list_granted_sources",
+  "request_scope_access",
+  "remember",
+  "forget",
+]);
+
+/** The entries a search of at most `maxScopes` scopes can reach. */
+function firstScopes(scopes: readonly string[], maxScopes: number): string[] {
+  let named = 0;
+  return scopes.filter((scope) => {
+    if (named >= maxScopes) return false;
+    // A pattern may turn out to cover nothing, so it does not count.
+    if (wildcardPrefix(scope) === null) named += 1;
+    return true;
+  });
+}
+
 /**
  * What a host must load before it runs this MCP message: exactly the granted
  * scopes it will read, taken from the argument its tool reads them from. A
  * scope left out here is refused (see `withScopeLoads`), so a message this
- * does not know gets everything the connection holds.
+ * does not know gets everything the connection may read.
  */
 export function requestedDataScopes(
   connection: McpConnectionRecord,
@@ -313,7 +332,7 @@ export function requestedDataScopes(
     method?: unknown;
     params?: {
       name?: unknown;
-      arguments?: { scope?: unknown; scopes?: unknown };
+      arguments?: { scope?: unknown; scopes?: unknown; maxScopes?: unknown };
       uri?: unknown;
     };
   };
@@ -327,9 +346,18 @@ export function requestedDataScopes(
     const { name, arguments: args } = params ?? {};
     if (SINGLE_SCOPE_TOOLS.has(name as string)) return granted([args?.scope]);
     if (name === SEARCH_PERSONAL_CONTEXT_TOOL)
-      return granted(
-        normalizeRequestedScopes(args?.scopes, connection).requestedScopes,
+      return firstScopes(
+        granted(
+          normalizeRequestedScopes(args?.scopes, connection).requestedScopes,
+        ),
+        clampInteger(
+          args?.maxScopes,
+          DEFAULT_SEARCH_MAX_SCOPES,
+          1,
+          MAX_SEARCH_SCOPES,
+        ),
       );
+    if (TOOLS_WITHOUT_DATA.has(name as string)) return [];
   }
   if (method === "resources/read") {
     try {
@@ -339,7 +367,7 @@ export function requestedDataScopes(
       // Not a resource of ours: the read is refused by its own checks.
     }
   }
-  return connectionDataScopes(connection);
+  return uniqueScopes(connection);
 }
 
 /**

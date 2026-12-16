@@ -33,6 +33,7 @@ import { createServerLocalSync } from "./localdb/sync.js";
 import { localDatabaseFile as localDatabaseFileAt } from "./localdb/database-file.js";
 import { createSwitchedSourceDeleteHold } from "./localdb/switched-source-delete.js";
 import { createKeepAliveFetch } from "./outbound-fetch.js";
+import { readOnlyGateway } from "./read-only-gateway.js";
 import {
   createLegacyStoreRunner,
   type LegacyStoreRunner,
@@ -181,8 +182,11 @@ import {
   createRegistryChangeProbe,
   createScopeDeletionTracker,
   createSyncManager,
+  failedLoad,
+  loadedScopesStorage,
   withCancellableRegistration,
   type PdppImporter,
+  type ScopeLoad,
   type SyncManager,
 } from "@opendatalabs/personal-server-ts-core/sync";
 import type {
@@ -941,15 +945,32 @@ async function bootstrapServer(
     sourceAdmission: sourceDeletes.admission,
   };
   const rawDataStorage = createNodeDataStorage(storageDeps);
-  const dataStorage = withLegacyProjection(rawDataStorage, {
-    onIssue: (issue) =>
-      issue.kind === "projection_failed"
-        ? logger.warn(issue, "Legacy scope served read refused")
-        : logger.info(issue, "Legacy scope projection left rows out"),
-  });
+  const accountStorageMode = accountStorageModeFor(
+    accountStorageModeOf(accountModeAuthority),
+    serverOwner,
+  );
+  const served = (storage: DataStoragePort) =>
+    withLegacyProjection(storage, {
+      onIssue: (issue) =>
+        issue.kind === "projection_failed"
+          ? logger.warn(issue, "Legacy scope served read refused")
+          : logger.info(issue, "Legacy scope projection left rows out"),
+    });
+  // An enclave server's files are old downloads. A request reads only what its
+  // own load matched with the registry, and everything else reads nothing.
+  const loadedStorage = isEnclave
+    ? (loads: readonly ScopeLoad[]) =>
+        served(loadedScopesStorage(rawDataStorage, loads, accountStorageMode))
+    : undefined;
+  const dataStorage = loadedStorage
+    ? loadedStorage([failedLoad("*", "gateway_unavailable")])
+    : served(rawDataStorage);
 
-  const gatewayClient =
+  const givenGateway =
     options?.gatewayClient ?? createGatewayClient(config.gateway.url);
+  const gatewayClient = isEnclave
+    ? readOnlyGateway(givenGateway)
+    : givenGateway;
 
   // X402 payment enforcement on data reads. When config.payment.enabled is
   // true, GET /v1/data/:scope requires builders to supply a signed X-PAYMENT
@@ -1114,10 +1135,6 @@ async function bootstrapServer(
   let sourceDeleteRetry: ReturnType<typeof setTimeout> | undefined;
   let sourceDeleteDelay = 250;
   let resumeSourceDeletes = async (): Promise<void> => {};
-  const accountStorageMode = accountStorageModeFor(
-    accountStorageModeOf(accountModeAuthority),
-    serverOwner,
-  );
   function requireStreamMode() {
     if (backgroundClosed)
       throw new ProtocolError(
@@ -1501,6 +1518,7 @@ async function bootstrapServer(
       keyring: ownerKeyring,
       // Resolved per write: a stanza with active = true flips it while running.
       drkActive: () => liveOwnerKeys.drkActive,
+      readOnly: isEnclave,
       signer: options?.additionsWriter?.signer ?? serverSigner,
       gateway: options?.additionsWriter?.gateway ?? gatewayClient,
     });
@@ -1837,6 +1855,7 @@ async function bootstrapServer(
             gateway: gatewayClient,
             gatewayConfig: config.gateway,
             storage: dataStorage,
+            loadedStorage,
             ecies,
             logger,
             accessLogWriter,
@@ -2076,7 +2095,7 @@ async function bootstrapServer(
     // Grants issued while chain grants were off get a pending registration
     // now, so their reads answer "retry" until they are on chain rather
     // than `grant_revoked`.
-    const backfilled = chain.registrar.backfill();
+    const backfilled = isEnclave ? 0 : chain.registrar.backfill();
     if (backfilled > 0)
       logger.info(
         { backfilled },
@@ -2251,7 +2270,8 @@ async function bootstrapServer(
       auditedDeletions: new Set(),
     };
   resumeSourceDeletes = () => {
-    if (backgroundClosed || !canonicalSourceDelete) return Promise.resolve();
+    if (isEnclave || backgroundClosed || !canonicalSourceDelete)
+      return Promise.resolve();
     clearTimeout(sourceDeleteRetry);
     sourceDeleteRetry = undefined;
     return (resumingSourceDeletes ??= (async () => {
@@ -2346,6 +2366,7 @@ async function bootstrapServer(
     accessLogReader,
     readFulfillmentReporter: options?.readFulfillmentReporter,
     dataStorage,
+    loadedStorage,
     additions,
     localSync: localSyncSource,
     viewChanges,
@@ -2563,7 +2584,7 @@ async function bootstrapServer(
         derivativeScheduler.start();
       }
       // Design 2: reconcile chain registrations now and every minute.
-      if (!backgroundClosed) chainRegistrar?.start();
+      if (!isEnclave && !backgroundClosed) chainRegistrar?.start();
 
       // --- Gateway registration check (slow: HTTP call) ---
       if (serverAccount && identity) {

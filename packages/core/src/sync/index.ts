@@ -47,6 +47,7 @@ export {
   type ScopeLoad,
   type ScopeLoadFailure,
 } from "./scope-load.js";
+export { assertReadsFiles, loadedScopesStorage } from "./loaded-storage.js";
 export {
   createPdppImporter,
   isPermanentRejection,

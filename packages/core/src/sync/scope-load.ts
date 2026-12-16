@@ -6,6 +6,8 @@
  * The state and reason names are the ones the hosted stream reader uses
  * (`localdb/hosted-reader.ts`), so one host can report both kinds of source.
  */
+import type { IndexEntry } from "../storage/index/types.js";
+
 export type ScopeLoadFailure =
   /** The Gateway did not answer, or the server's registration is not known. */
   | "gateway_unavailable"
@@ -21,7 +23,15 @@ export type ScopeLoadFailure =
   | "stream_sync_unavailable";
 
 export type ScopeLoad =
-  | { readonly scope: string; readonly state: "loaded" }
+  | {
+      readonly scope: string;
+      readonly state: "loaded";
+      /**
+       * Set by a server whose local files are only a cache: the local file
+       * that is the registry's current version. No other file may be read.
+       */
+      readonly file?: IndexEntry;
+    }
   /** The registry was asked and has no file for the scope. */
   | { readonly scope: string; readonly state: "absent" }
   | { readonly scope: string; readonly state: "deleted" }

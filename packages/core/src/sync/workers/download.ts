@@ -178,13 +178,34 @@ export interface DownloadScopesOptions extends Pick<
   DownloadAllOptions,
   "retryMemory"
 > {
-  /** Called as each scope's outcome is known, before the next one starts. */
+  /** Called as each scope's outcome is known. */
   onLoad?: (load: ScopeLoad) => void;
+  /**
+   * For a server whose local files are only a cache: a `loaded` scope names the
+   * one local file that is the registry's current version, and a registry that
+   * went back to an older version is a failure.
+   */
+  current?: CurrentVersionOptions;
+}
+
+export interface CurrentVersionOptions {
+  /** The newest version seen of each data point. Kept between loads. */
+  newestSeen: Map<string, number>;
+  /** Run `work` when no other load of `scope` runs. Rejects on `signal`. */
+  inTurn<T>(
+    scope: string,
+    signal: AbortSignal,
+    work: () => Promise<T>,
+  ): Promise<T>;
+  /** The deadline of the whole load: waiting, listing, download and body. */
+  signal: AbortSignal;
 }
 
 /** How long one load waits for the Gateway to say what the scopes hold. */
 const LOOKUP_LIMIT_MS = 5_000;
 const LOOKUPS_AT_ONCE = 10;
+/** So that one stalled file does not use up the deadline of the others. */
+const CURRENT_LOADS_AT_ONCE = 4;
 
 /**
  * Load the named owner scopes without changing the incremental cursor. Only
@@ -203,16 +224,88 @@ export async function downloadScopes(
     await deps.localSync.apply();
     return [];
   }
+  const { current } = options;
+  const found = await lookUpScopes(deps, scopes, current?.signal);
   const loads: ScopeLoad[] = [];
-  for (const found of await lookUpScopes(deps, scopes)) {
-    const load =
-      "load" in found
-        ? found.load
-        : await loadDataPoint(deps, found.scope, found.dataPoint, options);
-    loads.push(load);
-    options.onLoad?.(load);
-  }
+  let next = 0;
+  const loadRest = async () => {
+    while (next < found.length) {
+      const index = next++;
+      const lookup = found[index]!;
+      const load =
+        "load" in lookup
+          ? lookup.load
+          : current
+            ? await loadCurrentVersion(deps, lookup, options, current)
+            : await loadDataPoint(
+                deps,
+                lookup.scope,
+                lookup.dataPoint,
+                options,
+              );
+      loads[index] = load;
+      options.onLoad?.(load);
+    }
+  };
+  await Promise.all(
+    Array.from({ length: current ? CURRENT_LOADS_AT_ONCE : 1 }, loadRest),
+  );
   return loads;
+}
+
+/** `loadDataPoint`, for the registry's current version and no other. */
+async function loadCurrentVersion(
+  deps: DownloadWorkerDeps,
+  lookup: Extract<ScopeLookup, { dataPoint: unknown }>,
+  options: DownloadScopesOptions,
+  current: CurrentVersionOptions,
+): Promise<ScopeLoad> {
+  const { scope } = lookup;
+  const { newestSeen, inTurn, signal } = current;
+  const isOlder = ({ id, expectedVersion }: DataPointFeedRecord) => {
+    const stored = deps.storage.findByDataPointId(id)?.version ?? 0;
+    const newest = Math.max(newestSeen.get(id) ?? 0, stored);
+    const version = Number(expectedVersion);
+    if (!(version >= newest)) return true;
+    newestSeen.set(id, version);
+    return false;
+  };
+  try {
+    return await inTurn(scope, signal, async () => {
+      let { dataPoint } = lookup;
+      if (dataPoint && isOlder(dataPoint)) {
+        // Another load may have seen a newer version since this one looked.
+        const [again] = await lookUpScopes(deps, [scope], signal);
+        if (!again || "load" in again)
+          return again?.load ?? failedLoad(scope, "gateway_unavailable");
+        dataPoint = again.dataPoint;
+        if (dataPoint && isOlder(dataPoint)) {
+          deps.logger.warn(
+            { scope, version: dataPoint.expectedVersion },
+            "The registry answered with an older version than before",
+          );
+          return failedLoad(scope, "gateway_unavailable");
+        }
+      }
+      const load = await loadDataPoint(deps, scope, dataPoint, options);
+      if (load.state !== "loaded") return load;
+      const file = deps.storage
+        .listVersions(scope, {
+          limit: deps.storage.countVersions(scope),
+          offset: 0,
+        })
+        .find(
+          (entry) =>
+            entry.dataPointId === dataPoint!.id &&
+            entry.version === Number(dataPoint!.expectedVersion),
+        );
+      // A file that names another scope is stored under that one.
+      return file ? { ...load, file } : failedLoad(scope, "unreadable");
+    });
+  } catch (err) {
+    if (!signal.aborted) throw err;
+    return failedLoad(scope, "storage_unavailable");
+  }
 }
 
 type ScopeLookup =
@@ -222,13 +315,16 @@ type ScopeLookup =
 async function lookUpScopes(
   deps: DownloadWorkerDeps,
   scopes: string[],
+  deadline?: AbortSignal,
 ): Promise<ScopeLookup[]> {
   const feed = deps.dataPointFeed ?? feedFromGatewayClient(deps.gateway);
-  const signal = AbortSignal.timeout(LOOKUP_LIMIT_MS);
+  const limit = AbortSignal.timeout(LOOKUP_LIMIT_MS);
+  const signal = deadline ? AbortSignal.any([deadline, limit]) : limit;
   let onAbort = () => {};
   const expired = new Promise<never>((_, reject) => {
     onAbort = () => reject(new Error("The registry lookup timed out"));
-    signal.addEventListener("abort", onAbort, { once: true });
+    if (signal.aborted) onAbort();
+    else signal.addEventListener("abort", onAbort, { once: true });
   });
   expired.catch(() => undefined);
 
@@ -318,7 +414,7 @@ async function loadDataPoint(
     const failure = options.retryMemory?.blockedBy(retryKey);
     if (failure) return failedLoad(scope, loadFailureOf(failure));
     assertLegacyStorageOpen(deps.storage);
-    await downloadOne(deps, dataPoint);
+    await downloadOne(deps, dataPoint, options.current);
     options.retryMemory?.recordSuccess(retryKey);
     return { scope, state: "loaded" };
   } catch (err) {
@@ -357,6 +453,26 @@ async function loadDataPoint(
         : "Quarantined corrupt synced data point",
     );
     return failedLoad(scope, loadFailureOf(issue));
+  }
+}
+
+/** Rejects once `signal` aborts, also for work that does not listen to it. */
+export async function unlessAborted<T>(
+  work: Promise<T>,
+  signal: AbortSignal,
+): Promise<T> {
+  let onAbort = () => {};
+  try {
+    return await Promise.race([
+      work,
+      new Promise<never>((_, reject) => {
+        onAbort = () => reject(signal.reason as Error);
+        if (signal.aborted) onAbort();
+        else signal.addEventListener("abort", onAbort, { once: true });
+      }),
+    ]);
+  } finally {
+    signal.removeEventListener("abort", onAbort);
   }
 }
 
@@ -425,6 +541,7 @@ interface RecordContext {
 export async function downloadOne(
   deps: DownloadWorkerDeps,
   record: DataPointRecord,
+  current?: Pick<CurrentVersionOptions, "signal">,
 ): Promise<DownloadResult | null> {
   if (isReplicaScope(record.scope)) return null;
   // Ruling Q7: stream-sync rows are not legacy data points; their reads are
@@ -484,7 +601,12 @@ export async function downloadOne(
   diagnostics?.onDownloadStart(record.id);
   let encrypted: Uint8Array;
   try {
-    encrypted = await storageAdapter.download(url);
+    encrypted = current
+      ? await unlessAborted(
+          storageAdapter.download(url, current.signal),
+          current.signal,
+        )
+      : await storageAdapter.download(url);
   } catch (err) {
     const detail = (err as Error).message;
     diagnostics?.onDownloadError(record.id, detail);
@@ -544,6 +666,18 @@ export async function downloadOne(
     scope: envelope.scope,
     at: envelope.collectedAt,
   });
+  current?.signal.throwIfAborted();
+  // Another version's file at the same time would refuse this one's bytes.
+  if (
+    current &&
+    existingByVersion?.collectedAt === envelope.collectedAt &&
+    existingByVersion.version !== expectedVersion
+  )
+    await storage.deleteVersion(
+      envelope.scope,
+      envelope.collectedAt,
+      existingByVersion,
+    );
   if (
     !storage.commitVersion &&
     existingByVersion !== undefined &&

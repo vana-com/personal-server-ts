@@ -54,11 +54,27 @@ asks the Gateway for its owner's switch receipt itself
   and only until the next check. An Off that a host posts only causes a check.
 - **Stream rows never mean "switched".** They only contradict "no receipt":
   Account turned some internal accounts on before receipts existed.
+- **An answer is checked again before it leaves.** The mode is read before old
+  files are opened and once more before the answer is released. If the account
+  switched in between, the answer is dropped and the caller is refused.
 - **The server stays read-only.** It downloads and never uploads, so it refuses
-  a legacy write or delete from a client with `409 READ_ONLY_SERVER`.
+  a client write or delete with `409 READ_ONLY_SERVER`. A read publishes
+  nothing either: its Gateway client has no write calls, and an additions read
+  answers without saving a summary.
 - **It loads only what is asked for.** While the account is not switched, each
   read looks its own scopes up and downloads what changed. The server never
   copies the whole account.
+- **It serves only the version the registry names.** A read sees the files that
+  were looked up for that request (`core/src/sync/loaded-storage.ts`). A cached
+  copy of another version, or of a scope that is gone, is in no read and no
+  listing. A registry that answers with an older version than before is a failed
+  load.
+- **One slow download does not hold up the rest.** Reads of different scopes do
+  not wait for each other. Waiting, lookup and download together have 20
+  seconds, and then the scope is `failed`.
+- **The grant is checked first.** A tool call checks the live grant before it
+  names a scope, even when every load failed. If the check cannot be made, the
+  caller gets a retryable error without details, never an empty result.
 - **A load that failed is named, never "no data".** Each scope comes to
   `loaded`, `absent`, `deleted` or `failed` (`core/src/sync/scope-load.ts`). A
   tool call names the failed scope and still serves the others. `GET /v1/data`

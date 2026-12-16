@@ -1,11 +1,15 @@
-import type { MiddlewareHandler } from "hono";
+import type { Context, MiddlewareHandler } from "hono";
 import {
   selectedGrantId,
   type OwnedAccountStorageMode,
 } from "@opendatalabs/personal-server-ts-core/api";
 import { parseDataScopeContract } from "@opendatalabs/personal-server-ts-core/contracts";
 import { ProtocolError } from "@opendatalabs/personal-server-ts-core/errors";
-import type { ScopeLoad } from "@opendatalabs/personal-server-ts-core/sync";
+import {
+  assertReadsFiles,
+  failedLoad,
+  type ScopeLoad,
+} from "@opendatalabs/personal-server-ts-core/sync";
 import type { createServerApiAuth } from "../api-auth.js";
 
 export interface HostedReadsDeps {
@@ -15,6 +19,8 @@ export interface HostedReadsDeps {
   refreshAccountMode: () => Promise<void>;
   /** Load scopes as they are now. Establishes the mode as well. */
   loadScopes: (scopes: string[]) => Promise<ScopeLoad[]>;
+  /** Answer a data read from what `loads` verified, and nothing else. */
+  serveData: (c: Context, loads: readonly ScopeLoad[]) => Promise<Response>;
 }
 
 /**
@@ -24,8 +30,6 @@ export interface HostedReadsDeps {
  */
 const SELF_CONTAINED_PATHS =
   /^\/(?:health|\.well-known\/.*|auth\/.*|enclave\/.*|v1\/account-mode\/.*|v1\/sync\/status)$/;
-const LEGACY_WRITE_PATHS =
-  /^\/v1\/(?:data|import|derivatives|owner\/connectors)(?:\/|$)/;
 const ADDITIONS_PATH = "/v1/data/additions";
 const DATA_READ_PATH = /^\/v1\/data(?:\/([^/]+))?(?:\/|$)/;
 
@@ -40,8 +44,9 @@ const DATA_READ_PATH = /^\/v1\/data(?:\/([^/]+))?(?:\/|$)/;
 export function hostedReads(deps: HostedReadsDeps): MiddlewareHandler {
   const { auth, accountStorageMode, refreshAccountMode, loadScopes } = deps;
   const isUnswitched = () => accountStorageMode.read() === "unswitched";
+  const nothing = [failedLoad("*", "gateway_unavailable")];
 
-  async function loadOrRefuse(scopes: string[]): Promise<void> {
+  async function loadOrRefuse(scopes: string[]): Promise<ScopeLoad[]> {
     const loads = await loadScopes(scopes);
     const failed = loads.find((load) => load.state === "failed");
     // In the other modes the route's own refusal says more.
@@ -56,38 +61,57 @@ export function hostedReads(deps: HostedReadsDeps): MiddlewareHandler {
           retryable: failed.retryable,
         },
       );
+    return loads;
+  }
+
+  /** Another request may learn of the switch while this one answers. */
+  async function serveData(
+    c: Context,
+    loads: readonly ScopeLoad[],
+  ): Promise<Response> {
+    const readsFiles = isUnswitched();
+    const response = await deps.serveData(c, loads);
+    if (readsFiles) assertReadsFiles(accountStorageMode);
+    return response;
   }
 
   return async (c, next) => {
     const { path, method } = c.req;
     const request = c.req.raw;
     const isRead = method === "GET" || method === "HEAD";
-    // This server only holds a downloaded copy. A write accepted here would
-    // never be uploaded, so an unswitched account must not make it "done".
-    // An addition is uploaded by the request that makes it.
-    if (!isRead && path !== ADDITIONS_PATH && LEGACY_WRITE_PATHS.test(path))
+    if (SELF_CONTAINED_PATHS.test(path)) return next();
+    // This server holds a downloaded copy and no key. A write accepted here
+    // would never be uploaded, so none may look done.
+    if (!isRead)
       throw new ProtocolError(
         409,
         "READ_ONLY_SERVER",
         "This server is read-only. Make the change from the Vana app.",
       );
-    if (SELF_CONTAINED_PATHS.test(path)) return next();
 
-    const dataRead =
-      isRead && path !== ADDITIONS_PATH ? DATA_READ_PATH.exec(path) : null;
+    const dataRead = path === ADDITIONS_PATH ? null : DATA_READ_PATH.exec(path);
     if (!dataRead) {
       await auth.authorizeOwner(request);
       await refreshAccountMode();
-      return next();
+      const readsFiles = isUnswitched();
+      await next();
+      if (readsFiles && !isUnswitched()) {
+        c.res = undefined;
+        assertReadsFiles(accountStorageMode);
+      }
+      return;
     }
 
     const grantId = selectedGrantId(request, new URL(request.url));
     if (dataRead[1] === undefined) {
       const builder = await auth.authorizeBuilderList(request, { grantId });
       if (builder) {
-        if (builder.grantedScopes.length > 0)
-          await loadOrRefuse([...builder.grantedScopes]);
-        return next();
+        return serveData(
+          c,
+          builder.grantedScopes.length > 0
+            ? await loadOrRefuse([...builder.grantedScopes])
+            : [],
+        );
       }
       await refreshAccountMode();
       if (isUnswitched())
@@ -96,7 +120,7 @@ export function hostedReads(deps: HostedReadsDeps): MiddlewareHandler {
           "DATA_LIST_UNAVAILABLE",
           "This server loads scopes when they are read and cannot list them all.",
         );
-      return next();
+      return serveData(c, nothing);
     }
 
     const parsed = parseDataScopeContract(decodeScope(dataRead[1]));
@@ -106,9 +130,9 @@ export function hostedReads(deps: HostedReadsDeps): MiddlewareHandler {
       grantId,
       metadataOnly: true,
     });
-    if (parsed.ok) await loadOrRefuse([parsed.scope]);
-    else await refreshAccountMode();
-    return next();
+    if (parsed.ok) return serveData(c, await loadOrRefuse([parsed.scope]));
+    await refreshAccountMode();
+    return serveData(c, nothing);
   };
 }
 

@@ -86,6 +86,8 @@ export interface JobWorkerDeps {
   gateway: ProtocolGatewayPort;
   gatewayConfig: DataPortabilityGatewayConfig;
   storage: DataStoragePort;
+  /** With `hydrateScope`: the storage that holds what its load verified. */
+  loadedStorage?: (loads: readonly ScopeLoad[]) => DataStoragePort;
   ecies: ECIESProvider;
   now?: () => Date;
   logger: Logger;
@@ -248,12 +250,13 @@ async function executeJobUnsafe(
   if (load?.state === "failed") {
     throw new JobFailure("INTERNAL", "the scope could not be loaded", true);
   }
-  const entry = deps.storage.findEntry({ scope: request.scope });
+  const storage = (load && deps.loadedStorage?.([load])) ?? deps.storage;
+  const entry = storage.findEntry({ scope: request.scope });
   const resultMaxBytes =
     deps.resultMaxBytes ??
     readJobResultMaxBytes(process.env.JOB_RESULT_MAX_BYTES);
   const selected = await selectJobScope(
-    deps,
+    { ...deps, storage },
     request.scope,
     entry,
     resultMaxBytes,
@@ -274,7 +277,7 @@ async function executeJobUnsafe(
   };
   assertLegacyMode(deps);
   const body = await openRawReadBodyStream(
-    deps.storage,
+    storage,
     request.scope,
     selected.entry,
   );
@@ -327,6 +330,7 @@ async function executeJobUnsafe(
     logExecutionStep(deps, jobId, "seal", executionStartedAt, {
       sealedBytes: resultSize,
     });
+    assertLegacyMode(deps);
     const resultHash = `0x${digest}` as Hex;
     const encodedJobId = encodeURIComponent(jobId);
     const owner = deps.serverOwner.toLowerCase();
