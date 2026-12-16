@@ -940,7 +940,10 @@ describe("a load that fails", () => {
       scopes: ["chatgpt.*"],
     });
     expect(found.body.searchedScopes).toEqual(["chatgpt.memories"]);
-    expect(found.body.notice).toContain("ChatGPT couldn't be loaded");
+    // Another ChatGPT scope was searched, so ChatGPT is not said to be left out.
+    expect(found.body.notice).toBe(
+      "Only a part of ChatGPT could be searched. Try again shortly.",
+    );
   });
 
   it("is told apart from a scope that has no file", async () => {
