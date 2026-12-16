@@ -191,10 +191,9 @@ export function takePlaces(
 ): ScopeLoad[] {
   const taken = new Map<string, ScopeLoad>();
   let left = limit;
-  // A scope that a name and a later pattern both loaded takes one place.
-  const once = loads.filter(
-    (load, i) => loads.findIndex(({ scope }) => scope === load.scope) === i,
-  );
+  // A scope that a name and a later pattern both loaded takes one place, and
+  // keeps the state of its latest load: a later batch saw newer data.
+  const once = [...new Map(loads.map((load) => [load.scope, load])).values()];
   for (const entry of asked) {
     const found = once
       .filter(

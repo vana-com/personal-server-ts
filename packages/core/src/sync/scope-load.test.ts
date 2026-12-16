@@ -56,6 +56,18 @@ describe("the places of a limited search", () => {
     ]);
   });
 
+  it("keep the latest state of a scope that a later pattern loaded again", async () => {
+    const batches: ScopeLoad[][] = [
+      [deleted("a.x")],
+      [loaded("a.x"), loaded("a.y")],
+    ];
+    const load = vi.fn(async () => batches.shift() ?? []);
+    expect(await loadPlaces(["a.x", "a.*"], 1, load)).toEqual([
+      loaded("a.x"),
+      over("a.y"),
+    ]);
+  });
+
   it("are filled by loading no more than they need", async () => {
     const states: Record<string, ScopeLoad> = {
       "a.x": deleted("a.x"),

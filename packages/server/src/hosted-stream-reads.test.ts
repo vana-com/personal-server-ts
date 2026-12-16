@@ -2308,6 +2308,40 @@ describe("the release of an answer", () => {
     expect(body.skippedScopes).toEqual([]);
   });
 
+  it.each(["absent", "deleted"])(
+    "keeps a limited search to its places when a scope was %s and a later pattern loads it",
+    async (state) => {
+      const a = await account();
+      await a.collect("chatgpt", chats("garden start"));
+      if (state === "deleted") await a.deleteSource("chatgpt");
+      const hosted = await boot(["*"]);
+      let listings = 0;
+      a.remote.intercept = async (url) => {
+        if (url.pathname === "/v1/data" && ++listings === 2) {
+          await a.collect("chatgpt", {
+            ...chats("garden after"),
+            messages: [{ id: "m", content: "garden new" }],
+          });
+        }
+      };
+      const { body } = await hosted.tool("search_personal_context", {
+        query: "garden",
+        scopes: [CHAT_MESSAGES, "pdpp.chatgpt.*"],
+        maxScopes: 1,
+      });
+      expect(listings).toBeGreaterThanOrEqual(2);
+      expect({
+        errors: body.errors,
+        searched: body.searchedScopes,
+        matches: body.results.map((result: { scope: string }) => result.scope),
+      }).toEqual({
+        errors: [],
+        searched: [CHAT_MESSAGES],
+        matches: [CHAT_MESSAGES],
+      });
+    },
+  );
+
   it("says that the last import of a source did not finish", async () => {
     const a = await account();
     const { intake } = a.desktop;
