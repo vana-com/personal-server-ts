@@ -594,17 +594,16 @@ export async function listPdppRecords(
   const binding = [
     PDPP_VERSION,
     owner
-      ? // A sync token does not bind the owner's instance set: the set can
-        // change across a whole-store restore, and binding it made a
-        // pre-restore sync token fail here with 400 `invalid_cursor` instead
-        // of reaching the inner signature, which binds targets/generations
-        // and refuses a horizon the restored store never held with 410
-        // `cursor_expired` (RS-20b). A plain page cursor binds it
-        // (pageBinding): the keyset fallback's single-instance cursor
-        // carries no set of its own, so a replay under another set would
-        // skip rows. A page cursor of a sync session does not: that request
-        // always reads history, whose inner signature binds the targets,
-        // and the sync token's 410 must not be hidden behind a 400.
+      ? // The owner's instance set is not in the outer binding of a sync
+        // token or a sync session's page cursor: the set can change across a
+        // whole-store restore, and the client must then hear 410
+        // `cursor_expired` (start again from `beginning`), not 400 (RS-20b).
+        // Those tokens carry the set inside the seal instead (`withSet`), so
+        // a changed set answers 410 on every store, including one whose
+        // inner token does not bind its targets. A plain page cursor binds
+        // the set (pageBinding) and answers 400: the keyset fallback's
+        // single-instance cursor carries no set, so a replay under another
+        // set would otherwise skip rows.
         ["owner", context.subjectId ?? null, context.sourceId ?? null]
       : ["grant", context.grant?.grant_id ?? null],
     stream,
@@ -628,6 +627,55 @@ export async function listPdppRecords(
       ? [[...new Set(instanceIds)].sort()]
       : []),
   ];
+  // The owner's instance set as minted into a sync token or a sync
+  // session's page cursor; undefined where those tokens carry none.
+  const ownerSet = owner
+    ? JSON.stringify([...new Set(instanceIds)].sort())
+    : undefined;
+  const sessionSet = (kind: "sync" | "page") =>
+    kind === "sync" || requested.changesSince !== undefined
+      ? ownerSet
+      : undefined;
+  const withSet = (kind: "sync" | "page", inner: string) => {
+    const set = sessionSet(kind);
+    return set === undefined ? inner : JSON.stringify([set, inner]);
+  };
+  const withoutSet = (kind: "sync" | "page", opened: string) => {
+    const set = sessionSet(kind);
+    if (set === undefined) return opened;
+    let parts: unknown;
+    try {
+      parts = JSON.parse(opened);
+    } catch {
+      parts = undefined;
+    }
+    if (
+      !Array.isArray(parts) ||
+      parts.length !== 2 ||
+      typeof parts[0] !== "string" ||
+      typeof parts[1] !== "string"
+    ) {
+      // A sealed sync token without the set predates this format: the
+      // client starts again from `beginning` (spec-core §4), as for the
+      // seal's own legacy tokens.
+      throw kind === "sync"
+        ? new PdppError(
+            "cursor_expired",
+            "changes_since token predates this server's token format; start again from beginning",
+          )
+        : new PdppError(
+            "invalid_cursor",
+            "Cursor token is malformed, unrecognized, or was used with a different grant or query context",
+          );
+    }
+    if (parts[0] !== set) {
+      throw new PdppError(
+        "cursor_expired",
+        "changes_since token was issued for another set of connections; start again from beginning",
+      );
+    }
+    return parts[1];
+  };
   const query = {
     ...requested,
     // `beginning` is not a token: it is bound only when used (spec-core §4).
@@ -635,22 +683,32 @@ export async function listPdppRecords(
       requested.changesSince === undefined ||
       requested.changesSince === "beginning"
         ? requested.changesSince
-        : await seal.open("sync", binding, requested.changesSince),
+        : withoutSet(
+            "sync",
+            await seal.open("sync", binding, requested.changesSince),
+          ),
     cursor:
       requested.cursor === undefined
         ? undefined
-        : await seal.open("page", pageBinding, requested.cursor),
+        : withoutSet(
+            "page",
+            await seal.open("page", pageBinding, requested.cursor),
+          ),
   };
   const sealBody = async (body: Record<string, unknown>) => ({
     ...body,
     ...(typeof body.next_cursor === "string" && {
-      next_cursor: await seal.seal("page", pageBinding, body.next_cursor),
+      next_cursor: await seal.seal(
+        "page",
+        pageBinding,
+        withSet("page", body.next_cursor),
+      ),
     }),
     ...(typeof body.next_changes_since === "string" && {
       next_changes_since: await seal.seal(
         "sync",
         binding,
-        body.next_changes_since,
+        withSet("sync", body.next_changes_since),
       ),
     }),
   });
