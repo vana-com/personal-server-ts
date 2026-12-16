@@ -86,6 +86,14 @@ asks the Gateway for its owner's switch receipt itself
   calls, resources and `/v1/data` reads check it once more just before the
   answer leaves, and drop an answer whose grant changed meanwhile. The
   public MCP endpoint answers 503 then, and 403 only for a confirmed rejection.
+- **Every look at a grant has 3 seconds.** One that fails or runs out is the same
+  retryable `503 ACCESS_NOT_CONFIRMED` wherever it happens, for reads and for
+  listings (`server/src/access-lookups.ts`). A search lists a scope in
+  `searchedScopes` only after a page of it was read, and names the rest. If it
+  could read nothing, it is a retryable error.
+- **A start loads nothing for a tool call.** The request that woke the server
+  loads its own scopes, within its own limits. Only a job names its scope at the
+  start.
 - **A load that failed is named, never "no data".** Each scope comes to
   `loaded`, `absent`, `deleted` or `failed` (`core/src/sync/scope-load.ts`). A
   tool call names the failed scope and still serves the others. `GET /v1/data`

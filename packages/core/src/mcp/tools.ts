@@ -30,6 +30,8 @@ import { McpDataReadError } from "./read-client.js";
 import {
   McpScopeUnavailableError,
   partialResultsNotice,
+  partlySearchedNotice,
+  unansweredScope,
 } from "./scope-loads.js";
 import type { McpDataWriteClient } from "./write-client.js";
 import { McpDataWriteError } from "./write-client.js";
@@ -227,6 +229,23 @@ function scopeUnavailableResult(err: McpScopeUnavailableError): McpToolResult {
     },
     true,
   );
+}
+
+/**
+ * On a server that loads scopes per request: a failure that says nothing about
+ * the data, so the scope must be named as missing from the answer. A refusal,
+ * or no such data, is an answer. On other servers this is always null.
+ */
+function unansweredRead(
+  readClient: McpDataReadClient,
+  scope: string,
+  err: unknown,
+): McpScopeUnavailableError | null {
+  if (err instanceof McpScopeUnavailableError) return err;
+  if (!readClient.scopesUnder) return null;
+  return err instanceof McpDataReadError && err.status < 500
+    ? null
+    : unansweredScope(scope);
 }
 
 /** A grant entry that names readable data: not a system scope, not `write:`. */
@@ -918,8 +937,9 @@ async function resolveSearchScopes({
         skipScope(`${requested} (more than ${listed.scopes.length})`);
       }
     } catch (err) {
-      if (err instanceof McpScopeUnavailableError) {
-        unavailable.push(err);
+      const failure = unansweredRead(readClient, requested, err);
+      if (failure) {
+        unavailable.push(failure);
         continue;
       }
       errors.push({
@@ -1971,6 +1991,10 @@ const searchPersonalContext: McpToolDefinition = {
       let pageCount = 0;
       let scopeTruncated = false;
       let scopeSearched = false;
+      const countAsSearched = () => {
+        if (!scopeSearched) searchedScopes.push(scope);
+        scopeSearched = true;
+      };
       try {
         while (pageCount < SEARCH_MAX_PAGES_PER_SCOPE) {
           const remainingMs = deadline - Date.now();
@@ -1985,10 +2009,8 @@ const searchPersonalContext: McpToolDefinition = {
             break;
           }
           pageCount += 1;
-          if (!scopeSearched) {
-            searchedScopes.push(scope);
-            scopeSearched = true;
-          }
+          // Where a read may go unanswered, only a page that came back counts.
+          if (!readClient.scopesUnder) countAsSearched();
           const remainingScopes = resolved.scopes.length - scopeIndex;
           const perScopeTimeoutMs = Math.min(
             Math.max(
@@ -2008,6 +2030,7 @@ const searchPersonalContext: McpToolDefinition = {
             perScopeTimeoutMs,
             `read blocks for ${scope}`,
           );
+          countAsSearched();
           const pageText = blockPageSearchText(result.blocks);
           const { documents, textById } = blockPageSearchDocuments(
             scope,
@@ -2065,6 +2088,7 @@ const searchPersonalContext: McpToolDefinition = {
           truncatedScopes.push(scope);
         }
       } catch (err) {
+        const unanswered = unansweredRead(readClient, scope, err);
         const paymentChallenge =
           err instanceof McpDataReadError &&
           err.status === 402 &&
@@ -2077,9 +2101,9 @@ const searchPersonalContext: McpToolDefinition = {
           if (!paymentRequiredScopes.includes(scope)) {
             paymentRequiredScopes.push(scope);
           }
-        } else if (err instanceof McpScopeUnavailableError) {
-          searchedScopes.splice(searchedScopes.indexOf(scope), 1);
-          unavailable.push(err);
+        } else if (unanswered) {
+          unavailable.push(unanswered);
+          if (scopeSearched) truncatedScopes.push(scope);
         } else {
           errors.push({
             scope,
@@ -2116,8 +2140,20 @@ const searchPersonalContext: McpToolDefinition = {
 
     // Nothing was searched: an empty result would read as "no data".
     if (unavailable.length > 0 && searchedScopes.length === 0) {
-      return scopeUnavailableResult(unavailable[0]!);
+      return scopeUnavailableResult(
+        unavailable.find((err) => err.retryable) ?? unavailable[0]!,
+      );
     }
+    const missing = unavailable.map((err) => err.scope);
+    const isSearched = (scope: string) => searchedScopes.includes(scope);
+    const unsearched = missing.filter((scope) => !isSearched(scope));
+    const partlySearched = missing.filter(isSearched);
+    const notices = [
+      ...(unsearched.length > 0 ? [partialResultsNotice(unsearched)] : []),
+      ...(partlySearched.length > 0
+        ? [partlySearchedNotice(partlySearched)]
+        : []),
+    ];
     errors.push(
       ...unavailable.map((err) => ({
         scope: err.scope,
@@ -2136,9 +2172,7 @@ const searchPersonalContext: McpToolDefinition = {
 
     return textResult({
       query,
-      ...(unavailable.length > 0
-        ? { notice: partialResultsNotice(unavailable.map((err) => err.scope)) }
-        : {}),
+      ...(notices.length > 0 ? { notice: notices.join(" ") } : {}),
       results: matches,
       // Backward-compatible alias for existing clients/tests. `results` is the
       // canonical field, but removing `matches` is a separate migration.

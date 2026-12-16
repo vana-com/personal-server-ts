@@ -29,22 +29,38 @@ type UnavailableLoad = Extract<ScopeLoad, { state: "failed" | "deleted" }>;
 
 /** A read of a scope that was not loaded. Carries what to tell the person. */
 export class McpScopeUnavailableError extends McpDataReadError {
-  readonly retryable: boolean;
-
   constructor(
     readonly scope: string,
-    load: UnavailableLoad,
+    status: number,
+    message: string,
+    readonly retryable: boolean,
   ) {
-    const message =
-      load.state === "deleted"
-        ? "This source was disconnected."
-        : MESSAGES[load.reason];
-    super(load.state === "deleted" ? 410 : 503, {
-      error: { errorCode: "SCOPE_UNAVAILABLE", message },
-    });
-    this.retryable = load.state === "failed" && load.retryable;
+    super(status, { error: { errorCode: "SCOPE_UNAVAILABLE", message } });
   }
 }
+
+function unavailableError(
+  scope: string,
+  load: UnavailableLoad,
+): McpScopeUnavailableError {
+  return load.state === "deleted"
+    ? new McpScopeUnavailableError(
+        scope,
+        410,
+        "This source was disconnected.",
+        false,
+      )
+    : new McpScopeUnavailableError(
+        scope,
+        503,
+        MESSAGES[load.reason],
+        load.retryable,
+      );
+}
+
+/** A scope whose read got no answer, such as one that ran out of time. */
+export const unansweredScope = (scope: string): McpScopeUnavailableError =>
+  new McpScopeUnavailableError(scope, 503, UNREACHABLE, true);
 
 const SOURCE_NAMES: Record<string, string> = {
   chatgpt: "ChatGPT",
@@ -62,13 +78,55 @@ function sourceName(scope: string): string {
   );
 }
 
-/** "ChatGPT couldn't be loaded, so these results don't include it." */
-export function partialResultsNotice(scopes: readonly string[]): string {
+function sourceNames(scopes: readonly string[]): string {
   const names = [...new Set(scopes.map(sourceName))];
   const last = names.pop()!;
-  return names.length === 0
-    ? `${last} couldn't be loaded, so these results don't include it.`
-    : `${names.join(", ")} and ${last} couldn't be loaded, so these results don't include them.`;
+  return names.length === 0 ? last : `${names.join(", ")} and ${last}`;
+}
+
+/** "ChatGPT couldn't be loaded, so these results don't include it." */
+export function partialResultsNotice(scopes: readonly string[]): string {
+  const them = new Set(scopes.map(sourceName)).size === 1 ? "it" : "them";
+  return `${sourceNames(scopes)} couldn't be loaded, so these results don't include ${them}.`;
+}
+
+/** For scopes whose first pages were searched before a later one failed. */
+export function partlySearchedNotice(scopes: readonly string[]): string {
+  return `Only a part of ${sourceNames(scopes)} could be searched. Try again shortly.`;
+}
+
+/**
+ * A read can be refused after its scope was loaded, for one because the grant
+ * could not be checked. A refusal that says whether to try again is told as
+ * any other unavailable scope.
+ */
+async function toldAsUnavailable<T>(
+  scope: string,
+  read: Promise<T>,
+): Promise<T> {
+  try {
+    return await read;
+  } catch (err) {
+    const refusal =
+      err instanceof McpDataReadError
+        ? (
+            err.body as {
+              error?: { message?: unknown; details?: { retryable?: unknown } };
+            } | null
+          )?.error
+        : undefined;
+    if (
+      typeof refusal?.message === "string" &&
+      typeof refusal.details?.retryable === "boolean"
+    )
+      throw new McpScopeUnavailableError(
+        scope,
+        (err as McpDataReadError).status,
+        refusal.message,
+        refusal.details.retryable,
+      );
+    throw err;
+  }
 }
 
 /**
@@ -101,7 +159,7 @@ export function withScopeLoads(
     (isCovered(scope) ? undefined : failedLoad(scope, "gateway_unavailable"));
   const check = (scope: string) => {
     const load = find(scope);
-    if (load) throw new McpScopeUnavailableError(scope, load);
+    if (load) throw unavailableError(scope, load);
   };
 
   return {
@@ -120,8 +178,11 @@ export function withScopeLoads(
           isScopePattern(load.scope) &&
           (scopePatternCovers(load.scope, `${prefix}x`) || prefix === ""),
       );
-      if (listing) throw new McpScopeUnavailableError(listing.scope, listing);
-      const listed = await client.listScopes(params);
+      if (listing) throw unavailableError(listing.scope, listing);
+      const listed = await toldAsUnavailable(
+        `${prefix}*`,
+        client.listScopes(params),
+      );
       const scopes = listed.scopes.filter((row) => isCovered(row.scope));
       const known = new Set(scopes.map((row) => row.scope));
       // Named here so that a caller tries them and learns why they are missing.
@@ -150,16 +211,19 @@ export function withScopeLoads(
     },
     async readScopeBlocks(params) {
       check(params.scope);
-      return client.readScopeBlocks(params);
+      return toldAsUnavailable(params.scope, client.readScopeBlocks(params));
     },
     async readRawScopeFile(params) {
       check(params.scope);
-      return client.readRawScopeFile(params);
+      return toldAsUnavailable(params.scope, client.readRawScopeFile(params));
     },
     ...(client.readBlockManifest && {
       async readBlockManifest(params: { scope: string; grantId: string }) {
         check(params.scope);
-        return client.readBlockManifest!(params);
+        return toldAsUnavailable(
+          params.scope,
+          client.readBlockManifest!(params),
+        );
       },
     }),
     ...(client.searchScopeIndex && {

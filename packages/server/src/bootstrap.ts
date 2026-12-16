@@ -32,6 +32,7 @@ import { accountStorageModeOf } from "@opendatalabs/personal-server-ts-core/sync
 import { createServerLocalSync } from "./localdb/sync.js";
 import { localDatabaseFile as localDatabaseFileAt } from "./localdb/database-file.js";
 import { createSwitchedSourceDeleteHold } from "./localdb/switched-source-delete.js";
+import { withAccessLookups } from "./access-lookups.js";
 import { createKeepAliveFetch } from "./outbound-fetch.js";
 import {
   readOnlyGateway,
@@ -2369,7 +2370,7 @@ async function bootstrapServer(
     serverPort: config.server.port,
     serverOwner,
     identity,
-    gateway: gatewayClient,
+    gateway: isEnclave ? withAccessLookups(gatewayClient) : gatewayClient,
     gatewayConfig: config.gateway,
     paymentEnabled: config.payment.enabled,
     ownAppAccountUrl: config.payment.ownAppAccountUrl,

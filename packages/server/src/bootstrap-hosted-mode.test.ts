@@ -134,6 +134,12 @@ let remote: {
   /** Called at the start of each download. */
   onBlobRead: () => void;
   grantLookupDown: boolean;
+  /**
+   * What happens to the n-th check of a data read from now on, counted from 1.
+   * Only a data read looks up the reader; the checks around a tool call do not.
+   */
+  readCheck: (nth: number) => "ok" | "down" | "hang";
+  readChecks: number;
   /** Pages of the owner listing that were asked for. */
   listings: number;
   /** The signals of the registration lookups that the server sent itself. */
@@ -322,14 +328,19 @@ const connection = (scopes = [OLD, UNDER_DRK]) => ({
 function gatewayClient(scopes: string[]): GatewayClient {
   return {
     isRegisteredBuilder: async () => true,
-    getBuilder: async () => ({
-      id: grantee.key.address,
-      ownerAddress: owner.address,
-      granteeAddress: grantee.key.address,
-      publicKey: grantee.key.publicKey,
-      appUrl: "https://assistant.test",
-      addedAt: "2026-01-21T10:00:00.000Z",
-    }),
+    getBuilder: async () => {
+      const outcome = remote.readCheck((remote.readChecks += 1));
+      if (outcome === "hang") return never();
+      if (outcome === "down") throw new Error("gateway down");
+      return {
+        id: grantee.key.address,
+        ownerAddress: owner.address,
+        granteeAddress: grantee.key.address,
+        publicKey: grantee.key.publicKey,
+        appUrl: "https://assistant.test",
+        addedAt: "2026-01-21T10:00:00.000Z",
+      };
+    },
     getGrant: async () => {
       remote.grantReads += 1;
       const { grantHold } = remote;
@@ -393,6 +404,8 @@ beforeEach(() => {
     grantRevoked: false,
     onBlobRead: () => {},
     grantLookupDown: false,
+    readCheck: () => "ok",
+    readChecks: 0,
     listings: 0,
     registrationSignals: [],
     writes: [],
@@ -1608,6 +1621,155 @@ describe("an old file whose reader loses access while it is read", () => {
     expect(answer).toMatch(/error/i);
     expect(answer).not.toMatch(CONTENTS);
   });
+});
+
+describe("a read whose own grant check gets no answer", () => {
+  type Hosted = Awaited<ReturnType<typeof boot>>;
+  const search = (args: Record<string, unknown>) => (hosted: Hosted) =>
+    hosted.tool("search_personal_context", { query: "secret", ...args });
+  const TOOLS: Array<[string, (hosted: Hosted) => ReturnType<Hosted["tool"]>]> =
+    [
+      ["read_scope", (hosted) => hosted.tool("read_scope", { scope: OLD })],
+      [
+        "list_scope_blocks",
+        (hosted) => hosted.tool("list_scope_blocks", { scope: OLD }),
+      ],
+      [
+        "get_scope_file",
+        (hosted) => hosted.tool("get_scope_file", { scope: OLD }),
+      ],
+      ["a search of everything", search({})],
+      ["a search of one scope", search({ scopes: [OLD] })],
+      [
+        "a search of a pattern",
+        (hosted) =>
+          hosted.tool(
+            "search_personal_context",
+            { query: "secret", scopes: ["chatgpt.*"] },
+            ["chatgpt.*"],
+          ),
+      ],
+    ];
+  const outcomes = ["down", "hang"] as const;
+
+  beforeEach(async () => {
+    await putFile(OLD, "old-secret");
+    await putFile(UNDER_DRK, "spotify-secret");
+  });
+
+  it.each(
+    TOOLS.flatMap(([name, run]) =>
+      outcomes.map((outcome) => [name, outcome, run] as const),
+    ),
+  )(
+    "is a retryable error, not an empty answer: %s, %s",
+    async (_name, outcome, run) => {
+      const hosted = await boot({}, [OLD, UNDER_DRK, "chatgpt.*"]);
+      remote.readCheck = () => outcome;
+      const answer = await run(hosted);
+      expect(remote.readChecks).toBeGreaterThan(0);
+      expect(answer.isError).toBe(true);
+      expect(answer.body.retryable).toBe(true);
+    },
+    20_000,
+  );
+
+  it("is an error to try again for a raw resource", async () => {
+    await putPdf(OLD);
+    const hosted = await boot();
+    remote.readCheck = () => "down";
+    const { text } = await hosted.rpc("resources/read", {
+      uri: `vana://scope/${OLD}/raw`,
+    });
+    expect(text).toMatch(/"error".*[Tt]ry again/);
+  });
+
+  it.each(outcomes)(
+    "leaves the rest of a search, which says what is missing: %s",
+    async (outcome) => {
+      const hosted = await boot();
+      remote.readCheck = (nth) => (nth === 2 ? outcome : "ok");
+      const { isError, body } = await search({})(hosted);
+      expect(isError).toBe(false);
+      expect(body.searchedScopes).toEqual([OLD]);
+      expect(body.results).toHaveLength(1);
+      expect(body.notice).toContain("Spotify");
+      expect(body.errors).toMatchObject([
+        { scope: UNDER_DRK, error: "scope_unavailable" },
+      ]);
+    },
+    20_000,
+  );
+
+  it("leaves the pages that were searched, and says that the scope is cut", async () => {
+    await putFile(OLD, "", false, undefined, {
+      messages: Array.from({ length: 40 }, (_, i) => ({
+        text: `${i} `.repeat(200),
+      })),
+    });
+    const hosted = await boot({}, [OLD]);
+    remote.readCheck = (nth) => (nth === 2 ? "down" : "ok");
+    const { isError, body } = await search({ maxBytes: 4_000 })(hosted);
+    expect(remote.readChecks).toBeGreaterThan(1);
+    expect(isError).toBe(false);
+    expect(body.searchedScopes).toEqual([OLD]);
+    expect(body.truncatedScopes).toEqual([OLD]);
+    expect(body.notice).toBe(
+      "Only a part of ChatGPT could be searched. Try again shortly.",
+    );
+  });
+
+  const PATHS = [read(OLD), "/v1/data?grantId=grant-1", "/v1/data"];
+  it.each(
+    PATHS.flatMap((path) =>
+      outcomes.flatMap((outcome) =>
+        [1, 2].map((nth) => [path, nth, outcome] as const),
+      ),
+    ),
+  )(
+    "is a retryable 503 in bounded time: GET %s, check %i, %s",
+    async (path, failing, outcome) => {
+      const hosted = await boot();
+      remote.readCheck = (nth) => (nth === failing ? outcome : "ok");
+      const startedAt = performance.now();
+      const answer = await hosted.granteeRequest(path);
+      expect(performance.now() - startedAt).toBeLessThan(4_000);
+      expect(answer.status).toBe(503);
+      expect(await answer.json()).toMatchObject({
+        error: {
+          errorCode: "ACCESS_NOT_CONFIRMED",
+          details: { retryable: true },
+        },
+      });
+    },
+    20_000,
+  );
+});
+
+it("holds a pin on a pattern against every scope under it", async () => {
+  const other = "chatgpt.memories";
+  await putFile(OLD, "old-secret");
+  await putFile(other, "other-secret");
+  remote.versions.set(OLD, 5).set(other, 2);
+  const hosted = await boot();
+  const readiness = async (minimumVersion: number) =>
+    (
+      await (
+        await hosted.context.app.request("/enclave/v1/fleet/readiness", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${TOKEN}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            hydrate: true,
+            scopes: [{ scope: "chatgpt.*", minimumVersion }],
+          }),
+        })
+      ).json()
+    )[0];
+  expect(await readiness(2)).toMatchObject({ state: "ready", dataVersion: 2 });
+  expect((await readiness(5)).state).not.toBe("ready");
 });
 
 it("answers other reads while one blob download never ends", async () => {

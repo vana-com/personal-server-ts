@@ -4,16 +4,13 @@ import {
   type OwnedAccountStorageMode,
 } from "@opendatalabs/personal-server-ts-core/api";
 import { parseDataScopeContract } from "@opendatalabs/personal-server-ts-core/contracts";
-import {
-  GRANT_LIVENESS_TIMEOUT_MS,
-  withTimeout,
-} from "@opendatalabs/personal-server-ts-core/mcp";
 import { ProtocolError } from "@opendatalabs/personal-server-ts-core/errors";
 import {
   assertReadsFiles,
   failedLoad,
   type ScopeLoad,
 } from "@opendatalabs/personal-server-ts-core/sync";
+import { accessNotConfirmed, lookUpAccess } from "../access-lookups.js";
 import type { createServerApiAuth } from "../api-auth.js";
 
 export interface HostedReadsDeps {
@@ -94,14 +91,11 @@ export function hostedReads(deps: HostedReadsDeps): MiddlewareHandler {
       (error: unknown) => ({ error }),
     );
     try {
-      await withTimeout(confirm(), GRANT_LIVENESS_TIMEOUT_MS, "grant check");
+      await lookUpAccess(confirm);
       if (readsFiles) assertReadsFiles(accountStorageMode);
     } catch (refusal) {
       if ("response" in made) await made.response.body?.cancel();
-      // Anything else failed to look: it says nothing about the access.
-      throw refusal instanceof ProtocolError
-        ? refusal
-        : accessNotConfirmed(refusal);
+      throw refusal;
     }
     if ("error" in made) throw made.error;
     return made.response;
@@ -136,7 +130,8 @@ export function hostedReads(deps: HostedReadsDeps): MiddlewareHandler {
 
     const grantId = selectedGrantId(request, new URL(request.url));
     if (dataRead[1] === undefined) {
-      const builder = await auth.authorizeBuilderList(request, { grantId });
+      const authorize = () => auth.authorizeBuilderList(request, { grantId });
+      const builder = await lookUpAccess(authorize);
       const load = async () => {
         if (builder)
           return builder.grantedScopes.length > 0
@@ -152,7 +147,7 @@ export function hostedReads(deps: HostedReadsDeps): MiddlewareHandler {
         return nothing;
       };
       return release(c, load, async () => {
-        const now = await auth.authorizeBuilderList(request, { grantId });
+        const now = await authorize();
         if (!sameScopes(builder?.grantedScopes, now?.grantedScopes))
           throw accessNotConfirmed();
       });
@@ -166,7 +161,7 @@ export function hostedReads(deps: HostedReadsDeps): MiddlewareHandler {
         grantId,
         metadataOnly: true,
       });
-    await authorize();
+    await lookUpAccess(authorize);
     const load = async () => {
       if (parsed.ok) return loadOrRefuse(request, [parsed.scope]);
       await refreshAccountMode();
@@ -174,18 +169,6 @@ export function hostedReads(deps: HostedReadsDeps): MiddlewareHandler {
     };
     return release(c, load, authorize);
   };
-}
-
-/** The caller's access changed, or could not be looked up in time. */
-function accessNotConfirmed(cause?: unknown): ProtocolError {
-  const error = new ProtocolError(
-    503,
-    "ACCESS_NOT_CONFIRMED",
-    "This server could not confirm your access to this data. Try again.",
-    { retryable: true },
-  );
-  error.cause = cause;
-  return error;
 }
 
 function sameScopes(
