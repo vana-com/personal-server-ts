@@ -40,6 +40,15 @@ export {
   type DownloadResult,
 } from "./workers/download.js";
 export {
+  failedLoad,
+  isScopePattern,
+  scopeLoadMessage,
+  scopePatternCovers,
+  type FailedScopeLoad,
+  type ScopeLoad,
+  type ScopeLoadFailure,
+} from "./scope-load.js";
+export {
   createPdppImporter,
   isPermanentRejection,
   normalizeDigest,

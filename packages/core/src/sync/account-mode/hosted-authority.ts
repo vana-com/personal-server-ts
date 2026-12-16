@@ -10,7 +10,9 @@
  * - `refresh` never rejects. After it, `read` gives the mode to serve by:
  *   `legacy` only if the last check confirmed it, else `streams` or `unknown`.
  * - A caller never gets a check that began before it asked: one that arrives
- *   while a check runs shares the next one with every other such caller.
+ *   while a check runs shares the next one with every other such caller. The
+ *   time spent waiting for the running check is taken off the next one, so no
+ *   caller waits longer than `MODE_CHECK_LIMIT_MS`.
  * - An Off or `unknown` posted from outside is not used as an answer. It only
  *   causes a check. An On from outside latches as it always did.
  */
@@ -21,13 +23,13 @@ import {
   type RefuseDecision,
 } from "./record.js";
 import type { ModeAuthority, createModeAuthority } from "./authority.js";
-import type { CutoverAnswer } from "./cutover-read.js";
+import { MODE_CHECK_LIMIT_MS, type CutoverAnswer } from "./cutover-read.js";
 
 export interface HostedModeAuthorityOptions {
   authority: ReturnType<typeof createModeAuthority>;
   owner: string;
-  /** Throws when the mode could not be established. */
-  readCutover: () => Promise<CutoverAnswer>;
+  /** Throws when the mode could not be established within `limitMs`. */
+  readCutover: (limitMs: number) => Promise<CutoverAnswer>;
   /** Called after an answer took effect, before `refresh` resolves. */
   onAnswer?: () => Promise<void>;
   onWarning?: (message: string, detail?: unknown) => void;
@@ -68,11 +70,11 @@ export function createHostedModeAuthority(
       generation: authority.generation(owner) ?? 0,
     });
 
-  async function check(): Promise<void> {
+  async function check(limitMs: number): Promise<void> {
     try {
       await authority.ready;
       if (isStreams()) return;
-      if (receiptSeen || (await readCutover()) === "switched") {
+      if (receiptSeen || (await readCutover(limitMs)) === "switched") {
         receiptSeen = true;
         await submit("on");
       } else {
@@ -89,8 +91,8 @@ export function createHostedModeAuthority(
     }
   }
 
-  function start(): Promise<void> {
-    running = check().finally(() => {
+  function start(limitMs: number): Promise<void> {
+    running = check(limitMs).finally(() => {
       running = null;
     });
     return running;
@@ -99,10 +101,12 @@ export function createHostedModeAuthority(
   function refresh(): Promise<void> {
     if (isStreams()) return Promise.resolve();
     if (next) return next;
-    if (!running) return start();
+    if (!running) return start(MODE_CHECK_LIMIT_MS);
+    const asked = performance.now();
     next = running.then(() => {
       next = null;
-      return start();
+      const waited = performance.now() - asked;
+      return start(Math.max(1, Math.ceil(MODE_CHECK_LIMIT_MS - waited)));
     });
     return next;
   }

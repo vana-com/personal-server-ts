@@ -30,26 +30,6 @@ export interface HostedStreamReadsSettings {
   readonly positions?: HostedPositionStore;
 }
 
-/** Names a title-cased source key gets wrong. */
-const DISPLAY_NAMES: Readonly<Record<string, string>> = {
-  chatgpt: "ChatGPT",
-  doordash: "DoorDash",
-  github: "GitHub",
-  gmail: "Gmail",
-  groupme: "GroupMe",
-  heb: "H-E-B",
-  icloud_notes: "iCloud Notes",
-  imessage: "iMessage",
-  linkedin: "LinkedIn",
-  tiktok: "TikTok",
-  usaa: "USAA",
-  whatsapp: "WhatsApp",
-  whatsapp_web: "WhatsApp",
-  whoop: "WHOOP",
-  ynab: "YNAB",
-  youtube: "YouTube",
-};
-
 const DEFAULT_MAX_SOURCE_BYTES = 25 * 1024 * 1024;
 const DEFAULT_WAIT_MS = 20_000;
 /** Below the 30 s an MCP tool call may take, so the reader answers first. */
@@ -57,6 +37,8 @@ const MAX_WAIT_MS = 25_000;
 const REQUEST_TIMEOUT_MS = 30_000;
 /** One object, with its retries. A load outlives the read that began it. */
 const OBJECT_DEADLINE_MS = 60_000;
+/** Storage requests in flight before one has succeeded: see `initialWindow`. */
+const FIRST_REQUESTS = 4;
 
 /**
  * Read the settings from `HOSTED_STREAM_READS` ("true" turns reads on),
@@ -114,6 +96,7 @@ export function createServerHostedStreamReads(options: {
       ? options.storage.blobs
       : createStorageStreamSyncBlobs(options.storage, {
           retryBudgetMs: OBJECT_DEADLINE_MS,
+          initialWindow: FIRST_REQUESTS,
         });
   const names = {
     streamScopeDeclarations: sourceStreams,
@@ -122,7 +105,6 @@ export function createServerHostedStreamReads(options: {
   };
   return createHostedStreamReads({
     ...names,
-    displayNames: DISPLAY_NAMES,
     registry,
     waitMs,
     logger,

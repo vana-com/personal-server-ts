@@ -59,7 +59,9 @@ import {
   type ModeAuthority,
 } from "@opendatalabs/personal-server-ts-core/sync/account-mode";
 import { healthRoute, type HealthDeps } from "./routes/health.js";
+import { createServerApiAuth } from "./api-auth.js";
 import { corsMiddleware } from "./middleware/cors.js";
+import { hostedReads } from "./middleware/hosted-reads.js";
 import {
   arrivedOnLoopbackListener,
   isSameOriginLoopbackRequest,
@@ -88,9 +90,10 @@ import { enclaveMcpRoutes } from "./routes/enclave-mcp.js";
 import { enclaveFleetRoutes } from "./routes/enclave-fleet.js";
 import {
   McpActivityRecorder,
-  connectionDataScopes,
   createInMemoryMcpConnectionStore,
   createInMemoryMcpOAuthAuthorizationStore,
+  isMcpHandshake,
+  requestedDataScopes,
   type McpConnectionStore,
   type McpOAuthAuthorizationStore,
   type McpOAuthClientStore,
@@ -115,6 +118,7 @@ import type {
   PdppImporter,
   ScopeDeletionTracker,
   SyncManager,
+  ScopeLoad,
 } from "@opendatalabs/personal-server-ts-core/sync";
 import type { ServerSigner } from "@opendatalabs/personal-server-ts-core/signing";
 import type { LineageGatewayPort } from "@opendatalabs/personal-server-ts-core/lineage";
@@ -237,8 +241,6 @@ export interface AppDeps {
   canonicalSourceDelete?: CanonicalSourceDeleteDeps;
   /** Stream-sync reads; absent = reads as before. */
   streamSyncRead?: StreamSyncReadPort;
-  /** Says whether `streamSyncRead.onDemand` can read now; see `/v1/sync/status`. */
-  hostedReads?: { check(): Promise<void> };
   /**
    * Gateway base URL — wired into the data route so the GET handler can
    * forward validated X-PAYMENTs to POST /v1/escrow/pay via direct fetch.
@@ -284,9 +286,9 @@ export interface AppDeps {
    */
   accountModeAuthority?: ModeAuthority;
   /**
-   * Establish the mode as of now. Awaited before every request that can depend
-   * on it, so each read and tool call is judged by a check made after it came.
-   * Never rejects: a failed check leaves the mode unknown.
+   * An always-on server: establish the mode as of now. Never rejects: a failed
+   * check leaves the mode unknown. With `mcpHydrateScopes` it puts
+   * `middleware/hosted-reads.ts` before the routes.
    */
   refreshAccountMode?: () => Promise<void>;
   getTunnelStatus?: HealthDeps["getTunnelStatus"];
@@ -341,7 +343,11 @@ export interface AppDeps {
   /** See `CreateServerOptions.mcpRequestableScopes`. */
   mcpRequestableScopes?: string[];
   mcpActivityRecorder?: McpActivityRecorder;
-  mcpHydrateScopes?: (scopes: string[]) => Promise<void>;
+  /**
+   * An always-on server: load scopes for one request, and say what each came
+   * to. Checks the account mode first, with a check made after the call.
+   */
+  mcpHydrateScopes?: (scopes: string[]) => Promise<ScopeLoad[]>;
   /**
    * Write API session store shared between POST /v1/write/session (which
    * mints tokens) and the ingest endpoint (which redeems them). Defaults to
@@ -431,12 +437,6 @@ function streamSyncClosing(): ProtocolError {
   );
 }
 
-/** Paths that serve no account data. Every other path checks the mode. */
-const MODE_FREE_PATHS =
-  /^\/(?:health|\.well-known\/.*|auth\/.*|v1\/account-mode\/.*)$/;
-const LEGACY_WRITE_PATHS =
-  /^\/v1\/(?:data|import|derivatives|owner\/connectors)(?:\/|$)/;
-
 export function createApp(deps: AppDeps): Hono {
   const app = new Hono();
   // One mode for every read and legacy write this server serves, derived
@@ -463,6 +463,16 @@ export function createApp(deps: AppDeps): Hono {
         }
       : undefined);
   const onDemand = localSync ? undefined : deps.streamSyncRead?.onDemand;
+  /**
+   * `mcpHydrateScopes` loads files. For an account that reads streams it says
+   * so, having checked the mode: then `onDemand` is what loads.
+   */
+  const loadsStreams = (loads: readonly ScopeLoad[]) =>
+    onDemand !== undefined &&
+    loads.some(
+      (load) =>
+        load.state === "failed" && load.reason === "stream_sync_unavailable",
+    );
   // Absence is a missing host capability, not an unresolved connection.
   // Leave the query absent so switched routes use their typed refusal.
   const connectionLink = deps.pdpp?.connectionLink;
@@ -564,23 +574,24 @@ export function createApp(deps: AppDeps): Hono {
       : cors(c, next),
   );
 
-  const refreshAccountMode = deps.refreshAccountMode;
-  if (refreshAccountMode) {
-    app.use("*", async (c, next) => {
-      // This server only holds a downloaded copy. A write accepted here would
-      // never be uploaded, so an unswitched account must not make it "done".
-      if (
-        LEGACY_WRITE_PATHS.test(c.req.path) &&
-        !["GET", "HEAD"].includes(c.req.method)
-      )
-        throw new ProtocolError(
-          409,
-          "READ_ONLY_SERVER",
-          "This server is read-only. Make the change from the Vana app.",
-        );
-      if (!MODE_FREE_PATHS.test(c.req.path)) await refreshAccountMode();
-      await next();
-    });
+  if (deps.refreshAccountMode && deps.mcpHydrateScopes) {
+    app.use(
+      "*",
+      hostedReads({
+        auth: createServerApiAuth({
+          serverOrigin: deps.serverOrigin,
+          serverOwner: deps.serverOwner,
+          gateway: deps.gateway,
+          devToken: deps.devToken,
+          accessToken: deps.accessToken,
+          tokenStore: deps.tokenStore,
+          runtimeAvailability: deps.runtimeAvailability,
+        }),
+        accountStorageMode,
+        refreshAccountMode: deps.refreshAccountMode,
+        loadScopes: deps.mcpHydrateScopes,
+      }),
+    );
   }
 
   const legacyScopeView = deps.legacyScopeView;
@@ -1087,7 +1098,8 @@ export function createApp(deps: AppDeps): Hono {
       ...(deps.viewChanges ? { viewChanges: deps.viewChanges } : {}),
       localFile: deps.localFile,
       accountStorageMode,
-      onDemand: deps.hostedReads,
+      hosted: deps.profile === "enclave",
+      loadsOnDemand: onDemand !== undefined,
       mountPath: "/v1/sync",
     }),
   );
@@ -1167,7 +1179,9 @@ export function createApp(deps: AppDeps): Hono {
         hydrate: async (scopes) => {
           if (!deps.mcpHydrateScopes)
             throw new Error("Scoped hydration unavailable");
-          await deps.mcpHydrateScopes(scopes);
+          const loads = await deps.mcpHydrateScopes(scopes);
+          // The read loads a switched account's sources, and it follows.
+          return loadsStreams(loads) ? [] : loads;
         },
         observe: async (scope) => {
           // A switched read asks the Gateway for the newest data itself, so
@@ -1193,8 +1207,21 @@ export function createApp(deps: AppDeps): Hono {
         accessToken: deps.accessToken,
         serverOwner: deps.serverOwner,
         execute: async (request, connection) => {
-          await deps.mcpHydrateScopes?.(connectionDataScopes(connection));
-          return executeMcpConnectionRequest(request, connection, mcpRouteDeps);
+          // `initialize` and `tools/list` need no data and must not fail.
+          const message: unknown = await request.clone().json();
+          const scopes = isMcpHandshake(message)
+            ? []
+            : requestedDataScopes(connection, message);
+          let loads =
+            scopes.length > 0 ? await deps.mcpHydrateScopes?.(scopes) : [];
+          if (loads && loadsStreams(loads))
+            loads = await onDemand!.load(scopes);
+          return executeMcpConnectionRequest(
+            request,
+            connection,
+            mcpRouteDeps,
+            loads,
+          );
         },
       }),
     );

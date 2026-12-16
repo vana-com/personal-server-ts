@@ -467,13 +467,14 @@ describe("executeJob", () => {
     );
   });
 
-  it("hydrates a missing scope once and serves the populated entry", async () => {
+  it("loads the scope before it looks at the local copy, held or not", async () => {
     const fixture = await createFixture();
-    const entry = fixture.storage.findEntry({ scope: SCOPE });
-    vi.mocked(fixture.storage.findEntry)
-      .mockReturnValueOnce(undefined)
-      .mockReturnValue(entry);
-    fixture.deps.hydrateScope = vi.fn().mockResolvedValue(undefined);
+    const held = fixture.storage.findEntry({ scope: SCOPE });
+    vi.mocked(fixture.storage.findEntry).mockReturnValue(undefined);
+    fixture.deps.hydrateScope = vi.fn(async (scope) => {
+      vi.mocked(fixture.storage.findEntry).mockReturnValue(held);
+      return { scope, state: "loaded" as const };
+    });
 
     const response = await executeJob(fixture.envelope, fixture.deps);
 
@@ -537,7 +538,19 @@ describe("executeJob", () => {
     expect(fixture.deps.hydrateScope).toHaveBeenCalledWith(SCOPE);
   });
 
-  it("keeps VERSION_MISMATCH when pinned-version hydration fails", async () => {
+  it("does not serve a held copy it could not check", async () => {
+    const fixture = await createFixture();
+    fixture.deps.hydrateScope = vi.fn(async (scope) => ({
+      scope,
+      state: "failed" as const,
+      reason: "object_missing" as const,
+      retryable: false,
+    }));
+    await expectFailure(fixture, "INTERNAL", true);
+    expect(fixture.resultUploadFetch).not.toHaveBeenCalled();
+  });
+
+  it("asks for a retry when pinned-version hydration fails", async () => {
     const fixture = await createFixture();
     fixture.envelope.request.pinnedVersion = "8";
     fixture.envelope.auth = await signRequest(fixture.envelope.request);
@@ -545,7 +558,7 @@ describe("executeJob", () => {
       .fn()
       .mockRejectedValue(new Error("gateway unavailable"));
 
-    await expectFailure(fixture, "VERSION_MISMATCH", true);
+    await expectFailure(fixture, "INTERNAL", true);
 
     expect(fixture.deps.hydrateScope).toHaveBeenCalledOnce();
     expect(fixture.deps.logger.warn).toHaveBeenCalledWith(

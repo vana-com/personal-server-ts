@@ -22,7 +22,8 @@ const WRITES = [
   /^localdb\/(delta-apply|blobs|system-streams|log-tombstone-recovery)\.ts$/,
   /^stream-sync\/(publish-plan|intake|run-finish-plan|seed-staging)\.ts$/,
   /^stream-sync\/(registry|blobs|delete-metadata|memory-registry)\.ts$/,
-  /^(signing|gateway|sync|storage\/adapters)\//,
+  // `scope-load.ts` holds the names and messages of load outcomes.
+  /^(signing|gateway|sync(?!\/scope-load\.ts$)|storage\/adapters)\//,
 ];
 /** Calls of the ports' writes, wherever the code that makes them lives. */
 const WRITE_CALLS =

@@ -10,11 +10,16 @@ import { join } from "node:path";
 import { hexToBytes, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { canonicalJobRequestBytes } from "@opendatalabs/vana-sdk/crypto/envelope/job";
 import {
+  BUILDER_REGISTRATION_TYPES,
+  GRANT_REGISTRATION_TYPES,
   MASTER_KEY_MESSAGE,
+  builderRegistrationDomain,
   buildWeb3SignedHeader,
   drkId,
   encryptWithPassword,
+  grantRegistrationDomain,
   wrapCapsule,
   type GatewayClient,
 } from "@opendatalabs/vana-sdk/node";
@@ -24,6 +29,7 @@ import {
   openpgpWriteKey,
 } from "@opendatalabs/personal-server-ts-core/keys";
 import { generateMcpGrantee } from "@opendatalabs/personal-server-ts-core/mcp";
+import { deriveBuilderId } from "@opendatalabs/personal-server-ts-core/policy";
 import { ServerConfigSchema } from "@opendatalabs/personal-server-ts-core/schemas";
 import { createMemoryModeRecordStore } from "@opendatalabs/personal-server-ts-core/sync/account-mode";
 import { computeDataPointId } from "@opendatalabs/personal-server-ts-core/sync";
@@ -36,6 +42,7 @@ import {
   type CreateServerOptions,
   type ServerContext,
 } from "./bootstrap.js";
+import { acquireInContainer } from "./hosted-sandbox.test-utils.js";
 import { readHostedStreamReadsEnv } from "./hosted-stream-reads.js";
 import {
   createHostedAccount,
@@ -44,6 +51,7 @@ import {
 } from "./localdb/hosted-account.test-utils.js";
 
 const TOKEN = "sandbox-token";
+const networkFetch = globalThis.fetch;
 const chainId = 14800;
 const owner = privateKeyToAccount(`0x${"31".repeat(32)}`);
 const server = privateKeyToAccount(`0x${"32".repeat(32)}`);
@@ -375,7 +383,6 @@ describe("a switched account with reads on", () => {
       ).toEqual(
         [...granted].sort().map((scope) => expect.stringContaining(scope)),
       );
-      expect(listed.body.notices).toBeUndefined();
 
       for (const scope of granted) {
         const desktop = (await a.desktopBody(scope)) as Record<string, unknown>;
@@ -664,9 +671,6 @@ describe("a switched account with reads on", () => {
 
       const listed = await hosted.tool("list_granted_scopes");
       expect(listed.body).toMatchObject({
-        notices: [
-          "ChatGPT couldn't be loaded, so these results don't include it.",
-        ],
         scopes: [
           { scope: CHAT, dataStatus: "unavailable", reason: message },
           { scope: SPOTIFY },
@@ -677,10 +681,11 @@ describe("a switched account with reads on", () => {
       });
       expect(search.body).toMatchObject({
         results: [{ scope: SPOTIFY }],
-        errors: [{ scope: CHAT, error: "source_unavailable", message }],
-        notices: [
-          "ChatGPT couldn't be loaded, so these results don't include it.",
+        errors: [
+          { scope: CHAT, error: "scope_unavailable", bodyPreview: message },
         ],
+        notice:
+          "ChatGPT couldn't be loaded, so these results don't include it.",
       });
       const viaHttp = await hosted.get("/v1/data");
       expect(await viaHttp.json()).toMatchObject({
@@ -722,8 +727,6 @@ describe("a switched account with reads on", () => {
     const hosted = await boot([CHAT, SPOTIFY, CLAUDE], {
       hostedStreamReads: { waitMs: 2_000 },
     });
-    // Requests to storage go one at a time until the first has succeeded.
-    await wholeScope(hosted, SPOTIFY);
     let release = () => {};
     const held = new Promise<void>((resolve) => (release = resolve));
     a.remote.intercept = async (_url, key) => {
@@ -742,7 +745,7 @@ describe("a switched account with reads on", () => {
       search.body.results.map((hit: { scope: string }) => hit.scope).sort(),
     ).toEqual([CLAUDE, SPOTIFY]);
     expect(search.body.errors).toMatchObject([
-      { scope: CHAT, message: LOADING, retryable: true },
+      { scope: CHAT, error: "scope_unavailable", bodyPreview: LOADING },
     ]);
     expect(other.isError).toBe(false);
     release();
@@ -753,6 +756,83 @@ describe("a switched account with reads on", () => {
     );
     const chatObjects = a.remote.gets.filter((key) => key.includes("chatgpt"));
     expect(chatObjects).toHaveLength(new Set(chatObjects).size);
+  });
+
+  it("answers from a warm source while reads of a stalled one wait", async () => {
+    const a = await account();
+    await a.collect("spotify", tracks("garden song"));
+    await a.collect("chatgpt", chats("garden plans"));
+    const hosted = await boot([CHAT, SPOTIFY], {
+      hostedStreamReads: { waitMs: 4_000 },
+    });
+    await wholeScope(hosted, SPOTIFY);
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    a.remote.intercept = async (_url, key) => {
+      if (key?.includes("chatgpt")) await held;
+    };
+    let waiting = 3;
+    // More than may hold a whole scope at once.
+    const stalled = Array.from({ length: 3 }, () =>
+      hosted.tool("read_scope", { scope: CHAT }).finally(() => waiting--),
+    );
+    await vi.waitFor(() =>
+      expect(connectorsOf(a.remote.gets)).toContain("chatgpt"),
+    );
+    expect(await wholeScope(hosted, SPOTIFY)).toContain("garden song");
+    expect(waiting).toBe(3);
+    release();
+    for (const read of await Promise.all(stalled))
+      expect(read.isError).toBe(false);
+  });
+
+  it("loads a cold source while the first download of another stalls", async () => {
+    const a = await account();
+    await a.collect("chatgpt", chats("garden plans"));
+    await a.collect("spotify", tracks("garden song"));
+    const hosted = await boot([CHAT, SPOTIFY], {
+      hostedStreamReads: { waitMs: 4_000 },
+    });
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    a.remote.intercept = async (_url, key) => {
+      if (key?.includes("chatgpt")) await held;
+    };
+    const stalled = hosted.tool("read_scope", { scope: CHAT });
+    await vi.waitFor(() =>
+      expect(connectorsOf(a.remote.gets)).toEqual(new Set(["chatgpt"])),
+    );
+    expect(await wholeScope(hosted, SPOTIFY)).toContain("garden song");
+    release();
+    expect((await stalled).isError).toBe(false);
+  });
+
+  it("checks the mode of an account that may still switch once per call, and never after", async () => {
+    const a = await account();
+    await a.collect("chatgpt", chats("garden plans"));
+    const { receipt } = a.remote;
+    a.remote.receipt = null;
+    const hosted = await boot([CHAT]);
+    await vi.waitFor(() =>
+      expect(hosted.context.syncManager!.getStatus().lastSync).not.toBeNull(),
+    );
+    const cost = async (call: () => Promise<unknown>) => {
+      const reads = () =>
+        a.remote.requests.filter((line) => line.endsWith("cutover/status"))
+          .length;
+      const before = reads();
+      await call();
+      return reads() - before;
+    };
+    const read = () => hosted.tool("read_scope", { scope: CHAT });
+    expect(await cost(read)).toBe(1);
+    a.remote.receipt = receipt;
+    // The call that finds the switch also reads the stream.
+    expect(
+      await cost(async () => expect((await read()).isError).toBe(false)),
+    ).toBe(1);
+    expect(await cost(read)).toBe(0);
+    expect(await cost(() => hosted.get(`/v1/data/${CHAT}`))).toBe(0);
   });
 
   it("says so when the delivered key is not the account's", async () => {
@@ -796,6 +876,151 @@ describe("a switched account with reads on", () => {
     expect(after.isError).toBe(true);
     expect(JSON.stringify(after.body)).not.toContain("garden plans");
   });
+});
+
+/** The host's own start path, with only the Docker commands faked. */
+describe("a host that starts the server of a switched account", () => {
+  it.each([
+    ["on", {}],
+    ["off", undefined],
+  ])("gets it with reads %s", async (reads, hostedStreamReads) => {
+    const a = await account();
+    await a.collect("chatgpt", chats("garden plans"));
+    vi.stubGlobal("fetch", (async (input, init) =>
+      new URL(String(input instanceof Request ? input.url : input)).hostname ===
+      "127.0.0.1"
+        ? networkFetch(input, init)
+        : a.fetch(input, init)) as typeof fetch);
+    const hosted = await boot([CHAT], {
+      hostedStreamReads,
+      hydrateScopes: [CHAT],
+    });
+    const { removed } = await acquireInContainer(hosted.context.app, {
+      VANA_MASTER_KEY_SIGNATURE: SIGNATURE,
+      PS_ACCESS_TOKEN: TOKEN,
+      PS_SERVER_ADDRESS: server.address,
+      PS_SERVER_PUBLIC_KEY: server.publicKey,
+      PS_HYDRATE_SCOPES: CHAT,
+    });
+    expect(removed).toBe(false);
+    // Nothing is loaded ahead of a read.
+    expect(a.remote.gets).toEqual([]);
+    if (reads === "on")
+      expect(await wholeScope(hosted, CHAT)).toContain("garden plans");
+    else
+      expect(await hosted.tool("read_scope", { scope: CHAT })).toMatchObject({
+        isError: true,
+        body: {
+          message: "Always-on needs an update before it can read this source.",
+        },
+      });
+  });
+});
+
+it("refuses the jobs of a switched account, and loads nothing for them", async () => {
+  const a = await account();
+  await a.collect("chatgpt", chats("garden plans"));
+  const gatewayConfig = { chainId, contracts: config().gateway.contracts };
+  const builder = {
+    ownerAddress: owner.address,
+    granteeAddress: grantee.key.address as Hex,
+    publicKey: grantee.key.publicKey as Hex,
+    appUrl: "https://assistant.test",
+  };
+  const granteeId = deriveBuilderId(builder, gatewayConfig);
+  const grantId = `0x${"55".repeat(32)}` as Hex;
+  const gateway = gatewayClient({ scopes: [CHAT], revoked: false });
+  const grant = {
+    ...(await gateway.getGrant(grantId))!,
+    id: grantId,
+    granteeId,
+    expiresAt: "0",
+    signature: await owner.signTypedData({
+      domain: grantRegistrationDomain(gatewayConfig),
+      types: GRANT_REGISTRATION_TYPES,
+      primaryType: "GrantRegistration",
+      message: {
+        grantorAddress: owner.address,
+        granteeId,
+        scopes: [CHAT],
+        grantVersion: 1n,
+        expiresAt: 0n,
+      },
+    }),
+  };
+  const hosted = await boot([CHAT], {
+    gatewayClient: {
+      ...gateway,
+      getGrant: async () => grant,
+      getBuilder: async () => ({
+        ...builder,
+        id: granteeId,
+        addedAt: "2026-01-21T10:00:00.000Z",
+        signature: await owner.signTypedData({
+          domain: builderRegistrationDomain(gatewayConfig),
+          types: BUILDER_REGISTRATION_TYPES,
+          primaryType: "BuilderRegistration",
+          message: builder,
+        }),
+      }),
+      getServer: async () => ({
+        id: "server",
+        ownerAddress: owner.address,
+        publicKey: server.publicKey,
+        revokedAt: null,
+      }),
+    } as unknown as GatewayClient,
+    jobResultUpload: {
+      storageEndpoint: STORAGE,
+      agentEndpoint: "http://agent.test",
+      accessToken: TOKEN,
+      chainId,
+    },
+  });
+  const request = {
+    v: 1 as const,
+    jobId: randomUUID(),
+    owner: owner.address,
+    builder: builder.granteeAddress,
+    builderPublicKey: builder.publicKey,
+    grantId,
+    scope: CHAT,
+    operation: "raw_read" as const,
+    pinnedVersion: null,
+    deadline: new Date(Date.now() + 60_000).toISOString(),
+  };
+  const response = await hosted.context.app.request(
+    "/enclave/v1/jobs/execute",
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${TOKEN}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        request,
+        auth: await buildWeb3SignedHeader({
+          signMessage: (message) => grantee.account.signMessage(message),
+          aud: GATEWAY,
+          method: "POST",
+          uri: "/v1/jobs/execute",
+          body: canonicalJobRequestBytes(request),
+        }),
+      }),
+    },
+  );
+  expect(await response.json()).toEqual({
+    error: {
+      code: "INTERNAL",
+      message: "stream data is not available from this server",
+      retryable: true,
+    },
+  });
+  expect(response.status).toBe(500);
+  expect(a.remote.gets).toEqual([]);
+  expect(a.remote.writes).toEqual([]);
+  // The same server serves the same scope to a read.
+  expect(await wholeScope(hosted, CHAT)).toContain("garden plans");
 });
 
 describe("the switch itself", () => {

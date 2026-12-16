@@ -1,5 +1,6 @@
 import type { LocalHistory } from "../localdb/history.js";
 import type { ListedScope, LocalListing } from "../localdb/listing.js";
+import type { ScopeLoad } from "../sync/scope-load.js";
 import type {
   ReadDecision,
   ResolveInput,
@@ -36,10 +37,22 @@ export interface OnDemandGrantReads {
  * caller checks the grant first, and passes the scopes the grant covers.
  */
 export interface OnDemandStreamReads {
-  /** The longest one read waits for its sources. */
-  readonly waitMs: number;
-  /** `null` is the owner: every source. */
-  forGrant(scopes: readonly string[] | null): OnDemandGrantReads;
-  /** Run work that holds a whole scope in memory, a few at a time. */
+  /**
+   * Load what some scopes or patterns read from, and say what each came to. A
+   * pattern answers for each scope under it. Never rejects.
+   */
+  load(scopes: readonly string[]): Promise<ScopeLoad[]>;
+  /**
+   * `null` is the owner: every source. A read waits `waitMs` for its sources;
+   * by default as long as `load` does.
+   */
+  forGrant(
+    scopes: readonly string[] | null,
+    waitMs?: number,
+  ): OnDemandGrantReads;
+  /**
+   * Run work that holds a whole scope in memory, a few at a time. `load` first:
+   * a wait for a source inside `work` keeps every other read out.
+   */
   inTurn<T>(work: () => Promise<T>): Promise<T>;
 }

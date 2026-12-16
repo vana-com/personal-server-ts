@@ -109,6 +109,7 @@ import {
   createHostedModeAuthority,
   createImportWaker,
   createModeAuthority,
+  MODE_CHECK_LIMIT_MS,
   type CutoverReadAuthorizer,
   type ImportWaker,
   type ModeAuthority,
@@ -341,6 +342,19 @@ export interface ServerContext {
   legacyWriteSeal: LegacyWriteSeal;
   /** The owner this server acts for; the owner name in account-mode evidence. */
   serverOwner?: string;
+}
+
+/** Rejects when `work` takes longer than `limitMs`. The work is not stopped. */
+async function settledWithin<T>(work: Promise<T>, limitMs: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const expired = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("Timed out")), limitMs);
+  });
+  try {
+    return await Promise.race([work, expired]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export interface CreateServerOptions {
@@ -1707,18 +1721,22 @@ async function bootstrapServer(
       uploadAttemptStore: createFileUploadAttemptStore(uploadAttemptsPath),
       tombstoneFinality,
       transferMode: isEnclave ? "download-only" : "upload-download",
+      requestedScopesOnly: isEnclave,
       async canSync() {
         retirementRegistrationReady = false;
         try {
-          const serverInfo = await gatewayClient.getServer(
-            serverAccount.address,
-          );
+          const registration = gatewayClient.getServer(serverAccount.address);
+          // Side by side and bounded, so an outage costs a hosted read one
+          // limit and not the sum of two.
+          const [serverInfo] = isEnclave
+            ? await Promise.all([
+                settledWithin(registration, MODE_CHECK_LIMIT_MS),
+                hostedMode?.refresh(),
+              ])
+            : [await registration];
           identity!.serverId = serverInfo?.id ?? null;
           retirementRegistrationReady = Boolean(serverInfo?.id);
-          if (retirementRegistrationReady) {
-            await hostedMode?.refresh();
-            return { ok: true };
-          }
+          if (retirementRegistrationReady) return { ok: true };
           return {
             ok: false,
             reason: "unregistered",
@@ -1854,22 +1872,6 @@ async function bootstrapServer(
   const ecies = new NodeECIESProvider();
   const resultUpload = options?.jobResultUpload;
   const jobSyncManager = syncManager;
-  /**
-   * Load scopes before a hosted read. A blocked pass on an unswitched account
-   * must not let the read answer "no data", so it is refused. In the other
-   * modes the read's own refusal stands.
-   */
-  const hydrateForRead = async (scopes: string[]): Promise<void> => {
-    // The read itself loads a switched account's sources.
-    if (hostedStreamReads && accountStorageMode.read() === "switched") return;
-    if (await jobSyncManager!.hydrateScopes(scopes)) return;
-    if (accountStorageMode.read() === "unswitched")
-      throw new ProtocolError(
-        503,
-        "DATA_LOAD_UNAVAILABLE",
-        "This server could not check for the latest data. Try again.",
-      );
-  };
   const jobWorker =
     isEnclave && serverOwner && serverAccount && resultUpload
       ? (envelope: Parameters<typeof executeJob>[0]) =>
@@ -1887,7 +1889,8 @@ async function bootstrapServer(
             scopeDeletions,
             accountStorageMode,
             hydrateScope: jobSyncManager
-              ? (scope) => hydrateForRead([scope])
+              ? async (scope) =>
+                  (await jobSyncManager.hydrateScopes([scope]))[0]
               : undefined,
             resultUpload,
           })
@@ -2362,7 +2365,10 @@ async function bootstrapServer(
     // second importer: both arrival routes must resolve to one importer over
     // one store, and this one is already late-bound to `pdppImporterImpl`.
     pdppImporter,
-    mcpHydrateScopes: isEnclave && jobSyncManager ? hydrateForRead : undefined,
+    mcpHydrateScopes:
+      isEnclave && jobSyncManager
+        ? (scopes) => jobSyncManager.hydrateScopes(scopes)
+        : undefined,
     logger,
     version: pkg.version,
     startedAt,
@@ -2390,7 +2396,6 @@ async function bootstrapServer(
     localSync: localSyncSource,
     streamSyncRead:
       hostedStreamReads && hostedStreamSyncRead(hostedStreamReads),
-    hostedReads: hostedStreamReads,
     viewChanges,
     localFile: localSyncSource
       ? async (id) => {

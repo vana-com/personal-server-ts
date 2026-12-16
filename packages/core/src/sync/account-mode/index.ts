@@ -46,6 +46,7 @@ export {
 export {
   createCutoverReader,
   cutoverStatusUri,
+  MODE_CHECK_LIMIT_MS,
   type CutoverAnswer,
   type CutoverReadAuthorizer,
   type CutoverReaderOptions,

@@ -25,9 +25,13 @@ import {
   MCP_SCOPE_ACCESS_REQUEST_LIMIT,
   type McpConnectionRecord,
 } from "./types.js";
-import type { ScopeSummary } from "../storage/index/types.js";
 import type { McpDataReadClient } from "./read-client.js";
 import { McpDataReadError } from "./read-client.js";
+import { scopePatternCovers } from "../sync/scope-load.js";
+import {
+  McpScopeUnavailableError,
+  partialResultsNotice,
+} from "./scope-loads.js";
 import type { McpDataWriteClient } from "./write-client.js";
 import { McpDataWriteError } from "./write-client.js";
 import {
@@ -210,6 +214,19 @@ function textResult(value: unknown, isError = false): McpToolResult {
   };
 }
 
+/** The answer for a scope this server could not load for this call. */
+function scopeUnavailableResult(err: McpScopeUnavailableError): McpToolResult {
+  return textResult(
+    {
+      error: "scope_unavailable",
+      scope: err.scope,
+      retryable: err.retryable,
+      message: err.message,
+    },
+    true,
+  );
+}
+
 /** A grant entry that names readable data: not a system scope, not `write:`. */
 function isReadableScopeEntry(scope: string): boolean {
   return !isSystemScope(scope) && !isWriteScopeEntry(scope);
@@ -265,6 +282,33 @@ export function connectionDataScopes(
     }
   }
   return Array.from(set).sort();
+}
+
+/**
+ * What a host must load before it runs this MCP message: the scopes a tool
+ * call names, or everything the connection holds when it names none, or one
+ * that is not covered as it is written.
+ */
+export function requestedDataScopes(
+  connection: McpConnectionRecord,
+  message: unknown,
+): string[] {
+  const all = connectionDataScopes(connection);
+  const { method, params } = (message ?? {}) as {
+    method?: unknown;
+    params?: { arguments?: { scope?: unknown; scopes?: unknown } };
+  };
+  if (method !== "tools/call") return all;
+  const { scope, scopes } = params?.arguments ?? {};
+  const named = scope !== undefined ? [scope] : scopes;
+  if (!Array.isArray(named) || named.length === 0) return all;
+  return named.every(
+    (name): name is string =>
+      typeof name === "string" &&
+      all.some((held) => scopePatternCovers(held, name)),
+  )
+    ? [...new Set(named)]
+    : all;
 }
 
 /**
@@ -394,15 +438,6 @@ const DEFAULT_SCOPE_METADATA_TIMEOUT_MS = 2_000;
 const DEFAULT_LIST_BLOCKS_LIMIT = 100;
 const MAX_LIST_BLOCKS_LIMIT = 500;
 const LIST_BLOCKS_TIMEOUT_MS = 15_000;
-/** Past the reader's own wait, so its answer arrives and not a timeout. */
-const SOURCE_LOAD_GRACE_MS = 3_000;
-const LOADED_SCOPES_LIMIT = 5_000;
-/**
- * The page a search reads where a source is held in memory. Such a server
- * builds a scope's blocks again for every page, so small pages of a large
- * scope cost its square. The page is searched here and not sent.
- */
-const LOADED_SEARCH_PAGE_BYTES = 4 * 1024 * 1024;
 /**
  * Safety net, not a search budget: a scope is scanned page by page until the
  * result limit or the time budget is hit, and this only stops a pathological
@@ -735,8 +770,10 @@ async function resolveSearchScopes({
     status?: number;
     bodyPreview?: string;
   }>;
+  unavailable: McpScopeUnavailableError[];
 }> {
   const scopes = new Set<string>();
+  const unavailable: McpScopeUnavailableError[] = [];
   const skippedScopes: string[] = [];
   let skippedScopeOverflow = 0;
   const errors: Array<{
@@ -807,6 +844,10 @@ async function resolveSearchScopes({
         skipScope(`${requested} (more than ${listed.scopes.length})`);
       }
     } catch (err) {
+      if (err instanceof McpScopeUnavailableError) {
+        unavailable.push(err);
+        continue;
+      }
       errors.push({
         scope: requested,
         error:
@@ -835,6 +876,7 @@ async function resolveSearchScopes({
     scopes: Array.from(scopes),
     skippedScopes: Array.from(new Set(skippedScopes)),
     errors,
+    unavailable,
   };
 }
 
@@ -970,192 +1012,6 @@ function requestAccessNextAction(scopes: readonly string[]): string {
   return `Call request_scope_access with scopes ${JSON.stringify(scopes)}, then ask the user to approve it in Vana. This does not indicate whether the data exists.`;
 }
 
-interface SourceRefusal {
-  message: string;
-  retryable: boolean;
-}
-
-/** Why a server that loads sources on demand refused a read, in plain words. */
-function sourceRefusal(
-  readClient: McpDataReadClient,
-  err: unknown,
-): SourceRefusal | null {
-  if (readClient.sourceLoadWaitMs === undefined) return null;
-  if (err instanceof OperationTimeoutError)
-    return {
-      message: "Your data is still loading. Try again in a few seconds.",
-      retryable: true,
-    };
-  if (!(err instanceof McpDataReadError)) return null;
-  if (err.status === 410)
-    return { message: "This source was disconnected.", retryable: false };
-  if (err.status === 403)
-    return {
-      message: "Claude no longer has access to this source.",
-      retryable: false,
-    };
-  const body = err.body as {
-    error?: {
-      errorCode?: unknown;
-      message?: unknown;
-      details?: { retryable?: unknown };
-    };
-  } | null;
-  if (body?.error?.errorCode === "ACCOUNT_MODE_UNKNOWN")
-    return {
-      message: "Vana is still checking your account. Try again shortly.",
-      retryable: true,
-    };
-  const message = body?.error?.message;
-  const retryable = body?.error?.details?.retryable;
-  return typeof message === "string" && typeof retryable === "boolean"
-    ? { message, retryable }
-    : null;
-}
-
-interface LoadedScope {
-  grantId: string;
-  /** What the sources that did load hold for this grant entry. */
-  rows: readonly ScopeSummary[];
-  /** The sources of this entry that have no answer, each with a message. */
-  missing: readonly (SourceRefusal & {
-    source: string;
-    name: string;
-    state: string;
-  })[];
-  /** Set when not even the list of sources could be read. */
-  refused?: SourceRefusal;
-}
-
-/** Scopes of one source share a prefix; `undefined` for a grant to all. */
-function sourcePrefix(scope: string): string | undefined {
-  return /^(?:pdpp\.)?[^.*]+\./.exec(scope)?.[0];
-}
-
-/**
- * On a server that loads sources on demand: load what some granted scopes
- * read from, all at once, and say how each stands. Null on any other server.
- */
-async function loadScopes(
-  connection: McpConnectionRecord,
-  readClient: McpDataReadClient,
-  scopes: readonly string[],
-): Promise<Map<string, LoadedScope> | null> {
-  const waitMs = readClient.sourceLoadWaitMs;
-  if (waitMs === undefined) return null;
-  type Listed = Awaited<ReturnType<McpDataReadClient["listScopes"]>>;
-  const listings = new Map<string, Promise<Listed>>();
-  const loaded = new Map<string, LoadedScope>();
-  await Promise.all(
-    scopes.map(async (scope) => {
-      const grant = resolveGrantForScope(connection, scope);
-      if (!grant) return;
-      const { grantId } = grant;
-      const scopePrefix = sourcePrefix(scope);
-      const key = JSON.stringify([grantId, scopePrefix]);
-      let listing = listings.get(key);
-      if (!listing) {
-        listing = withTimeout(
-          readClient.listScopes({
-            grantId,
-            limit: LOADED_SCOPES_LIMIT,
-            ...(scopePrefix ? { scopePrefix } : {}),
-          }),
-          waitMs + SOURCE_LOAD_GRACE_MS,
-          "source load",
-        );
-        listings.set(key, listing);
-      }
-      try {
-        const listed = await listing;
-        const prefix = wildcardPrefix(scope);
-        const rows = listed.scopes.filter((row) =>
-          prefix === null ? row.scope === scope : row.scope.startsWith(prefix),
-        );
-        loaded.set(scope, {
-          grantId,
-          rows,
-          missing: (listed.sources ?? []).flatMap((source) =>
-            source.message !== undefined &&
-            source.scopes.includes(scope) &&
-            // Another source can still serve what a deleted one did.
-            !(source.state === "deleted" && rows.length > 0)
-              ? [
-                  {
-                    source: source.source,
-                    name: source.name,
-                    state: source.state,
-                    message: source.message,
-                    retryable: source.retryable === true,
-                  },
-                ]
-              : [],
-          ),
-        });
-      } catch (err) {
-        loaded.set(scope, {
-          grantId,
-          rows: [],
-          missing: [],
-          refused: sourceRefusal(readClient, err) ?? {
-            message: "Vana can't reach your data right now. Try again shortly.",
-            retryable: true,
-          },
-        });
-      }
-    }),
-  );
-  return loaded;
-}
-
-/** One sentence for each source that some results had to leave out. */
-function leftOutNotices(loaded: Iterable<LoadedScope>): string[] {
-  const names = new Set<string>();
-  for (const { missing } of loaded)
-    for (const { name } of missing) names.add(name);
-  return [...names].map(
-    (name) => `${name} couldn't be loaded, so these results don't include it.`,
-  );
-}
-
-function loadedScopeEntries(scope: string, loaded: LoadedScope | undefined) {
-  const unavailable = (
-    why: SourceRefusal,
-    { source = scope.split(".")[0], state = "unavailable" } = {},
-  ) => ({
-    scope,
-    source,
-    dataStatus: state === "loading" ? "loading" : "unavailable",
-    sizeClass: "unknown" as SizeClass,
-    recommendedAccess: why.retryable ? "wait" : "none",
-    reason: why.message,
-    retryable: why.retryable,
-  });
-  if (loaded?.refused) return [unavailable(loaded.refused)];
-  const entries = [
-    ...(loaded?.rows ?? []).map((row) => ({
-      scope: row.scope,
-      source: row.scope.split(".")[0],
-      collectedAt: row.latestCollectedAt,
-      dataStatus: row.dataStatus ?? "ready",
-      sizeClass: "unknown" as SizeClass,
-      ...recommendAccessForScope("unknown", undefined),
-    })),
-    ...(loaded?.missing ?? []).map((source) => unavailable(source, source)),
-  ];
-  return entries.length > 0
-    ? entries
-    : [
-        {
-          scope,
-          dataStatus: "needs_refresh",
-          sizeClass: "unknown" as SizeClass,
-          recommendedAccess: "wait",
-          reason: "no local data found; refresh your data connection",
-        },
-      ];
-}
-
 const listGrantedSources: McpToolDefinition = {
   name: "list_granted_sources",
   title: "List granted sources",
@@ -1177,69 +1033,83 @@ const listGrantedScopes: McpToolDefinition = {
     _args,
     { connection, readClient, exposeUnsharedScopes, verifyGrantsLive },
   ) {
-    const grantedScopes = uniqueScopes(connection);
-    const loaded = await loadScopes(connection, readClient, grantedScopes);
-    const notices = leftOutNotices(loaded?.values() ?? []);
-    const scopeEntries = loaded
-      ? grantedScopes.flatMap((scope) =>
-          loadedScopeEntries(scope, loaded.get(scope)),
-        )
-      : await Promise.all(
-          grantedScopes.map(async (scope) => {
-            let meta = null;
-            if (typeof readClient.getScopeMetadata === "function") {
-              try {
-                meta = await withTimeout(
-                  readClient.getScopeMetadata(
-                    scope,
-                    resolveGrantForScope(connection, scope)?.grantId,
-                  ),
-                  DEFAULT_SCOPE_METADATA_TIMEOUT_MS,
-                  `scope metadata for ${scope}`,
-                );
-              } catch {
-                return {
-                  scope,
-                  source: scope.split(".")[0],
-                  dataStatus: "indexing" as const,
-                  sizeClass: "unknown" as SizeClass,
-                  recommendedAccess: "wait" as RecommendedAccess,
-                  reason:
-                    "scope metadata is still indexing or temporarily unavailable; retry shortly",
-                };
-              }
-            }
-            if (!meta) {
+    const grantedScopes = [
+      ...new Set(
+        uniqueScopes(connection).flatMap((scope) => {
+          const under =
+            wildcardPrefix(scope) === null
+              ? []
+              : (readClient.scopesUnder?.(scope) ?? []);
+          return under.length > 0 ? under : [scope];
+        }),
+      ),
+    ].sort();
+    const scopeEntries = await Promise.all(
+      grantedScopes.map(async (scope) => {
+        let meta = null;
+        if (typeof readClient.getScopeMetadata === "function") {
+          try {
+            meta = await withTimeout(
+              readClient.getScopeMetadata(
+                scope,
+                resolveGrantForScope(connection, scope)?.grantId,
+              ),
+              DEFAULT_SCOPE_METADATA_TIMEOUT_MS,
+              `scope metadata for ${scope}`,
+            );
+          } catch (err) {
+            if (err instanceof McpScopeUnavailableError) {
               return {
                 scope,
-                dataStatus: "needs_refresh" as const,
+                source: scope.split(".")[0],
+                dataStatus: "unavailable" as const,
                 sizeClass: "unknown" as SizeClass,
                 recommendedAccess: "wait" as RecommendedAccess,
-                reason: "no local data found; refresh your data connection",
+                reason: err.message,
               };
             }
-            const sizeClass = classifySizeBytes(meta.sizeBytes);
-            const { recommendedAccess, reason } = recommendAccessForScope(
-              sizeClass,
-              meta.hasBlocks,
-            );
             return {
               scope,
               source: scope.split(".")[0],
-              collectedAt: meta.collectedAt,
-              dataStatus:
-                meta.hasBlocks === undefined
-                  ? ("unknown" as const)
-                  : meta.hasBlocks
-                    ? ("ready" as const)
-                    : ("indexing" as const),
-              sizeBytes: meta.sizeBytes,
-              sizeClass,
-              recommendedAccess,
-              reason,
+              dataStatus: "indexing" as const,
+              sizeClass: "unknown" as SizeClass,
+              recommendedAccess: "wait" as RecommendedAccess,
+              reason:
+                "scope metadata is still indexing or temporarily unavailable; retry shortly",
             };
-          }),
+          }
+        }
+        if (!meta) {
+          return {
+            scope,
+            dataStatus: "needs_refresh" as const,
+            sizeClass: "unknown" as SizeClass,
+            recommendedAccess: "wait" as RecommendedAccess,
+            reason: "no local data found; refresh your data connection",
+          };
+        }
+        const sizeClass = classifySizeBytes(meta.sizeBytes);
+        const { recommendedAccess, reason } = recommendAccessForScope(
+          sizeClass,
+          meta.hasBlocks,
         );
+        return {
+          scope,
+          source: scope.split(".")[0],
+          collectedAt: meta.collectedAt,
+          dataStatus:
+            meta.hasBlocks === undefined
+              ? ("unknown" as const)
+              : meta.hasBlocks
+                ? ("ready" as const)
+                : ("indexing" as const),
+          sizeBytes: meta.sizeBytes,
+          sizeClass,
+          recommendedAccess,
+          reason,
+        };
+      }),
+    );
     // Lets an agent that asked for more scopes see whether the owner has
     // answered yet without re-recording the request.
     const writableScopes = uniqueWritableScopes(connection);
@@ -1250,7 +1120,6 @@ const listGrantedScopes: McpToolDefinition = {
         : undefined;
     return textResult({
       scopes: scopeEntries,
-      ...(notices.length > 0 ? { notices } : {}),
       ...(notShared ? { notShared } : {}),
       ...(notShared === null ? { notSharedUnavailable: true } : {}),
       ...(writableScopes.length > 0 ? { writableScopes } : {}),
@@ -1514,10 +1383,7 @@ const readScope: McpToolDefinition = {
           reason: string;
         }
       | undefined;
-    if (
-      typeof readClient.getScopeMetadata === "function" &&
-      readClient.sourceLoadWaitMs === undefined
-    ) {
+    if (typeof readClient.getScopeMetadata === "function") {
       void withTimeout(
         readClient.getScopeMetadata(scope, grant.grantId),
         DEFAULT_SCOPE_METADATA_TIMEOUT_MS,
@@ -1593,6 +1459,9 @@ const readScope: McpToolDefinition = {
           true,
         );
       }
+      if (err instanceof McpScopeUnavailableError) {
+        return scopeUnavailableResult(err);
+      }
       if (err instanceof McpDataReadError) {
         if (err.status === 402) {
           const body = err.body as {
@@ -1637,19 +1506,13 @@ const readScope: McpToolDefinition = {
             {
               error: "bounded_data_unavailable",
               status: err.status,
-              ...sourceRefusal(readClient, err),
               body: err.body,
             },
             true,
           );
         }
         return textResult(
-          {
-            error: "data_read_failed",
-            status: err.status,
-            ...sourceRefusal(readClient, err),
-            body: err.body,
-          },
+          { error: "data_read_failed", status: err.status, body: err.body },
           true,
         );
       }
@@ -1717,10 +1580,7 @@ const listScopeBlocks: McpToolDefinition = {
     try {
       const manifest = await withTimeout(
         readClient.readBlockManifest({ scope, grantId: grant.grantId }),
-        Math.max(
-          LIST_BLOCKS_TIMEOUT_MS,
-          (readClient.sourceLoadWaitMs ?? 0) + SOURCE_LOAD_GRACE_MS,
-        ),
+        LIST_BLOCKS_TIMEOUT_MS,
         `read block manifest for ${scope}`,
       );
       // Scopes stored before block sidecars existed, and scopes still
@@ -1774,14 +1634,12 @@ const listScopeBlocks: McpToolDefinition = {
           true,
         );
       }
+      if (err instanceof McpScopeUnavailableError) {
+        return scopeUnavailableResult(err);
+      }
       if (err instanceof McpDataReadError) {
         return textResult(
-          {
-            error: "data_read_failed",
-            status: err.status,
-            ...sourceRefusal(readClient, err),
-            body: err.body,
-          },
+          { error: "data_read_failed", status: err.status, body: err.body },
           true,
         );
       }
@@ -1889,26 +1747,20 @@ const searchPersonalContext: McpToolDefinition = {
       MAX_SEARCH_TIMEOUT_MS,
     );
     const maxBytes =
-      readClient.sourceLoadWaitMs === undefined
-        ? clampInteger(
-            args.maxBytes,
-            DEFAULT_SEARCH_MAX_BYTES,
-            1,
-            MAX_SEARCH_MAX_BYTES,
-          )
-        : LOADED_SEARCH_PAGE_BYTES;
+      readClient.searchPageBytes ??
+      clampInteger(
+        args.maxBytes,
+        DEFAULT_SEARCH_MAX_BYTES,
+        1,
+        MAX_SEARCH_MAX_BYTES,
+      );
     const totalTimeoutMs = Math.min(MAX_SEARCH_TOTAL_TIMEOUT_MS, timeoutMs);
     const startedAt = Date.now();
     const deadline = startedAt + totalTimeoutMs;
     const discoveryTimeoutMs = Math.min(
       totalTimeoutMs,
-      readClient.sourceLoadWaitMs === undefined
-        ? DEFAULT_SEARCH_DISCOVERY_TIMEOUT_MS
-        : readClient.sourceLoadWaitMs + SOURCE_LOAD_GRACE_MS,
+      DEFAULT_SEARCH_DISCOVERY_TIMEOUT_MS,
     );
-    // The sources load together here, not one after the other in the scan.
-    const loaded = await loadScopes(connection, readClient, requestedScopes);
-    const notices = leftOutNotices(loaded?.values() ?? []);
 
     // Decode continuation cursor if provided
     const resumeCursor =
@@ -1939,14 +1791,8 @@ const searchPersonalContext: McpToolDefinition = {
     // these explicitly so the client retrieves them via read_scope with a
     // `payment` proof, instead of burying the 402 as an opaque scope error.
     const paymentRequiredScopes: string[] = [];
-    const errors: Array<
-      (typeof resolved.errors)[number] & Partial<SourceRefusal>
-    > = [...resolved.errors];
-    for (const [scope, { missing, refused }] of loaded ?? []) {
-      if (refused && wildcardPrefix(scope) !== null) continue;
-      for (const { message, retryable } of refused ? [refused] : missing)
-        errors.push({ scope, error: "source_unavailable", message, retryable });
-    }
+    const errors = [...resolved.errors];
+    const unavailable = [...resolved.unavailable];
     const deniedScopes = resolved.errors
       .filter((e) => e.error === "scope_not_granted")
       .map((e) => e.scope);
@@ -1974,8 +1820,6 @@ const searchPersonalContext: McpToolDefinition = {
       }
       const grant = resolveGrantForScope(connection, scope);
       if (!grant) continue;
-      const load = loaded?.get(scope);
-      if (load && (load.refused || load.missing.length > 0)) continue;
 
       // The index preview path bypasses the data API auth port (and thus
       // x402). Skip it when reads are payment-enforced so paid content is never
@@ -2161,6 +2005,9 @@ const searchPersonalContext: McpToolDefinition = {
           if (!paymentRequiredScopes.includes(scope)) {
             paymentRequiredScopes.push(scope);
           }
+        } else if (err instanceof McpScopeUnavailableError) {
+          searchedScopes.splice(searchedScopes.indexOf(scope), 1);
+          unavailable.push(err);
         } else {
           errors.push({
             scope,
@@ -2195,6 +2042,19 @@ const searchPersonalContext: McpToolDefinition = {
 
     const elapsedMs = Date.now() - startedAt;
 
+    // Nothing was searched: an empty result would read as "no data".
+    if (unavailable.length > 0 && searchedScopes.length === 0) {
+      return scopeUnavailableResult(unavailable[0]!);
+    }
+    errors.push(
+      ...unavailable.map((err) => ({
+        scope: err.scope,
+        error: "scope_unavailable",
+        status: err.status,
+        bodyPreview: err.message,
+      })),
+    );
+
     // Matches accumulate in page order, so a weak early hit would otherwise
     // outrank a strong later one. Scores are only comparable within one page's
     // index, but best-first is still strictly better than page order for the
@@ -2204,6 +2064,9 @@ const searchPersonalContext: McpToolDefinition = {
 
     return textResult({
       query,
+      ...(unavailable.length > 0
+        ? { notice: partialResultsNotice(unavailable.map((err) => err.scope)) }
+        : {}),
       results: matches,
       // Backward-compatible alias for existing clients/tests. `results` is the
       // canonical field, but removing `matches` is a separate migration.
@@ -2215,7 +2078,6 @@ const searchPersonalContext: McpToolDefinition = {
       ],
       truncatedScopes,
       errors,
-      ...(notices.length > 0 ? { notices } : {}),
       ...(scopeRequestGuidance && deniedScopes.length > 0
         ? { nextAction: requestAccessNextAction(deniedScopes) }
         : {}),
@@ -2416,6 +2278,9 @@ const getScopeFile: McpToolDefinition = {
           },
           true,
         );
+      }
+      if (err instanceof McpScopeUnavailableError) {
+        return scopeUnavailableResult(err);
       }
       if (err instanceof McpDataReadError) {
         if (err.status === 402) {

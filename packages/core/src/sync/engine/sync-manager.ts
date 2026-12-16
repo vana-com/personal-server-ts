@@ -1,4 +1,8 @@
-import type { OwnedAccountStorageMode } from "../../api/account-storage-mode.js";
+import type {
+  AccountStorageModeValue,
+  OwnedAccountStorageMode,
+} from "../../api/account-storage-mode.js";
+import { failedLoad, type ScopeLoad } from "../scope-load.js";
 import type { UploadWorkerDeps } from "../workers/upload.js";
 import type { DownloadWorkerDeps } from "../workers/download.js";
 import type { SyncStatus, SyncError, SyncBlockedReason } from "../types.js";
@@ -186,6 +190,12 @@ export interface SyncManagerOptions {
   /** Exact owner scopes to hydrate before the first full download cycle. */
   hydrateScopes?: string[];
   /**
+   * Download only what `hydrateScopes` names, here and per call, and never the
+   * whole account. Each call looks its scopes up again, so there is no timed
+   * cycle: one cycle runs at start, and later ones only when asked for.
+   */
+  requestedScopesOnly?: boolean;
+  /**
    * A host's whole-file publisher hook (default absent). When `write` is
    * true, each upload cycle runs the publisher after the legacy upload. When
    * it is false or absent, nothing changes. No server config key sets it.
@@ -257,11 +267,12 @@ export interface SyncManager {
   subscribeStatus(listener: (status: SyncStatus) => void): () => void;
 
   /**
-   * Download exact owner scopes without advancing the registry cursor. Resolves
-   * false when the pass was blocked and looked nothing up: a scope that is
-   * absent locally is then not known to be absent.
+   * Load the named owner scopes as they are now, without advancing the registry
+   * cursor, and say what each one came to. Does not reject for a scope that
+   * fails. When the server may not sync, or the account's mode does not allow
+   * it, nothing is looked up and every scope is `failed`.
    */
-  hydrateScopes(scopes: string[]): Promise<boolean>;
+  hydrateScopes(scopes: string[]): Promise<ScopeLoad[]>;
 
   /**
    * Owner retry: lift the quarantine of uploads that crashed the process, for
@@ -418,6 +429,7 @@ export function createSyncManager(
   downloadDeps: DownloadWorkerDeps,
   options?: SyncManagerOptions,
 ): SyncManager {
+  const requestedScopesOnly = options?.requestedScopesOnly === true;
   const pollInterval = timerPeriod(options?.pollInterval);
   const uploadBatchSize = options?.uploadBatchSize ?? 50;
   const notifyDebounceMs = options?.notifyDebounceMs ?? 500;
@@ -529,7 +541,16 @@ export function createSyncManager(
   // One retry memory per manager (= per boot session): a blob that 404s is
   // attempted once per session, not once per cycle; transient storage errors
   // back off exponentially instead of re-firing on every cycle.
-  const downloadRetryMemory = createDownloadRetryMemory();
+  // With only requested scopes, people ask again: never give up on an outage.
+  const downloadRetryMemory = createDownloadRetryMemory(
+    requestedScopesOnly
+      ? {
+          maxTransientAttempts: Infinity,
+          backoffBaseMs: 5_000,
+          backoffMaxMs: 60_000,
+        }
+      : {},
+  );
   // Re-submissions of deletes whose tombstone failed (bounded per boot).
   const tombstoneResubmits = createTombstoneResubmitTracker();
   // The pending blob deletions as the last drain left them (see SyncStatus).
@@ -586,19 +607,28 @@ export function createSyncManager(
     return run;
   }
 
-  async function hydrateScopesExclusive(scopes: string[]): Promise<void> {
-    // Resolve scopes individually so an earlier success remains observable if
-    // a later scope fails.
-    for (const scope of new Set(scopes)) {
-      await downloadScopes(workerDownloadDeps, [scope], {
-        retryMemory: downloadRetryMemory,
-      });
-      // "Hydrated" means the remote scope was resolved, including an absent
-      // data point or tombstone; it does not guarantee local bytes exist.
-      hydratedScopes.add(scope);
-      downloadDeps.logger.info({ scope }, "Hydrated requested scope");
-      statusMayHaveChanged();
-    }
+  function hydrateScopesExclusive(scopes: string[]): Promise<ScopeLoad[]> {
+    return downloadScopes(workerDownloadDeps, scopes, {
+      retryMemory: downloadRetryMemory,
+      onLoad(load) {
+        if (load.state === "failed") {
+          hydratedScopes.delete(load.scope);
+          downloadDeps.logger.warn(
+            load,
+            "A requested scope could not be loaded",
+          );
+        } else {
+          // "Hydrated" means the remote scope was resolved, including an absent
+          // data point or tombstone; it does not guarantee local bytes exist.
+          hydratedScopes.add(load.scope);
+          downloadDeps.logger.info(
+            { scope: load.scope },
+            "Hydrated requested scope",
+          );
+        }
+        statusMayHaveChanged();
+      },
+    });
   }
 
   /**
@@ -923,14 +953,22 @@ export function createSyncManager(
 
         if (needsStartupHydration) {
           try {
-            await hydrateScopesExclusive(startupHydrateScopes);
-            needsStartupHydration = false;
+            const loads = await hydrateScopesExclusive(startupHydrateScopes);
+            needsStartupHydration = loads.some(
+              (load) => load.state === "failed",
+            );
           } catch (err) {
             downloadDeps.logger.warn(
               { error: errorMessage(err) },
               "Scope hydration failed; continuing with full sync",
             );
           }
+        }
+
+        if (requestedScopesOnly) {
+          lastSync = new Date().toISOString();
+          statusMayHaveChanged();
+          continue;
         }
 
         // Finish blob deletions whose tombstone landed but whose storage
@@ -1480,7 +1518,7 @@ export function createSyncManager(
   }
 
   function startInterval(): void {
-    if (intervalId !== null) return;
+    if (intervalId !== null || requestedScopesOnly) return;
     intervalId = setInterval(() => {
       const run = lifecycle;
       void (async () => {
@@ -1799,34 +1837,50 @@ export function createSyncManager(
       };
     },
 
-    hydrateScopes(scopes) {
+    async hydrateScopes(scopes) {
+      // Asked before the queue: an outage answers at once instead of once per
+      // waiting caller, and the mode check is no older than this call.
+      const canRun = await (options?.canSync?.() ?? { ok: true });
+      if (!canRun.ok) {
+        blocked = { reason: canRun.reason, message: canRun.message };
+        downloadDeps.logger.warn(blocked, "Scope hydration blocked");
+        statusMayHaveChanged();
+        return scopes.map((scope) => failedLoad(scope, "gateway_unavailable"));
+      }
+      const refusedBy = (
+        mode: AccountStorageModeValue | undefined,
+      ): ScopeLoad[] | null => {
+        if (
+          mode === undefined ||
+          mode === "unswitched" ||
+          (mode === "switched" && options?.localSync)
+        )
+          return null;
+        const reason =
+          mode === "switched"
+            ? "stream_sync_unavailable"
+            : "account_mode_unknown";
+        blocked = {
+          reason,
+          message: "Waiting for the account or its stream database",
+        };
+        statusMayHaveChanged();
+        return scopes.map((scope) => failedLoad(scope, reason));
+      };
+      const refused = refusedBy(options?.accountStorageMode?.read());
+      if (refused) return refused;
       return exclusive(async () => {
-        const canRun = await (options?.canSync?.() ?? { ok: true });
-        if (!canRun.ok) {
-          blocked = { reason: canRun.reason, message: canRun.message };
-          downloadDeps.logger.warn(blocked, "Scope hydration blocked");
-          statusMayHaveChanged();
-          return false;
-        }
+        // The mode may have moved while this waited its turn.
         const mode = options?.accountStorageMode?.read();
+        const refusedNow = refusedBy(mode);
+        if (refusedNow) return refusedNow;
         clearBlockBeforePass(mode);
         statusMayHaveChanged();
-        if (options?.accountStorageMode && mode !== undefined) {
-          if (mode !== "unswitched") {
-            if (mode === "switched" && options.localSync) {
-              await runLocalCycle(options.localSync);
-              return true;
-            }
-            blocked = {
-              reason: "account_mode_unknown",
-              message: "Waiting for the account or its stream database",
-            };
-            statusMayHaveChanged();
-            return false;
-          }
+        if (mode === "switched") {
+          await runLocalCycle(options!.localSync!);
+          return scopes.map((scope) => ({ scope, state: "loaded" as const }));
         }
-        await hydrateScopesExclusive(scopes);
-        return true;
+        return hydrateScopesExclusive(scopes);
       });
     },
 

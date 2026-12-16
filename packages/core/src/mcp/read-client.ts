@@ -48,7 +48,6 @@ import {
   type PersonalServerInProcessRead,
   type PersonalServerServedRead,
   type ReadDeletionEntry,
-  type StreamSourceNotice,
 } from "../api/index.js";
 import { ProtocolError } from "../errors/catalog.js";
 import { filenameFromContentDisposition } from "../contracts/binary.js";
@@ -332,11 +331,18 @@ export interface McpDataReadClient {
   enforcesPayment?: boolean;
 
   /**
-   * Set when a read may first load its source, and the longest that takes.
-   * `listScopes` then loads every source of the grant and names each in
-   * `sources`, and a failed read says why in its error body.
+   * The page a search should read, where it is not the caller's to choose. A
+   * server that holds sources in memory builds a scope's blocks again for
+   * every page, so small pages of a large scope cost its square. The page is
+   * searched in this process and not sent.
    */
-  sourceLoadWaitMs?: number;
+  searchPageBytes?: number;
+
+  /**
+   * On a server that loads scopes per request: the scopes it found under a
+   * grant pattern, and those it could not load. See `withScopeLoads`.
+   */
+  scopesUnder?(pattern: string): string[];
 
   /**
    * Perform `GET /v1/data?scopePrefix=…` as the connection grantee. This is
@@ -455,8 +461,6 @@ export interface McpDataListResult {
   total: number;
   limit: number;
   offset: number;
-  /** Only with `sourceLoadWaitMs`: every source the grant names. */
-  sources?: readonly StreamSourceNotice[];
 }
 
 export interface McpDataReadBlocksResult extends ReadScopeBlocksResponse {
@@ -490,6 +494,10 @@ export class McpDataReadError extends Error {
     );
   }
 }
+
+/** How long a read of a loaded source waits for the Gateway to confirm it. */
+const LOADED_READ_WAIT_MS = 5_000;
+const LOADED_SEARCH_PAGE_BYTES = 4 * 1024 * 1024;
 
 export interface CreateMcpDataReadClientOptions {
   /**
@@ -530,8 +538,6 @@ export interface CreateMcpDataReadClientOptions {
    * session). Surfaced as `McpDataReadClient.enforcesPayment`.
    */
   enforcesPayment?: boolean;
-  /** Surfaced as `McpDataReadClient.sourceLoadWaitMs`. */
-  sourceLoadWaitMs?: number;
 }
 
 type BuilderReadAuthorization = Awaited<
@@ -591,8 +597,26 @@ function countUtf8Bytes(text: string): number {
 }
 
 export function createMcpDataReadClient(
-  options: CreateMcpDataReadClientOptions,
+  given: CreateMcpDataReadClientOptions,
 ): McpDataReadClient {
+  const { streamSyncRead } = given.dataApiDeps;
+  // The host loaded the sources before it made this client. A read only checks
+  // that they are still current, so it must not wait as a load does, and least
+  // of all while it holds a turn.
+  const onDemand = streamSyncRead?.onDemand && {
+    ...streamSyncRead.onDemand,
+    forGrant: (scopes: readonly string[] | null) =>
+      streamSyncRead.onDemand!.forGrant(scopes, LOADED_READ_WAIT_MS),
+  };
+  const options = onDemand
+    ? {
+        ...given,
+        dataApiDeps: {
+          ...given.dataApiDeps,
+          streamSyncRead: { ...streamSyncRead, onDemand },
+        },
+      }
+    : given;
   const basePath = options.basePath ?? "/v1/data";
 
   /**
@@ -812,16 +836,16 @@ export function createMcpDataReadClient(
     return { logId, timestamp, ipAddress, userAgent };
   }
 
-  const onDemand = options.dataApiDeps.streamSyncRead?.onDemand;
   /** A whole scope and its blocks are in memory until `work` ends. */
   const holdingBody = <T>(work: () => Promise<T>): Promise<T> =>
     onDemand ? onDemand.inTurn(work) : work();
 
   return {
     enforcesPayment: options.enforcesPayment ?? false,
-    ...(options.sourceLoadWaitMs !== undefined && {
-      sourceLoadWaitMs: options.sourceLoadWaitMs,
-    }),
+    ...(onDemand &&
+      options.dataApiDeps.accountStorageMode?.read() === "switched" && {
+        searchPageBytes: LOADED_SEARCH_PAGE_BYTES,
+      }),
     async listScopes({ scopePrefix, limit, offset, grantId } = {}) {
       const params = new URLSearchParams();
       if (scopePrefix) params.set("scopePrefix", scopePrefix);
@@ -1352,18 +1376,7 @@ function normalizeListScopesPayload(
     total?: unknown;
     limit?: unknown;
     offset?: unknown;
-    sources?: unknown;
   };
-  if (Array.isArray(payload.sources)) {
-    const rows = payload.scopes as ScopeSummary[];
-    return {
-      scopes: rows,
-      total: Number(payload.total),
-      limit: Number(payload.limit),
-      offset: Number(payload.offset),
-      sources: payload.sources as StreamSourceNotice[],
-    };
-  }
   const scopes = Array.isArray(payload.scopes)
     ? payload.scopes.filter(isScopeSummary)
     : [];

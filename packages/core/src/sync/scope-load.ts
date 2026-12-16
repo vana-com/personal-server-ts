@@ -1,0 +1,139 @@
+/**
+ * What happened when a server that holds no full copy loaded one scope for a
+ * read. Only `loaded` and `absent` say anything about the data. A reader must
+ * name a `failed` scope and never report it as empty.
+ *
+ * The state and reason names are the ones the hosted stream reader uses
+ * (`localdb/hosted-reader.ts`), so one host can report both kinds of source.
+ */
+export type ScopeLoadFailure =
+  /** The Gateway did not answer, or the server's registration is not known. */
+  | "gateway_unavailable"
+  | "storage_unavailable"
+  /** The registry names a file that storage does not hold. */
+  | "object_missing"
+  /** The file does not decrypt or parse. */
+  | "unreadable"
+  /** The server was not given the key the file names. */
+  | "key_mismatch"
+  | "account_mode_unknown"
+  /** The account reads streams, and this server has no stream reader. */
+  | "stream_sync_unavailable"
+  // The rest are about one stream source.
+  /** Not loaded within one read's wait. The load goes on. */
+  | "loading"
+  | "too_large"
+  /** The source is in a format this server does not know. */
+  | "update_required"
+  /** The data decrypts and is not what its log says it is. */
+  | "invalid_data";
+
+export type ScopeLoad =
+  | {
+      readonly scope: string;
+      readonly state: "loaded";
+      /** Set when the load already knows it, so a listing need not ask. */
+      readonly collectedAt?: string;
+    }
+  /** The registry was asked and has no file for the scope. */
+  | { readonly scope: string; readonly state: "absent" }
+  | { readonly scope: string; readonly state: "deleted" }
+  | {
+      readonly scope: string;
+      readonly state: "failed";
+      readonly reason: ScopeLoadFailure;
+      readonly retryable: boolean;
+    };
+
+export type FailedScopeLoad = Extract<ScopeLoad, { state: "failed" }>;
+
+export function failedLoad(
+  scope: string,
+  reason: ScopeLoadFailure,
+): FailedScopeLoad {
+  return {
+    scope,
+    state: "failed",
+    reason,
+    retryable:
+      reason === "gateway_unavailable" ||
+      reason === "storage_unavailable" ||
+      reason === "account_mode_unknown" ||
+      reason === "loading",
+  };
+}
+
+/** Names of sources that title case gets wrong. */
+const SOURCE_NAMES: Readonly<Record<string, string>> = {
+  chatgpt: "ChatGPT",
+  doordash: "DoorDash",
+  github: "GitHub",
+  groupme: "GroupMe",
+  heb: "H-E-B",
+  icloud: "iCloud",
+  icloud_notes: "iCloud Notes",
+  imessage: "iMessage",
+  linkedin: "LinkedIn",
+  tiktok: "TikTok",
+  usaa: "USAA",
+  whatsapp: "WhatsApp",
+  whatsapp_web: "WhatsApp",
+  whoop: "WHOOP",
+  ynab: "YNAB",
+  youtube: "YouTube",
+};
+
+/** The source a scope or pattern reads from, as a person knows it. */
+export function scopeSourceName(scope: string): string | null {
+  const source = scope.replace(/^pdpp\./, "").split(".")[0]!;
+  if (source === "*") return null;
+  return (
+    SOURCE_NAMES[source] ??
+    source
+      .split(/[_-]/)
+      .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+      .join(" ")
+  );
+}
+
+/** What to tell a person about a scope that has no answer. */
+export function scopeLoadMessage(
+  load: Extract<ScopeLoad, { state: "failed" | "deleted" }>,
+): string {
+  if (load.state === "deleted") return "This source was disconnected.";
+  const name = scopeSourceName(load.scope);
+  const data = name === null ? "data" : `${name} data`;
+  switch (load.reason) {
+    case "gateway_unavailable":
+    case "storage_unavailable":
+    case "object_missing":
+      return "Vana can't reach your data right now. Try again shortly.";
+    case "unreadable":
+    case "key_mismatch":
+      return "Always-on needs to be set up again in Vana.";
+    case "account_mode_unknown":
+      return "Vana is still checking your account. Try again shortly.";
+    case "stream_sync_unavailable":
+    case "update_required":
+      return "Always-on needs an update before it can read this source.";
+    case "loading":
+      return `Your ${data} is still loading. Try again in a few seconds.`;
+    case "too_large":
+      return `Your ${data} is too large for always-on right now. Open Vana on your computer to use it.`;
+    case "invalid_data":
+      return `Always-on can't read your ${data}. Open Vana on your computer to use it.`;
+  }
+}
+
+/** A grant may name every scope under a source (`chatgpt.*`), or all (`*`). */
+export function isScopePattern(scope: string): boolean {
+  return scope === "*" || scope.endsWith(".*");
+}
+
+export function scopePatternCovers(pattern: string, scope: string): boolean {
+  return (
+    pattern === "*" ||
+    pattern === scope ||
+    (pattern.endsWith(".*") && scope.startsWith(pattern.slice(0, -1)))
+  );
+}

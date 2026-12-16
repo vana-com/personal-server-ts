@@ -31,7 +31,11 @@ import {
   verifyDataReadPolicy,
   verifySignedArtifacts,
 } from "@opendatalabs/personal-server-ts-core/policy";
-import type { ScopeDeletionTracker } from "@opendatalabs/personal-server-ts-core/sync";
+import {
+  failedLoad,
+  type ScopeDeletionTracker,
+  type ScopeLoad,
+} from "@opendatalabs/personal-server-ts-core/sync";
 import {
   parseWeb3SignedHeader,
   verifyWeb3Signed,
@@ -89,8 +93,8 @@ export interface JobWorkerDeps {
   scopeDeletions?: ScopeDeletionTracker;
   /** A job reads legacy storage, so it runs only for an unswitched account. */
   accountStorageMode: Pick<OwnedAccountStorageMode, "read">;
-  /** Refresh one exact scope before retrying a local read selection. */
-  hydrateScope?: (scope: string) => Promise<void>;
+  /** Load one exact scope as it is now, before the local copy is selected. */
+  hydrateScope?: (scope: string) => Promise<ScopeLoad | undefined>;
   resultMaxBytes?: number;
   resultTempDir?: string;
   resultUpload: {
@@ -228,59 +232,32 @@ async function executeJobUnsafe(
     );
   }
 
-  let hydrationAttempted = false;
-  let hydrationFailed = false;
-  let entry = deps.storage.findEntry({ scope: request.scope });
-  if (!entry && deps.hydrateScope) {
-    hydrationAttempted = true;
-    try {
-      await deps.hydrateScope(request.scope);
-      entry = deps.storage.findEntry({ scope: request.scope });
-    } catch (error) {
-      hydrationFailed = true;
-      deps.logger.warn(
-        { jobId, scope: request.scope, error: errorSummary(error) },
-        JOB_SCOPE_HYDRATION_FAILED_LOG,
-      );
-    }
+  // Loaded for every job: nothing else refreshes the local copy, so an entry
+  // that is here may be old or deleted.
+  let load: ScopeLoad | undefined;
+  try {
+    load = await deps.hydrateScope?.(request.scope);
+  } catch (error) {
+    load = failedLoad(request.scope, "storage_unavailable");
+    deps.logger.warn(
+      { jobId, scope: request.scope, error: errorSummary(error) },
+      JOB_SCOPE_HYDRATION_FAILED_LOG,
+    );
   }
-
   assertLegacyMode(deps);
-  if (!entry && hydrationFailed) {
+  if (load?.state === "failed") {
     throw new JobFailure("INTERNAL", "the scope could not be loaded", true);
   }
+  const entry = deps.storage.findEntry({ scope: request.scope });
   const resultMaxBytes =
     deps.resultMaxBytes ??
     readJobResultMaxBytes(process.env.JOB_RESULT_MAX_BYTES);
-  let selected = await selectJobScope(
+  const selected = await selectJobScope(
     deps,
     request.scope,
     entry,
     resultMaxBytes,
   );
-  if (
-    request.pinnedVersion !== null &&
-    String(selected.localVersion) !== request.pinnedVersion &&
-    deps.hydrateScope &&
-    !hydrationAttempted
-  ) {
-    hydrationAttempted = true;
-    try {
-      await deps.hydrateScope(request.scope);
-      entry = deps.storage.findEntry({ scope: request.scope });
-      selected = await selectJobScope(
-        deps,
-        request.scope,
-        entry,
-        resultMaxBytes,
-      );
-    } catch (error) {
-      deps.logger.warn(
-        { jobId, scope: request.scope, error: errorSummary(error) },
-        JOB_SCOPE_HYDRATION_FAILED_LOG,
-      );
-    }
-  }
   if (
     request.pinnedVersion !== null &&
     String(selected.localVersion) !== request.pinnedVersion

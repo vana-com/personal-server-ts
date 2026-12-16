@@ -31,6 +31,7 @@ import {
 } from "@opendatalabs/personal-server-ts-core/sync/account-mode";
 import { computeDataPointId } from "@opendatalabs/personal-server-ts-core/sync";
 import { wrapCapsule } from "@opendatalabs/vana-sdk/node";
+import { acquireInContainer } from "./hosted-sandbox.test-utils.js";
 import {
   createServer,
   type CreateServerOptions,
@@ -111,9 +112,37 @@ let remote: {
   registered: boolean;
   /** Set to make the server registration lookup fail. */
   registrationDown: boolean;
+  /** Scopes whose blob answers with this HTTP status. */
+  blobFailures: Map<string, number>;
+  /** Scopes whose registry lookup fails. */
+  lookupFailures: Set<string>;
+  deleted: Set<string>;
+  versions: Map<string, number>;
+  /** Makes the status read and the registration lookup never answer. */
+  hang: boolean;
 };
 
-async function putFile(scope: string, text: string, drkActive = false) {
+const never = (signal?: AbortSignal | null) =>
+  new Promise<never>((_, reject) =>
+    signal?.addEventListener("abort", () => reject(signal.reason)),
+  );
+const row = (scope: string) => ({
+  id: computeDataPointId(owner.address, scope),
+  ownerAddress: owner.address,
+  scope,
+  dataHash: `0x${"11".repeat(32)}`,
+  metadataHash: `0x${"22".repeat(32)}`,
+  expectedVersion: String(remote.versions.get(scope) ?? 1),
+  addedAt: "2026-01-21T10:00:00.000Z",
+  deletedAt: remote.deleted.has(scope) ? "2026-01-22T10:00:00.000Z" : null,
+});
+
+async function putFile(
+  scope: string,
+  text: string,
+  drkActive = false,
+  collectedAt = "2026-01-21T10:00:00Z",
+) {
   const keyring = createOwnerKeyring({
     legacySignature: SIGNATURE,
     drk: hexToBytes(DRK),
@@ -124,7 +153,7 @@ async function putFile(scope: string, text: string, drkActive = false) {
       JSON.stringify({
         version: "1.0",
         scope,
-        collectedAt: "2026-01-21T10:00:00Z",
+        collectedAt,
         data: { text },
       }),
     ),
@@ -133,17 +162,21 @@ async function putFile(scope: string, text: string, drkActive = false) {
   remote.files.set(scope, key.store(bytes));
 }
 
+const networkFetch = globalThis.fetch;
 const remoteFetch = (async (
   input: string | URL | Request,
   init?: RequestInit,
 ) => {
   const url = new URL(String(input instanceof Request ? input.url : input));
+  if (url.hostname === "127.0.0.1") return networkFetch(input, init);
   if (url.origin === STORAGE) {
     const [scope] = url.pathname
       .split(`/blobs/${ownerPath}/`)[1]!
       .split("/")
       .map(decodeURIComponent);
     remote.blobReads.push(scope!);
+    const failure = remote.blobFailures.get(scope!);
+    if (failure) return new Response("down", { status: failure });
     const bytes = remote.files.get(scope!);
     return bytes
       ? new Response(new Uint8Array(bytes))
@@ -151,6 +184,7 @@ const remoteFetch = (async (
   }
   if (url.pathname === "/v1/data/stream-cutover/status") {
     remote.statusReads += 1;
+    if (remote.hang) return never(init?.signal);
     if (remote.statusFailure)
       return new Response("down", { status: remote.statusFailure });
     const proof = await verifyWeb3Signed({
@@ -171,21 +205,17 @@ const remoteFetch = (async (
       },
     });
   }
-  // No owner listing: only reads that name a scope can load one.
+  // The owner listing names every file, granted or not.
+  if (url.pathname === "/v1/data" && url.searchParams.get("user"))
+    return Response.json({
+      data: { dataPoints: [...remote.files.keys()].map(row) },
+      pagination: { hasMore: false, nextCursor: null },
+    });
   for (const scope of remote.files.keys())
     if (url.pathname === `/v1/data/${computeDataPointId(owner.address, scope)}`)
-      return Response.json({
-        data: {
-          id: computeDataPointId(owner.address, scope),
-          ownerAddress: owner.address,
-          scope,
-          dataHash: `0x${"11".repeat(32)}`,
-          metadataHash: `0x${"22".repeat(32)}`,
-          expectedVersion: "1",
-          addedAt: "2026-01-21T10:00:00.000Z",
-          deletedAt: null,
-        },
-      });
+      return remote.lookupFailures.has(scope)
+        ? new Response("down", { status: 503 })
+        : Response.json({ data: row(scope) });
   const unknownPoint = /^\/v1\/data\/0x[0-9a-f]{64}$/.test(url.pathname);
   return new Response("{}", { status: unknownPoint ? 404 : 503 });
 }) as typeof fetch;
@@ -227,15 +257,17 @@ function gatewayClient(scopes: string[]): GatewayClient {
       grantVersion: "1",
     }),
     getServer: async () => {
+      if (remote.hang) return never();
       if (remote.registrationDown) throw new Error("gateway down");
       return remote.registered
         ? { id: "server", ownerAddress: owner.address, revokedAt: null }
         : null;
     },
     getDataPoint: async () => null,
-    listDataPointsByOwner: async () => {
-      throw new Error("no listing");
-    },
+    listDataPointsByOwner: async () => ({
+      dataPoints: [...remote.files.keys()].map(row),
+      cursor: null,
+    }),
     listGrantsByUser: async () => [],
   } as unknown as GatewayClient;
 }
@@ -253,6 +285,11 @@ beforeEach(() => {
     statusFailure: null,
     registered: true,
     registrationDown: false,
+    blobFailures: new Map(),
+    lookupFailures: new Set(),
+    deleted: new Set(),
+    versions: new Map(),
+    hang: false,
   };
   vi.stubEnv("PS_ACCESS_TOKEN", TOKEN);
   for (const name of ["VANA_OWNER_PRIVATE_KEY", "VANA_DRK", "OWNER_ADDRESS"])
@@ -308,6 +345,14 @@ async function boot(
       },
       body: JSON.stringify(body),
     });
+  const rpc = async (method: string, params: unknown, granted = scopes) => {
+    const response = await post("/enclave/v1/mcp", {
+      owner: owner.address,
+      connection: connection(granted),
+      request: { jsonrpc: "2.0", id: 1, method, params },
+    });
+    return { status: response.status, text: await response.text() };
+  };
   return {
     context,
     /** What the host does before it routes a read here. */
@@ -332,26 +377,40 @@ async function boot(
           }),
         },
       }),
+    rpc,
     tool: async (
       name: string,
       args: Record<string, unknown>,
       granted = scopes,
     ) => {
-      const response = await post("/enclave/v1/mcp", {
-        owner: owner.address,
-        connection: connection(granted),
-        request: {
-          jsonrpc: "2.0",
-          id: 1,
-          method: "tools/call",
-          params: { name, arguments: args },
-        },
-      });
-      return { status: response.status, text: await response.text() };
+      const answer = await rpc(
+        "tools/call",
+        { name, arguments: args },
+        granted,
+      );
+      const result = (
+        JSON.parse(/\{.*\}/s.exec(answer.text)![0]) as {
+          result?: { isError?: boolean; content: Array<{ text: string }> };
+        }
+      ).result;
+      return {
+        ...answer,
+        isError: result?.isError === true,
+        body: JSON.parse(result?.content[0]?.text ?? "{}") as Record<
+          string,
+          any
+        >,
+      };
     },
   };
 }
+const UNREACHABLE = "Vana can't reach your data right now. Try again shortly.";
 const read = (scope: string) => `/v1/data/${scope}`;
+const INITIALIZE = {
+  protocolVersion: "2025-06-18",
+  capabilities: {},
+  clientInfo: { name: "test", version: "1" },
+};
 const errorCode = async (response: Response) =>
   ((await response.json()) as { error: { errorCode: string } }).error.errorCode;
 
@@ -436,7 +495,9 @@ describe("an account that has not switched", () => {
       expect(await errorCode(refused)).toBe("ACCOUNT_MODE_UNKNOWN");
       const tool = await hosted.tool("read_scope", { scope: OLD });
       expect(tool.text).toContain('"isError":true');
-      expect(tool.text).toContain("Try again");
+      expect(tool.body.message).toBe(
+        "Vana is still checking your account. Try again shortly.",
+      );
       expect(tool.text).not.toContain("old-secret");
     }
     remote.statusFailure = null;
@@ -452,11 +513,9 @@ describe("an account that has not switched", () => {
     expect(switched.status).toBe(503);
     expect(await errorCode(switched)).toBe("STREAM_READ_UNAVAILABLE");
     const tool = await hosted.tool("read_scope", { scope: OLD });
-    expect(tool.text).toContain('"isError":true');
+    expect(tool.isError).toBe(true);
     expect(tool.text).not.toContain("old-secret");
-    await expect(hosted.load(OLD)).resolves.not.toMatchObject([
-      { ready: true },
-    ]);
+    await expect(hosted.load(OLD)).resolves.toMatchObject([{ state: "error" }]);
     // The receipt is permanent: no more checks, and an outage changes nothing.
     const reads = remote.statusReads;
     remote.receipt = null;
@@ -471,8 +530,11 @@ describe("an account that has not switched", () => {
     const hosted = await boot();
     remote.registrationDown = true;
     const answer = await hosted.tool("read_scope", { scope: OLD });
-    expect(answer.status).toBe(503);
-    expect(answer.text).toContain("DATA_LOAD_UNAVAILABLE");
+    expect(answer).toMatchObject({
+      status: 200,
+      isError: true,
+      body: { error: "scope_unavailable", message: UNREACHABLE },
+    });
   });
 
   it("accepts no write, which it could never upload", async () => {
@@ -488,6 +550,317 @@ describe("an account that has not switched", () => {
       (await hosted.ownerRequest(read(OLD))).json(),
     ).resolves.toMatchObject({ data: { text: "old-secret" } });
   });
+});
+
+describe("what a hosted server loads", () => {
+  beforeEach(async () => {
+    await putFile(OLD, "old-secret");
+    await putFile(UNDER_DRK, "spotify-secret");
+    await putFile(UNGRANTED, "ungranted-secret");
+  });
+
+  it("never downloads a file nobody asked for, at start or on the timer", async () => {
+    const hosted = await boot({ hydrateScopes: [OLD] }, [OLD]);
+    await vi.waitFor(() =>
+      expect(hosted.context.syncManager!.getStatus().lastSync).not.toBeNull(),
+    );
+    await hosted.context.syncManager!.trigger();
+    await hosted.tool("read_scope", { scope: OLD });
+    expect(new Set(remote.blobReads)).toEqual(new Set([OLD]));
+  });
+
+  it("loads what a wildcard grant covers, and nothing else", async () => {
+    await putFile("chatgpt.memories", "memory-secret");
+    const hosted = await boot({}, ["chatgpt.*"]);
+    const found = await hosted.tool("search_personal_context", {
+      query: "secret",
+      scopes: ["chatgpt.*"],
+    });
+    expect(found.body.searchedScopes.sort()).toEqual([OLD, "chatgpt.memories"]);
+    expect(new Set(remote.blobReads)).toEqual(
+      new Set([OLD, "chatgpt.memories"]),
+    );
+  });
+
+  it("picks up a newer version and a deletion on the next read", async () => {
+    const hosted = await boot({}, [OLD]);
+    expect((await hosted.tool("read_scope", { scope: OLD })).text).toContain(
+      "old-secret",
+    );
+    remote.versions.set(OLD, 2);
+    await putFile(OLD, "newer-secret", false, "2026-01-23T10:00:00Z");
+    expect((await hosted.tool("read_scope", { scope: OLD })).text).toContain(
+      "newer-secret",
+    );
+    remote.deleted.add(OLD);
+    const gone = await hosted.tool("read_scope", { scope: OLD });
+    expect(gone.isError).toBe(true);
+    expect(gone.body.message).toBe("This source was disconnected.");
+    expect((await hosted.ownerRequest(read(OLD))).status).toBe(410);
+  });
+});
+
+describe("a load that fails", () => {
+  beforeEach(async () => {
+    await putFile(OLD, "old-secret");
+    await putFile(UNDER_DRK, "spotify-secret");
+  });
+
+  it.each([
+    ["the blob is missing", () => remote.blobFailures.set(OLD, 404)],
+    ["storage is down", () => remote.blobFailures.set(OLD, 503)],
+    ["the registry is down", () => remote.lookupFailures.add(OLD)],
+  ])(
+    "is never 'no data' while %s, also when asked again at once",
+    async (_why, breakIt) => {
+      breakIt();
+      const hosted = await boot();
+      for (let attempt = 0; attempt < 2; attempt++) {
+        expect((await hosted.rpc("initialize", INITIALIZE)).text).toContain(
+          "serverInfo",
+        );
+        const failed = await hosted.tool("read_scope", { scope: OLD });
+        expect(failed).toMatchObject({
+          status: 200,
+          isError: true,
+          body: { error: "scope_unavailable", message: UNREACHABLE },
+        });
+        const other = await hosted.tool("read_scope", { scope: UNDER_DRK });
+        expect(other.text).toContain("spotify-secret");
+        const listed = await hosted.tool("list_granted_scopes", {});
+        expect(listed.body.scopes).toEqual([
+          expect.objectContaining({
+            scope: OLD,
+            dataStatus: "unavailable",
+            reason: UNREACHABLE,
+          }),
+          expect.objectContaining({ scope: UNDER_DRK, dataStatus: "ready" }),
+        ]);
+        const found = await hosted.tool("search_personal_context", {
+          query: "secret",
+        });
+        expect(found.body.searchedScopes).toEqual([UNDER_DRK]);
+        expect(found.body.notice).toBe(
+          "ChatGPT couldn't be loaded, so these results don't include it.",
+        );
+        const viaGet = await hosted.ownerRequest(read(OLD));
+        expect(viaGet.status).toBe(503);
+        expect(await errorCode(viaGet)).toBe("DATA_LOAD_UNAVAILABLE");
+      }
+    },
+  );
+
+  it("is an error, not an empty result, when a search reached nothing", async () => {
+    remote.blobFailures.set(OLD, 503);
+    const hosted = await boot({}, [OLD]);
+    const found = await hosted.tool("search_personal_context", {
+      query: "secret",
+    });
+    expect(found.isError).toBe(true);
+    expect(found.body.message).toBe(UNREACHABLE);
+  });
+
+  it("is named when it hides behind a wildcard grant", async () => {
+    remote.blobFailures.set(OLD, 503);
+    await putFile("chatgpt.memories", "memory-secret");
+    const hosted = await boot({}, ["chatgpt.*"]);
+    const found = await hosted.tool("search_personal_context", {
+      query: "secret",
+      scopes: ["chatgpt.*"],
+    });
+    expect(found.body.searchedScopes).toEqual(["chatgpt.memories"]);
+    expect(found.body.notice).toContain("ChatGPT couldn't be loaded");
+  });
+
+  it("is told apart from a scope that has no file", async () => {
+    const hosted = await boot({}, ["github.profile"]);
+    const absent = await hosted.tool("read_scope", { scope: "github.profile" });
+    expect(absent.text).toContain("No data found");
+    expect((await hosted.ownerRequest(read("github.profile"))).status).toBe(
+      404,
+    );
+  });
+});
+
+describe("the owner's HTTP reads of a hosted server", () => {
+  beforeEach(() => putFile(OLD, "old-secret"));
+
+  it("loads the scope it is asked for", async () => {
+    const hosted = await boot();
+    const response = await hosted.ownerRequest(read(OLD));
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain("old-secret");
+  });
+
+  it("does not list a server that loads on request as if it were complete", async () => {
+    const hosted = await boot();
+    for (let i = 0; i < 2; i++) {
+      const listed = await hosted.ownerRequest("/v1/data");
+      expect(listed.status).toBe(503);
+      expect(await errorCode(listed)).toBe("DATA_LIST_UNAVAILABLE");
+      await hosted.ownerRequest(read(OLD));
+    }
+  });
+
+  it("checks the mode only for a caller it has authenticated", async () => {
+    const hosted = await boot();
+    await hosted.load(OLD);
+    const before = remote.statusReads;
+    const paths = ["/v1/data", read(OLD), "/v1/access-logs", "/v1/sync/status"];
+    for (const path of paths) {
+      const anonymous = await hosted.context.app.request(path);
+      expect(anonymous.status).toBe(401);
+      const other = await hosted.context.app.request(path, {
+        headers: {
+          Authorization: await buildWeb3SignedHeader({
+            signMessage: (message) => stranger.signMessage({ message }),
+            aud: hosted.context.config.server.origin,
+            method: "GET",
+            uri: path,
+          }),
+        },
+      });
+      // A registered builder may ask for the list: it holds no grant here.
+      if (path === "/v1/data")
+        expect((await other.json()).scopes ?? []).toEqual([]);
+      else expect([401, 403]).toContain(other.status);
+    }
+    expect(
+      (
+        await hosted.context.app.request("/enclave/v1/mcp", {
+          method: "POST",
+          body: "{}",
+        })
+      ).status,
+    ).toBe(401);
+    expect(remote.statusReads).toBe(before);
+  });
+});
+
+/** The host's own start path, with only the Docker commands faked. */
+describe("a host that starts the server in a container", () => {
+  beforeEach(async () => {
+    await putFile(OLD, "old-secret");
+    await putFile(UNDER_DRK, "spotify-secret");
+  });
+
+  async function acquire() {
+    const hosted = await boot({ hydrateScopes: [OLD, UNDER_DRK] });
+    const { removed } = await acquireInContainer(hosted.context.app, {
+      VANA_MASTER_KEY_SIGNATURE: SIGNATURE,
+      PS_ACCESS_TOKEN: TOKEN,
+      PS_SERVER_ADDRESS: server.address,
+      PS_SERVER_PUBLIC_KEY: server.publicKey,
+      PS_HYDRATE_SCOPES: `${OLD},${UNDER_DRK}`,
+    });
+    return { hosted, removed };
+  }
+
+  it("gets it once every scope is loaded", async () => {
+    const { hosted, removed } = await acquire();
+    expect(removed).toBe(false);
+    expect(new Set(remote.blobReads)).toEqual(new Set([OLD, UNDER_DRK]));
+    expect(hosted.context.syncManager!.getStatus().hydratedScopes).toEqual(
+      expect.arrayContaining([OLD, UNDER_DRK]),
+    );
+  });
+
+  it.each([
+    [
+      "the account has switched",
+      async () => {
+        remote.receipt = await receiptSignedBy(owner);
+      },
+      "Always-on needs an update before it can read this source.",
+    ],
+    [
+      "the mode is not known",
+      () => {
+        remote.statusFailure = 500;
+      },
+      "Vana is still checking your account. Try again shortly.",
+    ],
+    [
+      "the Gateway is down",
+      () => {
+        remote.statusFailure = 500;
+        remote.registrationDown = true;
+      },
+      UNREACHABLE,
+    ],
+    [
+      "one scope cannot be loaded",
+      () => remote.blobFailures.set(OLD, 503),
+      UNREACHABLE,
+    ],
+  ])(
+    "gets it, and the read refuses, when %s",
+    async (_why, arrange, message) => {
+      await arrange();
+      const { hosted, removed } = await acquire();
+      expect(removed).toBe(false);
+      const answer = await hosted.tool("read_scope", { scope: OLD });
+      expect(answer).toMatchObject({ isError: true, body: { message } });
+    },
+  );
+
+  it("reads old files in the same container after a short outage", async () => {
+    remote.statusFailure = 500;
+    remote.registrationDown = true;
+    const { hosted } = await acquire();
+    remote.statusFailure = null;
+    remote.registrationDown = false;
+    const answer = await hosted.tool("read_scope", { scope: OLD });
+    expect(answer.text).toContain("old-secret");
+  });
+});
+
+describe("what a call costs the Gateway", () => {
+  beforeEach(() => putFile(OLD, "old-secret"));
+
+  it("reads the mode once per tool call, and not for a handshake or a status poll", async () => {
+    const hosted = await boot({}, [OLD]);
+    await vi.waitFor(() =>
+      expect(hosted.context.syncManager!.getStatus().lastSync).not.toBeNull(),
+    );
+    const cost = async (call: () => Promise<unknown>) => {
+      const before = remote.statusReads;
+      await call();
+      return remote.statusReads - before;
+    };
+    expect(await cost(() => hosted.tool("read_scope", { scope: OLD }))).toBe(1);
+    expect(await cost(() => hosted.ownerRequest(read(OLD)))).toBe(1);
+    expect(await cost(() => hosted.rpc("initialize", INITIALIZE))).toBe(0);
+    expect(await cost(() => hosted.rpc("tools/list", {}))).toBe(0);
+    expect(await cost(() => hosted.ownerRequest("/v1/sync/status"))).toBe(0);
+  });
+
+  it("answers within the limit when the Gateway hangs, however many ask", async () => {
+    const hosted = await boot({}, [OLD]);
+    await hosted.load(OLD);
+    remote.hang = true;
+    const started = performance.now();
+    const answers = await Promise.all(
+      Array.from({ length: 4 }, () =>
+        hosted.tool("read_scope", { scope: OLD }),
+      ),
+    );
+    expect(performance.now() - started).toBeLessThan(7_000);
+    for (const answer of answers) {
+      expect(answer.isError).toBe(true);
+      expect(answer.text).not.toContain("old-secret");
+    }
+  });
+});
+
+it("says plainly that it cannot save memories", async () => {
+  const scopes = ["memory.claude", "write:memory.claude"];
+  const hosted = await boot({}, scopes);
+  const saved = await hosted.tool("remember", { text: "likes tea" });
+  expect(saved.isError).toBe(true);
+  expect(saved.body.message).toBe(
+    "Claude can't save memories through always-on yet.",
+  );
 });
 
 describe("an account whose mode is not established", () => {

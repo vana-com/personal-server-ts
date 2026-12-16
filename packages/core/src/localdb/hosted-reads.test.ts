@@ -40,10 +40,20 @@ const input = {
 function reads(
   options: Partial<HostedStreamReadsOptions> & {
     state?: HostedSourceState;
+    /** States that differ from `state`, by connector. */
+    states?: Record<string, HostedSourceState>;
     owned?: string[];
+    /** Every scope the ready sources hold. */
+    held?: string[];
   } = {},
 ) {
-  const { state = { state: "loading" }, owned = [], ...overrides } = options;
+  const {
+    state = { state: "loading" },
+    states = {},
+    owned = [],
+    held = [],
+    ...overrides
+  } = options;
   const grants: HostedGrant[] = [];
   const closed = vi.fn(async () => undefined);
   let report: (position: HostedSourcePosition) => void = () => undefined;
@@ -56,10 +66,19 @@ function reads(
           grants.push(grant);
           const statuses = grant.connectors.map(
             (connector) =>
-              ({ connector, namespace: "", ...state }) as HostedSourceStatus,
+              ({
+                connector,
+                namespace: "",
+                ...(states[connector] ?? state),
+              }) as HostedSourceStatus,
           );
           return {
-            list: async () => ({ scopes: [], sources: statuses }),
+            list: async ({ canRead }: { canRead(scope: string): boolean }) => ({
+              scopes: held
+                .filter(canRead)
+                .map((scope) => ({ scope, latestCollectedAt: "2026-01-21" })),
+              sources: statuses,
+            }),
             resolve: async () => {
               throw new HostedReadError(
                 503,
@@ -86,7 +105,6 @@ function reads(
     streamScopeDeclarations: sourceStreams,
     aliasScopes: () => LEGACY_SCOPE_BINDINGS.keys(),
     aliasTargets: legacyAliasScopes,
-    displayNames: { chatgpt: "ChatGPT" },
     waitMs: 50,
     logger: { warn },
     ...overrides,
@@ -214,10 +232,18 @@ it("says to set always-on up again when the key cannot be used", async () => {
       });
     },
   });
-  await expect(made.check()).rejects.toMatchObject({
+  await expect(made.forGrant(null).resolve(input)).rejects.toMatchObject({
     errorCode: "ALWAYS_ON_SETUP_REQUIRED",
     details: { retryable: false },
   });
+  expect(await made.load(["pdpp.chatgpt.*"])).toEqual([
+    {
+      scope: "pdpp.chatgpt.*",
+      state: "failed",
+      reason: "key_mismatch",
+      retryable: false,
+    },
+  ]);
 });
 
 it("opens one reader for all reads, and again only after it failed", async () => {
@@ -304,4 +330,63 @@ it("lets only so many reads hold a scope at once", async () => {
     ...Array.from({ length: 6 }, () => made.inTurn(work)),
   ]);
   expect(most).toBe(2);
+});
+
+describe("what a load says about each scope", () => {
+  const ready = { state: "ready", position: at("x", 1, 1) } as const;
+  const deleted = { state: "deleted", position: at("x", 2, 0) } as const;
+  const loaded = (scope: string) => ({
+    scope,
+    state: "loaded",
+    collectedAt: "2026-01-21",
+  });
+
+  it("answers a pattern with every scope under it", async () => {
+    const { made } = reads({
+      state: ready,
+      held: ["pdpp.chatgpt.messages", "pdpp.chatgpt.memories", "ps.secret"],
+    });
+    expect(
+      await made.load(["pdpp.chatgpt.*", "pdpp.chatgpt.messages"]),
+    ).toEqual([
+      loaded("pdpp.chatgpt.messages"),
+      loaded("pdpp.chatgpt.memories"),
+    ]);
+  });
+
+  it("names the one source that failed under a grant to everything", async () => {
+    const { made } = reads({
+      state: ready,
+      states: { anthropic: { state: "loading" }, spotify: deleted },
+      owned: ["chatgpt", "anthropic", "spotify"],
+      held: ["pdpp.chatgpt.messages"],
+    });
+    expect(await made.load(["*"])).toEqual([
+      loaded("pdpp.chatgpt.messages"),
+      {
+        scope: "pdpp.claude.*",
+        state: "failed",
+        reason: "loading",
+        retryable: true,
+      },
+    ]);
+  });
+
+  it("tells a deleted source, a missing one and an unknown name apart", async () => {
+    const { made } = reads({
+      state: { state: "absent" },
+      states: { spotify: deleted },
+    });
+    expect(
+      await made.load([
+        "pdpp.spotify.saved_tracks",
+        "pdpp.chatgpt.messages",
+        "memory.claude",
+      ]),
+    ).toEqual([
+      { scope: "pdpp.spotify.saved_tracks", state: "deleted" },
+      { scope: "pdpp.chatgpt.messages", state: "absent" },
+      { scope: "memory.claude", state: "absent" },
+    ]);
+  });
 });
