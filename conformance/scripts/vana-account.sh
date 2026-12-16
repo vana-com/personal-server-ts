@@ -226,7 +226,9 @@ cmd_up() {
   # Account answers 401 on its consent route for a caller with no Account session once it is serving.
   until [ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$ACCOUNT_PORT/api/pdpp-consent/none/review")" = 401 ]; do
     tries=$((tries + 1))
-    [ "$tries" -lt 120 ] || die "Account did not serve its consent routes; see $STATE_DIR/account.log"
+    # A cold `next dev` compiles the route on its first request; with several shards starting on one machine at once
+    # that took over 120 s, so the wait is 420 s, inside the kit's 600 s start budget.
+    [ "$tries" -lt 420 ] || die "Account did not serve its consent routes in 420 s; see $STATE_DIR/account.log"
     sleep 1
   done
 
@@ -286,12 +288,13 @@ cmd_up() {
 # carries no session, so Account refuses it (401 or 400) and nothing is stored; only the compile is wanted.
 warm_routes() {
   local route started=$SECONDS
+  # All at once, and never a stop: a route not yet compiled here is compiled on its first use, as before.
   for route in /api/pdpp-consent/none/approve /api/pdpp-consent/none/deny /api/pdpp/par/session /api/pdpp/par/complete \
     /api/pdpp/continue /api/pdpp-grants /api/pdpp-grants/affected /api/pdpp-grants/end /api/pdpp-grants/erasure \
     /api/pdpp-grants/decommission /api/pdpp-recovery/none/review /api/pdpp-recovery/none/approve /api/pdpp-recovery/none/deny; do
-    curl -s --max-time 180 -o /dev/null -X POST -H 'content-type: application/json' -d '{}' "http://127.0.0.1:$ACCOUNT_PORT$route" ||
-      die "Account's $route did not answer in 180 s during warm-up; see $STATE_DIR/account.log"
+    curl -s --max-time 120 -o /dev/null -X POST -H 'content-type: application/json' -d '{}' "http://127.0.0.1:$ACCOUNT_PORT$route" &
   done
+  wait
   log "warmed Account's routes in $((SECONDS - started)) s"
 }
 
