@@ -97,7 +97,8 @@ export function createFleetWorkerBackend(options: {
             options.sandbox,
             accessToken,
             signature,
-            request.scopes.map((s) => s.scope).join(","),
+            // Every read and readiness check loads its own scopes.
+            "",
             () => {},
             () => {},
           ),
