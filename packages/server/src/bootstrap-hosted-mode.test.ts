@@ -1473,8 +1473,10 @@ describe("an answer whose grant changes while it is made", () => {
     const hosted = await boot({}, [OLD]);
     remote.onBlobRead = () => void (remote.grantLookupDown = true);
     const failed = await hosted.granteeRequest(read(OLD));
-    expect(failed.status).toBeGreaterThanOrEqual(500);
-    expect(await failed.text()).not.toMatch(REVOKED_HERE);
+    expect(failed.status).toBe(503);
+    const refusal = await failed.text();
+    expect(refusal).toContain('"retryable":true');
+    expect(refusal).not.toMatch(REVOKED_HERE);
     remote.grantLookupDown = false;
 
     // The middleware and the route each look once before the file leaves.
@@ -1512,6 +1514,99 @@ describe("an answer whose grant changes while it is made", () => {
     expect(answer.body.searchedScopes).toEqual([OLD]);
     expect(answer.text).not.toContain("spotify-secret");
     expect(report.mock.calls.map(([{ scope }]) => scope)).toEqual([OLD]);
+  });
+});
+
+describe("an old file whose reader loses access while it is read", () => {
+  afterEach(() => void vi.restoreAllMocks());
+  type Hosted = Awaited<ReturnType<typeof boot>>;
+  const CHANGES: Array<
+    [string, (granted: string[], hosted: Hosted) => Promise<void> | void]
+  > = [
+    ["the grant is revoked", () => void (remote.grantRevoked = true)],
+    [
+      "the grant is narrowed",
+      (granted) => void granted.splice(0, granted.length, UNDER_DRK),
+    ],
+    ["the grant cannot be checked", () => void (remote.grantLookupDown = true)],
+    [
+      "another request learns of a switch",
+      async (_granted, hosted) => {
+        remote.receipt = await receiptSignedBy(owner);
+        const other = await hosted.ownerRequest(read(OLD));
+        expect(await errorCode(other)).toBe("STREAM_READ_UNAVAILABLE");
+      },
+    ],
+  ];
+  const file = { scope: OLD, includeContent: true };
+  const uri = `vana://scope/${OLD}/raw`;
+  const READS: Array<
+    [string, "text" | "pdf", (hosted: Hosted) => Promise<string>]
+  > = [
+    [
+      "read_scope",
+      "text",
+      async (hosted) => (await hosted.tool("read_scope", { scope: OLD })).text,
+    ],
+    [
+      "list_scope_blocks",
+      "text",
+      async (hosted) =>
+        (await hosted.tool("list_scope_blocks", { scope: OLD })).text,
+    ],
+    [
+      "get_scope_file",
+      "pdf",
+      async (hosted) => (await hosted.tool("get_scope_file", file)).text,
+    ],
+    [
+      "a raw resource",
+      "pdf",
+      async (hosted) => (await hosted.rpc("resources/read", { uri })).text,
+    ],
+    [
+      "GET /v1/data/:scope",
+      "text",
+      async (hosted) => (await hosted.granteeRequest(read(OLD))).text(),
+    ],
+  ];
+  const CONTENTS = new RegExp(`old-secret|2026-01-21|blockId|${PDF_BASE64}`);
+
+  it.each(
+    READS.flatMap(([name, kind, run]) =>
+      CHANGES.map(([what, change]) => [name, what, kind, run, change] as const),
+    ),
+  )("is not returned by %s when %s", async (_n, _w, kind, run, change) => {
+    await (kind === "pdf" ? putPdf(OLD) : putFile(OLD, "old-secret"));
+    const granted = [OLD, UNDER_DRK];
+    const hosted = await boot({}, granted);
+
+    let reads = 0;
+    let changeAt = Infinity;
+    for (const method of [
+      "readScopeBlocks",
+      "readScopeBlockManifest",
+      "readDataFile",
+    ] as const) {
+      const original = fileStore[method] as (...args: any[]) => Promise<any>;
+      vi.spyOn(fileStore, method).mockImplementation(async (...args: any[]) => {
+        const contents = await original(...args);
+        reads += 1;
+        if (reads === changeAt) await change(granted, hosted);
+        return contents;
+      });
+    }
+    await hosted.load(OLD);
+    reads = 0;
+    expect(await run(hosted)).toMatch(CONTENTS);
+    // The last read of the answer: every check before it has passed by then.
+    changeAt = reads;
+    expect(changeAt).toBeGreaterThan(0);
+    reads = 0;
+    const answer = await run(hosted);
+    expect(reads).toBeGreaterThanOrEqual(changeAt);
+    expect(answer).toMatch(/error/i);
+    expect(answer).not.toMatch(CONTENTS);
   });
 });
 

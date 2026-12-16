@@ -6,7 +6,6 @@ import {
 import { parseDataScopeContract } from "@opendatalabs/personal-server-ts-core/contracts";
 import {
   GRANT_LIVENESS_TIMEOUT_MS,
-  OperationTimeoutError,
   withTimeout,
 } from "@opendatalabs/personal-server-ts-core/mcp";
 import { ProtocolError } from "@opendatalabs/personal-server-ts-core/errors";
@@ -99,9 +98,10 @@ export function hostedReads(deps: HostedReadsDeps): MiddlewareHandler {
       if (readsFiles) assertReadsFiles(accountStorageMode);
     } catch (refusal) {
       if ("response" in made) await made.response.body?.cancel();
-      throw refusal instanceof OperationTimeoutError
-        ? accessNotConfirmed()
-        : refusal;
+      // Anything else failed to look: it says nothing about the access.
+      throw refusal instanceof ProtocolError
+        ? refusal
+        : accessNotConfirmed(refusal);
     }
     if ("error" in made) throw made.error;
     return made.response;
@@ -177,13 +177,15 @@ export function hostedReads(deps: HostedReadsDeps): MiddlewareHandler {
 }
 
 /** The caller's access changed, or could not be looked up in time. */
-function accessNotConfirmed(): ProtocolError {
-  return new ProtocolError(
+function accessNotConfirmed(cause?: unknown): ProtocolError {
+  const error = new ProtocolError(
     503,
     "ACCESS_NOT_CONFIRMED",
     "This server could not confirm your access to this data. Try again.",
     { retryable: true },
   );
+  error.cause = cause;
+  return error;
 }
 
 function sameScopes(
