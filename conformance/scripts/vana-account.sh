@@ -287,14 +287,16 @@ cmd_up() {
 # `next dev` compiles a route on its first request, which can take longer than a page waits after a press. Each request
 # carries no session, so Account refuses it (401 or 400) and nothing is stored; only the compile is wanted.
 warm_routes() {
-  local route started=$SECONDS
+  local route started=$SECONDS pids=()
   # All at once, and never a stop: a route not yet compiled here is compiled on its first use, as before.
   for route in /api/pdpp-consent/none/approve /api/pdpp-consent/none/deny /api/pdpp/par/session /api/pdpp/par/complete \
     /api/pdpp/continue /api/pdpp-grants /api/pdpp-grants/affected /api/pdpp-grants/end /api/pdpp-grants/erasure \
     /api/pdpp-grants/decommission /api/pdpp-recovery/none/review /api/pdpp-recovery/none/approve /api/pdpp-recovery/none/deny; do
     curl -s --max-time 120 -o /dev/null -X POST -H 'content-type: application/json' -d '{}' "http://127.0.0.1:$ACCOUNT_PORT$route" &
+    pids+=("$!")
   done
-  wait
+  # Only the requests: a bare `wait` would also wait for the Gateway fake this shell started, which never exits.
+  wait "${pids[@]}" || true
   log "warmed Account's routes in $((SECONDS - started)) s"
 }
 
