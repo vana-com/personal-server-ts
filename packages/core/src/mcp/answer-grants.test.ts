@@ -59,7 +59,7 @@ async function call(
             openAnswer: () => ({
               readClient: withScopeLoads(client, LOADS),
               assertCurrent() {},
-              takeRecords: () => async () => {},
+              takeRecords: () => ({ write: async () => {}, report() {} }),
             }),
           }
         : undefined,

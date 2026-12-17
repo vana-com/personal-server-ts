@@ -37,6 +37,7 @@ import {
   parseMetadataHeader,
 } from "../contracts/binary.js";
 import { LINEAGE_KEY } from "../lineage/lineage.js";
+import type { FileSearchCheck } from "./file-search-check.js";
 import { signMcpGranteeRequest } from "./grantee.js";
 import {
   assertScopeNotDeleted,
@@ -588,8 +589,8 @@ export interface CreateMcpDataReadClientOptions {
    * session). Surfaced as `McpDataReadClient.enforcesPayment`.
    */
   enforcesPayment?: boolean;
-  /** One answer only, with a fresh builder, grant and mode check at release. */
-  hostedFileSearch?: boolean;
+  /** One answer of an always-on server, which makes this check before it leaves. */
+  fileSearch?: FileSearchCheck;
 }
 
 type BuilderReadAuthorization = Awaited<
@@ -873,7 +874,7 @@ export function createMcpDataReadClient(
       request.headers.get("x-real-ip") ??
       "unknown";
     const userAgent = request.headers.get("user-agent") ?? "unknown";
-    await options.dataApiDeps.accessLogWriter.write({
+    const written = options.dataApiDeps.accessLogWriter.write({
       logId,
       grantId: params.authResult?.grantId ?? params.grantId,
       builder: params.authResult?.builder ?? options.granteeAccount.address,
@@ -883,6 +884,8 @@ export function createMcpDataReadClient(
       ipAddress,
       userAgent,
     });
+    options.fileSearch?.logging(written);
+    await written;
     return { logId, timestamp, ipAddress, userAgent };
   }
 
@@ -1203,15 +1206,19 @@ export function createMcpDataReadClient(
       const fileId = selectedEntry.fileId ?? undefined;
       const at = selectedEntry.collectedAt;
       const search =
-        options.hostedFileSearch &&
         !options.enforcesPayment &&
         !options.dataApiDeps.paymentEnabled &&
         payment === undefined &&
         !blockIds?.length &&
-        tool === "search_personal_context";
+        tool === "search_personal_context"
+          ? options.fileSearch
+          : undefined;
+      search?.signal.throwIfAborted();
+      const authorize = () =>
+        authorizeScopeRead({ scope, grantId, fileId, at, payment });
       const previous = continuation;
       continuation = undefined;
-      const authorization =
+      const reused =
         search &&
         previous &&
         previous.cursor === cursor &&
@@ -1220,7 +1227,9 @@ export function createMcpDataReadClient(
         previous.fileId === fileId &&
         previous.at === at
           ? previous.authorization
-          : await authorizeScopeRead({ scope, grantId, fileId, at, payment });
+          : undefined;
+      const authorization = reused ?? (await authorize());
+      if (!reused) search?.passed(authorize);
       const { request, authResult } = authorization;
 
       try {

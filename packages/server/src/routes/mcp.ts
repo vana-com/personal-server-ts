@@ -101,7 +101,13 @@ import {
   type McpActivityRecorder,
   type McpProfile,
   type McpScopeRequestApprovalUrlHook,
+  createFileSearchCheck,
+  type FileSearchCheck,
 } from "@opendatalabs/personal-server-ts-core/mcp";
+import {
+  gatewayGrantLiveness,
+  type GatewayGrantResponse,
+} from "@opendatalabs/personal-server-ts-core/grants";
 import {
   holdReadRecords,
   type OwnedAccountStorageMode,
@@ -112,7 +118,6 @@ import {
   type OnDemandStreamReads,
 } from "@opendatalabs/personal-server-ts-core/api";
 import { ProtocolError } from "@opendatalabs/personal-server-ts-core/errors";
-import type { startSearchGrants } from "../mcp/search-grants.js";
 import { createServerApiAuth } from "../api-auth.js";
 import { createBodyLimit, DEFAULT_MAX_SIZE } from "../middleware/body-limit.js";
 import { arrivedOnLoopbackListener } from "../middleware/local-listener.js";
@@ -495,13 +500,13 @@ export interface McpExecutionDeps extends Omit<McpRouteDeps, "profile"> {
   /** The tools and instructions offered. Default: all. */
   profile?: McpProfile;
   readonly access?: McpRequestAccess;
-  readonly searchGrants?: ReturnType<typeof startSearchGrants>;
+  /** The request is a search, which may read a file in many pages. */
+  readonly isSearch?: boolean;
 }
 
 function buildDataApiDeps(
   deps: McpExecutionDeps,
   loads?: readonly ScopeLoad[],
-  granteePublicKey?: string,
 ): PersonalServerDataApiDeps {
   // Pin the account's answer before constructing either path. A reader being
   // wired is a runtime capability, not permission to use it.
@@ -537,7 +542,6 @@ function buildDataApiDeps(
       devToken: deps.devToken,
       accessToken: deps.accessToken,
       tokenStore: deps.tokenStore,
-      granteePublicKey,
       dataStorage: mode === "unswitched" ? dataStorage : undefined,
       runtimeAvailability: deps.runtimeAvailability,
     });
@@ -631,18 +635,21 @@ export function executeMcpConnectionRequest(
       publicKey: connection.granteePublicKey,
       encryptedPrivateKey: connection.encryptedGranteePrivateKey,
     });
-  const key = deps.searchGrants ? connection.granteePublicKey : undefined;
-  const dataApiDeps = buildDataApiDeps(deps, loads, key);
+  const dataApiDeps = buildDataApiDeps(deps, loads);
   let chosen = { loads, dataApiDeps };
+  /** The last grants the Gateway showed, to see them expire without asking. */
+  const shown = new Map<string, GatewayGrantResponse>();
+  const isLive = (grant: GatewayGrantResponse) =>
+    gatewayGrantLiveness(grant, Date.now()).status === "live";
   const readClientOver = (
     over: Partial<PersonalServerDataApiDeps> = {},
-    hostedFileSearch = false,
+    fileSearch?: FileSearchCheck,
   ) =>
     createMcpDataReadClient({
+      fileSearch,
       serverOrigin: resolveOrigin(deps.serverOrigin),
       granteeAccount,
       dataApiDeps: { ...chosen.dataApiDeps, ...over },
-      hostedFileSearch,
     });
   // Only a switched account reads streams; see `buildDataApiDeps`.
   const { streamSyncRead } = dataApiDeps;
@@ -659,18 +666,21 @@ export function executeMcpConnectionRequest(
     activityRecorder: deps.activityRecorder,
     verifyGrantsLive: () =>
       loads
-        ? (deps.searchGrants?.verify() ??
-          lookUpLiveMcpGrants(connection, deps.gateway))
+        ? lookUpLiveMcpGrants(connection, {
+            async getGrant(id) {
+              const grant = await deps.gateway.getGrant(id);
+              if (grant && isLive(grant)) shown.set(id, grant);
+              else shown.delete(id);
+              return grant;
+            },
+          })
         : liveMcpGrants(connection, deps.gateway),
     hosted: loads && {
       async openAnswer(granted, afresh) {
         const reads = loaded?.forAnswer({ afresh });
         const now = loadsFor ? await loadsFor(granted, reads, afresh) : loads;
         if (now !== chosen.loads)
-          chosen = {
-            loads: now,
-            dataApiDeps: buildDataApiDeps(deps, now, key),
-          };
+          chosen = { loads: now, dataApiDeps: buildDataApiDeps(deps, now) };
         const { take, ...records } = holdReadRecords(chosen.dataApiDeps);
         const mode = deps.accountStorageMode;
         // Set once per request; another request may learn of a switch since.
@@ -680,16 +690,16 @@ export function executeMcpConnectionRequest(
         const touchedFiles =
           readsFiles && now.some((load) => load.state !== "failed");
         const { refreshAccountMode } = deps;
-        const hostedFileSearch = Boolean(
-          deps.searchGrants && touchedFiles && refreshAccountMode,
-        );
-        // Writing a long search's page logs can itself outlast a grant. Record
-        // the reads as they happen so the release check follows the last write.
-        // Fulfilment reports stay held until release.
-        if (hostedFileSearch)
+        const fileSearch =
+          deps.isSearch && touchedFiles && refreshAccountMode
+            ? createFileSearchCheck(request.signal)
+            : undefined;
+        // Its many log entries are written as it reads, so that nothing slow
+        // is left to do after the last check. Reports wait for the release.
+        if (fileSearch)
           records.accessLogWriter = chosen.dataApiDeps.accessLogWriter;
         return {
-          requireUnchangedGrants: hostedFileSearch,
+          fileSearch,
           readClient: withScopeLoads(
             readClientOver(
               {
@@ -699,7 +709,7 @@ export function executeMcpConnectionRequest(
                     streamSyncRead: { ...streamSyncRead, onDemand: reads },
                   }),
               },
-              hostedFileSearch,
+              fileSearch,
             ),
             now,
             reads &&
@@ -713,8 +723,10 @@ export function executeMcpConnectionRequest(
             },
           }),
           assertCurrent() {
+            request.signal.throwIfAborted();
             if (mode && readsFiles) assertReadsFiles(mode);
-            deps.searchGrants?.assertCurrent();
+            if (fileSearch && ![...shown.values()].every(isLive))
+              throw new Error("A grant of this search has expired");
           },
           // Nothing tells this server of a switch, so an answer from old files
           // waits for the Gateway to say the account still reads them.

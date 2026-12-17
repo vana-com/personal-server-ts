@@ -18,7 +18,8 @@ import {
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { narrowGrants } from "./connection-api.js";
 import type { McpConnectionRecord } from "./types.js";
-import type { McpDataReadClient } from "./read-client.js";
+import type { FileSearchCheck } from "./file-search-check.js";
+import { McpDataReadError, type McpDataReadClient } from "./read-client.js";
 import {
   GRANT_LIVENESS_TIMEOUT_MS,
   MAX_MCP_TOOL_TIMEOUT_MS,
@@ -39,6 +40,7 @@ import {
 import {
   READ_FULFILLMENT_NONE,
   reportPersonalServerReadDenial,
+  type HeldReadRecords,
   type PersonalServerReadReporterDeps,
 } from "../api/index.js";
 import type { McpActivityRecorder, McpActivityStatus } from "./activity.js";
@@ -113,8 +115,8 @@ export interface HandleMcpRequestOptions {
 
 /** What one answer of an always-on server is made from. */
 export interface HostedAnswer {
-  /** Drop the whole search if permissions changed during a file scan. */
-  readonly requireUnchangedGrants?: boolean;
+  /** Set if it searched old files; see `FileSearchCheck`. */
+  readonly fileSearch?: FileSearchCheck;
   readonly readClient: McpDataReadClient;
   /** Throws when the account no longer reads what this answer read. */
   assertCurrent(): void;
@@ -132,10 +134,11 @@ export interface HostedAnswer {
    */
   confirmCurrent?(): Promise<void>;
   /**
-   * Take the access records of its reads so far. What this returns writes them,
-   * and is called only if the answer is released.
+   * Take the access records of its reads so far: `write` logs them before the
+   * last check, `report` says that they were served, once nothing can refuse
+   * the answer any more.
    */
-  takeRecords(): () => Promise<void>;
+  takeRecords(): HeldReadRecords;
 }
 
 const DEFAULT_SERVER_NAME = "vana-personal-server-mcp";
@@ -729,35 +732,41 @@ export function createMcpServerForConnection(
         (error: unknown) => ({ error }),
       );
       const { answer } = opened;
-      const record = answer?.takeRecords();
+      const records = answer?.takeRecords();
       const isNewest = () => answer?.isNewest?.() ?? true;
       /** Writes the records of what leaves, and checks it once more after. */
       const leave = async (value: T, isTrue: () => boolean) => {
         if (isToolError(value)) return value;
-        await record?.();
+        await records?.write();
         assertCurrent();
         if (!isTrue()) throw new McpNotReleasedError("temporarily_unavailable");
+        records?.report();
         return value;
       };
       assertCurrent();
+      const inTime = (check: Promise<void>, what: string) =>
+        withTimeout(check, lookupMs(), what).catch((error: unknown) => {
+          const refused =
+            error instanceof McpDataReadError &&
+            (error.status === 401 || error.status === 403);
+          throw new McpNotReleasedError(
+            refused ? "access_not_confirmed" : "temporarily_unavailable",
+          );
+        });
+      const fileSearch = answer?.fileSearch;
+      // Writing the log takes time too, so the checks come after it.
+      if (fileSearch) await inTime(fileSearch.allLogged(), "access log");
       const [now] = await Promise.all([
         grantsNow(),
         answer?.confirmCurrent &&
-          withTimeout(
-            answer.confirmCurrent(),
-            lookupMs(),
-            "account mode check",
-          ).catch(() => {
-            throw new McpNotReleasedError("temporarily_unavailable");
-          }),
+          inTime(answer.confirmCurrent(), "account mode check"),
+        fileSearch && inTime(fileSearch.checkAgain(), "access check"),
       ]);
       assertCurrent();
       const granted = sameGrants(
         callCtx.connection.grants,
         now.connection.grants,
       );
-      if (!granted && answer?.requireUnchangedGrants)
-        throw new McpNotReleasedError("access_not_confirmed");
       if (granted && isNewest()) {
         if ("error" in made) {
           if (giveOutdated && made.error instanceof McpToolTimeoutError)

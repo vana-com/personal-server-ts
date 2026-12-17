@@ -3005,7 +3005,7 @@ describe("the size limits and old files", () => {
   describe.each(["start", "between pages", "last page"])(
     "access changes at %s",
     (when) => {
-      it.each(["revoke", "expire", "remove builder", "change key"])(
+      it.each(["revoke", "expire", "remove builder"])(
         "withholds the entire search on %s",
         async (what) => {
           await withOldFiles({
@@ -3020,8 +3020,6 @@ describe("the size limits and old files", () => {
               async getBuilder(address) {
                 const app = await gateway.getBuilder(address);
                 if (changed && what === "remove builder") return null;
-                if (changed && what === "change key")
-                  return { ...app!, publicKey: owner.publicKey };
                 return app;
               },
               async getGrant(id) {
@@ -3060,7 +3058,7 @@ describe("the size limits and old files", () => {
     },
   );
 
-  it("does not release a partial old-file search after its grant narrows", async () => {
+  it("answers a search again from what is left once its grant narrows", async () => {
     await withOldFiles({ [BIG]: "garden plans", [SMALL]: "garden song" });
     const grant = { scopes: [BIG, SMALL], revoked: false };
     const hosted = await boot(grant.scopes, {
@@ -3078,8 +3076,8 @@ describe("the size limits and old files", () => {
       const result = await hosted.tool("search_personal_context", {
         query: "garden",
       });
-      expect(result.body).toMatchObject({ error: "access_not_confirmed" });
-      expect(JSON.stringify(result.body)).not.toContain("garden plans");
+      expect(JSON.stringify(result.body)).toContain("garden plans");
+      expect(JSON.stringify(result.body)).not.toContain("garden song");
     } finally {
       pages.mockRestore();
     }
@@ -3151,7 +3149,7 @@ describe("the size limits and old files", () => {
   });
 
   it.each([1, 3])(
-    "checks one permission per source searching %i old files",
+    "checks access twice per source, not per page, searching %i old files",
     async (sources) => {
       const text = "a line of text about ordinary things and nothing else. "
         .repeat(175_000)
@@ -3211,12 +3209,12 @@ describe("the size limits and old files", () => {
       expect(calls.filter((name) => name === "mode")).toHaveLength(2);
       expect(calls.filter((name) => name === "files")).toHaveLength(1);
       expect(calls.filter((name) => name === "builder")).toHaveLength(
-        sources + 1,
+        2 * sources,
       );
       expect(calls.filter((name) => name === "grant")).toHaveLength(
-        sources + 2,
+        2 * sources + 2,
       );
-      expect(calls).toHaveLength(7 + 2 * sources);
+      expect(calls).toHaveLength(6 + 4 * sources);
       expect(body.searchedScopes).toHaveLength(sources);
       expect(body.results[0].preview).toContain("quasarword");
     },
@@ -3336,7 +3334,7 @@ describe("the size limits and old files", () => {
       string,
     ];
     /** There is room for two. `pause` stops the next look at the grant. */
-    async function threeFiles(search = false) {
+    async function threeFiles() {
       const text = `garden ${"x".repeat(8_000)}`;
       const a = await withOldFiles({ [A]: text, [B]: text, [C]: text });
       let paused: { reached(): void; resumed: Promise<void> } | undefined;
@@ -3348,12 +3346,9 @@ describe("the size limits and old files", () => {
           ...gateway,
           getGrant: async (id: string) => {
             const now = paused;
-            if (now && (search || a.remote.gets.length > 0)) {
+            // Only once the call has downloaded what it asked for.
+            if (now && a.remote.gets.length > 0) {
               paused = undefined;
-              // A search starts the grant lookup alongside loading. Hold
-              // that first lookup until both files have been requested.
-              if (search)
-                await vi.waitFor(() => expect(a.remote.gets).toHaveLength(2));
               now.reached();
               await now.resumed;
             }
@@ -3390,7 +3385,7 @@ describe("the size limits and old files", () => {
     it.each(["answers", "is refused", "times out"])(
       "lets others have the room once it %s",
       async (what) => {
-        const { hosted, grant, pause } = await threeFiles(true);
+        const { hosted, grant, pause } = await threeFiles();
         const { reached, resume } = pause();
         const searching = hosted.tool("search_personal_context", {
           query: "garden",

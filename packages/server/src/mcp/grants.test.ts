@@ -90,14 +90,6 @@ async function signedGrantOptions(
 }
 
 describe("TEE owner grant proof", () => {
-  it("requests the builder and grant together", async () => {
-    const options = await signedGrantOptions();
-    const checking = verifyTeeMcpGrants(options);
-    expect(options.gateway.getBuilder).toHaveBeenCalledOnce();
-    expect(options.gateway.getGrant).toHaveBeenCalledOnce();
-    await checking;
-  });
-
   it("accepts the signed owner/grantee binding and rejects a different owner or expanded scopes", async () => {
     const options = await signedGrantOptions();
     const { connection } = options;

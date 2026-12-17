@@ -50,12 +50,9 @@ export async function verifyTeeMcpGrants(options: {
 }): Promise<void> {
   if (options.binding.chainId !== options.chainId)
     throw new McpGrantRejectedError("MCP chain mismatch");
-  const [builder, grants] = await Promise.all([
-    options.gateway.getBuilder(options.connection.granteeAddress),
-    Promise.all(
-      options.grants.map(({ grantId }) => options.gateway.getGrant(grantId)),
-    ),
-  ]);
+  const builder = await options.gateway.getBuilder(
+    options.connection.granteeAddress,
+  );
   if (
     !builder ||
     builder.granteeAddress.toLowerCase() !==
@@ -64,8 +61,8 @@ export async function verifyTeeMcpGrants(options: {
       options.connection.granteePublicKey.toLowerCase()
   )
     throw new McpGrantRejectedError("MCP grantee mismatch");
-  for (const [index, requested] of options.grants.entries()) {
-    const grant = grants[index];
+  for (const requested of options.grants) {
+    const grant = await options.gateway.getGrant(requested.grantId);
     if (!grant || grant.id.toLowerCase() !== requested.grantId.toLowerCase())
       throw new McpGrantRejectedError("MCP grant missing");
     try {

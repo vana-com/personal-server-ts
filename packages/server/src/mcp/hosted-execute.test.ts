@@ -11,6 +11,7 @@ import { createHostedReadAccess } from "@opendatalabs/personal-server-ts-core/ho
 import { createOwnerKeyring } from "@opendatalabs/personal-server-ts-core/keys";
 import { READ_ONLY_MCP_PROFILE } from "@opendatalabs/personal-server-ts-core/mcp";
 import { ServerConfigSchema } from "@opendatalabs/personal-server-ts-core/schemas";
+import { encodeDataBlockCursor } from "@opendatalabs/personal-server-ts-core/storage/blocks";
 import { createVanaSyncStorageAdapter } from "@opendatalabs/personal-server-ts-core/storage/adapters";
 import { createGatewayStreamSyncRegistry } from "@opendatalabs/personal-server-ts-core/stream-sync";
 import { failedLoad } from "@opendatalabs/personal-server-ts-core/sync";
@@ -150,6 +151,7 @@ async function person(granted: string[][]) {
     method: string,
     params: Record<string, unknown> = {},
     overrides: Partial<Parameters<typeof createHostedMcpExecutor>[0]> = {},
+    signal?: AbortSignal,
   ) {
     const opened = await open(connection);
     const response = await createHostedMcpExecutor({ ...deps, ...overrides })(
@@ -160,6 +162,7 @@ async function person(granted: string[][]) {
           accept: "application/json, text/event-stream",
         },
         body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+        signal,
       }),
       opened.connection,
       opened.access,
@@ -170,7 +173,8 @@ async function person(granted: string[][]) {
     name: string,
     args: Record<string, unknown> = {},
     overrides = {},
-  ) => rpc("tools/call", { name, arguments: args }, overrides);
+    signal?: AbortSignal,
+  ) => rpc("tools/call", { name, arguments: args }, overrides, signal);
   return { account, gateway, grants, sign, logged, rpc, tool };
 }
 
@@ -229,6 +233,151 @@ describe("an executor over old files", () => {
     },
     dataStorage: {} as never,
   };
+
+  describe("the last check of a search", () => {
+    const NOTES = "notes.entries";
+    const PLAYS = "plays.history";
+    const collectedAt = "2026-01-01T00:00:00Z";
+
+    /** Searches two files of two pages each; the match is in every last page. */
+    async function search(
+      {
+        onPage = () => {},
+        write = async () => {},
+        refreshAccountMode = async () => {},
+        signal,
+      }: {
+        onPage?: (page: number, grants: Grants, gateway: Gateway) => void;
+        write?: (entry: number, grants: Grants) => Promise<void>;
+        refreshAccountMode?: () => Promise<void>;
+        signal?: AbortSignal;
+      },
+      timeoutMs = 10_000,
+    ) {
+      const { tool, grants, gateway } = await person([[NOTES], [PLAYS]]);
+      const report = vi.fn(async () => {});
+      let pages = 0;
+      let entries = 0;
+      const answer = await tool(
+        "search_personal_context",
+        { query: "garden", timeoutMs },
+        {
+          ...unswitched,
+          refreshAccountMode,
+          readFulfillmentReporter: { report },
+          accessLogWriter: { write: () => write((entries += 1), grants) },
+          loadScopes: async (scopes: string[]) =>
+            scopes.map((scope) => ({ scope, collectedAt, state: "loaded" })),
+          dataStorage: {
+            findEntry: ({ scope }: { scope: string }) => ({
+              scope,
+              collectedAt,
+            }),
+            readScopeBlocks: async (
+              scope: string,
+              _collectedAt: string,
+              { cursor }: { cursor?: string },
+            ) => {
+              onPage((pages += 1), grants, gateway);
+              return {
+                scope,
+                collectedAt,
+                contentKind: "json",
+                warnings: [],
+                blocks: [
+                  {
+                    id: "one",
+                    path: "$.text",
+                    mediaType: "text/plain",
+                    value: cursor ? "garden private-match" : "ordinary words",
+                    sizeBytes: 24,
+                  },
+                ],
+                nextCursor: cursor
+                  ? undefined
+                  : encodeDataBlockCursor({
+                      scope,
+                      collectedAt,
+                      blockIndex: 1,
+                    }),
+              };
+            },
+          },
+        },
+        signal,
+      );
+      return { answer, report, pages, entries };
+    }
+    const expectWithheld = ({ answer, report }: Found) => {
+      expect(answer).toMatch(/access_not_confirmed|temporarily_unavailable/);
+      expect(answer).not.toMatch(/private-match|nextCursor/);
+      expect(report).not.toHaveBeenCalled();
+    };
+    type Person = Awaited<ReturnType<typeof person>>;
+    type Grants = Person["grants"];
+    type Gateway = Person["gateway"];
+    type Found = Awaited<ReturnType<typeof search>>;
+
+    it("lets a search go whose access still stands", async () => {
+      const found = await search({});
+      expect(found.answer).toContain("private-match");
+      expect(found).toMatchObject({ pages: 4, entries: 4 });
+    });
+
+    it.each<[string, (grants: Grants, gateway: Gateway) => void]>([
+      ["the grant loses its signature", ([grant]) => delete grant!.signature],
+      [
+        "the app has another key",
+        (_, gateway) =>
+          gateway.getBuilder.mockResolvedValue({
+            ...builder,
+            publicKey: owner.publicKey,
+          }),
+      ],
+    ])("withholds all of it once %s", async (_what, change) => {
+      const found = await search({
+        onPage: (page, grants, gateway) =>
+          page === 4 && change(grants, gateway),
+      });
+      expect(found.pages).toBe(4);
+      expectWithheld(found);
+    });
+
+    it("waits for a log entry that outlasts the search, and then checks", async () => {
+      const found = await search(
+        {
+          async write(entry, grants) {
+            if (entry < 4) return;
+            await new Promise((resolve) => setTimeout(resolve, 1_300));
+            delete grants[0]!.signature;
+          },
+        },
+        1_000,
+      );
+      expect(found.entries).toBe(4);
+      expectWithheld(found);
+    });
+
+    it("withholds all of it when one log entry is not written", async () => {
+      const found = await search({
+        write: async (entry) => {
+          if (entry === 4) throw new Error("disk full");
+        },
+      });
+      expect(found.entries).toBe(4);
+      expectWithheld(found);
+    });
+
+    it("reports nothing for a search that nobody waits for", async () => {
+      const caller = new AbortController();
+      const found = await search({
+        onPage: (page) => page === 2 && caller.abort(),
+        signal: caller.signal,
+      });
+      expect(found.pages).toBe(2);
+      expectWithheld(found);
+    });
+  });
 
   it("loads the files the request names, and holds them until its answer", async () => {
     const { tool } = await person([[CHAT], [SPOTIFY]]);

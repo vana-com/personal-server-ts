@@ -32,8 +32,6 @@ import type { PdppGrantBindingStore } from "../grants/pdpp-binding-store.js";
 export interface DataReadPolicyInput {
   signer: `0x${string}`;
   grantId?: string;
-  /** Hosted reads are bound to the app key of the approved connection. */
-  granteePublicKey?: string;
   requestedScope: string;
   // fileId is retained on the input shape for backwards-compat with callers
   // that pass it; the canary policy no longer enforces fileId pinning.
@@ -118,16 +116,7 @@ export async function verifyDataReadPolicy(
     throw new PsUnavailableError();
   }
 
-  // Only a hosted connection supplies its registered key. Leave the order
-  // of all other reads (including payment-enforcing sessions) alone.
-  const [builder, lookedUp] = await Promise.all([
-    ports.authSessionVerifier.getBuilder(input.signer),
-    input.granteePublicKey !== undefined &&
-    input.grantId &&
-    !SENTINEL_GRANT_IDS.has(input.grantId)
-      ? ports.grantVerifier.getGrant(input.grantId)
-      : undefined,
-  ]);
+  const builder = await ports.authSessionVerifier.getBuilder(input.signer);
   if (!builder) {
     throw new UnregisteredBuilderError();
   }
@@ -148,19 +137,7 @@ export async function verifyDataReadPolicy(
     });
   }
 
-  if (
-    input.granteePublicKey !== undefined &&
-    (builder.granteeAddress.toLowerCase() !== input.signer.toLowerCase() ||
-      builder.publicKey.toLowerCase() !== input.granteePublicKey.toLowerCase())
-  ) {
-    throw new InvalidSignatureError({
-      reason: "The connection builder has changed",
-    });
-  }
-  const grant =
-    input.granteePublicKey !== undefined
-      ? lookedUp
-      : await ports.grantVerifier.getGrant(input.grantId);
+  const grant = await ports.grantVerifier.getGrant(input.grantId);
   if (!grant) {
     throw new GrantRequiredError({
       reason: "Grant not found",

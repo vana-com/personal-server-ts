@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { createFileSearchCheck } from "./file-search-check.js";
 import { createMcpDataReadClient, McpDataReadError } from "./read-client.js";
 import { encodeDataBlockCursor } from "../storage/blocks/index.js";
 import { buildBinaryEnvelopeData } from "../contracts/binary.js";
@@ -7,6 +8,7 @@ import { ProtocolError } from "../errors/catalog.js";
 import type { OnDemandRequestReads } from "../api/on-demand-reads.js";
 
 const SERVER_ORIGIN = "https://personal-server.test";
+const LIVE = new AbortController().signal;
 
 function createAccount() {
   return {
@@ -768,8 +770,12 @@ describe("mcp/read-client", () => {
 
   it.each([
     ["ordinary", {}, 2],
-    ["hosted", { hostedFileSearch: true }, 1],
-    ["paid", { hostedFileSearch: true, enforcesPayment: true }, 2],
+    ["hosted", { fileSearch: createFileSearchCheck(LIVE) }, 1],
+    [
+      "paid",
+      { fileSearch: createFileSearchCheck(LIVE), enforcesPayment: true },
+      2,
+    ],
   ] as const)(
     "authorizes consecutive %s search pages",
     async (_kind, options, count) => {
