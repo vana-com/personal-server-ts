@@ -230,7 +230,7 @@
       "as": "owner",
       "body": {
         "source_id": "{sourceAlias}",
-        "instance_id": "{instanceId}"
+        "instance_id": "{instanceId?}"
       },
       "returns": {
         "token": "$.access_token"
