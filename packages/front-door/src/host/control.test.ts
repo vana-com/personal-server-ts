@@ -105,7 +105,10 @@ it("relays to KMS without changing a byte", async () => {
   const attestationDocument = randomBytes(5000).toString("base64");
   const body = { blob: "seed", attestationDocument };
   const answer = await post("/v1/kms/decrypt", body);
-  expect(await answer.json()).toEqual({ ciphertextForRecipient: sealed });
+  const text = await answer.text();
+  expect(JSON.parse(text)).toEqual({ ciphertextForRecipient: sealed });
+  // The keeper reads the bytes after the header as they are.
+  expect(answer.headers.get("content-length")).toBe(String(text.length));
   expect(kms).toHaveBeenCalledExactlyOnceWith(attestationDocument);
   for (const bad of [
     { ...body, blob: "state-credentials" },

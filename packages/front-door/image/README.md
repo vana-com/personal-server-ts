@@ -8,16 +8,19 @@ disk drivers are never started: the content of a disk is not measured.
 packages/front-door/image/build.sh out   # docker and network needed
 ```
 
-`inputs.env` is the only list of inputs. **Two of them are stand-ins**, marked
-there: the keeper (S2) and the Node program (S4 and S5). To replace one, point
-its line at the real thing.
+`inputs.env` is the only list of inputs. **Three of them are stand-ins**, marked
+there: the keeper and its settings (S2), and the Node program (S4 and S5). To
+replace one, point its line at the real thing.
 
 - The keeper is a Cargo package with a lock file that builds `keeper`. It is
   linked against this Amazon Linux release; the build copies the libraries.
   It becomes process 1 after `init`, gets its role over vsock, and runs Node as
   user 1000.
-- The program is a directory that becomes `/app`, started as
-  `node /app/main.mjs ROLE`.
+- The settings become `/etc/keeper.json`, one file per network. The build adds
+  `hostPort` from `CONTROL_PORT` in `src/host/network.ts`, so the launcher and
+  the measured image cannot disagree.
+- The program is a directory that becomes `/app`. The settings hold its command
+  for each role, and it finds the launcher in `HOST_CONTROL_URL`.
 
 ## The same bytes each time
 

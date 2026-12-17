@@ -52,8 +52,17 @@ fn run(host: &mut File) -> io::Result<()> {
             }
         });
     }
+    // Measured with the image. The real keeper reads the rest of it too.
+    let settings = std::fs::read_to_string("/etc/keeper.json")?;
+    let port: String = settings
+        .split_once("\"hostPort\":")
+        .map_or("", |(_, rest)| rest.trim_start())
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
     let mut node = Command::new("node")
-        .args(["/app/main.mjs", role, gateway])
+        .args(["/app/main.mjs", role])
+        .env("HOST_CONTROL_URL", format!("http://{gateway}:{port}"))
         .uid(1000)
         .gid(1000)
         .spawn()?;

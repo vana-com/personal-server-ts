@@ -8,7 +8,10 @@ import type { HostSystem } from "./system.js";
 
 /** Place 1 is the front door; people get 2 and up. */
 export const FRONT_PLACE = 1;
-/** The front door reaches the launcher here, on its own gateway address. */
+/**
+ * The front door reaches the launcher here, on its own gateway address. The
+ * image build reads this line and puts the number in the measured image.
+ */
 export const CONTROL_PORT = 8080;
 /** The person sandbox's keeper listens here. */
 export const HANDOFF_PORT = 7000;

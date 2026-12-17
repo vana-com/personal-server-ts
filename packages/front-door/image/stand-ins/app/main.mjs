@@ -7,8 +7,8 @@
 import { once } from "node:events";
 import { connect } from "node:net";
 
-const [role, gateway] = process.argv.slice(2);
-const control = `http://${gateway}:8080`;
+const role = process.argv[2];
+const control = process.env.HOST_CONTROL_URL;
 
 async function report(name) {
   await fetch(`${control}/v1/metrics`, {

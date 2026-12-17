@@ -14,5 +14,5 @@ cd "$(dirname "$0")"
 # The sources are mounted at the same path everywhere, because compilers write
 # paths into what they build.
 docker run --rm --platform linux/amd64 \
-  -v "$PWD:/image:ro" -v "$out:/out" -e OWNER="$(id -u):$(id -g)" \
-  "$CONTAINER" /bin/bash /image/build-in-container.sh
+  -v "${PWD%/*}:/src:ro" -v "$out:/out" -e OWNER="$(id -u):$(id -g)" \
+  "$CONTAINER" /bin/bash /src/image/build-in-container.sh

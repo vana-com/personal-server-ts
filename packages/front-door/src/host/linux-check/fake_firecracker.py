@@ -62,7 +62,8 @@ def boot():
     ip("route", "add", "default", "via", gateway)
     if role == "user":
         threading.Thread(target=serve, daemon=True).start()
-    node = subprocess.Popen(["node", APP, role, gateway], preexec_fn=die_with_parent)
+    env = {**os.environ, "HOST_CONTROL_URL": f"http://{gateway}:8080"}
+    node = subprocess.Popen(["node", APP, role], env=env, preexec_fn=die_with_parent)
     host.sendall(b"ok\n")
     node.wait()
     os._exit(0)
