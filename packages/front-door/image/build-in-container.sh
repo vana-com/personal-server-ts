@@ -33,34 +33,49 @@ mkdir kernel
 rpm2cpio ./kernel*.rpm | (cd kernel && cpio -idm --quiet)
 depmod -b $W/kernel "$KERNEL"
 
-step "eif_build $EIF_BUILD_REV"
-git init -q eif
-git -C eif fetch -q --depth 1 \
-  https://github.com/aws/aws-nitro-enclaves-image-format "$EIF_BUILD_REV"
-git -C eif checkout -q FETCH_HEAD
-# Without the part that signs with AWS KMS, which brings the whole AWS SDK.
-sed -i 's/version = "0.9", path = ".."/&, default-features = false/' \
-  eif/eif_build/Cargo.toml
-if [ -f /image/eif_build.Cargo.lock ]; then
-  cp /image/eif_build.Cargo.lock eif/Cargo.lock
-else
-  (cd eif && cargo generate-lockfile -q)
-  cp eif/Cargo.lock /out/eif_build.Cargo.lock
-fi
-(cd eif && cargo build -q --release --locked -p eif_build)
+build_tool() {
+  step "eif_build $EIF_BUILD_REV"
+  git init -q eif
+  git -C eif fetch -q --depth 1 \
+    https://github.com/aws/aws-nitro-enclaves-image-format "$EIF_BUILD_REV"
+  git -C eif checkout -q FETCH_HEAD
+  # Without the part that signs with AWS KMS, which brings the whole AWS SDK.
+  sed -i 's/version = "0.9", path = ".."/&, default-features = false/' \
+    eif/eif_build/Cargo.toml
+  if [ -f /image/eif_build.Cargo.lock ]; then
+    cp /image/eif_build.Cargo.lock eif/Cargo.lock
+  else
+    (cd eif && cargo generate-lockfile -q)
+    cp eif/Cargo.lock /out/eif_build.Cargo.lock
+  fi
+  # It only hashes and copies, so a quick compile is enough.
+  (cd eif && CARGO_PROFILE_RELEASE_OPT_LEVEL=1 cargo build -q --release --locked -p eif_build)
+}
 
-step "keeper from $KEEPER"
-cp -r "/image/$KEEPER" keeper
-(cd keeper && cargo build -q --release --locked)
-install -m755 keeper/target/release/keeper /usr/bin/keeper
+build_keeper() {
+  step "keeper from $KEEPER"
+  cp -r "/image/$KEEPER" keeper
+  (cd keeper && cargo build -q --release --locked)
+  install -m755 keeper/target/release/keeper /usr/bin/keeper
+}
 
-step "node $NODE_VERSION"
-node=node-v$NODE_VERSION-linux-x64
-curl -sSfLO "https://nodejs.org/dist/v$NODE_VERSION/$node.tar.xz"
-echo "$NODE_SHA256  $node.tar.xz" | sha256sum --check --quiet
-tar -xJf $node.tar.xz $node/bin/node
-# The image lives in the guest's memory, so symbols cost every person space.
-strip -o /usr/bin/node $node/bin/node
+fetch_node() {
+  step "node $NODE_VERSION"
+  node=node-v$NODE_VERSION-linux-x64
+  curl -sSfLO "https://nodejs.org/dist/v$NODE_VERSION/$node.tar.xz"
+  echo "$NODE_SHA256  $node.tar.xz" | sha256sum --check --quiet
+  tar -xJf $node.tar.xz $node/bin/node
+  # The image lives in the guest's memory, so symbols cost every person space.
+  strip -o /usr/bin/node $node/bin/node
+}
+
+# Side by side, because the tool takes minutes. A failure of one ends the build.
+pids=()
+for job in build_tool build_keeper fetch_node; do
+  (set -e; $job) &
+  pids+=($!)
+done
+for pid in "${pids[@]}"; do wait "$pid"; done
 
 # program PATH...: copies it and every library it loads.
 program() {
