@@ -514,6 +514,147 @@ describe("a switched account with reads on", () => {
     expect(a.remote.requests.length - before).toBeLessThan(10);
   });
 
+  describe("with a source of more than one page of a search", () => {
+    const filler = "lorem ipsum dolor sit amet ".repeat(100);
+    /** About 5 MB; a search goes through it in pages of 4 MiB. */
+    const messages = Array.from({ length: 1_900 }, (_, id) => ({
+      id,
+      text: `${id === 7 ? "rareword" : id % 100 === 0 ? "someword" : id} ${filler}`,
+    }));
+    const search = (
+      hosted: Hosted,
+      query: string,
+      args: Record<string, unknown> = {},
+    ) =>
+      hosted.tool("search_personal_context", {
+        query,
+        scopes: [CHAT_MESSAGES],
+        ...args,
+      });
+
+    it("searches all of it with one read, and goes on from any place", async () => {
+      const a = await account();
+      await a.collect("chatgpt", { messages });
+      const hosted = await boot([CHAT_MESSAGES]);
+      expect(await search(hosted, "absentword")).toMatchObject({
+        isError: false,
+        body: {
+          results: [],
+          searchedScopes: [CHAT_MESSAGES],
+          truncatedScopes: [],
+        },
+      });
+      const { logs } = (await (await hosted.get("/v1/access-logs")).json()) as {
+        logs: unknown[];
+      };
+      expect(logs).toHaveLength(1);
+
+      const all = await search(hosted, "someword", { maxResults: 20 });
+      const refs = (body: { results: { blockRef: string }[] }) =>
+        body.results.map(({ blockRef }) => blockRef);
+      const found: string[] = [];
+      let cursor: string | undefined;
+      do {
+        const { body } = await search(hosted, "someword", {
+          maxResults: 2,
+          cursor,
+        });
+        found.push(...refs(body));
+        cursor = body.nextSearchCursor;
+      } while (cursor);
+      expect(found.length).toBeGreaterThan(2);
+      expect(found.sort()).toEqual(refs(all.body).sort());
+    });
+
+    it("shows each change on the next search", async () => {
+      const a = await account();
+      await a.collect("chatgpt", { messages });
+      const hosted = await boot([CHAT_MESSAGES]);
+      const first = await search(hosted, "someword", { maxResults: 1 });
+      const cursor = first.body.nextSearchCursor as string;
+      expect(cursor).toBeTruthy();
+      expect((await search(hosted, "rareword")).body.results).toHaveLength(1);
+
+      await a.collect("chatgpt", { messages: [{ id: 7, text: "newword" }] });
+      expect((await search(hosted, "rareword")).body.results).toEqual([]);
+      expect((await search(hosted, "newword")).body.results).toHaveLength(1);
+      expect(
+        (await search(hosted, "someword", { maxResults: 1, cursor })).body,
+      ).toMatchObject({ error: "search_cursor_stale" });
+
+      await a.collect("chatgpt", {}, { messages: [7] });
+      expect((await search(hosted, "newword")).body.results).toEqual([]);
+
+      const refused = async () =>
+        expect(
+          JSON.stringify((await search(hosted, "someword")).body),
+        ).not.toContain("lorem");
+      hosted.grant.scopes = [CHAT];
+      await refused();
+      hosted.grant.scopes = [CHAT_MESSAGES];
+      expect((await search(hosted, "someword")).body.results).not.toEqual([]);
+      hosted.grant.revoked = true;
+      await refused();
+      hosted.grant.revoked = false;
+      await a.deleteSource("chatgpt");
+      await refused();
+    });
+
+    it("gives nothing of a grant revoked while its pages were searched", async () => {
+      const a = await account();
+      await a.collect("chatgpt", { messages });
+      const hosted = await boot([CHAT_MESSAGES]);
+      const ask = () => search(hosted, "rareword");
+      await ask();
+      let requests = 0;
+      a.remote.intercept = async () => void requests++;
+      expect((await ask()).body.results).toHaveLength(1);
+      let left = requests;
+      a.remote.intercept = async () => {
+        if (--left === 0) hosted.grant.revoked = true;
+      };
+      expect(await ask()).toMatchObject({
+        isError: true,
+        body: { error: "access_not_confirmed" },
+      });
+      expect(left).toBeLessThanOrEqual(0);
+    });
+
+    it("gives nothing that was deleted after its pages were searched", async () => {
+      const a = await account();
+      await a.collect("chatgpt", { messages });
+      const writer = accessLog.createAccessLogWriter;
+      let whileLogged: (() => Promise<void>) | undefined;
+      vi.spyOn(accessLog, "createAccessLogWriter").mockImplementation((dir) => {
+        const logs = writer(dir);
+        return {
+          async write(entry) {
+            const action = whileLogged;
+            whileLogged = undefined;
+            await action?.();
+            await logs.write(entry);
+          },
+        };
+      });
+      try {
+        const hosted = await boot([CHAT_MESSAGES]);
+        expect((await search(hosted, "rareword")).body.results).toHaveLength(1);
+        let deleted = false;
+        whileLogged = async () => {
+          await a.deleteSource("chatgpt");
+          await hosted.get("/v1/data");
+          deleted = true;
+        };
+        const answer = await search(hosted, "rareword");
+        expect(deleted).toBe(true);
+        expect(answer.isError).toBe(true);
+        expect(JSON.stringify(answer.body)).not.toContain("lorem");
+      } finally {
+        vi.mocked(accessLog.createAccessLogWriter).mockRestore();
+      }
+    });
+  });
+
   it("writes nothing, signs only the two reads, and logs no record content", async () => {
     const a = await account();
     await a.collect("chatgpt", chats("garden plans"));

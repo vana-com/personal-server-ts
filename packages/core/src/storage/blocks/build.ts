@@ -38,12 +38,17 @@ export interface BuildDataBlocksResult {
 interface BuildOptions {
   targetBytes: number;
   maxBytes: number;
+  sizeOf: JsonSizes;
 }
 
 const DEFAULT_BLOCK_TARGET_BYTES = 48 * 1024;
 const DEFAULT_MAX_BLOCK_BYTES = 256 * 1024;
 const JSON_MEDIA_TYPE = "application/json";
 const TEXT_MEDIA_TYPE = "text/plain; charset=utf-8";
+
+/** `[]` or `{}`, and `null`. */
+const JSON_BRACKETS_BYTES = 2;
+const JSON_NULL_BYTES = 4;
 
 const textEncoder = new TextEncoder();
 
@@ -64,7 +69,9 @@ function buildDataBlocksInternal(
   extractedBinaryText?: ExtractedBinaryText,
 ): BuildDataBlocksResult {
   const maxBytes = Math.max(1, input.maxBlockBytes ?? DEFAULT_MAX_BLOCK_BYTES);
+  const sizeOf = jsonSizes();
   const options = {
+    sizeOf,
     targetBytes: Math.min(
       Math.max(1, input.blockTargetBytes ?? DEFAULT_BLOCK_TARGET_BYTES),
       maxBytes,
@@ -72,7 +79,7 @@ function buildDataBlocksInternal(
     maxBytes,
   };
   const warnings: DataBlockWarning[] = [];
-  const rawSizeBytes = estimateRawSize(input.content);
+  const rawSizeBytes = estimateRawSize(input.content, sizeOf);
   const classified = classifyContent(input.content, input.mediaType);
   const blocks: DataBlockPayload[] = [];
   let contentKind: ContentKind = classified.kind;
@@ -299,8 +306,9 @@ function addJsonBlocks(
   value: unknown,
   options: BuildOptions,
 ): void {
-  if (jsonSize(value) <= options.targetBytes) {
-    blocks.push(createPayload(path, JSON_MEDIA_TYPE, value));
+  const sizeBytes = options.sizeOf(value);
+  if (sizeBytes <= options.targetBytes) {
+    blocks.push(createPayload(path, JSON_MEDIA_TYPE, value, sizeBytes));
     return;
   }
 
@@ -319,8 +327,11 @@ function addJsonBlocks(
     return;
   }
 
-  blocks.push(createPayload(path, JSON_MEDIA_TYPE, value));
+  blocks.push(createPayload(path, JSON_MEDIA_TYPE, value, sizeBytes));
 }
+
+// A chunk grows one item at a time, and its size is added up from its items:
+// to serialize the chunk again for each would cost many times the content.
 
 function addArrayBlocks(
   blocks: DataBlockPayload[],
@@ -329,24 +340,28 @@ function addArrayBlocks(
   options: BuildOptions,
 ): void {
   let start = 0;
+  let nextSize = arrayItemSize(value[0], options.sizeOf);
   while (start < value.length) {
     let end = start;
     const chunk: unknown[] = [];
+    let size = JSON_BRACKETS_BYTES;
     while (end < value.length) {
-      const next = [...chunk, value[end]];
-      if (chunk.length > 0 && jsonSize(next) > options.targetBytes) break;
+      const grown = size + nextSize + (chunk.length > 0 ? 1 : 0);
+      if (chunk.length > 0 && grown > options.targetBytes) break;
       chunk.push(value[end]);
+      size = grown;
       end += 1;
+      nextSize = arrayItemSize(value[end], options.sizeOf);
     }
 
-    if (chunk.length === 1 && jsonSize(chunk) > options.targetBytes) {
+    if (chunk.length === 1 && size > options.targetBytes) {
       addJsonBlocks(blocks, `${path}[${start}]`, chunk[0], options);
       start += 1;
       continue;
     }
 
     blocks.push(
-      createPayload(`${path}[${start}:${end}]`, JSON_MEDIA_TYPE, chunk),
+      createPayload(`${path}[${start}:${end}]`, JSON_MEDIA_TYPE, chunk, size),
     );
     start = end;
   }
@@ -364,23 +379,27 @@ function addObjectBlocks(
     const group: Record<string, unknown> = {};
     const firstKey = keys[index]!;
     let lastKey = firstKey;
+    let groupKeys = 0;
+    let members = 0;
+    let size = JSON_BRACKETS_BYTES;
     while (index < keys.length) {
       const key = keys[index]!;
-      const candidate = { ...group, [key]: value[key] };
-      if (
-        Object.keys(group).length > 0 &&
-        jsonSize(candidate) > options.targetBytes
-      ) {
-        break;
-      }
+      const member = objectMemberSize(key, value[key], options.sizeOf);
+      const grown = size + member + (member > 0 && members > 0 ? 1 : 0);
+      if (groupKeys > 0 && grown > options.targetBytes) break;
       group[key] = value[key];
+      // Assigning it sets the prototype, and adds no member.
+      if (key !== "__proto__") {
+        groupKeys += 1;
+        if (member > 0) members += 1;
+        size = grown;
+      }
       lastKey = key;
       index += 1;
     }
 
-    const groupKeys = Object.keys(group);
-    if (groupKeys.length === 1 && jsonSize(group) > options.targetBytes) {
-      const key = groupKeys[0]!;
+    if (groupKeys === 1 && size > options.targetBytes) {
+      const key = Object.keys(group)[0]!;
       addJsonBlocks(
         blocks,
         `${path}.${escapePathKey(key)}`,
@@ -395,6 +414,7 @@ function addObjectBlocks(
         `${path}.{${escapePathKey(firstKey)}:${escapePathKey(lastKey)}}`,
         JSON_MEDIA_TYPE,
         group,
+        size,
       ),
     );
   }
@@ -462,16 +482,11 @@ function createPayload(
   path: string,
   mediaType: string,
   value: unknown,
+  sizeBytes = mediaType.startsWith("application/json")
+    ? jsonSize(value)
+    : byteSize(String(value)),
 ): DataBlockPayload {
-  return {
-    id: "",
-    path,
-    mediaType,
-    value,
-    sizeBytes: mediaType.startsWith("application/json")
-      ? jsonSize(value)
-      : byteSize(String(value)),
-  };
+  return { id: "", path, mediaType, value, sizeBytes };
 }
 
 function itemCountForPath(path: string): { itemCount?: number } {
@@ -518,11 +533,14 @@ function escapePathKey(key: string): string {
   return /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(key) ? key : JSON.stringify(key);
 }
 
-function estimateRawSize(value: unknown): number | undefined {
+function estimateRawSize(
+  value: unknown,
+  sizeOf: JsonSizes,
+): number | undefined {
   if (value instanceof Uint8Array) return value.byteLength;
   if (typeof value === "string") return byteSize(value);
   try {
-    return jsonSize(value);
+    return sizeOf(value);
   } catch {
     return undefined;
   }
@@ -530,6 +548,61 @@ function estimateRawSize(value: unknown): number | undefined {
 
 function jsonSize(value: unknown): number {
   return byteSize(JSON.stringify(value));
+}
+
+/** The size of a value's JSON, as `jsonSize` gives it. */
+type JsonSizes = (value: unknown) => number;
+
+/** Envelope, data, stream: below these is an item, which is serialized whole. */
+const SIZED_BY_PARTS_DEPTH = 3;
+
+/**
+ * Sizes for one build. Each level of the cut asks for the size of nearly the
+ * whole content, so the outer levels are added up from their parts, and every
+ * size is kept: a large content is serialized once, an item at a time.
+ */
+function jsonSizes(): JsonSizes {
+  const known = new Map<unknown, number>();
+  const measure = (value: unknown, depth: number): number => {
+    if (typeof value !== "object" || value === null) return jsonSize(value);
+    let size = known.get(value);
+    if (size !== undefined) return size;
+    const sizeOf = (part: unknown) => measure(part, depth - 1);
+    if (depth === 0 || "toJSON" in value) size = jsonSize(value);
+    else if (Array.isArray(value)) {
+      size = JSON_BRACKETS_BYTES + Math.max(0, value.length - 1);
+      // Not `reduce`, which skips holes.
+      for (let i = 0; i < value.length; i += 1)
+        size += arrayItemSize(value[i], sizeOf);
+    } else if (isPlainObject(value)) {
+      size = JSON_BRACKETS_BYTES;
+      let members = 0;
+      for (const key of Object.keys(value)) {
+        const member = objectMemberSize(key, value[key], sizeOf);
+        if (member > 0) members += 1;
+        size += member;
+      }
+      size += Math.max(0, members - 1);
+    } else size = jsonSize(value);
+    known.set(value, size);
+    return size;
+  };
+  return (value) => measure(value, SIZED_BY_PARTS_DEPTH);
+}
+
+/** What an item adds to its array's JSON; JSON has `null` for what it omits. */
+function arrayItemSize(item: unknown, sizeOf: JsonSizes): number {
+  return sizeOf(item) || JSON_NULL_BYTES;
+}
+
+/** What a member adds to its object's JSON; 0 for one that JSON omits. */
+function objectMemberSize(
+  key: string,
+  value: unknown,
+  sizeOf: JsonSizes,
+): number {
+  const size = sizeOf(value);
+  return size && jsonSize(key) + 1 + size;
 }
 
 function byteSize(value: string): number {

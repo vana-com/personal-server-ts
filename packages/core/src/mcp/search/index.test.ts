@@ -141,6 +141,43 @@ describe("MiniSearchIndex", () => {
     ).toEqual(["strong", "weak"]);
   });
 
+  it("finds the same once as with a whole index", () => {
+    const words = [
+      ..."mark marker marking market ma the kiln Kilns kil a x1".split(" "),
+      ..."ΟΔΟΣ ΟΔΟΣ.Α οδος İstanbul ist straße it's foo_bar 日本語".split(" "),
+      ..."“kiln” —marker— kiln\u2003mark 👋mark 𐄀kiln𐄀".split(" "),
+    ];
+    let seed = 7;
+    const random = (n: number) =>
+      (seed = (seed * 1_103_515_245 + 12_345) & 0x7fffffff) % n;
+    const text = (length: number) =>
+      Array.from({ length }, () => words[random(words.length)]!).join(
+        [" ", "\n", ".", ", ", "/"][random(5)],
+      );
+    let hits = 0;
+    for (let run = 0; run < 500; run += 1) {
+      const documents = Array.from({ length: 1 + random(10) }, (_, id) => {
+        const body = text(random(30));
+        return {
+          id: `d${id}`,
+          scope: "notes.plain",
+          title: `$.data[${id}]`,
+          text: body,
+          preview: body.slice(0, random(60)),
+        };
+      });
+      const query = {
+        query: text(1 + random(3)),
+        limit: 1 + random(10),
+        scoreFloor: random(2) === 0,
+      };
+      const found = MiniSearchIndex.build(documents).search(query);
+      hits += found.length;
+      expect(MiniSearchIndex.searchOnce(documents, query)).toEqual(found);
+    }
+    expect(hits).toBeGreaterThan(500);
+  });
+
   it("indexes plain text documents without JSON/schema inference", () => {
     const index = MiniSearchIndex.build([
       {

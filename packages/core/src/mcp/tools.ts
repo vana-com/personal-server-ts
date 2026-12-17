@@ -26,7 +26,10 @@ import {
   MCP_SCOPE_ACCESS_REQUEST_LIMIT,
   type McpConnectionRecord,
 } from "./types.js";
-import type { McpDataReadClient } from "./read-client.js";
+import type {
+  McpDataReadBlocksResult,
+  McpDataReadClient,
+} from "./read-client.js";
 import { McpDataReadError } from "./read-client.js";
 import {
   McpScopeUnavailableError,
@@ -704,14 +707,6 @@ function collectSearchText(value: unknown): string {
   return chunks.join("\n");
 }
 
-function blockPageSearchText(
-  blocks: Array<{ path: string; value: unknown }>,
-): string {
-  return blocks
-    .map((block) => `${block.path}\n${collectSearchText(block.value)}`)
-    .join("\n\n");
-}
-
 function blockPageSearchDocuments(
   scope: string,
   blocks: Array<{ id: string; path: string; value: unknown }>,
@@ -731,6 +726,50 @@ function blockPageSearchDocuments(
     };
   });
   return { documents, textById };
+}
+
+type BlockPage = Pick<McpDataReadBlocksResult, "blocks" | "nextCursor">;
+
+/** Searches one page of a scope, and keeps none of it but what it found. */
+function searchPage(
+  page: BlockPage,
+  search: {
+    scope: string;
+    query: string;
+    /** How many hits of this page were given before. */
+    skip: number;
+    wanted: number;
+    /** Find out whether the page has more hits than are wanted. */
+    looksBeyond: boolean;
+    scoreFloor: boolean;
+  },
+) {
+  const { scope, query, skip, wanted } = search;
+  const { documents, textById } = blockPageSearchDocuments(scope, page.blocks);
+  // Every hit the page can still contribute, not one per page: the index is
+  // thrown away with the page, so a discarded hit is a block the caller can
+  // never reach again.
+  const ranked = MiniSearchIndex.searchOnce(documents, {
+    query,
+    limit: search.looksBeyond ? skip + wanted + 1 : wanted,
+    scoreFloor: search.scoreFloor,
+  });
+  return {
+    hits: ranked.slice(skip, skip + wanted).map((hit) => {
+      const text = textById.get(hit.id)!;
+      return {
+        hit,
+        preview: previewMatch(text, miniSearchMatchIndex(text, hit.terms)),
+      };
+    }),
+    moreInPage: ranked.length > skip + wanted,
+    nextCursor: page.nextCursor,
+    // The texts as one, with an empty line between them.
+    searchedChars: documents.reduce(
+      (sum, { text }, index) => sum + text.length + (index > 0 ? 2 : 0),
+      0,
+    ),
+  };
 }
 
 function previewMatch(text: string, matchIndex: number): string {
@@ -2207,6 +2246,32 @@ const searchPersonalContext: McpToolDefinition = {
             ),
             remainingMs,
           );
+          const searchedPages: ReturnType<typeof searchPage>[] = [];
+          const readStartedAt = Date.now();
+          let wanted = limit - matches.length;
+          /** Searches a page; does this read have to go on to the next? */
+          const searchNext = (page: BlockPage): boolean => {
+            const searched = searchPage(page, {
+              scope,
+              query,
+              skip: searchedPages.length === 0 ? skip : 0,
+              wanted,
+              // Where a place must name what it is in, it can be in a page.
+              looksBeyond: search !== undefined,
+              // A page of the server's size holds many blocks that a page
+              // of the caller's size, as on Desktop, would search apart.
+              scoreFloor: readClient.searchPageBytes === undefined,
+            });
+            searchedPages.push(searched);
+            wanted -= searched.hits.length;
+            return (
+              !searched.moreInPage &&
+              wanted > 0 &&
+              pageCount + searchedPages.length <= SEARCH_MAX_PAGES_PER_SCOPE &&
+              // What one read found is lost if its time runs out.
+              Date.now() - readStartedAt < perScopeTimeoutMs / 2
+            );
+          };
           let result: Awaited<ReturnType<typeof readClient.readScopeBlocks>>;
           try {
             result = await withDeadline(
@@ -2218,6 +2283,9 @@ const searchPersonalContext: McpToolDefinition = {
                   cursor,
                   maxBytes,
                   tool: SEARCH_PERSONAL_CONTEXT_TOOL,
+                  ...(readClient.searchPageBytes !== undefined && {
+                    onPage: searchNext,
+                  }),
                 }),
               perScopeTimeoutMs,
               `read blocks for ${scope}`,
@@ -2242,72 +2310,51 @@ const searchPersonalContext: McpToolDefinition = {
               throw new ScopeChangedError();
             version = read;
           }
-          const pageText = blockPageSearchText(result.blocks);
-          const { documents, textById } = blockPageSearchDocuments(
-            scope,
-            result.blocks,
-          );
-          // Every hit the page can still contribute, not one per page: the
-          // index is thrown away with the page, so a discarded hit is a block
-          // the caller can never reach again.
-          const wanted = limit - matches.length;
-          const ranked =
-            documents.length > 0
-              ? MiniSearchIndex.build(documents).search({
-                  query,
-                  // One more than fits, to know whether the page has more.
-                  limit: search === undefined ? wanted : skip + wanted + 1,
-                  // A page of the server's size holds many blocks that a page
-                  // of the caller's size, as on Desktop, would search apart.
-                  scoreFloor: readClient.searchPageBytes === undefined,
-                })
-              : [];
-          const pageHits = ranked.slice(skip, skip + wanted);
-          const moreInPage = ranked.length > skip + wanted;
-          for (const pageHit of pageHits) {
-            if (matches.length >= limit) break;
-            const hitText = textById.get(pageHit.id) ?? pageText;
-            matches.push({
-              scope,
-              grantId: grant.grantId,
-              collectedAt: result.collectedAt,
-              preview: previewMatch(
-                hitText,
-                miniSearchMatchIndex(hitText, pageHit.terms),
-              ),
-              searchedChars: pageText.length,
-              truncated: moreInPage || Boolean(result.nextCursor),
-              // The id of the block that matched, so the caller can fetch it
-              // with read_scope({ blockIds }) instead of walking cursors.
-              ...(pageHit.blockRef ? { blockRef: pageHit.blockRef } : {}),
-              score: pageHit.score,
-              terms: pageHit.terms,
-            });
-          }
-          if (moreInPage) {
-            scopeTruncated = true;
-            // The same page again: its other matches follow these.
-            nextSearchCursor = cursorAt(scopeIndex, cursor, {
-              version,
-              skip: skip + wanted,
-            });
-            break;
-          }
-          skip = 0;
-          if (result.nextCursor) {
-            cursor = result.nextCursor;
+          if (searchedPages.length === 0) searchNext(result);
+          let isDone = false;
+          for (const [index, page] of searchedPages.entries()) {
+            if (index > 0) pageCount += 1;
+            const pageSkip = skip;
+            skip = 0;
+            for (const { hit, preview } of page.hits)
+              matches.push({
+                scope,
+                grantId: grant.grantId,
+                collectedAt: result.collectedAt,
+                preview,
+                searchedChars: page.searchedChars,
+                truncated: page.moreInPage || Boolean(page.nextCursor),
+                // The id of the block that matched, so the caller can fetch it
+                // with read_scope({ blockIds }) instead of walking cursors.
+                ...(hit.blockRef ? { blockRef: hit.blockRef } : {}),
+                score: hit.score,
+                terms: hit.terms,
+              });
+            if (page.moreInPage) {
+              isDone = true;
+              scopeTruncated = true;
+              // The same page again: its other matches follow these.
+              nextSearchCursor = cursorAt(scopeIndex, cursor, {
+                version,
+                skip: pageSkip + page.hits.length,
+              });
+              break;
+            }
+            isDone = !page.nextCursor;
+            if (!page.nextCursor) break;
+            cursor = page.nextCursor;
             if (
               pageCount >= SEARCH_MAX_PAGES_PER_SCOPE ||
               matches.length >= limit
             ) {
+              isDone = true;
               scopeTruncated = true;
               // More pages remain in this scope — cursor points here
               nextSearchCursor = cursorAt(scopeIndex, cursor, { version });
               break;
             }
-            continue;
           }
-          break;
+          if (isDone) break;
         }
         if (scopeTruncated) {
           truncatedScopes.push(scope);
