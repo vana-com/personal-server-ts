@@ -457,6 +457,8 @@ function streamSyncMemoryWriteRefusal(
  */
 export interface McpRequestAccess {
   readonly granteeAccount: ServerAccount;
+  /** Finish request callbacks before the hosted answer is checked. */
+  beforeReleaseChecks?(): Promise<void>;
   readonly auth: PersonalServerApiAuthPort;
 }
 

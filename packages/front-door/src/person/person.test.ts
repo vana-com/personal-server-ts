@@ -87,7 +87,6 @@ async function sandbox() {
   const state = {
     refusePosition: false,
     holdPosition: false,
-    grantLookups: 0,
     afterGrantLookup: () => {},
     down: false,
     remainingGrantLookups: Infinity,
@@ -108,7 +107,6 @@ async function sandbox() {
             { status: state.down ? 503 : 200 },
           );
         if (origin === GATEWAY && url.pathname.startsWith("/v1/grants/")) {
-          state.grantLookups++;
           if (state.remainingGrantLookups-- <= 0)
             return new Response(null, { status: 503 });
           const response = Response.json({
@@ -717,35 +715,79 @@ it("resets outstanding callbacks and ignores a signature after cancellation", as
   expect(s.late).toEqual([]);
 });
 
-it.each([4, 5])(
-  "withholds the answer when a grant ends during a position save (lookup %i)",
-  async (lookup) => {
-    const s = await sandbox();
-    await s.account.collect("chatgpt", {
-      conversations: [{ id: "1", title: DATA }],
-    });
-    s.state.holdPosition = true;
-    const { call } = await s.assign();
-    // Revoke just before and just after the executor's last grant snapshot.
-    // The save can finish before the sandbox processes the Gateway reply.
-    const checked = new Promise<void>((resolve) => {
-      s.state.afterGrantLookup = () => {
-        if (s.state.grantLookups === lookup) resolve();
-      };
-    });
-    const request = call();
-    await checked;
-    expect(s.held.length).toBeGreaterThan(0);
+async function pendingPosition() {
+  const s = await sandbox();
+  await s.account.collect("chatgpt", {
+    conversations: [{ id: "1", title: DATA }],
+  });
+  s.state.holdPosition = true;
+  const { call } = await s.assign();
+  const request = call();
+  await vi.waitFor(() => expect(s.held.length).toBeGreaterThan(0), {
+    timeout: 4000,
+  });
+  s.state.holdPosition = false;
+  const revoke = () => {
     s.grants[0] = { ...s.grants[0]!, revokedAt: "2026-01-01T00:00:00.000Z" };
+  };
+  const release = (status: number) => {
     for (const stream of s.held) {
-      stream.respond({ ":status": 204 });
+      if (stream.closed || stream.headersSent) continue;
+      stream.respond({ ":status": status });
       stream.end();
     }
+  };
+  return { s, call, request, revoke, release };
+}
+
+it("withholds the answer when a grant ends during a position save", async () => {
+  const { request, revoke, release } = await pendingPosition();
+  revoke();
+  release(204);
+  const reply = await request.answer;
+  expect(reply.body).not.toContain(DATA);
+  expect(reply.activity?.outcome).toBe("refused");
+});
+
+it.each([204, 503])(
+  "cancels the save before the last grant check even if it would return %i late",
+  async (status) => {
+    const { s, call, request, revoke, release } = await pendingPosition();
+    const grant = s.grants[0]!;
+    // A grant ends when the outstanding callback is cancelled. If a lookup
+    // gets ahead of cancellation it takes a live snapshot, then the late
+    // completion revokes access before that snapshot reaches the sandbox.
+    const save = s.held[0]!;
+    save.once("aborted", revoke);
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    s.state.afterGrantLookup = () => {
+      revoke();
+      release(status);
+    };
     const reply = await request.answer;
     expect(reply.body).not.toContain(DATA);
-    expect(reply.activity?.outcome).toBe("refused");
+    expect(save.rstCode).toBe(http2.constants.NGHTTP2_CANCEL);
+    s.state.afterGrantLookup = () => {};
+    s.grants[0] = grant;
+    const retry = call();
+    expect((await retry.answer).body).toContain(DATA);
+    expect(
+      s.callbacks.some((c) => c.id === retry.id && c.path === "/v1/positions"),
+    ).toBe(true);
   },
 );
+
+it("drops data deleted by another request during a position save", async () => {
+  const { s, call, request, release } = await pendingPosition();
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  await s.account.deleteSource("chatgpt");
+  const newer = await call().answer;
+  expect(newer.status).toBe(200);
+  expect(newer.body).not.toContain(DATA);
+  expect(s.held[0]!.closed).toBe(false);
+  release(204);
+  expect((await request.answer).body).not.toContain(DATA);
+});
 
 it("retries an unsaved position only on a request granted that source", async () => {
   const s = await sandbox();

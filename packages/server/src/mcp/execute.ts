@@ -192,6 +192,7 @@ export function executeMcpRequest(
           })
         : liveMcpGrants(connection, deps.gateway),
     hosted: loads && {
+      beforeReleaseChecks: deps.access?.beforeReleaseChecks,
       async openAnswer(granted, afresh) {
         const reads = loaded?.forAnswer({ afresh });
         const now = loadsFor ? await loadsFor(granted, reads, afresh) : loads;

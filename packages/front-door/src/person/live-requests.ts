@@ -18,8 +18,6 @@ export interface LiveRequest {
   readonly loads: Map<string, ScopeLoad>;
   /** The scopes whose data is in its answer. */
   readonly read: Set<string>;
-  /** Every position save started for this request. Never reject. */
-  readonly saves: Promise<void>[];
 }
 
 export interface LiveRequests {
@@ -54,7 +52,6 @@ export function createLiveRequests(): LiveRequests {
         signal: AbortSignal.any([signal, done.signal]),
         loads: new Map(),
         read: new Set(),
-        saves: [],
       };
       live.set(id, request);
       let leave = () => {};

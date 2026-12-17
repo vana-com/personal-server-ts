@@ -9,7 +9,11 @@ import type { ActivityResult } from "../contracts/index.js";
 type Reason = NonNullable<ActivityResult["reason"]>;
 
 const TOOLS = new Set(READ_ONLY_MCP_PROFILE.tools.map(({ name }) => name));
-const REFUSED = new Set(["scope_not_granted", "unauthorized"]);
+const REFUSED = new Set([
+  "scope_not_granted",
+  "unauthorized",
+  "access_not_confirmed",
+]);
 /** The lists a tool may answer with, in the order they are looked for. */
 const LISTS = ["results", "blocks", "scopes", "sources"];
 

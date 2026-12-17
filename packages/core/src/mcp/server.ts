@@ -92,6 +92,8 @@ export interface HandleMcpRequestOptions {
    * and every answer passes the release step: see `release`.
    */
   hosted?: {
+    /** Finish slow host work before the final grant, mode and file checks. */
+    beforeReleaseChecks?(): Promise<void>;
     /**
      * Called each time an answer is made; its reads replace `readClient`.
      * `connection` holds the grants it is made for, as checked just now: what
@@ -764,6 +766,7 @@ function buildConnectionServer(
       const fileSearch = answer?.fileSearch;
       // Writing the log takes time too, so the checks come after it.
       if (fileSearch) await inTime(fileSearch.allLogged(), "access log");
+      if (hosted.beforeReleaseChecks) await hosted.beforeReleaseChecks();
       const [now] = await Promise.all([
         grantsNow(),
         answer?.confirmCurrent &&

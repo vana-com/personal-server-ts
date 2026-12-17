@@ -15,6 +15,7 @@ import {
   type OnDemandStreamReads,
 } from "@opendatalabs/personal-server-ts-core/api";
 import { createHostedReadAccess } from "@opendatalabs/personal-server-ts-core/hosted-read-access";
+import { controlScope } from "@opendatalabs/personal-server-ts-stream-sync";
 import type { HostedSourcePosition } from "@opendatalabs/personal-server-ts-core/hosted-stream-reader";
 import { createOwnerKeyring } from "@opendatalabs/personal-server-ts-core/keys";
 import { READ_ONLY_MCP_PROFILE } from "@opendatalabs/personal-server-ts-core/mcp";
@@ -204,28 +205,44 @@ export function createPersonServer(options: {
 
   /** The newest position of each source that the front door does not have. */
   const unsaved = new Map<string, HostedSourcePosition>();
-  function savePosition(position: HostedSourcePosition): Promise<void> {
-    const key = `${position.connector}\n${position.namespace}`;
-    unsaved.set(key, position);
-    const request = requests.current();
-    if (!request?.access) return Promise.resolve();
+  // Start callbacks only at release. A read that finishes later merely
+  // queues its position for the next request allowed to save it.
+  async function savePositions(request: LiveRequest) {
+    if (!request.access || !unsaved.size) return;
     const { sources } = request.access;
-    if (sources !== "all" && !sources.has(position.connector))
-      return Promise.resolve();
-    const saving = callbacks
-      .savePosition({ requestId: request.id, position }, request.signal)
-      .then(() => {
-        if (unsaved.get(key) === position) unsaved.delete(key);
-      });
-    request.saves.push(saving.catch(() => undefined));
-    return saving;
+    const stop = new AbortController();
+    const signal = AbortSignal.any([request.signal, stop.signal]);
+    const timeout = setTimeout(() => stop.abort(), SAVE_WAIT_MS).unref();
+    try {
+      await Promise.allSettled(
+        [...unsaved].map(async ([key, position]) => {
+          if (sources !== "all" && !sources.has(position.connector)) return;
+          await callbacks.savePosition(
+            { requestId: request.id, position },
+            signal,
+          );
+          if (unsaved.get(key) === position) unsaved.delete(key);
+        }),
+      );
+    } finally {
+      clearTimeout(timeout);
+    }
+    request.signal.throwIfAborted();
   }
 
   const limits = hostedReadLimits({});
   const reads = createServerHostedStreamReads({
     settings: {
       ...limits,
-      positions: { load: async () => secret.positions, save: savePosition },
+      positions: {
+        load: async () => secret.positions,
+        async save(position) {
+          unsaved.set(
+            controlScope(position.connector, position.namespace),
+            position,
+          );
+        },
+      },
     },
     owner,
     network: streamSyncNetwork(gateway),
@@ -333,21 +350,6 @@ export function createPersonServer(options: {
       signal,
     });
 
-  function rejected(error: unknown, message: unknown, live: LiveRequest) {
-    live.signal.throwIfAborted();
-    if (error instanceof McpGrantRejectedError) {
-      live.refused = true;
-      return refusal(message, "scope_not_granted", NOT_GRANTED);
-    }
-    const unavailable = failedLoad("*", "gateway_unavailable");
-    live.loads.set("*", unavailable);
-    return refusal(
-      message,
-      "temporarily_unavailable",
-      scopeLoadMessage(unavailable),
-    );
-  }
-
   async function run(
     { message, connection }: PersonMcpRequest,
     live: LiveRequest,
@@ -356,36 +358,30 @@ export function createPersonServer(options: {
     try {
       opened = await open(connection);
     } catch (error) {
-      return rejected(error, message, live);
+      live.signal.throwIfAborted();
+      if (error instanceof McpGrantRejectedError) {
+        live.refused = true;
+        return refusal(message, "scope_not_granted", NOT_GRANTED);
+      }
+      const unavailable = failedLoad("*", "gateway_unavailable");
+      live.loads.set("*", unavailable);
+      return refusal(
+        message,
+        "temporarily_unavailable",
+        scopeLoadMessage(unavailable),
+      );
     }
-    const access = createHostedReadAccess({
+    live.access = createHostedReadAccess({
       owner,
       chainId,
       grants: opened.connection.grants,
     });
-    live.access = access;
-    for (const position of unsaved.values())
-      savePosition(position).catch(() => undefined);
     const response = await execute(
       toRequest(message, live.signal),
       opened.connection,
-      opened.access,
+      { ...opened.access, beforeReleaseChecks: () => savePositions(live) },
     );
     const text = await response.text();
-    // A save can complete while the executor's last Gateway reply is in
-    // flight. Include settled saves so we always check after their completion.
-    if (live.saves.length > 0) {
-      await Promise.race([
-        Promise.all(live.saves),
-        new Promise((resolve) => setTimeout(resolve, SAVE_WAIT_MS).unref()),
-      ]);
-      live.signal.throwIfAborted();
-      try {
-        await open(connection);
-      } catch (error) {
-        return rejected(error, message, live);
-      }
-    }
     return text === "" ? null : (JSON.parse(text) as unknown);
   }
 
