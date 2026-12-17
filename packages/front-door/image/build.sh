@@ -7,9 +7,9 @@
 # which list every file and package in the image. If two builds ever differ,
 # compare their manifests first.
 set -euo pipefail
-cd "$(dirname "$0")"
 mkdir -p "$1"
 out=$(cd "$1" && pwd)
+cd "$(dirname "$0")"
 . ./inputs.env
 # The sources are mounted at the same path everywhere, because compilers write
 # paths into what they build.
