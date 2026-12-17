@@ -1,5 +1,6 @@
 /** One life of a person sandbox: wait, become one person's server, end. */
 import { connect, type Socket } from "node:net";
+import { controlScope } from "@opendatalabs/personal-server-ts-stream-sync";
 import { secp256k1 } from "@noble/curves/secp256k1";
 import { FIRST_EPOCH, MAX_EPOCH } from "../keys/identity/paths.js";
 import {
@@ -26,13 +27,12 @@ function validPosition(value: OwnerHandoff["positions"][number]): boolean {
     logHash,
     ...extra
   } = value;
+  if (typeof connector !== "string" || typeof namespace !== "string")
+    return false;
+  // The reader uses this same builder. A thrown invalid name refuses the handoff.
+  controlScope(connector, namespace);
   return (
     Object.keys(extra).length === 0 &&
-    typeof connector === "string" &&
-    /^[^~\r\n]{1,256}$/.test(connector) &&
-    typeof namespace === "string" &&
-    /^(?:[0-9a-f]{16})?$/.test(namespace) &&
-    Buffer.byteLength(`pdpp.${connector}~${namespace}`) <= 256 &&
     Number.isSafeInteger(controlVersion) &&
     controlVersion >= 0 &&
     Number.isSafeInteger(logPosition) &&

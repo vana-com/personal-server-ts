@@ -776,6 +776,7 @@ const position = {
 };
 it.each([
   { positions: [null] },
+  { positions: [{ ...position, connector: "bad.name" }] },
   { positions: [{ ...position, connector: "bad~name" }] },
   { positions: [{ ...position, namespace: "bad" }] },
   { positions: [{ ...position, controlVersion: -1 }] },
