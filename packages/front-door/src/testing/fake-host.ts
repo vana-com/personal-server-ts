@@ -1,0 +1,327 @@
+/**
+ * Launcher and keepers without sandboxes, attestation or encryption. Each
+ * started "sandbox" is a callback that gets its own PersonKeeper; the two
+ * connections of a session are Unix sockets, as with the real keeper.
+ */
+
+import { randomUUID } from "node:crypto";
+import { EventEmitter, on } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { createServer, type Socket } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { hexToBytes, toHex, type Hex } from "viem";
+import {
+  KeeperRefused,
+  type HostControl,
+  type HostEvent,
+  type FrontKeeper,
+  type KeeperStatus,
+  type MetricName,
+  type PersonKeeper,
+  type SessionEnd,
+  type Slot,
+} from "../contracts/index.js";
+import { sha256 } from "./encoding.js";
+import { createFakeKeyDeriver, type FakeKeyDeriver } from "./fake-keys.js";
+
+const FAKE_PCR0: Hex = `0x${"11".repeat(48)}`;
+
+export interface FakeHostOptions {
+  capacity?: number;
+  /**
+   * Runs one person sandbox: it waits for its assignment and answers `ready` or
+   * `refuse`. Left out, it answers `ready` and opens no socket.
+   */
+  person?: (keeper: PersonKeeper, slot: Slot) => void | Promise<void>;
+  tlsChain?: string;
+  kmsDecrypt?: HostControl["kmsDecrypt"];
+}
+
+export interface FakeHost extends HostControl {
+  /** Added to every start. */
+  startDelayMs: number;
+  /** Every metrics() call, in order. */
+  readonly reported: Partial<Record<MetricName, number>>[];
+  /** The sandbox dies by itself. */
+  kill(slotId: string): Promise<void>;
+  /** Its connections stay open and nothing moves any more. */
+  freeze(slotId: string): void;
+  drain(deadlineMs: number): void;
+  /** The front keeper's two session calls, which `createFakeFrontKeeper` uses. */
+  assign: FrontKeeper["assign"];
+  release: FrontKeeper["release"];
+}
+
+type Assignment = Awaited<ReturnType<PersonKeeper["assignment"]>>;
+
+interface Sandbox {
+  slot: Slot;
+  assigned: boolean;
+  assignment: Deferred<Assignment>;
+  /** The person's `ready`, or its refusal. */
+  ready: Deferred<void>;
+  links: Link[];
+  end(reason: SessionEnd): Promise<void>;
+}
+
+interface Deferred<T> {
+  promise: Promise<T>;
+  resolve(value: T): void;
+  reject(error: Error): void;
+}
+function deferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<T>((yes, no) => {
+    resolve = yes;
+    reject = no;
+  });
+  promise.catch(() => undefined);
+  return { promise, resolve, reject };
+}
+
+async function readyAtOnce(keeper: PersonKeeper) {
+  const { session } = await keeper.assignment();
+  await keeper.ready(session.sessionId);
+}
+
+export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
+  const capacity = options.capacity ?? 10;
+  const person = options.person ?? readyAtOnce;
+  const sandboxes = new Map<string, Sandbox>();
+  const sessions = new Map<string, Sandbox>();
+  const events = new EventEmitter().setMaxListeners(0);
+  let launches = 0;
+  const emit = (event: HostEvent) => events.emit("event", event);
+
+  async function remove(slotId: string) {
+    const sandbox = sandboxes.get(slotId);
+    if (!sandbox) return;
+    sandboxes.delete(slotId);
+    sandbox.slot.state = "dead";
+    await sandbox.end("peer-closed");
+    emit({ type: "dead", slotId });
+  }
+  function running(slotId: string): Sandbox {
+    const sandbox = sandboxes.get(slotId);
+    if (sandbox?.slot.state !== "ready") throw new KeeperRefused("failed");
+    return sandbox;
+  }
+
+  const host: FakeHost = {
+    startDelayMs: 0,
+    reported: [],
+    async start() {
+      if (sandboxes.size >= capacity) throw new Error("no free place");
+      const slot: Slot = {
+        slotId: randomUUID(),
+        address: `10.9.${(launches++ % capacity) + 1}.2`,
+        state: "starting",
+      };
+      const sandbox: Sandbox = {
+        slot,
+        assigned: false,
+        assignment: deferred(),
+        ready: deferred(),
+        links: [],
+        end: async () => undefined,
+      };
+      sandboxes.set(slot.slotId, sandbox);
+      if (host.startDelayMs > 0) await sleep(host.startDelayMs);
+      if (!sandboxes.has(slot.slotId)) throw new Error("sandbox is gone");
+      slot.state = "ready";
+      void person(
+        {
+          status: async () => fakeStatus("user"),
+          assignment: () => sandbox.assignment.promise,
+          ready: async () => sandbox.ready.resolve(),
+          refuse: async (_sessionId, reason) =>
+            sandbox.ready.reject(new KeeperRefused(reason)),
+        },
+        { ...slot },
+      );
+      emit({ type: "ready", slotId: slot.slotId });
+      return { ...slot };
+    },
+    stop: remove,
+    kill: remove,
+    async list() {
+      return {
+        capacity,
+        slots: [...sandboxes.values()].map(({ slot }) => ({ ...slot })),
+      };
+    },
+    events(signal) {
+      // Subscribed here, not at the first read, so no event is missed.
+      const source = on(events, "event", { signal });
+      return (async function* () {
+        try {
+          for await (const [event] of source) yield event as HostEvent;
+        } catch (error) {
+          if (!signal.aborted) throw error;
+        }
+      })();
+    },
+    kmsDecrypt:
+      options.kmsDecrypt ??
+      (() => Promise.reject(new Error("fake host has no KMS"))),
+    tlsChain: async () => options.tlsChain ?? "",
+    async metrics(values) {
+      host.reported.push({ ...values });
+    },
+    freeze(slotId) {
+      for (const link of running(slotId).links) link.freeze();
+    },
+    drain: (deadlineMs) => void emit({ type: "drain", deadlineMs }),
+    async assign({ slot, secret }) {
+      const sandbox = running(slot.slotId);
+      if (sandbox.assigned) throw new KeeperRefused("already-assigned");
+      sandbox.assigned = true;
+      const sessionId = randomUUID();
+      const closed = deferred<{ reason: SessionEnd }>();
+      let dir: string | undefined;
+      const dispose = async () => {
+        for (const link of sandbox.links) link.destroy();
+        if (dir) await rm(dir, { recursive: true, force: true });
+      };
+      // Set before the first await, so a kill while the sockets open counts.
+      let ended: Promise<void> | undefined;
+      sandbox.end = (reason) => {
+        sessions.delete(sessionId);
+        sandbox.ready.reject(new KeeperRefused("failed"));
+        closed.resolve({ reason });
+        return (ended ??= dispose());
+      };
+      sessions.set(sessionId, sandbox);
+      const end = (reason: SessionEnd) => void sandbox.end(reason);
+      try {
+        dir = await mkdtemp(join(tmpdir(), "fd-"));
+        const requests = await openLink(join(dir, "requests"), end);
+        sandbox.links.push(requests);
+        const callbacks = await openLink(join(dir, "callbacks"), end);
+        sandbox.links.push(callbacks);
+        const session = { sessionId, closed: closed.promise };
+        sandbox.assignment.resolve({
+          session: {
+            ...session,
+            requestsSocket: requests.person,
+            callbacksSocket: callbacks.person,
+          },
+          secret: structuredClone(secret),
+        });
+        await sandbox.ready.promise;
+        return {
+          ...session,
+          requestsSocket: requests.front,
+          callbacksSocket: callbacks.front,
+        };
+      } catch (error) {
+        await sandbox.end("peer-closed");
+        // `end` may have run before the sockets were open.
+        await dispose();
+        throw error;
+      }
+    },
+    async release(sessionId) {
+      await sessions.get(sessionId)?.end("released");
+    },
+  };
+  return host;
+}
+
+export interface FakeFrontKeeperOptions {
+  host: FakeHost;
+  keys?: FakeKeyDeriver;
+}
+
+/** A front door's keeper whose `assign` reaches the sandboxes of `host`. */
+export function createFakeFrontKeeper(
+  options: FakeFrontKeeperOptions,
+): FrontKeeper {
+  const keys = options.keys ?? createFakeKeyDeriver();
+  return {
+    status: async () => fakeStatus("front"),
+    deriveKey: (path) => keys.deriveKey(path),
+    info: async () => ({
+      appId: keys.appId,
+      composeHash: toHex(sha256(hexToBytes(FAKE_PCR0))),
+      attestationDocument: "0x00",
+    }),
+    assign: (i) => options.host.assign(i),
+    release: (sessionId) => options.host.release(sessionId),
+  };
+}
+
+function fakeStatus(role: KeeperStatus["role"]): KeeperStatus {
+  return {
+    role,
+    pcr0: FAKE_PCR0,
+    seed: role === "front" ? "ready" : "waiting",
+    clockDriftMs: 0,
+  };
+}
+
+interface Link {
+  /** Socket paths for the two ends. */
+  front: string;
+  person: string;
+  freeze(): void;
+  destroy(): void;
+}
+
+/** Joins the first connection to `<path>-f` with the first to `<path>-p`. */
+async function openLink(
+  path: string,
+  end: (reason: SessionEnd) => void,
+): Promise<Link> {
+  const front = await openEnd(`${path}-f`, () => end("released"));
+  const person = await openEnd(`${path}-p`, () => end("peer-closed"));
+  let frozen = false;
+  void Promise.all([front.socket, person.socket]).then(([f, p]) => {
+    if (frozen) return;
+    f.pipe(p);
+    p.pipe(f);
+  });
+  return {
+    front: front.path,
+    person: person.path,
+    freeze() {
+      frozen = true;
+      for (const { current } of [front, person]) current()?.unpipe().pause();
+    },
+    destroy() {
+      front.close();
+      person.close();
+    },
+  };
+}
+
+async function openEnd(path: string, onClose: () => void) {
+  let socket: Socket | undefined;
+  let connected!: (socket: Socket) => void;
+  const first = new Promise<Socket>((resolve) => {
+    connected = resolve;
+  });
+  const server = createServer((incoming) => {
+    incoming.on("error", () => undefined);
+    // Each end is dialled once, as with the real channel.
+    if (socket) return void incoming.destroy();
+    socket = incoming;
+    incoming.on("close", onClose);
+    connected(incoming);
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject).listen(path, resolve);
+  });
+  return {
+    path,
+    socket: first,
+    current: () => socket,
+    close() {
+      server.close();
+      socket?.destroy();
+    },
+  };
+}

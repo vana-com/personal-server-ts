@@ -1,0 +1,53 @@
+/**
+ * Front door -> launcher. Plain HTTP/1.1 on the host's end of the front door's
+ * network link. Untrusted in both directions: no message names a person.
+ */
+
+import type { RefusalReason } from "./keeper.js";
+
+export interface HostControl {
+  /** Start one person sandbox. Resolves when its port 7000 accepts. */
+  start(): Promise<Slot>; // POST /v1/sandboxes
+  /** Kill and wait until it is gone. Safe to repeat. */
+  stop(slotId: string): Promise<void>; // DELETE /v1/sandboxes/:slotId
+  list(): Promise<{ capacity: number; slots: Slot[] }>; // GET /v1/sandboxes
+  /** Newline-delimited JSON, one event per line; reconnect then call list(). */
+  events(signal: AbortSignal): AsyncIterable<HostEvent>; // GET /v1/events
+  /** Relay to KMS with the host's role. The host adds the stored blob. */
+  kmsDecrypt(r: KmsRelayRequest): Promise<{ ciphertextForRecipient: string }>; // POST /v1/kms/decrypt
+  /** Public certificate chain, PEM. The front door checks it before use. */
+  tlsChain(): Promise<string>; // GET /v1/tls-chain
+  /** Numbers only; a name left out did not change. */
+  metrics(m: Partial<Record<MetricName, number>>): Promise<void>; // POST /v1/metrics
+}
+
+export interface Slot {
+  /** Random per launch, never reused. */
+  slotId: string;
+  /** 10.9.<i>.2 */
+  address: string;
+  state: "starting" | "ready" | "dead";
+}
+
+export type HostEvent =
+  | { type: "ready" | "dead"; slotId: string }
+  /** The host is leaving. A lie only causes an outage. */
+  | { type: "drain"; deadlineMs: number };
+
+export interface KmsRelayRequest {
+  blob: "seed";
+  /** Base64; holds a one-use RSA-2048 key. */
+  attestationDocument: string;
+}
+
+/** Counts since the last report, unless the name says otherwise. */
+export type MetricName =
+  | "requests"
+  | "busy_answers"
+  | "sandbox_deaths"
+  | "activity_write_failures"
+  | "places_used_now"
+  | "places_total_now"
+  | "queued_now"
+  | "clock_drift_ms_now"
+  | `refusals:${RefusalReason}`;

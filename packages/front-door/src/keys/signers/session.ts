@@ -16,7 +16,10 @@ export interface ReadSession {
   readonly owner: Address;
   readonly chainId: number;
   readonly epoch: number;
-  /** Asked again after signing: a session that ended gets no signature. */
+  /**
+   * Whether the session and the request the call is for are still live. Asked
+   * after signing: an ended one gets no signature.
+   */
   isLive(): boolean;
 }
 

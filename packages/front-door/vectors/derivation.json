@@ -1,0 +1,134 @@
+{
+  "version": 1,
+  "seed": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "appId": "fd00000000000000000000000000000000000001",
+  "seedCommitment": {
+    "info": "0000000a76616e612d66642f763100000006636f6d6d6974",
+    "value": "3ff78994eeccca2c155f2375bf6bf15e0aa09a453d2e30f487fc951f31d91ead"
+  },
+  "appRoot": {
+    "info": "0000000a76616e612d66642f7631000000086170702d726f6f74",
+    "key": "57fa5382b3f75e3ce784eb72ba728571290acb0ed8ceaa0639cfd7f227d5c72d",
+    "publicKey": "03175f7ccb194689a898b3380b842e0398f0c62ccc57cc89d6b39cdeaeb1838f2c"
+  },
+  "kmsRoot": {
+    "info": "0000000a76616e612d66642f7631000000086b6d732d726f6f74",
+    "key": "65a6bd35e2e469becb6a9e1a9aca36d7acccd52aa7b9db7e45f01bdb629211ad",
+    "publicKey": "03abb05910e724bd717535d09149254ebb8b2a44b4059cf451fb9aecde83b0e63d"
+  },
+  "composeHash": {
+    "pcr0": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+    "value": "8297f2c0e3fd9ace90b65605eb90cbaf619220105efa562c9daf309556c34181"
+  },
+  "keys": [
+    {
+      "path": "users/0xabababababababababababababababababababababababababababababababab/wallet/ethereum/secp256k1/v1",
+      "purpose": "vana.ps-enclave.wallet.v1",
+      "info": "0000000a76616e612d66642f7631000000036b65790000006575736572732f3078616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261622f77616c6c65742f657468657265756d2f736563703235366b312f7631",
+      "key": "1d61297a7b6ab056100d7b85ce6c9f440da4a9f8132342121c541f12e8444ad6",
+      "publicKey": "03b29cd2012fe494c8e683db40eec5543219babca1cb0bbd644bb7cc614149fd4e",
+      "signatureChain": [
+        "a6b162afa74ffbf2e3e20d7889d867d088a4d7c6c281b59555a3b92c0e99dc607d25543cede544015e3540b2d5196328ecb1e143537a6980e7fba83544c5c83300",
+        "f99ffca9e1cf2b9c21345fa18b181eb635e08b102a80446faa0eec8e8b4a748540e0d254300d22de1047b3c6dfdbdac7c957b3948bc4af9e221aad22f7ff4e5a01"
+      ]
+    },
+    {
+      "path": "users/0xabababababababababababababababababababababababababababababababab/wallet/ethereum/secp256k1/v2",
+      "purpose": "vana.ps-enclave.wallet.v1",
+      "info": "0000000a76616e612d66642f7631000000036b65790000006575736572732f3078616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261622f77616c6c65742f657468657265756d2f736563703235366b312f7632",
+      "key": "b4be932fd8cfc891bf32b1c2bd5f0033ca25601ddf90e7de019bf68c30325aee",
+      "publicKey": "0218fce734d79f3560021fc2e291e804a8ed50097854270ac8a2ffdc60ef2435be",
+      "signatureChain": [
+        "78f80c122d8a1f5e7b3b25ec9bb314f8867d28a701350c00583cc444d98a95222a7b82b8d3dc58e6de57095e198c5bf4c4ac0b684b9746c856dc6c8c2e10a17800",
+        "f99ffca9e1cf2b9c21345fa18b181eb635e08b102a80446faa0eec8e8b4a748540e0d254300d22de1047b3c6dfdbdac7c957b3948bc4af9e221aad22f7ff4e5a01"
+      ]
+    },
+    {
+      "path": "users/0xabababababababababababababababababababababababababababababababab/secrets/master-signature/v1",
+      "purpose": "vana.ps-enclave.sealing.v1",
+      "info": "0000000a76616e612d66642f7631000000036b65790000006475736572732f3078616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261622f736563726574732f6d61737465722d7369676e61747572652f7631",
+      "key": "715d606b76da5a7faaf8f53157fc5fa80f922498ca77ab3dea51cc0593d60cb9",
+      "publicKey": "0309dfb4b007ca6cd9f330a30954edb8cd96e0ce7120592f367c33d1caf4d67b12",
+      "signatureChain": [
+        "9f268d5bad19eea0ab1e1c1c827693ea4301f2244627bd02d946fc3ff0a0f138327720bf3acb25141a8867d5cb7a1abcd0c8d50eaac63c599113154d0960f03100",
+        "f99ffca9e1cf2b9c21345fa18b181eb635e08b102a80446faa0eec8e8b4a748540e0d254300d22de1047b3c6dfdbdac7c957b3948bc4af9e221aad22f7ff4e5a01"
+      ]
+    },
+    {
+      "path": "users/0xabababababababababababababababababababababababababababababababab/secrets/drk/v1",
+      "purpose": "vana.ps-enclave.sealing.v1",
+      "info": "0000000a76616e612d66642f7631000000036b65790000005775736572732f3078616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261622f736563726574732f64726b2f7631",
+      "key": "8b916a08232e6f9bb264d26752c2e46cfffaa7b5b7ad39bab1b16ac11554a11a",
+      "publicKey": "03f0e87ec1d2bf7ad9b030ac81d6685d306fc9226c36c9c86f9c5e47197a7bf00f",
+      "signatureChain": [
+        "e29eb4cad0eb9c63dd181d6c5a5d739295c0658f130b91535c8686b155c99de040c004c7844116381921cfbc234c47f73e1e4536e8a26b2a7b204119d353835b01",
+        "f99ffca9e1cf2b9c21345fa18b181eb635e08b102a80446faa0eec8e8b4a748540e0d254300d22de1047b3c6dfdbdac7c957b3948bc4af9e221aad22f7ff4e5a01"
+      ]
+    },
+    {
+      "path": "mcp/ingress/state/v1",
+      "purpose": "vana.mcp.ingress.state.v1",
+      "info": "0000000a76616e612d66642f7631000000036b6579000000146d63702f696e67726573732f73746174652f7631",
+      "key": "5382837e822f030711ce571f3b4c79d30fd77388ac93fa08f0bbeacb6fcdfc47",
+      "publicKey": "03e7c3dddee6544fd7b7801fe8cb401b520a73622ab23b7ba1d640b0da34923df1",
+      "signatureChain": [
+        "470075de4ac222559cb8501eccdda531df0eb21ca18e9086d432f59065299597772b727cb1f8d1eefc5a8b3cc5ecd593f3c455c23d1ddf9212f82e49c8117bcf01",
+        "f99ffca9e1cf2b9c21345fa18b181eb635e08b102a80446faa0eec8e8b4a748540e0d254300d22de1047b3c6dfdbdac7c957b3948bc4af9e221aad22f7ff4e5a01"
+      ]
+    },
+    {
+      "path": "front/state-lookup/v1",
+      "purpose": "vana.front-door.state-lookup.v1",
+      "info": "0000000a76616e612d66642f7631000000036b65790000001566726f6e742f73746174652d6c6f6f6b75702f7631",
+      "key": "ce1d5b499c26a0c57f913b930356bd4d85871b250ca61c1ca0ed00fc094fb38c",
+      "publicKey": "03467f8f9119b4569b8d4c96e28e5ece52f47cd7496409ea8972a300d37fe29b6f",
+      "signatureChain": [
+        "682181b4cbf9bedead2812193b77e65fd090100d5829d544143038b24d7486cc53163f2fcd83400cb265b854e755a15213022e4802cd582360d755c50eea3ef700",
+        "f99ffca9e1cf2b9c21345fa18b181eb635e08b102a80446faa0eec8e8b4a748540e0d254300d22de1047b3c6dfdbdac7c957b3948bc4af9e221aad22f7ff4e5a01"
+      ]
+    },
+    {
+      "path": "front/tokens/v1",
+      "purpose": "vana.front-door.tokens.v1",
+      "info": "0000000a76616e612d66642f7631000000036b65790000000f66726f6e742f746f6b656e732f7631",
+      "key": "2ecb2c836283e649a464426895858a97ab311226591cc968640d4d4180f2b727",
+      "publicKey": "02bf670360a75b726040c1d153b8378ac3e0ae9f49347fd7332fb00453c55c5ea8",
+      "signatureChain": [
+        "ea4ccecf04dc3a27cd7864158b49ddc5c5c287b49dea79a130cb7cbbc1c12b1074a2335164f4c84a2c112f90b958c04b40c82b61d3a356d63c5d3a951343ed8400",
+        "f99ffca9e1cf2b9c21345fa18b181eb635e08b102a80446faa0eec8e8b4a748540e0d254300d22de1047b3c6dfdbdac7c957b3948bc4af9e221aad22f7ff4e5a01"
+      ]
+    },
+    {
+      "path": "front/tls/front.example/v1",
+      "purpose": "vana.front-door.tls.v1",
+      "info": "0000000a76616e612d66642f7631000000036b65790000001a66726f6e742f746c732f66726f6e742e6578616d706c652f7631",
+      "key": "16b10986cf2bb5cf949932614feb3b7a21d08a713af09854c4e96619b51b85ab",
+      "publicKey": "03af6dbdab7f3e7ca712e7a59feb6056dd5bcb283e0e505477693b300afd6c3b4d",
+      "signatureChain": [
+        "0cbc2150f5501a909fcf7d0306444f8099b20431370ae3819339a326b4d50f7031cc35f3810a5bb7028e80d0f7a6503c2a5bb1385022f8c10f1db10ce34b0acd01",
+        "f99ffca9e1cf2b9c21345fa18b181eb635e08b102a80446faa0eec8e8b4a748540e0d254300d22de1047b3c6dfdbdac7c957b3948bc4af9e221aad22f7ff4e5a01"
+      ]
+    }
+  ],
+  "refusedPaths": [
+    "",
+    "commit",
+    "app-root",
+    "kms-root",
+    "seed",
+    "/front/tokens/v1",
+    "front/tokens/v1/",
+    "front/tokens/v2",
+    "front/tokens/v1\n",
+    "front/tls//v1",
+    "front/tls/a/b/v1",
+    "front/tls/Front.Example/v1",
+    "users/0xabababababababababababababababababababababababababababababababab/wallet/ethereum/secp256k1/v0",
+    "users/0xabababababababababababababababababababababababababababababababab/wallet/ethereum/secp256k1/v01",
+    "users/0xabababababababababababababababababababababababababababababababab/wallet/ethereum/secp256k1/v1000000000",
+    "users/0xABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABAB/secrets/drk/v1",
+    "users/abababababababababababababababababababababababababababababababab/secrets/drk/v1",
+    "users/0xababababababababababababababababababababababababababababababab/secrets/drk/v1",
+    "users/0xabababababababababababababababababababababababababababababababab/secrets/other/v1"
+  ]
+}

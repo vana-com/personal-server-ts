@@ -2,8 +2,8 @@
 
 ## Repo shape
 
-- npm workspaces monorepo; use npm, not pnpm/yarn. Root build is `tsc --build` over `packages/core`, `packages/server`, `packages/cli`, `packages/enclave`, and `scripts` via TS project references.
-- Package boundaries matter: `core` owns protocol/auth/grants/storage/keys/gateway/sync; `server` owns the Hono HTTP app and runtime bootstrap; `cli` is only a facade re-exporting core config and server bootstrap; `enclave` owns the dstack port, deterministic identity, sealing, the node agent HTTP, and MCP dispatch to owner sandboxes. It may import `core` and `server`; neither may import `enclave`. `packages/core/src/legacy-projection` is the internal, pure PDPP→legacy scope projection (not a published package); it must stay browser-safe, so ESLint rejects `node:` imports there.
+- npm workspaces monorepo; use npm, not pnpm/yarn. Root build is `tsc --build` over `packages/core`, `packages/server`, `packages/cli`, `packages/front-door`, `packages/enclave`, and `scripts` via TS project references.
+- Package boundaries matter: `core` owns protocol/auth/grants/storage/keys/gateway/sync; `server` owns the Hono HTTP app and runtime bootstrap; `cli` is only a facade re-exporting core config and server bootstrap; `enclave` owns the dstack port, deterministic identity, sealing, the node agent HTTP, and MCP dispatch to owner sandboxes. It may import `core` and `server`; neither may import `enclave`. `front-door` (not published) owns the contracts, keys, sealing and test fakes of the hosted front door; `enclave` re-exports its moved files from there, and ESLint rejects any import of `enclave` in it. `packages/core/src/legacy-projection` is the internal, pure PDPP→legacy scope projection (not a published package); it must stay browser-safe, so ESLint rejects `node:` imports there.
 - Public API is controlled by package `exports`; update `packages/*/package.json` when moving exported files or subpaths.
 
 ## Commands that are easy to guess wrong

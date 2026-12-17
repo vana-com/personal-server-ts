@@ -6,7 +6,7 @@
 export interface KeyDeriver {
   /**
    * `path` alone picks the 32-byte key. `purpose` only labels it in
-   * `signatureChain[0]`:
+   * `signatureChain[0]`; the keeper takes none and uses its own for the path.
    *
    *   signatureChain[0]: app root key over keccak256(purpose || ":" || hex(pubkey))
    *   signatureChain[1]: KMS root key over
