@@ -1,6 +1,6 @@
 /** The read-only server of one person, for the front door that holds its key. */
 import {
-  createHostedMcpExecutor,
+  createPersonMcpExecutor,
   createPersonAccess,
   createServerHostedStreamReads,
   hostedReadLimits,
@@ -301,7 +301,7 @@ export function createPersonServer(options: {
     gatewayConfig: gateway,
     serverOrigin: ORIGIN,
   });
-  const execute = createHostedMcpExecutor({
+  const execute = createPersonMcpExecutor({
     profile: READ_ONLY_MCP_PROFILE,
     logger,
     serverOrigin: ORIGIN,

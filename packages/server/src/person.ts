@@ -13,7 +13,7 @@ export {
 } from "./hosted-stream-reads.js";
 export { McpGrantRejectedError } from "./mcp/grants.js";
 export {
-  createPersonMcpExecutor as createHostedMcpExecutor,
+  createPersonMcpExecutor,
   type LoadScopes,
 } from "./mcp/hosted-execute.js";
 export { createPersonAccess } from "./mcp/person-access.js";
