@@ -625,3 +625,15 @@ it("opens on its own in memory", async () => {
   expect(await restarted.resolve(pair.accessToken)).toBeNull();
   await refused(restarted.refresh(renewal(pair)));
 });
+
+it("leaves room for revocation when a widening would fill the item", async () => {
+  const { connectionId } = await signedIn(door);
+  const grants = [
+    ...GRANTS,
+    { grantId: "0xff", scopes: Array(25000).fill("github.profile") },
+  ];
+  await expect(door.widen({ connectionId, grants })).rejects.toThrow(
+    "too large",
+  );
+  expect((await door.revoke(connectionId)).status).toBe("revoked");
+});

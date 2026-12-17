@@ -13,9 +13,9 @@ const NAMESPACE = /^([0-9a-f]{16})?$/;
 const HASH = /^0x[0-9a-f]{64}$/;
 
 export interface Positions {
-  of(key: string): HostedSourcePosition[];
+  of(key: string): HostedSourcePosition[] | Promise<HostedSourcePosition[]>;
   /** Keeps the furthest one. */
-  save(key: string, position: HostedSourcePosition): void;
+  save(key: string, position: HostedSourcePosition): void | Promise<void>;
 }
 
 export function createPositions(): Positions {
@@ -39,7 +39,7 @@ export function createPositions(): Positions {
 }
 
 /** The same order the reader has: the control version, then the log. */
-function isFurther(
+export function isFurther(
   next: HostedSourcePosition,
   known: HostedSourcePosition,
 ): boolean {

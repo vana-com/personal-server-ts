@@ -32,7 +32,7 @@ export interface CallbacksOptions {
   gatewayUrl: string;
   /** Whose sandbox this is. Fixed when it was assigned. */
   person: Omit<ReadSession, "isLive">;
-  savePosition(position: HostedSourcePosition): void;
+  savePosition(position: HostedSourcePosition): void | Promise<void>;
   report: Report;
 }
 
@@ -98,7 +98,7 @@ export function createCallbacks(options: CallbacksOptions): Callbacks {
           (sources !== "all" && !sources.has(position.connector))
         )
           return { status: 403 };
-        options.savePosition(position);
+        await options.savePosition(position);
         return { status: 204 };
       }
       default:

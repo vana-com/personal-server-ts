@@ -12,7 +12,6 @@ import {
   type McpOwnerBinding,
 } from "@opendatalabs/personal-server-ts-server/mcp/tee";
 import type { HostedSignIn } from "../state/index.js";
-import { createSignInTokens } from "../state/sign-in-tokens.js";
 import { untilAborted, type Clock } from "./clock.js";
 import type { CheckedRequest } from "./dispatch.js";
 import { GatewayUnavailable, type Gateway } from "./gateway.js";
@@ -47,6 +46,7 @@ export interface Read {
   checked?: CheckedRequest;
   scopeAccess?: RequestMcpScopeAccessOutput;
   streaming?: boolean;
+  refund?: () => Promise<void>;
   done(): void;
 }
 
@@ -55,16 +55,14 @@ export interface Read {
 export function createReads(options: {
   settings: FrontSettings;
   signIn: HostedSignIn;
-  tokenKey: Uint8Array;
   gateway: Gateway;
   identities: Identities;
   clock: Clock;
 }) {
-  const { settings, signIn, tokenKey, gateway, identities, clock } = options;
-  const { origin, gatewayConfig, minimumEra } = settings;
+  const { settings, signIn, gateway, identities, clock } = options;
+  const { origin, gatewayConfig } = settings;
   const context = new AsyncLocalStorage<Read>();
   const active = new Set<Read>();
-  const tokens = createSignInTokens(tokenKey);
 
   async function revoke(id: string, revision?: number) {
     const result = await signIn.revoke(id, revision);
@@ -251,22 +249,18 @@ export function createReads(options: {
       read.schedule();
       try {
         const response = await untilAborted(context.run(read, serve), signal);
+        if (response.status >= 500) await read.refund?.();
         if (response.status === 401) {
-          // Only an authentic token from this memory table's era may name a
-          // revoked connection. Malformed and expired tokens keep the normal 401.
           const header = request.headers.get("authorization");
-          const token = header?.startsWith("Bearer ")
-            ? tokens.readToken("access", header.slice(7).trim(), minimumEra)
-            : null;
           if (
-            token &&
-            (await signIn.getConnection(token.connectionId))?.connection
-              .status === "revoked"
+            header?.startsWith("Bearer ") &&
+            (await signIn.wasRevoked(header.slice(7).trim()))
           )
             return reconnect(origin);
         }
         return response;
       } catch (error) {
+        await read.refund?.();
         if (error instanceof Revoked) return reconnect(origin);
         throw error;
       } finally {

@@ -12,9 +12,24 @@ import {
   READ_ONLY_MCP_PROFILE,
 } from "@opendatalabs/personal-server-ts-core/mcp";
 import { createTeeMcpIngress } from "@opendatalabs/personal-server-ts-server/mcp/tee";
-import type { FrontKeeper, HostControl } from "../contracts/index.js";
+import type {
+  ActivityResult,
+  FrontKeeper,
+  HostControl,
+} from "../contracts/index.js";
 import type { KeyDeriver } from "../keys/index.js";
-import { deriveSignInKeys, openMemorySignIn } from "../state/index.js";
+import { openDynamo } from "../state/dynamo.js";
+import { createDailyLimit } from "../state/limits.js";
+import { createActivity } from "../state/activity.js";
+import { createStoredPositions } from "../state/positions.js";
+import { failure } from "./mcp-answers.js";
+import { createSharedLimiter } from "./shared-limits.js";
+import {
+  deriveSignInKeys,
+  openMemorySignIn,
+  createHostedSignIn,
+  createRecordCodec,
+} from "../state/index.js";
 import { createAgentRoutes, AGENT_PREFIX } from "./agent-routes.js";
 import { bounded, systemClock, type Clock } from "./clock.js";
 import { createEnvelopes } from "./envelope.js";
@@ -37,6 +52,7 @@ export interface FrontSettings {
   storageUrl: string;
   tokenSha256: string;
   minimumEra: number;
+  dynamo?: { region: string; tableName: string };
   spare: number;
 }
 
@@ -47,6 +63,7 @@ export interface FrontPorts {
   requestFetch?: typeof fetch;
   report?: Report;
   positions?: Positions;
+  openDynamo?: typeof openDynamo;
   /** Transfer the startup subscription to the pool. */
   beforePoolOpen?(): void;
   /** Stop accepting HTTPS connections and let pending writes flush. */
@@ -137,8 +154,32 @@ export async function createFrontDoor(
   const keys: KeyDeriver = keeper;
   const gateway = createGateway(gatewayUrl, ports.requestFetch);
   const signInKeys = await deriveSignInKeys(keeper);
-  const signIn = await openMemorySignIn({ keys: signInKeys, minimumEra });
-  await signIn.assertServable();
+  const shared =
+    settings.dynamo === undefined
+      ? undefined
+      : (ports.openDynamo ?? openDynamo)(
+          settings.dynamo.region,
+          settings.dynamo.tableName,
+        );
+  const tableName = settings.dynamo?.tableName ?? "memory";
+  const signIn = shared
+    ? createHostedSignIn({
+        keys: signInKeys,
+        minimumEra,
+        table: shared.table,
+        tableName,
+      })
+    : await openMemorySignIn({ keys: signInKeys, minimumEra });
+  try {
+    await signIn.assertServable();
+  } catch (error) {
+    shared?.close();
+    throw error;
+  }
+  const codec = createRecordCodec({ key: signInKeys.state, table: tableName });
+  const stores = shared && ([shared.table, codec, signInKeys.lookup] as const);
+  const activity = stores && createActivity(...stores);
+  const daily = stores && createDailyLimit(...stores);
   const envelopes = createEnvelopes({
     signal,
     keys,
@@ -149,7 +190,11 @@ export async function createFrontDoor(
   });
   const pool = personPool(
     settings,
-    { ...ports, keeper },
+    {
+      ...ports,
+      keeper,
+      positions: stores ? createStoredPositions(...stores) : ports.positions,
+    },
     envelopes,
     clock,
     report,
@@ -179,7 +224,6 @@ export async function createFrontDoor(
   const reads = createReads({
     settings,
     signIn,
-    tokenKey: signInKeys.tokens,
     gateway,
     identities,
     clock,
@@ -189,6 +233,25 @@ export async function createFrontDoor(
     approvalUrl,
     allowedRedirectUris,
     profile: READ_ONLY_MCP_PROFILE,
+    ownerActivity: activity?.list,
+    async admitCall(binding, message) {
+      if (!daily) return;
+      const read = reads.current()!;
+      const refund = await daily(binding.owner);
+      if (!refund)
+        return failure(
+          message,
+          "Daily limit reached. Try again tomorrow (UTC).",
+        );
+      read.refund = async () => {
+        read.refund = undefined;
+        await refund().catch(() => report("refund-failed"));
+      };
+      if (read.signal.aborted) {
+        await read.refund();
+        return unavailable();
+      }
+    },
     gateway: gateway.client,
     transactions: {
       ...signIn,
@@ -234,11 +297,22 @@ export async function createFrontDoor(
     async dispatch(request, connection, binding) {
       const read = reads.current()!;
       const message = await request.json();
+      const record = async (result: ActivityResult) => {
+        await activity
+          ?.record(binding.owner, connection, result)
+          .catch(() => report("activity-failed"));
+      };
       const outcome = read.scopeAccess;
       if (outcome) {
         const result = await answerScopeAccess(message.params.arguments, {
           connection,
           requestScopeAccess: async () => outcome,
+        });
+        await record({
+          tool: "request_scope_access",
+          sources: [],
+          outcome: "ok",
+          count: null,
         });
         return Response.json({ jsonrpc: "2.0", id: message.id, result });
       }
@@ -248,6 +322,7 @@ export async function createFrontDoor(
           // Identity verification may have finished before a slow grant lookup.
           if (!identities.isCurrent(read.checked!.person)) return unavailable();
           return await dispatch({
+            record,
             pool,
             clock,
             report,
@@ -264,15 +339,26 @@ export async function createFrontDoor(
             report("mcp-retry");
             continue;
           }
+          await read.refund?.();
           return placementFailure(message, error, report) ?? unavailable();
         }
       }
     },
   });
+  const limiter = (route: keyof typeof LIMITS) =>
+    shared
+      ? createSharedLimiter(
+          route,
+          LIMITS[route],
+          shared.buckets,
+          codec,
+          signInKeys.lookup,
+        )
+      : createLimiter(LIMITS[route], clock);
   const limits = new Map([
-    ["/mcp/oauth/register", createLimiter(LIMITS.register, clock)],
-    ["/mcp/oauth/authorize", createLimiter(LIMITS.authorize, clock)],
-    ["/v1/mcp/readiness", createLimiter(LIMITS.readiness, clock)],
+    ["/mcp/oauth/register", limiter("register")],
+    ["/mcp/oauth/authorize", limiter("authorize")],
+    ["/v1/mcp/readiness", limiter("readiness")],
   ]);
   async function handle(request: Request, address?: string) {
     const url = new URL(request.url);
@@ -287,7 +373,7 @@ export async function createFrontDoor(
     await signIn.assertServable();
     if (path === "/healthz") return Response.json({ ok: true });
     if (request.method !== "OPTIONS") {
-      const wait = limits.get(path)?.take(address);
+      const wait = await limits.get(path)?.take(address);
       if (wait) {
         report("limit-reached", { status: 429 });
         return Response.json(
@@ -333,6 +419,7 @@ export async function createFrontDoor(
     );
     cancel?.();
     closing.abort();
+    shared?.close();
     report(clean ? "drained" : "host-unreachable");
     finish(clean);
   }

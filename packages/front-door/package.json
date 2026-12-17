@@ -39,6 +39,7 @@
     "build": "tsc --build && npm run copy-ui -w @opendatalabs/personal-server-ts-server && node dist/scripts/bundle-person.js"
   },
   "dependencies": {
+    "@aws-sdk/client-dynamodb": "^3.1193.0",
     "@hono/node-server": "^1.19.17",
     "@noble/curves": "^1.9.1",
     "@opendatalabs/personal-server-ts-core": "*",

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { createHostedReadAccess } from "@opendatalabs/personal-server-ts-core/hosted-read-access";
 import type { McpConnectionRecord } from "@opendatalabs/personal-server-ts-core/mcp";
 import type { SealedEnvelope } from "../keys/index.js";
-import { KeeperRefused } from "../contracts/index.js";
+import { KeeperRefused, type ActivityResult } from "../contracts/index.js";
 import { createCallbacks, type Callbacks } from "./callbacks.js";
 import type { Envelopes } from "./envelope.js";
 import type { Clock } from "./clock.js";
@@ -50,7 +50,7 @@ export function personPool(
     async assign(person, slot, sealed, signal) {
       const secret = await envelopes.handoff(
         person,
-        positions.of(keyOf(person)),
+        await positions.of(keyOf(person)),
         sealed,
       );
       signal.throwIfAborted();
@@ -100,6 +100,7 @@ export async function dispatch(options: {
   read: Read;
   connection: McpConnectionRecord;
   message: unknown;
+  record(result: ActivityResult): Promise<void>;
 }): Promise<Response> {
   const { pool, clock, report, connection, message, read } = options;
   const { signal, deadline } = read;
@@ -138,6 +139,10 @@ export async function dispatch(options: {
       },
     });
     active.throwIfAborted();
+    if (answer.status >= 500 || answer.activity?.outcome === "failed")
+      await read.refund?.();
+    if (answer.activity) await options.record(answer.activity);
+    active.throwIfAborted();
     report("mcp-answer", { requestId, status: answer.status });
     if (!answer.body) {
       release();
@@ -174,6 +179,7 @@ export async function dispatch(options: {
             } else c.enqueue(chunk.value);
           } catch (error) {
             done();
+            await read.refund?.();
             report("mcp-failed", { requestId });
             c.error(error);
           }

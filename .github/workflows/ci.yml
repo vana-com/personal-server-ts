@@ -78,3 +78,24 @@ jobs:
         run: npm run build
       - name: Run Windows boot, storage, and durability tests
         run: npx vitest run packages/server/src/bootstrap-windows-native.test.ts packages/server/src/bootstrap-win32.test.ts packages/server/src/storage/index-manager.test.ts packages/server/src/pdpp-legacy-cas-journey.test.ts packages/server/src/stream-sync/fs-files.win32.test.ts
+
+  dynamodb:
+    name: DynamoDB Local
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+      - name: Start ephemeral DynamoDB Local
+        run: |
+          docker run -d --rm -p 127.0.0.1:8000:8000 amazon/dynamodb-local:2.6.0 -jar DynamoDBLocal.jar -inMemory -sharedDb
+          curl --retry 15 --retry-connrefused --retry-delay 1 -sS -o /dev/null http://127.0.0.1:8000/
+      - run: npm ci
+      - run: npm run build -w packages/front-door
+      - name: Run the shared contracts, alternating requests and 1,000-round races
+        env:
+          DYNAMODB_LOCAL_TEST: "1"
+        run: npx vitest run packages/front-door/src/state/dynamo-local.test.ts --maxWorkers=1

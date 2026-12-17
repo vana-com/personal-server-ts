@@ -1,0 +1,168 @@
+import { createDailyLimit } from "./limits.js";
+import { createStoredPositions } from "./positions.js";
+import { createActivity } from "./activity.js";
+import { ownerPk } from "./lookup.js";
+import { describe, expect, it } from "vitest";
+import { UnreadableRecordError } from "./record-codec.js";
+import {
+  CODEC,
+  KEYS,
+  OWNER,
+  openFrontDoor,
+  setEra,
+  signedIn,
+  startSignIn,
+  approvedSignIn,
+  approval,
+  renewal,
+  redemption,
+} from "./sign-in.test-utils.js";
+import { type StateTable, type Item, keyOf } from "./state-table.js";
+
+export function describeSharedState(
+  name: string,
+  open: () => Promise<StateTable>,
+) {
+  describe(`shared records: ${name}`, () => {
+    it("authenticates the revision and location of owner links too", async () => {
+      const table = await open();
+      await setEra(table, 1);
+      const door = openFrontDoor(table);
+      const { connectionId } = await signedIn(door);
+      const pk = ownerPk(KEYS.lookup, OWNER);
+      const link = (await table.get({ pk, sk: "C#" + connectionId }))!;
+      for (const changed of [
+        { ...link, rev: link.rev + 1 },
+        { ...link, sk: "C#other" },
+      ]) {
+        await table.write([{ op: "put", if: "always", item: changed }]);
+        await expect(door.ownerConnections(OWNER)).rejects.toBeInstanceOf(
+          UnreadableRecordError,
+        );
+        await table.write([{ op: "delete", key: changed }]);
+      }
+    });
+
+    it("retains the furthest position across simultaneous saves, isolated by epoch", async () => {
+      const table = await open();
+      const a = createStoredPositions(table, CODEC, KEYS.lookup);
+      const b = createStoredPositions(table, CODEC, KEYS.lookup);
+      const at = (controlVersion: number, logPosition: number) => ({
+        connector: "github",
+        namespace: "",
+        controlVersion,
+        logPosition,
+      });
+      await Promise.all([
+        a.save("id:1", at(1, 9)),
+        b.save("id:1", at(2, 4)),
+        a.save("id:1", at(2, 5)),
+      ]);
+      expect(await b.of("id:1")).toEqual([at(2, 5)]);
+      expect(await a.of("id:2")).toEqual([]);
+    });
+
+    it("shares 200 calls per UTC day, records first use once and refunds the original day", async () => {
+      const table = await open();
+      let now = Date.now();
+      const start = now;
+      const daily = () =>
+        createDailyLimit(table, CODEC, KEYS.lookup, () => new Date(now));
+      const a = daily(),
+        b = daily();
+      const first = await a(OWNER);
+      const pk = ownerPk(KEYS.lookup, OWNER);
+      const key = { pk, sk: "D#" + new Date(now).toISOString().slice(0, 10) };
+      const ttl = Math.ceil(now / 1000) + 259200;
+      for (let i = 1; i < 199; i++) await table.add(key, 1, 200, ttl);
+      const attempts = await Promise.all([a(OWNER), b(OWNER)]);
+      expect(attempts.filter(Boolean)).toHaveLength(1);
+      expect(await b(OWNER)).toBeNull();
+      now += 86400000;
+      expect(await b(OWNER)).not.toBeNull();
+      await first!();
+      expect(await table.add(key, 1, 200, ttl)).toBe(200);
+      expect(CODEC.open((await table.get({ pk, sk: "trial" }))!)).toBe(
+        new Date(start).toISOString(),
+      );
+    });
+
+    it("keeps only activity metadata, expires it even before TTL cleanup", async () => {
+      const table = await open();
+      let now = Date.now();
+      const history = createActivity(
+        table,
+        CODEC,
+        KEYS.lookup,
+        () => new Date(now),
+      );
+      const result = {
+        tool: "read_scope",
+        sources: ["github"],
+        outcome: "ok" as const,
+        count: 1,
+        question: "private",
+      };
+      await history.record(OWNER, { id: "id", displayName: "app" }, result);
+      expect(await history.list(OWNER)).toEqual([
+        {
+          time: new Date(now).toISOString(),
+          connectionId: "id",
+          appName: "app",
+          tool: "read_scope",
+          sources: ["github"],
+          outcome: "ok",
+          count: 1,
+        },
+      ]);
+      now += 90 * 86400000;
+      expect(await history.list(OWNER)).toEqual([]);
+    });
+
+    it("restores the whole table, then ends every pair, code and pending approval by raising the era", async () => {
+      const source = await open();
+      const snapshot = new Map<string, Item>();
+      const table: StateTable = {
+        ...source,
+        async write(ops) {
+          await source.write(ops);
+          for (const op of ops) {
+            const { pk, sk } = keyOf(op);
+            const key = JSON.stringify([pk, sk]);
+            if (op.op === "put") snapshot.set(key, op.item);
+            if (op.op === "delete") snapshot.delete(key);
+          }
+        },
+      };
+      await setEra(table, 1);
+      const a = openFrontDoor(table);
+      const first = await signedIn(a),
+        second = await signedIn(a);
+      const rotated = await a.refresh(renewal(second.pair));
+      const pending = await startSignIn(a);
+      const approved = await approvedSignIn(a);
+      const backup = [...snapshot.values()];
+      await a.revoke(first.connectionId);
+      await setEra(table, 2);
+      const restored = await open();
+      await restored.write(
+        backup.map((item) => ({ op: "put", if: "absent", item })),
+      );
+      const b = openFrontDoor(restored);
+      expect(await b.resolve(first.pair.accessToken)).not.toBeNull();
+      await expect(
+        openFrontDoor(restored, { minimumEra: 3 }).assertServable(),
+      ).rejects.toThrow();
+      await setEra(restored, 3);
+      for (const pair of [first.pair, second.pair, rotated]) {
+        expect(await b.resolve(pair.accessToken)).toBeNull();
+        await expect(b.refresh(renewal(pair))).rejects.toThrow();
+      }
+      await expect(b.redeem(redemption(approved.code))).rejects.toThrow();
+      await expect(
+        b.approve(approval(pending.authorizationId)),
+      ).rejects.toThrow();
+      expect(await b.ownerConnections(OWNER)).toHaveLength(3);
+    });
+  });
+}

@@ -100,6 +100,12 @@ export interface TeeMcpIngressHooks {
   ): Promise<Response>;
   /** What `dispatch` offers: the handshake is answered here. Default: all. */
   profile?: McpProfile;
+  ownerActivity?(owner: Address): Promise<readonly unknown[]>;
+  /** After grant verification and before a scope request can change state. */
+  admitCall?(
+    binding: McpOwnerBinding,
+    message: unknown,
+  ): Promise<Response | undefined>;
   ownerReady?(binding: McpOwnerBinding): Promise<boolean>;
   /** Runs only after signed grants are verified, before durable approval. */
   beforeOwnerApproval?(binding: McpOwnerBinding): Promise<void>;
@@ -169,6 +175,14 @@ export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
   // signer against one configured `serverOwner`; this CVM holds many owners
   // in one sealed store, so here the signer IS the identity and the durable
   // owner binding is what scopes the answer.
+  if (deps.ownerActivity) {
+    const list = deps.ownerActivity;
+    app.get("/v1/mcp/activity", async (c) => {
+      const owner = await authorizeOwner(c, deps.origin);
+      if (owner instanceof Response) return owner;
+      return c.json({ activity: await list(owner) });
+    });
+  }
   app.get("/v1/mcp/connections", async (c) => {
     const owner = await authorizeOwner(c, deps.origin);
     if (owner instanceof Response) return owner;
@@ -384,6 +398,8 @@ export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
     } catch (err) {
       return grantCheckFailed(c, err, "MCP grants are no longer valid");
     }
+    const refused = await deps.admitCall?.(binding, body);
+    if (refused) return refused;
     const asked = parseMcpScopeAccessRequest(body);
     // `dispatch` refuses a request to save where nothing can be saved, so the
     // owner must not be asked for it.

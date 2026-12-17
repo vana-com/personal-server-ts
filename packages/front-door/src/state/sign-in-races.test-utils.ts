@@ -32,9 +32,9 @@ const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 export function describeSignInRaces(
   name: string,
   open: () => Promise<StateTable>,
-  { rounds = 1000 } = {},
+  { rounds = 1000, timeout = TIMEOUT_MS } = {},
 ): void {
-  describe(`sign-in races: ${name}`, { timeout: TIMEOUT_MS }, () => {
+  describe(`sign-in races: ${name}`, { timeout }, () => {
     let table: StateTable;
     let a: HostedSignIn;
     let b: HostedSignIn;
@@ -84,6 +84,21 @@ export function describeSignInRaces(
       }
       return endings;
     }
+
+    it("admits only one contender for the final call", async () => {
+      let id = 0;
+      const ttl = Math.ceil(Date.now() / 1000) + 3600;
+      await race(async () => {
+        const key = { pk: "count", sk: String(++id) };
+        const results = await Promise.all([
+          table.add(key, 1, 1, ttl),
+          table.add(key, 1, 1, ttl),
+        ]);
+        expect(results).toContain(null);
+        expect(results).toContain(1);
+        return "counted";
+      });
+    });
 
     it("redeem against redeem: one pair", async () => {
       const endings = await race(async () => {

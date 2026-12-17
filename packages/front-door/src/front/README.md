@@ -1,6 +1,6 @@
 # Hosted front door
 
-This is the single-host service. The guest calls `runFrontDoor(settings, ports)`
+The guest calls `runFrontDoor(settings, ports)`
 in `https.ts` once. It takes over console output, serves HTTPS on port 443 and
 exits after drain. `startFrontDoor` exposes the same listener without the
 process hooks. `createFrontDoor` serves Fetch requests for route tests.
@@ -16,7 +16,8 @@ network, trusted root or upstream URL.
 | `approvalUrl`, `allowedRedirectUris`        | HTTPS approval page and exact HTTPS client callbacks.                                                           |
 | `gatewayUrl`, `gatewayConfig`, `storageUrl` | HTTPS upstream origins and the matching chain ID and contracts.                                                 |
 | `tokenSha256`                               | Lowercase SHA-256 hex digest of the Gateway's agent bearer.                                                     |
-| `minimumEra`                                | Positive integer for the in-memory sign-in table. Refresh grace is off.                                         |
+| `dynamo`                                    | Optional object with `region` and `tableName`. Omit for in-memory operation.                                    |
+| `minimumEra`                                | Lowest accepted sign-in era (positive integer). Refresh grace is off.                                           |
 | `spare`                                     | Waiting sandboxes to keep while space permits. Use 2 for 10 places or 3 for 22. The launcher supplies capacity. |
 
 The required ports are `FrontKeeper` and `HostControl`. Tests use
@@ -50,7 +51,7 @@ as ready. Only version 1 is accepted. Ciphertext is cached for ten minutes.
 Identity and grants are checked on each data request and again on a cold
 retry. Revoking a connection stops its active calls and refresh. The grant
 itself is managed separately. Storage may cache registration for up to
-60 seconds. Restarting loses all sign-ins and source positions.
+60 seconds. In memory, restarting loses all sign-ins and source positions.
 
 The in-memory position store keeps up to 500 sources per identity and epoch,
 and 10,000 identity and epoch pairs. It ignores new sources beyond the first
@@ -64,6 +65,35 @@ is 256 KiB for MCP and 64 KiB for agent requests. The person link allows
 512 KiB including grants and 64 MiB of streamed answer. Both ends should
 use the HTTP/2 session memory setting in `person-link.ts`. Keep core dumps
 disabled in the guest.
+
+## Shared state
+
+Set `dynamo` on each front door to use the same existing table. String keys
+are `pk` (partition) and `sk` (sort), and `ttl` is in Unix seconds. The table
+name authenticates each encrypted record, so keep it stable across restores.
+Provisioning, connectivity and the SDK credential provider belong to the
+deployment. Never put credentials in settings. Startup requires a readable
+era at or above `minimumEra` and never initializes a shared table.
+
+A whole old record can still authenticate. Before serving a restored table,
+raise its era offline above every previously issued era with `raiseSignInEra`
+and deploy that minimum on every front door. This ends all pending approvals,
+codes and token pairs. Revocation blocks subsequent requests across hosts.
+Cancellation of an already streaming response is local to the revoking host.
+Positions are loaded by identity and epoch at handoff. An already running
+sandbox learns another host's advances on its next handoff.
+
+In shared mode the first verified call records trial start. Each owner has
+200 calls per UTC day. A retry uses the same charge. Refunds after a server
+failure are best effort because a timed-out counter update may have committed.
+Anonymous limits use a separate bounded key space, with one total and 10,000
+address slots per route. A hash collision shares a budget. Buckets expire
+when fully refilled, independently of eventual TTL cleanup.
+
+Owner-signed `GET /v1/mcp/activity` returns `{ activity: [...] }` with the
+latest 100 entries from the last 90 days, newest first. Only time, connection
+ID, app name, tool, source names, outcome and count are retained. Activity
+write failures emit `activity-failed` and leave the answer available.
 
 ## Local verification
 

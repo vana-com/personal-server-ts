@@ -1,4 +1,4 @@
-import { createHmac } from "node:crypto";
+import { ownerPk } from "./lookup.js";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
   approveMcpConnection,
@@ -19,7 +19,7 @@ import {
   type McpOAuthTokenOutput,
   type McpOAuthTransactions,
 } from "@opendatalabs/personal-server-ts-core/mcp";
-import { createRecordCodec, lengthPrefixed } from "./record-codec.js";
+import { createRecordCodec } from "./record-codec.js";
 import {
   createMemoryStateTable,
   type MemoryTableLimits,
@@ -69,6 +69,8 @@ export interface HostedSignInOptions {
 export interface HostedSignIn extends McpOAuthTransactions {
   /** Throws `SignInUnavailableError` while this table must not be served. */
   assertServable(): Promise<void>;
+  /** Only an authentic token from the current era can name a revoked connection. */
+  wasRevoked(accessToken: string): Promise<boolean>;
 }
 
 /** The current token pair. Times are Unix milliseconds. */
@@ -125,14 +127,8 @@ export function createHostedSignIn(options: HostedSignInOptions): HostedSignIn {
   const connectionKey = (id: string): Key => ({ pk: `C#${id}`, sk: "conn" });
   const signInKey = (id: string): Key => ({ pk: `A#${id}`, sk: "auth" });
   const clientKey = (id: string): Key => ({ pk: `N#${id}`, sk: "client" });
-  const ownerPk = (owner: string) => {
-    const mac = createHmac("sha256", lookupKey)
-      .update(lengthPrefixed("owner", owner.toLowerCase()))
-      .digest("base64url");
-    return `O#${mac}`;
-  };
   const linkKey = (binding: McpConnectionBinding, id: string): Key => ({
-    pk: ownerPk(binding.owner),
+    pk: ownerPk(lookupKey, binding.owner),
     sk: `C#${id}`,
   });
 
@@ -171,7 +167,15 @@ export function createHostedSignIn(options: HostedSignInOptions): HostedSignIn {
     value: StoredConnection,
     previous: { rev: number } | null,
     deleteAtMs?: number,
-  ) => put(connectionKey(value.connection.id), value, previous, deleteAtMs);
+  ) => {
+    // Leave room below the 400 KiB item limit for keys, rotation and revoke.
+    if (
+      value.connection.status !== "revoked" &&
+      Buffer.byteLength(JSON.stringify(value.connection)) > 390 * 1024
+    )
+      throw new McpOAuthConflictError("The connection is too large");
+    return put(connectionKey(value.connection.id), value, previous, deleteAtMs);
+  };
 
   const pairOf = (
     connectionId: string,
@@ -205,6 +209,19 @@ export function createHostedSignIn(options: HostedSignInOptions): HostedSignIn {
   return {
     async assertServable() {
       await currentEra();
+    },
+
+    async wasRevoked(accessToken) {
+      const token = credentials.readToken(
+        "access",
+        accessToken,
+        await currentEra(),
+      );
+      return (
+        !!token &&
+        (await loadConnection(token.connectionId))?.value.connection.status ===
+          "revoked"
+      );
     },
 
     async createPending(input) {
@@ -520,7 +537,8 @@ export function createHostedSignIn(options: HostedSignInOptions): HostedSignIn {
 
     async ownerConnections(owner) {
       await currentEra();
-      const links = await table.query(ownerPk(owner), "C#");
+      const links = await table.query(ownerPk(lookupKey, owner), "C#");
+      for (const link of links) codec.open(link);
       const loaded = await Promise.all(
         links.map((link) => loadConnection(link.sk.slice("C#".length))),
       );
