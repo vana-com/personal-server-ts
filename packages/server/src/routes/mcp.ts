@@ -1,3 +1,4 @@
+import type { ServerAccount } from "@opendatalabs/personal-server-ts-core/keys";
 import type { LocalHistory } from "@opendatalabs/personal-server-ts-core/localdb";
 /**
  * MCP routes — both the Claude-facing `/mcp/:token` Streamable HTTP endpoint
@@ -479,8 +480,19 @@ function streamSyncMemoryWriteRefusal(
   };
 }
 
+/**
+ * The key and the grant checks one request reads with, in place of the
+ * connection's stored key and this server's own checks.
+ */
+export interface McpRequestAccess {
+  readonly granteeAccount: ServerAccount;
+  readonly auth: PersonalServerApiAuthPort;
+}
+
+type McpExecutionDeps = McpRouteDeps & { readonly access?: McpRequestAccess };
+
 function buildDataApiDeps(
-  deps: McpRouteDeps,
+  deps: McpExecutionDeps,
   loads?: readonly ScopeLoad[],
 ): PersonalServerDataApiDeps {
   // Pin the account's answer before constructing either path. A reader being
@@ -508,16 +520,18 @@ function buildDataApiDeps(
     );
   }
 
-  const auth: PersonalServerApiAuthPort = createServerApiAuth({
-    serverOrigin: deps.serverOrigin,
-    serverOwner: deps.serverOwner,
-    gateway: deps.gateway,
-    devToken: deps.devToken,
-    accessToken: deps.accessToken,
-    tokenStore: deps.tokenStore,
-    dataStorage: mode === "unswitched" ? dataStorage : undefined,
-    runtimeAvailability: deps.runtimeAvailability,
-  });
+  const auth: PersonalServerApiAuthPort =
+    deps.access?.auth ??
+    createServerApiAuth({
+      serverOrigin: deps.serverOrigin,
+      serverOwner: deps.serverOwner,
+      gateway: deps.gateway,
+      devToken: deps.devToken,
+      accessToken: deps.accessToken,
+      tokenStore: deps.tokenStore,
+      dataStorage: mode === "unswitched" ? dataStorage : undefined,
+      runtimeAvailability: deps.runtimeAvailability,
+    });
 
   return {
     storage: dataStorage,
@@ -593,7 +607,7 @@ function buildWriteClient(
 export function executeMcpConnectionRequest(
   request: Request,
   connection: McpConnectionRecord,
-  deps: McpRouteDeps,
+  deps: McpExecutionDeps,
   loads?: readonly ScopeLoad[],
   loadsFor?: (
     granted: McpConnectionRecord,
@@ -601,11 +615,13 @@ export function executeMcpConnectionRequest(
     afresh: boolean,
   ) => Promise<readonly ScopeLoad[]>,
 ): Promise<Response> {
-  const granteeAccount = loadMcpGranteeAccount({
-    address: connection.granteeAddress,
-    publicKey: connection.granteePublicKey,
-    encryptedPrivateKey: connection.encryptedGranteePrivateKey,
-  });
+  const granteeAccount =
+    deps.access?.granteeAccount ??
+    loadMcpGranteeAccount({
+      address: connection.granteeAddress,
+      publicKey: connection.granteePublicKey,
+      encryptedPrivateKey: connection.encryptedGranteePrivateKey,
+    });
   const dataApiDeps = buildDataApiDeps(deps, loads);
   let chosen = { loads, dataApiDeps };
   const readClientOver = (over: Partial<PersonalServerDataApiDeps> = {}) =>

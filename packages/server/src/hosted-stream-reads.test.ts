@@ -3266,6 +3266,27 @@ it("says for each tool that a stream source is too large, after one object", asy
   );
 });
 
+describe("the list of recent calls", () => {
+  it.each([
+    ["holds the text of a search by default", undefined, ["garden"]],
+    ["holds nothing when it is turned off", false, []],
+  ] as const)("%s", async (_name, mcpActivityRecording, texts) => {
+    const a = await account();
+    await a.collect("chatgpt", chats("garden plans"));
+    const hosted = await boot([CHAT], { mcpActivityRecording });
+    const found = await hosted.tool("search_personal_context", {
+      query: "garden",
+    });
+    expect(found.body.results).toHaveLength(1);
+    const response = await hosted.get("/v1/mcp/activity");
+    expect(response.status).toBe(200);
+    const { events } = (await response.json()) as {
+      events: { queryPreview?: string }[];
+    };
+    expect(events.map(({ queryPreview }) => queryPreview)).toEqual(texts);
+  });
+});
+
 describe("the settings", () => {
   it("are off unless turned on, and refuse a value they cannot use", () => {
     expect(readHostedStreamReadsEnv({})).toBeUndefined();
