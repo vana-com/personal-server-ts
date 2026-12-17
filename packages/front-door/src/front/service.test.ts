@@ -1348,3 +1348,32 @@ it("keeps an ended version final when a matching signed row reappears", async ()
     owner.address,
   );
 });
+
+it("ends an old read when a newer signed grant expires during verification", async () => {
+  const start = Math.floor(Date.now() / 1000);
+  const now = vi.spyOn(Date, "now").mockReturnValue(start * 1000);
+  const client = await signIn(local, gateway, owner);
+  answer = ({ response }) => {
+    response.writeHead(200);
+    response.write("{");
+  };
+  const reading = await client.call();
+  const row = await signedGrant(
+    1,
+    owner,
+    [...gateway.builders.values()][0]!,
+    ["github.profile"],
+    BigInt(start + 1),
+    2n,
+  );
+  gateway.grants.set(row.id, { ...row, expired: false });
+  upstream = async (input, init) => {
+    const reply = await gateway.fetch(input, init);
+    if (String(input).endsWith(row.id)) now.mockReturnValue((start + 1) * 1000);
+    return reply;
+  };
+  expect((await client.call()).status).toBe(503);
+  expect((await sign(calls[0]!)).status).toBe(403);
+  expect((await client.refresh()).status).toBe(200);
+  await reading.body!.cancel().catch(() => {});
+});

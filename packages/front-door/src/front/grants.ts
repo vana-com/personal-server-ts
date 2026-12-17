@@ -77,9 +77,17 @@ export async function checkGrants(options: {
         typeof at === "string" &&
         /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(at) &&
         parseGatewayGrantDeadline(at);
-      return time && time.expiryMs > 0 && time.expiryMs <= Date.now()
-        ? { grantId, version, scopes: [], ended: true, expiryMs: 0 }
-        : "refused";
+      if (!time || time.expiryMs <= 0 || time.expiryMs > Date.now())
+        return "refused";
+      const revoked = {
+        grantId,
+        version,
+        scopes: [],
+        ended: true,
+        expiryMs: 0,
+      };
+      options.onChecked?.(revoked);
+      return revoked;
     }
     try {
       await verifyHistoricalGrantSignatures({
@@ -101,6 +109,16 @@ export async function checkGrants(options: {
     )
       return "refused";
     const expired = deadline !== null && deadline.expiryMs <= now;
+    const fact = {
+      grantId,
+      version,
+      scopes: grant.scopes,
+      ended: expired,
+      expiryMs: deadline?.expiryMs ?? Infinity,
+    };
+    // The signed expiry still constrains other reads if the Gateway's
+    // unsigned status went stale while this request was being verified.
+    options.onChecked?.(fact);
     const status: unknown = grant.status;
     if (
       (grant.expired !== undefined && grant.expired !== expired) ||
@@ -111,13 +129,7 @@ export async function checkGrants(options: {
         !(status === "expired" && expired))
     )
       return "refused";
-    return {
-      grantId,
-      version,
-      scopes: grant.scopes,
-      ended: expired,
-      expiryMs: deadline?.expiryMs ?? Infinity,
-    };
+    return fact;
   }
   for (let from = 0; from < grants.length; from += LOOKUPS_AT_ONCE) {
     options.signal?.throwIfAborted();
@@ -126,7 +138,6 @@ export async function checkGrants(options: {
       some.map(async (asked) => {
         const result = await check(asked.grantId);
         if (result === "refused") return result;
-        options.onChecked?.(result);
         return result.ended
           ? "dead"
           : (narrowGrants([asked], [result])[0] ?? "dead");
