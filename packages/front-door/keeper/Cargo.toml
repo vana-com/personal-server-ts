@@ -9,6 +9,15 @@ description = "Holds the front door's seed, proves the image, hands one person's
 [features]
 # A software NSM with its own root, for tests. Refused in a release build.
 fake-nsm = []
+seed-maker = []
+
+[[bin]]
+name = "seed-maker"
+required-features = ["seed-maker"]
+
+[[bin]]
+name = "seed-verify"
+required-features = ["seed-maker"]
 
 [dependencies]
 aes = { version = "0.8", features = ["zeroize"] }
