@@ -119,7 +119,7 @@ export async function startFrontDoor(
         https.listen(options.port ?? 443, options.bind ?? "0.0.0.0", () => {
           const address = https.address();
           if (!address || typeof address === "string") return failed();
-          report("serving");
+          report("serving", { ms: performance.now() });
           resolve({
             port: address.port,
             drained,
@@ -138,6 +138,7 @@ export async function startFrontDoor(
 export async function runFrontDoor(
   settings: FrontSettings,
   ports: FrontPorts,
+  roots?: readonly string[],
 ): Promise<never> {
   const report = ports.report ?? createReport();
   silenceConsole(report);
@@ -148,7 +149,11 @@ export async function runFrontDoor(
   process.once("uncaughtException", fatal);
   process.once("unhandledRejection", fatal);
   try {
-    const listener = await startFrontDoor(settings, { ...ports, report });
+    const listener = await startFrontDoor(
+      settings,
+      { ...ports, report },
+      { roots },
+    );
     process.once("SIGTERM", () => void listener.drain(60_000));
     process.exit((await listener.drained) ? 0 : 1);
   } catch {

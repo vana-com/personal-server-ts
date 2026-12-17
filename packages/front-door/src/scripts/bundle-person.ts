@@ -122,5 +122,17 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     entry: join(PACKAGE, "dist/person/main.js"),
     outDir: join(PACKAGE, "dist/person-bundle"),
   });
+  await build({
+    entryPoints: [join(PACKAGE, "dist/front/main.js")],
+    outfile: join(PACKAGE, "dist/front.mjs"),
+    platform: "node",
+    format: "esm",
+    target: "node22",
+    bundle: true,
+    minify: true,
+    banner: { js: BANNER },
+    external: RUNTIME_PACKAGES,
+    plugins: [onlyWhatIsUsed],
+  });
   console.log(`person bundle: ${modules.length} inputs and runtime files`);
 }
