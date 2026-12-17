@@ -80,17 +80,16 @@ export function activityOf(options: {
   const { message, loads, read, granted } = options;
   const answer = (options.answer ?? {}) as RpcAnswer;
   const body = bodyOf(answer);
-  const args = (message as { params?: { arguments?: Record<string, unknown> } })
-    ?.params?.arguments;
-  const asked = [
-    args?.scope,
-    ...(Array.isArray(args?.scopes) ? args.scopes : []),
-  ]
-    .filter((scope): scope is string => typeof scope === "string")
-    .filter((scope) =>
-      granted.some((entry) => scopePatternCovers(entry, scope)),
-    );
-  const named = asked.length > 0 ? asked : [...read];
+  // Only the access log observes actual reads. Tool arguments can include
+  // arbitrary unused scopes, even on a successful call.
+  const sources = new Set<string>();
+  for (const scope of read) {
+    const id = scope.replace(/^pdpp\./, "").split(".")[0]!;
+    if (!/^[a-z0-9][a-z0-9_-]{0,255}$/.test(id)) continue;
+    if (!granted.some((entry) => scopePatternCovers(entry, scope))) continue;
+    const name = scopeSourceName(scope);
+    if (typeof name === "string") sources.add(name);
+  }
   const isError = answer.error !== undefined || answer.result?.isError === true;
   const isRefused =
     options.refused ||
@@ -101,9 +100,7 @@ export function activityOf(options: {
   const list = LISTS.map((name) => body[name]).find(Array.isArray);
   return {
     tool: toolOf(message),
-    sources: [
-      ...new Set(named.flatMap((scope) => scopeSourceName(scope) ?? [])),
-    ].sort(),
+    sources: [...sources].sort(),
     outcome: !isError ? "ok" : isRefused ? "refused" : "failed",
     count: !isError && list ? list.length : null,
     ...(isError && reason && { reason }),
