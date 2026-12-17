@@ -77,8 +77,25 @@ export async function startFrontDoor(
     },
   });
   const listener = getRequestListener(
-    (request, { incoming }) =>
-      service.fetch(request, incoming.socket.remoteAddress),
+    (request, { incoming }) => {
+      // Hono's body limit reconstructs requests without a known length.
+      // Native Request cannot copy the Node adapter's lazy request object.
+      if (
+        request.body &&
+        (!request.headers.has("content-length") ||
+          request.headers.has("transfer-encoding"))
+      ) {
+        const { method, headers, body, signal } = request;
+        request = new Request(request.url, {
+          method,
+          headers,
+          body,
+          signal,
+          duplex: "half",
+        } as RequestInit);
+      }
+      return service.fetch(request, incoming.socket.remoteAddress);
+    },
     {
       overrideGlobalObjects: false,
       errorHandler: () => approvalCors(unavailable(), settings.approvalUrl),

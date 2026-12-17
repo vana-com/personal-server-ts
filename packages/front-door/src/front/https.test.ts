@@ -86,6 +86,11 @@ it("runs OAuth and two MCP clients over verified TLS without crossing answers or
     fetch(input, { ...init, dispatcher: agent } as RequestInit);
   const clients: Client[] = [];
   try {
+    // An empty DELETE has no Content-Length on the wire.
+    const missingAuth = await local(origin + "/v1/mcp/connections/unknown", {
+      method: "DELETE",
+    });
+    expect(missingAuth.status).toBe(401);
     const sessions = await Promise.all(
       owners.map((owner) => signIn(local, gateway, owner)),
     );
