@@ -1422,3 +1422,58 @@ it("retires an older read on readiness and ignores a delayed lower epoch", async
   await first.body!.cancel().catch(() => {});
   await second.body!.cancel();
 });
+
+it("sweeps unreferenced grant facts but keeps versions held by approved connections", async () => {
+  const first = await signIn(local, gateway, owner);
+  const retained = await signIn(local, gateway, owner);
+  const id = first.grants[0]!.grantId;
+  await gateway.revoke(id, owner);
+  await expectRevoked(await first.call());
+  const other = retained.grants[0]!.grantId;
+  const older = gateway.grants.get(other)!;
+  const builder = [...gateway.builders.values()][1]!;
+  gateway.grants.set(
+    other,
+    await signedGrant(2, owner, builder, older.scopes, 0n, 2n),
+  );
+  await (await retained.call()).text();
+  await clock.advance(30000);
+  gateway.grants.set(other, older);
+  expect((await retained.call()).status).toBe(503);
+  // The fake allocates by map size. Reuse the first ID with a fresh builder
+  // to observe whether the departed connection's version is still pinned.
+  gateway.grants.clear();
+  const fresh = await signIn(local, gateway, owner);
+  expect(fresh.grants[0]!.grantId).toBe(id);
+  expect((await fresh.call()).status).toBe(200);
+});
+
+it("pins a proposed grant through a pending lookup and sweeps it after refusal", async () => {
+  const client = await signIn(local, gateway, owner);
+  const path = "/v1/mcp/connections/" + client.connectionId + "/approve";
+  const builder = [...gateway.builders.values()][0]!;
+  const scopes = ["spotify.profile"];
+  const row = await signedGrant(2, owner, builder, scopes, 0n, 2n);
+  gateway.grants.set(row.id, row);
+  const propose = (scopes: string[]) =>
+    ownerConnections(path, [...client.grants, { grantId: row.id, scopes }]);
+  expect((await propose(["spotify.events"])).status).toBe(403);
+  gateway.grants.set(row.id, await signedGrant(2, owner, builder, scopes));
+  await clock.advance(29900);
+  const started = deferred<void>(),
+    resume = deferred<void>();
+  upstream = async (input, init) => {
+    if (String(input).endsWith(row.id)) {
+      started.resolve();
+      await resume.promise;
+    }
+    return gateway.fetch(input, init);
+  };
+  const pending = propose(scopes);
+  await started.promise;
+  await clock.advance(100);
+  resume.resolve();
+  expect((await pending).status).toBe(503);
+  await clock.advance(30000);
+  expect((await propose(scopes)).status).toBe(200);
+});

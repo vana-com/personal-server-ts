@@ -68,6 +68,7 @@ export function createReads(options: {
 
   async function revoke(id: string, revision?: number) {
     const result = await signIn.revoke(id, revision);
+    references.delete(id);
     for (const read of active)
       if (read.connectionId === id) read.abort.abort(new Revoked());
     return result;
@@ -77,6 +78,10 @@ export function createReads(options: {
   // the owner and builder, and each request keeps its own selected scopes.
   const facts = new Map<string, GrantFact & { until: number }>();
   const key = (g: McpConnectionGrant) => g.grantId.toLowerCase();
+  // Pin lookup IDs through the entire owner transaction or streaming read.
+  // Committed connections keep only IDs, never another copy of the facts.
+  const owner = new AsyncLocalStorage<{ connectionId?: string }>();
+  const references = new Map<string | object, string[]>();
   const latest = (g: McpConnectionGrant) => facts.get(key(g))!;
   async function check(
     connection: McpConnectionRecord,
@@ -84,6 +89,9 @@ export function createReads(options: {
     grants: McpConnectionGrant[],
     read?: Read,
   ) {
+    const holder = read ?? owner.getStore()!;
+    holder.connectionId = connection.id;
+    references.set(holder, grants.map(key));
     const seen: GrantFact[] = [];
     const result = await checkGrants({
       gateway: read ? { client: gateway.clientFor(read.signal) } : gateway,
@@ -121,7 +129,6 @@ export function createReads(options: {
     repeated = false,
   ): Promise<McpConnectionGrant[]> {
     read?.signal.throwIfAborted();
-    if (read) read.connectionId = connection.id;
     const [identity, grants] = await Promise.all([
       read &&
         identities.current(binding, read.signal).catch((error: unknown) => {
@@ -161,6 +168,28 @@ export function createReads(options: {
 
   return {
     current: () => context.getStore(),
+    async ownerRequest(serve: () => Promise<Response>) {
+      const holder = {};
+      try {
+        return await owner.run(holder, serve);
+      } finally {
+        references.delete(holder);
+      }
+    },
+    async commitApproval(input: Parameters<HostedSignIn["approve"]>[0]) {
+      const result = await signIn.approve(input);
+      references.set(owner.getStore()!.connectionId!, input.grants.map(key));
+      return result;
+    },
+    async widen(input: Parameters<HostedSignIn["widen"]>[0]) {
+      const result = await signIn.widen(input);
+      references.set(result.id, result.grants.map(key));
+      return result;
+    },
+    sweep() {
+      const used = new Set([...references.values()].flat());
+      for (const id of facts.keys()) if (!used.has(id)) facts.delete(id);
+    },
     abortAll() {
       for (const read of active) read.abort.abort();
     },
@@ -215,6 +244,7 @@ export function createReads(options: {
         done() {
           cancel();
           active.delete(read);
+          references.delete(read);
         },
       };
       active.add(read);

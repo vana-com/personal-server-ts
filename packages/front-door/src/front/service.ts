@@ -191,6 +191,8 @@ export async function createFrontDoor(
     transactions: {
       ...signIn,
       revoke: reads.revoke,
+      approve: reads.commitApproval,
+      widen: reads.widen,
       async requestAccess(input) {
         const outcome = await signIn.requestAccess(input);
         reads.current()!.scopeAccess = outcome;
@@ -297,7 +299,7 @@ export async function createFrontDoor(
       Buffer.byteLength(url.search) > MAX_AUTHORIZE_QUERY
     )
       return new Response(null, { status: 414 });
-    return ingress.fetch(request);
+    return reads.ownerRequest(async () => ingress.fetch(request));
   }
   // The pool knows about leases. Also count work before acquisition, including
   // verification and owner routes, until the handler has produced its response.
@@ -335,6 +337,7 @@ export async function createFrontDoor(
   // The keeper checks signed time. The untrusted host only receives numbers
   // and a stalled metrics sink must never stall the next keeper check.
   let reporting = false;
+  let samples = 0;
   const scheduleSample = () => clock.after(10_000, () => void sample());
   let cancelSample = scheduleSample();
   async function sample() {
@@ -345,6 +348,7 @@ export async function createFrontDoor(
       return drain(0);
     }
     cancelSample = scheduleSample();
+    if (++samples % 3 === 0) reads.sweep();
     if (reporting) return;
     reporting = true;
     const { used, total, queued } = pool.numbers();
