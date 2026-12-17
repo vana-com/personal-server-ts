@@ -12,7 +12,10 @@ import type {
 } from "@opendatalabs/personal-server-ts-core/mcp";
 import type { McpOwnerBinding } from "@opendatalabs/personal-server-ts-server/mcp/tee";
 import { ProtocolError } from "@opendatalabs/personal-server-ts-core/errors";
-import { verifyHistoricalGrantSignatures } from "@opendatalabs/personal-server-ts-core/policy";
+import {
+  deriveBuilderId,
+  verifyHistoricalGrantSignatures,
+} from "@opendatalabs/personal-server-ts-core/policy";
 import type { Gateway } from "./gateway.js";
 
 const LOOKUPS_AT_ONCE = 8;
@@ -50,9 +53,26 @@ export async function checkGrants(options: {
       !isSameId(grant.id, asked.grantId)
     )
       return "refused";
+    if (grant.revokedAt !== null) {
+      // DELETE increments grantVersion but retains the original signature.
+      // A Gateway withdrawal may remove access only for this exact binding.
+      if (
+        !isSameId(grant.grantorAddress, binding.owner) ||
+        !isSameId(grant.granteeId, deriveBuilderId(builder, gatewayConfig))
+      )
+        return "refused";
+      const at = grant.revokedAt;
+      if (
+        typeof at !== "string" ||
+        !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(at)
+      )
+        return "refused";
+      const time = parseGatewayGrantDeadline(at);
+      return time && time.expiryMs > 0 && time.expiryMs <= Date.now()
+        ? "dead"
+        : "refused";
+    }
     try {
-      // Revocation is Gateway metadata. Verify the underlying signed fields
-      // even for a revoked grant, then check the metadata separately.
       await verifyHistoricalGrantSignatures({
         grant,
         builder,
@@ -84,18 +104,6 @@ export async function checkGrants(options: {
         !(status === "expired" && expired))
     )
       return "refused";
-    if (grant.revokedAt !== null) {
-      const at = grant.revokedAt;
-      if (
-        typeof at !== "string" ||
-        !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(at)
-      )
-        return "refused";
-      const time = parseGatewayGrantDeadline(at);
-      return time && time.expiryMs > 0 && time.expiryMs <= now
-        ? "dead"
-        : "refused";
-    }
     return expired ? "dead" : "live";
   };
   for (let from = 0; from < grants.length; from += LOOKUPS_AT_ONCE) {

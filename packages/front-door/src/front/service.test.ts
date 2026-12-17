@@ -103,13 +103,6 @@ it("signs in, checks a grant and sends only the public connection to its sandbox
   expect(calls[0]!.deadlineMs).toBe(55_000);
 });
 
-function revokeGrant(grantId: string) {
-  const grant = gateway.grants.get(grantId)!;
-  gateway.grants.set(grantId, {
-    ...grant,
-    revokedAt: new Date().toISOString(),
-  });
-}
 async function expectRevoked(response: Response) {
   expect(response.status).toBe(401);
   expect(response.headers.get("www-authenticate")).toContain(
@@ -121,7 +114,7 @@ async function expectRevoked(response: Response) {
 }
 it("reconnects after revoke, call, invalid refresh and new sign-in", async () => {
   const client = await signIn(local, gateway, owner);
-  revokeGrant(client.grants[0]!.grantId);
+  await gateway.revoke(client.grants[0]!.grantId, owner);
   await expectRevoked(await client.call());
   expect(await (await client.refresh()).json()).toMatchObject({
     error: "invalid_grant",
@@ -212,7 +205,7 @@ it("keeps live scopes and explains a revoked scope in a tool result", async () =
     "github.profile",
     "spotify.profile",
   ]);
-  revokeGrant(client.grants[1]!.grantId);
+  await gateway.revoke(client.grants[1]!.grantId, owner);
   const refused = await client.call("spotify.profile");
   expect(refused.status).toBe(200);
   expect(await refused.json()).toMatchObject({
@@ -416,7 +409,8 @@ it.each([
   { revokedAt: "2026" },
   { revokedAt: "2026-02-30T12:00:00Z" },
   { revokedAt: "2100-01-01T00:00:00Z" },
-  { revokedAt: "2025-01-01T00:00:00Z", signature: "bad" },
+  { revokedAt: "2025-01-01T00:00:00Z", grantorAddress: "0x1234" },
+  { revokedAt: "2025-01-01T00:00:00Z", granteeId: "0x1234" },
 ])("keeps access and refresh on inconclusive grant %j", async (patch) => {
   const client = await signIn(local, gateway, owner);
   const grant = gateway.grants.get(client.grants[0]!.grantId)!;
@@ -475,7 +469,7 @@ it.each([true, false])(
       "spotify.profile",
     ]);
     const [live, dead] = client.grants;
-    revokeGrant(dead!.grantId);
+    await gateway.revoke(dead!.grantId, owner);
     await (await askFor(client.token, dead!.scopes)).text();
     expect(await (await ownerConnections()).json()).toMatchObject({
       connections: [{ scopeAccessRequest: { scopes: dead!.scopes } }],
@@ -523,7 +517,7 @@ it("answers scope access from the recorded transaction without a person", async 
 
 it("exposes the reconnect challenge and front-door errors to the approval origin", async () => {
   const client = await signIn(local, gateway, owner);
-  revokeGrant(client.grants[0]!.grantId);
+  await gateway.revoke(client.grants[0]!.grantId, owner);
   const first = await client.call();
   const again = await client.call();
   await service.drain(0);
@@ -628,7 +622,7 @@ it("rechecks delayed live answers after an overlapping withdrawal", async () => 
   };
   const old = client.call("spotify.profile");
   await started.promise;
-  revokeGrant(id);
+  await gateway.revoke(id, owner);
   await (await client.call()).text();
   resume.resolve();
   expect(await (await old).text()).toContain("was revoked");
@@ -784,4 +778,22 @@ it("aborts verification at the remaining drain deadline", async () => {
   expect(signal.aborted).toBe(true);
   expect((await response).status).toBe(503);
   expect(clock.pending()).toBe(0);
+});
+
+it("ends a running read and refresh on a versioned Gateway revocation", async () => {
+  const client = await signIn(local, gateway, owner);
+  answer = ({ response }) => {
+    response.writeHead(200);
+    response.write("{");
+  };
+  const result = await client.call();
+  const call = calls[0]!;
+  expect((await sign(call)).status).toBe(200);
+  await gateway.revoke(client.grants[0]!.grantId, owner);
+  await expectRevoked(await client.call());
+  expect((await sign(call)).status).toBe(403);
+  expect(await (await client.refresh()).json()).toMatchObject({
+    error: "invalid_grant",
+  });
+  await result.body!.cancel().catch(() => {});
 });

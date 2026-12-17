@@ -1,6 +1,10 @@
 /** A Gateway in memory, behind the `fetch` that the front door is given. */
 
-import { parseWeb3SignedHeader } from "@opendatalabs/vana-sdk/node";
+import {
+  GRANT_REVOCATION_TYPES,
+  grantRevocationDomain,
+  parseWeb3SignedHeader,
+} from "@opendatalabs/vana-sdk/node";
 import type {
   SignedBuilder,
   SignedGrant,
@@ -37,7 +41,11 @@ export interface FakeGateway {
   fetch: typeof fetch;
   /** Every request, as "METHOD path". */
   calls: string[];
-  grants: Map<string, SignedGrant>;
+  grants: Map<string, SignedGrant & { revocationSignerAddress?: Address }>;
+  revoke(
+    grantId: string,
+    owner: ReturnType<typeof privateKeyToAccount>,
+  ): Promise<void>;
   builders: Map<string, SignedBuilder>;
   people: Map<string, Enrolled>;
   enrol(
@@ -92,6 +100,29 @@ export function createFakeGateway(): FakeGateway {
     grants,
     builders,
     people,
+    async revoke(grantId, owner) {
+      const row = grants.get(grantId)!;
+      const grantVersion = BigInt(row.grantVersion) + 1n;
+      const { gatewayConfig } =
+        await import("../../../server/src/mcp/signed-grants.test-utils.js");
+      const revocationSignature = await owner.signTypedData({
+        domain: grantRevocationDomain(gatewayConfig),
+        types: GRANT_REVOCATION_TYPES,
+        primaryType: "GrantRevocation",
+        message: {
+          grantorAddress: owner.address,
+          grantId: grantId as Hex,
+          grantVersion,
+        },
+      });
+      grants.set(grantId, {
+        ...row,
+        grantVersion: String(grantVersion),
+        revokedAt: new Date().toISOString(),
+        revocationSignature,
+        revocationSignerAddress: owner.address,
+      });
+    },
     async enrol(keys, owner, epoch = 1) {
       const id = userPsId(FAKE_CHAIN_ID, owner.address);
       const { address, publicKey } = await deriveEnclaveIdentity(
@@ -163,6 +194,13 @@ export function createFakeGateway(): FakeGateway {
           : kind === "grants"
             ? grants.get(id.toLowerCase())
             : undefined;
+      if (data && "expiresAt" in data) {
+        const expired =
+          data.expiresAt !== null && Date.parse(data.expiresAt) <= Date.now();
+        return Response.json({
+          data: { expired, status: "confirmed", ...data },
+        });
+      }
       return data ? Response.json({ data }) : refused(404);
     },
   };

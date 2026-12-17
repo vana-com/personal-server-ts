@@ -45,7 +45,7 @@ const check = (grants: ReturnType<typeof asked>) =>
   });
 
 it("tells the grants that ended from those that live", async () => {
-  change(2, { revokedAt: "2026-02-01T00:00:00.000Z" });
+  await gateway.revoke(id(2), owner);
   gateway.grants.set(
     id(3),
     await signedGrant(3, owner, await signedBuilder(app), scopes, 1n),
@@ -72,7 +72,7 @@ it("does not call a grant ended that is unknown, altered or not told in full", a
 });
 
 it("gives no answer when the Gateway leaves one open", async () => {
-  change(1, { revokedAt: "2026-02-01T00:00:00.000Z" });
+  await gateway.revoke(id(1), owner);
   gateway.instead = (_, path) =>
     path.endsWith("2") ? refused(503) : undefined;
   await expect(check(asked(1, 2))).rejects.toThrow(GatewayUnavailable);

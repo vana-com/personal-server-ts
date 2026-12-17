@@ -128,7 +128,7 @@ it(`isolates 50 people in five places through churn (seed ${seed})`, async () =>
             const live = client.grants.slice();
             if (round && live.length === 2) {
               const grant = gateway.grants.get(live.pop()!.grantId)!;
-              grant.revokedAt = new Date().toISOString();
+              await gateway.revoke(grant.id, owner);
               const denied = await (
                 await client.call("spotify.profile")
               ).text();
