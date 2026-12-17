@@ -1514,31 +1514,38 @@ async function meteredClient() {
   };
 }
 
-it("refunds a sandbox death mid-stream once and records only the failure", async () => {
-  const { client, charges, activity } = await meteredClient();
-  answer = ({ response }) => {
-    response.writeHead(200, {
-      [ACTIVITY_HEADER]: Buffer.from(
-        JSON.stringify({
-          tool: "read_scope",
-          sources: ["github"],
-          outcome: "ok",
-          count: 1,
-        }),
-      ).toString("base64url"),
-    });
-    response.write("x");
-  };
-  const reader = (await client.call()).body!.getReader();
-  await reader.read();
-  expect(await activity()).toEqual([]);
-  await host.kill(calls[0]!.slotId);
-  await expect(reader.read()).rejects.toThrow();
-  await expect
-    .poll(activity)
-    .toMatchObject([{ outcome: "failed", count: null }]);
-  expect(charges()).toEqual([1, -1]);
-});
+it.each(["sandbox death", "deadline", "client cancellation"])(
+  "settles activity and charges once after mid-stream %s",
+  async (end) => {
+    const { client, charges, activity } = await meteredClient();
+    answer = ({ response }) => {
+      response.writeHead(200, {
+        [ACTIVITY_HEADER]: Buffer.from(
+          JSON.stringify({
+            tool: "read_scope",
+            sources: ["github"],
+            outcome: "ok",
+            count: 1,
+          }),
+        ).toString("base64url"),
+      });
+      response.write("x");
+    };
+    const reader = (await client.call()).body!.getReader();
+    await reader.read();
+    expect(await activity()).toEqual([]);
+    if (end === "client cancellation") await reader.cancel();
+    else {
+      if (end === "deadline") await clock.advance(55_000);
+      else await host.kill(calls[0]!.slotId);
+      await expect(reader.read()).rejects.toThrow();
+    }
+    await expect
+      .poll(activity)
+      .toMatchObject([{ outcome: "failed", count: null }]);
+    expect(charges()).toEqual(end === "client cancellation" ? [1] : [1, -1]);
+  },
+);
 
 it("counts invalid JSON-RPC batches against the daily quota", async () => {
   const { client, charges, activity } = await meteredClient();
@@ -1615,4 +1622,27 @@ it("charges malformed JSON and returns a parse error without a sandbox", async (
     error: { code: -32700 },
   });
   expect(calls).toHaveLength(0);
+});
+
+it("keeps the charge when the client cancels before the first byte", async () => {
+  const { client, charges } = await meteredClient();
+  const caller = new AbortController();
+  answer = () => caller.abort();
+  await request("/mcp", {
+    method: "POST",
+    signal: caller.signal,
+    headers: {
+      authorization: "Bearer " + client.token,
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "read_scope", arguments: { scope: "github.profile" } },
+    }),
+  });
+  expect(caller.signal.aborted).toBe(true);
+  expect(charges()).toEqual([1]);
 });

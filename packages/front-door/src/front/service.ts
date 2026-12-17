@@ -246,6 +246,7 @@ export async function createFrontDoor(
         );
       read.refund = async () => {
         read.refund = undefined;
+        if (read.caller.aborted) return;
         await refund().catch(() => report("refund-failed"));
       };
       if (read.signal.aborted) {

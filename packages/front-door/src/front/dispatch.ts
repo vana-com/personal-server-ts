@@ -22,7 +22,7 @@ import {
   type Pool,
 } from "./pool.js";
 import { createPositions } from "./positions.js";
-import type { Read } from "./reads.js";
+import { ReadDeadline, type Read } from "./reads.js";
 import type { Report } from "./report.js";
 import type { FrontPorts, FrontSettings } from "./service.js";
 
@@ -147,10 +147,11 @@ export async function dispatch(options: {
       const { activity, status } = answer;
       if (
         end === "failed" ||
-        status >= 500 ||
-        (activity?.outcome === "failed" &&
-          (activity.reason === "gateway_down" ||
-            activity.reason === "source_loading"))
+        (end === "complete" &&
+          (status >= 500 ||
+            (activity?.outcome === "failed" &&
+              (activity.reason === "gateway_down" ||
+                activity.reason === "source_loading"))))
       )
         await read.refund?.();
       if (answer.activity)
@@ -180,7 +181,12 @@ export async function dispatch(options: {
     };
     let controller: ReadableStreamDefaultController<Uint8Array>;
     const aborted = () => {
-      void done(active.reason instanceof SandboxLost ? "failed" : "cancelled");
+      void done(
+        active.reason instanceof SandboxLost ||
+          active.reason instanceof ReadDeadline
+          ? "failed"
+          : "cancelled",
+      );
       controller.error(active.reason);
       void reader.cancel().catch(() => undefined);
     };

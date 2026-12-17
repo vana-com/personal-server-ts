@@ -21,6 +21,7 @@ import type { FrontSettings } from "./service.js";
 
 const TIMEOUT_MS = 55_000;
 class Revoked extends Error {}
+export class ReadDeadline extends Error {}
 
 function reconnect(origin: string): Response {
   return Response.json(
@@ -41,6 +42,7 @@ export interface Read {
   schedule(): void;
   mayContinue(stream?: { closed: boolean }): boolean;
   signal: AbortSignal;
+  caller: AbortSignal;
   abort: AbortController;
   connectionId?: string;
   checked?: CheckedRequest;
@@ -216,7 +218,8 @@ export function createReads(options: {
       const read: Read = {
         deadline: clock.now() + TIMEOUT_MS,
         mayContinue(stream) {
-          if (clock.now() >= until || Date.now() >= expiry) abort.abort();
+          if (clock.now() >= read.deadline) abort.abort(new ReadDeadline());
+          else if (clock.now() >= until || Date.now() >= expiry) abort.abort();
           return !signal.aborted && !stream?.closed;
         },
         schedule() {
@@ -238,6 +241,7 @@ export function createReads(options: {
             cancel = clock.after(until - clock.now(), read.schedule);
         },
         signal,
+        caller: request.signal,
         abort,
         done() {
           cancel();

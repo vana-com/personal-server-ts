@@ -92,7 +92,10 @@ makes replacement and eviction atomic across hosts.
 
 In shared mode the first verified call records trial start. Each owner has
 200 calls per UTC day. A retry uses the same charge. Refunds after a server
-failure are best effort because a timed-out counter update may have committed.
+failure are best effort. A timed-out counter update may have committed, and
+a front-door crash before a refund can cost the owner one daily call.
+Client errors and cancellations stay charged. A server deadline or sandbox
+loss during a response qualifies for one refund.
 Anonymous limits use a separate bounded key space, with one total and 10,000
 address slots per route. A hash collision shares a budget. Buckets expire
 when fully refilled, independently of eventual TTL cleanup.
