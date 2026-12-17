@@ -26,7 +26,7 @@ import {
 import { mcpOAuthRoutes } from "../routes/mcp.js";
 import { createBodyLimit } from "../middleware/body-limit.js";
 import type { McpDurableState, McpOwnerBinding } from "./durable-state.js";
-import { McpGrantRejectedError } from "./grants.js";
+import { isGrantList, McpGrantRejectedError } from "./grants.js";
 
 /** Stable, non-retryable code for a caller whose owner withdrew enclave access
  * (server deregistered, identity epoch bumped, delegation revoked). Retrying
@@ -423,25 +423,6 @@ function grantCheckFailed(c: Context, err: unknown, rejected: string) {
 
 function isSameOwner(left: Address, right: Address): boolean {
   return left.toLowerCase() === right.toLowerCase();
-}
-
-function isGrantList(value: unknown): value is McpConnectionGrant[] {
-  return (
-    Array.isArray(value) &&
-    value.length > 0 &&
-    value.every(
-      (grant) =>
-        grant &&
-        typeof grant === "object" &&
-        typeof grant.grantId === "string" &&
-        grant.grantId.length > 0 &&
-        Array.isArray(grant.scopes) &&
-        grant.scopes.length > 0 &&
-        grant.scopes.every(
-          (scope: unknown) => typeof scope === "string" && scope.length > 0,
-        ),
-    )
-  );
 }
 
 /** Widening may append grants or scopes, never silently remove prior access. */

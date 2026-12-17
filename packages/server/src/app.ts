@@ -81,21 +81,22 @@ import { grantsRoutes } from "./routes/grants.js";
 import { accessLogsRoutes } from "./routes/access-logs.js";
 import { syncRoutes, type SyncRouteDeps } from "./routes/sync.js";
 import {
-  executeMcpConnectionRequest,
   mcpActivityRoutes,
   mcpConnectionsRoutes,
   mcpOAuthRoutes,
   mcpStreamableHttpRoutes,
 } from "./routes/mcp.js";
+import {
+  createHostedMcpExecutor,
+  nameStreamSync,
+  type LoadScopes,
+} from "./mcp/hosted-execute.js";
 import { enclaveMcpRoutes } from "./routes/enclave-mcp.js";
 import { enclaveFleetRoutes } from "./routes/enclave-fleet.js";
 import {
   McpActivityRecorder,
-  requestedDataScopes,
-  searchScopeLimit,
   createInMemoryMcpConnectionStore,
   createInMemoryMcpOAuthAuthorizationStore,
-  isMcpHandshake,
   type McpConnectionStore,
   type McpOAuthAuthorizationStore,
   type McpOAuthClientStore,
@@ -117,7 +118,6 @@ import {
 import { pdppDeclarationRoutes } from "./routes/pdpp-declarations.js";
 import type { MutableDeclarationRegistry } from "./pdpp/declaration-registry.js";
 import type {
-  HydrateScopesOptions,
   PdppImporter,
   ScopeDeletionTracker,
   SyncManager,
@@ -348,16 +348,17 @@ export interface AppDeps {
   mcpOwnerAccessEdit?: boolean;
   /** See `CreateServerOptions.mcpRequestableScopes`. */
   mcpRequestableScopes?: string[];
-  mcpActivityRecorder?: McpActivityRecorder;
+  /**
+   * Keeps the last MCP calls in memory, with part of the text searched for.
+   * Default: one for this server. `false`: nothing is kept.
+   */
+  mcpActivityRecorder?: McpActivityRecorder | false;
   /**
    * An always-on server: load scopes for one request, and say what each came
    * to. Checks the account mode first, with a check made after the call.
    * Absent = nothing can be loaded (sync is off).
    */
-  mcpHydrateScopes?: (
-    scopes: string[],
-    options?: HydrateScopesOptions,
-  ) => Promise<ScopeLoad[]>;
+  mcpHydrateScopes?: LoadScopes;
   /**
    * The storage of one request on a server whose files are old downloads: only
    * what `loads` verified. `dataStorage` then answers for no scope at all.
@@ -488,11 +489,7 @@ export function createApp(deps: AppDeps): Hono {
    * so, having checked the mode: then `onDemand` is what loads.
    */
   const loadsStreams = (loads: readonly ScopeLoad[]) =>
-    onDemand !== undefined &&
-    loads.some(
-      (load) =>
-        load.state === "failed" && load.reason === "stream_sync_unavailable",
-    );
+    onDemand !== undefined && nameStreamSync(loads);
   // Absence is a missing host capability, not an unresolved connection.
   // Leave the query absent so switched routes use their typed refusal.
   const connectionLink = deps.pdpp?.connectionLink;
@@ -594,7 +591,7 @@ export function createApp(deps: AppDeps): Hono {
       : cors(c, next),
   );
 
-  const loadScopes: NonNullable<AppDeps["mcpHydrateScopes"]> =
+  const loadScopes: LoadScopes =
     deps.mcpHydrateScopes ??
     (async (scopes) =>
       scopes.map((scope) => failedLoad(scope, "gateway_unavailable")));
@@ -1171,7 +1168,9 @@ export function createApp(deps: AppDeps): Hono {
     deps.mcpOAuthAuthorizationStore ??
     createInMemoryMcpOAuthAuthorizationStore();
   const mcpActivityRecorder =
-    deps.mcpActivityRecorder ?? new McpActivityRecorder();
+    deps.mcpActivityRecorder === false
+      ? undefined
+      : (deps.mcpActivityRecorder ?? new McpActivityRecorder());
   const mcpRouteDeps = {
     logger: deps.logger,
     serverOrigin: deps.serverOrigin,
@@ -1276,71 +1275,7 @@ export function createApp(deps: AppDeps): Hono {
       enclaveMcpRoutes({
         accessToken: deps.accessToken,
         serverOwner: deps.serverOwner,
-        execute: async (request, connection) => {
-          // One deadline for the load and for the reads that follow it.
-          const reads = onDemand?.forRequest();
-          // `initialize` and `tools/list` need no data and must not fail.
-          const message: unknown = await request.clone().json();
-          const scopesFor = (granted: typeof connection) =>
-            isMcpHandshake(message)
-              ? []
-              : requestedDataScopes(granted, message);
-          const asked = {
-            limit: searchScopeLimit(message),
-            signal: request.signal,
-          };
-          // What the request loaded last stays until it is answered.
-          let reading = new AbortController();
-          const loadFor = async (some: string[]) => {
-            reading.abort();
-            reading = new AbortController();
-            const files =
-              some.length > 0
-                ? await loadScopes(some, {
-                    ...asked,
-                    heldUntil: reading.signal,
-                    checkWithinMs: reads && reads.deadlineAt - Date.now(),
-                  })
-                : [];
-            // Another request may have learned of the switch during the load:
-            // then what the files say, also that there is none, is old.
-            if (
-              !loadsStreams(files) &&
-              accountStorageMode.read() !== "switched"
-            )
-              return files;
-            return reads
-              ? reads.load(some, asked)
-              : some.map((scope) =>
-                  failedLoad(scope, "stream_sync_unavailable"),
-                );
-          };
-          const scopes = scopesFor(connection);
-          try {
-            const loads = await loadFor(scopes);
-            return await executeMcpConnectionRequest(
-              request,
-              connection,
-              reads && streamSyncRead
-                ? {
-                    ...mcpRouteDeps,
-                    streamSyncRead: { ...streamSyncRead, onDemand: reads },
-                  }
-                : mcpRouteDeps,
-              loads,
-              // Made again, or for fewer grants: the places of a limited search
-              // go to the scopes granted now.
-              async (granted, again, afresh) => {
-                const now = scopesFor(granted);
-                const same = now.join("\n") === scopes.join("\n");
-                if (same && !(afresh && again)) return loads;
-                return again ? again.load(now, asked) : loadFor(now);
-              },
-            );
-          } finally {
-            reading.abort();
-          }
-        },
+        execute: createHostedMcpExecutor({ ...mcpRouteDeps, loadScopes }),
       }),
     );
   }
