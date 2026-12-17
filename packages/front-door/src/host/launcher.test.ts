@@ -287,14 +287,16 @@ it.each(["nft", "conntrack"])(
       if (cmd === failure) throw new Error("failed");
       return run(cmd, args);
     };
-    try {
-      await expect(launcher.stop(slot.slotId)).rejects.toThrow();
-      expect(isRunning(host.pid("tap2"))).toBe(false);
-      await expect(launcher.start()).rejects.toMatchObject({ code: "full" });
-    } finally {
-      system.run = run;
-    }
-    await launcher.stop(slot.slotId);
+    const { events } = collect();
+    process.kill(host.pid("tap2"), "SIGKILL");
+    await vi.waitFor(() =>
+      expect(host.logs.some((e) => e.event === "cleanup-failed")).toBe(true),
+    );
+    expect(events).toEqual([{ type: "dead", slotId: slot.slotId }]);
+    await expect(launcher.start()).rejects.toMatchObject({ code: "full" });
+    system.run = run;
+    await vi.waitFor(async () => expect(await addresses()).toEqual([]));
+    expect(events).toHaveLength(1);
     expect(live.size).toBe(0);
     expect((await launcher.start()).address).toBe(slot.address);
   },
@@ -357,4 +359,49 @@ it("reaps stale guests before replacing their config", async () => {
   await writeFile(host.runDir + "/.front-door-launcher", "/old/firecracker");
   await host.launcher.open(async () => undefined);
   expect(host.commands[0]).toContain("/old/firecracker");
+});
+
+it("requests supervised restart after bounded cleanup retries", async () => {
+  const { system } = createRecordingSystem();
+  const restart = vi.fn(() => {
+    throw new Error("restart");
+  });
+  const launcher = await open({ capacity: 1 }, { system, restart });
+  const slot = await launcher.start();
+  const run = system.run;
+  system.run = async (cmd, args) => {
+    if (cmd === "conntrack" && args.at(-1) === slot.address) throw new Error();
+    return run(cmd, args);
+  };
+  await expect(launcher.stop(slot.slotId)).rejects.toThrow("restart");
+  const cleanup = host.cleanup;
+  host.cleanup = async () => {
+    await expect(cleanup()).rejects.toThrow("restart");
+  };
+  expect(restart).toHaveBeenCalledOnce();
+  expect(host.logs.filter((e) => e.event === "cleanup-failed")).toHaveLength(4);
+});
+
+it("cancels host commands at the start deadline before admitting a place", async () => {
+  const { system, commands } = createRecordingSystem();
+  const launcher = await open({ startTimeoutMs: 250 }, { system });
+  const run = system.run;
+  let cancelled = false;
+  system.run = async (cmd, args, opts) => {
+    if (args[0] === "neigh")
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, 500);
+        opts?.signal?.addEventListener("abort", () => {
+          clearTimeout(timer);
+          cancelled = true;
+          resolve();
+        });
+      });
+    return run(cmd, args);
+  };
+  await expect(launcher.start()).rejects.toThrow();
+  expect(cancelled).toBe(true);
+  expect(commands).not.toContain(
+    "nft add element inet front_door live { 10.9.2.2 }",
+  );
 });

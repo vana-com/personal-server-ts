@@ -61,6 +61,7 @@ export interface LauncherDeps {
   system: HostSystem;
   log: Log;
   kms?: KmsRelay;
+  restart?: () => never;
   /** Resolves when the address accepts on the port. */
   waitForPort?: typeof waitForPort;
 }
@@ -157,7 +158,8 @@ export function createLauncher(
       );
       try {
         await memory.reclaim();
-        await network.admit(g.place);
+        await network.admit(g.place, signal);
+        signal.throwIfAborted();
         g.sandbox = await launchSandbox({
           ...(g.role === "front" ? config.front : config.person),
           role: g.role,
@@ -207,19 +209,25 @@ export function createLauncher(
       await g.launched.catch(() => undefined);
       await g.sandbox?.kill();
       if (ran) log({ event: "dead", ...tell(g), ms: age(g) });
+      if (g.role === "user") emit({ type: "dead", slotId: g.slot.slotId });
       // clear repeats expel after any in-flight admission and must succeed
       // before either a replacement front or a person can use this address.
-      try {
-        await network.clear(g.place);
-      } catch {
-        delete g.gone;
-        log({ event: "cleanup-failed", ...tell(g) });
-        throw new HostError("cleanup-failed");
+      for (let delay = 100; ; delay *= 2) {
+        try {
+          await network.clear(g.place);
+          break;
+        } catch {
+          log({ event: "cleanup-failed", ...tell(g) });
+          if (delay > 400) {
+            if (deps.restart) deps.restart();
+            process.exit(1);
+          }
+          await sleep(delay);
+        }
       }
       if (g.role === "front") return;
       people.delete(g.slot.slotId);
       freePlaces.push(g.place);
-      emit({ type: "dead", slotId: g.slot.slotId });
     })());
   }
 
@@ -237,7 +245,7 @@ export function createLauncher(
     try {
       await g.launched;
     } catch (error) {
-      await logFailure(g, error);
+      await logFailure(g, g.launch.signal.reason ?? error);
       await remove(g);
       throw new HostError("launch-failed");
     } finally {
@@ -261,7 +269,7 @@ export function createLauncher(
         await g.launched;
         await g.sandbox!.exited;
       } catch (error) {
-        await logFailure(g, error);
+        await logFailure(g, g.launch.signal.reason ?? error);
       }
       closing.signal.removeEventListener("abort", stop);
       await remove(g);

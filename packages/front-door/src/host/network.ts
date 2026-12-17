@@ -91,7 +91,7 @@ table ${TABLE} {
 export interface Network {
   open(signal?: AbortSignal): Promise<void>;
   /** Before a sandbox starts on this place. */
-  admit(place: number): Promise<void>;
+  admit(place: number, signal: AbortSignal): Promise<void>;
   /** Resets its open connections from now on. Before its process is killed. */
   expel(place: number): Promise<void>;
   /** Forgets what it left in the kernel. After its process is gone. */
@@ -177,12 +177,20 @@ export function createNetwork(system: HostSystem, places: number): Network {
       }
     },
 
-    async admit(place) {
+    async admit(place, signal) {
       // The last sandbox here had another hardware address. Until the old entry
       // expired, the first connection to the next one took 0.8 s.
-      await system.run("ip", ["neigh", "flush", "dev", tapName(place)]);
+      signal.throwIfAborted();
+      await system.run("ip", ["neigh", "flush", "dev", tapName(place)], {
+        signal,
+      });
+      signal.throwIfAborted();
       if (place === FRONT_PLACE) return;
-      await nft(`add element ${TABLE} live { ${guestAddress(place)} }`);
+      await system.run(
+        "nft",
+        [`add element ${TABLE} live { ${guestAddress(place)} }`],
+        { signal },
+      );
     },
 
     expel,

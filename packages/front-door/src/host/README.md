@@ -47,7 +47,7 @@ with its marker and the prior executable path. Linux PID handles bind cleanup
 to that executable and the exact per-place config arguments. The launcher
 only deletes taps marked with its interface alias, replaces filtering in one
 transaction and clears old connections before reuse. A failed cleanup keeps
-the place reserved. Retry stop with its slot ID or restart under supervision.
+the place reserved. Cleanup retries after 100, 200 and 400 ms, then exits for a supervised restart.
 An unmarked directory or a conflicting interface requires manual inspection.
 
 ## Setting up a host

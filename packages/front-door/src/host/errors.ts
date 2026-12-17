@@ -2,7 +2,6 @@
 export const HOST_ERRORS = {
   /** Every place is taken. */
   full: 503,
-  "cleanup-failed": 503,
   /** The host is leaving and starts nothing more. */
   draining: 503,
   /** The sandbox did not become ready, or was stopped before it was. */

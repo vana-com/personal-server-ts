@@ -126,8 +126,9 @@ export async function createTestHost(
         .filter((entry) => entry.tap === tap)
         .at(-1)!.pid,
     async cleanup() {
-      await launcher.close();
-      await rm(dir, { recursive: true, force: true });
+      await launcher
+        .close()
+        .finally(() => rm(dir, { recursive: true, force: true }));
     },
   };
 }
