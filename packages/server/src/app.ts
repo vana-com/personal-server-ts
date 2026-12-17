@@ -59,7 +59,9 @@ import {
   type ModeAuthority,
 } from "@opendatalabs/personal-server-ts-core/sync/account-mode";
 import { healthRoute, type HealthDeps } from "./routes/health.js";
+import { createServerApiAuth } from "./api-auth.js";
 import { corsMiddleware } from "./middleware/cors.js";
+import { hostedReads } from "./middleware/hosted-reads.js";
 import {
   arrivedOnLoopbackListener,
   isSameOriginLoopbackRequest,
@@ -88,9 +90,11 @@ import { enclaveMcpRoutes } from "./routes/enclave-mcp.js";
 import { enclaveFleetRoutes } from "./routes/enclave-fleet.js";
 import {
   McpActivityRecorder,
-  connectionDataScopes,
+  requestedDataScopes,
+  searchScopeLimit,
   createInMemoryMcpConnectionStore,
   createInMemoryMcpOAuthAuthorizationStore,
+  isMcpHandshake,
   type McpConnectionStore,
   type McpOAuthAuthorizationStore,
   type McpOAuthClientStore,
@@ -112,9 +116,15 @@ import {
 import { pdppDeclarationRoutes } from "./routes/pdpp-declarations.js";
 import type { MutableDeclarationRegistry } from "./pdpp/declaration-registry.js";
 import type {
+  HydrateScopesOptions,
   PdppImporter,
   ScopeDeletionTracker,
   SyncManager,
+  ScopeLoad,
+} from "@opendatalabs/personal-server-ts-core/sync";
+import {
+  failedLoad,
+  scopePatternCovers,
 } from "@opendatalabs/personal-server-ts-core/sync";
 import type { ServerSigner } from "@opendatalabs/personal-server-ts-core/signing";
 import type { LineageGatewayPort } from "@opendatalabs/personal-server-ts-core/lineage";
@@ -281,6 +291,11 @@ export interface AppDeps {
    * legacy write answers a retryable 503.
    */
   accountModeAuthority?: ModeAuthority;
+  /**
+   * An always-on server: establish the mode as of now. Never rejects: a failed
+   * check leaves the mode unknown. Absent = the mode stays unknown.
+   */
+  refreshAccountMode?: () => Promise<void>;
   getTunnelStatus?: HealthDeps["getTunnelStatus"];
   /**
    * Invoked when the /ui/api registration route confirms the server is
@@ -333,7 +348,20 @@ export interface AppDeps {
   /** See `CreateServerOptions.mcpRequestableScopes`. */
   mcpRequestableScopes?: string[];
   mcpActivityRecorder?: McpActivityRecorder;
-  mcpHydrateScopes?: (scopes: string[]) => Promise<void>;
+  /**
+   * An always-on server: load scopes for one request, and say what each came
+   * to. Checks the account mode first, with a check made after the call.
+   * Absent = nothing can be loaded (sync is off).
+   */
+  mcpHydrateScopes?: (
+    scopes: string[],
+    options?: HydrateScopesOptions,
+  ) => Promise<ScopeLoad[]>;
+  /**
+   * The storage of one request on a server whose files are old downloads: only
+   * what `loads` verified. `dataStorage` then answers for no scope at all.
+   */
+  loadedStorage?: (loads: readonly ScopeLoad[]) => DataStoragePort;
   /**
    * Write API session store shared between POST /v1/write/session (which
    * mints tokens) and the ingest endpoint (which redeems them). Defaults to
@@ -345,6 +373,11 @@ export interface AppDeps {
    * in-memory store (api-auth); hosts may supply a shared one.
    */
   writeProofReplayStore?: WriteProofReplayStore;
+  /**
+   * `enclave` is an always-on server: its files are old downloads, so
+   * `middleware/hosted-reads.ts` runs before the routes, every read loads its
+   * scopes first, and every write is refused.
+   */
   profile?: "standard" | "enclave";
   jobWorker?: (envelope: JobRequestEnvelope) => Promise<JobExecuteResponse>;
   /**
@@ -548,6 +581,44 @@ export function createApp(deps: AppDeps): Hono {
       ? next()
       : cors(c, next),
   );
+
+  const loadScopes: NonNullable<AppDeps["mcpHydrateScopes"]> =
+    deps.mcpHydrateScopes ??
+    (async (scopes) =>
+      scopes.map((scope) => failedLoad(scope, "gateway_unavailable")));
+  if (deps.profile === "enclave") {
+    app.use(
+      "*",
+      hostedReads({
+        auth: createServerApiAuth({
+          serverOrigin: deps.serverOrigin,
+          serverOwner: deps.serverOwner,
+          gateway: deps.gateway,
+          devToken: deps.devToken,
+          accessToken: deps.accessToken,
+          tokenStore: deps.tokenStore,
+          runtimeAvailability: deps.runtimeAvailability,
+        }),
+        accountStorageMode,
+        refreshAccountMode: deps.refreshAccountMode ?? (async () => {}),
+        loadScopes,
+        serveData: async (c, loads) => {
+          const reads = new Hono();
+          reads.route(
+            "/v1/data",
+            dataRoutes({
+              ...dataRouteDeps,
+              dataStorage: deps.loadedStorage?.(loads) ?? deps.dataStorage,
+              legacyScopeView: undefined,
+              onDataRead: undefined,
+            }),
+          );
+          reads.onError(onError);
+          return reads.fetch(c.req.raw, c.env);
+        },
+      }),
+    );
+  }
 
   const legacyScopeView = deps.legacyScopeView;
 
@@ -899,75 +970,73 @@ export function createApp(deps: AppDeps): Hono {
   }
 
   // Mount data routes (ingest + read + delete)
-  app.route(
-    "/v1/data",
-    dataRoutes({
-      additions: deps.additions,
-      indexManager: deps.indexManager,
-      hierarchyOptions: deps.hierarchyOptions,
-      logger: deps.logger,
-      serverOrigin: deps.serverOrigin,
-      serverOwner: deps.serverOwner,
-      gateway: deps.gateway,
-      accessLogWriter: deps.accessLogWriter,
-      readFulfillmentReporter: deps.readFulfillmentReporter,
-      devToken: deps.devToken,
-      accessToken: deps.accessToken,
-      tokenStore: deps.tokenStore,
-      syncManager: deps.syncManager ?? null,
-      scopeDeletions: deps.scopeDeletions,
-      runtimeAvailability: deps.runtimeAvailability,
-      dataStorage: deps.dataStorage,
-      legacyWriteSeal,
-      legacyScopeView,
-      streamSyncRead,
-      history,
-      // The account's storage mode (see the top of createApp).
-      accountStorageMode,
-      // Powers the RECORD_DATA_ACCESS attestation embedded in X402 challenges.
-      serverSigner: deps.serverSigner,
-      serverAddress: deps.identity?.address,
-      // Required for X402: gatewayConfig provides the EIP-712 domain for
-      // payment signature recovery; gatewayUrl is the forward target for
-      // POST /v1/escrow/pay (direct fetch — bypasses the SDK client to
-      // preserve the gateway's structured error bodies).
-      gatewayConfig: deps.gatewayConfig,
-      gatewayUrl:
-        deps.gatewayUrl ?? deps.config?.gateway.url ?? deps.gatewayConfig?.url,
-      paymentEnabled: deps.paymentEnabled,
-      ownAppAccountUrl: deps.ownAppAccountUrl,
-      lineageGateway: deps.lineageGateway,
-      writeSessionStore,
-      writeProofReplayStore,
-      pdppOwnerBearer: deps.pdpp
-        ? {
-            auth: deps.pdpp.auth,
-            configuredMethods: deps.pdpp.configuredMethods,
-            ownerSubjectId: deps.serverOwner,
-            instancesForSubject: deps.pdpp.instancesForSubject,
-            instancesForSource: deps.pdpp.instancesForSource,
-          }
-        : undefined,
-      // A new local version of a scope marks every question that reads it
-      // stale; the recompute waits for a reader.
-      onDataWritten: deps.derivativeCompute
-        ? (event) =>
-            deps.derivativeCompute?.scheduler.markSourceChanged(event.scope, {
-              lineageSources: event.lineageSources,
-            })
-        : undefined,
-      // And an authorized read of a derived scope is that reader.
-      onDataRead: deps.derivativeCompute
-        ? (event) => deps.derivativeCompute?.scheduler.markDemand(event.scope)
-        : undefined,
-      // The same stable importer delegate the sync download worker holds, so
-      // a local owner-authenticated ingest of a `$pdpp` envelope reaches the
-      // record store the resource server reads — see the importer's note in
-      // core's data API. Undefined when the deployment mounted no PDPP.
-      pdppImporter: deps.pdppImporter,
-      mountPath: "/v1/data",
-    }),
-  );
+  const dataRouteDeps: Parameters<typeof dataRoutes>[0] = {
+    additions: deps.additions,
+    indexManager: deps.indexManager,
+    hierarchyOptions: deps.hierarchyOptions,
+    logger: deps.logger,
+    serverOrigin: deps.serverOrigin,
+    serverOwner: deps.serverOwner,
+    gateway: deps.gateway,
+    accessLogWriter: deps.accessLogWriter,
+    readFulfillmentReporter: deps.readFulfillmentReporter,
+    devToken: deps.devToken,
+    accessToken: deps.accessToken,
+    tokenStore: deps.tokenStore,
+    syncManager: deps.syncManager ?? null,
+    scopeDeletions: deps.scopeDeletions,
+    runtimeAvailability: deps.runtimeAvailability,
+    dataStorage: deps.dataStorage,
+    legacyWriteSeal,
+    legacyScopeView,
+    streamSyncRead,
+    history,
+    // The account's storage mode (see the top of createApp).
+    accountStorageMode,
+    // Powers the RECORD_DATA_ACCESS attestation embedded in X402 challenges.
+    serverSigner: deps.serverSigner,
+    serverAddress: deps.identity?.address,
+    // Required for X402: gatewayConfig provides the EIP-712 domain for
+    // payment signature recovery; gatewayUrl is the forward target for
+    // POST /v1/escrow/pay (direct fetch — bypasses the SDK client to
+    // preserve the gateway's structured error bodies).
+    gatewayConfig: deps.gatewayConfig,
+    gatewayUrl:
+      deps.gatewayUrl ?? deps.config?.gateway.url ?? deps.gatewayConfig?.url,
+    paymentEnabled: deps.paymentEnabled,
+    ownAppAccountUrl: deps.ownAppAccountUrl,
+    lineageGateway: deps.lineageGateway,
+    writeSessionStore,
+    writeProofReplayStore,
+    pdppOwnerBearer: deps.pdpp
+      ? {
+          auth: deps.pdpp.auth,
+          configuredMethods: deps.pdpp.configuredMethods,
+          ownerSubjectId: deps.serverOwner,
+          instancesForSubject: deps.pdpp.instancesForSubject,
+          instancesForSource: deps.pdpp.instancesForSource,
+        }
+      : undefined,
+    // A new local version of a scope marks every question that reads it
+    // stale; the recompute waits for a reader.
+    onDataWritten: deps.derivativeCompute
+      ? (event) =>
+          deps.derivativeCompute?.scheduler.markSourceChanged(event.scope, {
+            lineageSources: event.lineageSources,
+          })
+      : undefined,
+    // And an authorized read of a derived scope is that reader.
+    onDataRead: deps.derivativeCompute
+      ? (event) => deps.derivativeCompute?.scheduler.markDemand(event.scope)
+      : undefined,
+    // The same stable importer delegate the sync download worker holds, so
+    // a local owner-authenticated ingest of a `$pdpp` envelope reaches the
+    // record store the resource server reads — see the importer's note in
+    // core's data API. Undefined when the deployment mounted no PDPP.
+    pdppImporter: deps.pdppImporter,
+    mountPath: "/v1/data",
+  };
+  app.route("/v1/data", dataRoutes(dataRouteDeps));
 
   // Derivative compute: question registration + readiness for builders.
   app.route(
@@ -1053,6 +1122,7 @@ export function createApp(deps: AppDeps): Hono {
       ...(deps.viewChanges ? { viewChanges: deps.viewChanges } : {}),
       localFile: deps.localFile,
       accountStorageMode,
+      hosted: deps.profile === "enclave",
       mountPath: "/v1/sync",
     }),
   );
@@ -1089,10 +1159,12 @@ export function createApp(deps: AppDeps): Hono {
     indexManager: deps.indexManager,
     hierarchyOptions: deps.hierarchyOptions,
     dataStorage: deps.dataStorage,
+    loadedStorage: deps.loadedStorage,
     legacyWriteSeal,
     streamSyncRead,
     history,
     accountStorageMode,
+    refreshAccountMode: deps.refreshAccountMode,
     runtimeAvailability: deps.runtimeAvailability,
     connectionStore: mcpConnectionStore,
     oauthAuthorizationStore: mcpOAuthAuthorizationStore,
@@ -1129,19 +1201,31 @@ export function createApp(deps: AppDeps): Hono {
       "/enclave/v1/fleet",
       enclaveFleetRoutes({
         accessToken: deps.accessToken,
-        hydrate: async (scopes) => {
-          if (!deps.mcpHydrateScopes)
-            throw new Error("Scoped hydration unavailable");
-          await deps.mcpHydrateScopes(scopes);
-        },
-        observe: async (scope) => {
-          const storage = deps.dataStorage;
-          const entry = storage?.findEntry({ scope });
-          const ready =
-            entry && storage?.hasScopeBlocks
-              ? await storage.hasScopeBlocks(scope, entry.collectedAt)
-              : false;
-          return { dataVersion: entry?.version ?? null, ready };
+        hydrate: (scopes, signal) => loadScopes(scopes, { signal }),
+        observe: async (scope, loads) => {
+          // The local legacy copy is not this account's data in any other mode.
+          if (accountStorageMode.read() !== "unswitched")
+            return { dataVersion: null, ready: false };
+          const files = loads.flatMap((load) =>
+            load.state === "loaded" &&
+            load.file &&
+            scopePatternCovers(scope, load.scope)
+              ? [load.file]
+              : [],
+          );
+          const storage = deps.loadedStorage?.(loads);
+          if (files.length === 0 || !storage?.hasScopeBlocks)
+            return { dataVersion: null, ready: false };
+          const ready = await Promise.all(
+            files.map((file) =>
+              storage.hasScopeBlocks!(file.scope, file.collectedAt),
+            ),
+          );
+          return {
+            // A pin on a pattern holds only if every scope under it meets it.
+            dataVersion: Math.min(...files.map((file) => file.version)),
+            ready: ready.every(Boolean),
+          };
         },
       }),
     );
@@ -1151,8 +1235,29 @@ export function createApp(deps: AppDeps): Hono {
         accessToken: deps.accessToken,
         serverOwner: deps.serverOwner,
         execute: async (request, connection) => {
-          await deps.mcpHydrateScopes?.(connectionDataScopes(connection));
-          return executeMcpConnectionRequest(request, connection, mcpRouteDeps);
+          // `initialize` and `tools/list` need no data and must not fail.
+          const message: unknown = await request.clone().json();
+          const loadFor = async (granted: typeof connection) =>
+            isMcpHandshake(message)
+              ? []
+              : loadScopes(requestedDataScopes(granted, message), {
+                  limit: searchScopeLimit(message),
+                  signal: request.signal,
+                });
+          const scopes = requestedDataScopes(connection, message);
+          const loads = await loadFor(connection);
+          return executeMcpConnectionRequest(
+            request,
+            connection,
+            mcpRouteDeps,
+            loads,
+            // The places of a limited search go to the scopes granted now.
+            async (granted) =>
+              requestedDataScopes(granted, message).join("\n") ===
+              scopes.join("\n")
+                ? loads
+                : loadFor(granted),
+          );
         },
       }),
     );
@@ -1267,7 +1372,9 @@ export function createApp(deps: AppDeps): Hono {
   }
 
   // Global error handler
-  app.onError((err, c) => {
+  app.onError(onError);
+
+  function onError(err: Error, c: Context): Response {
     if (err instanceof ProtocolError) {
       deps.logger.warn({ err }, err.message);
       return c.json(err.toJSON(), err.code as 401 | 403 | 413 | 503);
@@ -1299,7 +1406,7 @@ export function createApp(deps: AppDeps): Hono {
       },
       500,
     );
-  });
+  }
 
   // 404 fallback
   app.notFound((c) => {

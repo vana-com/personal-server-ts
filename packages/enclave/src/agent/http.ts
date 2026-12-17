@@ -1,4 +1,5 @@
 import { signAdditions, AdditionsRefused } from "./additions.js";
+import { signCutoverRead, CutoverReadRefused } from "./cutover-read.js";
 import { signStorageRead, StorageReadRefused } from "./storage-reads.js";
 import { timingSafeEqual } from "node:crypto";
 import { buildWeb3SignedHeader } from "@opendatalabs/vana-sdk/node";
@@ -54,6 +55,7 @@ const SEAL_ROUTE = "/agent/v1/secrets/seal";
 const DRAIN_ROUTE = "/agent/v1/drain";
 const RESULT_SIGNING_ROUTE = "/agent/v1/job-results/sign";
 const STORAGE_READ_SIGNING_ROUTE = "/agent/v1/storage/reads/sign";
+const CUTOVER_READ_SIGNING_ROUTE = "/agent/v1/cutover/reads/sign";
 const ACCESS_RECORDS_ROUTE = "/agent/v1/access-records";
 const SANDBOXES_ROUTE = "/agent/v1/sandboxes";
 const PREWARM_ROUTE = "/agent/v1/sandboxes/prewarm";
@@ -174,7 +176,11 @@ async function handleRequest(
     return;
   }
   if (request.method === POST && path === STORAGE_READ_SIGNING_ROUTE) {
-    await handleStorageReadSigning(options, request, response);
+    await handleReadSigning(options, request, response, path, signStorageRead);
+    return;
+  }
+  if (request.method === POST && path === CUTOVER_READ_SIGNING_ROUTE) {
+    await handleReadSigning(options, request, response, path, signCutoverRead);
     return;
   }
   if (request.method === POST && path === RESULT_SIGNING_ROUTE) {
@@ -304,10 +310,12 @@ async function handleRequest(
 }
 
 /** Authenticated by the sandbox's own access token, like additions signing. */
-async function handleStorageReadSigning(
+async function handleReadSigning(
   options: AgentServerOptions,
   request: IncomingMessage,
   response: ServerResponse,
+  path: string,
+  sign: typeof signStorageRead | typeof signCutoverRead,
 ): Promise<void> {
   const token = bearerToken(request);
   if (!token) {
@@ -315,13 +323,12 @@ async function handleStorageReadSigning(
     return;
   }
   try {
-    sendJson(
-      response,
-      OK,
-      await signStorageRead(options, token, await readJson(request)),
-    );
+    sendJson(response, OK, await sign(options, token, await readJson(request)));
   } catch (error) {
-    if (error instanceof StorageReadRefused)
+    if (
+      error instanceof StorageReadRefused ||
+      error instanceof CutoverReadRefused
+    )
       sendError(response, FORBIDDEN, "SIGNING_REFUSED", error.message);
     else if (error instanceof SyntaxError || error instanceof BadRequest)
       sendError(response, BAD_REQUEST, "BAD_REQUEST", BAD_REQUEST_MESSAGE);
@@ -334,7 +341,7 @@ async function handleStorageReadSigning(
       );
     else {
       console.error({
-        path: STORAGE_READ_SIGNING_ROUTE,
+        path,
         error:
           error instanceof Error
             ? `${error.name}: ${error.message}`

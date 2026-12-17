@@ -62,6 +62,7 @@ export async function dispatchOwnerMcp(
   binding: McpOwnerBinding,
   deps: McpDispatchDeps,
 ): Promise<Response> {
+  const message: unknown = await request.json();
   const identity = await currentMcpIdentity(binding, deps);
   const derived = await deriveEnclaveIdentity(
     deps.client,
@@ -85,9 +86,8 @@ export async function dispatchOwnerMcp(
           deps,
           accessToken,
           signature,
-          [...new Set(connection.grants.flatMap((grant) => grant.scopes))].join(
-            ",",
-          ),
+          // The request loads its own scopes, within its own limits.
+          "",
           () => {},
           () => {},
         ),
@@ -104,7 +104,7 @@ export async function dispatchOwnerMcp(
       body: JSON.stringify({
         owner: binding.owner,
         connection,
-        request: await request.json(),
+        request: message,
       }),
       signal: AbortSignal.any([request.signal, AbortSignal.timeout(120_000)]),
     });

@@ -15,6 +15,7 @@ export {
   createSyncManager,
   type ChangeProbe,
   type ChangePush,
+  type HydrateScopesOptions,
   type SyncManager,
   type SyncManagerOptions,
 } from "./engine/sync-manager.js";
@@ -37,8 +38,18 @@ export type {
 export {
   downloadAll,
   downloadOne,
+  unlessAborted,
   type DownloadResult,
 } from "./workers/download.js";
+export {
+  failedLoad,
+  isScopePattern,
+  scopePatternCovers,
+  type FailedScopeLoad,
+  type ScopeLoad,
+  type ScopeLoadFailure,
+} from "./scope-load.js";
+export { assertReadsFiles, loadedScopesStorage } from "./loaded-storage.js";
 export {
   createPdppImporter,
   isPermanentRejection,

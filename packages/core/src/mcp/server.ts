@@ -20,11 +20,13 @@ import { narrowGrants } from "./connection-api.js";
 import type { McpConnectionRecord } from "./types.js";
 import type { McpDataReadClient } from "./read-client.js";
 import {
+  GRANT_LIVENESS_TIMEOUT_MS,
   MAX_MCP_TOOL_TIMEOUT_MS,
   MCP_TOOLS,
   resolveGrantForScope,
   SCOPE_REQUEST_GUIDANCE_TEXT,
   liveGrants,
+  withTimeout,
   UNSHARED_SCOPES_INSTRUCTIONS,
   requestableScopesDescription,
   UNSHARED_SCOPES_TOOL_DESCRIPTION,
@@ -64,6 +66,21 @@ export interface HandleMcpRequestOptions {
    * `McpToolContext.verifyGrantsLive`.
    */
   verifyGrantsLive: NonNullable<McpToolContext["verifyGrantsLive"]>;
+  /**
+   * Set by an always-on server, which must tell "no access" and "no data" from
+   * "could not look". A failed `verifyGrantsLive` is then a retryable error,
+   * and every answer passes the release step: see `release`.
+   */
+  hosted?: {
+    /**
+     * Called each time an answer is made; its reads replace `readClient`.
+     * `connection` holds the grants it is made for, as checked just now: what
+     * was loaded for the stored grants may be the wrong scopes for these.
+     */
+    openAnswer(
+      connection: McpConnectionRecord,
+    ): HostedAnswer | Promise<HostedAnswer>;
+  };
   /** Host option; see `McpToolContext.scopeRequestGuidance`. Default off. */
   scopeRequestGuidance?: McpToolContext["scopeRequestGuidance"];
   /** Host option; see `McpToolContext.requestableScopes`. */
@@ -72,6 +89,24 @@ export interface HandleMcpRequestOptions {
   reporterDeps?: PersonalServerReadReporterDeps;
   serverName?: string;
   serverVersion?: string;
+}
+
+/** What one answer of an always-on server is made from. */
+export interface HostedAnswer {
+  readonly readClient: McpDataReadClient;
+  /** Throws when the account no longer reads what this answer read. */
+  assertCurrent(): void;
+  /**
+   * Asks again, outside this process, whether the account still reads what
+   * this answer read, and throws if not or if that cannot be told in time.
+   * Called once per answer before it is released.
+   */
+  confirmCurrent?(): Promise<void>;
+  /**
+   * Take the access records of its reads so far. What this returns writes them,
+   * and is called only if the answer is released.
+   */
+  takeRecords(): () => Promise<void>;
 }
 
 const DEFAULT_SERVER_NAME = "vana-personal-server-mcp";
@@ -123,6 +158,20 @@ class McpToolTimeoutError extends Error {
   ) {
     super(`${tool} timed out after ${timeoutMs}ms`);
     this.name = "McpToolTimeoutError";
+  }
+}
+
+/** An answer that was not released. Says nothing of what it was about. */
+class McpNotReleasedError extends Error {
+  constructor(
+    readonly code: "temporarily_unavailable" | "access_not_confirmed",
+  ) {
+    super(
+      code === "temporarily_unavailable"
+        ? "Vana can't reach your data right now. Try again shortly."
+        : "Vana couldn't confirm that this data is still shared with you. Try again shortly.",
+    );
+    this.name = "McpNotReleasedError";
   }
 }
 
@@ -204,6 +253,20 @@ const DATA_TOOLS = new Set([
   "read_scope",
   "search_personal_context",
 ]);
+
+/** How often an answer is made while its grants keep changing. */
+const ANSWER_ATTEMPTS = 2;
+
+function sameGrants(
+  x: McpConnectionRecord["grants"],
+  y: McpConnectionRecord["grants"],
+): boolean {
+  const named = (grants: McpConnectionRecord["grants"]) =>
+    JSON.stringify(
+      grants.map(({ grantId, scopes }) => [grantId, [...scopes].sort()]).sort(),
+    );
+  return named(x) === named(y);
+}
 
 /**
  * Tool error codes that mean "the read was refused", as opposed to a failure
@@ -502,8 +565,18 @@ export function createMcpServerForConnection(
    * first and a failed one yields a connection with no grants: every tool
    * then answers as it does for a scope never granted, before any read.
    */
-  async function liveContext(): Promise<McpToolContext> {
-    const live = await liveGrants(options.verifyGrantsLive);
+  async function liveContext(
+    waitMs = GRANT_LIVENESS_TIMEOUT_MS,
+  ): Promise<McpToolContext> {
+    const live = options.hosted
+      ? await withTimeout(
+          options.verifyGrantsLive(),
+          waitMs,
+          "grant liveness check",
+        ).catch(() => {
+          throw new McpNotReleasedError("temporarily_unavailable");
+        })
+      : await liveGrants(options.verifyGrantsLive);
     // The gateway keeps a live id while its scopes change, so the stored
     // scopes are cut down to what the gateway holds now.
     const stored = ctx.connection.grants;
@@ -525,6 +598,81 @@ export function createMcpServerForConnection(
     };
   }
 
+  /**
+   * The one way out for every tool and resource. An always-on server loads
+   * while it answers, so the answer can leave long after the check above. Just
+   * before it does, an answer or error is held against the account mode and
+   * the grants as they are now. If the grants changed, it is dropped and made
+   * again for those there are, within the same time limit; what cannot be
+   * confirmed leaves as a retryable error.
+   */
+  async function release<T>(
+    name: string,
+    timeoutMs: number,
+    make: (callCtx: McpToolContext) => Promise<T>,
+  ): Promise<T> {
+    let callCtx = await liveContext();
+    if (!options.hosted) return make(callCtx);
+    const endsAt = Date.now() + timeoutMs;
+    for (let attempt = 1; ; attempt += 1) {
+      const { hosted } = options;
+      const madeFor = callCtx;
+      const opened: { answer?: HostedAnswer } = {};
+      const assertCurrent = () => {
+        try {
+          opened.answer?.assertCurrent();
+        } catch {
+          throw new McpNotReleasedError("temporarily_unavailable");
+        }
+      };
+      const made = await withToolTimeout(
+        (async () => {
+          const answer = (opened.answer = await hosted.openAnswer(
+            madeFor.connection,
+          ));
+          return make({ ...madeFor, readClient: answer.readClient });
+        })(),
+        name,
+        Math.max(1, endsAt - Date.now()),
+      ).then(
+        (value) => ({ value }),
+        (error: unknown) => ({ error }),
+      );
+      const { answer } = opened;
+      const record = answer?.takeRecords();
+      assertCurrent();
+      const waitMs = Math.min(
+        GRANT_LIVENESS_TIMEOUT_MS,
+        Math.max(1, endsAt + GRANT_LIVENESS_TIMEOUT_MS - Date.now()),
+      );
+      const [now] = await Promise.all([
+        liveContext(waitMs),
+        answer?.confirmCurrent &&
+          withTimeout(
+            answer.confirmCurrent(),
+            waitMs,
+            "account mode check",
+          ).catch(() => {
+            throw new McpNotReleasedError("temporarily_unavailable");
+          }),
+      ]);
+      assertCurrent();
+      if (sameGrants(callCtx.connection.grants, now.connection.grants)) {
+        if ("error" in made) throw made.error;
+        await record?.();
+        assertCurrent();
+        return made.value;
+      }
+      if (
+        now.connection.grants.length === 0 ||
+        attempt === ANSWER_ATTEMPTS ||
+        Date.now() >= endsAt
+      )
+        throw new McpNotReleasedError("access_not_confirmed");
+      callCtx = now;
+    }
+  }
+
   for (const tool of MCP_TOOLS) {
     server.registerTool(
       tool.name,
@@ -541,11 +689,8 @@ export function createMcpServerForConnection(
         const handlerStartedAt = performance.now();
         try {
           const timeoutMs = toolTimeoutMs(tool.name, args);
-          const callCtx = await liveContext();
-          const result = await withToolTimeout(
-            tool.handler(args as Record<string, unknown>, callCtx),
-            tool.name,
-            timeoutMs,
+          const result = await release(tool.name, timeoutMs, (callCtx) =>
+            withToolTimeout(tool.handler(args, callCtx), tool.name, timeoutMs),
           );
           reportToolDenial(options, tool.name, args, result);
           if (activityId && recorder) {
@@ -585,8 +730,15 @@ export function createMcpServerForConnection(
             }
             return result;
           }
+          const errorCode =
+            err instanceof McpNotReleasedError
+              ? err.code
+              : "tool_handler_error";
           const result = buildErrorResult({
-            error: "tool_handler_error",
+            error: errorCode,
+            ...(err instanceof McpNotReleasedError && {
+              retryable: true,
+            }),
             message: err instanceof Error ? err.message : String(err),
           });
           if (activityId && recorder) {
@@ -596,7 +748,7 @@ export function createMcpServerForConnection(
                 performance.now() - handlerStartedAt,
               ),
               ...estimatePayloadMetrics(result),
-              errorCode: "tool_handler_error",
+              errorCode,
               errorMessage: err instanceof Error ? err.message : String(err),
             };
             markResponsePreparing(recorder, activityId, finish);
@@ -613,7 +765,10 @@ export function createMcpServerForConnection(
       `raw-scope-file-${index}`,
       new ResourceTemplate(template, { list: undefined }),
       RAW_SCOPE_RESOURCE_CONFIG,
-      async (uri) => readRawScopeResource(uri, await liveContext()),
+      (uri) =>
+        release("resources/read", DEFAULT_MCP_TOOL_TIMEOUT_MS, (callCtx) =>
+          readRawScopeResource(uri, callCtx),
+        ),
     );
   });
 

@@ -7,6 +7,12 @@ const SYNC_REQUEST_TIMEOUT_MS = 2_000;
 const OK = 200;
 const AUTHORIZATION_HEADER = "authorization";
 const BEARER_PREFIX = "Bearer ";
+/** The sandbox runs and checks again for every read, so the read can refuse. */
+const REFUSED_PER_READ = new Set([
+  "account_mode_unknown",
+  "stream_sync_unavailable",
+  "registration_check_failed",
+]);
 const SYNC_ERROR_PREFIX = "Sandbox sync failed: ";
 
 export interface SyncStatus {
@@ -98,6 +104,9 @@ export async function probeSyncStatus(
     }
 
     const status = (await response.json()) as SyncStatus;
+    if (status.blocked && REFUSED_PER_READ.has(status.blocked.reason)) {
+      return { ready: true, status };
+    }
     if (status.blocked) {
       throw new SandboxSyncBlockedError(
         status.blocked.reason,
@@ -129,7 +138,12 @@ export async function probeSyncStatus(
 }
 
 function isSyncReady(status: SyncStatus, requestedScope?: string): boolean {
-  if (requestedScope && status.hydratedScopes?.includes(requestedScope)) {
+  // One scope, or several joined by commas (`PS_HYDRATE_SCOPES`).
+  const scopes = requestedScope?.split(",").filter(Boolean) ?? [];
+  if (
+    scopes.length > 0 &&
+    scopes.every((scope) => status.hydratedScopes?.includes(scope))
+  ) {
     return true;
   }
 

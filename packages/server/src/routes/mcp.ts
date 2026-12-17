@@ -22,6 +22,10 @@ import { randomBytes } from "node:crypto";
 import { Hono } from "hono";
 import type { Context } from "hono";
 import type { Logger } from "pino";
+import {
+  assertReadsFiles,
+  type ScopeLoad,
+} from "@opendatalabs/personal-server-ts-core/sync";
 import type {
   DataPortabilityGatewayConfig,
   GatewayClient,
@@ -34,6 +38,7 @@ import {
   editMcpConnectionAccess,
   liveGrants,
   liveMcpGrants,
+  lookUpLiveMcpGrants,
   narrowGrants,
   buildMcpProtectedResourceMetadataUrl,
   buildMcpUrl,
@@ -54,6 +59,7 @@ import {
   createMcpDataWriteClient,
   McpDataWriteError,
   type McpDataWriteClient,
+  withScopeLoads,
   denyMcpScopeAccessRequest,
   getMcpConnectionView,
   handleMcpStreamableHttpRequest,
@@ -90,12 +96,13 @@ import {
   type McpActivityRecorder,
   type McpScopeRequestApprovalUrlHook,
 } from "@opendatalabs/personal-server-ts-core/mcp";
-import type {
-  OwnedAccountStorageMode,
-  PersonalServerDataApiDeps,
-  PersonalServerApiAuthPort,
-  PersonalServerReadFulfillmentReporter,
-  StreamSyncReadPort,
+import {
+  holdReadRecords,
+  type OwnedAccountStorageMode,
+  type PersonalServerDataApiDeps,
+  type PersonalServerApiAuthPort,
+  type PersonalServerReadFulfillmentReporter,
+  type StreamSyncReadPort,
 } from "@opendatalabs/personal-server-ts-core/api";
 import { ProtocolError } from "@opendatalabs/personal-server-ts-core/errors";
 import { createServerApiAuth } from "../api-auth.js";
@@ -163,10 +170,17 @@ export interface McpRouteDeps {
   indexManager?: IndexManager;
   hierarchyOptions?: HierarchyManagerOptions;
   dataStorage?: DataStoragePort;
+  /** See `AppDeps.loadedStorage`. */
+  loadedStorage?: (loads: readonly ScopeLoad[]) => DataStoragePort;
   streamSyncRead?: StreamSyncReadPort;
   history?: LocalHistory;
   /** The account's storage mode; every MCP engine reads through this one. */
   accountStorageMode?: OwnedAccountStorageMode;
+  /**
+   * An always-on server: establish the mode as of now, from the Gateway. Never
+   * rejects. Asked again before an answer made from old files is released.
+   */
+  refreshAccountMode?: () => Promise<void>;
   runtimeAvailability?: RuntimeAvailabilityPort;
   /** Per-process connection store. Defaults to in-memory. */
   connectionStore?: McpConnectionStore;
@@ -418,44 +432,52 @@ async function parseFormBody(request: Request): Promise<URLSearchParams> {
  * Every operation fails loudly, including optional reads that callers might
  * otherwise treat as a missing entry or an empty listing.
  */
-function sealedMcpLegacyStorage(): DataStoragePort {
+function sealedMcpLegacyStorage(mode: "switched" | "unknown"): DataStoragePort {
   return new Proxy({} as DataStoragePort, {
     get() {
       return () => {
-        throw new ProtocolError(
-          503,
-          "STREAM_SYNC_LEGACY_STORAGE",
-          "Legacy storage is sealed for a switched account.",
-        );
+        throw mode === "unknown"
+          ? new ProtocolError(
+              503,
+              "ACCOUNT_MODE_UNKNOWN",
+              "The account's storage mode is not known yet. Try again shortly.",
+            )
+          : new ProtocolError(
+              503,
+              "STREAM_SYNC_LEGACY_STORAGE",
+              "Legacy storage is sealed for a switched account.",
+            );
       };
     },
   });
 }
 
-function streamSyncMemoryWriteRefusal(): McpDataWriteClient {
+function streamSyncMemoryWriteRefusal(
+  message = "Memory writes are not available through stream sync.",
+): McpDataWriteClient {
   return {
     async updateScope() {
       throw new McpDataWriteError(
         409,
-        jsonError(
-          409,
-          "STREAM_SYNC_WRITE_UNAVAILABLE",
-          "Memory writes are not available through stream sync.",
-        ),
+        jsonError(409, "STREAM_SYNC_WRITE_UNAVAILABLE", message),
       );
     },
   };
 }
 
-function buildDataApiDeps(deps: McpRouteDeps): PersonalServerDataApiDeps {
+function buildDataApiDeps(
+  deps: McpRouteDeps,
+  loads?: readonly ScopeLoad[],
+): PersonalServerDataApiDeps {
   // Pin the account's answer before constructing either path. A reader being
   // wired is a runtime capability, not permission to use it.
   const mode = deps.accountStorageMode?.read() ?? "unknown";
   const switched = mode === "switched";
   const dataStorage =
     mode !== "unswitched"
-      ? sealedMcpLegacyStorage()
-      : (deps.dataStorage ??
+      ? sealedMcpLegacyStorage(mode)
+      : ((loads && deps.loadedStorage?.(loads)) ??
+        deps.dataStorage ??
         (deps.indexManager && deps.hierarchyOptions
           ? withLegacyProjection(
               createNodeDataStorage({
@@ -546,28 +568,79 @@ function buildWriteClient(
   });
 }
 
-/** Shared engine for ordinary MCP connections and authenticated TEE dispatch. */
+/**
+ * Shared engine for ordinary MCP connections and authenticated TEE dispatch.
+ * `loads` is what an always-on server just loaded for this request: a scope
+ * that could not be loaded is named, and nothing can be written. `loadsFor`
+ * gives the loads for the grants an answer is made for, which may be fewer
+ * than the stored ones `loads` was chosen by.
+ */
 export function executeMcpConnectionRequest(
   request: Request,
   connection: McpConnectionRecord,
   deps: McpRouteDeps,
+  loads?: readonly ScopeLoad[],
+  loadsFor?: (granted: McpConnectionRecord) => Promise<readonly ScopeLoad[]>,
 ): Promise<Response> {
   const granteeAccount = loadMcpGranteeAccount({
     address: connection.granteeAddress,
     publicKey: connection.granteePublicKey,
     encryptedPrivateKey: connection.encryptedGranteePrivateKey,
   });
-  const dataApiDeps = buildDataApiDeps(deps);
-  return handleMcpStreamableHttpRequest(request, {
-    connection,
-    readClient: createMcpDataReadClient({
+  const dataApiDeps = buildDataApiDeps(deps, loads);
+  let chosen = { loads, dataApiDeps };
+  const readClientOver = (over: Partial<PersonalServerDataApiDeps> = {}) =>
+    createMcpDataReadClient({
       serverOrigin: resolveOrigin(deps.serverOrigin),
       granteeAccount,
-      dataApiDeps,
-    }),
-    writeClient: buildWriteClient(deps, granteeAccount, dataApiDeps),
+      dataApiDeps: { ...chosen.dataApiDeps, ...over },
+    });
+  return handleMcpStreamableHttpRequest(request, {
+    connection,
+    readClient: readClientOver(),
+    writeClient: loads
+      ? streamSyncMemoryWriteRefusal(
+          "Claude can't save memories through always-on yet.",
+        )
+      : buildWriteClient(deps, granteeAccount, dataApiDeps),
     activityRecorder: deps.activityRecorder,
-    verifyGrantsLive: () => liveMcpGrants(connection, deps.gateway),
+    verifyGrantsLive: () =>
+      loads
+        ? lookUpLiveMcpGrants(connection, deps.gateway)
+        : liveMcpGrants(connection, deps.gateway),
+    hosted: loads && {
+      async openAnswer(granted) {
+        const now = loadsFor ? await loadsFor(granted) : loads;
+        if (now !== chosen.loads)
+          chosen = { loads: now, dataApiDeps: buildDataApiDeps(deps, now) };
+        const records = holdReadRecords(chosen.dataApiDeps);
+        const mode = deps.accountStorageMode;
+        // Set once per request; another request may learn of a switch since.
+        const readsFiles =
+          dataApiDeps.accountStorageMode?.read() === "unswitched";
+        // An answer that touched no file holds in either mode.
+        const touchedFiles =
+          readsFiles && now.some((load) => load.state !== "failed");
+        const { refreshAccountMode } = deps;
+        return {
+          readClient: withScopeLoads(readClientOver(records), now),
+          assertCurrent() {
+            if (mode && readsFiles) assertReadsFiles(mode);
+          },
+          // Nothing tells this server of a switch, so an answer from old files
+          // waits for the Gateway to say the account still reads them.
+          ...(mode &&
+            touchedFiles &&
+            refreshAccountMode && {
+              async confirmCurrent() {
+                await refreshAccountMode();
+                assertReadsFiles(mode);
+              },
+            }),
+          takeRecords: records.take,
+        };
+      },
+    },
     // Denied tool calls are recorded by the wrapper, not the read path.
     reporterDeps: {
       readFulfillmentReporter: deps.readFulfillmentReporter,

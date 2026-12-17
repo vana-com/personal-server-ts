@@ -255,6 +255,16 @@ describe("SyncManager", () => {
       releaseFullDownload = () => resolve([]);
     });
     (downloadAll as ReturnType<typeof vi.fn>).mockReturnValue(fullDownload);
+    vi.mocked(downloadScopes).mockImplementation(
+      async (_deps, scopes, options) => {
+        const loads = scopes.map((scope) => ({
+          scope,
+          state: "loaded" as const,
+        }));
+        for (const load of loads) options?.onLoad?.(load);
+        return loads;
+      },
+    );
     const manager = createSyncManager(
       makeMockUploadDeps(),
       makeMockDownloadDeps(),
@@ -270,7 +280,7 @@ describe("SyncManager", () => {
     expect(downloadScopes).toHaveBeenCalledWith(
       expect.anything(),
       ["chatgpt.conversations"],
-      { retryMemory: expect.anything() },
+      expect.objectContaining({ retryMemory: expect.anything() }),
     );
     expect(manager.getStatus()).toMatchObject({
       syncing: true,

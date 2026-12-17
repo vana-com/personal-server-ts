@@ -32,7 +32,12 @@ import { accountStorageModeOf } from "@opendatalabs/personal-server-ts-core/sync
 import { createServerLocalSync } from "./localdb/sync.js";
 import { localDatabaseFile as localDatabaseFileAt } from "./localdb/database-file.js";
 import { createSwitchedSourceDeleteHold } from "./localdb/switched-source-delete.js";
+import { withAccessLookups } from "./access-lookups.js";
 import { createKeepAliveFetch } from "./outbound-fetch.js";
+import {
+  readOnlyGateway,
+  withCancellableServerLookup,
+} from "./read-only-gateway.js";
 import {
   createLegacyStoreRunner,
   type LegacyStoreRunner,
@@ -99,8 +104,12 @@ function takeoverLimit(name: string, fallback: number): number {
 import type { ServerConfig } from "@opendatalabs/personal-server-ts-core/schemas";
 import { type PersonalServerReadFulfillmentReporter } from "@opendatalabs/personal-server-ts-core/api";
 import {
+  createCutoverReader,
+  createHostedModeAuthority,
   createImportWaker,
   createModeAuthority,
+  MODE_CHECK_LIMIT_MS,
+  type CutoverReadAuthorizer,
   type ImportWaker,
   type ModeAuthority,
   type ModeRecordStore,
@@ -177,8 +186,12 @@ import {
   createRegistryChangeProbe,
   createScopeDeletionTracker,
   createSyncManager,
+  failedLoad,
+  loadedScopesStorage,
+  unlessAborted,
   withCancellableRegistration,
   type PdppImporter,
+  type ScopeLoad,
   type SyncManager,
 } from "@opendatalabs/personal-server-ts-core/sync";
 import type {
@@ -332,6 +345,23 @@ export interface ServerContext {
   legacyWriteSeal: LegacyWriteSeal;
   /** The owner this server acts for; the owner name in account-mode evidence. */
   serverOwner?: string;
+}
+
+/** Ends with the caller, or at the limit, also when the client ignores it. */
+async function lookUpHostedServer(
+  gateway: GatewayClient,
+  address: string,
+  caller?: AbortSignal,
+): ReturnType<GatewayClient["getServer"]> {
+  const limit = AbortSignal.timeout(MODE_CHECK_LIMIT_MS);
+  const signal = caller ? AbortSignal.any([caller, limit]) : limit;
+  const client = gateway as {
+    getServer(
+      address: string,
+      options: { signal: AbortSignal },
+    ): ReturnType<GatewayClient["getServer"]>;
+  };
+  return unlessAborted(client.getServer(address, { signal }), signal);
 }
 
 export interface CreateServerOptions {
@@ -495,6 +525,12 @@ export interface CreateServerOptions {
    * its behalf, as the sandbox holds no key. Absent, enclave reads are refused.
    */
   storageReadAuthorizer?: StorageReadAuthorizer;
+  /**
+   * Enclave profile only: signs this server's read of its owner's switch
+   * receipt. With it the server establishes the account mode itself, at start
+   * and before each read. Absent, the mode stays unknown until a host posts it.
+   */
+  cutoverReadAuthorizer?: CutoverReadAuthorizer;
 }
 
 const DEFAULT_LOCAL_APPROVAL_PORT = 34127;
@@ -680,16 +716,38 @@ async function bootstrapServer(
   // makes it known re-runs that recovery (see `recoverLegacyFiles`). Every
   // consumer still sees one authority.
   let modeHeard: () => Promise<void> = async () => {};
-  const accountModeAuthority: ModeAuthority = {
+  const recoverOnceHeard = () =>
+    modeHeard().catch((err: unknown) => {
+      logger.warn(
+        { err },
+        "legacy file recovery after the mode was heard failed",
+      );
+    });
+  // An always-on server has no signed-in host to feed it: it reads the owner's
+  // switch receipt itself, into the same record.
+  const hostedMode =
+    isEnclave && serverOwner && options?.cutoverReadAuthorizer
+      ? createHostedModeAuthority({
+          authority: rawModeAuthority,
+          owner: serverOwner,
+          readCutover: createCutoverReader({
+            gatewayUrl: config.gateway.url,
+            ownerAddress: serverOwner,
+            chainId: config.gateway.chainId,
+            registryAddress: config.gateway.contracts
+              .dataRegistry as `0x${string}`,
+            authorize: options.cutoverReadAuthorizer,
+            fetch: outboundFetch,
+          }),
+          onAnswer: recoverOnceHeard,
+          onWarning: (message, err) => logger.warn({ err }, message),
+        })
+      : undefined;
+  const accountModeAuthority: ModeAuthority = hostedMode ?? {
     ...rawModeAuthority,
     submitEvidence: async (input) => {
       const decision = await rawModeAuthority.submitEvidence(input);
-      await modeHeard().catch((err: unknown) => {
-        logger.warn(
-          { err },
-          "legacy file recovery after the mode was heard failed",
-        );
-      });
+      await recoverOnceHeard();
       return decision;
     },
   };
@@ -896,15 +954,40 @@ async function bootstrapServer(
     sourceAdmission: sourceDeletes.admission,
   };
   const rawDataStorage = createNodeDataStorage(storageDeps);
-  const dataStorage = withLegacyProjection(rawDataStorage, {
-    onIssue: (issue) =>
-      issue.kind === "projection_failed"
-        ? logger.warn(issue, "Legacy scope served read refused")
-        : logger.info(issue, "Legacy scope projection left rows out"),
-  });
+  const accountStorageMode = accountStorageModeFor(
+    accountStorageModeOf(accountModeAuthority),
+    serverOwner,
+  );
+  const served = (storage: DataStoragePort) =>
+    withLegacyProjection(storage, {
+      onIssue: (issue) =>
+        issue.kind === "projection_failed"
+          ? logger.warn(issue, "Legacy scope served read refused")
+          : logger.info(issue, "Legacy scope projection left rows out"),
+    });
+  // An enclave server's files are old downloads. A request reads only what its
+  // own load matched with the registry, and everything else reads nothing.
+  const loadedStorage = isEnclave
+    ? (loads: readonly ScopeLoad[]) =>
+        served(loadedScopesStorage(rawDataStorage, loads, accountStorageMode))
+    : undefined;
+  const dataStorage = loadedStorage
+    ? loadedStorage([failedLoad("*", "gateway_unavailable")])
+    : served(rawDataStorage);
 
-  const gatewayClient =
+  const givenGateway =
     options?.gatewayClient ?? createGatewayClient(config.gateway.url);
+  const gatewayClient = isEnclave
+    ? readOnlyGateway(
+        options?.gatewayClient
+          ? givenGateway
+          : withCancellableServerLookup(
+              givenGateway,
+              config.gateway.url,
+              outboundFetch,
+            ),
+      )
+    : givenGateway;
 
   // X402 payment enforcement on data reads. When config.payment.enabled is
   // true, GET /v1/data/:scope requires builders to supply a signed X-PAYMENT
@@ -1069,10 +1152,6 @@ async function bootstrapServer(
   let sourceDeleteRetry: ReturnType<typeof setTimeout> | undefined;
   let sourceDeleteDelay = 250;
   let resumeSourceDeletes = async (): Promise<void> => {};
-  const accountStorageMode = accountStorageModeFor(
-    accountStorageModeOf(accountModeAuthority),
-    serverOwner,
-  );
   function requireStreamMode() {
     if (backgroundClosed)
       throw new ProtocolError(
@@ -1456,6 +1535,7 @@ async function bootstrapServer(
       keyring: ownerKeyring,
       // Resolved per write: a stanza with active = true flips it while running.
       drkActive: () => liveOwnerKeys.drkActive,
+      readOnly: isEnclave,
       signer: options?.additionsWriter?.signer ?? serverSigner,
       gateway: options?.additionsWriter?.gateway ?? gatewayClient,
     });
@@ -1630,12 +1710,18 @@ async function bootstrapServer(
       uploadAttemptStore: createFileUploadAttemptStore(uploadAttemptsPath),
       tombstoneFinality,
       transferMode: isEnclave ? "download-only" : "upload-download",
-      async canSync() {
+      requestedScopesOnly: isEnclave,
+      async canSync(signal) {
         retirementRegistrationReady = false;
         try {
-          const serverInfo = await gatewayClient.getServer(
-            serverAccount.address,
-          );
+          const registration = isEnclave
+            ? lookUpHostedServer(gatewayClient, serverAccount.address, signal)
+            : gatewayClient.getServer(serverAccount.address);
+          // Side by side and bounded, so an outage costs a hosted read one
+          // limit and not the sum of two.
+          const [serverInfo] = isEnclave
+            ? await Promise.all([registration, hostedMode?.refresh()])
+            : [await registration];
           identity!.serverId = serverInfo?.id ?? null;
           retirementRegistrationReady = Boolean(serverInfo?.id);
           if (retirementRegistrationReady) return { ok: true };
@@ -1785,12 +1871,16 @@ async function bootstrapServer(
             gateway: gatewayClient,
             gatewayConfig: config.gateway,
             storage: dataStorage,
+            loadedStorage,
             ecies,
             logger,
             accessLogWriter,
             scopeDeletions,
+            accountStorageMode,
+            refreshAccountMode: async () => hostedMode?.refresh(),
             hydrateScope: jobSyncManager
-              ? (scope) => jobSyncManager.hydrateScopes([scope])
+              ? async (scope) =>
+                  (await jobSyncManager.hydrateScopes([scope]))[0]
               : undefined,
             resultUpload,
           })
@@ -2022,7 +2112,7 @@ async function bootstrapServer(
     // Grants issued while chain grants were off get a pending registration
     // now, so their reads answer "retry" until they are on chain rather
     // than `grant_revoked`.
-    const backfilled = chain.registrar.backfill();
+    const backfilled = isEnclave ? 0 : chain.registrar.backfill();
     if (backfilled > 0)
       logger.info(
         { backfilled },
@@ -2197,7 +2287,8 @@ async function bootstrapServer(
       auditedDeletions: new Set(),
     };
   resumeSourceDeletes = () => {
-    if (backgroundClosed || !canonicalSourceDelete) return Promise.resolve();
+    if (isEnclave || backgroundClosed || !canonicalSourceDelete)
+      return Promise.resolve();
     clearTimeout(sourceDeleteRetry);
     sourceDeleteRetry = undefined;
     return (resumingSourceDeletes ??= (async () => {
@@ -2233,6 +2324,7 @@ async function bootstrapServer(
 
   const app = createApp({
     accountModeAuthority,
+    refreshAccountMode: hostedMode?.refresh,
     legacyWriteSeal,
     pdppAuth,
     // Declaration submission, gated on the control-plane credential the
@@ -2266,7 +2358,7 @@ async function bootstrapServer(
     pdppImporter,
     mcpHydrateScopes:
       isEnclave && jobSyncManager
-        ? (scopes) => jobSyncManager.hydrateScopes(scopes)
+        ? (scopes, request) => jobSyncManager.hydrateScopes(scopes, request)
         : undefined,
     logger,
     version: pkg.version,
@@ -2279,7 +2371,7 @@ async function bootstrapServer(
     serverPort: config.server.port,
     serverOwner,
     identity,
-    gateway: gatewayClient,
+    gateway: isEnclave ? withAccessLookups(gatewayClient) : gatewayClient,
     gatewayConfig: config.gateway,
     paymentEnabled: config.payment.enabled,
     ownAppAccountUrl: config.payment.ownAppAccountUrl,
@@ -2291,6 +2383,7 @@ async function bootstrapServer(
     accessLogReader,
     readFulfillmentReporter: options?.readFulfillmentReporter,
     dataStorage,
+    loadedStorage,
     additions,
     localSync: localSyncSource,
     viewChanges,
@@ -2508,7 +2601,7 @@ async function bootstrapServer(
         derivativeScheduler.start();
       }
       // Design 2: reconcile chain registrations now and every minute.
-      if (!backgroundClosed) chainRegistrar?.start();
+      if (!isEnclave && !backgroundClosed) chainRegistrar?.start();
 
       // --- Gateway registration check (slow: HTTP call) ---
       if (serverAccount && identity) {

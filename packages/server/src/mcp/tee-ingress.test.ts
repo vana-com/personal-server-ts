@@ -19,6 +19,7 @@ import {
   McpOwnerAccessRevokedError,
   OWNER_ACCESS_REVOKED_CODE,
 } from "./tee-ingress.js";
+import { McpGrantRejectedError } from "./grants.js";
 
 const dirs: string[] = [];
 const OWNER = "0x1111111111111111111111111111111111111111";
@@ -211,13 +212,18 @@ describe("TEE MCP ingress", () => {
         body: tokenBody.toString(),
       });
       expect(replay.status).toBe(400);
-      verifyGrants.mockRejectedValue(new Error("revoked"));
-      const revoked = await app.request("/mcp", {
-        method: "POST",
-        headers: { authorization: `Bearer ${token}` },
-        body: "{}",
-      });
-      expect(revoked.status).toBe(403);
+      const callAgain = () =>
+        app.request("/mcp", {
+          method: "POST",
+          headers: { authorization: `Bearer ${token}` },
+          body: "{}",
+        });
+      verifyGrants.mockRejectedValue(new Error("Gateway error: 503"));
+      const outage = await callAgain();
+      expect(outage.status).toBe(503);
+      expect(await outage.json()).toMatchObject({ retryable: true });
+      verifyGrants.mockRejectedValue(new McpGrantRejectedError("revoked"));
+      expect((await callAgain()).status).toBe(403);
       expect(dispatch).toHaveBeenCalledTimes(1);
     },
   );
@@ -476,7 +482,10 @@ describe("TEE MCP ingress", () => {
         publicOrigin: "https://mcp-dev.vana.org",
       },
     );
-    const verifyGrants = vi.fn().mockRejectedValue(new Error("wrong owner"));
+    const verifyGrants = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Gateway error: 503"))
+      .mockRejectedValue(new McpGrantRejectedError("wrong owner"));
     const dispatch = vi.fn();
     const app = createTeeMcpIngress({
       state,
@@ -488,18 +497,23 @@ describe("TEE MCP ingress", () => {
       registerGrantee: vi.fn(),
       dispatch,
     });
-    const response = await app.request(
-      `/v1/mcp/oauth/authorizations/${authorization.authorizationId}/approve`,
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          owner: "0x1111111111111111111111111111111111111111",
-          chainId: 14800,
-          grants: [{ grantId: "0xabc", scopes: ["spotify.profile"] }],
-        }),
-      },
-    );
+    const approve = () =>
+      app.request(
+        `/v1/mcp/oauth/authorizations/${authorization.authorizationId}/approve`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            owner: "0x1111111111111111111111111111111111111111",
+            chainId: 14800,
+            grants: [{ grantId: "0xabc", scopes: ["spotify.profile"] }],
+          }),
+        },
+      );
+    const outage = await approve();
+    expect(outage.status).toBe(503);
+    expect(await outage.json()).toMatchObject({ retryable: true });
+    const response = await approve();
     expect(response.status).toBe(403);
     expect(await state.getOwner(authorization.connectionId)).toBeNull();
     expect(
@@ -762,6 +776,41 @@ describe("TEE MCP ingress", () => {
         grants,
       );
     });
+
+    it.each([
+      ["an outage retryably", new Error("Gateway error: 503"), 503, true],
+      ["a rejection", new McpGrantRejectedError("revoked"), 403, undefined],
+    ])(
+      "keeps the grants and reports %s",
+      async (_what, error, status, retryable) => {
+        const { app, state, verifyGrants } = await sharedIngress();
+        verifyGrants.mockRejectedValue(error);
+        const uri = `${path}/mine-1/approve`;
+        const body = JSON.stringify({
+          grants: [
+            { grantId: "0xabc", scopes: ["spotify.profile"] },
+            { grantId: "0xdef", scopes: ["chatgpt.conversations"] },
+          ],
+        });
+        const authorization = await buildWeb3SignedHeader({
+          wallet: owner,
+          aud: origin,
+          method: "POST",
+          uri,
+          body: new TextEncoder().encode(body),
+        });
+        const response = await app.request(uri, {
+          method: "POST",
+          headers: { authorization, "content-type": "application/json" },
+          body,
+        });
+        expect(response.status).toBe(status);
+        expect((await response.json()).retryable).toBe(retryable);
+        expect((await state.connections.getById("mine-1"))?.grants).toEqual([
+          { grantId: "0xabc", scopes: ["spotify.profile"] },
+        ]);
+      },
+    );
 
     it("refuses a replacement that drops an existing grant", async () => {
       const { app, state, verifyGrants } = await sharedIngress();

@@ -115,7 +115,12 @@ describe("download worker routing of stream-sync rows", () => {
         t.deps,
         PHYSICAL.map((r) => r.scope),
       ),
-    ).resolves.toEqual([]);
+    ).resolves.toEqual(
+      [...new Set(PHYSICAL.map((r) => r.scope))].map((scope) => ({
+        scope,
+        state: "absent",
+      })),
+    );
     expect(t.download).not.toHaveBeenCalled();
   });
 

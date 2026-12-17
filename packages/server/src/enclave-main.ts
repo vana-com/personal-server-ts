@@ -4,6 +4,10 @@ import {
   createVanaSyncStorageAdapter,
   type StorageReadAuthorizer,
 } from "@opendatalabs/personal-server-ts-core/storage/adapters";
+import {
+  cutoverStatusUri,
+  type CutoverReadAuthorizer,
+} from "@opendatalabs/personal-server-ts-core/sync/account-mode";
 import type { CreateServerOptions } from "./bootstrap.js";
 import type { ServerConfig } from "@opendatalabs/personal-server-ts-core/schemas";
 import {
@@ -313,6 +317,49 @@ export function createAgentStorageReadAuthorizer(input: {
   };
 }
 
+/**
+ * The proof for this server's read of its owner's switch receipt, from the
+ * node agent. The agent builds the request itself from the owner it placed.
+ */
+export function createAgentCutoverReadAuthorizer(input: {
+  env: Pick<EnclaveEnv, "agentUrl" | "accessToken">;
+  ownerAddress: Address;
+  chainId: number;
+}): CutoverReadAuthorizer {
+  const endpoint = `${input.env.agentUrl.replace(/\/+$/, "")}/agent/v1/cutover/reads/sign`;
+  return async ({ uri, signal }) => {
+    if (uri !== cutoverStatusUri(input.ownerAddress))
+      throw new Error("Only the owner's switch status read is supported");
+    const response = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${input.env.accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        owner: input.ownerAddress,
+        chainId: input.chainId,
+      }),
+      redirect: "error",
+      signal,
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new Error(`Switch status signing refused (${response.status})`);
+    }
+    const result: unknown = await response.json();
+    if (
+      typeof result !== "object" ||
+      result === null ||
+      !("authorization" in result) ||
+      typeof result.authorization !== "string" ||
+      !result.authorization.startsWith("Web3Signed ")
+    )
+      throw new Error("Invalid switch status authorization");
+    return result.authorization;
+  };
+}
+
 /** Sandbox adapter: all signing stays behind the node's closed agent RPCs. */
 export async function createEnclaveAdditionsPorts(
   config: ServerConfig,
@@ -320,7 +367,10 @@ export async function createEnclaveAdditionsPorts(
 ): Promise<
   Pick<
     CreateServerOptions,
-    "additionsInventorySigner" | "additionsWriter" | "storageReadAuthorizer"
+    | "additionsInventorySigner"
+    | "additionsWriter"
+    | "cutoverReadAuthorizer"
+    | "storageReadAuthorizer"
   >
 > {
   const ownerAddress = env.ownerDrk
@@ -471,6 +521,11 @@ export async function createEnclaveAdditionsPorts(
   };
   return {
     additionsInventorySigner,
+    cutoverReadAuthorizer: createAgentCutoverReadAuthorizer({
+      env,
+      ownerAddress,
+      chainId: config.gateway.chainId,
+    }),
     storageReadAuthorizer,
     additionsWriter: {
       storageAdapter,

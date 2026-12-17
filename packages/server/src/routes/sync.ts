@@ -33,6 +33,12 @@ export interface SyncRouteDeps {
   syncManager: SyncManager | null; // null when sync disabled
   localSync?: LocalSync | (() => Promise<LocalSync>);
   accountStorageMode?: OwnedAccountStorageMode;
+  /**
+   * An always-on server: its host polls the status until the server can answer
+   * a read. A mode refusal is such an answer, so the status reports it as
+   * `blocked` instead of failing.
+   */
+  hosted?: boolean;
   /** The recorder the database was opened with; absent when there is none. */
   viewChanges?: ViewChanges;
   /** Resolve a file selector without reading its body until its connection synced. */
@@ -160,8 +166,11 @@ export function syncRoutes(deps: SyncRouteDeps): Hono {
     requireStreamMode();
     return c.json({ status: "started", message: "Sync triggered" }, 202);
   });
+  const reportsRefusal = () =>
+    deps.hosted === true &&
+    (!deps.localSync || deps.accountStorageMode?.read() === "unknown");
   app.get("/status", async (c, next) => {
-    if (legacy()) return next();
+    if (legacy() || reportsRefusal()) return next();
     await auth.authorizeOwner(c.req.raw);
     requireStreamMode();
     const sync = await local();

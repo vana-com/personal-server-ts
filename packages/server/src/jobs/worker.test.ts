@@ -267,6 +267,8 @@ async function createFixture(): Promise<Fixture> {
     now: () => NOW,
     logger: { info: vi.fn(), warn: vi.fn() },
     accessLogWriter,
+    accountStorageMode: { read: () => "unswitched" as const },
+    refreshAccountMode: async () => {},
     resultUpload: {
       storageEndpoint: "https://storage.example",
       agentEndpoint: "http://agent:8787",
@@ -466,13 +468,14 @@ describe("executeJob", () => {
     );
   });
 
-  it("hydrates a missing scope once and serves the populated entry", async () => {
+  it("loads the scope before it looks at the local copy, held or not", async () => {
     const fixture = await createFixture();
-    const entry = fixture.storage.findEntry({ scope: SCOPE });
-    vi.mocked(fixture.storage.findEntry)
-      .mockReturnValueOnce(undefined)
-      .mockReturnValue(entry);
-    fixture.deps.hydrateScope = vi.fn().mockResolvedValue(undefined);
+    const held = fixture.storage.findEntry({ scope: SCOPE });
+    vi.mocked(fixture.storage.findEntry).mockReturnValue(undefined);
+    fixture.deps.hydrateScope = vi.fn(async (scope) => {
+      vi.mocked(fixture.storage.findEntry).mockReturnValue(held);
+      return { scope, state: "loaded" as const };
+    });
 
     const response = await executeJob(fixture.envelope, fixture.deps);
 
@@ -492,14 +495,75 @@ describe("executeJob", () => {
     expect(fixture.deps.hydrateScope).toHaveBeenCalledWith(SCOPE);
   });
 
-  it("keeps SCOPE_NOT_FOUND when hydration fails", async () => {
+  it.each(["unknown", "switched"] as const)(
+    "reads no local copy, present or absent, while the mode is %s",
+    async (mode) => {
+      const fixture = await createFixture();
+      fixture.deps.accountStorageMode = { read: () => mode };
+      await expectFailure(fixture, "INTERNAL", true);
+      vi.mocked(fixture.storage.findEntry).mockReturnValue(undefined);
+      await expectFailure(fixture, "INTERNAL", true);
+      expect(fixture.resultUploadFetch).not.toHaveBeenCalled();
+    },
+  );
+
+  it("signs and uploads nothing when the account switches during the read", async () => {
+    const fixture = await createFixture();
+    let mode: "unswitched" | "switched" = "unswitched";
+    fixture.deps.accountStorageMode = { read: () => mode };
+    const stored = new TextEncoder().encode(
+      JSON.stringify(fixture.dataEnvelope),
+    );
+    Object.assign(fixture.storage, {
+      readEnvelopeStream: vi.fn(async () => {
+        mode = "switched";
+        return new Blob([stored]).stream();
+      }),
+    });
+    await expectFailure(fixture, "INTERNAL", true);
+    expect(fixture.resultUploadFetch).not.toHaveBeenCalled();
+  });
+
+  it.each(["switched", "unknown"] as const)(
+    "uploads nothing when the Gateway says %s right before the upload",
+    async (now) => {
+      const fixture = await createFixture();
+      let mode: "unswitched" | typeof now = "unswitched";
+      fixture.deps.accountStorageMode = { read: () => mode };
+      fixture.deps.refreshAccountMode = async () => {
+        mode = now;
+      };
+      const uploads = () =>
+        vi
+          .mocked(fixture.resultUploadFetch)
+          .mock.calls.filter(([url]) => !String(url).endsWith("/sign"));
+      await expectFailure(fixture, "INTERNAL", true);
+      expect(uploads()).toEqual([]);
+    },
+  );
+
+  it("reads only what its own load found, whatever the local copy holds", async () => {
+    const fixture = await createFixture();
+    fixture.deps.hydrateScope = async (scope) => ({ scope, state: "absent" });
+    fixture.deps.loadedStorage = (loads) => ({
+      ...fixture.storage,
+      findEntry: () =>
+        loads.some((load) => load.state === "loaded")
+          ? fixture.storage.findEntry({ scope: SCOPE })
+          : undefined,
+    });
+    await expectFailure(fixture, "SCOPE_NOT_FOUND");
+    expect(fixture.resultUploadFetch).not.toHaveBeenCalled();
+  });
+
+  it("asks for a retry, not SCOPE_NOT_FOUND, when hydration fails", async () => {
     const fixture = await createFixture();
     vi.mocked(fixture.storage.findEntry).mockReturnValue(undefined);
     fixture.deps.hydrateScope = vi
       .fn()
       .mockRejectedValue(new Error("gateway unavailable"));
 
-    await expectFailure(fixture, "SCOPE_NOT_FOUND");
+    await expectFailure(fixture, "INTERNAL", true);
 
     expect(fixture.deps.hydrateScope).toHaveBeenCalledOnce();
     expect(fixture.deps.logger.warn).toHaveBeenCalledWith(
@@ -524,7 +588,19 @@ describe("executeJob", () => {
     expect(fixture.deps.hydrateScope).toHaveBeenCalledWith(SCOPE);
   });
 
-  it("keeps VERSION_MISMATCH when pinned-version hydration fails", async () => {
+  it("does not serve a held copy it could not check", async () => {
+    const fixture = await createFixture();
+    fixture.deps.hydrateScope = vi.fn(async (scope) => ({
+      scope,
+      state: "failed" as const,
+      reason: "object_missing" as const,
+      retryable: false,
+    }));
+    await expectFailure(fixture, "INTERNAL", true);
+    expect(fixture.resultUploadFetch).not.toHaveBeenCalled();
+  });
+
+  it("asks for a retry when pinned-version hydration fails", async () => {
     const fixture = await createFixture();
     fixture.envelope.request.pinnedVersion = "8";
     fixture.envelope.auth = await signRequest(fixture.envelope.request);
@@ -532,7 +608,7 @@ describe("executeJob", () => {
       .fn()
       .mockRejectedValue(new Error("gateway unavailable"));
 
-    await expectFailure(fixture, "VERSION_MISMATCH", true);
+    await expectFailure(fixture, "INTERNAL", true);
 
     expect(fixture.deps.hydrateScope).toHaveBeenCalledOnce();
     expect(fixture.deps.logger.warn).toHaveBeenCalledWith(

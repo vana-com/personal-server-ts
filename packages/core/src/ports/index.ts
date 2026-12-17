@@ -121,6 +121,8 @@ export type VersionCommit =
         producer?: "pdpp-projector" | "pdpp-import-projection";
         producerProvenance?: string;
       };
+      /** Once aborted, nothing is stored. Checked when the write begins. */
+      signal?: AbortSignal;
     };
 
 export type VersionCommitResult =
@@ -438,6 +440,8 @@ export interface DataPointFeedListOptions extends ListDataPointsOptions {
    * would be re-uploaded and resurrect the point.
    */
   includeDeleted?: boolean;
+  /** Ends the request with the caller that waits for it. */
+  signal?: AbortSignal;
 }
 
 export interface DataPointFeedListResult {

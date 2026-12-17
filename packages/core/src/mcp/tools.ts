@@ -27,6 +27,14 @@ import {
 } from "./types.js";
 import type { McpDataReadClient } from "./read-client.js";
 import { McpDataReadError } from "./read-client.js";
+import {
+  McpScopeUnavailableError,
+  partialResultsNotice,
+  partlySearchedNotice,
+  slowSourcesNotice,
+  sourceName,
+  unansweredScope,
+} from "./scope-loads.js";
 import type { McpDataWriteClient } from "./write-client.js";
 import { McpDataWriteError } from "./write-client.js";
 import {
@@ -48,6 +56,7 @@ import type { McpScopeRequestApprovalUrlHook } from "./approval-url.js";
 import { MiniSearchIndex, type SearchDocument } from "./search/index.js";
 import { MAX_SELECTED_BLOCK_IDS } from "../storage/blocks/index.js";
 import {
+  parseRawScopeResourceUri,
   rawScopeFileInputSchema,
   rawScopeMetadata,
   rawScopeResourceUri,
@@ -177,6 +186,8 @@ export interface McpToolDefinition {
 
 /** Tool names the read path stamps onto access records. */
 const READ_SCOPE_TOOL = "read_scope";
+const LIST_SCOPE_BLOCKS_TOOL = "list_scope_blocks";
+const GET_SCOPE_FILE_TOOL = "get_scope_file";
 const SEARCH_PERSONAL_CONTEXT_TOOL = "search_personal_context";
 
 const STRUCTURED_CONTENT_TEXT_LIMIT_BYTES = 64 * 1024;
@@ -207,6 +218,36 @@ function textResult(value: unknown, isError = false): McpToolResult {
     ...(structuredContent ? { structuredContent } : {}),
     ...(isError ? { isError: true } : {}),
   };
+}
+
+/** The answer for a scope this server could not load for this call. */
+function scopeUnavailableResult(err: McpScopeUnavailableError): McpToolResult {
+  return textResult(
+    {
+      error: "scope_unavailable",
+      scope: err.scope,
+      retryable: err.retryable,
+      message: err.message,
+    },
+    true,
+  );
+}
+
+/**
+ * On a server that loads scopes per request: a failure that says nothing about
+ * the data, so the scope must be named as missing from the answer. A refusal,
+ * or no such data, is an answer. On other servers this is always null.
+ */
+function unansweredRead(
+  readClient: McpDataReadClient,
+  scope: string,
+  err: unknown,
+): McpScopeUnavailableError | null {
+  if (err instanceof McpScopeUnavailableError) return err;
+  if (!readClient.scopesUnder) return null;
+  return err instanceof McpDataReadError && err.status < 500
+    ? null
+    : unansweredScope(scope);
 }
 
 /** A grant entry that names readable data: not a system scope, not `write:`. */
@@ -264,6 +305,90 @@ export function connectionDataScopes(
     }
   }
   return Array.from(set).sort();
+}
+
+/** The tools that read the one scope their `scope` argument names. */
+const SINGLE_SCOPE_TOOLS = new Set([
+  READ_SCOPE_TOOL,
+  LIST_SCOPE_BLOCKS_TOOL,
+  GET_SCOPE_FILE_TOOL,
+]);
+
+/** The tools that read no scope on a server that loads scopes per request. */
+const TOOLS_WITHOUT_DATA = new Set([
+  "list_granted_sources",
+  "request_scope_access",
+  "remember",
+  "forget",
+]);
+
+/**
+ * How many of its `requestedDataScopes` this MCP message reads at most, for a
+ * host that loads them (`loadPlaces`). Undefined when every scope is read.
+ */
+export function searchScopeLimit(message: unknown): number | undefined {
+  const { method, params } = (message ?? {}) as {
+    method?: unknown;
+    params?: { name?: unknown; arguments?: { maxScopes?: unknown } };
+  };
+  if (method !== "tools/call" || params?.name !== SEARCH_PERSONAL_CONTEXT_TOOL)
+    return undefined;
+  return clampInteger(
+    params.arguments?.maxScopes,
+    DEFAULT_SEARCH_MAX_SCOPES,
+    1,
+    MAX_SEARCH_SCOPES,
+  );
+}
+
+/**
+ * What a host must load before it runs this MCP message: exactly the granted
+ * scopes it may read, taken from the argument its tool reads them from. A
+ * scope left out here is refused (see `withScopeLoads`), so a message this
+ * does not know gets everything the connection may read.
+ */
+export function requestedDataScopes(
+  connection: McpConnectionRecord,
+  message: unknown,
+): string[] {
+  if (Array.isArray(message))
+    return [
+      ...new Set(
+        message.flatMap((one) => requestedDataScopes(connection, one)),
+      ),
+    ];
+  const { method, params } = (message ?? {}) as {
+    method?: unknown;
+    params?: {
+      name?: unknown;
+      arguments?: { scope?: unknown; scopes?: unknown; maxScopes?: unknown };
+      uri?: unknown;
+    };
+  };
+  const granted = (scopes: readonly unknown[]) =>
+    scopes.filter(
+      (scope): scope is string =>
+        typeof scope === "string" &&
+        resolveGrantForScope(connection, scope) !== null,
+    );
+  if (method === "tools/call") {
+    const { name, arguments: args } = params ?? {};
+    if (SINGLE_SCOPE_TOOLS.has(name as string)) return granted([args?.scope]);
+    if (name === SEARCH_PERSONAL_CONTEXT_TOOL)
+      return granted(
+        normalizeRequestedScopes(args?.scopes, connection).requestedScopes,
+      );
+    if (TOOLS_WITHOUT_DATA.has(name as string)) return [];
+  }
+  if (method === "resources/read") {
+    try {
+      const uri = new URL(params?.uri as string);
+      return granted([parseRawScopeResourceUri(uri).scope]);
+    } catch {
+      // Not a resource of ours: the read is refused by its own checks.
+    }
+  }
+  return uniqueScopes(connection);
 }
 
 /**
@@ -437,7 +562,7 @@ const SIZE_CLASS_SMALL_BYTES = 100_000;
 const SIZE_CLASS_MEDIUM_BYTES = 1_000_000;
 const SIZE_CLASS_LARGE_BYTES = 10_000_000;
 
-class OperationTimeoutError extends Error {
+export class OperationTimeoutError extends Error {
   constructor(
     public readonly operation: string,
     public readonly timeoutMs: number,
@@ -725,8 +850,10 @@ async function resolveSearchScopes({
     status?: number;
     bodyPreview?: string;
   }>;
+  unavailable: McpScopeUnavailableError[];
 }> {
   const scopes = new Set<string>();
+  const unavailable: McpScopeUnavailableError[] = [];
   const skippedScopes: string[] = [];
   let skippedScopeOverflow = 0;
   const errors: Array<{
@@ -754,7 +881,21 @@ async function resolveSearchScopes({
     scopes.add(scope);
   }
 
-  for (const requested of requestedScopes) {
+  // Non-hosted servers choose here; a hosted one did when it loaded.
+  const chosen = readClient.loadedForSearch?.(
+    requestedScopes.filter((scope) => resolveGrantForScope(connection, scope)),
+    maxScopes,
+  );
+  if (chosen) {
+    for (const scope of requestedScopes)
+      if (!resolveGrantForScope(connection, scope))
+        errors.push({ scope, error: "scope_not_granted" });
+    for (const scope of chosen.scopes) scopes.add(scope);
+    chosen.skipped.forEach(skipScope);
+    unavailable.push(...chosen.unavailable);
+  }
+
+  for (const requested of chosen ? [] : requestedScopes) {
     if (scopes.size >= maxScopes) {
       skipScope(requested);
       continue;
@@ -825,6 +966,7 @@ async function resolveSearchScopes({
     scopes: Array.from(scopes),
     skippedScopes: Array.from(new Set(skippedScopes)),
     errors,
+    unavailable,
   };
 }
 
@@ -981,7 +1123,17 @@ const listGrantedScopes: McpToolDefinition = {
     _args,
     { connection, readClient, exposeUnsharedScopes, verifyGrantsLive },
   ) {
-    const grantedScopes = uniqueScopes(connection);
+    const grantedScopes = [
+      ...new Set(
+        uniqueScopes(connection).flatMap((scope) => {
+          const under =
+            wildcardPrefix(scope) === null
+              ? []
+              : (readClient.scopesUnder?.(scope) ?? []);
+          return under.length > 0 ? under : [scope];
+        }),
+      ),
+    ].sort();
     const scopeEntries = await Promise.all(
       grantedScopes.map(async (scope) => {
         let meta = null;
@@ -995,7 +1147,17 @@ const listGrantedScopes: McpToolDefinition = {
               DEFAULT_SCOPE_METADATA_TIMEOUT_MS,
               `scope metadata for ${scope}`,
             );
-          } catch {
+          } catch (err) {
+            if (err instanceof McpScopeUnavailableError) {
+              return {
+                scope,
+                source: scope.split(".")[0],
+                dataStatus: "unavailable" as const,
+                sizeClass: "unknown" as SizeClass,
+                recommendedAccess: "wait" as RecommendedAccess,
+                reason: err.message,
+              };
+            }
             return {
               scope,
               source: scope.split(".")[0],
@@ -1387,6 +1549,9 @@ const readScope: McpToolDefinition = {
           true,
         );
       }
+      if (err instanceof McpScopeUnavailableError) {
+        return scopeUnavailableResult(err);
+      }
       if (err instanceof McpDataReadError) {
         if (err.status === 402) {
           const body = err.body as {
@@ -1453,7 +1618,7 @@ const readScope: McpToolDefinition = {
 };
 
 const listScopeBlocks: McpToolDefinition = {
-  name: "list_scope_blocks",
+  name: LIST_SCOPE_BLOCKS_TOOL,
   title: "List scope blocks",
   description:
     "Scope table of contents: block ids, paths, sizes. Feed ids to read_scope blockIds.",
@@ -1558,6 +1723,9 @@ const listScopeBlocks: McpToolDefinition = {
           },
           true,
         );
+      }
+      if (err instanceof McpScopeUnavailableError) {
+        return scopeUnavailableResult(err);
       }
       if (err instanceof McpDataReadError) {
         return textResult(
@@ -1712,6 +1880,7 @@ const searchPersonalContext: McpToolDefinition = {
     // `payment` proof, instead of burying the 402 as an opaque scope error.
     const paymentRequiredScopes: string[] = [];
     const errors = [...resolved.errors];
+    const unavailable = [...resolved.unavailable];
     const deniedScopes = resolved.errors
       .filter((e) => e.error === "scope_not_granted")
       .map((e) => e.scope);
@@ -1723,6 +1892,33 @@ const searchPersonalContext: McpToolDefinition = {
     const initialBlockCursor = resumeCursor?.blockCursor ?? undefined;
 
     let nextSearchCursor: string | undefined;
+    /** Where to go on from. A continued search that has not moved keeps its own. */
+    const goOnFrom = (scopeIndex: number, blockCursor?: string) =>
+      resumeCursor &&
+      scopeIndex === startScopeIndex &&
+      blockCursor === initialBlockCursor
+        ? (args.cursor as string)
+        : encodeSearchCursor({ scopeIndex, blockCursor });
+    /** Where a read may go unanswered, told as a source that timed out. */
+    const timedOut: string[] = [];
+    /**
+     * Where a read used up the scope's share of the time, on a server that
+     * loads scopes per request: the scope is slow, not out of reach.
+     */
+    const slow: string[] = [];
+    /**
+     * Every stop for want of time: the cursor goes on from the first page not
+     * read, so a continued search neither skips nor repeats a match.
+     */
+    const outOfTime = (
+      scopeIndex: number,
+      scope: string,
+      blockCursor?: string,
+    ) => {
+      nextSearchCursor = goOnFrom(scopeIndex, blockCursor);
+      errors.push({ scope, error: "search_total_timeout" });
+      if (readClient.scopesUnder) timedOut.push(scope);
+    };
 
     for (
       let scopeIndex = startScopeIndex;
@@ -1730,11 +1926,12 @@ const searchPersonalContext: McpToolDefinition = {
       scopeIndex += 1
     ) {
       const scope = resolved.scopes[scopeIndex];
+      // Use block cursor from resume only for the first scope we process
+      let cursor: string | undefined =
+        scopeIndex === startScopeIndex ? initialBlockCursor : undefined;
       const remainingBeforeScope = deadline - Date.now();
       if (remainingBeforeScope <= 0) {
-        // Budget exhausted — offer cursor to continue from this scope
-        nextSearchCursor = encodeSearchCursor({ scopeIndex });
-        errors.push({ scope, error: "search_total_timeout" });
+        outOfTime(scopeIndex, scope, cursor);
         break;
       }
       const grant = resolveGrantForScope(connection, scope);
@@ -1750,8 +1947,7 @@ const searchPersonalContext: McpToolDefinition = {
       ) {
         const remainingMs = deadline - Date.now();
         if (remainingMs <= 0) {
-          nextSearchCursor = encodeSearchCursor({ scopeIndex });
-          errors.push({ scope, error: "search_total_timeout" });
+          outOfTime(scopeIndex, scope, cursor);
           break;
         }
         const remainingScopes = resolved.scopes.length - scopeIndex;
@@ -1812,30 +2008,29 @@ const searchPersonalContext: McpToolDefinition = {
         }
       }
 
-      // Use block cursor from resume only for the first scope we process
-      let cursor: string | undefined =
-        scopeIndex === startScopeIndex ? initialBlockCursor : undefined;
       let pageCount = 0;
       let scopeTruncated = false;
+      let outOfTimeHere = false;
       let scopeSearched = false;
+      const countAsSearched = () => {
+        if (!scopeSearched) searchedScopes.push(scope);
+        scopeSearched = true;
+      };
+      const stopHere = () => {
+        outOfTime(scopeIndex, scope, cursor);
+        scopeTruncated = Boolean(cursor);
+        outOfTimeHere = true;
+      };
       try {
         while (pageCount < SEARCH_MAX_PAGES_PER_SCOPE) {
           const remainingMs = deadline - Date.now();
           if (remainingMs <= 0) {
-            // Budget hit mid-scope — encode cursor pointing at this scope + block
-            nextSearchCursor = encodeSearchCursor({
-              scopeIndex,
-              blockCursor: cursor,
-            });
-            errors.push({ scope, error: "search_total_timeout" });
-            scopeTruncated = Boolean(cursor);
+            stopHere();
             break;
           }
           pageCount += 1;
-          if (!scopeSearched) {
-            searchedScopes.push(scope);
-            scopeSearched = true;
-          }
+          // Where a read may go unanswered, only a page that came back counts.
+          if (!readClient.scopesUnder) countAsSearched();
           const remainingScopes = resolved.scopes.length - scopeIndex;
           const perScopeTimeoutMs = Math.min(
             Math.max(
@@ -1844,17 +2039,32 @@ const searchPersonalContext: McpToolDefinition = {
             ),
             remainingMs,
           );
-          const result = await withTimeout(
-            readClient.readScopeBlocks({
-              scope,
-              grantId: grant.grantId,
-              cursor,
-              maxBytes,
-              tool: SEARCH_PERSONAL_CONTEXT_TOOL,
-            }),
-            perScopeTimeoutMs,
-            `read blocks for ${scope}`,
-          );
+          let result: Awaited<ReturnType<typeof readClient.readScopeBlocks>>;
+          try {
+            result = await withTimeout(
+              readClient.readScopeBlocks({
+                scope,
+                grantId: grant.grantId,
+                cursor,
+                maxBytes,
+                tool: SEARCH_PERSONAL_CONTEXT_TOOL,
+              }),
+              perScopeTimeoutMs,
+              `read blocks for ${scope}`,
+            );
+          } catch (err) {
+            // A read given all the time left ran out of the search's time.
+            if (
+              !(err instanceof OperationTimeoutError) ||
+              // A timer that fired late, after the search's deadline, still
+              // used up the time left: the page stays unread.
+              (perScopeTimeoutMs < remainingMs && Date.now() < deadline)
+            )
+              throw err;
+            stopHere();
+            break;
+          }
+          countAsSearched();
           const pageText = blockPageSearchText(result.blocks);
           const { documents, textById } = blockPageSearchDocuments(
             scope,
@@ -1912,6 +2122,7 @@ const searchPersonalContext: McpToolDefinition = {
           truncatedScopes.push(scope);
         }
       } catch (err) {
+        const unanswered = unansweredRead(readClient, scope, err);
         const paymentChallenge =
           err instanceof McpDataReadError &&
           err.status === 402 &&
@@ -1924,6 +2135,22 @@ const searchPersonalContext: McpToolDefinition = {
           if (!paymentRequiredScopes.includes(scope)) {
             paymentRequiredScopes.push(scope);
           }
+        } else if (
+          err instanceof OperationTimeoutError &&
+          readClient.scopesUnder
+        ) {
+          // The scope used up its share of the time, and the next scopes
+          // still get theirs. Searched alone, it gets all of it.
+          errors.push({
+            scope,
+            error: "scope_search_timeout",
+            bodyPreview: stringifyPreview(err.message),
+          });
+          slow.push(scope);
+          if (scopeSearched) truncatedScopes.push(scope);
+        } else if (unanswered) {
+          unavailable.push(unanswered);
+          if (scopeSearched) truncatedScopes.push(scope);
         } else {
           errors.push({
             scope,
@@ -1942,6 +2169,9 @@ const searchPersonalContext: McpToolDefinition = {
           });
         }
       }
+      // The cursor points into this scope, whether time ran out or its pages
+      // hit the cap; a later scope must not replace it.
+      if (outOfTimeHere || nextSearchCursor) break;
       if (matches.length >= limit) {
         // Result limit hit — if more scopes remain, offer cursor for next scope.
         // A cursor set inside the scope wins: it still has unread pages, and
@@ -1958,6 +2188,57 @@ const searchPersonalContext: McpToolDefinition = {
 
     const elapsedMs = Date.now() - startedAt;
 
+    // Nothing was searched: an empty result would read as "no data". A search
+    // that stopped early says where to go on from instead.
+    const nothingSearched = searchedScopes.length === 0 && !nextSearchCursor;
+    if (unavailable.length > 0 && nothingSearched && slow.length === 0) {
+      return scopeUnavailableResult(
+        unavailable.find((err) => err.retryable) ?? unavailable[0]!,
+      );
+    }
+    const missing = [
+      ...new Set([...unavailable.map((err) => err.scope), ...timedOut]),
+    ];
+    // The notices name sources, so a source counts as searched if any of its
+    // scopes was: one that matched must not be said to be left out.
+    const searchedSources = new Set(searchedScopes.map(sourceName));
+    const isSearched = (scope: string) =>
+      searchedSources.has(sourceName(scope));
+    const unsearched = missing.filter((scope) => !isSearched(scope));
+    const partlySearched = missing.filter(isSearched);
+    // Retry advice is per source: a permanent failure in one source must not
+    // be told to try again because another source's failure was temporary.
+    const canRetry = (scope: string) =>
+      timedOut.includes(scope) ||
+      unavailable.some((err) => err.scope === scope && err.retryable);
+    const retrySources = new Set(
+      partlySearched.filter(canRetry).map(sourceName),
+    );
+    const retryLater = partlySearched.filter((scope) =>
+      retrySources.has(sourceName(scope)),
+    );
+    const notRetried = partlySearched.filter(
+      (scope) => !retrySources.has(sourceName(scope)),
+    );
+    const notices = [
+      ...(unsearched.length > 0 ? [partialResultsNotice(unsearched)] : []),
+      ...(notRetried.length > 0
+        ? [partlySearchedNotice(notRetried, false)]
+        : []),
+      ...(retryLater.length > 0
+        ? [partlySearchedNotice(retryLater, true)]
+        : []),
+      ...(slow.length > 0 ? [slowSourcesNotice(slow, isSearched)] : []),
+    ];
+    errors.push(
+      ...unavailable.map((err) => ({
+        scope: err.scope,
+        error: "scope_unavailable",
+        status: err.status,
+        bodyPreview: err.message,
+      })),
+    );
+
     // Matches accumulate in page order, so a weak early hit would otherwise
     // outrank a strong later one. Scores are only comparable within one page's
     // index, but best-first is still strictly better than page order for the
@@ -1965,8 +2246,9 @@ const searchPersonalContext: McpToolDefinition = {
     // relative order at the end.
     matches.sort((a, b) => (b.score ?? -1) - (a.score ?? -1));
 
-    return textResult({
+    const body = {
       query,
+      ...(notices.length > 0 ? { notice: notices.join(" ") } : {}),
       results: matches,
       // Backward-compatible alias for existing clients/tests. `results` is the
       // canonical field, but removing `matches` is a separate migration.
@@ -2005,12 +2287,14 @@ const searchPersonalContext: McpToolDefinition = {
         maxPagesPerScope: SEARCH_MAX_PAGES_PER_SCOPE,
         totalTimeoutMs,
       },
-    });
+    };
+    // Nothing was searched, and more than one kind of failure may say why.
+    return textResult(body, nothingSearched && slow.length > 0);
   },
 };
 
 const getScopeFile: McpToolDefinition = {
-  name: "get_scope_file",
+  name: GET_SCOPE_FILE_TOOL,
   title: "Get scope file",
   description:
     "Fetch an approved file/PDF scope. Defaults to metadata plus a resource link; set includeContent=true only when the client supports inline resource blobs. Use search_personal_context for extracted text.",
@@ -2178,6 +2462,9 @@ const getScopeFile: McpToolDefinition = {
           },
           true,
         );
+      }
+      if (err instanceof McpScopeUnavailableError) {
+        return scopeUnavailableResult(err);
       }
       if (err instanceof McpDataReadError) {
         if (err.status === 402) {

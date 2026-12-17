@@ -125,6 +125,12 @@ describe("worker peer execution", () => {
     expect(env).not.toHaveProperty("VANA_MASTER_KEY_SIGNATURE");
   });
 
+  it("starts a sandbox that loads nothing before the request it is for", async () => {
+    const f = await setup();
+    await f.backend.execute(f.request, new AbortController().signal);
+    expect(f.runtime.start.mock.calls[0]?.[0].env.PS_HYDRATE_SCOPES).toBe("");
+  });
+
   it("cold-wakes from the authenticated envelope endpoint and reuses the same local generation", async () => {
     const f = await setup();
     const signal = new AbortController().signal;
@@ -162,5 +168,56 @@ describe("worker peer execution", () => {
     );
     expect(f.envelope).not.toHaveBeenCalled();
     expect(f.runtime.start).not.toHaveBeenCalled();
+  });
+
+  it("runs a read of a scope that a wildcard grant covers, and of no other", async () => {
+    const f = await setup();
+    const request = (scope: string) => ({
+      ...f.request,
+      scopes: [{ scope }],
+      connection: {
+        status: "approved",
+        grants: [{ grantId: "grant", scopes: ["spotify.*"] }],
+      } as never,
+    });
+    const signal = new AbortController().signal;
+    await expect(
+      f.backend.execute(request("spotify.profile"), signal),
+    ).resolves.toMatchObject({ status: 200 });
+    await expect(
+      f.backend.execute(request("gmail.messages"), signal),
+    ).rejects.toThrow("scope mismatch");
+  });
+
+  it("lets the read answer for a scope that did not load, but not for a pinned version", async () => {
+    const f = await setup();
+    const signal = new AbortController().signal;
+    let state = "error";
+    f.requestFetch.mockImplementation(async (input, init) =>
+      input.endsWith("/readiness")
+        ? Response.json(
+            JSON.parse(String(init.body)).scopes.map(
+              (s: { scope: string }) => ({
+                scope: s.scope,
+                dataVersion: null,
+                state,
+                observedAt: new Date().toISOString(),
+              }),
+            ),
+          )
+        : Response.json({ jsonrpc: "2.0", id: 1, result: { content: [] } }),
+    );
+    const pinned = {
+      ...f.request,
+      scopes: [{ scope: "spotify.profile", minimumVersion: 2 }],
+    };
+    expect((await f.backend.execute(f.request, signal)).status).toBe(200);
+    await expect(f.backend.execute(pinned, signal)).rejects.toThrow("pinned");
+    expect(
+      f.requestFetch.mock.calls.filter(([url]) => url.endsWith("/v1/mcp")),
+    ).toHaveLength(1);
+    state = "pending";
+    expect((await f.backend.execute(f.request, signal)).status).toBe(200);
+    await expect(f.backend.execute(pinned, signal)).rejects.toThrow("pinned");
   });
 });

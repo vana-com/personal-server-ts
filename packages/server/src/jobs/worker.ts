@@ -9,8 +9,13 @@ import {
   assertScopeNotDeleted,
   redactEnvelopeForGrantee,
   redactJsonEnvelopeBytesForGrantee,
+  type OwnedAccountStorageMode,
 } from "@opendatalabs/personal-server-ts-core/api";
 import { readDataContract } from "@opendatalabs/personal-server-ts-core/contracts";
+import {
+  GRANT_LIVENESS_TIMEOUT_MS,
+  withTimeout,
+} from "@opendatalabs/personal-server-ts-core/mcp";
 import {
   DataDeletedError,
   GrantRevokedError,
@@ -30,7 +35,11 @@ import {
   verifyDataReadPolicy,
   verifySignedArtifacts,
 } from "@opendatalabs/personal-server-ts-core/policy";
-import type { ScopeDeletionTracker } from "@opendatalabs/personal-server-ts-core/sync";
+import {
+  failedLoad,
+  type ScopeDeletionTracker,
+  type ScopeLoad,
+} from "@opendatalabs/personal-server-ts-core/sync";
 import {
   parseWeb3SignedHeader,
   verifyWeb3Signed,
@@ -81,13 +90,19 @@ export interface JobWorkerDeps {
   gateway: ProtocolGatewayPort;
   gatewayConfig: DataPortabilityGatewayConfig;
   storage: DataStoragePort;
+  /** With `hydrateScope`: the storage that holds what its load verified. */
+  loadedStorage?: (loads: readonly ScopeLoad[]) => DataStoragePort;
   ecies: ECIESProvider;
   now?: () => Date;
   logger: Logger;
   accessLogWriter: AccessLogWriter;
   scopeDeletions?: ScopeDeletionTracker;
-  /** Refresh one exact scope before retrying a local read selection. */
-  hydrateScope?: (scope: string) => Promise<void>;
+  /** A job reads legacy storage, so it runs only for an unswitched account. */
+  accountStorageMode: Pick<OwnedAccountStorageMode, "read">;
+  /** Establish the account mode as of now. Nothing else tells of a switch. */
+  refreshAccountMode: () => Promise<void>;
+  /** Load one exact scope as it is now, before the local copy is selected. */
+  hydrateScope?: (scope: string) => Promise<ScopeLoad | undefined>;
   resultMaxBytes?: number;
   resultTempDir?: string;
   resultUpload: {
@@ -225,53 +240,33 @@ async function executeJobUnsafe(
     );
   }
 
-  let hydrationAttempted = false;
-  let entry = deps.storage.findEntry({ scope: request.scope });
-  if (!entry && deps.hydrateScope) {
-    hydrationAttempted = true;
-    try {
-      await deps.hydrateScope(request.scope);
-      entry = deps.storage.findEntry({ scope: request.scope });
-    } catch (error) {
-      deps.logger.warn(
-        { jobId, scope: request.scope, error: errorSummary(error) },
-        JOB_SCOPE_HYDRATION_FAILED_LOG,
-      );
-    }
+  // Loaded for every job: nothing else refreshes the local copy, so an entry
+  // that is here may be old or deleted.
+  let load: ScopeLoad | undefined;
+  try {
+    load = await deps.hydrateScope?.(request.scope);
+  } catch (error) {
+    load = failedLoad(request.scope, "storage_unavailable");
+    deps.logger.warn(
+      { jobId, scope: request.scope, error: errorSummary(error) },
+      JOB_SCOPE_HYDRATION_FAILED_LOG,
+    );
   }
-
+  assertLegacyMode(deps);
+  if (load?.state === "failed") {
+    throw new JobFailure("INTERNAL", "the scope could not be loaded", true);
+  }
+  const storage = (load && deps.loadedStorage?.([load])) ?? deps.storage;
+  const entry = storage.findEntry({ scope: request.scope });
   const resultMaxBytes =
     deps.resultMaxBytes ??
     readJobResultMaxBytes(process.env.JOB_RESULT_MAX_BYTES);
-  let selected = await selectJobScope(
-    deps,
+  const selected = await selectJobScope(
+    { ...deps, storage },
     request.scope,
     entry,
     resultMaxBytes,
   );
-  if (
-    request.pinnedVersion !== null &&
-    String(selected.localVersion) !== request.pinnedVersion &&
-    deps.hydrateScope &&
-    !hydrationAttempted
-  ) {
-    hydrationAttempted = true;
-    try {
-      await deps.hydrateScope(request.scope);
-      entry = deps.storage.findEntry({ scope: request.scope });
-      selected = await selectJobScope(
-        deps,
-        request.scope,
-        entry,
-        resultMaxBytes,
-      );
-    } catch (error) {
-      deps.logger.warn(
-        { jobId, scope: request.scope, error: errorSummary(error) },
-        JOB_SCOPE_HYDRATION_FAILED_LOG,
-      );
-    }
-  }
   if (
     request.pinnedVersion !== null &&
     String(selected.localVersion) !== request.pinnedVersion
@@ -286,8 +281,9 @@ async function executeJobUnsafe(
     version: selected.localVersion === 0 ? null : String(selected.localVersion),
     contentType: JSON_CONTENT_TYPE,
   };
+  assertLegacyMode(deps);
   const body = await openRawReadBodyStream(
-    deps.storage,
+    storage,
     request.scope,
     selected.entry,
   );
@@ -340,6 +336,7 @@ async function executeJobUnsafe(
     logExecutionStep(deps, jobId, "seal", executionStartedAt, {
       sealedBytes: resultSize,
     });
+    assertLegacyMode(deps);
     const resultHash = `0x${digest}` as Hex;
     const encodedJobId = encodeURIComponent(jobId);
     const owner = deps.serverOwner.toLowerCase();
@@ -356,6 +353,19 @@ async function executeJobUnsafe(
       byteLength: resultSize,
       bodyHash: `sha256:${digest}`,
     });
+    // Sealing and signing take time, and the account may have switched since.
+    await withTimeout(
+      deps.refreshAccountMode(),
+      GRANT_LIVENESS_TIMEOUT_MS,
+      "account mode check",
+    ).catch(() => {
+      throw new JobFailure(
+        "INTERNAL",
+        "waiting for the account storage mode",
+        true,
+      );
+    });
+    assertLegacyMode(deps);
     logExecutionStep(deps, jobId, "upload", executionStartedAt);
     await uploadResult(requestFetch, {
       storageEndpoint: deps.resultUpload.storageEndpoint,
@@ -392,6 +402,23 @@ async function executeJobUnsafe(
     return { resultObjectKey, resultHash, resultSize };
   } finally {
     await rm(tempDirectory, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Refuses, retryably, unless the account reads legacy files. Checked before an
+ * absent scope is reported and again before its bytes are read.
+ */
+function assertLegacyMode(deps: JobWorkerDeps): void {
+  const mode = deps.accountStorageMode.read();
+  if (mode !== "unswitched") {
+    throw new JobFailure(
+      "INTERNAL",
+      mode === "switched"
+        ? "stream data is not available from this server"
+        : "waiting for the account storage mode",
+      true,
+    );
   }
 }
 

@@ -40,7 +40,6 @@ import {
   createMemoryDataStorage,
   type MemoryDataStorage,
 } from "../../test-utils/memory-storage.js";
-import { LegacyWriteRefusedError } from "../../api/legacy-write-gate.js";
 import type { StorageAdapter } from "../../storage/adapters/interface.js";
 import type { Logger } from "../../logger/index.js";
 import type { LegacyWriteSeal } from "../../storage/legacy-write-seal.js";
@@ -250,16 +249,24 @@ describe("downloadScopes when legacy storage is closed", () => {
     const retryMemory = createDownloadRetryMemory();
     const recordFailure = vi.spyOn(retryMemory, "recordFailure");
 
+    const refused = [
+      {
+        scope: "notes.entries1",
+        state: "failed",
+        reason: "account_mode_unknown",
+        retryable: true,
+      },
+    ];
     await expect(
       downloadScopes(g.deps, ["notes.entries1"], { retryMemory }),
-    ).rejects.toBeInstanceOf(LegacyWriteRefusedError);
+    ).resolves.toEqual(refused);
     expect(recordFailure).not.toHaveBeenCalled();
     expect(racingStorage.entries).toHaveLength(0);
 
     // With the early verdict honest, the fetch is skipped too.
     await expect(
       downloadScopes(f.deps, ["notes.entries1"], { retryMemory }),
-    ).rejects.toBeInstanceOf(LegacyWriteRefusedError);
+    ).resolves.toEqual(refused);
     expect(f.download).not.toHaveBeenCalled();
   });
 });

@@ -1,5 +1,6 @@
 import { fleetSandboxKey } from "./worker-key.js";
 import { userPsId } from "@opendatalabs/vana-sdk/protocol/identity";
+import { resolveGrantForScope } from "@opendatalabs/personal-server-ts-core/mcp";
 import type { McpWakeupIdentity } from "@opendatalabs/personal-server-ts-server/mcp/tee";
 import { deriveEnclaveIdentity } from "../identity/wallet.js";
 import { unsealOwnerSecret } from "../sealing/owner-secret.js";
@@ -96,7 +97,8 @@ export function createFleetWorkerBackend(options: {
             options.sandbox,
             accessToken,
             signature,
-            request.scopes.map((s) => s.scope).join(","),
+            // Every read and readiness check loads its own scopes.
+            "",
             () => {},
             () => {},
           ),
@@ -174,18 +176,25 @@ export function createFleetWorkerBackend(options: {
         ).toLowerCase() !== request.assignment.userPsId.toLowerCase()
       )
         throw new Error("Fleet MCP owner mismatch");
-      const granted = new Set(
-        request.connection.grants.flatMap((g) => g.scopes),
-      );
-      if (request.scopes.some((s) => !granted.has(s.scope)))
+      if (
+        request.scopes.some(
+          (s) => resolveGrantForScope(request.connection, s.scope) === null,
+        )
+      )
         throw new Error("Fleet MCP scope mismatch");
       await options.verifyGrants(request);
       signal.throwIfAborted();
       const sandbox = await acquire(request, signal);
       try {
-        const reports = await observe(request, sandbox, signal, true);
-        if (reports.some((r) => r.state !== "ready"))
-          throw new Error("Fleet MCP data pending");
+        // The read loads its scopes and names the ones it cannot. Only a
+        // version the caller already saw needs a check before it.
+        const isPinned = (index: number) =>
+          request.scopes[index]!.minimumVersion !== undefined;
+        if (request.scopes.some((_, i) => isPinned(i))) {
+          const reports = await observe(request, sandbox, signal, true);
+          if (reports.some((r, i) => isPinned(i) && r.state !== "ready"))
+            throw new Error("Fleet MCP pinned version unavailable");
+        }
         const response = await requestFetch(
           `${sandbox.handle.origin}/enclave/v1/mcp`,
           {
