@@ -615,6 +615,38 @@ fn row_14_broken_documents() {
 }
 
 #[test]
+fn a_signed_indefinite_attestation_map_must_end_and_have_unique_fields() {
+    use serde::de::IgnoredAny;
+    use serde_bytes::ByteBuf;
+
+    let nsm = FakeNsm::with_role(TEST_IMAGE, FRONT);
+    let nonce = [3; 32];
+    let key = [1; 32];
+    let document = attest::document(&nsm, PURPOSE_FRONT, Some(&nonce), Some(&key)).unwrap();
+    let (_, _, payload, _): (IgnoredAny, IgnoredAny, ByteBuf, IgnoredAny) =
+        serde_cbor::from_slice(&document).unwrap();
+    let expected = Expected {
+        image: &TEST_IMAGE,
+        role: FRONT,
+        assignment: None,
+        nonce: &nonce,
+        purpose: PURPOSE_FRONT,
+    };
+
+    // Nitro can leave the map length open. Sign each variant over its original bytes.
+    let mut map = payload.into_vec();
+    assert_eq!(map[0], 0xa9); // nine fields in the software NSM's definite map
+    map[0] = 0xbf;
+    let verify = |ending: &[u8]| {
+        let signed = nsm.sign(&[map.as_slice(), ending].concat());
+        check(&signed, &expected, test_clock())
+    };
+    assert_eq!(verify(b"\xff"), Ok(key));
+    assert_eq!(verify(b""), Err(Refusal::DocParse));
+    assert_eq!(verify(b"\x69timestamp\x01\xff"), Err(Refusal::DocParse));
+}
+
+#[test]
 fn the_software_nsm_signs_like_nitro() {
     use aws_nitro_enclaves_cose::{crypto::Openssl, CoseSign1};
     let nsm = FakeNsm::new(TEST_IMAGE);
