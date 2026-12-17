@@ -10,7 +10,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setImmediate, setTimeout as sleep } from "node:timers/promises";
+import { setTimeout as sleep } from "node:timers/promises";
 import { hexToBytes, toHex, type Hex } from "viem";
 import {
   KeeperRefused,
@@ -120,7 +120,6 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
       await sandbox.end("peer-closed");
       emit({ type: "dead", slotId });
       if (options.cleanup) await options.cleanup({ ...sandbox.slot });
-      else await setImmediate();
       sandboxes.delete(slotId);
       free.push(sandbox.slot.address);
     })());

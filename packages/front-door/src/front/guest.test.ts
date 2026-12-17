@@ -92,7 +92,11 @@ it.runIf(guest && process.env.LAUNCHER_PID)(
         async (req) => {
           const u = new URL(req.url);
           if (/^\/v1\/(identity|grants|builders)(\/|$)/.test(u.pathname))
-            return gateway.fetch(req);
+            return gateway.fetch(req.url, {
+              method: req.method,
+              headers: req.headers,
+              body: req.method === "POST" ? await req.text() : undefined,
+            });
           const storage = u.origin === settings.storageUrl;
           const legacy =
             u.href.toLowerCase().includes(oldId) ||
