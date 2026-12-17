@@ -14,6 +14,7 @@ pub mod channel;
 mod cms;
 pub mod handoff;
 pub mod keeper;
+pub mod one_shot;
 pub mod seed;
 #[cfg(feature = "fake-nsm")]
 pub mod testing;

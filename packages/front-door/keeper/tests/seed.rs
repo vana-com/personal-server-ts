@@ -260,3 +260,103 @@ fn kms_content_framings_are_exact() {
         assert_eq!(opens(&cms), Err(Refusal::SeedCommitmentMismatch));
     }
 }
+
+fn one_shot(program: &str, host: SocketAddr, commitment: &str, root: &str) -> (i32, String) {
+    let output = std::process::Command::new(program)
+        .args([&host.to_string(), &CHAIN.to_string(), commitment, root])
+        .output()
+        .unwrap();
+    assert!(output.stderr.is_empty());
+    (output.status.code().unwrap(), String::from_utf8(output.stdout).unwrap())
+}
+
+#[test]
+fn maker_prints_only_public_values_the_keeper_accepts() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let sample = std::array::from_fn::<_, 32, _>(|i| i as u8);
+    let host = relay(SocketAddr::from(([127, 0, 0, 1], 0)), move |document| {
+        let cms = FakeKms::new(CHAIN).decrypt(&document, CONTEXT, &sample).unwrap();
+        (
+            200,
+            json!({"ciphertext":"YmxvYg==", "ciphertextForRecipient":STANDARD.encode(cms)})
+                .to_string(),
+        )
+    });
+    let (status, line) = one_shot(env!("CARGO_BIN_EXE_seed-maker"), host, "", "");
+    assert_eq!(status, 0);
+    let result: serde_json::Value = serde_json::from_str(&line).unwrap();
+    let vectors: serde_json::Value =
+        serde_json::from_str(include_str!("../../vectors/derivation.json")).unwrap();
+    let network = &vectors["networks"][1];
+    assert_eq!(
+        result,
+        json!({
+            "chainId": CHAIN,
+            "ciphertext": "YmxvYg==",
+            "seedCommitment": network["seedCommitment"]["value"],
+            "kmsRootPubkey": network["kmsRoot"]["publicKey"],
+        })
+    );
+    let commitment =
+        hex::decode(result["seedCommitment"].as_str().unwrap()).unwrap().try_into().unwrap();
+    let cms = seal_like_kms(&public(rsa_key()), &sample);
+    assert!(open_seed(rsa_key(), &cms, CHAIN, &commitment).is_ok());
+}
+
+#[test]
+fn checker_has_one_refusal() {
+    let vectors: serde_json::Value =
+        serde_json::from_str(include_str!("../../vectors/derivation.json")).unwrap();
+    let network = &vectors["networks"][1];
+    let commitment = network["seedCommitment"]["value"].as_str().unwrap();
+    let root = network["kmsRoot"]["publicKey"].as_str().unwrap();
+    for case in [
+        "good",
+        "padding",
+        "denied",
+        "temporary",
+        "json",
+        "base64",
+        "empty",
+        "shape",
+        "cut",
+        "key",
+        "iv",
+        "content",
+        "wrong seed",
+        "commitment",
+        "root",
+    ] {
+        let host = relay(SocketAddr::from(([127, 0, 0, 1], 0)), move |document| {
+            let sample = std::array::from_fn::<_, 32, _>(|i| i as u8);
+            let seed = if case == "wrong seed" { SEED } else { sample };
+            let mut cms = FakeKms::new(CHAIN).decrypt(&document, CONTEXT, &seed).unwrap();
+            match case {
+                "denied" => return (403, String::new()),
+                "temporary" => return (502, String::new()),
+                "json" => return (200, "{".into()),
+                "base64" => return (200, json!({"ciphertextForRecipient":"!"}).to_string()),
+                "empty" => cms.clear(),
+                "shape" => cms[0] ^= 1,
+                "cut" => cms.truncate(450),
+                "key" => cms[131] ^= 1,
+                "iv" => cms[415] ^= 1,
+                "content" => cms[466] ^= 1,
+                "padding" => cms[482] ^= 1,
+                _ => {}
+            }
+            (200, kms_answer(&cms))
+        });
+        let bad_commitment = "00".repeat(32);
+        let bad_root = "00".repeat(33);
+        let output = one_shot(
+            env!("CARGO_BIN_EXE_seed-check"),
+            host,
+            if case == "commitment" { &bad_commitment } else { commitment },
+            if case == "root" { &bad_root } else { root },
+        );
+        let expected =
+            if matches!(case, "good" | "padding") { (0, "ok\n") } else { (1, "refused\n") };
+        assert_eq!((output.0, output.1.as_str()), expected, "{case}");
+    }
+}

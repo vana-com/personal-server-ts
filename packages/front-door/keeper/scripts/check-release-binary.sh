@@ -5,6 +5,7 @@
 #   check-release-binary.sh <release binary> <binary built with fake-nsm>
 set -euo pipefail
 
+export LC_ALL=C
 release=$1
 fake=$2
 here=$(cd "$(dirname "$0")" && pwd)
@@ -26,5 +27,13 @@ grep -qaF "$marker" "$fake" || fail "the marker is not in the test build, so thi
 grep -qaF "$line" "$fake" && fail "the test build should not trust the AWS root"
 for text in "$marker" "fake-nsm" "FakeNsm" "FakeKms"; do
   if grep -qaF "$text" "$release"; then fail "found '$text'"; fi
+done
+dir=$(dirname "$release")
+for text in /v1/kms/generate-data-key kmsRootPubkey; do
+  grep -qaF "$text" "$dir/seed-maker" || fail "missing maker marker '$text'"
+  for reader in "$release" "$dir/seed-check"; do
+    grep -qaF /v1/kms/decrypt "$reader" || fail "missing reader: $reader"
+    if grep -qaF "$text" "$reader"; then fail "maker code in $reader"; fi
+  done
 done
 echo "release binary check: ok"
