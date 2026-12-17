@@ -90,7 +90,6 @@ import {
   type McpOAuthClientRecord,
   type McpOAuthClientStore,
   type McpActivityRecorder,
-  type McpProfile,
   type McpScopeRequestApprovalUrlHook,
 } from "@opendatalabs/personal-server-ts-core/mcp";
 import {
@@ -127,15 +126,15 @@ import {
   executeMcpRequest,
   resolveOrigin,
   type McpHostParts,
-  type McpRequestAccess,
+  type McpExecutionDeps,
 } from "../mcp/execute.js";
 import { createNodeDataStorage } from "../storage/node-data-storage.js";
 import { unwiredLegacyWriteSeal } from "../storage/unwired-legacy-write-seal.js";
 import type { LegacyWriteSeal } from "@opendatalabs/personal-server-ts-core/storage/legacy-write-seal";
 
 export interface McpRouteDeps {
-  /** The tools and instructions offered. Default: all. */
-  profile?: McpProfile;
+  /** The routes offer every tool; `createHostedMcpExecutor` takes a profile. */
+  profile?: never;
   logger: Logger;
   /** The seal for the fallback storage built when no `dataStorage` is given. */
   legacyWriteSeal?: LegacyWriteSeal;
@@ -443,7 +442,7 @@ function streamSyncMemoryWriteRefusal(
 
 /** Writes as the connection grantee, when the host wired MCP writes. */
 function buildWriteClient(
-  deps: McpRouteDeps,
+  deps: McpExecutionDeps,
   granteeAccount: ServerAccount,
   dataApiDeps: PersonalServerDataApiDeps,
   loads?: readonly ScopeLoad[],
@@ -495,9 +494,7 @@ function buildWriteClient(
 }
 
 /** What this server adds to a request: its files, its checks, its writes. */
-export const MCP_SERVER_PARTS: McpHostParts<
-  McpRouteDeps & { readonly access?: McpRequestAccess }
-> = {
+export const MCP_SERVER_PARTS: McpHostParts<McpExecutionDeps> = {
   handle: (request, options) =>
     handleMcpStreamableHttpRequest(request, options),
   storage: (deps) =>
@@ -528,7 +525,7 @@ export const MCP_SERVER_PARTS: McpHostParts<
 export function executeMcpConnectionRequest(
   request: Request,
   connection: McpConnectionRecord,
-  deps: McpRouteDeps & { readonly access?: McpRequestAccess },
+  deps: McpExecutionDeps,
   loads?: readonly ScopeLoad[],
 ): Promise<Response> {
   return executeMcpRequest(request, connection, deps, MCP_SERVER_PARTS, loads);

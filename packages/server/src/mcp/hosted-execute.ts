@@ -23,7 +23,10 @@ export type LoadScopes = (
   options?: HydrateScopesOptions,
 ) => Promise<ScopeLoad[]>;
 
-export interface HostedMcpExecutorDeps extends McpExecutionDeps {
+export interface HostedMcpExecutorDeps extends Omit<
+  McpExecutionDeps,
+  "access"
+> {
   /**
    * The mode the reads go by. `loadScopes` may settle it: it is read again
    * after each load.

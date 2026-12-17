@@ -2804,6 +2804,10 @@ export const MCP_READ_TOOLS: readonly McpToolDefinition[] = [
   searchPersonalContext,
 ];
 
+/** Whether a scope request, as parsed, names anything to save into. */
+export const asksToWrite = (scopes: readonly string[]): boolean =>
+  scopes.some(isWriteScopeEntry);
+
 /** Writing targets are no use to a client that has no tool to write with. */
 const withoutWriteScopes = (
   connection: McpConnectionRecord,
@@ -2837,6 +2841,13 @@ export const READ_ONLY_MCP_TOOLS: readonly McpToolDefinition[] = [
         "Exact scope ids to read.",
       ),
     },
+    handler: async (args, ctx) =>
+      asksToWrite(normalizeScopeListInput(args.scopes))
+        ? textResult(
+            "This server can only read. Request the ids of scopes to read, without write: entries. Nothing was requested.",
+            true,
+          )
+        : requestScopeAccess.handler(args, ctx),
   },
   readScope,
   listScopeBlocks,

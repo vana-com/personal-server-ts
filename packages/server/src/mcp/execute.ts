@@ -62,24 +62,10 @@ export interface McpRequestAccess {
 }
 
 /** What the engine takes of the options of the MCP routes. */
-export type McpExecutionDeps = Pick<
-  McpRouteDeps,
-  | "accessLogWriter"
-  | "accountStorageMode"
-  | "activityRecorder"
-  | "dataStorage"
-  | "gateway"
-  | "history"
-  | "loadedStorage"
-  | "logger"
-  | "profile"
-  | "readFulfillmentReporter"
-  | "refreshAccountMode"
-  | "runtimeAvailability"
-  | "serverOrigin"
-  | "serverOwner"
-  | "streamSyncRead"
-> & { readonly access?: McpRequestAccess };
+export interface McpExecutionDeps extends Omit<McpRouteDeps, "profile"> {
+  profile?: HandleMcpRequestOptions["profile"];
+  readonly access?: McpRequestAccess;
+}
 
 /**
  * What a server adds that has an app around it: its own grant checks, its

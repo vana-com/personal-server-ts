@@ -6,9 +6,10 @@ import {
   handleMcpStreamableHttpRequest,
   MCP_SERVER_INSTRUCTIONS,
   READ_ONLY_MCP_PROFILE,
+  type HandleMcpRequestOptions,
   type McpProfile,
 } from "./server.js";
-import { MCP_TOOLS } from "./tools.js";
+import { MCP_TOOLS } from "./memory-tools.js";
 import type { McpConnectionRecord } from "./types.js";
 
 const connection: McpConnectionRecord = {
@@ -51,7 +52,11 @@ const initialize = () =>
   });
 
 /** A write client that must not be reached, and the server around it. */
-function execute(request: Request, profile?: McpProfile) {
+function execute(
+  request: Request,
+  profile?: McpProfile,
+  requestScopeAccess?: HandleMcpRequestOptions["requestScopeAccess"],
+) {
   const writeClient = { remember: vi.fn(), forget: vi.fn() };
   const response = handleMcpStreamableHttpRequest(request, {
     ...(profile && { profile }),
@@ -63,6 +68,7 @@ function execute(request: Request, profile?: McpProfile) {
       readRawScopeFile: vi.fn(),
     } as unknown as McpDataReadClient,
     writeClient: writeClient as never,
+    requestScopeAccess,
     verifyGrantsLive: alwaysLive(connection),
   });
   return { writeClient, response };
@@ -141,6 +147,50 @@ describe("the read-only profile", () => {
     expect(refused.writeClient.forget).not.toHaveBeenCalled();
     // The default server does know it.
     expect(await (await call().response).text()).not.toContain("not found");
+  });
+});
+
+describe("a request to save into a scope", () => {
+  const ask = (scopes: string[], profile?: McpProfile) => {
+    const record = vi.fn(async () => ({ connection, requestRecorded: true }));
+    const { response } = execute(
+      rpc("tools/call", {
+        name: "request_scope_access",
+        arguments: { scopes },
+      }),
+      profile,
+      record as never,
+    );
+    return { record, text: response.then((r) => r.text()) };
+  };
+
+  it.each([
+    [["write:memory.claude"]],
+    [["write:notes.daily"]],
+    [[" write:notes.daily "]],
+    [["notes.daily", "write:notes.daily"]],
+  ])("is refused by a read-only server: %j", async (scopes) => {
+    const { record, text } = ask(scopes, READ_ONLY_MCP_PROFILE);
+    const { result } = JSON.parse(await text);
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).not.toMatch(/approv|ask the user/i);
+    expect(record).not.toHaveBeenCalled();
+  });
+
+  it("leaves requests to read, and other servers, as they are", async () => {
+    for (const [scopes, profile] of [
+      [["notes.daily"], READ_ONLY_MCP_PROFILE],
+      [["write:notes.daily"], undefined],
+    ] as const) {
+      const { record, text } = ask([...scopes], profile);
+      const { result } = JSON.parse(await text);
+      expect(result.isError).toBeUndefined();
+      expect(JSON.parse(result.content[0].text)).toMatchObject({
+        approvalRequired: true,
+        missingScopes: scopes,
+      });
+      expect(record).toHaveBeenCalledTimes(1);
+    }
   });
 });
 

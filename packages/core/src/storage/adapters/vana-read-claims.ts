@@ -95,7 +95,9 @@ export function readClaims(input: {
         authorize({ method, url, signal: stop }),
         stop,
       );
-      if (failClosed && !claim) throw new Error("The signer gave no claim");
+      // The type promises text; a caller's own authorizer may not keep to it.
+      if (failClosed && (typeof claim !== "string" || claim.trim() === ""))
+        throw new Error("The signer gave no claim");
       return claim;
     } catch (error) {
       if (signal?.aborted) throw signal.reason;

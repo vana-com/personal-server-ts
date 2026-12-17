@@ -175,18 +175,16 @@ describe("a read that must be signed is not sent when signing fails", () => {
       },
     ],
     ["gives an empty claim", async () => ""],
+    ["gives a blank claim", async () => " \t\n"],
     ["gives no claim", async () => undefined as unknown as string],
+    ["gives no text", async () => ({}) as unknown as string],
   ])("when the authorizer %s", async (_name, authorize) => {
     const { sent, warn, reads } = setup(authorize, "refuse");
 
-    for (const read of [
-      reads.download(),
-      reads.downloadBounded(),
-      reads.exists(),
-    ])
-      await expect(read).rejects.toBeInstanceOf(StorageReadNotSignedError);
-
-    expect(sent).toEqual([]);
+    for (const read of [reads.download, reads.downloadBounded, reads.exists]) {
+      await expect(read()).rejects.toBeInstanceOf(StorageReadNotSignedError);
+      expect(sent).toEqual([]);
+    }
     expect(warn.mock.calls[0]![1]).toBe(
       "Storage read signing failed; the read was not sent",
     );

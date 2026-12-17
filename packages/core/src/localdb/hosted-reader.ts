@@ -1973,7 +1973,12 @@ export async function createHostedStreamReader(
   function forGrant(grant: HostedGrant): HostedGrantReader {
     const { connectors: given } = grant;
     const named = given === "all" ? undefined : new Set(given);
-    const granted = { has: (name: string) => !named || named.has(name) };
+    // "all" is every source of the owner's, and not this server's own records:
+    // only a grant that names those reads them.
+    const granted = {
+      has: (name: string) =>
+        named?.has(name) ?? !isReservedSystemConnector(name),
+    };
     // Every local read below goes through these, so rows another grant loaded
     // are not candidates.
     const streamScopes: StreamScopeResolver = {
