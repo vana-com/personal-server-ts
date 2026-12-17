@@ -42,6 +42,12 @@ retry. Revoking a connection stops its active calls and refresh. The grant
 itself is managed separately. Storage may cache registration for up to
 60 seconds. Restarting loses all sign-ins and source positions.
 
+The in-memory position store keeps up to 500 sources per identity and epoch,
+and 10,000 identity and epoch pairs. It ignores new sources beyond the first
+limit and evicts the least recently updated pair beyond the second. A source
+without a retained position loses its rollback protection on the next handoff.
+The store currently gives no warning when either limit is reached.
+
 A tool call has 55 seconds including placement and at most one cold retry.
 The pool accepts 8 open calls per person and 200 total. The HTTPS body limit
 is 256 KiB for MCP and 64 KiB for agent requests. The person link allows

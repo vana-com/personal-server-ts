@@ -48,7 +48,29 @@ export async function startFrontDoor(
   const print =
     options.printRequest ?? ((pem: string) => process.stdout.write(pem));
   print(signingRequest(key, hostname));
-  const service = await createFrontDoor(settings, { ...ports, report });
+  let server: Server | undefined;
+  let stop = () => {};
+  let flushed = Promise.resolve();
+  const service = await createFrontDoor(settings, {
+    ...ports,
+    report,
+    onDrain(ms) {
+      stop();
+      const listener = server;
+      if (!listener) return;
+      flushed = new Promise<void>((resolve) => {
+        // Public HTTPS is HTTP/1.1. close() stops accepts and lets admitted
+        // requests flush their writes. Only the hard deadline resets sockets.
+        const force = () => listener.closeAllConnections();
+        const cancel = clock.after(ms, force);
+        listener.close(() => {
+          cancel();
+          resolve();
+        });
+        if (!ms) force();
+      });
+    },
+  });
   const listener = getRequestListener(
     (request, { incoming }) =>
       service.fetch(request, incoming.socket.remoteAddress),
@@ -57,13 +79,7 @@ export async function startFrontDoor(
       errorHandler: () => approvalCors(unavailable(), settings.approvalUrl),
     },
   );
-  let server: Server | undefined;
-  let stop = () => {};
-  const drained = service.drained.then(() => {
-    stop();
-    server?.close();
-    server?.closeAllConnections();
-  });
+  const drained = service.drained.then(() => flushed);
   return new Promise<Listener>((resolve, reject) => {
     const failed = () => {
       void service.drain(0);

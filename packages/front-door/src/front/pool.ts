@@ -113,6 +113,7 @@ export interface Pool<P extends Person, L extends Link> {
    * Takes nobody new, lets open requests finish until `deadlineMs`, ends the
    * rest, and resolves on the last stop or the deadline, whichever is first.
    */
+  stopStarting(): void;
   drain(deadlineMs: number): Promise<void>;
   numbers(): { used: number; total: number; queued: number; open: number };
 }
@@ -158,6 +159,7 @@ export function createPool<P extends Person, Secret, L extends Link>(
   let cancelCompare: (() => void) | undefined;
   let cancelFollow: (() => void) | undefined;
   let cancelLook: (() => void) | undefined;
+  let acceptingStarts = true;
   let draining = false;
   let deadlineReached = false;
   let cancelDrain: (() => void) | undefined;
@@ -191,6 +193,7 @@ export function createPool<P extends Person, Secret, L extends Link>(
     const now = clock.now();
     const wanted = queue.length + spare;
     while (
+      acceptingStarts &&
       now >= mayStartAt &&
       starting < POOL_LIMITS.startsAtOnce &&
       taken() < capacity &&
@@ -576,6 +579,9 @@ export function createPool<P extends Person, Secret, L extends Link>(
       balance();
     },
 
+    stopStarting() {
+      acceptingStarts = false;
+    },
     async drain(deadlineMs) {
       const empty = new Promise<void>((resolve) => emptied.push(resolve));
       if (!draining) {

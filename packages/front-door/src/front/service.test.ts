@@ -738,3 +738,50 @@ it("keeps tool errors and 504 deadlines on the original session and activity pri
     calls[0]!.slotId,
   ]);
 });
+
+it("drains admitted grant checks through the answer and rejects new agent work", async () => {
+  const client = await signIn(local, gateway, owner);
+  const checking = deferred<void>(),
+    resume = deferred<void>();
+  upstream = async (input, init) => {
+    if (String(input).includes("/grants/")) {
+      checking.resolve();
+      await resume.promise;
+    }
+    return gateway.fetch(input, init);
+  };
+  const response = client.call();
+  await checking.promise;
+  let finished = false;
+  void service.drain(60000).then(() => (finished = true));
+  await clock.advance(5);
+  expect(finished).toBe(false);
+  expect((await request("/agent/v1/health")).status).toBe(503);
+  resume.resolve();
+  const body = await response;
+  await clock.advance(5);
+  expect(finished).toBe(false);
+  expect(await body.text()).toContain(owner.address);
+  await service.drained;
+  expect((await host.list()).slots).toEqual([]);
+  expect(clock.pending()).toBe(0);
+});
+it("aborts verification at the remaining drain deadline", async () => {
+  const client = await signIn(local, gateway, owner);
+  const checking = deferred<AbortSignal>();
+  upstream = async (input, init) => {
+    if (String(input).includes("/grants/")) {
+      checking.resolve(init!.signal!);
+      return new Promise(() => {});
+    }
+    return gateway.fetch(input, init);
+  };
+  const response = client.call();
+  const signal = await checking.promise;
+  void service.drain(500);
+  await clock.advance(500);
+  await service.drained;
+  expect(signal.aborted).toBe(true);
+  expect((await response).status).toBe(503);
+  expect(clock.pending()).toBe(0);
+});

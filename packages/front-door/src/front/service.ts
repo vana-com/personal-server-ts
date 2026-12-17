@@ -1,5 +1,5 @@
 import { getPath } from "hono/utils/url";
-import { SandboxLost } from "./pool.js";
+import { SandboxLost, POOL_LIMITS } from "./pool.js";
 import type { Positions } from "./positions.js";
 import { createReads } from "./reads.js";
 import { personPool, dispatch, placementFailure } from "./dispatch.js";
@@ -51,6 +51,8 @@ export interface FrontPorts {
   requestFetch?: typeof fetch;
   report?: Report;
   positions?: Positions;
+  /** Stop accepting HTTPS connections and let pending writes flush. */
+  onDrain?(remainingMs: number): void;
 }
 
 export interface FrontDoor {
@@ -318,11 +320,32 @@ export async function createFrontDoor(
       return new Response(null, { status: 414 });
     return ingress.fetch(request);
   }
+  // The pool knows about leases. Also count work before acquisition, including
+  // verification and owner routes, until the handler has produced its response.
+  let admitted = 0;
+  let handlersDone: (() => void) | undefined;
   async function drain(deadlineMs: number) {
     if (draining) return drained;
     draining = true;
     cancelSample();
-    await pool.drain(deadlineMs);
+    const ms = Math.max(0, Math.min(POOL_LIMITS.drainMs, deadlineMs));
+    const until = clock.now() + ms;
+    ports.onDrain?.(ms);
+    pool.stopStarting();
+    if (admitted && ms > 0) {
+      await bounded(
+        clock,
+        new Promise<void>((resolve) => {
+          handlersDone = resolve;
+        }),
+        { ms },
+      ).catch(() => undefined);
+      handlersDone = undefined;
+    }
+    const left = Math.max(0, until - clock.now());
+    if (!left) reads.abortAll();
+    await pool.drain(left);
+    reads.abortAll();
     closing.abort();
     report("drained");
     finish();
@@ -367,7 +390,12 @@ export async function createFrontDoor(
     drain,
     async fetch(request, address) {
       const start = clock.now();
-      const response = await handle(request, address).catch(unavailable);
+      admitted++;
+      const response = await handle(request, address)
+        .catch(unavailable)
+        .finally(() => {
+          if (--admitted === 0) handlersDone?.();
+        });
       report("http-request", {
         status: response.status,
         ms: clock.now() - start,

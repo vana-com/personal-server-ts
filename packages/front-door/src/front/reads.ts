@@ -131,6 +131,9 @@ export function createReads(options: {
 
   return {
     current: () => context.getStore(),
+    abortAll() {
+      for (const read of active) read.abort.abort();
+    },
     revoke,
     verify,
     async run(request: Request, serve: () => Promise<Response>) {
