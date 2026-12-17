@@ -235,15 +235,42 @@ it("rejects excess KMS work until a request finishes", async () => {
   expect((await send()).status).toBe(200);
 });
 
-it("accepts a drain acknowledgement only during drain", async () => {
+it("accepts repeat drain acknowledgement only after the last person stops", async () => {
   await open();
   await vi.waitFor(() =>
     expect(host.logs.some((e) => e.event === "ready")).toBe(true),
   );
   expect((await post("/v1/drained")).status).toBe(400);
+  const slot = await host.launcher.start();
   const drain = host.launcher.drain(3000);
+  expect((await post("/v1/drained")).status).toBe(400);
+  await host.launcher.stop(slot.slotId);
+  expect((await post("/v1/drained")).status).toBe(204);
   expect((await post("/v1/drained")).status).toBe(204);
   process.kill(host.pid("tap1"), "SIGTERM");
   await drain;
+  expect(host.logs).toContainEqual({ event: "drained", acknowledged: true });
+});
+
+it("stand-in stops every person before acknowledging drain", async () => {
+  const { execFile } = await import("node:child_process");
+  const { promisify } = await import("node:util");
+  await open();
+  await Promise.all([host.launcher.start(), host.launcher.start()]);
+  const drain = host.launcher.drain(5000);
+  try {
+    await promisify(execFile)(
+      process.execPath,
+      ["packages/front-door/image/stand-ins/app/main.mjs", "front"],
+      {
+        env: { HOST_CONTROL_URL: url },
+        timeout: 3000,
+      },
+    );
+    expect((await host.launcher.list()).slots).toEqual([]);
+  } finally {
+    process.kill(host.pid("tap1"), "SIGTERM");
+    await drain;
+  }
   expect(host.logs).toContainEqual({ event: "drained", acknowledged: true });
 });

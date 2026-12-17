@@ -279,9 +279,10 @@ export function createLauncher(
       const stop = () => void remove(g).catch(() => undefined);
       closing.signal.addEventListener("abort", stop, { once: true });
       g.launched = launch(g);
+      let drained = false;
       try {
         await g.launched;
-        await g.sandbox!.exited;
+        drained = (await g.sandbox!.exited) === 0 && acknowledged;
       } catch (error) {
         await logFailure(g, g.launch.signal.reason ?? error);
       }
@@ -290,7 +291,7 @@ export function createLauncher(
       onGone();
       await Promise.all([...people.values()].map((p) => remove(p)));
       if (drainEnds !== undefined) {
-        if (acknowledged && !closing.signal.aborted && remaining() > 0)
+        if (drained && !closing.signal.aborted && remaining() > 0)
           log({ event: "drained", acknowledged: true });
         return;
       }
@@ -385,7 +386,7 @@ export function createLauncher(
       log({ event: "metrics", values });
     },
     acknowledgeDrain() {
-      if (!remaining() || closing.signal.aborted)
+      if (people.size || !remaining() || closing.signal.aborted)
         throw new HostError("bad-request");
       acknowledged = true;
     },

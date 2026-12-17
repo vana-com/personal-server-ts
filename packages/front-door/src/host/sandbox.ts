@@ -31,7 +31,7 @@ export interface SandboxOptions extends SandboxSize {
 
 export interface Sandbox {
   /** Resolves when the process is gone, however it ended. */
-  exited: Promise<void>;
+  exited: Promise<number | null>;
   /** Safe to repeat. Resolves when the process is gone. */
   kill(): Promise<void>;
 }
@@ -90,19 +90,20 @@ export async function launchSandbox(o: SandboxOptions): Promise<Sandbox> {
     ["--no-api", "--config-file", configPath],
     { stdio: "ignore" },
   );
-  const exited = new Promise<void>((resolve) => {
+  const exited = new Promise<number | null>((resolve) => {
     child.on("error", () => {
-      if (child.pid === undefined) resolve();
+      if (child.pid === undefined) resolve(null);
     });
-    child.on("close", () => resolve());
-  }).then(async () => {
+    child.on("close", resolve);
+  });
+  const cleaned = exited.then(async () => {
     for (const socket of connections) socket.destroy();
     boot.close();
     await rm(o.dir, { recursive: true, force: true });
   });
   const kill = () => {
     child.kill("SIGKILL");
-    return exited;
+    return cleaned;
   };
 
   try {

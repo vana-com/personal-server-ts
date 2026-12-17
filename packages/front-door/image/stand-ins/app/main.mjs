@@ -40,6 +40,13 @@ async function front() {
     for (const event of lines.map((line) => JSON.parse(line))) {
       if (event.type === "ready") visit(event.slotId).catch(() => undefined);
       if (event.type === "drain") {
+        const { slots } = await (await fetch(`${control}/v1/sandboxes`)).json();
+        for (const { slotId } of slots) {
+          const stop = await fetch(`${control}/v1/sandboxes/${slotId}`, {
+            method: "DELETE",
+          });
+          if (!stop.ok) process.exit(1);
+        }
         const ack = await fetch(`${control}/v1/drained`, { method: "POST" });
         process.exit(ack.ok ? 0 : 1);
       }

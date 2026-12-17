@@ -60,8 +60,7 @@ def boot():
     env = {**os.environ, "HOST_CONTROL_URL": f"http://{gateway}:8080"}
     node = subprocess.Popen(["node", APP, role], env=env, preexec_fn=die_with_parent)
     host.sendall(b"ok\n")
-    node.wait()
-    os._exit(0)
+    os._exit(0 if node.wait() == 0 else 1)
 
 
 outside = open_tap(interface["host_dev_name"])

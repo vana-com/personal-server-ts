@@ -505,3 +505,12 @@ it("restarts only after every person place is quarantined for a minute", async (
     await Promise.all(stopping);
   }
 });
+
+it("refuses an acknowledged drain followed by a front crash", async () => {
+  const launcher = await open();
+  const drain = launcher.drain(3000);
+  launcher.acknowledgeDrain();
+  process.kill(host.pid("tap1"), "SIGKILL");
+  await drain;
+  expect(host.logs.some((e) => e.event === "drained")).toBe(false);
+});

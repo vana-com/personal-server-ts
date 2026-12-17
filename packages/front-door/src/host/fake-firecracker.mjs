@@ -19,6 +19,7 @@ const note = (entry) =>
     `${JSON.stringify({ tap, pid: process.pid, ...entry })}\n`,
   );
 
+process.on("SIGTERM", () => process.exit(0));
 note({ started: true });
 if (mode === "exit") {
   console.error("Cannot allocate sandbox memory");
