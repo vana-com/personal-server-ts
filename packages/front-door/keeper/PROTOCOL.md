@@ -102,6 +102,10 @@ It also wipes the derived key and its hex encoding. The kernel's socket buffers
 and Node's buffers and parsed objects remain outside the keeper's control.
 Compiler temporaries and internal library copies may remain.
 
+The keeper gives each line it writes to the Node API five seconds, then closes
+that connection on timeout. Clock loss closes all sessions without waiting for
+Node to read the session-end events.
+
 ## 4. Proofs and keys
 
 ```
@@ -205,10 +209,15 @@ is no answer or the relay reports a temporary failure (5xx, including 502),
 retry after 2 seconds with a fresh key. No code here creates a seed.
 
 **Only the commitment decides whether the seed is accepted.** The reader accepts
-the 493-byte BER envelope in the [AWS SDK sample](https://github.com/aws/aws-nitro-enclaves-sdk-c/blob/main/tests/kmstool-enclaves/cms_test.c)
-and rejects other framing. It expects one RSA-2048 recipient, OAEP with SHA-256
-and MGF1-SHA-256, and 48 bytes of AES-256-CBC ciphertext. The host knows the
-shape and length. If unwrap fails or gives the wrong length, the keeper uses
+the two encrypted content forms in the [AWS SDK fixtures](https://github.com/aws/aws-nitro-enclaves-sdk-c/blob/main/tests/kmstool-enclaves/cms_test.c).
+Both require one RSA-2048 recipient with a 32-byte identifier, OAEP with SHA-256
+and MGF1-SHA-256, and exactly 48 bytes of AES-256-CBC ciphertext. The definite
+form is `80 30` followed by those bytes. The indefinite form is `a0 80` followed
+by one or more nonempty `04` octet strings with single-byte lengths and a
+`00 00` terminator. Both end with the four outer BER terminators and no
+trailing bytes.
+
+The host knows the shape and length. If unwrap fails or gives the wrong length, the keeper uses
 a fresh random content key. In every well-formed envelope it decrypts the first
 two blocks, ignores the padding block entirely, and compares the commitment in
 constant time. Changing only the padding block therefore leaves a valid seed

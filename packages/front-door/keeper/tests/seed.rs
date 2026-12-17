@@ -222,3 +222,41 @@ fn the_commitment_alone_decides_for_a_well_formed_envelope() {
     candidate[0] ^= 1;
     assert!(open_seed(key, &change(iv), CHAIN, &commitment_of(&candidate, CHAIN)).is_ok());
 }
+
+#[test]
+fn kms_content_framings_are_exact() {
+    let key = rsa_key();
+    let commitment = commitment_of(&SEED, CHAIN);
+    let sample = seal_like_kms(&public(key), &SEED);
+    let (prefix, rest) = sample.split_at(431); // end of the IV in the AWS fixture
+    let data = &rest[4..52];
+    let opens = |cms: &[u8]| open_seed(key, cms, CHAIN, &commitment).map(|seed| seed.commitment());
+    let definite = |bytes: &[u8]| [prefix, &[0x80, bytes.len() as u8], bytes, &[0; 8]].concat();
+    let parts = |chunks: &[&[u8]]| {
+        let mut cms = [prefix, &[0xa0, 0x80]].concat();
+        for chunk in chunks {
+            cms.extend([4, chunk.len() as u8]);
+            cms.extend_from_slice(chunk);
+        }
+        cms.extend([0; 10]);
+        cms
+    };
+    assert_eq!(opens(&sample), Ok(commitment));
+    assert_eq!(opens(&definite(data)), Ok(commitment));
+    assert_eq!(opens(&parts(&[&data[..1], &data[1..33], &data[33..]])), Ok(commitment));
+
+    let long = [data, &[0]].concat();
+    for bytes in [&data[..47], &long[..]] {
+        for cms in [definite(bytes), parts(&[&bytes[..32], &bytes[32..]])] {
+            assert_eq!(opens(&cms), Err(Refusal::SeedCommitmentMismatch));
+        }
+    }
+    assert_eq!(opens(&parts(&[data, &[]])), Err(Refusal::SeedCommitmentMismatch));
+    for (mut cms, length) in [(definite(data), 432), (parts(&[data]), 434)] {
+        cms.push(0);
+        assert_eq!(opens(&cms), Err(Refusal::SeedCommitmentMismatch));
+        cms.pop();
+        cms[length] -= 1;
+        assert_eq!(opens(&cms), Err(Refusal::SeedCommitmentMismatch));
+    }
+}

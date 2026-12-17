@@ -244,3 +244,49 @@ fn ten_megabytes_through_the_channel() {
     });
     assert_eq!(live.ask("after that").unwrap(), "after that");
 }
+
+#[test]
+fn a_stalled_node_cannot_delay_clock_shutdown() {
+    use std::sync::{atomic::Ordering, mpsc};
+    use std::time::Duration;
+
+    let front = front();
+    let people = [person(), person(), person()];
+    let [marker, first, second] = people.each_ref().map(|p| assign(&front, p.address).unwrap());
+
+    // Hand the API a connection whose outgoing buffer is already full. Node
+    // sends a release to prove registration, but never reads a single byte.
+    let (mut node, mut writer) = UnixStream::pair().unwrap();
+    writer.set_nonblocking(true).unwrap();
+    for chunk in [&[0; 8192][..], &[0]] {
+        let error = loop {
+            if let Err(error) = writer.write_all(chunk) {
+                break error;
+            }
+        };
+        assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
+    }
+    writer.set_nonblocking(false).unwrap();
+    let keeper = front.keeper.clone();
+    let (closed, disconnected) = mpsc::channel();
+    std::thread::spawn(move || {
+        keeper.serve_node(writer).unwrap();
+        let _ = closed.send(());
+    });
+    let release = json!({"id": 1, "op": "release", "args": {"sessionId": marker.session.id}});
+    writeln!(node, "{release}").unwrap();
+    assert_eq!(marker.end(), End::Released);
+
+    front.nsm.offline.store(true, Ordering::SeqCst);
+    let keeper = front.keeper.clone();
+    let (done, shutdown) = mpsc::channel();
+    std::thread::spawn(move || {
+        keeper.check_clock();
+        let _ = done.send(());
+    });
+    shutdown.recv_timeout(Duration::from_secs(2)).expect("clock shutdown blocked on Node");
+    for live in [first, second] {
+        assert_eq!(live.session.ended(), Some(End::Clock));
+    }
+    disconnected.recv_timeout(Duration::from_secs(8)).expect("stalled Node still connected");
+}

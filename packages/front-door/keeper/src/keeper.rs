@@ -15,7 +15,7 @@ use serde::Deserialize;
 use serde_json::{json, value::RawValue, Value};
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpListener};
+use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener};
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering::SeqCst};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -216,8 +216,15 @@ impl Keeper {
             let event =
                 json!({ "event": "session-end", "sessionId": session.id, "reason": end.name() })
                     .to_string();
-            let nodes = keeper.nodes.lock().unwrap();
-            nodes.iter().for_each(|node| write_line(node, &[&event]));
+            // Never hold the registry lock across I/O. Clock loss must close
+            // every session without waiting for Node to read even one event.
+            let nodes = keeper.nodes.lock().unwrap().clone();
+            let notify = move || nodes.iter().for_each(|node| write_line(node, &[&event]));
+            if end == End::Clock {
+                crate::spawn("clock-event", notify);
+            } else {
+                notify();
+            }
         };
         let waiting = Waiting::new(link, &self.sockets, Box::new(on_end))?;
         let session = waiting.session.clone();
@@ -248,7 +255,8 @@ impl Keeper {
         Ok(())
     }
 
-    fn serve_node(self: &Arc<Self>, mut node: UnixStream) -> Result<(), Refusal> {
+    /// Serve a single accepted connection to the local API.
+    pub fn serve_node(self: &Arc<Self>, mut node: UnixStream) -> Result<(), Refusal> {
         let writer = Arc::new(Mutex::new(node.try_clone()?));
         self.nodes.lock().unwrap().push(writer.clone());
         // One buffer that is wiped, not a BufReader, which would keep parts of secrets.
@@ -421,9 +429,18 @@ fn answer_front(mut waiting: Waiting, decision: Result<(), Refusal>) -> Result<(
 /// Write borrowed parts under one lock so the secret needs no further copy.
 fn write_line(node: &Mutex<UnixStream>, parts: &[&str]) {
     let mut node = node.lock().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
     for part in parts.iter().chain(["\n"].iter()) {
-        if node.write_all(part.as_bytes()).is_err() {
-            break;
+        let mut bytes = part.as_bytes();
+        while !bytes.is_empty() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let written = node.set_write_timeout(Some(left)).and_then(|()| node.write(bytes));
+            let Ok(count @ 1..) = written else {
+                // Wake the reader too, so serve_node removes this connection.
+                let _ = node.shutdown(Shutdown::Both);
+                return;
+            };
+            bytes = &bytes[count..];
         }
     }
 }

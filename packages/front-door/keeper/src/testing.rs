@@ -19,6 +19,7 @@ use openssl::x509::{X509Name, X509};
 use serde_bytes::ByteBuf;
 use sha2::{Digest, Sha384};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -100,6 +101,7 @@ pub struct FakeNsm {
     bundle: Vec<X509>,
     /// Added to the signed time.
     pub time_offset_ms: i64,
+    pub offline: AtomicBool,
 }
 
 impl FakeNsm {
@@ -129,6 +131,7 @@ impl FakeNsm {
             leaf,
             bundle: vec![test_root(), zone],
             time_offset_ms: 0,
+            offline: AtomicBool::default(),
         }
     }
 
@@ -180,6 +183,9 @@ type Bytes = Option<ByteBuf>;
 
 impl Nsm for FakeNsm {
     fn call(&self, request: Request) -> Response {
+        if self.offline.load(Ordering::SeqCst) {
+            return Response::Error(ErrorCode::InvalidOperation);
+        }
         let mut pcrs = self.pcrs.lock().unwrap();
         match request {
             Request::DescribePCR { index } => match pcrs.get(&index) {

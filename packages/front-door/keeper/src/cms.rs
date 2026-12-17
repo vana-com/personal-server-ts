@@ -14,7 +14,7 @@ use openssl::pkey::{PKey, Private};
 use openssl::rsa::Padding;
 use zeroize::Zeroizing;
 
-// Everything around the four data fields is the same in every answer, byte for byte.
+// The envelope through the IV has fixed framing.
 // EnvelopedData version 2, one recipient, named by a 32-byte key identifier:
 const START: &[u8] = b"\x30\x80\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x07\x03\xa0\x80\
     \x30\x80\x02\x01\x02\x31\x82\x01\x6b\x30\x82\x01\x67\x02\x01\x02\x80\x20";
@@ -26,25 +26,43 @@ const OAEP_SHA256: &[u8] = b"\x30\x3c\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x01\x0
 // Data, AES-256-CBC, a 16-byte IV:
 const AES_256_CBC: &[u8] = b"\x30\x80\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x07\x01\
     \x30\x1d\x06\x09\x60\x86\x48\x01\x65\x03\x04\x01\x2a\x04\x10";
-// One BER octet string followed by the five end-of-contents markers.
-const CONTENT: &[u8] = b"\xa0\x80\x04\x30";
+
+/// Four indefinite containers surround the content. A constructed `[0]` adds a
+/// fifth, containing only nonempty OCTET STRINGs with short lengths.
+fn ciphertext(rest: &[u8]) -> Option<[u8; 48]> {
+    let field = rest.strip_suffix(&[0; 8])?;
+    if let Some(bytes) = field.strip_prefix(&[0x80, 48]) {
+        return bytes.try_into().ok();
+    }
+    let mut parts = field.strip_prefix(&[0xa0, 0x80])?.strip_suffix(&[0, 0])?;
+    let mut content = [0; 48];
+    let mut remaining = &mut content[..];
+    while let [4, len @ 1..=48, rest @ ..] = parts {
+        let (chunk, next) = rest.split_at_checked(usize::from(*len))?;
+        let (dest, unused) = remaining.split_at_mut_checked(chunk.len())?;
+        dest.copy_from_slice(chunk);
+        remaining = unused;
+        parts = next;
+    }
+    (parts.is_empty() && remaining.is_empty()).then_some(content)
+}
 
 pub(crate) struct Sealed<'a> {
     wrapped_key: &'a [u8; 256],
     iv: &'a [u8; 16],
     /// The 32-byte secret and one block of padding.
-    content: &'a [u8; 48],
+    content: [u8; 48],
 }
 
 impl Sealed<'_> {
-    /// Takes the one shape KMS sends for a 32-byte secret and an RSA-2048 key. The
+    /// Checks the KMS envelope for a 32-byte secret and an RSA-2048 key. The
     /// host knows the shape already, so `None` tells it nothing.
     pub fn parse(cms: &[u8]) -> Option<Sealed<'_>> {
         let rest = cms.strip_prefix(START)?;
         let (_key_id, rest) = rest.split_first_chunk::<32>()?;
         let (wrapped_key, rest) = rest.strip_prefix(OAEP_SHA256)?.split_first_chunk()?;
         let (iv, rest) = rest.strip_prefix(AES_256_CBC)?.split_first_chunk()?;
-        let content = rest.strip_prefix(CONTENT)?.strip_suffix(&[0; 10])?.try_into().ok()?;
+        let content = ciphertext(rest)?;
         Some(Sealed { wrapped_key, iv, content })
     }
 
