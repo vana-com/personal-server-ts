@@ -1,5 +1,8 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { McpConnectionRecord } from "@opendatalabs/personal-server-ts-core/mcp";
+import type {
+  McpConnectionRecord,
+  RequestMcpScopeAccessOutput,
+} from "@opendatalabs/personal-server-ts-core/mcp";
 import {
   McpOwnerAccessRevokedError,
   type McpOwnerBinding,
@@ -36,6 +39,7 @@ export interface Read {
   abort: AbortController;
   connectionId?: string;
   checked?: CheckedRequest;
+  scopeAccess?: RequestMcpScopeAccessOutput;
   streaming?: boolean;
   done(): void;
 }

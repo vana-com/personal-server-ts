@@ -1344,113 +1344,124 @@ const requestScopeAccess: McpToolDefinition = {
   description:
     "Record scopes not yet granted on this MCP connection for explicit owner approval in Vana.",
   inputSchema: scopeAccessRequestInputShape,
-  async handler(
-    args,
-    {
-      connection,
-      requestScopeAccess,
-      scopeRequestApprovalUrl,
-      scopeRequestReviewHint,
-      serverOrigin,
-      loopbackOrigin,
-    },
-  ) {
-    const requestedScopes = normalizeScopeListInput(args.scopes);
-    // Read before recording: a new request must not hide the owner's last
-    // answer from the agent that is checking back.
-    const previousDecision = liveDecision(connection);
-    let effectiveConnection = connection;
-    let grantedRequestedScopes = requestedScopes.filter((scope) =>
+  handler: answerScopeAccess,
+};
+
+/** Also used at a hosted ingress, which owns the scope request transaction. */
+export async function answerScopeAccess(
+  args: Record<string, unknown>,
+  {
+    connection,
+    requestScopeAccess,
+    scopeRequestApprovalUrl,
+    scopeRequestReviewHint,
+    serverOrigin,
+    loopbackOrigin,
+  }: Pick<
+    McpToolContext,
+    | "connection"
+    | "requestScopeAccess"
+    | "scopeRequestApprovalUrl"
+    | "scopeRequestReviewHint"
+    | "serverOrigin"
+    | "loopbackOrigin"
+  >,
+) {
+  const requestedScopes = normalizeScopeListInput(args.scopes);
+  // Read before recording: a new request must not hide the owner's last
+  // answer from the agent that is checking back.
+  const previousDecision = liveDecision(connection);
+  let effectiveConnection = connection;
+  let grantedRequestedScopes = requestedScopes.filter((scope) =>
+    connectionCoversRequestedScope(effectiveConnection, scope),
+  );
+  let missingScopes = requestedScopes.filter(
+    (scope) => !connectionCoversRequestedScope(connection, scope),
+  );
+  const reason = typeof args.reason === "string" ? args.reason.trim() : "";
+  const approvalRequired = missingScopes.length > 0;
+  const alreadyRecorded =
+    approvalRequired &&
+    missingScopes.every((scope) =>
+      connection.scopeAccessRequest?.scopes.includes(scope),
+    );
+  let requestRecorded = alreadyRecorded;
+  let readToken: string | undefined;
+  if (approvalRequired && requestScopeAccess) {
+    const outcome = await requestScopeAccess({
+      scopes: missingScopes,
+      ...(reason ? { reason } : {}),
+      liveGrants: connection.grants,
+    });
+    effectiveConnection = outcome.connection;
+    requestRecorded = outcome.requestRecorded;
+    readToken = outcome.readToken;
+    grantedRequestedScopes = requestedScopes.filter((scope) =>
       connectionCoversRequestedScope(effectiveConnection, scope),
     );
-    let missingScopes = requestedScopes.filter(
-      (scope) => !connectionCoversRequestedScope(connection, scope),
+    missingScopes = requestedScopes.filter(
+      (scope) => !connectionCoversRequestedScope(effectiveConnection, scope),
     );
-    const reason = typeof args.reason === "string" ? args.reason.trim() : "";
-    const approvalRequired = missingScopes.length > 0;
-    const alreadyRecorded =
-      approvalRequired &&
-      missingScopes.every((scope) =>
-        connection.scopeAccessRequest?.scopes.includes(scope),
-      );
-    let requestRecorded = alreadyRecorded;
-    let readToken: string | undefined;
-    if (approvalRequired && requestScopeAccess) {
-      const outcome = await requestScopeAccess({
-        scopes: missingScopes,
-        ...(reason ? { reason } : {}),
-        liveGrants: connection.grants,
-      });
-      effectiveConnection = outcome.connection;
-      requestRecorded = outcome.requestRecorded;
-      readToken = outcome.readToken;
-      grantedRequestedScopes = requestedScopes.filter((scope) =>
-        connectionCoversRequestedScope(effectiveConnection, scope),
-      );
-      missingScopes = requestedScopes.filter(
-        (scope) => !connectionCoversRequestedScope(effectiveConnection, scope),
-      );
-    }
-    const finalApprovalRequired = missingScopes.length > 0;
-    const recorded = finalApprovalRequired && requestRecorded;
-    const hostApprovalUrl = recorded
-      ? resolveMcpScopeRequestApprovalUrl(
-          scopeRequestApprovalUrl,
-          connection.id,
-          {
-            serverOrigin,
-            ...(readToken ? { readToken } : {}),
-          },
-        )
-      : undefined;
-    const useOpener =
-      hostApprovalUrl !== undefined &&
-      loopbackOrigin !== undefined &&
-      isOpenerEligibleApprovalUrl(
-        hostApprovalUrl,
-        resolveMcpScopeRequestApprovalUrl(
-          scopeRequestApprovalUrl,
-          connection.id,
-          {
-            serverOrigin,
-          },
-        ),
-      );
-    const approvalUrl =
-      useOpener && loopbackOrigin
-        ? buildMcpScopeRequestOpenerUrl(loopbackOrigin, connection.id)
-        : hostApprovalUrl;
-    const declinedScopes =
-      previousDecision?.deniedScopes.filter((scope) =>
-        missingScopes.includes(scope),
-      ) ?? [];
+  }
+  const finalApprovalRequired = missingScopes.length > 0;
+  const recorded = finalApprovalRequired && requestRecorded;
+  const hostApprovalUrl = recorded
+    ? resolveMcpScopeRequestApprovalUrl(
+        scopeRequestApprovalUrl,
+        connection.id,
+        {
+          serverOrigin,
+          ...(readToken ? { readToken } : {}),
+        },
+      )
+    : undefined;
+  const useOpener =
+    hostApprovalUrl !== undefined &&
+    loopbackOrigin !== undefined &&
+    isOpenerEligibleApprovalUrl(
+      hostApprovalUrl,
+      resolveMcpScopeRequestApprovalUrl(
+        scopeRequestApprovalUrl,
+        connection.id,
+        {
+          serverOrigin,
+        },
+      ),
+    );
+  const approvalUrl =
+    useOpener && loopbackOrigin
+      ? buildMcpScopeRequestOpenerUrl(loopbackOrigin, connection.id)
+      : hostApprovalUrl;
+  const declinedScopes =
+    previousDecision?.deniedScopes.filter((scope) =>
+      missingScopes.includes(scope),
+    ) ?? [];
 
-    return textResult({
-      approvalRequired: finalApprovalRequired,
-      client: {
-        id: connection.id,
-        displayName: connection.displayName,
-        status: connection.status,
-      },
-      requestedScopes,
-      grantedRequestedScopes,
-      missingScopes,
-      grantedScopes: uniqueScopes(effectiveConnection),
-      reason: reason || undefined,
-      requestRecorded: recorded,
+  return textResult({
+    approvalRequired: finalApprovalRequired,
+    client: {
+      id: connection.id,
+      displayName: connection.displayName,
+      status: connection.status,
+    },
+    requestedScopes,
+    grantedRequestedScopes,
+    missingScopes,
+    grantedScopes: uniqueScopes(effectiveConnection),
+    reason: reason || undefined,
+    requestRecorded: recorded,
+    approvalUrl,
+    previousDecision,
+    nextAction: scopeRequestNextAction({
+      finalApprovalRequired,
+      recorded,
       approvalUrl,
-      previousDecision,
-      nextAction: scopeRequestNextAction({
-        finalApprovalRequired,
-        recorded,
-        approvalUrl,
-        approvalUrlIsOpener: useOpener,
-        scopeRequestReviewHint,
-        declinedScopes,
-      }),
-    });
-  },
-};
+      approvalUrlIsOpener: useOpener,
+      scopeRequestReviewHint,
+      declinedScopes,
+    }),
+  });
+}
 
 function scopeRequestNextAction(input: {
   finalApprovalRequired: boolean;

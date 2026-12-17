@@ -497,3 +497,21 @@ it.each([true, false])(
     expect(calls.at(-1)?.body.connection.grants).toEqual([live, fresh]);
   },
 );
+
+it("answers scope access from the recorded transaction without a person", async () => {
+  const client = await signIn(local, gateway, owner);
+  for (const [scope, recorded] of [
+    ["spotify.profile", true],
+    ["github.profile", false],
+  ] as const) {
+    const response = await askFor(client.token, [scope]);
+    const result = await response.json();
+    expect(result.id).toBe(71);
+    expect(JSON.parse(result.result.content[0].text)).toMatchObject({
+      requestRecorded: recorded,
+      requestedScopes: [scope],
+      approvalRequired: recorded,
+    });
+  }
+  expect(calls).toHaveLength(0);
+});

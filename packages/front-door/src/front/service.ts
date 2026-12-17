@@ -6,6 +6,7 @@ import { personPool, dispatch, placementFailure } from "./dispatch.js";
 
 import type { DataPortabilityGatewayConfig } from "@opendatalabs/vana-sdk/node";
 import {
+  answerScopeAccess,
   appUrlFromOAuthRedirectUri,
   ensureMcpGranteeRegistered,
   READ_ONLY_MCP_PROFILE,
@@ -147,6 +148,11 @@ export async function createFrontDoor(
     transactions: {
       ...signIn,
       revoke: reads.revoke,
+      async requestAccess(input) {
+        const outcome = await signIn.requestAccess(input);
+        reads.current()!.scopeAccess = outcome;
+        return outcome;
+      },
       clients: {
         ...signIn.clients,
         async create(record) {
@@ -201,6 +207,14 @@ export async function createFrontDoor(
     async dispatch(request, connection, binding) {
       const read = reads.current()!;
       const message = await request.json();
+      const outcome = read.scopeAccess;
+      if (outcome) {
+        const result = await answerScopeAccess(message.params.arguments, {
+          connection,
+          requestScopeAccess: async () => outcome,
+        });
+        return Response.json({ jsonrpc: "2.0", id: message.id, result });
+      }
       for (let attempt = 0; ; attempt++) {
         try {
           if (attempt) await reads.verify(read, connection, binding);
