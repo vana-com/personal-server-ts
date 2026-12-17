@@ -44,7 +44,7 @@ export interface Read {
   abort: AbortController;
   connectionId?: string;
   checked?: CheckedRequest;
-  observed: Map<string, McpConnectionGrant>;
+  observed: Map<string, McpConnectionGrant[]>;
   scopeAccess?: RequestMcpScopeAccessOutput;
   streaming?: boolean;
   done(): void;
@@ -77,7 +77,7 @@ export function createReads(options: {
     return grants.every((grant) => {
       const latest = read.observed.get(grant.grantId);
       return (
-        !latest || includesMcpGrants(narrowGrants([grant], [latest]), [grant])
+        !latest || includesMcpGrants(narrowGrants([grant], latest), [grant])
       );
     });
   }
@@ -103,12 +103,7 @@ export function createReads(options: {
           const prior = other.observed.get(id);
           other.observed.set(
             id,
-            prior
-              ? (narrowGrants([prior], [grant])[0] ?? {
-                  grantId: id,
-                  scopes: [],
-                })
-              : grant,
+            prior ? narrowGrants(prior, [grant]) : [grant],
           );
           if (other.checked) other.mayContinue();
         }
@@ -121,7 +116,7 @@ export function createReads(options: {
     connection: McpConnectionRecord,
     binding: McpOwnerBinding,
     repeated = false,
-  ): Promise<CheckedRequest["grants"]["live"]> {
+  ): Promise<McpConnectionGrant[]> {
     read?.signal.throwIfAborted();
     if (read) read.connectionId = connection.id;
     const [identity, grants] = await Promise.all([
@@ -157,7 +152,7 @@ export function createReads(options: {
     }
     read.checked = { person: identity, grants };
     read.schedule();
-    read?.signal.throwIfAborted();
+    read.signal.throwIfAborted();
     return grants.live;
   }
 
