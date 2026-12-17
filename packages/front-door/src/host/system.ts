@@ -5,7 +5,7 @@ import { readFile, writeFile } from "node:fs/promises";
 
 export interface HostSystem {
   /** Resolves with standard output. Rejects when the command fails. */
-  run(command: string, args: string[], input?: string): Promise<string>;
+  run(command: string, args: string[]): Promise<string>;
   read(path: string): Promise<string>;
   write(path: string, text: string): Promise<void>;
 }
@@ -21,9 +21,11 @@ export class CommandFailed extends Error {
 }
 
 export const linux: HostSystem = {
-  run: (command, args, input = "") =>
+  run: (command, args) =>
     new Promise((resolve, reject) => {
-      const child = spawn(command, args, { stdio: "pipe" });
+      const child = spawn(command, args, {
+        stdio: ["ignore", "pipe", "pipe"],
+      });
       let stdout = "";
       let stderr = "";
       child.stdout.setEncoding("utf8").on("data", (d: string) => (stdout += d));
@@ -34,9 +36,6 @@ export const linux: HostSystem = {
           ? resolve(stdout)
           : reject(new CommandFailed(command, stderr)),
       );
-      // A command that does not read its input may close it first.
-      child.stdin.on("error", () => undefined);
-      child.stdin.end(input);
     }),
   read: (path) => readFile(path, "utf8"),
   write: (path, text) => writeFile(path, text),

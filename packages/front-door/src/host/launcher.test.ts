@@ -62,7 +62,7 @@ describe("launch", () => {
       "write /proc/sys/vm/drop_caches 3",
       "write /proc/sys/vm/compact_memory 1",
       "ip neigh flush dev tap2",
-      "nft -f - <<< add element inet front_door live { 10.9.2.2 }",
+      "nft add element inet front_door live { 10.9.2.2 }",
     ]);
   });
 
@@ -267,7 +267,7 @@ describe("leaving", () => {
     expect(host.live).toEqual(new Set());
     expect(existsSync(host.runDir)).toBe(false);
     expect(host.commands.filter((c) => c.startsWith("nft")).at(-1)).toBe(
-      "nft -f - <<< add table inet front_door\ndelete table inet front_door",
+      "nft add table inet front_door\ndelete table inet front_door",
     );
   });
 });

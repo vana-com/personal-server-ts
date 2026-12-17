@@ -29,13 +29,13 @@ export function createRecordingSystem() {
   const taps = new Set<string>();
   const live = new Set<string>();
   const system: HostSystem = {
-    async run(command, args, input) {
+    async run(command, args) {
       const text = [command, ...args].join(" ");
-      commands.push(input ? `${text} <<< ${input.trim()}` : text);
+      commands.push(text);
       if (text.startsWith("ip tuntap add")) taps.add(args[3]!);
       if (text.startsWith("ip link delete")) taps.delete(args[2]!);
-      for (const [, verb, address] of (input ?? "").matchAll(
-        /^(add|delete) element inet front_door live \{ (\S+) \}$/gm,
+      for (const [, verb, address] of text.matchAll(
+        /(add|delete) element inet front_door live \{ (\S+) \}/g,
       ))
         live[verb === "add" ? "add" : "delete"](address!);
       if (text === "ip -json link show")

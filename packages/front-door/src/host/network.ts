@@ -97,10 +97,11 @@ export interface Network {
 }
 
 export function createNetwork(system: HostSystem, places: number): Network {
-  const nft = (rules: string) => system.run("nft", ["-f", "-"], rules);
+  // As an argument: nft cannot read the kind of pipe that Node gives a child.
+  const nft = (rules: string) => system.run("nft", [rules]);
 
   async function close() {
-    await nft(`add table ${TABLE}\ndelete table ${TABLE}\n`);
+    await nft(`add table ${TABLE}\ndelete table ${TABLE}`);
     const links = JSON.parse(
       await system.run("ip", ["-json", "link", "show"]),
     ) as { ifname: string }[];
@@ -114,7 +115,7 @@ export function createNetwork(system: HostSystem, places: number): Network {
     if (place === FRONT_PLACE) return;
     const element = `element ${TABLE} live { ${guestAddress(place)} }`;
     // Adding first makes this safe when the address is not there.
-    await nft(`add ${element}\ndelete ${element}\n`);
+    await nft(`add ${element}\ndelete ${element}`);
   }
 
   return {
@@ -146,7 +147,7 @@ export function createNetwork(system: HostSystem, places: number): Network {
       // expired, the first connection to the next one took 0.8 s.
       await system.run("ip", ["neigh", "flush", "dev", tapName(place)]);
       if (place === FRONT_PLACE) return;
-      await nft(`add element ${TABLE} live { ${guestAddress(place)} }\n`);
+      await nft(`add element ${TABLE} live { ${guestAddress(place)} }`);
     },
 
     expel,
