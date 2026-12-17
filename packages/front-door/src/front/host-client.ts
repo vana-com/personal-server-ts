@@ -42,6 +42,9 @@ const event = z.union([
 
 // No shared connections, automatic redirects, cookies or decompression.
 export function createHostClient(origin: string): HostControl {
+  // The launcher flushes headers after subscribing. A list sent any sooner
+  // could miss a death between the snapshot and subscription.
+  let subscribing: Promise<IncomingMessage> | undefined;
   async function open(
     method: string,
     path: string,
@@ -54,7 +57,7 @@ export function createHostClient(origin: string): HostControl {
     );
     const signal = abort ? AbortSignal.any([abort, timeout]) : timeout;
     const response = await new Promise<IncomingMessage>((resolve, reject) => {
-      request(
+      const call = request(
         origin + "/v1/" + path,
         {
           method,
@@ -67,6 +70,14 @@ export function createHostClient(origin: string): HostControl {
       )
         .once("error", reject)
         .end(JSON.stringify(body));
+      if (path === "events") {
+        const timer = setTimeout(
+          () => call.destroy(new Error("Subscription timed out")),
+          5000,
+        );
+        call.once("response", () => clearTimeout(timer));
+        call.once("close", () => clearTimeout(timer));
+      }
     });
     if (response.statusCode !== status) {
       const { error } = z
@@ -95,13 +106,17 @@ export function createHostClient(origin: string): HostControl {
     },
     stop: (slotId) => empty("DELETE", "sandboxes/" + id.parse(slotId)),
     async list() {
+      await subscribing?.catch(() => undefined);
       return listing.parse(
         JSON.parse(await read(await open("GET", "sandboxes", 200))),
       );
     },
     // The pool reopens this stream and reconciles its list on EOF or failure.
     async *events(signal) {
-      const response = await open("GET", "events", 200, undefined, signal);
+      subscribing = open("GET", "events", 200, undefined, signal);
+      const response = await subscribing.finally(() => {
+        subscribing = undefined;
+      });
       let pending = "";
       for await (const chunk of bounded(response)) {
         pending += chunk;

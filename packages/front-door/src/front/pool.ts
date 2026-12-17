@@ -469,9 +469,11 @@ export function createPool<P extends Person, Secret, L extends Link>(
   // --- The host
 
   let comparing = false;
+  let relist = false;
   async function reconcile() {
     if (comparing || stopped.signal.aborted) return;
     comparing = true;
+    relist = false;
     cancelCompare?.();
     const signal = draining ? stopped.signal : closing.signal;
     const before = starting ? -1 : launchNumber;
@@ -515,9 +517,16 @@ export function createPool<P extends Person, Secret, L extends Link>(
     } finally {
       if (!signal.aborted) {
         comparing = false;
-        const delay =
-          draining || uncertain ? 100 : capacity ? LIST_EVERY_MS : RECONNECT_MS;
-        cancelCompare = clock.after(delay, () => void reconcile());
+        if (relist) void reconcile();
+        else {
+          const delay =
+            draining || uncertain
+              ? 100
+              : capacity
+                ? LIST_EVERY_MS
+                : RECONNECT_MS;
+          cancelCompare = clock.after(delay, () => void reconcile());
+        }
       }
     }
   }
@@ -535,8 +544,9 @@ export function createPool<P extends Person, Secret, L extends Link>(
     if (closing.signal.aborted) return;
     cancelFollow = clock.after(RECONNECT_MS, () => {
       if (draining) return;
-      void reconcile();
       void follow(onDrain);
+      if (comparing) relist = true;
+      else void reconcile();
     });
   }
 
