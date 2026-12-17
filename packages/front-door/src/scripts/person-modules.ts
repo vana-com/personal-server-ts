@@ -17,6 +17,7 @@ const ALLOWED = new Set([
   "abitype",
   "ajv",
   "ajv-formats",
+  "content-type",
   "core/additions/budget.js",
   "core/additions/first-added.js",
   "core/additions/ledger-store.js",
