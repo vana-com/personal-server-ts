@@ -64,6 +64,9 @@
 #
 # Subcommands: up, env, stop, node-dir (prints the directory of a Node 24 binary), fetch (fetches and installs Account at
 # suite.env's ACCOUNT_COMMIT once into ~/.cache/pdpp-conformance, or $PDPP_SUITE_CACHE, and prints the folder).
+# Each fetched seed is ~7.4 GB, so the cache prunes itself: `up` holds a shared flock on <seed>.lock for the life of
+# the Account process tree, and `fetch` deletes older seeds (keeping the newest two plus the current commit) whose
+# lock is free, so a seed a running Account is using is never removed.
 
 set -euo pipefail
 umask 077
@@ -168,12 +171,105 @@ account_app_dir() {
   printf '%s\n' "$slot_dir"
 }
 
+# --- Seed-cache pruning -----------------------------------------------------
+# `fetch` installs Account into <cache>/unity-surfaces-<ACCOUNT_COMMIT> and
+# marks it complete with a sibling <seed>.ready file. Seeds are ~7.4 GB and
+# nothing removed old ones, so the cache grew without bound on every host.
+# The lock protocol: `up` takes a SHARED flock on <seed>.lock (below), and
+# `fetch` prunes a seed only while holding that lock EXCLUSIVELY, so a seed
+# in use by a running Account is kept and an unused one needs no coordination
+# beyond the lock itself.
+
+# Hold a shared lock on <seed>.lock when the checkout is a fetched seed
+# (basename exactly unity-surfaces-<40 hex>); a plain dev checkout is never
+# pruned and needs no lock. The fd is opened in this shell before anything
+# long-lived starts, so every child inherits it -- including the setsid'd
+# `next dev` tree -- and the shared lock therefore lives exactly as long as
+# the Account process tree does, with no holder process to babysit. (The
+# Gateway fake inherits it too; `stop` kills both, and keeping a seed while
+# either lives is the safe side.)
+hold_seed_lock() {
+  local checkout="$1" base
+  base="$(basename "$checkout")"
+  [[ "$base" =~ ^unity-surfaces-[0-9a-f]{40}$ ]] || return 0
+  command -v flock >/dev/null 2>&1 || { log "flock not found; seed $base runs unlocked and fetch will not prune it while in use"; return 0; }
+  exec 9>"$checkout.lock"
+  flock -s 9
+}
+
+# Seconds since the epoch for a file's mtime (GNU stat, then BSD/macOS stat).
+mtime_epoch() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || printf '0\n'; }
+
+# Delete one seed while holding its lock exclusively. $1 = seed dir (already
+# matched against unity-surfaces-<40 hex> by the caller), $2 = why.
+# Returns 0 when deleted, 1 when kept because the lock is held.
+prune_one_seed() {
+  local seed="$1" why="$2" freed_kb
+  (
+    flock -n -x 9 || exit 1
+    freed_kb="$(du -sk "$seed" 2>/dev/null | cut -f1)"
+    rm -rf -- "$seed"
+    rm -f -- "$seed.ready" "$seed.lock"
+    log "pruned seed $(basename "$seed") ($why), freed ${freed_kb:-?} KiB"
+  ) 9>"$seed.lock"
+}
+
+# Prune the seed cache in $1, keeping the current commit $2. Keeps the newest
+# two complete seeds by .ready mtime plus the current commit; deletes every
+# other complete seed whose lock is free, and any incomplete seed (no .ready,
+# e.g. a crashed fetch) older than 6 hours whose lock is free. Only names
+# matching unity-surfaces-[0-9a-f]{40} exactly are ever touched, via literal
+# quoted paths built from that match.
+prune_seed_cache() {
+  local cache_dir="$1" current="$2" seed base sha now
+  command -v flock >/dev/null 2>&1 || { log "flock not found; skipping seed-cache prune"; return 0; }
+  now="$(date +%s)"
+  # Complete seeds, newest .ready first: "<mtime> <sha>" lines.
+  # Kept commits as a space-padded list, not an associative array: macOS ships bash 3.2.
+  local -a ready_lines=()
+  local keep=" $current "
+  for seed in "$cache_dir"/unity-surfaces-*; do
+    [ -d "$seed" ] && [ ! -L "$seed" ] || continue
+    base="$(basename "$seed")"
+    [[ "$base" =~ ^unity-surfaces-([0-9a-f]{40})$ ]] || continue
+    sha="${BASH_REMATCH[1]}"
+    if [ -e "$seed.ready" ]; then
+      ready_lines+=("$(mtime_epoch "$seed.ready") $sha")
+    fi
+  done
+  if [ "${#ready_lines[@]}" -gt 0 ]; then
+    local kept=0 line
+    while IFS= read -r line; do
+      [ "$kept" -lt 2 ] || break
+      keep="$keep${line##* } "
+      kept=$((kept + 1))
+    done <<EOF
+$(printf '%s\n' "${ready_lines[@]}" | sort -rn)
+EOF
+  fi
+  for seed in "$cache_dir"/unity-surfaces-*; do
+    [ -d "$seed" ] && [ ! -L "$seed" ] || continue
+    base="$(basename "$seed")"
+    [[ "$base" =~ ^unity-surfaces-([0-9a-f]{40})$ ]] || continue
+    sha="${BASH_REMATCH[1]}"
+    if [ -e "$seed.ready" ]; then
+      [[ "$keep" == *" $sha "* ]] && continue
+      prune_one_seed "$seed" "superseded" ||
+        log "keeping seed $base: in use by a running Account (lock held)"
+    elif [ "$sha" != "$current" ] && [ $((now - $(mtime_epoch "$seed"))) -gt 21600 ]; then
+      prune_one_seed "$seed" "incomplete, older than 6 hours" ||
+        log "keeping incomplete seed $base: lock held"
+    fi
+  done
+}
+
 cmd_up() {
   local checkout="${PDPP_VANA_ACCOUNT_CHECKOUT:-}" node_dir app_dir
   [ -n "$checkout" ] && [ -f "$checkout/apps/account/package.json" ] ||
     die "PDPP_VANA_ACCOUNT_CHECKOUT must point at an installed unity-surfaces checkout."
   [ -d "$checkout/apps/account/src/app/api/pdpp-consent" ] && [ -d "$checkout/apps/account/src/app/pdpp/authorize" ] ||
     die "$checkout has no apps/account PDPP consent routes and /pdpp/authorize page (use a commit on main)."
+  hold_seed_lock "$checkout"
   command -v docker >/dev/null || die "docker is required for the disposable Account database."
   command -v openssl >/dev/null || die "openssl is required."
   node_dir="$(node24_dir)" || die "Node 24 is required for Account (unity-surfaces engines); none found on PATH or in mise."
@@ -385,6 +481,7 @@ fetch)
     (cd "$root" && PATH="$(node24_dir || die "Node 24 is required for Account"):$PATH" corepack pnpm install --frozen-lockfile --prefer-offline --filter '@opendatalabs/account...' >&2)
     : > "$root.ready"
   fi
+  prune_seed_cache "$(dirname "$root")" "$ACCOUNT_COMMIT"
   printf '%s\n' "$root"
   ;;
 node-dir) node24_dir || die "Node 24 is required for Account (unity-surfaces engines); none found on PATH or in mise." ;;
