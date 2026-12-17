@@ -97,6 +97,7 @@ export function withRequestTimeout(base: typeof fetch): typeof fetch {
 /** The stream reads of one owner, held in memory for the life of the process. */
 export function createServerHostedStreamReads(options: {
   readonly settings: HostedStreamReadsSettings;
+  readonly requestSignal?: () => AbortSignal;
   readonly owner: `0x${string}`;
   readonly network: string;
   readonly keyring: Keyring;
@@ -135,6 +136,7 @@ export function createServerHostedStreamReads(options: {
           keys,
           streamCrypto: nodeStreamCrypto,
           logger,
+          requestSignal: options.requestSignal,
           maxSourceBytes,
           maxTotalBytes,
           waitMs,

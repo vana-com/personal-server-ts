@@ -232,6 +232,7 @@ export function createPersonServer(options: {
 
   const limits = hostedReadLimits({});
   const reads = createServerHostedStreamReads({
+    requestSignal: () => requests.current()?.signal ?? AbortSignal.abort(),
     settings: {
       ...limits,
       positions: {

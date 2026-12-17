@@ -857,3 +857,55 @@ it("rejects a JSON-RPC batch before either tool reads", async () => {
   });
   expect(s.callbacks).toEqual([]);
 });
+
+it.each(["reset", "deadline", "refusal"])(
+  "shares a load failure only while its starter is live (%s)",
+  async (end) => {
+    const s = await sandbox();
+    await s.account.collect("chatgpt", {
+      conversations: [{ id: "1", title: DATA }],
+    });
+    const { call } = await s.assign();
+    s.state.holdSigning = true;
+    const first = call(0, undefined, end === "deadline" ? 1500 : 10000);
+    await vi.waitFor(() => expect(s.held.length).toBeGreaterThan(0), {
+      timeout: 4000,
+    });
+    const count = s.account.remote.requests.length;
+    const other = call();
+    await vi.waitFor(() =>
+      expect(s.account.remote.requests.length).toBeGreaterThan(count),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(
+      s.callbacks.some(
+        (c) => c.id === other.id && c.path === "/v1/storage-reads/sign",
+      ),
+    ).toBe(false);
+    s.state.holdSigning = false;
+    if (end === "reset") first.cancel();
+    if (end === "refusal")
+      for (const stream of s.held) {
+        stream.respond({ ":status": 403 });
+        stream.end();
+      }
+    const [a, b] = await Promise.all([first.answer, other.answer]);
+    expect(a.body).not.toContain(DATA);
+    if (end === "deadline") expect(a.status).toBe(504);
+    if (end === "refusal") {
+      expect(b.body).not.toContain(DATA);
+      expect(
+        s.callbacks.some(
+          (c) => c.id === other.id && c.path === "/v1/storage-reads/sign",
+        ),
+      ).toBe(false);
+    } else {
+      expect(b.body).toContain(DATA);
+      expect(
+        s.callbacks.some(
+          (c) => c.id === other.id && c.path === "/v1/storage-reads/sign",
+        ),
+      ).toBe(true);
+    }
+  },
+);
