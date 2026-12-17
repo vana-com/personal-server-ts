@@ -13,6 +13,10 @@ import {
 } from "@opendatalabs/personal-server-ts-core/api";
 import { readDataContract } from "@opendatalabs/personal-server-ts-core/contracts";
 import {
+  GRANT_LIVENESS_TIMEOUT_MS,
+  withTimeout,
+} from "@opendatalabs/personal-server-ts-core/mcp";
+import {
   DataDeletedError,
   GrantRevokedError,
   InvalidSignatureError,
@@ -95,6 +99,8 @@ export interface JobWorkerDeps {
   scopeDeletions?: ScopeDeletionTracker;
   /** A job reads legacy storage, so it runs only for an unswitched account. */
   accountStorageMode: Pick<OwnedAccountStorageMode, "read">;
+  /** Establish the account mode as of now. Nothing else tells of a switch. */
+  refreshAccountMode: () => Promise<void>;
   /** Load one exact scope as it is now, before the local copy is selected. */
   hydrateScope?: (scope: string) => Promise<ScopeLoad | undefined>;
   resultMaxBytes?: number;
@@ -347,6 +353,19 @@ async function executeJobUnsafe(
       byteLength: resultSize,
       bodyHash: `sha256:${digest}`,
     });
+    // Sealing and signing take time, and the account may have switched since.
+    await withTimeout(
+      deps.refreshAccountMode(),
+      GRANT_LIVENESS_TIMEOUT_MS,
+      "account mode check",
+    ).catch(() => {
+      throw new JobFailure(
+        "INTERNAL",
+        "waiting for the account storage mode",
+        true,
+      );
+    });
+    assertLegacyMode(deps);
     logExecutionStep(deps, jobId, "upload", executionStartedAt);
     await uploadResult(requestFetch, {
       storageEndpoint: deps.resultUpload.storageEndpoint,
