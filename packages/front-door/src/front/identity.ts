@@ -78,7 +78,13 @@ export function createIdentities(options: {
         return error;
       };
       // The route's own 404, not one of a Gateway without the route.
-      if (status === 404 && (body as { success?: unknown }).success === false)
+      if (
+        status === 404 &&
+        "success" in body &&
+        body.success === false &&
+        "error" in body &&
+        body.error === "Identity not found"
+      )
         throw ended(new McpOwnerAccessRevokedError());
       if (status !== 200) throw new GatewayUnavailable();
       const live = body as {

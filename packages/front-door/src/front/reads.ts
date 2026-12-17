@@ -1,0 +1,160 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import type { McpConnectionRecord } from "@opendatalabs/personal-server-ts-core/mcp";
+import {
+  McpOwnerAccessRevokedError,
+  type McpOwnerBinding,
+} from "@opendatalabs/personal-server-ts-server/mcp/tee";
+import type { HostedSignIn } from "../state/index.js";
+import { createSignInTokens } from "../state/sign-in-tokens.js";
+import { untilAborted, type Clock } from "./clock.js";
+import type { CheckedRequest } from "./dispatch.js";
+import { GatewayUnavailable, type Gateway } from "./gateway.js";
+import { checkGrants } from "./grants.js";
+import type { Identities } from "./identity.js";
+import type { FrontSettings } from "./service.js";
+
+const TIMEOUT_MS = 55_000;
+class Revoked extends Error {}
+
+function reconnect(origin: string): Response {
+  return Response.json(
+    { error: "invalid_token" },
+    {
+      status: 401,
+      headers: {
+        "cache-control": "no-store",
+        "www-authenticate": `Bearer error="invalid_token", error_description="Access was revoked. Reconnect to continue.", resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp", scope="vana:read"`,
+        "access-control-expose-headers": "WWW-Authenticate",
+      },
+    },
+  );
+}
+
+export interface Read {
+  deadline: number;
+  signal: AbortSignal;
+  abort: AbortController;
+  connectionId?: string;
+  checked?: CheckedRequest;
+  streaming?: boolean;
+  done(): void;
+}
+
+// The shared ingress separates resolution, verification and dispatch. Keep
+// their result on this request even for simultaneous uses of the same token.
+export function createReads(options: {
+  settings: FrontSettings;
+  signIn: HostedSignIn;
+  tokenKey: Uint8Array;
+  gateway: Gateway;
+  identities: Identities;
+  clock: Clock;
+}) {
+  const { settings, signIn, tokenKey, gateway, identities, clock } = options;
+  const { origin, gatewayConfig, minimumEra } = settings;
+  const context = new AsyncLocalStorage<Read>();
+  const active = new Set<Read>();
+  const tokens = createSignInTokens(tokenKey);
+
+  async function revoke(id: string) {
+    const result = await signIn.revoke(id);
+    for (const read of active)
+      if (read.connectionId === id) read.abort.abort(new Revoked());
+    return result;
+  }
+
+  async function verify(
+    read: Read,
+    connection: McpConnectionRecord,
+    binding: McpOwnerBinding,
+  ) {
+    read.signal.throwIfAborted();
+    read.connectionId = connection.id;
+    const [identity, grants] = await Promise.all([
+      identities.current(binding).catch((error: unknown) => {
+        if (error instanceof McpOwnerAccessRevokedError) return null;
+        throw error;
+      }),
+      checkGrants({
+        gateway,
+        gatewayConfig,
+        connection,
+        binding,
+        grants: connection.grants,
+      }),
+    ]);
+    read.signal.throwIfAborted();
+    const current = await signIn.getConnection(connection.id);
+    if (!current) throw new GatewayUnavailable();
+    if (current.connection.status === "revoked") throw new Revoked();
+    // An approval may have added a live grant while the old set was checked.
+    if (current.connection.revision !== connection.revision)
+      throw new GatewayUnavailable();
+    if (
+      !identity ||
+      (grants.dead.length > 0 &&
+        grants.dead.length === connection.grants.length)
+    ) {
+      await revoke(connection.id);
+      throw new Revoked();
+    }
+    if (!grants.live.length || grants.refused.length)
+      throw new GatewayUnavailable();
+    // If a second check observes a withdrawal, end reads that were still
+    // permitted to sign under it. Unaffected grants remain usable.
+    const ended = new Set(grants.dead.map((g) => g.grantId));
+    for (const other of active) {
+      if (
+        other !== read &&
+        other.connectionId === connection.id &&
+        other.checked?.grants.live.some((g) => ended.has(g.grantId))
+      )
+        other.abort.abort();
+    }
+    read.checked = { person: identity, grants };
+  }
+
+  return {
+    current: () => context.getStore(),
+    revoke,
+    verify,
+    async run(request: Request, serve: () => Promise<Response>) {
+      const abort = new AbortController();
+      const signal = AbortSignal.any([request.signal, abort.signal]);
+      const cancel = clock.after(TIMEOUT_MS, () => abort.abort());
+      const read: Read = {
+        deadline: clock.now() + TIMEOUT_MS,
+        signal,
+        abort,
+        done() {
+          cancel();
+          active.delete(read);
+        },
+      };
+      active.add(read);
+      try {
+        const response = await untilAborted(context.run(read, serve), signal);
+        if (response.status === 401) {
+          // Only an authentic token from this memory table's era may name a
+          // revoked connection. Malformed and expired tokens keep the normal 401.
+          const header = request.headers.get("authorization");
+          const token = header?.startsWith("Bearer ")
+            ? tokens.readToken("access", header.slice(7).trim(), minimumEra)
+            : null;
+          if (
+            token &&
+            (await signIn.getConnection(token.connectionId))?.connection
+              .status === "revoked"
+          )
+            return reconnect(origin);
+        }
+        return response;
+      } catch (error) {
+        if (error instanceof Revoked) return reconnect(origin);
+        throw error;
+      } finally {
+        if (!read.streaming) read.done();
+      }
+    },
+  };
+}

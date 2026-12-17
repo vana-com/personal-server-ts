@@ -1,0 +1,307 @@
+import { SandboxLost } from "./pool.js";
+import { createReads } from "./reads.js";
+import { personPool, dispatch, placementFailure } from "./dispatch.js";
+
+import type { DataPortabilityGatewayConfig } from "@opendatalabs/vana-sdk/node";
+import {
+  appUrlFromOAuthRedirectUri,
+  ensureMcpGranteeRegistered,
+  READ_ONLY_MCP_PROFILE,
+} from "@opendatalabs/personal-server-ts-core/mcp";
+import {
+  createTeeMcpIngress,
+  verifyTeeMcpGrants,
+} from "@opendatalabs/personal-server-ts-server/mcp/tee";
+import type { FrontKeeper, HostControl } from "../contracts/index.js";
+import type { KeyDeriver } from "../keys/index.js";
+import { deriveSignInKeys, openMemorySignIn } from "../state/index.js";
+import { createAgentRoutes, AGENT_PREFIX } from "./agent-routes.js";
+import { systemClock, type Clock } from "./clock.js";
+import { createEnvelopes } from "./envelope.js";
+import { createGateway } from "./gateway.js";
+import { createIdentities } from "./identity.js";
+import {
+  createLimiter,
+  LIMITS,
+  MAX_AUTHORIZE_QUERY,
+  MAX_REGISTER_BYTES,
+} from "./limits.js";
+import { createReport, type Report } from "./report.js";
+
+export interface FrontSettings {
+  origin: string;
+  approvalUrl: string;
+  allowedRedirectUris: string[];
+  gatewayConfig: DataPortabilityGatewayConfig;
+  gatewayUrl: string;
+  storageUrl: string;
+  tokenSha256: string;
+  minimumEra: number;
+  spare: number;
+}
+
+export interface FrontPorts {
+  keeper: FrontKeeper;
+  host: HostControl;
+  clock?: Clock;
+  requestFetch?: typeof fetch;
+  report?: Report;
+}
+
+export interface FrontDoor {
+  fetch(request: Request, address?: string): Promise<Response>;
+  drain(deadlineMs: number): Promise<void>;
+  drained: Promise<void>;
+}
+
+export function unavailable(): Response {
+  return Response.json(
+    { error: "UNAVAILABLE", retryable: true, message: "Try again shortly." },
+    {
+      status: 503,
+      headers: { "cache-control": "no-store", "retry-after": "5" },
+    },
+  );
+}
+
+export async function createFrontDoor(
+  settings: FrontSettings,
+  ports: FrontPorts,
+): Promise<FrontDoor> {
+  const { keeper, clock = systemClock, report = createReport() } = ports;
+  const {
+    origin,
+    approvalUrl,
+    allowedRedirectUris,
+    gatewayUrl,
+    gatewayConfig,
+    minimumEra,
+    tokenSha256,
+  } = settings;
+  const { chainId } = gatewayConfig;
+  if (
+    new URL(origin).origin !== origin ||
+    !allowedRedirectUris.length ||
+    [
+      origin,
+      approvalUrl,
+      ...allowedRedirectUris,
+      gatewayUrl,
+      settings.storageUrl,
+    ].some((u) => new URL(u).protocol !== "https:")
+  )
+    throw new Error("Expected HTTPS settings");
+  const keys: KeyDeriver = keeper;
+  const gateway = createGateway(gatewayUrl, ports.requestFetch);
+  const signInKeys = await deriveSignInKeys(keeper);
+  const signIn = await openMemorySignIn({ keys: signInKeys, minimumEra });
+  await signIn.assertServable();
+  const envelopes = createEnvelopes({
+    keys,
+    clock,
+    report,
+    gateway,
+    gatewayUrl,
+  });
+  const pool = personPool(settings, ports, envelopes, clock, report);
+  const identities = createIdentities({
+    keys,
+    chainId,
+    gateway,
+    onEnded(id) {
+      envelopes.drop(id);
+      pool.forget(id);
+    },
+  });
+  let draining = false;
+  let finish!: () => void;
+  const drained = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  const agents = createAgentRoutes({
+    keys,
+    keeper,
+    chainId,
+    tokenSha256,
+    report,
+    health: () => ({ draining, activeSandboxes: pool.numbers().used }),
+  });
+  const reads = createReads({
+    settings,
+    signIn,
+    tokenKey: signInKeys.tokens,
+    gateway,
+    identities,
+    clock,
+  });
+  const ingress = createTeeMcpIngress({
+    origin,
+    approvalUrl,
+    allowedRedirectUris,
+    profile: READ_ONLY_MCP_PROFILE,
+    gateway: gateway.client,
+    transactions: {
+      ...signIn,
+      revoke: reads.revoke,
+      clients: {
+        ...signIn.clients,
+        async create(record) {
+          // A URL may expand when normalized. Bound what gets copied to every pending sign-in.
+          if (Buffer.byteLength(JSON.stringify(record)) > MAX_REGISTER_BYTES)
+            throw new Error("Client metadata too large");
+          await signIn.clients.create(record);
+        },
+      },
+    },
+    async registerGrantee(connection, redirectUri) {
+      await ensureMcpGranteeRegistered({
+        connection,
+        gateway: gateway.client,
+        gatewayConfig,
+        gatewayUrl,
+        appUrl: appUrlFromOAuthRedirectUri(redirectUri, "Claude"),
+        fetch: gateway.fetch,
+      });
+    },
+    async ownerReady(binding) {
+      try {
+        await envelopes.get(await identities.current(binding));
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    async verifyGrants(connection, binding, grants) {
+      const read = reads.current();
+      if (!read)
+        return verifyTeeMcpGrants({
+          connection,
+          binding,
+          grants,
+          chainId,
+          gatewayConfig,
+          gateway: gateway.client,
+        });
+      await reads.verify(read, connection, binding);
+    },
+    async dispatch(request, connection, binding) {
+      const read = reads.current()!;
+      const message = await request.json();
+      for (let attempt = 0; ; attempt++) {
+        try {
+          if (attempt) await reads.verify(read, connection, binding);
+          return await dispatch({
+            pool,
+            clock,
+            report,
+            read,
+            connection,
+            message,
+          });
+        } catch (error) {
+          if (
+            attempt === 0 &&
+            error instanceof SandboxLost &&
+            !read.signal.aborted
+          ) {
+            report("mcp-retry");
+            continue;
+          }
+          return placementFailure(message, error, report) ?? unavailable();
+        }
+      }
+    },
+  });
+  const limits = new Map([
+    ["/mcp/oauth/register", createLimiter(LIMITS.register, clock)],
+    ["/mcp/oauth/authorize", createLimiter(LIMITS.authorize, clock)],
+    ["/v1/mcp/readiness", createLimiter(LIMITS.readiness, clock)],
+  ]);
+  async function handle(request: Request, address?: string) {
+    const url = new URL(request.url);
+    const path = url.pathname;
+    if (path.startsWith(AGENT_PREFIX)) return agents.fetch(request);
+    if (draining) return unavailable();
+    if (path === "/mcp")
+      return reads.run(request, async () => {
+        await signIn.assertServable();
+        return ingress.fetch(request);
+      });
+    await signIn.assertServable();
+    if (path === "/healthz") return Response.json({ ok: true });
+    if (request.method !== "OPTIONS") {
+      const wait = limits.get(path)?.take(address);
+      if (wait) {
+        report("limit-reached", { status: 429 });
+        return Response.json(
+          { error: "rate_limited" },
+          { status: 429, headers: { "retry-after": String(wait) } },
+        );
+      }
+    }
+    if (
+      path === "/mcp/oauth/authorize" &&
+      Buffer.byteLength(url.search) > MAX_AUTHORIZE_QUERY
+    )
+      return new Response(null, { status: 414 });
+    return ingress.fetch(request);
+  }
+  async function drain(deadlineMs: number) {
+    if (draining) return drained;
+    draining = true;
+    cancelSample();
+    await pool.drain(deadlineMs);
+    report("drained");
+    finish();
+  }
+  // The keeper checks signed time. The untrusted host only receives numbers
+  // and a stalled metrics sink must never stall the next keeper check.
+  let reporting = false;
+  const scheduleSample = () => clock.after(10_000, () => void sample());
+  let cancelSample = scheduleSample();
+  async function sample() {
+    const timeout = clock.after(5000, () => void drain(0));
+    const status = await keeper.status().catch(() => null);
+    timeout();
+    if (draining) return;
+    if (
+      status?.role !== "front" ||
+      status.seed !== "ready" ||
+      !(Math.abs(status.clockDriftMs) <= 5000)
+    ) {
+      report("fatal");
+      return drain(0);
+    }
+    cancelSample = scheduleSample();
+    if (reporting) return;
+    reporting = true;
+    const { used, total, queued } = pool.numbers();
+    try {
+      await ports.host.metrics({
+        ...report.takeCounts(),
+        places_used_now: used,
+        places_total_now: total,
+        queued_now: queued,
+        clock_drift_ms_now: status.clockDriftMs,
+      });
+    } catch {
+      report("host-unreachable");
+    } finally {
+      reporting = false;
+    }
+  }
+  pool.open((ms) => void drain(ms));
+  return {
+    drained,
+    drain,
+    async fetch(request, address) {
+      const start = clock.now();
+      const response = await handle(request, address).catch(unavailable);
+      report("http-request", {
+        status: response.status,
+        ms: clock.now() - start,
+      });
+      return response;
+    },
+  };
+}

@@ -8,7 +8,7 @@ import {
   createFakeHost,
   type FakeHost,
 } from "../testing/fake-host.js";
-import { createFakeClock, settle } from "./clock.test-utils.js";
+import { deferred, createFakeClock, settle } from "./clock.test-utils.js";
 import {
   connectPerson,
   type PersonAnswer,
@@ -108,7 +108,7 @@ it("ends a frozen sandbox after two pings without an answer", async () => {
 });
 
 it("tells the sandbox when a request is given up", async () => {
-  const seen = Promise.withResolvers<void>();
+  const seen = deferred<void>();
   const { send } = await open(async ({ cancelled }) => {
     await once(cancelled, "abort");
     seen.resolve();
