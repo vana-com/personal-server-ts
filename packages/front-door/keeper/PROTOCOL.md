@@ -206,7 +206,7 @@ pings.
 The launcher returns HTTP 403 for a KMS denial. This and other non-200
 responses outside 5xx stop the keeper's seed request with `no-seed`. If there
 is no answer or the relay reports a temporary failure (5xx, including 502),
-retry after 2 seconds with a fresh key. No code here creates a seed.
+retry after 2 seconds with a fresh key. Only the separate maker can request a new seed (see [setup](SEED.md)).
 
 **Only the commitment decides whether the seed is accepted.** The reader accepts
 the two encrypted content forms in the [AWS SDK fixtures](https://github.com/aws/aws-nitro-enclaves-sdk-c/blob/main/tests/kmstool-enclaves/cms_test.c).
