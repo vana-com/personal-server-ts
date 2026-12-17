@@ -19,18 +19,15 @@ cd $W
 step() { echo "== $*" >&2; }
 
 step "packages of $AL2023_RELEASE"
-dnf -y -q --releasever="$AL2023_RELEASE" install \
-  bash binutils cargo cpio 'dnf-command(download)' findutils gcc git iproute \
-  jq kmod openssl-devel perl rust tar util-linux-core xz zstd >/dev/null
-
-step "kernel $KERNEL"
-dnf -y -q --releasever="$AL2023_RELEASE" download "kernel6.18-$KERNEL" >/dev/null
-# `download` does not check the signature.
 rpmkeys --import /etc/pki/rpm-gpg/RPM-GPG-KEY-amazon-linux-2023
+KEEPER="$KEEPER" python3 /src/image/rpms.py "$AL2023_RELEASE" "$KERNEL"
+cp resolved.txt /out/rpms.lock
+step "kernel $KERNEL"
 rpmkeys --checksig --verbose ./kernel*.rpm | tee /dev/stderr |
   grep -q 'Signature, key ID [0-9a-f]*: OK'
 mkdir kernel
 rpm2cpio ./kernel*.rpm | (cd kernel && cpio -idm --quiet)
+echo "$KERNEL_SHA256  kernel/lib/modules/$KERNEL/vmlinuz" | sha256sum --check
 depmod -b $W/kernel "$KERNEL"
 
 # The kernel ignores a name it does not know, so a renamed driver would start.
@@ -48,12 +45,7 @@ build_tool() {
   # Without the part that signs with AWS KMS, which brings the whole AWS SDK.
   sed -i 's/version = "0.9", path = ".."/&, default-features = false/' \
     eif/eif_build/Cargo.toml
-  if [ -f /src/image/eif_build.Cargo.lock ]; then
-    cp /src/image/eif_build.Cargo.lock eif/Cargo.lock
-  else
-    (cd eif && cargo generate-lockfile -q)
-    cp eif/Cargo.lock /out/eif_build.Cargo.lock
-  fi
+  cp /src/image/eif_build.Cargo.lock eif/Cargo.lock
   # It only hashes and copies, so a quick compile is enough.
   (cd eif && CARGO_PROFILE_RELEASE_OPT_LEVEL=1 cargo build -q --release --locked -p eif_build)
 }

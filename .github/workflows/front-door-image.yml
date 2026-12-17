@@ -33,12 +33,13 @@ jobs:
           - { name: a, os: ubuntu-24.04, path: . }
           - { name: b, os: ubuntu-22.04, path: some/other/folder }
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           path: ${{ matrix.path }}
           persist-credentials: false
+      - run: bash ${{ matrix.path }}/packages/front-door/image/check-inputs.test.sh
       - run: ${{ matrix.path }}/packages/front-door/image/build.sh out
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: front-door-image-${{ matrix.name }}
           path: out
@@ -50,7 +51,7 @@ jobs:
     needs: build
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
         with:
           pattern: front-door-image-*
       - run: |
@@ -68,10 +69,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
           node-version: 22
           cache: npm
@@ -79,7 +80,7 @@ jobs:
       - run: sudo apt-get install -y -q conntrack nftables
       - run: packages/front-door/src/host/bundle.sh "$RUNNER_TEMP/bundles"
       - run: sudo env "PATH=$PATH" packages/front-door/src/host/linux-check/check.sh "$RUNNER_TEMP/bundles" 50
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: front-door-host
           path: ${{ runner.temp }}/bundles
