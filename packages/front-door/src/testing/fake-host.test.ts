@@ -275,3 +275,56 @@ it("waits for concurrent kill and stop to free the same assigned place", async (
   expect((await host.start()).address).toBe(slot.address);
   await killed;
 });
+
+it("removes an unfinished launch when the connection closes", async () => {
+  host = createFakeHost();
+  host.startDelayMs = 50;
+  const controller = new AbortController();
+  const launch = host.start(controller.signal);
+  controller.abort();
+  await expect(launch).rejects.toThrow();
+  expect((await host.list()).slots).toHaveLength(0);
+});
+
+it("refuses drain acknowledgement while the front still holds a sandbox", async () => {
+  host = createFakeHost();
+  const slot = await host.start();
+  host.drain(1000);
+  await expect(host.drained()).rejects.toThrow();
+  await host.stop(slot.slotId);
+  await host.drained();
+  expect(host.drainAcknowledgements).toEqual([0]);
+});
+
+it("rejects starts during drain", async () => {
+  host = createFakeHost();
+  host.drain(1000);
+  await expect(host.start()).rejects.toMatchObject({ code: "draining" });
+});
+
+it("rejects acknowledgements outside a drain", async () => {
+  host = createFakeHost();
+  await expect(host.drained()).rejects.toThrow();
+  host.drain(0);
+  await expect(host.drained()).rejects.toThrow();
+  expect(host.drainAcknowledgements).toEqual([]);
+});
+
+it("keeps a failed launch full until cleanup completes", async () => {
+  let release!: () => void;
+  const cleanup = new Promise<void>((resolve) => (release = resolve));
+  host = createFakeHost({ capacity: 1, cleanup: () => cleanup });
+  host.startDelayMs = 5;
+  const failed = host.start();
+  const [slot] = (await host.list()).slots;
+  const stopped = host.kill(slot!.slotId);
+  try {
+    await expect(failed).rejects.toMatchObject({ code: "launch-failed" });
+    await expect(host.start()).rejects.toMatchObject({ code: "full" });
+    expect((await host.list()).slots[0]?.state).toBe("dead");
+  } finally {
+    release();
+    await stopped;
+  }
+  expect((await host.start()).state).toBe("ready");
+});

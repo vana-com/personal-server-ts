@@ -33,6 +33,8 @@ const HANDOFF_TIMEOUT_MS = 10_000;
 
 export interface FakeHostOptions {
   capacity?: number;
+  /** A dead slot occupies its place until cleanup finishes. */
+  cleanup?(slot: Slot): Promise<void>;
   /** From `assign` to the person's answer. */
   handoffTimeoutMs?: number;
   /**
@@ -48,6 +50,8 @@ export interface FakeHostOptions {
 export interface FakeHost extends HostControl {
   /** Added to every start. */
   startDelayMs: number;
+  /** Number of sandboxes left at each drain acknowledgement. */
+  readonly drainAcknowledgements: number[];
   /** Every metrics() call, in order. */
   readonly reported: Partial<Record<MetricName, number>>[];
   /** The sandbox dies by itself. */
@@ -115,7 +119,8 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
     return (sandbox.gone = (async () => {
       await sandbox.end("peer-closed");
       emit({ type: "dead", slotId });
-      await setImmediate();
+      if (options.cleanup) await options.cleanup({ ...sandbox.slot });
+      else await setImmediate();
       sandboxes.delete(slotId);
       free.push(sandbox.slot.address);
     })());
@@ -158,8 +163,22 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
   const host: FakeHost = {
     startDelayMs: 0,
     reported: [],
-    async start() {
-      if (drainEnds !== undefined) throw new Error("draining");
+    drainAcknowledgements: [],
+    async drained() {
+      if (
+        drainEnds === undefined ||
+        Date.now() >= drainEnds ||
+        sandboxes.size
+      )
+        throw Object.assign(new Error("cannot acknowledge"), {
+          code: "bad-request",
+        });
+      host.drainAcknowledgements.push(0);
+    },
+    async start(signal) {
+      signal?.throwIfAborted();
+      if (drainEnds !== undefined)
+        throw Object.assign(new Error("draining"), { code: "draining" });
       const address = free.shift();
       if (address === undefined)
         throw Object.assign(new Error("no free place"), { code: "full" });
@@ -177,8 +196,18 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
         end: async () => undefined,
       };
       sandboxes.set(slot.slotId, sandbox);
-      if (host.startDelayMs > 0) await sleep(host.startDelayMs);
-      if (sandbox.gone) throw new Error("sandbox is gone");
+      if (host.startDelayMs > 0) {
+        try {
+          await sleep(host.startDelayMs, undefined, { signal });
+        } catch (error) {
+          await remove(slot.slotId);
+          throw error;
+        }
+      }
+      if (slot.state === "dead")
+        throw Object.assign(new Error("sandbox is gone"), {
+          code: "launch-failed",
+        });
       slot.state = "ready";
       void run(sandbox);
       emit({ type: "ready", slotId: slot.slotId });

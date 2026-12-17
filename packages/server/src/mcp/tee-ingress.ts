@@ -12,6 +12,7 @@ import {
   parseScopeAccessRequestArguments,
   toMcpConnectionView,
   toMcpOAuthAuthorizationView,
+  type McpCheckedGrants,
   type McpConnectionGrant,
   type McpConnectionRecord,
   type McpOAuthTransactions,
@@ -82,6 +83,11 @@ export interface TeeMcpIngressHooks {
     connection: McpConnectionRecord,
     redirectUri: string,
   ): Promise<void>;
+  /** Returns only live grants. An indeterminate lookup must throw. */
+  verifyCurrentGrants?(
+    connection: McpConnectionRecord,
+    binding: McpOwnerBinding,
+  ): Promise<McpConnectionGrant[]>;
   verifyGrants(
     connection: McpConnectionRecord,
     binding: McpOwnerBinding,
@@ -192,18 +198,31 @@ export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
         return c.json({ error: "Connection not found" }, 404);
       if (connection.status !== "approved")
         return c.json({ error: "Connection is not approved" }, 409);
-      if (!includesMcpGrants(body.grants, connection.grants))
-        return c.json({ error: "Existing grants required" }, 400);
-
+      let grants = body.grants;
+      let checked: McpCheckedGrants | undefined;
       try {
-        await deps.verifyGrants(connection, binding, body.grants);
+        if (deps.transactions && deps.verifyCurrentGrants) {
+          const live = await deps.verifyCurrentGrants(connection, binding);
+          if (!live.length) return c.json({ error: "Access ended" }, 403);
+          checked = { live, revision: connection.revision ?? 0 };
+          const ended = new Set(
+            connection.grants
+              .filter((g) => !live.some((l) => l.grantId === g.grantId))
+              .map((g) => g.grantId.toLowerCase()),
+          );
+          grants = grants.filter((g) => !ended.has(g.grantId.toLowerCase()));
+        }
+        if (!includesMcpGrants(grants, checked?.live ?? connection.grants))
+          return c.json({ error: "Existing grants required" }, 400);
+        await deps.verifyGrants(connection, binding, grants);
       } catch (err) {
         return grantCheckFailed(c, err, "Owner grant verification failed");
       }
       try {
         const approved = await store.widen({
           connectionId: id,
-          grants: body.grants,
+          grants,
+          checked,
         });
         return c.json(toMcpConnectionView(approved));
       } catch (err) {
@@ -352,8 +371,16 @@ export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
     }
     if (isMcpHandshake(body))
       return handleMcpHandshake(c.req.raw.clone(), deps.profile);
+    let checked: McpCheckedGrants | undefined;
     try {
-      await deps.verifyGrants(connection, binding, connection.grants);
+      if (deps.transactions && deps.verifyCurrentGrants) {
+        checked = {
+          live: await deps.verifyCurrentGrants(connection, binding),
+          revision: connection.revision ?? 0,
+        };
+        if (!checked.live.length)
+          throw new McpGrantRejectedError("Access ended");
+      } else await deps.verifyGrants(connection, binding, connection.grants);
     } catch (err) {
       return grantCheckFailed(c, err, "MCP grants are no longer valid");
     }
@@ -369,6 +396,7 @@ export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
           const outcome = await store.requestAccess({
             connectionId: connection.id,
             ...scopeRequest,
+            checked,
           });
           return outcome.connection;
         })
