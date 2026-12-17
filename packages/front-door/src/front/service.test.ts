@@ -1,3 +1,12 @@
+import { ACTIVITY_HEADER } from "../contracts/index.js";
+import { createActivity } from "../state/activity.js";
+import { createMemoryStateTable } from "../state/memory-state-table.js";
+import {
+  CODEC,
+  KEYS,
+  TABLE_NAME,
+  setEra,
+} from "../state/sign-in.test-utils.js";
 import { buildWeb3SignedHeader } from "@opendatalabs/vana-sdk/node";
 import { origin, settings, signIn } from "./oauth.test-utils.js";
 import { privateKeyToAccount } from "viem/accounts";
@@ -1479,4 +1488,54 @@ it("pins a proposed grant through a pending lookup and sweeps it after refusal",
   expect((await pending).status).toBe(503);
   await clock.advance(30000);
   expect((await propose(scopes)).status).toBe(200);
+});
+
+async function meteredClient() {
+  const table = createMemoryStateTable();
+  const counter = vi.spyOn(table, "add");
+  await setEra(table, 1);
+  await service.drain(0);
+  service = await createFrontDoor(
+    { ...settings, dynamo: { region: "local", tableName: TABLE_NAME } },
+    {
+      host,
+      keeper,
+      clock,
+      requestFetch: gateway.fetch,
+      report: createReport((line) => logs.push(line)),
+      openDynamo: () => ({ table, buckets: table, close: () => {} }),
+    },
+  );
+  const history = createActivity(table, CODEC, KEYS.lookup);
+  return {
+    client: await signIn(local, gateway, owner),
+    charges: () => counter.mock.calls.map(([, by]) => by),
+    activity: () => history.list(owner.address),
+  };
+}
+
+it("refunds a sandbox death mid-stream once and records only the failure", async () => {
+  const { client, charges, activity } = await meteredClient();
+  answer = ({ response }) => {
+    response.writeHead(200, {
+      [ACTIVITY_HEADER]: Buffer.from(
+        JSON.stringify({
+          tool: "read_scope",
+          sources: ["github"],
+          outcome: "ok",
+          count: 1,
+        }),
+      ).toString("base64url"),
+    });
+    response.write("x");
+  };
+  const reader = (await client.call()).body!.getReader();
+  await reader.read();
+  expect(await activity()).toEqual([]);
+  await host.kill(calls[0]!.slotId);
+  await expect(reader.read()).rejects.toThrow();
+  await expect
+    .poll(activity)
+    .toMatchObject([{ outcome: "failed", count: null }]);
+  expect(charges()).toEqual([1, -1]);
 });

@@ -139,27 +139,43 @@ export async function dispatch(options: {
       },
     });
     active.throwIfAborted();
-    if (answer.status >= 500 || answer.activity?.outcome === "failed")
-      await read.refund?.();
-    if (answer.activity) await options.record(answer.activity);
-    active.throwIfAborted();
     report("mcp-answer", { requestId, status: answer.status });
+    type StreamEnd = "complete" | "failed" | "cancelled";
+    const settle = async (end: StreamEnd) => {
+      if (
+        end === "failed" ||
+        answer.status >= 500 ||
+        answer.activity?.outcome === "failed"
+      )
+        await read.refund?.();
+      if (answer.activity)
+        await options.record(
+          end === "complete"
+            ? answer.activity
+            : { ...answer.activity, outcome: "failed", count: null },
+        );
+    };
     if (!answer.body) {
       release();
+      await settle("complete");
       return new Response(null, { status: answer.status });
     }
-    // Revoke synchronously before resetting HTTP/2. Waiting for pipeTo or
-    // iterator.return() can otherwise wait behind an indefinitely slow read.
     const reader = answer.body.getReader();
     read.streaming = true;
-    const done = () => {
+    let finished = false;
+    // EOF, reset and lease loss can race. End callback authority synchronously
+    // and let only the first event decide the charge and the activity record.
+    const done = (end: StreamEnd) => {
+      if (finished) return;
+      finished = true;
       active.removeEventListener("abort", aborted);
       release();
       read.done();
+      return settle(end);
     };
     let controller: ReadableStreamDefaultController<Uint8Array>;
     const aborted = () => {
-      done();
+      void done(active.reason instanceof SandboxLost ? "failed" : "cancelled");
       controller.error(active.reason);
       void reader.cancel().catch(() => undefined);
     };
@@ -174,18 +190,18 @@ export async function dispatch(options: {
             const chunk = await reader.read();
             if (active.aborted || !read.mayContinue()) return;
             if (chunk.done) {
-              done();
+              await done("complete");
               c.close();
             } else c.enqueue(chunk.value);
           } catch (error) {
-            done();
-            await read.refund?.();
+            if (finished) return;
+            await done("failed");
             report("mcp-failed", { requestId });
             c.error(error);
           }
         },
         cancel() {
-          done();
+          void done("cancelled");
           return reader.cancel();
         },
       },
