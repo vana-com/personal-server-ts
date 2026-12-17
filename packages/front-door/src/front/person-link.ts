@@ -129,11 +129,18 @@ export function connectPerson(options: {
       stream.on("error", () => undefined);
       stream.on("close", over);
       let headers: http2.IncomingHttpHeaders & { ":status"?: number } = {};
-      stream.on("response", (received) => (headers = received));
+      let activity: ActivityResult | undefined;
+      stream.once("response", (received) => {
+        try {
+          activity = readActivity(received[ACTIVITY_HEADER]);
+          headers = received;
+        } catch {
+          cancel();
+        }
+      });
       stream.end(encoded);
 
       const chunks = wholeStream(stream, () => headers["content-length"]);
-      let activity: ActivityResult | undefined;
       let first: IteratorResult<Uint8Array>;
       try {
         first = await chunks.next();
@@ -142,7 +149,6 @@ export function connectPerson(options: {
           (first.done && headers[":status"] === 200)
         )
           throw new Error("Missing response");
-        activity = readActivity(headers[ACTIVITY_HEADER]);
       } catch {
         cancel();
         signal.throwIfAborted();

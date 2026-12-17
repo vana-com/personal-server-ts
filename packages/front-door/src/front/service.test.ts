@@ -937,3 +937,20 @@ it("cancels shared envelope backoff at drain without another fetch", async () =>
     gateway.calls.filter((path) => path.endsWith("/envelope")),
   ).toHaveLength(1);
 });
+
+it("rejects oversized activity headers before any answer data", async () => {
+  const client = await signIn(local, gateway, owner);
+  const sent = deferred<void>();
+  answer = ({ response }) => {
+    response.writeHead(200, { "x-vana-activity": "a".repeat(8200) });
+    sent.resolve();
+  };
+  let status = 0;
+  const pending = client.call().then((result) => (status = result.status));
+  await sent.promise;
+  await clock.advance(1000);
+  expect(status).toBe(503);
+  expect(calls[0]!.cancelled.aborted).toBe(true);
+  expect(calls).toHaveLength(1);
+  await pending;
+});
