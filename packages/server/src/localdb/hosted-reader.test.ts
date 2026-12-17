@@ -1135,6 +1135,28 @@ describe("hosted reader: a gateway that went back", () => {
     );
   });
 
+  it("leaves the server's own records out of every source, and reads them by name", async () => {
+    const SYSTEM = "vana-system-access-v1";
+    const { w, a } = await published(["secret"]);
+    // What its own device would have published, under the reserved name.
+    const own = [...w.gateway.versions.keys()];
+    await a.run("o", [{ stream: s, id: "y" }], { connector: OTHER });
+    await a.cycle();
+    for (const [scope, versions] of [...w.gateway.versions])
+      if (!own.includes(scope)) {
+        w.gateway.versions.delete(scope);
+        w.gateway.versions.set(scope.replace(OTHER, SYSTEM), versions);
+      }
+    const { reader, gets } = await hosted(w);
+    const sources = await reader.forGrant({ connectors: "all" }).sources();
+    expect(sources).toMatchObject([{ connector: CONNECTOR, state: "ready" }]);
+    expect(gets.join()).not.toContain(SYSTEM);
+    // An answer about every source does not wait for one that was left out.
+    expect(reader.isNewest(sources, "all")).toBe(true);
+    await reader.forGrant(grant(SYSTEM)).sources();
+    expect(gets.join()).toContain(SYSTEM);
+  });
+
   it("reads every source of one listing, and every one it has seen", async () => {
     const { w, a } = await published(["secret"]);
     await a.run("o", [{ stream: s, id: "y" }], { connector: OTHER });
