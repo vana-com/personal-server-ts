@@ -1,12 +1,36 @@
 /**
  * The one table all front doors share. It moves opaque bytes; encryption,
  * tokens and limits sit above it, written once for every implementation.
- * testing/state-table-contract.ts holds what an implementation must pass.
+ * state-table-contract.test-utils.ts holds what an implementation must pass.
+ *
+ * Still to settle for a DynamoDB implementation:
+ *
+ * - Pagination. A query answers at most 1 MB a page; `query` must follow
+ *   LastEvaluatedKey to the end. An owner's connections are then read one by
+ *   one, which wants a batched, strongly consistent read (BatchGetItem: 100
+ *   keys, and retry its UnprocessedKeys).
+ * - Sizes. An item holds at most 400 KB, keys included, and a transaction 4 MB.
+ *   A connection grows with its grants, so refuse a widening that would not
+ *   fit, and make sure that a revoke always does.
+ * - Conflicts. A cancelled transaction gives a reason per operation. Only
+ *   ConditionalCheckFailed is `ConditionFailed`. TransactionConflict means that
+ *   another write was under way: retry it. Give each `write` one
+ *   ClientRequestToken, so that a retry after a lost reply is not a second
+ *   write that fails its own condition.
+ * - Counters. After a timeout, `add` may or may not have counted, and has no
+ *   request token, so the SDK's own retries can count twice. Decide which way
+ *   to err, and turn those retries off.
+ * - Snapshots. A strongly consistent query sees every write finished before
+ *   it, but is not a snapshot: its pages, and the reads that follow it, can
+ *   show different moments, and half of a transaction under way.
  */
 export interface StateTable {
   /** Strongly consistent. */
   get(key: Key): Promise<Item | null>;
-  /** Strongly consistent, every match, ordered by `sk`. `skPrefix` is not empty. */
+  /**
+   * Strongly consistent, every match, ordered by `sk`; not one snapshot.
+   * `skPrefix` is not empty.
+   */
   query(pk: string, skPrefix: string): Promise<Item[]>;
   /**
    * All or nothing: 1 to MAX_WRITE_OPS operations, each on another key. Throws
@@ -17,8 +41,8 @@ export interface StateTable {
   write(ops: WriteOp[]): Promise<void>;
   /**
    * Counts up or down in one step. Returns the new value, or null without a
-   * change when that would be above `max` or below 0. A counter's key is used
-   * with `add` only.
+   * change when that would be above `max` or below 0. After an error it may or
+   * may not have counted. A counter's key is used with `add` only.
    */
   add(key: Key, by: 1 | -1, max: number, ttl: number): Promise<number | null>;
 }

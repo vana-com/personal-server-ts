@@ -15,13 +15,17 @@ interface EraStore {
 
 /**
  * Every token, sign-in code and pending approval belongs to one era. Raising
- * the era ends them all, and is the only protection after the table was
- * restored: a restored record is genuine and opens, so a connection that was
- * revoked since would work again. Raise the era of a restored table above any
- * it ever had, before anything serves it.
+ * the era ends them all.
  *
- * `minimumEra` is part of the image. It stops a front door from serving a
- * table whose era record itself was put back to an older one.
+ * A front door enforces only this: the table's era is not below `minimumEra`,
+ * which is fixed in its image. It does NOT notice a restored table. Restored
+ * records are genuine and open, the era record among them, so as long as that
+ * era is not below the minimum, a connection revoked since works again.
+ *
+ * So whoever restores a table must do both before anything serves it: raise
+ * its era above any it ever had, which ends every old token; and ship an image
+ * with that era as its minimum, which refuses the old era record if it comes
+ * back once more.
  */
 export async function readSignInEra(
   { table, codec }: EraStore,

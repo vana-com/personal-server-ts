@@ -37,27 +37,51 @@ export interface BoundMcpConnection {
 
 /**
  * `redeem` and `refresh` refuse with `McpOAuthAuthorizationError`; the others
- * with `McpOAuthConflictError`. Any other error means the state could not be
- * read or written: nothing changed, and the caller may try again.
+ * with `McpOAuthConflictError`. After any other error the outcome is unknown:
+ * the change may have happened and only its reply was lost. Each call says what
+ * repeating it then does.
  */
 export interface McpOAuthTransactions {
-  /** Never touches another pending sign-in, not even of the same client. */
+  /**
+   * Never touches another pending sign-in, not even of the same client.
+   * Outcome unknown: repeat it. A lost one expires unused.
+   */
   createPending(
     input: CreateMcpOAuthAuthorizationInput,
   ): Promise<CreateMcpOAuthAuthorizationOutput>;
-  /** Writes owner, connection and sign-in together. */
+  /**
+   * Writes owner, connection and sign-in together.
+   * Outcome unknown: if it happened, repeating it is refused and the code is
+   * lost. The client starts over, and the owner may revoke the unused
+   * connection.
+   */
   approve(input: {
     authorizationId: string;
     binding: McpConnectionBinding;
     grants: McpConnectionGrant[];
   }): Promise<ApproveMcpOAuthAuthorizationOutput>;
+  /**
+   * Outcome unknown: if it happened, repeating it is refused, because a code
+   * works once. The client signs in again.
+   */
   redeem(
     input: RedeemMcpOAuthAuthorizationCodeInput,
   ): Promise<McpOAuthTokenOutput>;
+  /**
+   * Outcome unknown: if it happened, repeating it within the refresh grace
+   * returns the lost pair. Later, or with grace off, the repeat looks like a
+   * stolen token: it ends the chain, and the client signs in again.
+   */
   refresh(input: RefreshMcpOAuthTokenInput): Promise<McpOAuthTokenOutput>;
-  /** Final: no other call brings a revoked connection back. */
+  /**
+   * Final: no other call brings a revoked connection back.
+   * Outcome unknown: repeat it until it succeeds; that is always safe.
+   */
   revoke(connectionId: string): Promise<McpConnectionRecord>;
-  /** Refuses when `grants` lacks access the connection has at that moment. */
+  /**
+   * Refuses when `grants` lacks access the connection has at that moment.
+   * Outcome unknown: repeat it with the same grants; that is safe.
+   */
   widen(input: {
     connectionId: string;
     grants: McpConnectionGrant[];
@@ -67,7 +91,7 @@ export interface McpOAuthTransactions {
     accessToken: string,
   ): Promise<(BoundMcpConnection & { binding: McpConnectionBinding }) | null>;
 
-  /** Records what the client asks for; grants nothing. */
+  /** Records what the client asks for; grants nothing. Safe to repeat. */
   requestAccess(input: {
     connectionId: string;
     scopes: string[];

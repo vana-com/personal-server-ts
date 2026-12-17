@@ -20,7 +20,10 @@ import {
   type McpOAuthTransactions,
 } from "@opendatalabs/personal-server-ts-core/mcp";
 import { createRecordCodec, lengthPrefixed } from "./record-codec.js";
-import { createMemoryStateTable } from "./memory-state-table.js";
+import {
+  createMemoryStateTable,
+  type MemoryTableLimits,
+} from "./memory-state-table.js";
 import {
   raiseSignInEra,
   readSignInEra,
@@ -177,14 +180,20 @@ export function createHostedSignIn(options: HostedSignInOptions): HostedSignIn {
   ): McpOAuthTokenOutput => ({
     accessToken: credentials.token(
       "access",
-      connectionId,
-      tokens.generation,
+      {
+        connectionId,
+        generation: tokens.generation,
+        expiresAt: tokens.accessExpiresAt,
+      },
       era,
     ),
     refreshToken: credentials.token(
       "refresh",
-      connectionId,
-      tokens.generation,
+      {
+        connectionId,
+        generation: tokens.generation,
+        expiresAt: tokens.refreshExpiresAt,
+      },
       era,
     ),
     expiresIn: Math.max(
@@ -338,39 +347,37 @@ export function createHostedSignIn(options: HostedSignInOptions): HostedSignIn {
         const tokens = stored?.value.tokens;
         if (!tokens || stored.value.connection.status !== "approved")
           throw invalidGrant("MCP connection is not approved");
+        if (stored.value.connection.clientId !== input.clientId)
+          throw invalidGrant(
+            "client_id does not match the issued refresh token",
+          );
         const at = nowMs();
+        if (!(Math.min(token.expiresAt, tokens.refreshExpiresAt) > at))
+          throw invalidGrant("MCP refresh token expired");
+        if (tokens.refreshCancelled)
+          throw invalidGrant("MCP refresh token no longer works");
+
+        // Only now does the generation count: up to here nothing is written,
+        // so neither another client nor an expired token can end the chain.
         const isCurrent = token.generation === tokens.generation;
         const isRepeat =
           token.generation === tokens.generation - 1 &&
           isInGrace(tokens, graceMs, at);
-
         // Two holders have this chain of tokens, and which one is the thief is
         // not knowable, so it ends for both. The access token runs out by
         // itself within the hour.
         if (token.generation < tokens.generation && !isRepeat) {
-          if (!tokens.refreshCancelled)
-            await table.write([
-              putConnection(
-                {
-                  ...stored.value,
-                  tokens: { ...tokens, refreshCancelled: true },
-                },
-                stored,
-              ),
-            ]);
+          const cancelled = { ...tokens, refreshCancelled: true };
+          await table.write([
+            putConnection({ ...stored.value, tokens: cancelled }, stored),
+          ]);
           throw invalidGrant(
             "MCP refresh token was already used; connect again",
           );
         }
         // A later generation than the record's: the table went back in time.
-        if (tokens.refreshCancelled || !(isCurrent || isRepeat))
+        if (!isCurrent && !isRepeat)
           throw invalidGrant("MCP refresh token no longer works");
-        if (stored.value.connection.clientId !== input.clientId)
-          throw invalidGrant(
-            "client_id does not match the issued refresh token",
-          );
-        if (!(tokens.refreshExpiresAt > at))
-          throw invalidGrant("MCP refresh token expired");
         if (isRepeat) return pairOf(token.connectionId, tokens, era);
 
         const next: TokenState = {
@@ -538,9 +545,9 @@ export function createHostedSignIn(options: HostedSignInOptions): HostedSignIn {
 
 /** One front door on its own: the same logic over a table that a restart empties. */
 export async function openMemorySignIn(
-  options: Omit<HostedSignInOptions, "table" | "tableName">,
+  options: Omit<HostedSignInOptions, "table" | "tableName"> & MemoryTableLimits,
 ): Promise<HostedSignIn> {
-  const table = createMemoryStateTable({ now: options.now });
+  const table = createMemoryStateTable(options);
   const tableName = "memory";
   const codec = createRecordCodec({
     key: options.keys.state,

@@ -8,11 +8,15 @@ import { createTeeMcpIngress } from "@opendatalabs/personal-server-ts-server/mcp
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createMemoryStateTable } from "./memory-state-table.js";
 import {
+  approval,
   CHALLENGE,
+  CLIENT,
   GRANTS,
   openFrontDoor,
   REDIRECT_URI,
+  redemption,
   setEra,
+  startSignIn,
   VERIFIER,
 } from "./sign-in.test-utils.js";
 import type { StateTable } from "./state-table.js";
@@ -203,4 +207,56 @@ it("signs in, reads, widens, refreshes and revokes across two front doors, and l
   expect(told).not.toContain(shown.connectionId);
 
   expect(logged).toEqual([]);
+});
+
+it("answers 503 to new sign-ins when memory is full, and still serves everyone signed in", async () => {
+  // The era, two sign-ins of two records each, and the first one's link.
+  const table = createMemoryStateTable({ maxRecords: 5 });
+  await setEra(table, 1);
+  const door = openFrontDoor(table);
+  const { app, call, signed, token } = ingress(table);
+  const start = () => startSignIn(door);
+  const [first, second] = [await start(), await start()];
+  await expect(start()).rejects.toThrow();
+
+  const registered = await app.request("/mcp/oauth/register", {
+    method: "POST",
+    body: JSON.stringify({ redirect_uris: [REDIRECT_URI] }),
+  });
+  expect(registered.status).toBe(503);
+  const authorized = await app.request(
+    `/mcp/oauth/authorize?${new URLSearchParams({
+      response_type: "code",
+      client_id: CLIENT,
+      redirect_uri: REDIRECT_URI,
+      code_challenge: CHALLENGE,
+      code_challenge_method: "S256",
+    })}`,
+  );
+  expect(authorized.status).toBe(503);
+
+  // Those who had started can finish, read, refresh, widen and revoke.
+  for (const { authorizationId, connectionId } of [first, second]) {
+    const { authorizationCode } = await door.approve(
+      approval(authorizationId, owner.address),
+    );
+    const pair = await door.redeem(redemption(authorizationCode));
+    const refreshed = await token({
+      grant_type: "refresh_token",
+      client_id: CLIENT,
+      refresh_token: pair.refreshToken,
+    });
+    const { access_token } = await refreshed.json();
+    const asked = await call(access_token, "request_scope_access");
+    expect(asked.status).toBe(200);
+    const path = `/v1/mcp/connections/${connectionId}`;
+    const grants = [
+      ...GRANTS,
+      { grantId: "0xdef", scopes: [`x.${"y".repeat(5000)}`] },
+    ];
+    const widened = await signed("POST", `${path}/approve`, { grants });
+    expect(widened.status).toBe(200);
+    expect((await signed("DELETE", path)).status).toBe(200);
+    expect((await call(access_token)).status).toBe(401);
+  }
 });

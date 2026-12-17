@@ -251,6 +251,120 @@ describe("refreshing with 60 s of grace", () => {
   });
 });
 
+describe("an old refresh token that proves nothing", () => {
+  it("changes nothing for another client", async () => {
+    for (const each of [door, graceful]) {
+      const { pair, connectionId } = await signedIn(each);
+      const second = await each.refresh(renewal(pair));
+      const third = await each.refresh(renewal(second));
+      const before = await table.get(connectionKey(connectionId));
+      for (const { refreshToken } of [pair, second, third])
+        await refused(each.refresh({ refreshToken, clientId: "other" }));
+      expect(await table.get(connectionKey(connectionId))).toEqual(before);
+      await each.refresh(renewal(third));
+    }
+  });
+
+  it("changes nothing once it has expired, even while the chain goes on", async () => {
+    for (const each of [door, graceful]) {
+      const { pair, connectionId } = await signedIn(each);
+      now += 7 * DAY - 30 * SECOND;
+      const next = await each.refresh(renewal(pair));
+      const before = await table.get(connectionKey(connectionId));
+      now += 30 * SECOND;
+      await refused(each.refresh(renewal(pair)));
+      expect(await table.get(connectionKey(connectionId))).toEqual(before);
+
+      const last = await each.refresh(renewal(next));
+      const ended = await table.get(connectionKey(connectionId));
+      now += 7 * DAY;
+      for (const old of [pair, next, last])
+        await refused(each.refresh(renewal(old)));
+      expect(await table.get(connectionKey(connectionId))).toEqual(ended);
+    }
+  });
+});
+
+describe("a write that happened but whose reply was lost", () => {
+  /** The next change through the returned front door commits, then fails. */
+  const losing = (refreshGraceSeconds = 0) => {
+    let lose = true;
+    const flaky: StateTable = {
+      ...table,
+      write: async (ops) => {
+        await table.write(ops);
+        if (!lose) return;
+        lose = false;
+        throw new Error("timed out");
+      },
+    };
+    return openFrontDoor(flaky, {
+      refreshGraceSeconds,
+      now: () => new Date(now),
+    });
+  };
+  const timesOut = (attempt: Promise<unknown>) =>
+    expect(attempt).rejects.toThrow("timed out");
+
+  it("approve: the sign-in must start over", async () => {
+    const { authorizationId, connectionId } = await startSignIn(door);
+    const lossy = losing();
+    await timesOut(lossy.approve(approval(authorizationId)));
+    await conflicts(lossy.approve(approval(authorizationId)));
+    // The owner sees the unused connection and can remove it.
+    const [unused] = await door.ownerConnections(OWNER);
+    expect(unused).toMatchObject({ id: connectionId, status: "approved" });
+    await door.revoke(connectionId);
+  });
+
+  it("redeem: the client must sign in again", async () => {
+    const { code } = await approvedSignIn(door);
+    const lossy = losing();
+    await timesOut(lossy.redeem(redemption(code)));
+    await refused(lossy.redeem(redemption(code)));
+  });
+
+  it("refresh, grace off: repeating it ends the chain", async () => {
+    const { pair, connectionId } = await signedIn(door);
+    const lossy = losing();
+    await timesOut(lossy.refresh(renewal(pair)));
+    expect(await door.resolve(pair.accessToken)).toBeNull();
+    await refused(lossy.refresh(renewal(pair)));
+    await refused(lossy.refresh(renewal(pair)));
+    // Only the tokens are gone, not the connection.
+    expect((await door.getConnection(connectionId))?.connection.status).toBe(
+      "approved",
+    );
+  });
+
+  it("refresh, with grace: repeating it gives the lost pair", async () => {
+    const { pair } = await signedIn(graceful);
+    const lossy = losing(60);
+    await timesOut(lossy.refresh(renewal(pair)));
+    const next = await lossy.refresh(renewal(pair));
+    expect(await door.resolve(next.accessToken)).not.toBeNull();
+    await lossy.refresh(renewal(next));
+  });
+
+  it("widen: repeating it is safe", async () => {
+    const { connectionId } = await signedIn(door);
+    const grants = [...GRANTS, { grantId: "0xdef", scopes: ["x.y"] }];
+    const lossy = losing();
+    await timesOut(lossy.widen({ connectionId, grants }));
+    expect((await lossy.widen({ connectionId, grants })).grants).toEqual(
+      grants,
+    );
+  });
+
+  it("revoke: it has taken effect, and repeating it is safe", async () => {
+    const { pair, connectionId } = await signedIn(door);
+    const lossy = losing();
+    await timesOut(lossy.revoke(connectionId));
+    expect(await door.resolve(pair.accessToken)).toBeNull();
+    expect((await lossy.revoke(connectionId)).status).toBe("revoked");
+  });
+});
+
 describe("expiry", () => {
   it("ends a pending sign-in and an unused code after ten minutes", async () => {
     const pending = await startSignIn(door);
