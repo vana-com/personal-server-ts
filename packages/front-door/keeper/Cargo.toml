@@ -1,0 +1,72 @@
+[package]
+name = "keeper"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT"
+description = "Holds the front door's seed, proves the image, hands one person's secret to one sandbox"
+
+[features]
+# A software NSM with its own root, for tests. Refused in a release build.
+fake-nsm = []
+
+[dependencies]
+aes-gcm = { version = "0.10", features = ["zeroize"] }
+aws-nitro-enclaves-nsm-api = "0.4"
+base64 = "0.22"
+hex = { version = "0.4", features = ["serde"] }
+hkdf = "0.12"
+hpke = { version = "0.12", features = ["x25519", "std"] }
+k256 = { version = "0.13", features = ["ecdsa"] }
+libc = "0.2"
+openssl = "0.10"
+rand = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_bytes = "0.11"
+serde_cbor = { version = "0.11", features = ["tags"] }
+serde_json = { version = "1", features = ["raw_value"] }
+sha2 = "0.10"
+sha3 = "0.10"
+zeroize = "1"
+
+[dev-dependencies]
+# AWS's own COSE code, to check ours and the software NSM against.
+aws-nitro-enclaves-cose = "0.5"
+hkdf = "0.12"
+
+[[test]]
+name = "vectors"
+required-features = ["fake-nsm"]
+
+[[test]]
+name = "attacks"
+required-features = ["fake-nsm"]
+
+[[test]]
+name = "seed"
+required-features = ["fake-nsm"]
+
+[[test]]
+name = "api"
+required-features = ["fake-nsm"]
+
+[[test]]
+name = "fuzz"
+required-features = ["fake-nsm"]
+
+[[test]]
+name = "two_keepers"
+required-features = ["fake-nsm"]
+
+[profile.release]
+strip = true
+overflow-checks = true
+panic = "abort"
+codegen-units = 1
+
+[profile.dev]
+debug = "line-tables-only"
+
+# Tests move megabytes through the channel.
+[profile.dev.package."*"]
+opt-level = 2

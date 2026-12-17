@@ -1,0 +1,238 @@
+//! The local API: which role may ask what, and what the answers look like.
+
+mod common;
+
+use common::*;
+use keeper::channel::End;
+use keeper::handoff::PERSON;
+use keeper::testing::{FakeNsm, TEST_IMAGE};
+use keeper::wire::{sha256, Refusal};
+use serde_json::{json, Value};
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixStream;
+
+fn refused(answer: Result<Value, String>) -> String {
+    answer.expect_err("must be refused")
+}
+
+#[test]
+fn each_role_has_its_own_operations() {
+    let front = front();
+    let mut node = Node::connect(&front.api);
+    for op in ["assignment", "ready", "refuse", "seed", "openBlob", ""] {
+        let args = json!({ "sessionId": "x", "reason": "failed" });
+        assert_eq!(refused(node.call(op, args)), "not-allowed", "{op}");
+    }
+    let person = keeper(PERSON, FakeNsm::new(TEST_IMAGE), 2_000);
+    let mut node = Node::connect(&person.api);
+    for op in ["deriveKey", "info", "assign", "release"] {
+        let args = json!({ "path": "front/tokens/v1", "sessionId": "x" });
+        assert_eq!(refused(node.call(op, args)), "not-allowed", "{op}");
+    }
+    let status = node.call("status", json!({})).unwrap();
+    assert_eq!(status["role"], "user");
+    assert_eq!(status["seed"], "waiting");
+}
+
+#[test]
+fn a_front_door_answers_in_the_shape_of_the_contract() {
+    let front = front();
+    let mut node = Node::connect(&front.api);
+    let status = node.call("status", json!({})).unwrap();
+    let pcr0 = format!("0x{}", hex::encode(TEST_IMAGE));
+    let expected = json!({ "role": "front", "pcr0": pcr0, "seed": "ready", "clockDriftMs": 0 });
+    assert_eq!(status, expected);
+
+    let derived = node.call("deriveKey", json!({ "path": "front/tokens/v1" })).unwrap();
+    assert_eq!(derived["key"].as_str().unwrap().len(), 64);
+    let chain = derived["signatureChain"].as_array().unwrap();
+    assert!(chain.len() == 2 && chain.iter().all(|link| link.as_str().unwrap().len() == 130));
+    for args in [
+        json!({ "path": "commit" }),
+        json!({}),
+        json!({ "path": "front/tokens/v1", "purpose": "x" }),
+        json!({ "path": 1 }),
+    ] {
+        assert_eq!(refused(node.call("deriveKey", args)), "not-allowed");
+    }
+
+    let report = "ab".repeat(32);
+    let info = node.call("info", json!({ "reportData": report })).unwrap();
+    assert_eq!(info["appId"], format!("0x{}", "fd".repeat(20)));
+    let compose = format!("0x{}", hex::encode(sha256(&TEST_IMAGE)));
+    assert_eq!(info["composeHash"], compose);
+    let document = info["attestationDocument"].as_str().unwrap();
+    assert!(document.contains(&hex::encode("vana-fd/identity/v1")));
+    assert!(document.contains(&"ab".repeat(32)));
+    for wrong in ["", "ab", &report[2..], &format!("0x{report}"), &format!("{report}ab")] {
+        let answer = node.call("info", json!({ "reportData": wrong }));
+        assert_eq!(refused(answer), "not-allowed");
+    }
+}
+
+#[test]
+fn only_nodes_group_gets_to_the_sockets() {
+    let front = front();
+    let mode = |path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(front.api.parent().unwrap()), 0o710);
+    assert_eq!(mode(&front.api), 0o660);
+    let person = person();
+    let waiting = front.keeper.assign(person.address, SECRET).unwrap();
+    for socket in &waiting.session.sockets {
+        assert_eq!(mode(socket), 0o660);
+    }
+    let sockets = waiting.session.sockets.clone();
+    waiting.session.end(End::Released);
+    assert!(sockets.iter().all(|socket| !socket.exists()));
+}
+
+#[test]
+fn bad_lines_do_not_stop_the_api() {
+    let front = front();
+    let mut raw = UnixStream::connect(&front.api).unwrap();
+    for line in [
+        "",
+        "{}",
+        "[]",
+        "null",
+        "{\"id\":1}",
+        "\u{fffd}",
+        "{\"id\":-1,\"op\":\"status\",\"args\":{}}",
+    ] {
+        raw.write_all(format!("{line}\n").as_bytes()).unwrap();
+    }
+    raw.write_all(b"{\"id\":7,\"op\":\"status\",\"args\":{}}\n").unwrap();
+    let mut answer = [0; 8];
+    raw.read_exact(&mut answer).unwrap();
+    assert!(Node::connect(&front.api).call("status", json!({})).is_ok());
+    // A line without an end is cut off, not collected for ever.
+    assert!(raw.write_all(&vec![b'x'; 3 << 20]).is_err());
+    assert!(Node::connect(&front.api).call("status", json!({})).is_ok());
+}
+
+/// A person sandbox whose Node the test plays itself.
+fn quiet_person(timeout_ms: u64) -> (Sandbox, SocketAddr, Node) {
+    let person = keeper(PERSON, FakeNsm::new(TEST_IMAGE), timeout_ms);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = person.keeper.clone();
+    keeper::spawn("person", move || server.serve_person(listener));
+    let node = Node::connect(&person.api);
+    (person, address, node)
+}
+
+#[test]
+fn the_persons_node_decides() {
+    let id = |assigned: &Value| assigned["session"]["sessionId"].clone();
+    type Say = fn(&mut Node, Value);
+    let refuse: Say = |node, id| {
+        let args = json!({ "sessionId": id, "reason": "bad-secret" });
+        node.call("refuse", args).unwrap();
+    };
+    let give_up: Say = |node, id| {
+        let args = json!({ "sessionId": id, "reason": "failed" });
+        node.call("refuse", args).unwrap();
+    };
+    let wrong_session: Say = |node, _| {
+        let args = json!({ "sessionId": "00".repeat(32) });
+        node.call("ready", args).unwrap();
+    };
+    let silence: Say = |_, _| {};
+    let cases = [
+        (refuse, Refusal::BadSecret),
+        (give_up, Refusal::Failed),
+        (wrong_session, Refusal::Failed),
+        (silence, Refusal::Failed),
+    ];
+    let front = front();
+    for (say, expected) in cases {
+        let (_person, address, mut node) = quiet_person(500);
+        std::thread::scope(|scope| {
+            let result = scope.spawn(|| assign(&front, address).err());
+            let assigned = node.call("assignment", json!({})).unwrap();
+            let secret: Value = serde_json::from_slice(SECRET).unwrap();
+            assert_eq!(assigned["secret"], secret);
+            say(&mut node, id(&assigned));
+            assert_eq!(result.join().unwrap(), Some(expected));
+            let event = node.next_event();
+            assert_eq!(event["event"], "session-end");
+            assert_eq!(event["sessionId"], id(&assigned));
+        });
+        // Once per life, all of it.
+        let again = refused(node.call("assignment", json!({})));
+        assert_eq!(again, "already-assigned");
+        let late = node.call("ready", json!({ "sessionId": "x" }));
+        assert_eq!(refused(late), "not-waiting");
+    }
+}
+
+#[test]
+fn both_sides_have_the_same_session_and_hear_of_its_end() {
+    let front = front();
+    let mut front_node = Node::connect(&front.api);
+    front_node.call("status", json!({})).unwrap();
+    let person = person();
+    let mut live = assign(&front, person.address).unwrap();
+    assert_eq!(live.ask("hello").unwrap(), "hello");
+    let id = json!({ "sessionId": live.session.id });
+    front_node.call("release", id.clone()).unwrap();
+    front_node.call("release", id).unwrap();
+    let event = front_node.next_event();
+    let expected =
+        json!({ "event": "session-end", "sessionId": live.session.id, "reason": "released" });
+    assert_eq!(event, expected);
+    assert!(matches!(person.next(), Seen::Secret(_)));
+    assert_eq!(person.next(), Seen::Ended("peer-closed".into()));
+}
+
+#[test]
+fn a_secret_up_to_a_megabyte_fits() {
+    let front = front();
+    let of_size = |size: usize| [b"\"", &vec![b'x'; size - 2][..], b"\""].concat();
+    let person = person();
+    let largest = of_size(1 << 20);
+    assert!(front.keeper.assign(person.address, &largest).is_ok());
+    let Seen::Secret(secret) = person.next() else {
+        panic!("no secret");
+    };
+    assert_eq!(secret.as_bytes(), largest);
+    let refused = front.keeper.assign(self::person().address, &of_size((1 << 20) + 1));
+    assert_eq!(refused.err(), Some(Refusal::Failed));
+}
+
+/// Ten megabytes both ways on both connections at once, several times over.
+#[test]
+fn ten_megabytes_through_the_channel_without_growth() {
+    const SIZE: usize = 10 << 20;
+    let (front, person) = (front(), person());
+    let mut live = assign(&front, person.address).unwrap();
+    let data: Vec<u8> = (0..SIZE).map(|at| (at * 31 + at / 251) as u8).collect();
+    let pass = || {
+        std::thread::scope(|scope| {
+            for stream in [&live.requests, &live.callbacks] {
+                let (data, mut writer, mut reader) = (&data, stream, stream);
+                scope.spawn(move || writer.write_all(data).unwrap());
+                scope.spawn(move || {
+                    let mut back = vec![0; SIZE];
+                    reader.read_exact(&mut back).unwrap();
+                    assert!(back == *data, "bytes changed on the way");
+                });
+            }
+        });
+    };
+    pass();
+    let before = resident_kb();
+    (0..2).for_each(|_| pass());
+    let grown = resident_kb().saturating_sub(before);
+    assert!(grown < 30 * 1024, "grew by {grown} kB");
+    assert_eq!(live.ask("after that").unwrap(), "after that");
+}
+
+/// Linux only; 0 elsewhere.
+fn resident_kb() -> u64 {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let line = status.lines().find(|line| line.starts_with("VmRSS"));
+    line.and_then(|line| line.split_whitespace().nth(1)?.parse().ok()).unwrap_or(0)
+}
