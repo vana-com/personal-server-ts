@@ -2,10 +2,10 @@ import { resolveGrantForRawScopeResource } from "./resources.js";
 import { alwaysLive } from "../test-utils/live-grants.js";
 import { describe, expect, it, vi } from "vitest";
 import { McpActivityRecorder } from "./activity.js";
+import { MCP_TOOLS } from "./memory-tools.js";
 import {
   connectionDataScopes,
   MAX_MCP_TOOL_TIMEOUT_MS,
-  MCP_TOOLS,
   resolveGrantForScope,
 } from "./tools.js";
 import {

@@ -128,6 +128,10 @@
       "types": "./dist/storage/blocks/index.d.ts",
       "import": "./dist/storage/blocks/index.js"
     },
+    "./storage/memory": {
+      "types": "./dist/storage/memory-data-storage.d.ts",
+      "import": "./dist/storage/memory-data-storage.js"
+    },
     "./storage/preview": {
       "types": "./dist/storage/preview.d.ts",
       "import": "./dist/storage/preview.js"

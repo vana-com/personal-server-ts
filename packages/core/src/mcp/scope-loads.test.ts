@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import { failedLoad, type ScopeLoad } from "../sync/scope-load.js";
 import { McpDataReadError, type McpDataReadClient } from "./read-client.js";
 import { McpScopeUnavailableError, withScopeLoads } from "./scope-loads.js";
-import { MCP_TOOLS, requestedDataScopes } from "./tools.js";
+import { MCP_TOOLS } from "./memory-tools.js";
+import { requestedDataScopes } from "./tools.js";
 import type { McpConnectionRecord } from "./types.js";
 
 const CHATS = "chatgpt.conversations";

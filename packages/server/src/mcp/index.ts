@@ -27,4 +27,5 @@ export {
   type PersonAccessDeps,
   type PersonConnection,
 } from "./person-access.js";
-export type { McpRequestAccess, McpRouteDeps } from "../routes/mcp.js";
+export type { McpRequestAccess } from "./execute.js";
+export type { McpRouteDeps } from "../routes/mcp.js";

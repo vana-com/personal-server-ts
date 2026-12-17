@@ -1,4 +1,5 @@
 import {
+  handleMcpProfileRequest,
   isMcpHandshake,
   requestedDataScopes,
   searchScopeLimit,
@@ -10,10 +11,11 @@ import {
   type ScopeLoad,
 } from "@opendatalabs/personal-server-ts-core/sync";
 import {
-  executeMcpConnectionRequest,
+  executeMcpRequest,
+  type McpExecutionDeps,
+  type McpHostParts,
   type McpRequestAccess,
-  type McpRouteDeps,
-} from "../routes/mcp.js";
+} from "./execute.js";
 
 /** Loads the old files of scopes, for an account without stream sync. */
 export type LoadScopes = (
@@ -21,15 +23,26 @@ export type LoadScopes = (
   options?: HydrateScopesOptions,
 ) => Promise<ScopeLoad[]>;
 
-export interface HostedMcpExecutorDeps extends McpRouteDeps {
+export interface HostedMcpExecutorDeps extends McpExecutionDeps {
   /**
    * The mode the reads go by. `loadScopes` may settle it: it is read again
    * after each load.
    */
-  accountStorageMode: NonNullable<McpRouteDeps["accountStorageMode"]>;
+  accountStorageMode: NonNullable<McpExecutionDeps["accountStorageMode"]>;
   /** Absent: an account that reads files has no data here. */
   loadScopes?: LoadScopes;
 }
+
+/**
+ * A server with no app around it: every request brings its own grant checks,
+ * nothing can be written, and the profile has to be named.
+ */
+const READS_ONLY: McpHostParts<McpExecutionDeps> = {
+  handle(request, { profile, ...options }) {
+    if (!profile) throw new Error("A hosted MCP server must name its profile");
+    return handleMcpProfileRequest(request, { ...options, profile });
+  },
+};
 
 /** Loads of files that name an account which reads streams. */
 export const nameStreamSync = (loads: readonly ScopeLoad[]): boolean =>
@@ -41,10 +54,12 @@ export const nameStreamSync = (loads: readonly ScopeLoad[]): boolean =>
 /**
  * Answers one MCP request on a server that holds nothing in advance: loads
  * what the request names, from streams or from old files, and then answers.
- * `access` replaces the key and the grant checks of the connection.
+ * `access` replaces the key and the grant checks of the connection; without
+ * `host`, a request must have one.
  */
-export function createHostedMcpExecutor(
-  deps: HostedMcpExecutorDeps,
+export function createHostedMcpExecutor<Deps extends HostedMcpExecutorDeps>(
+  deps: Deps,
+  host: McpHostParts<Deps> = READS_ONLY,
 ): (
   request: Request,
   connection: McpConnectionRecord,
@@ -95,7 +110,7 @@ export function createHostedMcpExecutor(
     const scopes = scopesFor(connection);
     try {
       const loads = await loadFor(scopes);
-      return await executeMcpConnectionRequest(
+      return await executeMcpRequest(
         request,
         connection,
         {
@@ -106,6 +121,7 @@ export function createHostedMcpExecutor(
               streamSyncRead: { ...streamSyncRead, onDemand: reads },
             }),
         },
+        host,
         loads,
         // Made again, or for fewer grants: the places of a limited search go
         // to the scopes granted now.

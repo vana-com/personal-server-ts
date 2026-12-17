@@ -8,7 +8,7 @@ import { HOSTED_SOURCE_NAMES } from "@opendatalabs/personal-server-ts-core/hoste
 import { createHostedStreamReader } from "@opendatalabs/personal-server-ts-core/hosted-stream-reader";
 import type { BoundedStorageAdapter } from "@opendatalabs/personal-server-ts-core/storage/adapters";
 import {
-  createStorageStreamSyncBlobs,
+  createStorageStreamSyncReader,
   createStreamSyncKeyPorts,
   type BoundedStreamSyncBlobReader,
   type StreamSyncRegistryReader,
@@ -112,7 +112,7 @@ export function createServerHostedStreamReads(options: {
   const blobs =
     "blobs" in options.storage
       ? options.storage.blobs
-      : createStorageStreamSyncBlobs(options.storage, {
+      : createStorageStreamSyncReader(options.storage, {
           retryBudgetMs: OBJECT_DEADLINE_MS,
           initialWindow: FIRST_REQUESTS,
         });

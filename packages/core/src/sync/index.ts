@@ -15,7 +15,6 @@ export {
   createSyncManager,
   type ChangeProbe,
   type ChangePush,
-  type HydrateScopesOptions,
   type SyncManager,
   type SyncManagerOptions,
 } from "./engine/sync-manager.js";
@@ -42,10 +41,17 @@ export {
   type DownloadResult,
 } from "./workers/download.js";
 export {
+  createRequestedRetryMemory,
+  createRequestedScopeLoads,
+  type HydrateScopesOptions,
+  type RequestedScopeLoads,
+} from "./workers/requested-scopes.js";
+export {
   failedLoad,
   isScopePattern,
   scopeLoadMessage,
   scopePatternCovers,
+  scopeSourceName,
   type FailedScopeLoad,
   type ScopeLoad,
   type ScopeLoadFailure,
