@@ -24,6 +24,7 @@ const otherBuilder = await signedBuilder(otherApp);
 const MUSIC = "spotify.profile";
 const CHAT = "chatgpt.conversations";
 const MORE = "chatgpt.memories";
+const EXPIRED = BigInt(Date.parse("2026-01-01T00:00:00.000Z") / 1000);
 
 async function setup() {
   const music = await signedGrant(1, owner, builder, [MUSIC]);
@@ -182,7 +183,7 @@ describe("a grant that does not stand", () => {
     }),
     "given to another app": async () =>
       signedGrant(1, owner, otherBuilder, [MUSIC]),
-    expired: async () => ({ expiresAt: "2026-01-01T00:00:00.000Z" }),
+    expired: async () => signedGrant(1, owner, builder, [MUSIC], EXPIRED),
     revoked: async () => ({ revokedAt: "2026-01-01T00:00:00.000Z" }),
     missing: async () => null,
   };
@@ -219,6 +220,24 @@ describe("a grant that does not stand", () => {
       await reads(opened, chat.id, CHAT);
     },
   );
+
+  it("lets a signed grant stand until its end, and no longer", async () => {
+    const { open, person, music, change } = await setup();
+    const end = Math.floor(Date.now() / 1000) + 3600;
+    change(music, await signedGrant(1, owner, builder, [MUSIC], BigInt(end)));
+    const opened = await open(person);
+    await reads(opened, music.id, MUSIC);
+    // Nothing but the clock changes: the signature is as good as before.
+    const now = vi.spyOn(Date, "now").mockReturnValue(end * 1000);
+    try {
+      await expect(open(person)).rejects.toThrow("MCP grant expired");
+      await expect(reads(opened, music.id, MUSIC)).rejects.toMatchObject({
+        errorCode: "GRANT_EXPIRED",
+      });
+    } finally {
+      now.mockRestore();
+    }
+  });
 
   it("refuses another app's connection, and an app that is not registered", async () => {
     const { open, person, gateway } = await setup();
