@@ -874,16 +874,18 @@ export function createMcpDataReadClient(
       request.headers.get("x-real-ip") ??
       "unknown";
     const userAgent = request.headers.get("user-agent") ?? "unknown";
-    const written = options.dataApiDeps.accessLogWriter.write({
-      logId,
-      grantId: params.authResult?.grantId ?? params.grantId,
-      builder: params.authResult?.builder ?? options.granteeAccount.address,
-      action: "read",
-      scope: params.scope,
-      timestamp,
-      ipAddress,
-      userAgent,
-    });
+    const write = async () =>
+      options.dataApiDeps.accessLogWriter.write({
+        logId,
+        grantId: params.authResult?.grantId ?? params.grantId,
+        builder: params.authResult?.builder ?? options.granteeAccount.address,
+        action: "read",
+        scope: params.scope,
+        timestamp,
+        ipAddress,
+        userAgent,
+      });
+    const written = write();
     options.fileSearch?.logging(written);
     await written;
     return { logId, timestamp, ipAddress, userAgent };
@@ -1242,6 +1244,9 @@ export function createMcpDataReadClient(
             ...(blockIds?.length ? { blockIds } : {}),
           },
         );
+        // A search that ran out of time goes on without this page. Then it is
+        // neither logged nor reported: the answer may have left already.
+        if (search) given?.throwIfAborted();
         if (search && result.nextCursor)
           continuation = {
             scope,
@@ -1253,6 +1258,22 @@ export function createMcpDataReadClient(
           };
         const { logId, timestamp, ipAddress, userAgent } =
           await writeReadAccessLog(request, { scope, grantId, authResult });
+        const answer = isOwnerView(authResult)
+          ? { status: 200, ...result }
+          : {
+              status: 200,
+              ...result,
+              blocks: redactBlockPayloadsForGrantee(
+                result.blocks,
+                await resolveBlockRedactionContext(
+                  storage,
+                  scope,
+                  selectedEntry.collectedAt,
+                  result.blocks,
+                ),
+              ),
+            };
+        if (search) given?.throwIfAborted();
         // A block-addressed read serves a hand-picked subset, so it never
         // completes the scope the way an uncursored full read does; reporting
         // fulfillment for it would settle the read on partial data.
@@ -1277,21 +1298,7 @@ export function createMcpDataReadClient(
             userAgent,
           });
         }
-        return isOwnerView(authResult)
-          ? { status: 200, ...result }
-          : {
-              status: 200,
-              ...result,
-              blocks: redactBlockPayloadsForGrantee(
-                result.blocks,
-                await resolveBlockRedactionContext(
-                  storage,
-                  scope,
-                  selectedEntry.collectedAt,
-                  result.blocks,
-                ),
-              ),
-            };
+        return answer;
       } catch (err) {
         if (err instanceof ProtocolError) {
           throw new McpDataReadError(err.code, err.toJSON());

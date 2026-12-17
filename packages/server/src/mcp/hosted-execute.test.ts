@@ -3,6 +3,7 @@
  * grant checks, stream reads, a storage that refuses what it cannot sign, and
  * the executor over them.
  */
+import { setTimeout as sleep } from "node:timers/promises";
 import { pino } from "pino";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { privateKeyToAccount } from "viem/accounts";
@@ -239,15 +240,18 @@ describe("an executor over old files", () => {
     const PLAYS = "plays.history";
     const collectedAt = "2026-01-01T00:00:00Z";
 
-    /** Searches two files of two pages each; the match is in every last page. */
+    /** Searches two files; the match is in the last page of each. */
     async function search(
       {
+        pagesEach = 2,
         onPage = () => {},
         write = async () => {},
         refreshAccountMode = async () => {},
         signal,
       }: {
-        onPage?: (page: number, grants: Grants, gateway: Gateway) => void;
+        /** Only a file read in one page is reported as served. */
+        pagesEach?: 1 | 2;
+        onPage?: (page: number, grants: Grants, gateway: Gateway) => unknown;
         write?: (entry: number, grants: Grants) => Promise<void>;
         refreshAccountMode?: () => Promise<void>;
         signal?: AbortSignal;
@@ -278,7 +282,8 @@ describe("an executor over old files", () => {
               _collectedAt: string,
               { cursor }: { cursor?: string },
             ) => {
-              onPage((pages += 1), grants, gateway);
+              await onPage((pages += 1), grants, gateway);
+              const isLast = pagesEach === 1 || cursor !== undefined;
               return {
                 scope,
                 collectedAt,
@@ -289,11 +294,11 @@ describe("an executor over old files", () => {
                     id: "one",
                     path: "$.text",
                     mediaType: "text/plain",
-                    value: cursor ? "garden private-match" : "ordinary words",
+                    value: isLast ? "garden private-match" : "ordinary words",
                     sizeBytes: 24,
                   },
                 ],
-                nextCursor: cursor
+                nextCursor: isLast
                   ? undefined
                   : encodeDataBlockCursor({
                       scope,
@@ -306,7 +311,8 @@ describe("an executor over old files", () => {
         },
         signal,
       );
-      return { answer, report, pages, entries };
+      const found = { answer, report, pages, entries };
+      return { ...found, entriesNow: () => entries };
     }
     const expectWithheld = ({ answer, report }: Found) => {
       expect(answer).toMatch(/access_not_confirmed|temporarily_unavailable/);
@@ -322,6 +328,32 @@ describe("an executor over old files", () => {
       const found = await search({});
       expect(found.answer).toContain("private-match");
       expect(found).toMatchObject({ pages: 4, entries: 4 });
+      const whole = await search({ pagesEach: 1 });
+      expect(whole).toMatchObject({ pages: 2, entries: 2 });
+      expect(whole.report).toHaveBeenCalledTimes(2);
+    });
+
+    it("does not log a page that came too late for the answer", async () => {
+      const found = await search(
+        { onPage: (page) => page === 4 && sleep(1_250) },
+        1_000,
+      );
+      expect(found.answer).toContain("private-match");
+      expect(found.entries).toBe(3);
+      await sleep(500);
+      expect(found.entriesNow()).toBe(3);
+    });
+
+    it("reports only the files that are in the answer", async () => {
+      const found = await search(
+        { pagesEach: 1, write: (entry) => sleep(entry === 1 ? 620 : 275) },
+        1_000,
+      );
+      expect(found.answer).toContain("scope_search_timeout");
+      expect(found.report).toHaveBeenCalledTimes(1);
+      expect(found.report).toHaveBeenCalledWith(
+        expect.objectContaining({ scope: PLAYS }),
+      );
     });
 
     it.each<[string, (grants: Grants, gateway: Gateway) => void]>([
@@ -348,7 +380,7 @@ describe("an executor over old files", () => {
         {
           async write(entry, grants) {
             if (entry < 4) return;
-            await new Promise((resolve) => setTimeout(resolve, 1_300));
+            await sleep(1_300);
             delete grants[0]!.signature;
           },
         },
@@ -358,19 +390,30 @@ describe("an executor over old files", () => {
       expectWithheld(found);
     });
 
-    it("withholds all of it when one log entry is not written", async () => {
-      const found = await search({
-        write: async (entry) => {
-          if (entry === 4) throw new Error("disk full");
+    it.each<[string, () => Promise<void>]>([
+      ["fails", () => Promise.reject(new Error("disk full"))],
+      [
+        "throws",
+        () => {
+          throw new Error("disk full");
         },
-      });
-      expect(found.entries).toBe(4);
-      expectWithheld(found);
-    });
+      ],
+    ])(
+      "withholds all of it when writing one log entry %s",
+      async (_how, fail) => {
+        const found = await search({
+          pagesEach: 1,
+          write: (entry) => (entry === 2 ? fail() : Promise.resolve()),
+        });
+        expect(found.entries).toBe(2);
+        expectWithheld(found);
+      },
+    );
 
     it("reports nothing for a search that nobody waits for", async () => {
       const caller = new AbortController();
       const found = await search({
+        pagesEach: 1,
         onPage: (page) => page === 2 && caller.abort(),
         signal: caller.signal,
       });
