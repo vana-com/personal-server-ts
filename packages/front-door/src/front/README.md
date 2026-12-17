@@ -83,6 +83,13 @@ Cancellation of an already streaming response is local to the revoking host.
 Positions are loaded by identity and epoch at handoff. An already running
 sandbox learns another host's advances on its next handoff.
 
+Shared positions use 64 encrypted lists per identity and epoch. A keyed hash
+of the connector and namespace selects the list. Each list retains up to 8 KiB
+of serialized positions, leaving at least half of the keeper's 1 MiB limit
+for other handoff fields. When a list fills, its least recently advanced
+sources lose rollback protection on the next handoff. The list revision
+makes replacement and eviction atomic across hosts.
+
 In shared mode the first verified call records trial start. Each owner has
 200 calls per UTC day. A retry uses the same charge. Refunds after a server
 failure are best effort because a timed-out counter update may have committed.
