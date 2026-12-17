@@ -6,8 +6,8 @@
 import type { RefusalReason } from "./keeper.js";
 
 export interface HostControl {
-  /** Start one person sandbox. Resolves when its port 7000 accepts. */
-  start(): Promise<Slot>; // POST /v1/sandboxes
+  /** Aborting closes the launch request. Definite refusals carry a host error code. */
+  start(signal?: AbortSignal): Promise<Slot>; // POST /v1/sandboxes
   /** Kill and wait until it is gone. Safe to repeat. */
   stop(slotId: string): Promise<void>; // DELETE /v1/sandboxes/:slotId
   list(): Promise<{ capacity: number; slots: Slot[] }>; // GET /v1/sandboxes

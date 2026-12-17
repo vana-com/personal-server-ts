@@ -155,10 +155,13 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
     reported: [],
     drainAcknowledgements: [],
     async drained() {
-      host.drainAcknowledgements.push(sandboxes.size);
+      if (sandboxes.size) throw new Error("still running");
+      host.drainAcknowledgements.push(0);
     },
-    async start() {
-      if (sandboxes.size >= capacity) throw new Error("no free place");
+    async start(signal) {
+      signal?.throwIfAborted();
+      if (sandboxes.size >= capacity)
+        throw Object.assign(new Error("no free place"), { code: "full" });
       const slot: Slot = {
         slotId: randomUUID(),
         address: `10.9.${(launches++ % capacity) + 1}.2`,
@@ -173,8 +176,18 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
         end: async () => undefined,
       };
       sandboxes.set(slot.slotId, sandbox);
-      if (host.startDelayMs > 0) await sleep(host.startDelayMs);
-      if (!sandboxes.has(slot.slotId)) throw new Error("sandbox is gone");
+      if (host.startDelayMs > 0) {
+        try {
+          await sleep(host.startDelayMs, undefined, { signal });
+        } catch (error) {
+          await remove(slot.slotId);
+          throw error;
+        }
+      }
+      if (!sandboxes.has(slot.slotId))
+        throw Object.assign(new Error("sandbox is gone"), {
+          code: "launch-failed",
+        });
       slot.state = "ready";
       void run(sandbox);
       emit({ type: "ready", slotId: slot.slotId });
