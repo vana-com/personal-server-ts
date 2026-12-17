@@ -152,33 +152,39 @@ it("caps encoded activity at 8 KiB and reports the UTF-8 response length", async
   }
 });
 
-it("bounds queued answers at 32 MiB and releases capacity on reset", async () => {
-  const size = 8 * 1024 * 1024;
-  const result = "x".repeat(size - 2); // Include the JSON quotes.
-  const p = await peer(() => ({ body: result, activity }), 0);
-  const start = () => {
-    const request = p.send();
-    request.stream.end(body);
-    return request;
-  };
-  try {
-    const stalled = Array.from({ length: 4 }, start);
-    for (const { headers } of stalled) {
-      expect(await headers).toMatchObject({
-        ":status": 200,
-        "content-length": String(size),
+it.each([
+  ["cancel", http2.constants.NGHTTP2_CANCEL],
+  ["internal error", http2.constants.NGHTTP2_INTERNAL_ERROR],
+] as const)(
+  "bounds queued answers at 32 MiB and releases capacity on %s",
+  async (_, code) => {
+    const size = 8 * 1024 * 1024;
+    const result = "x".repeat(size - 2); // Include the JSON quotes.
+    const p = await peer(() => ({ body: result, activity }), 0);
+    const start = () => {
+      const request = p.send();
+      request.stream.end(body);
+      return request;
+    };
+    try {
+      const stalled = Array.from({ length: 4 }, start);
+      for (const { headers } of stalled) {
+        expect(await headers).toMatchObject({
+          ":status": 200,
+          "content-length": String(size),
+        });
+      }
+      expect(await start().headers).toMatchObject({
+        ":status": 503,
+        "content-length": "0",
+        "retry-after": "1",
       });
+      const first = stalled[0]!;
+      first.stream.close(code);
+      await vi.waitFor(() => expect(p.requests.has(first.id)).toBe(false));
+      expect((await start().headers)[":status"]).toBe(200);
+    } finally {
+      p.close();
     }
-    expect(await start().headers).toMatchObject({
-      ":status": 503,
-      "content-length": "0",
-      "retry-after": "1",
-    });
-    const first = stalled[0]!;
-    first.stream.close(http2.constants.NGHTTP2_CANCEL);
-    await vi.waitFor(() => expect(p.requests.has(first.id)).toBe(false));
-    expect((await start().headers)[":status"]).toBe(200);
-  } finally {
-    p.close();
-  }
-});
+  },
+);
