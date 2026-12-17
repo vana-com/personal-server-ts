@@ -841,3 +841,19 @@ it.each([
   expect(await s.exited()).toBe(0);
   expect(s.operations).toEqual(["assignment", "refuse"]);
 });
+
+it("rejects a JSON-RPC batch before either tool reads", async () => {
+  const s = await sandbox();
+  await s.account.collect("chatgpt", {
+    conversations: [{ id: "1", title: DATA }],
+  });
+  const { call } = await s.assign();
+  const read = tool("read_scope", { scope: CHAT });
+  const reply = await call(0, [read, { ...read, id: 2 }]).answer;
+  expect(JSON.parse(reply.body)).toMatchObject({
+    jsonrpc: "2.0",
+    id: null,
+    error: { code: -32600, message: expect.stringMatching(/batch/i) },
+  });
+  expect(s.callbacks).toEqual([]);
+});

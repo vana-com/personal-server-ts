@@ -354,6 +354,17 @@ export function createPersonServer(options: {
     { message, connection }: PersonMcpRequest,
     live: LiveRequest,
   ): Promise<unknown> {
+    // A batch would hold one checked answer while another call still runs.
+    if (Array.isArray(message))
+      return {
+        jsonrpc: "2.0",
+        id: null,
+        error: {
+          code: -32600,
+          message:
+            "JSON-RPC batches are not supported. Send one request at a time.",
+        },
+      };
     let opened: Awaited<ReturnType<typeof open>>;
     try {
       opened = await open(connection);
