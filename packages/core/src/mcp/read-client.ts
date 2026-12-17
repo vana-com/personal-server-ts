@@ -430,6 +430,15 @@ export interface McpDataReadClient {
     tool?: string;
     /** Aborted when the caller gave up, so the read does not hold others up. */
     signal?: AbortSignal;
+    /**
+     * Passes the page, and each one after it while the answer is true, so that
+     * a scope that is built for every read is built once. It runs before the
+     * read is settled: drop what it made if the read rejects. The result is the
+     * first page. A client that does not know this passes nothing.
+     */
+    onPage?: (
+      page: Pick<McpDataReadBlocksResult, "blocks" | "nextCursor">,
+    ) => boolean;
   }): Promise<McpDataReadBlocksResult>;
 
   /**
@@ -616,27 +625,11 @@ interface WholeScopeRead {
   collectedAt: string;
   /** The body as `/v1/data/:scope` served it, already grantee-redacted. */
   body: unknown;
-  sizeBytes: number;
   fromStreamView: boolean;
   /** The view says that the collection behind it did not finish. */
   incomplete: boolean;
   /** The handler's served-read facts, present when the read was attributed to a grant. */
   served?: PersonalServerServedRead;
-}
-
-/** UTF-8 byte length without a second copy of the text. */
-function countUtf8Bytes(text: string): number {
-  let bytes = 0;
-  for (let i = 0; i < text.length; i += 1) {
-    const code = text.charCodeAt(i);
-    if (code < 0x80) bytes += 1;
-    else if (code < 0x800) bytes += 2;
-    else if (code >= 0xd800 && code <= 0xdbff) {
-      bytes += 4;
-      i += 1;
-    } else bytes += 3;
-  }
-  return bytes;
 }
 
 export function createMcpDataReadClient(
@@ -717,6 +710,9 @@ export function createMcpDataReadClient(
     signal?: AbortSignal;
   }): Promise<WholeScopeRead> {
     let served: PersonalServerServedRead | undefined;
+    const { validateBody } = params.read;
+    /** The body the handler parsed and had checked: the one it then serves. */
+    let checked: { readonly body: unknown } | undefined;
     const response = await signedScopeRequest({
       scope: params.scope,
       grantId: params.grantId,
@@ -724,6 +720,12 @@ export function createMcpDataReadClient(
       signal: params.signal,
       inProcess: {
         ...params.read,
+        ...(validateBody && {
+          validateBody: async (body, view) => {
+            await validateBody(body, view);
+            checked = { body };
+          },
+        }),
         onServed: (read) => {
           served = read;
         },
@@ -737,17 +739,20 @@ export function createMcpDataReadClient(
     }
     const fromStreamView =
       response.headers.get(STREAM_SYNC_SOURCE_HEADER) === STREAM_SYNC_SOURCE;
-    const text = await response.text();
-    const sizeBytes = countUtf8Bytes(text);
     let body: unknown;
-    try {
-      body = JSON.parse(text);
-    } catch {
-      throw new McpDataReadError(422, {
-        error: "NOT_BLOCK_READABLE",
-        message: `Scope "${params.scope}" has no JSON body to read as blocks.`,
-        scope: params.scope,
-      });
+    if (checked) {
+      ({ body } = checked);
+      await response.body?.cancel();
+    } else {
+      try {
+        body = JSON.parse(await response.text());
+      } catch {
+        throw new McpDataReadError(422, {
+          error: "NOT_BLOCK_READABLE",
+          message: `Scope "${params.scope}" has no JSON body to read as blocks.`,
+          scope: params.scope,
+        });
+      }
     }
     if (!isPlainObject(body) || typeof body.collectedAt !== "string") {
       throw new McpDataReadError(502, {
@@ -760,7 +765,6 @@ export function createMcpDataReadClient(
       scope: params.scope,
       collectedAt: body.collectedAt,
       body,
-      sizeBytes,
       fromStreamView,
       incomplete: response.headers.get("X-Stream-Sync-Complete") === "false",
       served,
@@ -1028,6 +1032,7 @@ export function createMcpDataReadClient(
       blockIds,
       tool,
       signal: given,
+      onPage,
     }) {
       if (options.dataApiDeps.streamSyncRead) {
         // The handler answers the read (decision, grant, charge, access log);
@@ -1056,14 +1061,17 @@ export function createMcpDataReadClient(
                     collectedAt: readCollectedAt(scope, body),
                     content: body,
                   });
+                  const paging = {
+                    maxBytes: maxBytes ?? 16_384,
+                    cursorView: served.fromStreamView
+                      ? STREAM_VIEW_CURSOR_VIEW
+                      : undefined,
+                  };
                   try {
                     checkedPage = await readBuiltScopeBlocks(built, {
+                      ...paging,
                       cursor,
-                      maxBytes: maxBytes ?? 16_384,
                       ...(blockIds?.length ? { blockIds } : {}),
-                      cursorView: served.fromStreamView
-                        ? STREAM_VIEW_CURSOR_VIEW
-                        : undefined,
                     });
                   } catch (err) {
                     if (
@@ -1079,6 +1087,18 @@ export function createMcpDataReadClient(
                       );
                     }
                     throw err;
+                  }
+                  for (
+                    let page = checkedPage;
+                    onPage?.(page) && page.nextCursor;
+                  ) {
+                    // Lets others run, and the caller's timer too.
+                    await new Promise((resolve) => setTimeout(resolve, 0));
+                    given?.throwIfAborted();
+                    page = await readBuiltScopeBlocks(built, {
+                      ...paging,
+                      cursor: page.nextCursor,
+                    });
                   }
                 },
               },
