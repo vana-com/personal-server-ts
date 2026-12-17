@@ -501,3 +501,19 @@ it("takes a place as used until the host has stopped the sandbox", async () => {
   stopped();
   await done;
 });
+
+it("cancels event reconnect and periodic comparison at drain", async () => {
+  let subscriptions = 0;
+  const { pool, clock } = await setUp({
+    host: {
+      events: async function* () {
+        subscriptions++;
+        return;
+      },
+    },
+  });
+  await pool.drain(1000);
+  await clock.advance(30000);
+  expect(subscriptions).toBe(1);
+  expect(clock.pending()).toBe(0);
+});

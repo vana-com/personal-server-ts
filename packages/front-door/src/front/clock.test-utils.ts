@@ -1,6 +1,7 @@
 import type { Clock } from "./clock.js";
 
 export interface FakeClock extends Clock {
+  pending(): number;
   /** Moves the time, runs what is due in order, and lets promises settle. */
   advance(ms: number): Promise<void>;
 }
@@ -16,6 +17,7 @@ export function createFakeClock(): FakeClock {
   const timers = new Set<{ at: number; task: () => void }>();
   return {
     now: () => now,
+    pending: () => timers.size,
     after(ms, task) {
       const timer = { at: now + ms, task };
       timers.add(timer);

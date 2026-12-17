@@ -147,6 +147,8 @@ export function createPool<P extends Person, Secret, L extends Link>(
   let open = 0;
   let failedStarts = 0;
   let mayStartAt = 0;
+  let cancelCompare: (() => void) | undefined;
+  let cancelFollow: (() => void) | undefined;
   let cancelLook: (() => void) | undefined;
   let draining = false;
   let deadlineReached = false;
@@ -449,9 +451,13 @@ export function createPool<P extends Person, Secret, L extends Link>(
     if (closing.signal.aborted) return;
     compareWithHost()
       .catch(() => report("host-unreachable"))
-      .finally(() =>
-        clock.after(capacity > 0 ? LIST_EVERY_MS : RECONNECT_MS, keepComparing),
-      );
+      .finally(() => {
+        if (!draining)
+          cancelCompare = clock.after(
+            capacity > 0 ? LIST_EVERY_MS : RECONNECT_MS,
+            keepComparing,
+          );
+      });
   }
 
   async function follow(onDrain: (deadlineMs: number) => void) {
@@ -464,7 +470,8 @@ export function createPool<P extends Person, Secret, L extends Link>(
       // Below: whatever ended the stream, open it again.
     }
     if (closing.signal.aborted) return;
-    clock.after(RECONNECT_MS, () => {
+    cancelFollow = clock.after(RECONNECT_MS, () => {
+      if (draining) return;
       compareWithHost().catch(() => report("host-unreachable"));
       void follow(onDrain);
     });
@@ -531,6 +538,8 @@ export function createPool<P extends Person, Secret, L extends Link>(
         draining = true;
         report("draining", { count: open });
         closing.abort();
+        cancelCompare?.();
+        cancelFollow?.();
         for (const slot of waiting.splice(0)) stop(slot.slotId);
         for (const place of [...people.values()])
           if (!place.slot) end(place, new PoolBusy("Leaving"));
