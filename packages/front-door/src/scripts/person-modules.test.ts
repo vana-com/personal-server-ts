@@ -14,6 +14,13 @@ it("ships no remote mutation implementation, even from a shared SDK module", () 
   ).toBeNull();
 });
 
+it("recognizes the same read modules with Windows path separators", () => {
+  assertOnlyReads({
+    modules: ["C:\\repo\\packages\\core\\dist\\mcp\\read-client.js"],
+    imports: [],
+  });
+});
+
 it("requires review of new dependencies, including innocently named ones", () => {
   expect(() =>
     assertOnlyReads({

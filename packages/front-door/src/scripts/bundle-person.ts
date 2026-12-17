@@ -9,7 +9,11 @@ import { builtinModules } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build, type Plugin } from "esbuild";
-import { assertOnlyReads, RUNTIME_PACKAGES } from "./person-modules.js";
+import {
+  assertOnlyReads,
+  moduleName,
+  RUNTIME_PACKAGES,
+} from "./person-modules.js";
 
 const PACKAGE = fileURLToPath(new URL("../../", import.meta.url));
 const ROOT = join(PACKAGE, "../..");
@@ -36,7 +40,7 @@ const onlyWhatIsUsed: Plugin = {
         pluginData: onlyWhatIsUsed,
       });
       if (errors.length > 0) return undefined;
-      return /\/packages\/(core|server|stream-sync)\/dist\//.test(path)
+      return /^(core|server|stream-sync)\//.test(moduleName(path))
         ? { path, sideEffects: false }
         : undefined;
     });

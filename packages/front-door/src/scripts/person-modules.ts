@@ -232,7 +232,9 @@ const OURS =
 const THEIRS = /^(?:.*\/)?node_modules\/((?:@[^/]+\/)?[^/]+)\//;
 
 /** A module by the name this file uses: `core/mcp/server.js`, `viem`. */
-export function moduleName(path: string): string {
+export function moduleName(input: string): string {
+  // esbuild resolves native file paths but reports slash-separated inputs.
+  const path = input.replaceAll("\\", "/");
   const dependency = THEIRS.exec(path);
   if (dependency) return dependency[1]!;
   const ours = OURS.exec(path);
