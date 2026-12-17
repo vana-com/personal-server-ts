@@ -7,16 +7,14 @@ on:
   pull_request:
     branches: [main]
     paths:
-      - packages/front-door/image/**
-      - packages/front-door/src/host/**
-      - packages/front-door/src/contracts/**
+      - packages/front-door/**
+      - package-lock.json
       - .github/workflows/front-door-image.yml
   push:
     branches: [main]
     paths:
-      - packages/front-door/image/**
-      - packages/front-door/src/host/**
-      - packages/front-door/src/contracts/**
+      - packages/front-door/**
+      - package-lock.json
       - .github/workflows/front-door-image.yml
 
 permissions:

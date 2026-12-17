@@ -5,8 +5,8 @@
 fn main() {
     if let Err(why) = linux::run() {
         keeper::keeper::log("stopped", &why.name());
+        std::process::exit(1);
     }
-    std::process::exit(1);
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -74,7 +74,15 @@ mod linux {
 
         let node = boot::start_node(&settings, line.role, &api.to_string_lossy(), control)?;
         tell(host)?;
-        boot::wait_for(node);
+        boot::wait_for(node)?;
+        #[cfg(feature = "fake-nsm")]
+        return Ok(());
+        #[cfg(not(feature = "fake-nsm"))]
+        // SAFETY: process 1 powers off only its own guest after Node exits cleanly.
+        unsafe {
+            libc::reboot(libc::RB_POWER_OFF);
+        }
+        #[cfg(not(feature = "fake-nsm"))]
         Err(Refusal::Failed)
     }
 }

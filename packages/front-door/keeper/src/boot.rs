@@ -69,6 +69,8 @@ pub fn boot(clock: &attest::Clock) -> Result<(Settings, BootLine, File), Refusal
     // A driver may be built in. If one is really missing, a step below fails.
     let _ = run("/usr/sbin/modprobe", &format!("-a {MODULES}"));
     hide_memory()?;
+    // The HTTPS listener runs as the Node user.
+    std::fs::write("/proc/sys/net/ipv4/ip_unprivileged_port_start", "443")?;
     keep_nsm_to_root()?;
     // The kernel's generator makes every key here. Mix in randomness that the
     // host has no hand in.
@@ -190,13 +192,17 @@ pub fn start_node(
 }
 
 /// Cleans up after every child, as process 1 must, until Node itself ends.
-pub fn wait_for(node: Child) {
+pub fn wait_for(node: Child) -> Result<(), Refusal> {
     loop {
-        // SAFETY: a null status pointer is allowed.
-        let pid = unsafe { libc::waitpid(-1, std::ptr::null_mut(), 0) };
+        let mut status = 0;
+        // SAFETY: status is writable until waitpid returns.
+        let pid = unsafe { libc::waitpid(-1, &mut status, 0) };
         if pid == node.id() as i32 || pid < 0 {
+            if pid > 0 && status == 0 {
+                return Ok(());
+            }
             log("node-ended", "failed");
-            return;
+            return Err(Refusal::Failed);
         }
     }
 }

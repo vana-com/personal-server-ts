@@ -6,8 +6,8 @@ import sys
 
 keeper, app, config, *tree = sys.argv[1:]
 for source in (keeper, app, config):
-    if "stand-ins" in Path(source).resolve().parts:
-        sys.exit("release refuses stand-ins")
+    if {"stand-ins", "test"}.intersection(Path(source).resolve().parts):
+        sys.exit("release refuses test inputs")
 settings = json.loads(Path(config).read_text())
 for field, size in (("appId", 40), ("seedCommitment", 64)):
     value = settings.get(field, "")
@@ -17,6 +17,8 @@ if tree:
     root, approved = map(Path, tree)
     files = set()
     for path in root.rglob("*"):
+        if path.name == "experimental-only":
+            sys.exit("release refuses test settings")
         if path.name == "bash" or (path.is_symlink() and path.readlink().name == "bash"):
             sys.exit("release refuses Bash")
         files.add(str(path.relative_to(root)))

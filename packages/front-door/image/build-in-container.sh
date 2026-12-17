@@ -13,10 +13,11 @@ export LC_ALL=C TZ=UTC HOME=/root
 umask 022
 . /src/image/inputs.env
 case "$MODE" in
-  experimental) image=experimental-not-deployable.eif ;;
+  experimental) image=experimental-not-deployable.eif; inputs=image/test ;;
+  maker) image=seed-maker.eif ;;
   release)
     python3 /src/image/release.py "$KEEPER" "$APP" "/src/image/$KEEPER_SETTINGS"
-    image=front-door.eif ;;
+    image=front-door.eif; inputs=image/release ;;
   *) exit 2 ;;
 esac
 W=/work R=/work/root
@@ -76,8 +77,13 @@ build_keeper() {
   step "keeper from $KEEPER"
   cp -r "/src/image/$KEEPER" keeper
   rm -rf keeper/target
-  (cd keeper && cargo build -q --release --locked)
-  install -m755 keeper/target/release/keeper /usr/bin/keeper
+  if [ "$MODE" = maker ]; then
+    (cd keeper && cargo build -q --release --locked --features seed-maker --bin seed-maker)
+    install -m755 keeper/target/release/seed-maker /init
+  else
+    (cd keeper && cargo build -q --release --locked --bin keeper)
+    install -m755 keeper/target/release/keeper /init
+  fi
 }
 
 fetch_node() {
@@ -85,7 +91,7 @@ fetch_node() {
   node=node-v$NODE_VERSION-linux-x64
   curl -sSfLO "https://nodejs.org/dist/v$NODE_VERSION/$node.tar.xz"
   echo "$NODE_SHA256  $node.tar.xz" | sha256sum --check --quiet
-  tar -xJf $node.tar.xz $node/bin/node
+  tar -xJf $node.tar.xz
   # The image lives in the guest's memory, so symbols cost every person space.
   strip -o /usr/bin/node $node/bin/node
 }
@@ -122,12 +128,17 @@ pack() {
 step "files"
 mkdir -p $R/{app,dev,etc,proc,run,sys,tmp,usr/{bin,sbin,lib,lib64}}
 for dir in bin sbin lib lib64; do ln -s usr/$dir $R/$dir; done
-program /usr/bin/{bash,keeper,mount,node} /usr/sbin/{ip,modprobe}
-install -m755 /src/image/init $R/init
-# Amazon's own is a script for a program that is not in the image.
-printf '#!/usr/bin/bash\nexit 1\n' >$R/usr/bin/false
-chmod 755 $R/usr/bin/false
-cp -r "/src/image/$APP/." $R/app/
+program /init /usr/sbin/{ip,modprobe}
+if [ "$MODE" = maker ]; then
+  cp /src/image/maker/{seed-key-arn,amazon-roots.pem,keeper.json} "$R/etc/"
+else
+  program /usr/bin/node
+  bash /src/image/build-app.sh "$R" "$inputs" "$W/node-v$NODE_VERSION-linux-x64"
+  if [ "$MODE" = experimental ]; then
+    cp /src/image/test/{chain,root}.pem /out/
+    touch "$R/etc/experimental-only"
+  fi
+fi
 modules=$(for module in virtio_pci virtio_net vmw_vsock_virtio_transport nsm; do
   modprobe --dirname $W/kernel --set-version "$KERNEL" --show-depends $module
 done | awk '$1 == "insmod" { print $2 }' | sort -u)
@@ -136,10 +147,6 @@ for list in order builtin builtin.modinfo; do
   install -m644 "kernel/lib/modules/$KERNEL/modules.$list" "$R/usr/lib/modules/$KERNEL/"
 done
 depmod -b $R "$KERNEL"
-# The launcher listens on this port; see KEEPER_SETTINGS in inputs.env.
-HOST_PORT=$(sed -n 's/^export const CONTROL_PORT = \([0-9]*\);$/\1/p' /src/src/host/network.ts)
-[ -n "$HOST_PORT" ] || { echo "no CONTROL_PORT in network.ts" >&2; exit 1; }
-jq --argjson port "$HOST_PORT" '.hostPort = $port' "/src/image/$KEEPER_SETTINGS" >$R/etc/keeper.json
 echo 'nameserver 169.254.169.253' >$R/etc/resolv.conf
 echo '127.0.0.1 localhost' >$R/etc/hosts
 printf '%s\n' root:x:0:0::/:/bin/false node:x:1000:1000::/app:/bin/false >$R/etc/passwd
@@ -147,7 +154,7 @@ printf '%s\n' root:x:0: node:x:1000: >$R/etc/group
 chmod -R u=rwX,go=rX $R
 
 if [ "$MODE" = release ]; then
-  # No release file list is approved yet. The current init requires Bash.
+  # No release file list is approved yet.
   python3 /src/image/release.py "$KEEPER" "$APP" "$R/etc/keeper.json" "$R" /src/image/release.files
 fi
 step "image"
