@@ -1539,3 +1539,59 @@ it("refunds a sandbox death mid-stream once and records only the failure", async
     .toMatchObject([{ outcome: "failed", count: null }]);
   expect(charges()).toEqual([1, -1]);
 });
+
+it("counts invalid JSON-RPC batches against the daily quota", async () => {
+  const { client, charges, activity } = await meteredClient();
+  answer = (call) => {
+    call.response.setHeader(
+      ACTIVITY_HEADER,
+      Buffer.from(
+        JSON.stringify({
+          tool: null,
+          sources: [],
+          outcome: "failed",
+          count: null,
+        }),
+      ).toString("base64url"),
+    );
+    answerJson(call, {
+      jsonrpc: "2.0",
+      id: null,
+      error: { code: -32600, message: "Unsupported batch" },
+    });
+  };
+  const response = await request("/mcp", {
+    method: "POST",
+    headers: {
+      authorization: "Bearer " + client.token,
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+    },
+    body: JSON.stringify([{ jsonrpc: "2.0", id: 1, method: "tools/call" }]),
+  });
+  expect(await response.json()).toMatchObject({ error: { code: -32600 } });
+  expect(await activity()).toMatchObject([{ outcome: "failed" }]);
+  expect(charges()).toEqual([1]);
+});
+
+it("refunds a gateway failure reported in a completed tool response", async () => {
+  const { client, charges, activity } = await meteredClient();
+  answer = (call) => {
+    call.response.setHeader(
+      ACTIVITY_HEADER,
+      Buffer.from(
+        JSON.stringify({
+          tool: "read_scope",
+          sources: [],
+          outcome: "failed",
+          count: null,
+          reason: "gateway_down",
+        }),
+      ).toString("base64url"),
+    );
+    answerJson(call, { jsonrpc: "2.0", id: 1, result: { isError: true } });
+  };
+  await (await client.call()).json();
+  expect(charges()).toEqual([1, -1]);
+  expect(await activity()).toMatchObject([{ outcome: "failed" }]);
+});

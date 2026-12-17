@@ -23,6 +23,7 @@ import { createDailyLimit } from "../state/limits.js";
 import { createActivity } from "../state/activity.js";
 import { createStoredPositions } from "../state/positions.js";
 import { failure } from "./mcp-answers.js";
+import { PersonRequestTooLarge } from "./person-link.js";
 import { createSharedLimiter } from "./shared-limits.js";
 import {
   deriveSignInKeys,
@@ -339,7 +340,7 @@ export async function createFrontDoor(
             report("mcp-retry");
             continue;
           }
-          await read.refund?.();
+          if (!(error instanceof PersonRequestTooLarge)) await read.refund?.();
           return placementFailure(message, error, report) ?? unavailable();
         }
       }

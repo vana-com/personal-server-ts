@@ -142,10 +142,15 @@ export async function dispatch(options: {
     report("mcp-answer", { requestId, status: answer.status });
     type StreamEnd = "complete" | "failed" | "cancelled";
     const settle = async (end: StreamEnd) => {
+      // JSON-RPC client errors also have outcome "failed". Only explicit
+      // service failures qualify for a refund.
+      const { activity, status } = answer;
       if (
         end === "failed" ||
-        answer.status >= 500 ||
-        answer.activity?.outcome === "failed"
+        status >= 500 ||
+        (activity?.outcome === "failed" &&
+          (activity.reason === "gateway_down" ||
+            activity.reason === "source_loading"))
       )
         await read.refund?.();
       if (answer.activity)
