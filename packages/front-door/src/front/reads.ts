@@ -39,6 +39,7 @@ export interface Read {
   abort: AbortController;
   connectionId?: string;
   checked?: CheckedRequest;
+  withdrawn: Set<string>;
   scopeAccess?: RequestMcpScopeAccessOutput;
   streaming?: boolean;
   done(): void;
@@ -71,16 +72,18 @@ export function createReads(options: {
     read: Read,
     connection: McpConnectionRecord,
     binding: McpOwnerBinding,
-  ) {
+    repeated = false,
+  ): Promise<CheckedRequest["grants"]["live"]> {
     read.signal.throwIfAborted();
     read.connectionId = connection.id;
     const [identity, grants] = await Promise.all([
-      identities.current(binding).catch((error: unknown) => {
+      identities.current(binding, read.signal).catch((error: unknown) => {
         if (error instanceof McpOwnerAccessRevokedError) return null;
         throw error;
       }),
       checkGrants({
-        gateway,
+        gateway: { client: gateway.clientFor(read.signal) },
+        signal: read.signal,
         gatewayConfig,
         connection,
         binding,
@@ -89,6 +92,7 @@ export function createReads(options: {
     ]);
     read.signal.throwIfAborted();
     const current = await signIn.getConnection(connection.id);
+    read.signal.throwIfAborted();
     if (!current) throw new GatewayUnavailable();
     if (current.connection.status === "revoked") throw new Revoked();
     // An approval may have added a live grant while the old set was checked.
@@ -106,15 +110,19 @@ export function createReads(options: {
       throw new Revoked();
     }
     if (!grants.live.length) throw new GatewayUnavailable();
+    // An overlapping check may have finished while this reply was in flight.
+    // Never install older permission, even if the second lookup disagrees.
+    if (grants.live.some((g) => read.withdrawn.has(g.grantId))) {
+      if (repeated) throw new GatewayUnavailable();
+      return verify(read, connection, binding, true);
+    }
     // If a second check observes a withdrawal, end reads that were still
     // permitted to sign under it. Unaffected grants remain usable.
     const ended = new Set(grants.dead.map((g) => g.grantId));
     for (const other of active) {
-      if (
-        other !== read &&
-        other.connectionId === connection.id &&
-        other.checked?.grants.live.some((g) => ended.has(g.grantId))
-      )
+      if (other === read || other.connectionId !== connection.id) continue;
+      for (const id of ended) other.withdrawn.add(id);
+      if (other.checked?.grants.live.some((g) => ended.has(g.grantId)))
         other.abort.abort();
     }
     read.checked = { person: identity, grants };
@@ -130,6 +138,7 @@ export function createReads(options: {
       const signal = AbortSignal.any([request.signal, abort.signal]);
       const cancel = clock.after(TIMEOUT_MS, () => abort.abort());
       const read: Read = {
+        withdrawn: new Set(),
         deadline: clock.now() + TIMEOUT_MS,
         signal,
         abort,

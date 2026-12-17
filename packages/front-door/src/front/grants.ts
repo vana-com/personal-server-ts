@@ -28,6 +28,7 @@ export interface CheckedGrants {
 /** Rejects when the Gateway did not answer about every one of them. */
 export async function checkGrants(options: {
   gateway: Pick<Gateway, "client">;
+  signal?: AbortSignal;
   gatewayConfig: DataPortabilityGatewayConfig;
   connection: Pick<McpConnectionRecord, "granteeAddress" | "granteePublicKey">;
   binding: McpOwnerBinding;
@@ -98,6 +99,7 @@ export async function checkGrants(options: {
     return expired ? "dead" : "live";
   };
   for (let from = 0; from < grants.length; from += LOOKUPS_AT_ONCE) {
+    options.signal?.throwIfAborted();
     const some = grants.slice(from, from + LOOKUPS_AT_ONCE);
     const results = await Promise.all(some.map(check));
     results.forEach((result, i) => checked[result].push(some[i]!));

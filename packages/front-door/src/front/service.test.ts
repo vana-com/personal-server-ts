@@ -25,6 +25,7 @@ let clock: ReturnType<typeof createFakeClock>;
 let host: ReturnType<typeof createFakeHost>;
 let keeper: ReturnType<typeof createFakeFrontKeeper>;
 let service: FrontDoor;
+let upstream: typeof fetch;
 let answer: (call: PersonCall) => void | Promise<void>;
 let calls: PersonCall[];
 let logs: string[];
@@ -47,6 +48,7 @@ beforeEach(async () => {
     });
   clock = createFakeClock();
   gateway = createFakeGateway();
+  upstream = gateway.fetch;
   id = await gateway.enrol(keys, owner);
   host = createFakeHost({
     capacity: 1,
@@ -60,7 +62,7 @@ beforeEach(async () => {
     host,
     keeper,
     clock,
-    requestFetch: gateway.fetch,
+    requestFetch: (input, init) => upstream(input, init),
     report: createReport((line) => logs.push(line)),
   });
 });
@@ -602,4 +604,64 @@ it("denies signing on a completed read while its sandbox remains warm", async ()
   const client = await signIn(local, gateway, owner);
   await (await client.call()).text();
   expect((await sign(calls[0]!)).status).toBe(403);
+});
+
+it("rechecks delayed live answers after an overlapping withdrawal", async () => {
+  const client = await signIn(local, gateway, owner, [
+    "github.profile",
+    "spotify.profile",
+  ]);
+  const id = client.grants[1]!.grantId;
+  const started = deferred<void>(),
+    resume = deferred<void>();
+  let checks = 0;
+  upstream = async (input, init) => {
+    const result = await gateway.fetch(input, init);
+    if (String(input).endsWith(id) && ++checks === 1) {
+      started.resolve();
+      await resume.promise;
+    }
+    return result;
+  };
+  const old = client.call("spotify.profile");
+  await started.promise;
+  revokeGrant(id);
+  await (await client.call()).text();
+  resume.resolve();
+  expect(await (await old).text()).toContain("was revoked");
+  expect(checks).toBe(3);
+  expect(calls).toHaveLength(1);
+  expect(calls[0]!.body.connection.grants).toEqual(client.grants.slice(0, 1));
+});
+
+it("cancels upstream identity and grant checks and skips subsequent batches", async () => {
+  const stop = new AbortController();
+  const client = await signIn(
+    (input, init) => local(input, { ...init, signal: stop.signal }),
+    gateway,
+    owner,
+    Array(9).fill("github.profile"),
+  );
+  const waiting = deferred<void>(),
+    resume = deferred<void>();
+  const signals: AbortSignal[] = [];
+  upstream = async (input, init) => {
+    if (
+      String(input).includes("/identity?") ||
+      String(input).includes("/grants/")
+    ) {
+      signals.push(init!.signal!);
+      if (signals.length === 9) waiting.resolve();
+      await resume.promise;
+    }
+    return gateway.fetch(input, init);
+  };
+  const result = client.call();
+  await waiting.promise;
+  stop.abort();
+  await result;
+  resume.resolve();
+  await clock.advance(0);
+  expect(signals).toHaveLength(9);
+  expect(signals.every((signal) => signal.aborted)).toBe(true);
 });

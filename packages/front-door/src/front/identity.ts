@@ -40,7 +40,7 @@ export interface Identities {
    * that this front door cannot serve now, and otherwise with
    * `GatewayUnavailable`.
    */
-  current(binding: McpOwnerBinding): Promise<Identity>;
+  current(binding: McpOwnerBinding, signal?: AbortSignal): Promise<Identity>;
 }
 
 export function createIdentities(options: {
@@ -66,11 +66,16 @@ export function createIdentities(options: {
   }
 
   return {
-    async current({ owner, chainId: askedChain }) {
+    async current({ owner, chainId: askedChain }, signal) {
       if (askedChain !== chainId) throw new IdentityNotReady();
       const id = userPsId(chainId, owner);
       const query = new URLSearchParams({ owner, chainId: String(chainId) });
-      const { status, body } = await gateway.get(`/v1/identity?${query}`);
+      const { status, body } = await gateway.get(
+        `/v1/identity?${query}`,
+        undefined,
+        signal,
+      );
+      signal?.throwIfAborted();
       if (typeof body !== "object" || body === null)
         throw new GatewayUnavailable();
       const ended = (error: Error) => {
