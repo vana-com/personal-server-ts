@@ -1595,3 +1595,24 @@ it("refunds a gateway failure reported in a completed tool response", async () =
   expect(charges()).toEqual([1, -1]);
   expect(await activity()).toMatchObject([{ outcome: "failed" }]);
 });
+
+it("charges malformed JSON and returns a parse error without a sandbox", async () => {
+  const { client, charges } = await meteredClient();
+  const response = await request("/mcp", {
+    method: "POST",
+    headers: {
+      authorization: "Bearer " + client.token,
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+    },
+    body: "{",
+  });
+  expect.soft(response.status).toBe(400);
+  expect.soft(charges()).toEqual([1]);
+  expect(await response.json()).toMatchObject({
+    jsonrpc: "2.0",
+    id: null,
+    error: { code: -32700 },
+  });
+  expect(calls).toHaveLength(0);
+});

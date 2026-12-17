@@ -297,7 +297,20 @@ export async function createFrontDoor(
       reads.verify(reads.current(), connection, binding),
     async dispatch(request, connection, binding) {
       const read = reads.current()!;
-      const message = await request.json();
+      const text = await request.text();
+      let message;
+      try {
+        message = JSON.parse(text);
+      } catch {
+        return Response.json(
+          {
+            jsonrpc: "2.0",
+            id: null,
+            error: { code: -32700, message: "Parse error" },
+          },
+          { status: 400 },
+        );
+      }
       const record = async (result: ActivityResult) => {
         await activity
           ?.record(binding.owner, connection, result)
