@@ -68,3 +68,15 @@ it("reports the failing check without raw input", async () => {
   expect(result.stderr).toContain("arguments: invalid arguments");
   expect(result.stderr).not.toContain("invalidSecret");
 });
+
+it("compares the warmed pool and first and last rounds within four MiB", async () => {
+  const { poolStable } = await import("./rounds.js");
+  const opened = { event: "opened" as const, poolFreeMib: 6780, capacity: 10 };
+  expect(poolStable([opened], 6780, [5722, 5722])).toBe(true);
+  expect(poolStable([opened], 6776, [5722, 5718])).toBe(true);
+  for (const delta of [-5, 5]) {
+    expect(poolStable([opened], 6780 + delta, [5722, 5722])).toBe(false);
+    expect(poolStable([opened], 6780, [5722, 5722 + delta])).toBe(false);
+  }
+  expect(poolStable([], 6780, [5722])).toBe(false);
+});

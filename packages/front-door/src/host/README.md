@@ -78,7 +78,10 @@ share its memory.
    | c6a.2xlarge | 14720M | 22         |
 
    A sandbox takes its own memory, 2 MiB, and 16 MiB for each of its two
-   devices. The rest of the machine keeps about 1 GB, so a larger pool makes
+   devices. The driver also keeps a one-time 128 MiB reservation on first use.
+   Both capacities above still fit. The rounds check compares free memory
+   after shutdown to the post-open baseline and the last round to the first,
+   allowing 4 MiB in either direction for each comparison. The rest of the machine keeps about 1 GB, so a larger pool makes
    the host itself run out.
 
 6. **Files.** `launcher.mjs` (from `bundle.sh`, or the CI artifact

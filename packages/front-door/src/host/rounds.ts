@@ -51,6 +51,16 @@ export async function lines(
   return text.split("\n").filter((line) => line.trim() !== "");
 }
 
+const baseline = (logs: LogEvent[]) =>
+  logs.find((e) => e.event === "opened")?.poolFreeMib;
+
+export function poolStable(logs: LogEvent[], after: number, rounds: number[]) {
+  return (
+    Math.abs(after - (baseline(logs) ?? NaN)) <= POOL_SLACK_MIB &&
+    Math.abs(rounds[0]! - rounds.at(-1)!) <= POOL_SLACK_MIB
+  );
+}
+
 export function completed(
   requested: number,
   ran: number,
@@ -229,7 +239,7 @@ export async function main(
     );
   }
   check(
-    after.poolFreeMib >= before.poolFreeMib - POOL_SLACK_MIB,
+    poolStable(logs, after.poolFreeMib, poolAfterRound),
     "left behind: sandbox memory",
   );
 
@@ -251,6 +261,7 @@ export async function main(
     pcr0: { machine: measured, build: pcr0 },
     poolFreeMib: {
       before: before.poolFreeMib,
+      opened: baseline(logs),
       firstRound: poolAfterRound[0],
       lastRound: poolAfterRound.at(-1),
       after: after.poolFreeMib,
