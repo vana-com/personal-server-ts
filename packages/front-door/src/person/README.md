@@ -1,0 +1,52 @@
+# Person sandbox
+
+Build from the repository root with `npm run build`. The private front-door
+workspace emits `dist/person-bundle/person.mjs` and `modules.txt`. The SQLite
+worker is embedded. The image must also provide the native packages
+`better-sqlite3` and `secp256k1` for its Node version and architecture.
+
+Set `KEEPER_SOCKET` in the keeper and launch the sandbox with
+`node --max-old-space-size=160 /path/to/person.mjs /path/to/person-settings.json`.
+The flag limits V8 old space. Native memory and buffers also count toward
+the sandbox's memory budget. The process admits one stream load and one
+body at a time. A queued request that reaches its deadline gets HTTP 504
+with a one-second retry delay.
+
+Put the settings in the measured image. They contain
+`gateway` (origin as `url`, numeric `chainId` and all six `contracts` from
+the server configuration) and `storageUrl` (an origin). No owner or keys are
+configured at boot. The first `ready` log means the program has loaded and
+asked for its only assignment. The keeper's separate `ready(sessionId)` is
+sent after signature recovery, construction and connection to both sockets.
+Only a version 1 master signature is accepted. Session loss ends the process.
+
+The front door is trusted to identify the calling connection. It sends one
+`PersonMcpRequest` per HTTP/2 POST to `/v1/mcp`, with a fresh request ID
+(a UUID works) and remaining milliseconds. The sandbox checks signed grants
+and builder registration on the configured Gateway. No app private key is
+sent. The caller resets a stream to cancel. A deadline returns 504 before
+headers and resets the stream after them. Tool errors travel in JSON-RPC
+responses with HTTP 200. A JSON-RPC array gets a single invalid-request
+error because each call needs its own release checks.
+`x-vana-activity` contains base64url-encoded JSON, separate from process logs.
+It is limited to 8 KiB and omits source details if necessary.
+
+The sandbox reserves at most 32 MiB for serialized response bodies waiting
+for HTTP/2 flow control. This allows four 8 MiB answers and leaves 480 MiB
+of the 512 MiB budget for Node, SQLite, source data and temporary copies
+during encoding. Process memory can exceed the queue limit.
+A single answer over 32 MiB gets 413. A full queue returns 503 with a
+one-second retry delay. Completion or a reset releases the space.
+
+Keep the request live for signing and position callbacks until completion
+or cancellation. Check the request's current access again before returning
+a signature. Storage may cache the server registration for up to 60 seconds.
+Retry a failed position save only under a grant for its source. The shared
+reader materializes encrypted files and stream history in process memory,
+including remote deletions. Its cache disappears with the process.
+
+The build checks contributing workspace modules and dependency packages
+against a reviewed list, and rejects known mutation calls in the output.
+Review changes to shared modules too. The module list alone cannot verify
+the behavior of arbitrary code inside an approved module. The runtime fetch
+guard permits only live, scoped reads with redirects disabled.

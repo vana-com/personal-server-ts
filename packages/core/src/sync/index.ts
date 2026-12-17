@@ -42,10 +42,16 @@ export {
   type DownloadResult,
 } from "./workers/download.js";
 export {
+  createRequestedRetryMemory,
+  createRequestedScopeLoads,
+  type RequestedScopeLoads,
+} from "./workers/requested-scopes.js";
+export {
   failedLoad,
   isScopePattern,
   scopeLoadMessage,
   scopePatternCovers,
+  scopeSourceName,
   type FailedScopeLoad,
   type ScopeLoad,
   type ScopeLoadFailure,

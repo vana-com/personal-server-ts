@@ -9,7 +9,7 @@ import {
   type HandleMcpRequestOptions,
   type McpProfile,
 } from "./server.js";
-import { MCP_TOOLS } from "./tools.js";
+import { MCP_TOOLS } from "./memory-tools.js";
 import type { McpConnectionRecord } from "./types.js";
 
 const connection: McpConnectionRecord = {

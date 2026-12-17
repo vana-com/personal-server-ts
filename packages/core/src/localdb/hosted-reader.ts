@@ -207,6 +207,8 @@ export interface HostedStreamReaderOptions {
   readonly maxTotalBytes?: number;
   /** How many sources load at once. Default 2. */
   readonly maxConcurrentLoads?: number;
+  /** If storage is signed per request, the lifetime of the caller signing it. */
+  readonly requestSignal?: () => AbortSignal;
   /** How long one read waits for the Gateway and for loads. Default 20 s. */
   readonly waitMs?: number;
   /**
@@ -1622,10 +1624,11 @@ export async function createHostedStreamReader(
     listing: Listing,
   ): Promise<Answer> {
     const key = keyOf(listing.rows.get(source.id) ?? []);
+    const caller = options.requestSignal?.();
     for (;;) {
       if (stop.signal.aborted) throw closedError();
       // The call ended, or has another answer for this source.
-      if (!read.wanted.has(source))
+      if (caller?.aborted || !read.wanted.has(source))
         return { state: { state: "loading" }, changes: 0 };
       if (source.flight) {
         const joined = source.flight;
@@ -1645,6 +1648,12 @@ export async function createHostedStreamReader(
           failure(source, error),
         );
         source.key = undefined;
+        // A cancelled signer's failure says nothing about the source.
+        // Leave no answer for joiners so one restarts under its own grant.
+        if (caller?.aborted && status?.state === "failed") {
+          source.status = undefined;
+          return;
+        }
         source.status = status;
         source.order = basis.listing.order;
         if (!status) return;

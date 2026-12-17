@@ -36,15 +36,17 @@
     "dist"
   ],
   "scripts": {
-    "build": "tsc --build"
+    "build": "tsc --build && node dist/scripts/bundle-person.js"
   },
   "dependencies": {
     "@noble/curves": "^1.9.1",
     "@opendatalabs/personal-server-ts-core": "*",
+    "@opendatalabs/personal-server-ts-server": "*",
+    "@opendatalabs/personal-server-ts-stream-sync": "*",
     "@opendatalabs/vana-sdk": "4.8.0",
     "viem": "^2.54.2"
   },
   "devDependencies": {
-    "@opendatalabs/personal-server-ts-server": "*"
+    "esbuild": "0.28.1"
   }
 }

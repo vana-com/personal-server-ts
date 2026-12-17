@@ -23,7 +23,6 @@ import { McpDataReadError, type McpDataReadClient } from "./read-client.js";
 import {
   GRANT_LIVENESS_TIMEOUT_MS,
   MAX_MCP_TOOL_TIMEOUT_MS,
-  MCP_TOOLS,
   READ_ONLY_MCP_TOOLS,
   outdatedResult,
   resolveGrantForScope,
@@ -37,6 +36,7 @@ import {
   type McpToolDefinition,
   type McpToolResultContent,
 } from "./tools.js";
+import { MCP_TOOLS } from "./memory-tools.js";
 import {
   READ_FULFILLMENT_NONE,
   reportPersonalServerReadDenial,
@@ -92,6 +92,8 @@ export interface HandleMcpRequestOptions {
    * and every answer passes the release step: see `release`.
    */
   hosted?: {
+    /** Finish slow host work before the final grant, mode and file checks. */
+    beforeReleaseChecks?(): Promise<void>;
     /**
      * Called each time an answer is made; its reads replace `readClient`.
      * `connection` holds the grants it is made for, as checked just now: what
@@ -563,7 +565,7 @@ function markResponsePreparing(
 
 /** What a client sees of a tool in `tools/list`: owner-independent metadata. */
 function toolConfig(
-  tool: (typeof MCP_TOOLS)[number],
+  tool: McpToolDefinition,
   flags: {
     exposeUnsharedScopes?: boolean;
     scopeRequestGuidance?: boolean;
@@ -590,7 +592,11 @@ function toolConfig(
  */
 export function createMcpServerForConnection(
   options: HandleMcpRequestOptions,
-): {
+): ConnectionServer {
+  return buildConnectionServer(options, options.profile ?? FULL_MCP_PROFILE);
+}
+
+interface ConnectionServer {
   server: McpServer;
   finishPendingActivities(
     override?: Pick<
@@ -598,8 +604,12 @@ export function createMcpServerForConnection(
       "status" | "errorCode" | "errorMessage"
     >,
   ): void;
-} {
-  const profile = options.profile ?? FULL_MCP_PROFILE;
+}
+
+function buildConnectionServer(
+  options: HandleMcpRequestOptions,
+  profile: McpProfile,
+): ConnectionServer {
   const server = new McpServer(
     {
       name: options.serverName ?? DEFAULT_SERVER_NAME,
@@ -756,6 +766,7 @@ export function createMcpServerForConnection(
       const fileSearch = answer?.fileSearch;
       // Writing the log takes time too, so the checks come after it.
       if (fileSearch) await inTime(fileSearch.allLogged(), "access log");
+      if (hosted.beforeReleaseChecks) await hosted.beforeReleaseChecks();
       const [now] = await Promise.all([
         grantsNow(),
         answer?.confirmCurrent &&
@@ -940,12 +951,28 @@ export function createMcpServerForConnection(
  *
  * Returns a Web `Response` suitable to send back to the client.
  */
-export async function handleMcpStreamableHttpRequest(
+export function handleMcpStreamableHttpRequest(
   request: Request,
   options: HandleMcpRequestOptions,
 ): Promise<Response> {
-  const { server, finishPendingActivities } =
-    createMcpServerForConnection(options);
+  return handleMcpProfileRequest(request, {
+    ...options,
+    profile: options.profile ?? FULL_MCP_PROFILE,
+  });
+}
+
+/**
+ * The same for a program that names its profile, and so is built without the
+ * tools it does not offer.
+ */
+export async function handleMcpProfileRequest(
+  request: Request,
+  options: HandleMcpRequestOptions & { profile: McpProfile },
+): Promise<Response> {
+  const { server, finishPendingActivities } = buildConnectionServer(
+    options,
+    options.profile,
+  );
   const transport = new WebStandardStreamableHTTPServerTransport(
     TRANSPORT_OPTIONS,
   );
