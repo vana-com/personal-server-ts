@@ -59,6 +59,16 @@ export interface FrontDoor {
   drained: Promise<void>;
 }
 
+/** Match ingress CORS even for responses produced before or after Hono. */
+export function approvalCors(response: Response, approvalUrl: string) {
+  response.headers.set(
+    "access-control-allow-origin",
+    new URL(approvalUrl).origin,
+  );
+  response.headers.set("access-control-expose-headers", "WWW-Authenticate");
+  return response;
+}
+
 export function unavailable(): Response {
   return Response.json(
     { error: "UNAVAILABLE", retryable: true, message: "Try again shortly." },
@@ -329,6 +339,12 @@ export async function createFrontDoor(
         status: response.status,
         ms: clock.now() - start,
       });
+      if (
+        response.status >= 400 &&
+        !new URL(request.url).pathname.startsWith(AGENT_PREFIX) &&
+        !response.headers.has("access-control-allow-origin")
+      )
+        return approvalCors(response, approvalUrl);
       return response;
     },
   };

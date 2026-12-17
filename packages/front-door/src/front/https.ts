@@ -3,6 +3,7 @@ import { getRequestListener } from "@hono/node-server";
 import { pause, systemClock } from "./clock.js";
 import { createReport, silenceConsole } from "./report.js";
 import {
+  approvalCors,
   createFrontDoor,
   unavailable,
   type FrontPorts,
@@ -54,7 +55,10 @@ export async function startFrontDoor(
   const listener = getRequestListener(
     (request, { incoming }) =>
       service.fetch(request, incoming.socket.remoteAddress),
-    { overrideGlobalObjects: false, errorHandler: () => unavailable() },
+    {
+      overrideGlobalObjects: false,
+      errorHandler: () => approvalCors(unavailable(), settings.approvalUrl),
+    },
   );
   let server: Server | undefined;
   let stop = () => {};

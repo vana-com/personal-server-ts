@@ -515,3 +515,19 @@ it("answers scope access from the recorded transaction without a person", async 
   }
   expect(calls).toHaveLength(0);
 });
+
+it("exposes the reconnect challenge and front-door errors to the approval origin", async () => {
+  const client = await signIn(local, gateway, owner);
+  revokeGrant(client.grants[0]!.grantId);
+  const first = await client.call();
+  const again = await client.call();
+  await service.drain(0);
+  for (const response of [first, again, await request("/v1/mcp/connections")]) {
+    expect(response.headers.get("access-control-allow-origin")).toBe(
+      new URL(settings.approvalUrl).origin,
+    );
+    expect(response.headers.get("access-control-expose-headers")).toContain(
+      "WWW-Authenticate",
+    );
+  }
+});
