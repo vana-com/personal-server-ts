@@ -61,12 +61,13 @@ export function createPersonKeeper(socketPath: string): PersonKeeperClient {
       return;
     }
     const call = calls.get(message.id);
+    if (!call) return;
     calls.delete(message.id);
-    if ("error" in message) call?.reject(new KeeperRefused(message.error));
+    if ("error" in message) call.reject(new KeeperRefused(message.error));
     else {
       if (message.id === assignmentId)
         sessionId = (message.ok as { session: Session }).session.sessionId;
-      call?.resolve(message.ok);
+      call.resolve(message.ok);
     }
   });
 
