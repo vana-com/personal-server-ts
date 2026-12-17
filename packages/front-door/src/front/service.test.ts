@@ -531,3 +531,23 @@ it("exposes the reconnect challenge and front-door errors to the approval origin
     );
   }
 });
+
+it("opens an envelope only once a slot is available", async () => {
+  const other = privateKeyToAccount(`0x${"33".repeat(32)}`);
+  await gateway.enrol(keys, other);
+  const a = await signIn(local, gateway, owner);
+  const b = await signIn(local, gateway, other);
+  await (await a.call()).text();
+  const derive = vi.spyOn(keeper, "deriveKey");
+  const opened = () =>
+    derive.mock.calls.filter(([path]) =>
+      path.includes("/secrets/master-signature/"),
+    );
+  const waiting = b.call();
+  await clock.advance(20000);
+  expect(await (await waiting).text()).toContain("Busy");
+  expect(opened()).toHaveLength(0);
+  await clock.advance(11000);
+  expect(await (await b.call()).text()).toContain(other.address);
+  expect(opened()).toHaveLength(1);
+});

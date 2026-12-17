@@ -51,6 +51,7 @@ export interface Envelopes {
   handoff(
     identity: Identity,
     positions: HostedSourcePosition[],
+    prepared?: SealedEnvelope,
   ): Promise<OwnerHandoff>;
   /** Forgets every epoch of an identity. */
   drop(id: string): void;
@@ -171,8 +172,8 @@ export function createEnvelopes(options: {
   return {
     get,
     drop,
-    async handoff(identity, positions) {
-      const sealedEnvelope = await get(identity);
+    async handoff(identity, positions, prepared) {
+      const sealedEnvelope = prepared ?? (await get(identity));
       const { id, epoch, owner, chainId } = identity;
       const bytes = await unsealOwnerSecret(keys, {
         userPsId: id,

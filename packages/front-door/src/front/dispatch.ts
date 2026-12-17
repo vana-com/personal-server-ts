@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { createHostedReadAccess } from "@opendatalabs/personal-server-ts-core/hosted-read-access";
 import type { McpConnectionRecord } from "@opendatalabs/personal-server-ts-core/mcp";
-import { KeeperRefused, type OwnerHandoff } from "../contracts/index.js";
+import type { SealedEnvelope } from "../keys/index.js";
+import { KeeperRefused } from "../contracts/index.js";
 import { createCallbacks, type Callbacks } from "./callbacks.js";
 import type { Envelopes } from "./envelope.js";
 import type { Clock } from "./clock.js";
@@ -40,13 +41,18 @@ export function personPool(
 ): Sandboxes {
   const { host, keeper } = ports;
   const positions = ports.positions ?? createPositions();
-  return createPool<Identity, OwnerHandoff, Assigned>({
+  return createPool<Identity, SealedEnvelope, Assigned>({
     host,
     clock,
     report,
     spare: settings.spare,
-    prepare: (person) => envelopes.handoff(person, positions.of(keyOf(person))),
-    async assign(person, slot, secret) {
+    prepare: envelopes.get,
+    async assign(person, slot, sealed) {
+      const secret = await envelopes.handoff(
+        person,
+        positions.of(keyOf(person)),
+        sealed,
+      );
       const session = await keeper
         .assign({ slot, secret })
         .catch((error: unknown) => {
