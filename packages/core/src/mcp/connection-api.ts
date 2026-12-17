@@ -272,7 +272,7 @@ export interface ApproveMcpConnectionInput {
 }
 
 export interface ApproveMcpConnectionOptions {
-  store: McpConnectionStore;
+  store: Pick<McpConnectionStore, "mutate">;
   now?: () => Date;
 }
 
@@ -413,7 +413,7 @@ export async function requestMcpScopeAccess(
     /** Grants live now; filters the request instead of the stored grants. */
     liveGrants?: McpConnectionRecord["grants"];
   },
-  options: { store: McpConnectionStore; now?: () => Date },
+  options: { store: Pick<McpConnectionStore, "mutate">; now?: () => Date },
 ): Promise<RequestMcpScopeAccessOutput> {
   const requestedAt = nowIso(options.now);
   const readToken = randomToken();
@@ -1250,10 +1250,14 @@ export function assertStorableScopes(scopes: readonly unknown[]): void {
   }
 }
 
-export async function createMcpOAuthAuthorization(
+/** Checks an authorize request and builds its pending records. Stores nothing. */
+export async function buildMcpOAuthAuthorization(
   input: CreateMcpOAuthAuthorizationInput,
-  options: CreateMcpOAuthAuthorizationOptions,
-): Promise<CreateMcpOAuthAuthorizationOutput> {
+  options: Pick<CreateMcpOAuthAuthorizationOptions, "publicOrigin" | "now">,
+): Promise<{
+  connection: McpConnectionRecord;
+  authorization: McpOAuthAuthorizationRecord;
+}> {
   if (!input.clientId.trim()) {
     throw new McpOAuthAuthorizationError(
       "invalid_client",
@@ -1300,15 +1304,8 @@ export async function createMcpOAuthAuthorization(
       now: () => now,
     },
   );
-  await replacePendingOAuthConnections(
-    options.connectionStore,
-    input.clientId,
-    now.getTime() - OAUTH_AUTHORIZATION_TTL_MS,
-    connection,
-  );
-  const authorizationId = randomId();
-  const record: McpOAuthAuthorizationRecord = {
-    id: authorizationId,
+  const authorization: McpOAuthAuthorizationRecord = {
+    id: randomId(),
     clientId: input.clientId,
     ...(input.clientName ? { clientName: input.clientName } : {}),
     ...(input.clientUri ? { clientUri: input.clientUri } : {}),
@@ -1323,13 +1320,31 @@ export async function createMcpOAuthAuthorization(
     createdAt: now.toISOString(),
     expiresAt,
   };
-  await options.authorizationStore.create(record);
+
+  return { connection, authorization };
+}
+
+export async function createMcpOAuthAuthorization(
+  input: CreateMcpOAuthAuthorizationInput,
+  options: CreateMcpOAuthAuthorizationOptions,
+): Promise<CreateMcpOAuthAuthorizationOutput> {
+  const { connection, authorization } = await buildMcpOAuthAuthorization(
+    input,
+    options,
+  );
+  await replacePendingOAuthConnections(
+    options.connectionStore,
+    input.clientId,
+    Date.parse(authorization.createdAt) - OAUTH_AUTHORIZATION_TTL_MS,
+    connection,
+  );
+  await options.authorizationStore.create(authorization);
 
   return {
-    authorizationId,
-    connectionId: created.connectionId,
-    granteeAddress: created.granteeAddress,
-    expiresAt,
+    authorizationId: authorization.id,
+    connectionId: authorization.connectionId,
+    granteeAddress: authorization.granteeAddress,
+    expiresAt: authorization.expiresAt,
   };
 }
 
@@ -1852,7 +1867,7 @@ async function hashMcpOAuthAuthorizationCode(code: string): Promise<string> {
   return hashConnectionToken(`mcp-oauth-code:${code}`);
 }
 
-async function verifyPkceS256(input: {
+export async function verifyPkceS256(input: {
   codeVerifier: string;
   expectedChallenge: string;
 }): Promise<boolean> {

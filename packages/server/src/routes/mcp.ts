@@ -94,6 +94,10 @@ import {
   type McpOAuthAuthorizationStore,
   type McpOAuthClientRecord,
   type McpOAuthClientStore,
+  type McpOAuthTransactions,
+  type CreateMcpOAuthAuthorizationInput,
+  type RedeemMcpOAuthAuthorizationCodeInput,
+  type RefreshMcpOAuthTokenInput,
   type McpActivityRecorder,
   type McpProfile,
   type McpScopeRequestApprovalUrlHook,
@@ -205,6 +209,12 @@ export interface McpRouteDeps {
    * `/mcp/oauth/token`, and the owner approval endpoint.
    */
   oauthAuthorizationStore?: McpOAuthAuthorizationStore;
+  /**
+   * Sign-in state shared by several processes. When present, authorize and
+   * token use it instead of the connection and authorization stores, and the
+   * caller mounts its own owner routes.
+   */
+  oauthTransactions?: McpOAuthTransactions;
   /** DCR client metadata, read back at authorize to name the connection. */
   oauthClientStore?: McpOAuthClientStore;
   /** Activity recorder for live MCP call visibility. */
@@ -1005,6 +1015,7 @@ export type McpOAuthRouteDeps = Pick<
   | "connectionStore"
   | "oauthAuthorizationStore"
   | "oauthClientStore"
+  | "oauthTransactions"
   | "oauthApprovalUrl"
   | "serverOrigin"
   | "serverOwner"
@@ -1026,8 +1037,37 @@ export function mcpOAuthRoutes(deps: McpOAuthRouteDeps): Hono {
     deps.connectionStore ?? createInMemoryMcpConnectionStore();
   const authorizationStore =
     deps.oauthAuthorizationStore ?? createInMemoryMcpOAuthAuthorizationStore();
+  const transactions = deps.oauthTransactions;
   const clientStore =
-    deps.oauthClientStore ?? createInMemoryMcpOAuthClientStore();
+    deps.oauthClientStore ??
+    transactions?.clients ??
+    createInMemoryMcpOAuthClientStore();
+  const createPending = (
+    input: CreateMcpOAuthAuthorizationInput,
+    publicOrigin: string,
+  ) =>
+    transactions
+      ? transactions.createPending(input)
+      : createMcpOAuthAuthorization(input, {
+          connectionStore,
+          authorizationStore,
+          publicOrigin,
+        });
+  const refresh = (input: RefreshMcpOAuthTokenInput) =>
+    transactions
+      ? transactions.refresh(input)
+      : refreshMcpOAuthToken(input, { connectionStore });
+  const redeem = (input: RedeemMcpOAuthAuthorizationCodeInput) =>
+    transactions
+      ? transactions.redeem(input)
+      : redeemMcpOAuthAuthorizationCode(input, {
+          authorizationStore,
+          connectionStore,
+        });
+  // With shared state an outage is not a bad request or a bad token. Telling
+  // the client `invalid_grant` would sign it out, so the caller answers 503.
+  const isOutage = (err: unknown) =>
+    transactions !== undefined && !(err instanceof McpOAuthAuthorizationError);
 
   const ownerAuth: PersonalServerApiAuthPort = createServerApiAuth({
     serverOrigin: deps.serverOrigin,
@@ -1169,7 +1209,7 @@ export function mcpOAuthRoutes(deps: McpOAuthRouteDeps): Hono {
     try {
       // Unknown ids (registered elsewhere or before) get the default name.
       const client = clientId ? await clientStore.getById(clientId) : null;
-      const created = await createMcpOAuthAuthorization(
+      const created = await createPending(
         {
           clientId,
           clientName: client?.clientName,
@@ -1181,11 +1221,7 @@ export function mcpOAuthRoutes(deps: McpOAuthRouteDeps): Hono {
           ...(state ? { state } : {}),
           ingress: requestIngress(c, deps),
         },
-        {
-          connectionStore,
-          authorizationStore,
-          publicOrigin: origin,
-        },
+        origin,
       );
       const approvalUrl = resolveApprovalUrl(deps);
       if (!approvalUrl) {
@@ -1204,6 +1240,7 @@ export function mcpOAuthRoutes(deps: McpOAuthRouteDeps): Hono {
       approve.searchParams.set("ps_origin", resolveOrigin(deps.serverOrigin));
       return c.redirect(approve.toString(), 302);
     } catch (err) {
+      if (isOutage(err)) throw err;
       const message = err instanceof Error ? err.message : String(err);
       return redirectWithOAuthError(
         redirectUri,
@@ -1242,19 +1279,16 @@ export function mcpOAuthRoutes(deps: McpOAuthRouteDeps): Hono {
     try {
       const token =
         grantType === REFRESH_TOKEN_GRANT
-          ? await refreshMcpOAuthToken(
-              { refreshToken: body.get("refresh_token") ?? "", clientId },
-              { connectionStore },
-            )
-          : await redeemMcpOAuthAuthorizationCode(
-              {
-                authorizationCode: body.get("code") ?? "",
-                codeVerifier: body.get("code_verifier") ?? "",
-                clientId,
-                redirectUri: body.get("redirect_uri") ?? "",
-              },
-              { authorizationStore, connectionStore },
-            );
+          ? await refresh({
+              refreshToken: body.get("refresh_token") ?? "",
+              clientId,
+            })
+          : await redeem({
+              authorizationCode: body.get("code") ?? "",
+              codeVerifier: body.get("code_verifier") ?? "",
+              clientId,
+              redirectUri: body.get("redirect_uri") ?? "",
+            });
       return c.json({
         access_token: token.accessToken,
         token_type: "Bearer",
@@ -1263,6 +1297,7 @@ export function mcpOAuthRoutes(deps: McpOAuthRouteDeps): Hono {
         ...(token.scope ? { scope: token.scope } : {}),
       });
     } catch (err) {
+      if (isOutage(err)) throw err;
       return c.json(
         {
           error:
@@ -1275,6 +1310,9 @@ export function mcpOAuthRoutes(deps: McpOAuthRouteDeps): Hono {
       );
     }
   });
+
+  // The owner routes below are for a server with one owner and its own stores.
+  if (transactions) return app;
 
   app.get("/v1/mcp/oauth/authorizations/:id", async (c) => {
     const err = await requireOwner(c);

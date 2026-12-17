@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { userPsId as sdkUserPsId } from "@opendatalabs/vana-sdk/protocol/identity";
 import {
   concat,
@@ -10,11 +10,15 @@ import {
 } from "viem";
 import {
   FIRST_EPOCH,
+  MAX_EPOCH,
   USER_PS_ID_DOMAIN,
   sealingPath,
   userPsId,
   walletPath,
 } from "./paths.js";
+import { createFakeKeyDeriver } from "../../testing/index.js";
+import { seal } from "../sealing/envelope.js";
+import { deriveEnclaveIdentity } from "./wallet.js";
 
 const OWNER = "0x1234567890AbcdEF1234567890aBcdef12345678" as const;
 const CHAIN_ID = 14800;
@@ -94,5 +98,33 @@ describe("paths", () => {
   it.each(INVALID_EPOCHS)("rejects invalid epoch %s", (epoch) => {
     expect(() => walletPath(FIXED_ID, epoch)).toThrow(Error);
     expect(() => sealingPath(FIXED_ID, epoch)).toThrow(Error);
+  });
+});
+
+describe("epoch limit", () => {
+  it("builds paths up to the keeper's limit, and the keeper derives them", async () => {
+    const keys = createFakeKeyDeriver();
+    expect(MAX_EPOCH).toBe(999_999_999);
+    for (const path of [
+      walletPath(FIXED_ID, MAX_EPOCH),
+      sealingPath(FIXED_ID, MAX_EPOCH),
+      sealingPath(FIXED_ID, MAX_EPOCH, 2),
+    ])
+      await expect(keys.deriveKey(path)).resolves.toBeDefined();
+  });
+
+  it("refuses a later epoch before any key is asked for", async () => {
+    const deriveKey = vi.fn();
+    const keys = { deriveKey };
+    const later = MAX_EPOCH + 1;
+    expect(() => walletPath(FIXED_ID, later)).toThrow("epoch");
+    expect(() => sealingPath(FIXED_ID, later)).toThrow("epoch");
+    await expect(deriveEnclaveIdentity(keys, FIXED_ID, later)).rejects.toThrow(
+      "epoch",
+    );
+    await expect(
+      seal(keys, FIXED_ID, later, new Uint8Array(1)),
+    ).rejects.toThrow("epoch");
+    expect(deriveKey).not.toHaveBeenCalled();
   });
 });
