@@ -2778,6 +2778,324 @@ describe("the switch itself", () => {
   );
 });
 
+/** The tools as Claude uses them, over an account that has not switched. */
+describe("the size limits and old files", () => {
+  /** One old file per scope; each declares its length, as storage does. */
+  async function withOldFiles(files: Record<string, string>) {
+    const a = await account();
+    a.remote.receipt = null;
+    const keyring = createOwnerKeyring({
+      legacySignature: SIGNATURE,
+      drk: hexToBytes(DRK),
+    });
+    const points = new Map<string, unknown>();
+    const objects = new Map<string, Uint8Array<ArrayBuffer>>();
+    for (const [scope, text] of Object.entries(files)) {
+      const key = openpgpWriteKey(keyring, scope, false);
+      const collectedAt = "2026-01-21T10:00:00Z";
+      const body = { version: "1.0", scope, collectedAt, data: { text } };
+      const bytes = key.store(
+        await encryptWithPassword(
+          new TextEncoder().encode(JSON.stringify(body)),
+          key.password,
+        ),
+      );
+      objects.set(`${scope}/1`, new Uint8Array(bytes));
+      const id = computeDataPointId(owner.address, scope);
+      points.set(id, {
+        id,
+        ownerAddress: owner.address,
+        scope,
+        dataHash: `0x${"11".repeat(32)}`,
+        metadataHash: `0x${"22".repeat(32)}`,
+        expectedVersion: "1",
+        addedAt: "2026-01-21T10:00:00.000Z",
+        deletedAt: null,
+      });
+    }
+    a.remote.intercept = async (url, object) => {
+      const bytes = object && objects.get(object);
+      if (bytes)
+        return new Response(bytes, {
+          headers: { "content-length": String(bytes.length) },
+        });
+      const data = points.get(url.pathname.split("/").at(-1)!);
+      if (data) return Response.json({ data });
+      if (url.pathname === "/v1/data")
+        return Response.json({
+          data: { dataPoints: [...points.values()] },
+          pagination: { nextCursor: null, hasMore: false },
+        });
+    };
+    return a;
+  }
+  const BIG = "chatgpt.conversations";
+  const SMALL = "spotify.savedTracks";
+  const LIMIT = { hostedStreamReads: { maxSourceBytes: 10_000 } };
+  const bigAndSmall = () =>
+    withOldFiles({
+      [BIG]: `garden ${"x".repeat(40_000)}`,
+      [SMALL]: "garden song",
+    });
+
+  it("tells each tool which source is too large, and still answers from the other", async () => {
+    const a = await bigAndSmall();
+    const hosted = await boot([BIG, SMALL], LIMIT);
+    for (const name of ["read_scope", "list_scope_blocks"])
+      expect(await hosted.tool(name, { scope: BIG }), name).toMatchObject({
+        isError: true,
+        body: { scope: BIG, retryable: false, message: TOO_LARGE },
+      });
+
+    const { isError, body } = await hosted.tool("search_personal_context", {
+      query: "garden",
+    });
+    expect(isError).toBe(false);
+    expect(body.searchedScopes).toEqual([SMALL]);
+    expect(body.results).toMatchObject([{ scope: SMALL }]);
+    expect(body.notice).toBe(
+      "ChatGPT couldn't be loaded, so these results don't include it.",
+    );
+    expect(body.errors).toMatchObject([
+      { scope: BIG, error: "scope_unavailable", bodyPreview: TOO_LARGE },
+    ]);
+
+    const listed = await hosted.tool("list_granted_scopes");
+    expect(listed.body.scopes).toMatchObject([
+      {
+        scope: BIG,
+        dataStatus: "unavailable",
+        recommendedAccess: "none",
+        reason: TOO_LARGE,
+      },
+      { scope: SMALL, dataStatus: "ready" },
+    ]);
+    // Every call above named it, and only the first one asked storage.
+    expect(a.remote.gets.filter((key) => key.startsWith(BIG))).toHaveLength(1);
+  });
+
+  it("does not tell an HTTP reader to try again", async () => {
+    await bigAndSmall();
+    const hosted = await boot([BIG], LIMIT);
+    const answer = await hosted.get(`/v1/data/${BIG}`, "grantee");
+    expect(answer.status).toBe(503);
+    expect(await answer.json()).toMatchObject({
+      error: {
+        message: TOO_LARGE,
+        details: { reason: "too_large", retryable: false },
+      },
+    });
+  });
+
+  it("tells an HTTP reader that a file is missing for good, and why", async () => {
+    const a = await bigAndSmall();
+    const answer = a.remote.intercept!;
+    a.remote.intercept = async (url, object) =>
+      object ? new Response(null, { status: 404 }) : answer(url, object);
+    const hosted = await boot([SMALL], LIMIT);
+    const read = await hosted.get(`/v1/data/${SMALL}`, "grantee");
+    expect(read.status).toBe(503);
+    expect(await read.json()).toMatchObject({
+      error: {
+        message: "Part of this source is missing from Vana's storage.",
+        details: { reason: "object_missing", retryable: false },
+      },
+    });
+  });
+
+  it("names what a wildcard search left out for room, and reads it alone", async () => {
+    const names = ["chatgpt", "github", "linkedin", "spotify", "youtube"];
+    const scopes = names.map((name) => `${name}.items`);
+    await withOldFiles(
+      Object.fromEntries(
+        scopes.map((scope) => [scope, `garden ${"x".repeat(8_000)}`]),
+      ),
+    );
+    const hosted = await boot(["*"], LIMIT);
+    const { body } = await hosted.tool("search_personal_context", {
+      query: "garden",
+    });
+    expect(body.searchedScopes).toHaveLength(2);
+    expect(
+      [
+        ...body.searchedScopes,
+        ...body.errors.map(({ scope }: { scope: string }) => scope),
+      ].sort(),
+    ).toEqual(scopes);
+    for (const { bodyPreview } of body.errors)
+      expect(bodyPreview).toBe(
+        "That is too much data for always-on to read at once. Ask about one source at a time.",
+      );
+    const listed = await hosted.tool("list_granted_scopes");
+    const accessOf = (status: string) =>
+      listed.body.scopes
+        .filter((one: { dataStatus: string }) => one.dataStatus === status)
+        .map((one: { recommendedAccess: string }) => one.recommendedAccess);
+    expect(accessOf("ready")).toHaveLength(2);
+    expect(accessOf("unavailable")).toEqual(["read", "read", "read"]);
+    for (const scope of scopes)
+      expect(await wholeScope(hosted, scope)).toContain("garden");
+  });
+
+  describe("a call that has loaded its files and not read them yet", () => {
+    const names = ["chatgpt", "github", "spotify"];
+    const [A, B, C] = names.map((name) => `${name}.items`) as [
+      string,
+      string,
+      string,
+    ];
+    /** There is room for two. `pause` stops the next look at the grant. */
+    async function threeFiles() {
+      const text = `garden ${"x".repeat(8_000)}`;
+      const a = await withOldFiles({ [A]: text, [B]: text, [C]: text });
+      let paused: { reached(): void; resumed: Promise<void> } | undefined;
+      const grant: Grant = { scopes: ["*"], revoked: false };
+      const gateway = gatewayClient(grant);
+      const hosted = await boot(["*"], {
+        ...LIMIT,
+        gatewayClient: {
+          ...gateway,
+          getGrant: async (id: string) => {
+            const now = paused;
+            // Only once the call has downloaded what it asked for.
+            if (now && a.remote.gets.length > 0) {
+              paused = undefined;
+              now.reached();
+              await now.resumed;
+            }
+            return gateway.getGrant(id);
+          },
+        },
+      });
+      const pause = () => {
+        const reached = Promise.withResolvers<void>();
+        const resumed = Promise.withResolvers<void>();
+        paused = { reached: reached.resolve, resumed: resumed.promise };
+        return { reached: reached.promise, resume: resumed.resolve };
+      };
+      return { hosted, grant, pause };
+    }
+
+    it.each(["read_scope", "HTTP"])(
+      "still has them after other calls, over %s",
+      async (kind) => {
+        const { hosted, pause } = await threeFiles();
+        const { reached, resume } = pause();
+        const reading =
+          kind === "HTTP"
+            ? hosted.get(`/v1/data/${A}`, "grantee").then((r) => r.text())
+            : wholeScope(hosted, A);
+        await reached;
+        for (const scope of [B, C])
+          expect(await wholeScope(hosted, scope)).toContain("garden");
+        resume();
+        expect(await reading).toContain("garden");
+      },
+    );
+
+    it.each(["answers", "is refused", "times out"])(
+      "lets others have the room once it %s",
+      async (what) => {
+        const { hosted, grant, pause } = await threeFiles();
+        const { reached, resume } = pause();
+        const searching = hosted.tool("search_personal_context", {
+          query: "garden",
+          scopes: [A, B],
+        });
+        await reached;
+        expect(await hosted.tool("read_scope", { scope: C })).toMatchObject({
+          isError: true,
+          body: { scope: C, retryable: true },
+        });
+        grant.revoked = what === "is refused";
+        // Otherwise the look at the grant ends by its own limit.
+        if (what !== "times out") resume();
+        const { isError, body } = await searching;
+        expect(isError).toBe(what === "times out");
+        if (!isError)
+          expect(body.searchedScopes).toEqual(grant.revoked ? [] : [A, B]);
+        grant.revoked = false;
+        expect(await wholeScope(hosted, C)).toContain("garden");
+      },
+      15_000,
+    );
+
+    it("lets others have the room once an HTTP list is refused", async () => {
+      const { hosted, grant, pause } = await threeFiles();
+      grant.scopes = [A, B];
+      const { reached, resume } = pause();
+      const listing = hosted.get("/v1/data?grantId=grant-1", "grantee");
+      await reached;
+      grant.revoked = true;
+      resume();
+      expect((await listing).ok).toBe(false);
+      Object.assign(grant, { scopes: ["*"], revoked: false });
+      expect(await wholeScope(hosted, C)).toContain("garden");
+    });
+  });
+
+  it("has no limit with stream reads off", async () => {
+    await bigAndSmall();
+    const hosted = await boot([BIG], { hostedStreamReads: undefined });
+    expect(await wholeScope(hosted, BIG)).toContain("garden");
+  });
+
+  it("holds the files of an earlier server to the limits as well", async () => {
+    const a = await bigAndSmall();
+    const before = await boot([BIG, SMALL], { hostedStreamReads: undefined });
+    for (const scope of [BIG, SMALL])
+      expect(await wholeScope(before, scope)).toContain("garden");
+    contexts.splice(contexts.indexOf(before.context), 1);
+    await before.context.cleanup();
+    a.remote.gets.length = 0;
+    const hosted = await boot([BIG, SMALL], {
+      ...LIMIT,
+      rootPath: before.root,
+    });
+    expect(await hosted.tool("read_scope", { scope: BIG })).toMatchObject({
+      isError: true,
+      body: { message: TOO_LARGE },
+    });
+    expect(await wholeScope(hosted, SMALL)).toContain("garden");
+    expect(a.remote.gets).toEqual([`${BIG}/1`, `${SMALL}/1`]);
+  });
+});
+
+/** The same for streams; `read_scope` and a search are tested above. */
+it("says for each tool that a stream source is too large, after one object", async () => {
+  const a = await account();
+  await a.collect(
+    "chatgpt",
+    chats(...Array<string>(3).fill("garden ".repeat(900))),
+  );
+  await a.collect("spotify", tracks("garden song"));
+  const hosted = await boot([CHAT, SPOTIFY], {
+    hostedStreamReads: { maxSourceBytes: 8_000 },
+  });
+  expect(await hosted.tool("list_scope_blocks", { scope: CHAT })).toMatchObject(
+    {
+      isError: true,
+      body: { scope: CHAT, retryable: false, message: TOO_LARGE },
+    },
+  );
+  const { body } = await hosted.tool("search_personal_context", {
+    query: "garden",
+  });
+  expect(body.searchedScopes).toEqual([SPOTIFY]);
+  expect(body.notice).toBe(
+    "ChatGPT couldn't be loaded, so these results don't include it.",
+  );
+  expect(body.errors).toMatchObject([{ scope: CHAT, bodyPreview: TOO_LARGE }]);
+  const listed = await hosted.tool("list_granted_scopes");
+  expect(listed.body.scopes).toMatchObject([
+    { scope: CHAT, recommendedAccess: "none", reason: TOO_LARGE },
+    { scope: SPOTIFY },
+  ]);
+  expect(a.remote.gets.filter((key) => key.includes("chatgpt"))).toHaveLength(
+    1,
+  );
+});
+
 describe("the settings", () => {
   it("are off unless turned on, and refuse a value they cannot use", () => {
     expect(readHostedStreamReadsEnv({})).toBeUndefined();

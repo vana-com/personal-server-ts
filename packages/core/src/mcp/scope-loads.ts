@@ -24,6 +24,8 @@ export class McpScopeUnavailableError extends McpDataReadError {
     status: number,
     message: string,
     readonly retryable: boolean,
+    /** Left out only for the room others took: a read of it alone works. */
+    readonly isReadableAlone = false,
   ) {
     super(status, { error: { errorCode: "SCOPE_UNAVAILABLE", message } });
   }
@@ -38,6 +40,7 @@ function unavailableError(
     load.state === "deleted" ? 410 : 503,
     scopeLoadMessage(load),
     load.state === "failed" && load.retryable,
+    load.state === "failed" && load.reason === "over_budget",
   );
 }
 
