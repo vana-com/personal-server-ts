@@ -55,7 +55,10 @@ export interface DownloadRetryMemory {
 
 export interface DownloadFailure {
   retryable: boolean;
-  /** Where the download failed, as the issue classification names it. */
+  /**
+   * Where the download failed, as the issue classification names it, or
+   * `too_large` for a file above this server's limit.
+   */
   stage?: string;
 }
 

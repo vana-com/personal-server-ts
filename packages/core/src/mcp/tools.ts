@@ -837,7 +837,8 @@ function classifySizeBytes(sizeBytes: number | undefined): SizeClass {
   return "huge";
 }
 
-type RecommendedAccess = "read" | "search" | "wait";
+/** `none`: neither a read nor waiting helps; the reason says what does. */
+type RecommendedAccess = "read" | "search" | "wait" | "none";
 
 // Directive guidance the MCP client (e.g. Claude) uses to pick read_scope vs
 // search_personal_context for a scope WITHOUT operator intervention. The signal
@@ -1200,7 +1201,11 @@ const listGrantedScopes: McpToolDefinition = {
                 source: scope.split(".")[0],
                 dataStatus: "unavailable" as const,
                 sizeClass: "unknown" as SizeClass,
-                recommendedAccess: "wait" as RecommendedAccess,
+                recommendedAccess: (err.isReadableAlone
+                  ? "read"
+                  : err.retryable
+                    ? "wait"
+                    : "none") as RecommendedAccess,
                 reason: err.message,
               };
             }

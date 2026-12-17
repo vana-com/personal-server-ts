@@ -55,6 +55,12 @@ import {
 import { readStoredLineage } from "../../lineage/lineage.js";
 import { isPermanentRejection, type PdppImporter } from "../pdpp-import.js";
 import { recordStoredVersion } from "../../additions/ledger-store.js";
+import type { IndexEntry } from "../../storage/index/types.js";
+import {
+  NoFileRoomError,
+  type CallFiles,
+  type FileInRoom,
+} from "./file-room.js";
 
 /**
  * Minimal diagnostics hook — keeps core free of lite-specific imports.
@@ -205,6 +211,8 @@ export interface CurrentVersionOptions {
   ): Promise<T>;
   /** The deadline of the whole load: waiting, listing, download and body. */
   signal: AbortSignal;
+  /** The room this call has for files. Absent: no limit. */
+  files?: CallFiles;
 }
 
 /** How long one load waits for the Gateway to say what the scopes hold. */
@@ -296,20 +304,45 @@ async function loadCurrentVersion(
           return failedLoad(scope, "gateway_unavailable");
         }
       }
-      const load = await loadDataPoint(deps, scope, dataPoint, options);
-      if (load.state !== "loaded") return load;
-      const file = deps.storage.findByDataPointId(dataPoint!.id);
-      // A file that names another scope is stored under that one.
-      return file?.scope === scope &&
-        file.dataPointId === dataPoint!.id &&
-        file.version === Number(dataPoint!.expectedVersion)
-        ? { ...load, file }
-        : failedLoad(scope, "unreadable");
+      const inRoom =
+        dataPoint && current.files?.begin(downloadRetryKey(dataPoint));
+      try {
+        const load = await loadDataPoint(
+          deps,
+          scope,
+          dataPoint,
+          options,
+          inRoom ?? undefined,
+        );
+        const file = dataPoint && deps.storage.findByDataPointId(dataPoint.id);
+        const isCurrent =
+          file?.version === Number(dataPoint?.expectedVersion) &&
+          file.dataPointId === dataPoint?.id;
+        if (isCurrent) inRoom?.keep(() => dropLocalFile(deps.storage, file));
+        if (load.state !== "loaded") return load;
+        // A file that names another scope is stored under that one.
+        return isCurrent && file.scope === scope
+          ? { ...load, file }
+          : failedLoad(scope, "unreadable");
+      } finally {
+        inRoom?.end();
+      }
     });
   } catch (err) {
     if (!signal.aborted) throw err;
     return failedLoad(scope, "storage_unavailable");
   }
+}
+
+/** Remove one downloaded version, unless another took its place. */
+async function dropLocalFile(
+  storage: DataStoragePort,
+  file: IndexEntry,
+): Promise<void> {
+  const { scope, collectedAt } = file;
+  const now = storage.findEntry({ scope, at: collectedAt });
+  if (now?.id === file.id && now.version === file.version)
+    await storage.deleteVersion(scope, collectedAt, file);
 }
 
 type ScopeLookup =
@@ -408,6 +441,7 @@ async function loadDataPoint(
   scope: string,
   dataPoint: DataPointFeedRecord | null,
   options: DownloadScopesOptions,
+  inRoom?: FileInRoom,
 ): Promise<ScopeLoad> {
   if (!dataPoint) return { scope, state: "absent" };
 
@@ -429,7 +463,7 @@ async function loadDataPoint(
     const failure = options.retryMemory?.blockedBy(retryKey);
     if (failure) return failedLoad(scope, loadFailureOf(failure));
     assertLegacyStorageOpen(deps.storage);
-    await downloadOne(deps, dataPoint, options.current);
+    await downloadOne(deps, dataPoint, options.current, inRoom);
     options.retryMemory?.recordSuccess(retryKey);
     return { scope, state: "loaded" };
   } catch (err) {
@@ -440,6 +474,12 @@ async function loadDataPoint(
     // The caller left or the server stops: that says nothing about the file.
     if (signal?.aborted && (signal.reason as Error)?.name !== "TimeoutError")
       return failedLoad(scope, "storage_unavailable");
+    if (err instanceof NoFileRoomError) {
+      // This version never fits, so it is not asked for again.
+      if (err.reason === "too_large")
+        options.retryMemory?.recordFailure(retryKey, false, err.reason);
+      return failedLoad(scope, err.reason);
+    }
     // The keyring lacks the object's key: retry once it holds it, without
     // spending the record's retry budget.
     if (isKeyUnavailableError(err)) return failedLoad(scope, "key_mismatch");
@@ -499,6 +539,7 @@ function loadFailureOf(failure: {
   retryable: boolean;
 }): ScopeLoadFailure {
   if (failure.retryable) return "storage_unavailable";
+  if (failure.stage === "too_large") return "too_large";
   return failure.stage === "download" ? "object_missing" : "unreadable";
 }
 
@@ -560,6 +601,7 @@ export async function downloadOne(
   deps: DownloadWorkerDeps,
   record: DataPointRecord,
   current?: Pick<CurrentVersionOptions, "signal">,
+  inRoom?: FileInRoom,
 ): Promise<DownloadResult | null> {
   if (isReplicaScope(record.scope)) return null;
   // Ruling Q7: stream-sync rows are not legacy data points; their reads are
@@ -622,13 +664,16 @@ export async function downloadOne(
   try {
     encrypted = current
       ? await unlessAborted(
-          storageAdapter.download(url, current.signal),
+          inRoom
+            ? inRoom.download(storageAdapter, url, current.signal)
+            : storageAdapter.download(url, current.signal),
           current.signal,
         )
       : await storageAdapter.download(url);
   } catch (err) {
     const detail = (err as Error).message;
     diagnostics?.onDownloadError(record.id, detail);
+    if (err instanceof NoFileRoomError) throw err;
     throw withSyncFailureMetadata(err, {
       stage: "download",
       scope: record.scope,

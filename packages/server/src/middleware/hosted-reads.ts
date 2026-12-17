@@ -12,6 +12,7 @@ import {
 import {
   assertReadsFiles,
   failedLoad,
+  scopeLoadMessage,
   type ScopeLoad,
 } from "@opendatalabs/personal-server-ts-core/sync";
 import { accessNotConfirmed, lookUpAccess } from "../access-lookups.js";
@@ -132,7 +133,9 @@ export function hostedReads(deps: HostedReadsDeps): MiddlewareHandler {
       throw new ProtocolError(
         503,
         "DATA_LOAD_UNAVAILABLE",
-        "This server could not load the latest data. Try again.",
+        failed.reason === "too_large" || failed.reason === "over_budget"
+          ? scopeLoadMessage(failed)
+          : "This server could not load the latest data. Try again.",
         {
           scope: failed.scope,
           reason: failed.reason,

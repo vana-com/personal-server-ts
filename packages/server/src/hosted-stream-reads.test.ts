@@ -2778,6 +2778,191 @@ describe("the switch itself", () => {
   );
 });
 
+/** The tools as Claude uses them, over an account that has not switched. */
+describe("the size limits and old files", () => {
+  /** One old file per scope; each declares its length, as storage does. */
+  async function withOldFiles(files: Record<string, string>) {
+    const a = await account();
+    a.remote.receipt = null;
+    const keyring = createOwnerKeyring({
+      legacySignature: SIGNATURE,
+      drk: hexToBytes(DRK),
+    });
+    const points = new Map<string, unknown>();
+    const objects = new Map<string, Uint8Array<ArrayBuffer>>();
+    for (const [scope, text] of Object.entries(files)) {
+      const key = openpgpWriteKey(keyring, scope, false);
+      const collectedAt = "2026-01-21T10:00:00Z";
+      const body = { version: "1.0", scope, collectedAt, data: { text } };
+      const bytes = key.store(
+        await encryptWithPassword(
+          new TextEncoder().encode(JSON.stringify(body)),
+          key.password,
+        ),
+      );
+      objects.set(`${scope}/1`, new Uint8Array(bytes));
+      const id = computeDataPointId(owner.address, scope);
+      points.set(id, {
+        id,
+        ownerAddress: owner.address,
+        scope,
+        dataHash: `0x${"11".repeat(32)}`,
+        metadataHash: `0x${"22".repeat(32)}`,
+        expectedVersion: "1",
+        addedAt: "2026-01-21T10:00:00.000Z",
+        deletedAt: null,
+      });
+    }
+    a.remote.intercept = async (url, object) => {
+      const bytes = object && objects.get(object);
+      if (bytes)
+        return new Response(bytes, {
+          headers: { "content-length": String(bytes.length) },
+        });
+      const data = points.get(url.pathname.split("/").at(-1)!);
+      if (data) return Response.json({ data });
+      if (url.pathname === "/v1/data")
+        return Response.json({
+          data: { dataPoints: [...points.values()] },
+          pagination: { nextCursor: null, hasMore: false },
+        });
+    };
+    return a;
+  }
+  const BIG = "chatgpt.conversations";
+  const SMALL = "spotify.savedTracks";
+  const LIMIT = { hostedStreamReads: { maxSourceBytes: 10_000 } };
+  const bigAndSmall = () =>
+    withOldFiles({
+      [BIG]: `garden ${"x".repeat(40_000)}`,
+      [SMALL]: "garden song",
+    });
+
+  it("tells each tool which source is too large, and still answers from the other", async () => {
+    const a = await bigAndSmall();
+    const hosted = await boot([BIG, SMALL], LIMIT);
+    for (const name of ["read_scope", "list_scope_blocks"])
+      expect(await hosted.tool(name, { scope: BIG }), name).toMatchObject({
+        isError: true,
+        body: { scope: BIG, retryable: false, message: TOO_LARGE },
+      });
+
+    const { isError, body } = await hosted.tool("search_personal_context", {
+      query: "garden",
+    });
+    expect(isError).toBe(false);
+    expect(body.searchedScopes).toEqual([SMALL]);
+    expect(body.results).toMatchObject([{ scope: SMALL }]);
+    expect(body.notice).toBe(
+      "ChatGPT couldn't be loaded, so these results don't include it.",
+    );
+    expect(body.errors).toMatchObject([
+      { scope: BIG, error: "scope_unavailable", bodyPreview: TOO_LARGE },
+    ]);
+
+    const listed = await hosted.tool("list_granted_scopes");
+    expect(listed.body.scopes).toMatchObject([
+      {
+        scope: BIG,
+        dataStatus: "unavailable",
+        recommendedAccess: "none",
+        reason: TOO_LARGE,
+      },
+      { scope: SMALL, dataStatus: "ready" },
+    ]);
+    // Every call above named it, and only the first one asked storage.
+    expect(a.remote.gets.filter((key) => key.startsWith(BIG))).toHaveLength(1);
+  });
+
+  it("does not tell an HTTP reader to try again", async () => {
+    await bigAndSmall();
+    const hosted = await boot([BIG], LIMIT);
+    const answer = await hosted.get(`/v1/data/${BIG}`, "grantee");
+    expect(answer.status).toBe(503);
+    expect(await answer.json()).toMatchObject({
+      error: {
+        message: TOO_LARGE,
+        details: { reason: "too_large", retryable: false },
+      },
+    });
+  });
+
+  it("names what a wildcard search left out for room, and reads it alone", async () => {
+    const names = ["chatgpt", "github", "linkedin", "spotify", "youtube"];
+    const scopes = names.map((name) => `${name}.items`);
+    await withOldFiles(
+      Object.fromEntries(
+        scopes.map((scope) => [scope, `garden ${"x".repeat(8_000)}`]),
+      ),
+    );
+    const hosted = await boot(["*"], LIMIT);
+    const { body } = await hosted.tool("search_personal_context", {
+      query: "garden",
+    });
+    expect(body.searchedScopes).toHaveLength(2);
+    expect(
+      [
+        ...body.searchedScopes,
+        ...body.errors.map(({ scope }: { scope: string }) => scope),
+      ].sort(),
+    ).toEqual(scopes);
+    for (const { bodyPreview } of body.errors)
+      expect(bodyPreview).toBe(
+        "That is too much data for always-on to read at once. Ask about one source at a time.",
+      );
+    const listed = await hosted.tool("list_granted_scopes");
+    const accessOf = (status: string) =>
+      listed.body.scopes
+        .filter((one: { dataStatus: string }) => one.dataStatus === status)
+        .map((one: { recommendedAccess: string }) => one.recommendedAccess);
+    expect(accessOf("ready")).toHaveLength(2);
+    expect(accessOf("unavailable")).toEqual(["read", "read", "read"]);
+    for (const scope of scopes)
+      expect(await wholeScope(hosted, scope)).toContain("garden");
+  });
+
+  it("has no limit with stream reads off", async () => {
+    await bigAndSmall();
+    const hosted = await boot([BIG], { hostedStreamReads: undefined });
+    expect(await wholeScope(hosted, BIG)).toContain("garden");
+  });
+});
+
+/** The same for streams; `read_scope` and a search are tested above. */
+it("says for each tool that a stream source is too large, after one object", async () => {
+  const a = await account();
+  await a.collect(
+    "chatgpt",
+    chats(...Array<string>(3).fill("garden ".repeat(900))),
+  );
+  await a.collect("spotify", tracks("garden song"));
+  const hosted = await boot([CHAT, SPOTIFY], {
+    hostedStreamReads: { maxSourceBytes: 8_000 },
+  });
+  expect(await hosted.tool("list_scope_blocks", { scope: CHAT })).toMatchObject(
+    {
+      isError: true,
+      body: { scope: CHAT, retryable: false, message: TOO_LARGE },
+    },
+  );
+  const { body } = await hosted.tool("search_personal_context", {
+    query: "garden",
+  });
+  expect(body.searchedScopes).toEqual([SPOTIFY]);
+  expect(body.notice).toBe(
+    "ChatGPT couldn't be loaded, so these results don't include it.",
+  );
+  expect(body.errors).toMatchObject([{ scope: CHAT, bodyPreview: TOO_LARGE }]);
+  const listed = await hosted.tool("list_granted_scopes");
+  expect(listed.body.scopes).toMatchObject([
+    { scope: CHAT, recommendedAccess: "none", reason: TOO_LARGE },
+    { scope: SPOTIFY },
+  ]);
+  expect(a.remote.gets.filter((key) => key.includes("chatgpt"))).toHaveLength(
+    1,
+  );
+});
+
 describe("the settings", () => {
   it("are off unless turned on, and refuse a value they cannot use", () => {
     expect(readHostedStreamReadsEnv({})).toBeUndefined();

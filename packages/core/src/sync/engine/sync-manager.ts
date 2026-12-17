@@ -19,6 +19,7 @@ import {
   downloadScopes,
   unlessAborted,
 } from "../workers/download.js";
+import { createFileRoom, type FileLimits } from "../workers/file-room.js";
 import {
   deleteScope,
   DeleteCleanupFailedError,
@@ -207,6 +208,11 @@ export interface SyncManagerOptions {
   requestedScopesOnly?: boolean;
   /** Most time one call may take with `requestedScopesOnly`. Default 20 s. */
   requestedScopesLimitMs?: number;
+  /**
+   * Limits on the files `requestedScopesOnly` downloads, for a host that holds
+   * them in memory. Needs an adapter with `downloadBounded`. Default none.
+   */
+  requestedFileLimits?: FileLimits;
   /**
    * A host's whole-file publisher hook (default absent). When `write` is
    * true, each upload cycle runs the publisher after the legacy upload. When
@@ -644,6 +650,8 @@ export function createSyncManager(
   // wait only for another load of the same scope, and each has a deadline.
   const newestSeen = new Map<string, number>();
   const scopeTurns = new Map<string, Promise<unknown>>();
+  const filesOfCall =
+    options?.requestedFileLimits && createFileRoom(options.requestedFileLimits);
   let stopLoads = new AbortController();
   async function inScopeTurn<T>(
     scope: string,
@@ -694,7 +702,14 @@ export function createSyncManager(
     return downloadScopes(workerDownloadDeps, scopes, {
       retryMemory: downloadRetryMemory,
       limit,
-      ...(signal && { current: { newestSeen, inTurn: inScopeTurn, signal } }),
+      ...(signal && {
+        current: {
+          newestSeen,
+          inTurn: inScopeTurn,
+          signal,
+          files: filesOfCall?.(),
+        },
+      }),
       onLoad(load) {
         if (load.state === "failed") {
           hydratedScopes.delete(load.scope);

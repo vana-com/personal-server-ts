@@ -50,6 +50,7 @@ import { openAliasSpool } from "./localdb/alias-spool.js";
 import { openBetterSqlite3 } from "./localdb/better-sqlite3-driver.js";
 import {
   createServerHostedStreamReads,
+  hostedReadLimits,
   hostedStreamSyncRead,
   withRequestTimeout,
   type HostedStreamReadsSettings,
@@ -1748,6 +1749,10 @@ async function bootstrapServer(
         push: { enabled: config.streamSync.changePush },
       });
 
+    const fileLimits =
+      isEnclave && options?.hostedStreamReads
+        ? hostedReadLimits(options.hostedStreamReads)
+        : undefined;
     syncManager = createSyncManager(uploadDeps, downloadDeps, {
       accountStorageMode,
       ...(changeProbe && { changeProbe }),
@@ -1770,6 +1775,12 @@ async function bootstrapServer(
       tombstoneFinality,
       transferMode: isEnclave ? "download-only" : "upload-download",
       requestedScopesOnly: isEnclave,
+      ...(fileLimits && {
+        requestedFileLimits: {
+          maxFileBytes: fileLimits.maxSourceBytes,
+          maxTotalBytes: fileLimits.maxTotalBytes,
+        },
+      }),
       async canSync(signal) {
         retirementRegistrationReady = false;
         try {

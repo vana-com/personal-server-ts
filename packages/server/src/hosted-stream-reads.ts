@@ -22,9 +22,12 @@ import { nodeStreamCrypto } from "./stream-sync/node-stream-crypto.js";
 
 /** Settings of stream reads on an always-on server. Absent: reads are off. */
 export interface HostedStreamReadsSettings {
-  /** The most one source may take in storage. Default 10 MB. */
+  /**
+   * The most one source may take in storage, and the most one old file of an
+   * account without stream sync may. Default 10 MB.
+   */
   readonly maxSourceBytes?: number;
-  /** The most all loaded sources may take together. Default twice that. */
+  /** The most all loaded sources, or files, may take. Default twice that. */
   readonly maxTotalBytes?: number;
   /** How long one request waits for its sources in all. Default 20 s. */
   readonly waitMs?: number;
@@ -75,6 +78,13 @@ export function readHostedStreamReadsEnv(
     : undefined;
 }
 
+/** The limits in force, which also hold for an account that reads files. */
+export function hostedReadLimits(settings: HostedStreamReadsSettings) {
+  const maxSourceBytes = settings.maxSourceBytes ?? DEFAULT_MAX_SOURCE_BYTES;
+  const maxTotalBytes = settings.maxTotalBytes ?? 2 * maxSourceBytes;
+  return { maxSourceBytes, maxTotalBytes };
+}
+
 /** A request that never ends must not hold a load, and its source, forever. */
 export function withRequestTimeout(base: typeof fetch): typeof fetch {
   return (input, init) => {
@@ -99,7 +109,7 @@ export function createServerHostedStreamReads(options: {
   readonly logger: Logger;
 }): HostedStreamReads {
   const { settings, owner, network, keyring, registry, logger } = options;
-  const maxSourceBytes = settings.maxSourceBytes ?? DEFAULT_MAX_SOURCE_BYTES;
+  const { maxSourceBytes, maxTotalBytes } = hostedReadLimits(settings);
   const waitMs = settings.waitMs ?? DEFAULT_WAIT_MS;
   const blobs =
     "blobs" in options.storage
@@ -133,7 +143,7 @@ export function createServerHostedStreamReads(options: {
           streamCrypto: nodeStreamCrypto,
           logger,
           maxSourceBytes,
-          maxTotalBytes: settings.maxTotalBytes,
+          maxTotalBytes,
           waitMs,
           knownPositions,
           onPosition: (position) => {
