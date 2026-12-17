@@ -766,3 +766,36 @@ it("retries definite launcher refusals without waiting for a list", async () => 
   expect(lists).toBe(1);
   (await pool.acquire(person("a"), never)).release();
 });
+
+it("requires a fresh list after a slow orphan stop before refilling", async () => {
+  const launcher = createFakeHost({ capacity: 1 });
+  const remove = deferred<void>();
+  const history: string[] = [];
+  let first = true;
+  const { clock } = await setUp({
+    spare: 1,
+    host: {
+      ...launcher,
+      async start() {
+        history.push("start");
+        const slot = await launcher.start();
+        if (!first) return slot;
+        first = false;
+        throw Error("transport closed");
+      },
+      async list() {
+        history.push("list");
+        return launcher.list();
+      },
+      async stop(id) {
+        await remove.promise;
+        await launcher.stop(id);
+        history.push("removed");
+      },
+    },
+  });
+  await clock.advance(1200);
+  remove.resolve();
+  await clock.advance(200);
+  expect(history.slice(-3)).toEqual(["removed", "list", "start"]);
+});

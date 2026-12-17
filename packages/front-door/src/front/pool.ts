@@ -146,10 +146,10 @@ export function createPool<P extends Person, Secret, L extends Link>(
   const people = new Map<string, Place<P, L>>();
   const waiting: Slot[] = [];
   const queue: Waiter[] = [];
-  // Only identified slots. A lost launch reply pauses refill until a fresh
-  // list accounts for all the host's slots, including any orphan.
+  // A null entry is live. Stopping entries carry their retry cancellation.
+  // Unanswered starts reserve capacity until a subsequent list is clean.
   const held = new Map<string, (() => void) | null>();
-  let uncertain = false;
+  let uncertain = 0;
   /** Dead before we heard that they had started. */
   const deadEarly = new Set<string>();
   const deaths = new Map<string, number[]>();
@@ -190,7 +190,7 @@ export function createPool<P extends Person, Secret, L extends Link>(
     while (queue.length > 0 && waiting.length > 0)
       queue.shift()!.give(waiting.shift()!);
     if (draining) {
-      if (!starting && !people.size && !held.size) void reconcile();
+      if (!starting && !people.size) void reconcile();
       return;
     }
     let short = queue.length + placed().length - capacity;
@@ -200,10 +200,9 @@ export function createPool<P extends Person, Secret, L extends Link>(
     const wanted = queue.length + spare;
     while (
       acceptingStarts &&
-      !uncertain &&
       now >= mayStartAt &&
       starting < POOL_LIMITS.startsAtOnce &&
-      held.size + starting < capacity &&
+      held.size + starting + uncertain < capacity &&
       waiting.length + starting < wanted
     )
       void start();
@@ -249,11 +248,11 @@ export function createPool<P extends Person, Secret, L extends Link>(
       launch.abort();
       const code = (error as { code?: string } | null)?.code;
       if (code !== "full" && code !== "launch-failed" && code !== "draining")
-        uncertain = true;
+        uncertain++;
       holdStarts();
     }
     starting--;
-    if (!starting && uncertain) void reconcile();
+    if (!draining && !starting && uncertain) void reconcile();
     balance();
   }
 
@@ -270,7 +269,7 @@ export function createPool<P extends Person, Secret, L extends Link>(
   }
 
   async function stop(slotId: string) {
-    held.set(slotId, null);
+    held.set(slotId, () => {});
     try {
       await bounded(clock, host.stop(slotId), { signal: stopped.signal });
     } catch {
@@ -478,12 +477,9 @@ export function createPool<P extends Person, Secret, L extends Link>(
       const alive = new Set(slots.map((s) => s.slotId));
       // A list overlapping a start cannot distinguish it from an orphan.
       if (before === launchNumber) {
-        uncertain = false;
-        for (const id of alive) {
-          if (held.has(id)) continue;
-          uncertain = true;
-          void stop(id);
-        }
+        const unknown = [...alive].filter((id) => held.get(id) !== null);
+        if (!unknown.length) uncertain = 0;
+        for (const id of unknown) if (!held.has(id)) void stop(id);
         if (draining && !alive.size && !people.size) {
           if (acknowledge)
             await bounded(clock, acknowledge(), { signal, ms: 1000 });
@@ -607,7 +603,7 @@ export function createPool<P extends Person, Secret, L extends Link>(
           Math.min(deadlineMs, POOL_LIMITS.drainMs),
           timeout,
         );
-        if (!starting) void reconcile();
+        balance();
       }
       return done;
     },
