@@ -1,3 +1,5 @@
+import { LIMITS } from "../front/limits.js";
+import { createSharedLimiter } from "../front/shared-limits.js";
 import { createDailyLimit } from "./limits.js";
 import { createStoredPositions } from "./positions.js";
 import { createActivity } from "./activity.js";
@@ -60,6 +62,41 @@ export function describeSharedState(
       ]);
       expect(await b.of("id:1")).toEqual([at(2, 5)]);
       expect(await a.of("id:2")).toEqual([]);
+    });
+
+    it("cannot spend a stale registration bucket after TTL deletion and recreation", async () => {
+      const table = await open();
+      let now = Date.now();
+      const address = "192.0.2.1";
+      const limiter = (write: StateTable["write"]) =>
+        createSharedLimiter(
+          "register",
+          LIMITS.register,
+          { get: table.get, write },
+          CODEC,
+          KEYS.lookup,
+          () => now,
+        );
+      const other = limiter(table.write);
+      expect(await other.take(address)).toBe(0);
+      now += 86400000;
+      let expired = false;
+      const delayed = limiter(async (ops) => {
+        if (!expired) {
+          expired = true;
+          // Both full buckets were read at revision one. Delete them and
+          // spend a token on a second host before the first write arrives.
+          await table.write(
+            ops.map((op) => ({ op: "delete", key: keyOf(op) })),
+          );
+          expect(await other.take(address)).toBe(0);
+        }
+        return table.write(ops);
+      });
+      expect(await delayed.take(address)).toBe(0);
+      for (let used = 2; used < LIMITS.register.source.burst; used++)
+        expect(await other.take(address)).toBe(0);
+      expect(await other.take(address)).toBeGreaterThan(0);
     });
 
     it("shares 200 calls per UTC day, records first use once and refunds the original day", async () => {

@@ -38,11 +38,21 @@ function decode(row: Row): Item {
 }
 
 function transactionItem(TableName: string, op: WriteOp): TransactWriteItem {
-  const matches = (rev: number) => ({
-    ConditionExpression: "#rev = :rev",
-    ExpressionAttributeNames: { "#rev": "rev" },
-    ExpressionAttributeValues: { ":rev": number(rev) },
-  });
+  function matches(rev: number, body?: Uint8Array) {
+    const names: Record<string, string> = { "#rev": "rev" };
+    const values: Row = { ":rev": number(rev) };
+    let condition = "#rev = :rev";
+    if (body) {
+      names["#body"] = "body";
+      values[":body"] = { B: body };
+      condition += " AND #body = :body";
+    }
+    return {
+      ConditionExpression: condition,
+      ExpressionAttributeNames: names,
+      ExpressionAttributeValues: values,
+    };
+  }
   switch (op.op) {
     case "delete":
       return { Delete: { TableName, Key: keyOf(op.key) } };
@@ -65,7 +75,7 @@ function transactionItem(TableName: string, op: WriteOp): TransactWriteItem {
             ? { ConditionExpression: "attribute_not_exists(pk)" }
             : op.if === "always"
               ? {}
-              : matches(op.if.rev)),
+              : matches(op.if.rev, op.if.body)),
         },
       };
     }

@@ -48,7 +48,11 @@ export interface Item extends Key {
 }
 
 export type WriteOp =
-  | { op: "put"; item: Item; if: "absent" | { rev: number } | "always" }
+  | {
+      op: "put";
+      item: Item; /** Include the previous ciphertext when a key can expire and restart at revision one. */
+      if: "absent" | { rev: number; body?: Uint8Array } | "always";
+    }
   | { op: "delete"; key: Key }
   | { op: "check"; key: Key; rev: number };
 

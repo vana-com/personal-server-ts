@@ -64,10 +64,16 @@ export function createMemoryStateTable(
     for (const [id, { ttl }] of counters) if (isOver(ttl)) counters.delete(id);
   };
   const holds = (op: WriteOp) => {
-    const rev = items.get(idOf(keyOf(op)))?.rev;
+    const current = items.get(idOf(keyOf(op)));
+    const rev = current?.rev;
     if (op.op === "check") return rev === op.rev;
     if (op.op === "delete" || op.if === "always") return true;
-    return op.if === "absent" ? rev === undefined : rev === op.if.rev;
+    if (op.if === "absent") return !current;
+    return (
+      current?.rev === op.if.rev &&
+      (op.if.body === undefined ||
+        Buffer.compare(current.body, op.if.body) === 0)
+    );
   };
   const isRefusedAsFull = (ops: WriteOp[]) => {
     const exists = (op: WriteOp) => items.has(idOf(keyOf(op)));

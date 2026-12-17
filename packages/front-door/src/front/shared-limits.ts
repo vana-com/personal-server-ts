@@ -59,7 +59,7 @@ export function createSharedLimiter(
           );
           return {
             op: "put",
-            if: row ? { rev: row.rev } : "absent",
+            if: row ? { rev: row.rev, body: row.body } : "absent",
             item: codec.seal({ ...key, rev: (row?.rev ?? 0) + 1, value, ttl }),
           };
         });
