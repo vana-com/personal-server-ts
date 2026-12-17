@@ -249,6 +249,7 @@ describe("leaving", () => {
     expect(isRunning(host.pid("tap2"))).toBe(true);
     process.kill(host.pid("tap1"), "SIGKILL");
     await drained;
+    expect(host.logs.some((e) => e.event === "drained")).toBe(false);
     expect(isRunning(host.pid("tap2"))).toBe(false);
   });
 

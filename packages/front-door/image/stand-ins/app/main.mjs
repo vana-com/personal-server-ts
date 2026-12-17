@@ -39,7 +39,10 @@ async function front() {
     text = lines.pop();
     for (const event of lines.map((line) => JSON.parse(line))) {
       if (event.type === "ready") visit(event.slotId).catch(() => undefined);
-      if (event.type === "drain") process.exit(0);
+      if (event.type === "drain") {
+        const ack = await fetch(`${control}/v1/drained`, { method: "POST" });
+        process.exit(ack.ok ? 0 : 1);
+      }
     }
   }
   process.exit(1);

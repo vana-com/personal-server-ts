@@ -54,10 +54,11 @@ export async function lines(
 export function completed(
   requested: number,
   ran: number,
-  logs: readonly { event: string; role?: string }[],
+  logs: readonly { event: string; role?: string; acknowledged?: boolean }[],
 ) {
   const events = logs
     .filter((e) => e.event !== "ready" || e.role === "front")
+    .filter((e) => e.event !== "drained" || e.acknowledged === true)
     .map((e) => e.event);
   const ready = events.indexOf("ready"),
     drain = events.indexOf("drain"),

@@ -31,9 +31,12 @@ it("requires exactly the requested rounds and the front lifecycle in order", asy
   const { completed } = await import("./rounds.js");
   const ready = { event: "ready", role: "front" },
     drain = { event: "drain" },
-    drained = { event: "drained" },
+    drained = { event: "drained", acknowledged: true },
     closed = { event: "closed" };
   const all = [ready, drain, drained, closed];
+  expect(completed(50, 50, [ready, drain, { event: "drained" }, closed])).toBe(
+    false,
+  );
   expect(completed(50, 50, all)).toBe(true);
   for (const event of all)
     expect(

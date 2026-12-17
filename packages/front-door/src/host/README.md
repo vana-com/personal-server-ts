@@ -24,7 +24,7 @@ fixed event names, numbers and words from fixed lists (`log.ts`).
 - If the connection of a start closes before its answer, that sandbox is
   stopped.
 - `deadlineMs` of `drain` is the time left, not a clock time. The front door
-  finishes, stops its sandboxes and then **ends its own process**. The host
+  finishes, stops its sandboxes, acknowledges completion with `POST /v1/drained` and then **ends its own process**. The host
   leaves as soon as that happens, or at the deadline.
 - When the front door dies, all person sandboxes are killed and it is started
   again, at once at first and then at most every 15 s.

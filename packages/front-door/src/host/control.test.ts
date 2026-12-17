@@ -234,3 +234,16 @@ it("rejects excess KMS work until a request finishes", async () => {
   expect((await third).status).toBe(503);
   expect((await send()).status).toBe(200);
 });
+
+it("accepts a drain acknowledgement only during drain", async () => {
+  await open();
+  await vi.waitFor(() =>
+    expect(host.logs.some((e) => e.event === "ready")).toBe(true),
+  );
+  expect((await post("/v1/drained")).status).toBe(400);
+  const drain = host.launcher.drain(3000);
+  expect((await post("/v1/drained")).status).toBe(204);
+  process.kill(host.pid("tap1"), "SIGTERM");
+  await drain;
+  expect(host.logs).toContainEqual({ event: "drained", acknowledged: true });
+});

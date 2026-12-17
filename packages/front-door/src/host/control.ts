@@ -39,6 +39,10 @@ export function createControlServer(
   log: Log,
 ): ControlServer {
   const routes: Record<string, Handler> = {
+    async "POST /v1/drained"(_req, res) {
+      launcher.acknowledgeDrain();
+      res.writeHead(204).end();
+    },
     async "POST /v1/sandboxes"(_req, res, signal) {
       const slot = await launcher.start(signal);
       // Gone while the sandbox became ready: nobody knows this slot.

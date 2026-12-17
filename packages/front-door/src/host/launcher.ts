@@ -78,6 +78,7 @@ export interface Launcher extends HostControl {
    * until the deadline, then closes.
    */
   drain(deadlineMs: number): Promise<void>;
+  acknowledgeDrain(): void;
   /** Kills everything and leaves nothing behind. */
   close(): Promise<void>;
 }
@@ -117,6 +118,7 @@ export function createLauncher(
   const turn = createTurns(STARTS_AT_ONCE);
   const bus = new EventEmitter().setMaxListeners(0);
   const closing = new AbortController();
+  let acknowledged = false;
   let drainEnds: number | undefined;
   let unlock: (() => Promise<void>) | undefined;
   let owned = false;
@@ -276,8 +278,8 @@ export function createLauncher(
       onGone();
       await Promise.all([...people.values()].map((p) => remove(p)));
       if (drainEnds !== undefined) {
-        if (!closing.signal.aborted && g.sandbox && remaining() > 0)
-          log({ event: "drained" });
+        if (acknowledged && !closing.signal.aborted && remaining() > 0)
+          log({ event: "drained", acknowledged: true });
         return;
       }
       if (age(g) > FRONT_SETTLED_MS) wait = FRONT_RESTART_MS.first;
@@ -363,6 +365,11 @@ export function createLauncher(
     async metrics(values) {
       if (!isMetrics(values)) throw new HostError("bad-request");
       log({ event: "metrics", values });
+    },
+    acknowledgeDrain() {
+      if (!remaining() || closing.signal.aborted)
+        throw new HostError("bad-request");
+      acknowledged = true;
     },
     async drain(deadlineMs) {
       if (drainEnds === undefined) {

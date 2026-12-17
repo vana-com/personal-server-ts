@@ -33,7 +33,7 @@ export type LogEvent =
   | { event: "metrics"; values: Partial<Record<MetricName, number>> }
   | { event: "control-error"; status: number }
   | { event: "drain"; deadlineMs: number; people: number }
-  | { event: "drained" }
+  | { event: "drained"; acknowledged: true }
   | { event: "closed" }
   | { event: "fatal"; detail: "startup" | "runtime" };
 
