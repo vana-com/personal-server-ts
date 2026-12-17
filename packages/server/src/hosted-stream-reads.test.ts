@@ -3,6 +3,7 @@
  * server over a fake Gateway and storage that hold logs a real Desktop
  * published, asked as an MCP client of a granted connection asks it.
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -28,6 +29,10 @@ import {
   createPublicOnlyAccount,
   openpgpWriteKey,
 } from "@opendatalabs/personal-server-ts-core/keys";
+import {
+  createHostedReadAccess,
+  type HostedReadAccess,
+} from "@opendatalabs/personal-server-ts-core/hosted-read-access";
 import { generateMcpGrantee } from "@opendatalabs/personal-server-ts-core/mcp";
 import { deriveBuilderId } from "@opendatalabs/personal-server-ts-core/policy";
 import { ServerConfigSchema } from "@opendatalabs/personal-server-ts-core/schemas";
@@ -110,6 +115,13 @@ type Account = Awaited<ReturnType<typeof createHostedAccount>>;
 const contexts: ServerContext[] = [];
 const accounts: Account[] = [];
 const directories: string[] = [];
+/**
+ * What the grants of the running MCP call open. Every path that is asked of
+ * storage in a call must be one of them, in every test here: a signer that
+ * refuses the others must never stop a read that the grants allow.
+ */
+const access = new AsyncLocalStorage<HostedReadAccess>();
+const outsideAccess: string[] = [];
 
 beforeEach(() => {
   vi.stubEnv("PS_ACCESS_TOKEN", TOKEN);
@@ -123,6 +135,7 @@ afterEach(async () => {
     await rm(directory, { recursive: true, force: true });
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
+  expect(outsideAccess.splice(0)).toEqual([]);
 });
 
 async function account(
@@ -199,6 +212,8 @@ async function boot(scopes: string[], options: CreateServerOptions = {}) {
   const grant: Grant = { scopes, revoked: false };
   /** What the node agent was asked to sign, by kind. */
   const signed: string[] = [];
+  /** The storage paths that MCP calls asked for, and their grants open. */
+  const allowed: string[] = [];
   const context = await createServer(config(), {
     rootPath: root,
     profile: "enclave",
@@ -209,8 +224,13 @@ async function boot(scopes: string[], options: CreateServerOptions = {}) {
       address: server.address,
       publicKey: server.publicKey,
     }),
-    storageReadAuthorizer: async ({ method }) => {
+    storageReadAuthorizer: async ({ method, url }) => {
       signed.push(`storage ${method}`);
+      const open = access.getStore();
+      if (open) {
+        const path = new URL(url).pathname;
+        (open.mayReadPath(path) ? allowed : outsideAccess).push(path);
+      }
       return "Web3Signed storage";
     },
     cutoverReadAuthorizer: ({ aud, uri }) => {
@@ -233,25 +253,31 @@ async function boot(scopes: string[], options: CreateServerOptions = {}) {
     "Content-Type": "application/json",
   };
   async function rpc(method: string, params: Record<string, unknown> = {}) {
-    const response = await context.app.request("/enclave/v1/mcp", {
-      method: "POST",
-      headers: bearer,
-      body: JSON.stringify({
-        owner: owner.address,
-        connection: {
-          id: "connection",
-          displayName: "Claude",
-          granteeAddress: grantee.key.address,
-          granteePublicKey: grantee.key.publicKey,
-          encryptedGranteePrivateKey: grantee.key.encryptedPrivateKey,
-          tokenHash: "00",
-          status: "approved",
-          grants: [{ grantId: "grant-1", scopes }],
-          createdAt: "2026-01-21T10:00:00.000Z",
-        },
-        request: { jsonrpc: "2.0", id: ++id, method, params },
-      }),
-    });
+    const grants = [{ grantId: "grant-1", scopes }];
+    const call = async () =>
+      context.app.request("/enclave/v1/mcp", {
+        method: "POST",
+        headers: bearer,
+        body: JSON.stringify({
+          owner: owner.address,
+          connection: {
+            id: "connection",
+            displayName: "Claude",
+            granteeAddress: grantee.key.address,
+            granteePublicKey: grantee.key.publicKey,
+            encryptedGranteePrivateKey: grantee.key.encryptedPrivateKey,
+            tokenHash: "00",
+            status: "approved",
+            grants,
+            createdAt: "2026-01-21T10:00:00.000Z",
+          },
+          request: { jsonrpc: "2.0", id: ++id, method, params },
+        }),
+      });
+    const response = await access.run(
+      createHostedReadAccess({ owner: owner.address, chainId, grants }),
+      call,
+    );
     const text = await response.text();
     if (response.status !== 200)
       throw new Error(`MCP ${method}: ${response.status} ${text}`);
@@ -263,6 +289,7 @@ async function boot(scopes: string[], options: CreateServerOptions = {}) {
     root,
     grant,
     signed,
+    allowed,
     rpc,
     /** A tool's JSON answer, and whether the client sees an error. */
     async tool(name: string, args: Record<string, unknown> = {}) {
@@ -447,6 +474,8 @@ describe("a switched account with reads on", () => {
     });
     expect(search.body.results).toEqual([]);
     expect(connectorsOf(a.remote.gets)).toEqual(new Set(["chatgpt"]));
+    // The storage check of this file saw these reads.
+    expect(hosted.allowed.length).toBeGreaterThan(0);
   });
 
   it("finds every block that holds a word, though one page holds them all", async () => {
@@ -3235,6 +3264,27 @@ it("says for each tool that a stream source is too large, after one object", asy
   expect(a.remote.gets.filter((key) => key.includes("chatgpt"))).toHaveLength(
     1,
   );
+});
+
+describe("the list of recent calls", () => {
+  it.each([
+    ["holds the text of a search by default", undefined, ["garden"]],
+    ["holds nothing when it is turned off", false, []],
+  ] as const)("%s", async (_name, mcpActivityRecording, texts) => {
+    const a = await account();
+    await a.collect("chatgpt", chats("garden plans"));
+    const hosted = await boot([CHAT], { mcpActivityRecording });
+    const found = await hosted.tool("search_personal_context", {
+      query: "garden",
+    });
+    expect(found.body.results).toHaveLength(1);
+    const response = await hosted.get("/v1/mcp/activity");
+    expect(response.status).toBe(200);
+    const { events } = (await response.json()) as {
+      events: { queryPreview?: string }[];
+    };
+    expect(events.map(({ queryPreview }) => queryPreview)).toEqual(texts);
+  });
 });
 
 describe("the settings", () => {

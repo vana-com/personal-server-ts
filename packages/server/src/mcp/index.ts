@@ -15,4 +15,16 @@ export {
   type McpRollbackIdentity,
   type McpRollbackReceipt,
 } from "./durable-state.js";
-export { verifyTeeMcpGrants } from "./grants.js";
+export { McpGrantRejectedError, verifyTeeMcpGrants } from "./grants.js";
+export {
+  createHostedMcpExecutor,
+  type HostedMcpExecutorDeps,
+  type LoadScopes,
+} from "./hosted-execute.js";
+export {
+  createPersonAccess,
+  type PersonAccess,
+  type PersonAccessDeps,
+  type PersonConnection,
+} from "./person-access.js";
+export type { McpRequestAccess, McpRouteDeps } from "../routes/mcp.js";
