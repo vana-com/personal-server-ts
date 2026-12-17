@@ -76,7 +76,8 @@ export function createReads(options: {
   // Only verified Gateway facts are shared. Each lookup still authenticates
   // the owner and builder, and each request keeps its own selected scopes.
   const facts = new Map<string, GrantFact & { until: number }>();
-  const latest = (g: McpConnectionGrant) => facts.get(g.grantId.toLowerCase())!;
+  const key = (g: McpConnectionGrant) => g.grantId.toLowerCase();
+  const latest = (g: McpConnectionGrant) => facts.get(key(g))!;
   async function check(
     connection: McpConnectionRecord,
     binding: McpOwnerBinding,
@@ -92,26 +93,17 @@ export function createReads(options: {
       binding,
       grants,
       onChecked(grant) {
-        const previous = latest(grant);
-        if (
-          !previous ||
-          previous.version < grant.version ||
-          (previous.version === grant.version && grant.ended && !previous.ended)
-        ) {
-          const id = grant.grantId.toLowerCase();
-          facts.set(id, {
-            ...grant,
-            until: clock.now() + (grant.expiryMs - Date.now()),
-          });
-          for (const other of active)
-            if (
-              other.checked?.grants.live.some(
-                (g) => g.grantId.toLowerCase() === id,
-              )
-            )
-              other.schedule();
-        }
         seen.push(grant);
+        const id = key(grant);
+        const prev = facts.get(id);
+        if (prev && prev.version > grant.version) return;
+        if (prev?.version === grant.version && (prev.ended || !grant.ended))
+          return;
+        const until = clock.now() + (grant.expiryMs - Date.now());
+        facts.set(id, { ...grant, until });
+        for (const other of active)
+          if (other.checked?.grants.live.some((g) => key(g) === id))
+            other.schedule();
       },
     });
     const stale = () =>
@@ -205,19 +197,16 @@ export function createReads(options: {
           until = read.deadline;
           expiry = Infinity;
           // Recompute coverage only on a record change, never per chunk.
-          for (const grant of read.checked?.grants.live ?? []) {
-            const fact = latest(grant);
-            if (
-              fact.ended ||
-              !includesMcpGrants(
-                narrowGrants([grant], [{ ...fact, grantId: grant.grantId }]),
-                [grant],
-              )
-            )
-              return abort.abort();
+          const live = read.checked?.grants.live ?? [];
+          const allowed = live.map((g) => {
+            const fact = latest(g);
             until = Math.min(until, fact.until);
             expiry = Math.min(expiry, fact.expiryMs);
-          }
+            const scopes = fact.ended ? [] : fact.scopes;
+            return { grantId: g.grantId, scopes };
+          });
+          if (!includesMcpGrants(narrowGrants(live, allowed), live))
+            return abort.abort();
           if (read.mayContinue())
             cancel = clock.after(until - clock.now(), read.schedule);
         },

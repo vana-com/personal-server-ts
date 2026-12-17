@@ -50,21 +50,18 @@ export async function checkGrants(options: {
   const builder = await client.getBuilder(connection.granteeAddress);
   const checked: CheckedGrants = { live: [], dead: [], refused: [] };
 
-  const check = async (
-    asked: McpConnectionGrant,
-  ): Promise<GrantFact | "refused"> => {
-    const grant = await client.getGrant(asked.grantId);
+  async function check(grantId: string): Promise<GrantFact | "refused"> {
+    const grant = await client.getGrant(grantId);
     if (
       !builder ||
       !grant ||
       binding.chainId !== gatewayConfig.chainId ||
       !isSameId(builder.granteeAddress, connection.granteeAddress) ||
       !isSameId(builder.publicKey, connection.granteePublicKey) ||
-      !isSameId(grant.id, asked.grantId) ||
+      !isSameId(grant.id, grantId) ||
       !/^(0|[1-9]\d{0,77})$/.test(grant.grantVersion)
     )
       return "refused";
-    const grantId = asked.grantId;
     const version = BigInt(grant.grantVersion);
     if (grant.revokedAt !== null) {
       // DELETE increments grantVersion but retains the original signature.
@@ -75,12 +72,11 @@ export async function checkGrants(options: {
       )
         return "refused";
       const at = grant.revokedAt;
-      if (
-        typeof at !== "string" ||
-        !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(at)
-      )
-        return "refused";
-      const time = parseGatewayGrantDeadline(at);
+      // Require an ISO instant here, never decimal seconds.
+      const time =
+        typeof at === "string" &&
+        /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(at) &&
+        parseGatewayGrantDeadline(at);
       return time && time.expiryMs > 0 && time.expiryMs <= Date.now()
         ? { grantId, version, scopes: [], ended: true, expiryMs: 0 }
         : "refused";
@@ -122,13 +118,13 @@ export async function checkGrants(options: {
       ended: expired,
       expiryMs: deadline?.expiryMs ?? Infinity,
     };
-  };
+  }
   for (let from = 0; from < grants.length; from += LOOKUPS_AT_ONCE) {
     options.signal?.throwIfAborted();
     const some = grants.slice(from, from + LOOKUPS_AT_ONCE);
     const results = await Promise.all(
       some.map(async (asked) => {
-        const result = await check(asked);
+        const result = await check(asked.grantId);
         if (result === "refused") return result;
         options.onChecked?.(result);
         return result.ended
