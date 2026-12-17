@@ -1095,3 +1095,25 @@ it("stops forwarding buffered bytes when wall time jumps past expiry", async () 
   expect(calls[0]!.cancelled.aborted).toBe(true);
   expect((await sign(calls[0]!)).status).toBe(403);
 });
+
+it.each(["revoked", "outage"])(
+  "guarded owner approval ends refresh only for a conclusive lookup (%s)",
+  async (mode) => {
+    const client = await signIn(local, gateway, owner);
+    if (mode === "revoked")
+      await gateway.revoke(client.grants[0]!.grantId, owner);
+    else
+      gateway.instead = (_, path) =>
+        path.includes("/grants/") ? refused(503) : undefined;
+    const approval = await ownerConnections(
+      "/v1/mcp/connections/" + client.connectionId + "/approve",
+      client.grants,
+    );
+    expect(approval.status).toBe(mode === "revoked" ? 403 : 503);
+    const refresh = await client.refresh();
+    if (mode === "revoked") {
+      expect(await refresh.json()).toMatchObject({ error: "invalid_grant" });
+      await expectRevoked(await client.call());
+    } else expect(refresh.status).toBe(200);
+  },
+);

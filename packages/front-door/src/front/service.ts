@@ -21,7 +21,7 @@ import { deriveSignInKeys, openMemorySignIn } from "../state/index.js";
 import { createAgentRoutes, AGENT_PREFIX } from "./agent-routes.js";
 import { bounded, systemClock, type Clock } from "./clock.js";
 import { createEnvelopes } from "./envelope.js";
-import { createGateway, GatewayUnavailable } from "./gateway.js";
+import { createGateway } from "./gateway.js";
 import { createIdentities } from "./identity.js";
 import {
   createLimiter,
@@ -237,13 +237,8 @@ export async function createFrontDoor(
         gateway: gateway.client,
       });
     },
-    async verifyCurrentGrants(connection, binding) {
-      const read = reads.current();
-      if (read) return reads.verify(read, connection, binding);
-      const grants = await reads.check(connection, binding);
-      if (grants.refused.length) throw new GatewayUnavailable();
-      return grants.live;
-    },
+    verifyCurrentGrants: (connection, binding) =>
+      reads.verify(reads.current(), connection, binding),
     async dispatch(request, connection, binding) {
       const read = reads.current()!;
       const message = await request.json();

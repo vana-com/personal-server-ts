@@ -117,23 +117,24 @@ export function createReads(options: {
   }
 
   async function verify(
-    read: Read,
+    read: Read | undefined,
     connection: McpConnectionRecord,
     binding: McpOwnerBinding,
     repeated = false,
   ): Promise<CheckedRequest["grants"]["live"]> {
-    read.signal.throwIfAborted();
-    read.connectionId = connection.id;
+    read?.signal.throwIfAborted();
+    if (read) read.connectionId = connection.id;
     const [identity, grants] = await Promise.all([
-      identities.current(binding, read.signal).catch((error: unknown) => {
-        if (error instanceof McpOwnerAccessRevokedError) return null;
-        throw error;
-      }),
+      read &&
+        identities.current(binding, read.signal).catch((error: unknown) => {
+          if (error instanceof McpOwnerAccessRevokedError) return null;
+          throw error;
+        }),
       check(connection, binding, read),
     ]);
-    read.signal.throwIfAborted();
+    read?.signal.throwIfAborted();
     const current = await signIn.getConnection(connection.id);
-    read.signal.throwIfAborted();
+    read?.signal.throwIfAborted();
     if (!current) throw new GatewayUnavailable();
     if (current.connection.status === "revoked") throw new Revoked();
     // An approval may have added a live grant while the old set was checked.
@@ -142,11 +143,12 @@ export function createReads(options: {
       current.connection.revision !== connection.revision
     )
       throw new GatewayUnavailable();
-    if (!identity || (grants.dead.length > 0 && !grants.live.length)) {
+    if (identity === null || (grants.dead.length > 0 && !grants.live.length)) {
       await revoke(connection.id, connection.revision ?? 0);
-      throw new Revoked();
+      return [];
     }
     if (!grants.live.length) throw new GatewayUnavailable();
+    if (!read || !identity) return grants.live;
     // An overlapping check may have finished while this reply was in flight.
     // Never install older permission, even if the second lookup disagrees.
     if (!covered(read, grants.live)) {
@@ -155,7 +157,7 @@ export function createReads(options: {
     }
     read.checked = { person: identity, grants };
     read.schedule();
-    read.signal.throwIfAborted();
+    read?.signal.throwIfAborted();
     return grants.live;
   }
 
@@ -165,7 +167,6 @@ export function createReads(options: {
       for (const read of active) read.abort.abort();
     },
     revoke,
-    check,
     verify,
     async run(request: Request, serve: () => Promise<Response>) {
       const abort = new AbortController();
