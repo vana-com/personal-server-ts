@@ -14,14 +14,14 @@ use crate::wire::{sha256, Refusal, MAX_SECRET};
 use serde::Deserialize;
 use serde_json::{json, value::RawValue, Value};
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener};
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering::SeqCst};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 pub const PERSON_PORT: u16 = 7000;
 /// The secret, plus room for the JSON around it.
@@ -57,11 +57,8 @@ enum SeedState {
     Refused(Refusal),
 }
 
-type Answer = Result<Value, Refusal>;
-/// `ready` or `refuse`, and the session ID Node said it for.
-type Decision = (String, Result<(), Refusal>);
-/// Something that can be taken once.
-type Once<T> = Mutex<Option<T>>;
+/// JSON text. It may hold a person's secret or a key, so it is wiped.
+type Answer = Result<Zeroizing<String>, Refusal>;
 
 pub struct Keeper {
     me: Me,
@@ -76,15 +73,15 @@ pub struct Keeper {
     nodes: Mutex<Vec<Arc<Mutex<UnixStream>>>>,
     /// Person sandbox: the one handoff, between its thread and Node's calls.
     assigned: Sender<Answer>,
-    assignment: Once<Receiver<Answer>>,
-    decided: Once<Sender<Decision>>,
-    decision: Once<Receiver<Decision>>,
+    assignment: Mutex<Option<Receiver<Answer>>>,
+    delivered: OnceLock<Weak<Session>>,
+    /// The session, from the secret's arrival until Node says `ready` or `refuse`.
+    undecided: Mutex<Option<(Waiting, Instant)>>,
 }
 
 impl Keeper {
     pub fn new(me: Me, role: &'static str, settings: Settings, sockets: SocketDir) -> Keeper {
         let (assigned, assignment) = channel();
-        let (decided, decision) = channel();
         Keeper {
             me,
             role,
@@ -97,8 +94,8 @@ impl Keeper {
             nodes: Mutex::default(),
             assigned,
             assignment: Mutex::new(Some(assignment)),
-            decided: Mutex::new(Some(decided)),
-            decision: Mutex::new(Some(decision)),
+            delivered: OnceLock::new(),
+            undecided: Mutex::default(),
         }
     }
 
@@ -138,7 +135,7 @@ impl Keeper {
     /// Compares the clock with Nitro's signed time and corrects it. If that fails,
     /// every session ends and no new one starts.
     pub fn check_clock(&self) {
-        match attest::correct_clock(&*self.me.nsm, attest::ALLOWED_DRIFT_MS) {
+        match self.me.clock.check(&*self.me.nsm, attest::ALLOWED_DRIFT_MS) {
             Ok(drift) => self.clock_drift_ms.store(drift, SeqCst),
             Err(why) => {
                 self.clock_lost.store(true, SeqCst);
@@ -176,34 +173,37 @@ impl Keeper {
         let (link, secret, deadline) = handoff::receive(&self.me, from, self.handoff_time())?;
         let secret: &RawValue = serde_json::from_slice(&secret)?;
         let waiting = self.prepare(link)?;
-        let assignment = json!({ "session": describe(&waiting.session), "secret": secret });
-        let _ = self.assigned.send(Ok(assignment));
+        let session = waiting.session.clone();
+        let described = describe(&session).to_string();
+        let text = ["{\"session\":", &described, ",\"secret\":", secret.get(), "}"].concat();
+        *self.undecided.lock().unwrap() = Some((waiting, deadline));
+        let _ = self.delivered.set(Arc::downgrade(&session));
+        let _ = self.assigned.send(Ok(Zeroizing::new(text)));
         let keeper = self.clone();
-        crate::spawn("decision", move || {
-            let session = waiting.session.clone();
-            if let Err(why) = keeper.carry_out_decision(waiting, deadline) {
-                log("handoff-refused", &why.name());
-                session.end(End::Released);
+        crate::spawn("time-limit", move || {
+            std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+            if let Some((waiting, _)) = keeper.undecided.lock().unwrap().take() {
+                let _ = answer_front(waiting, Err(Refusal::Failed));
             }
         });
         Ok(())
     }
 
-    /// Tells the front door what Node decided, and starts the session if that was
-    /// `ready`. Silence and a wrong session ID are failures.
-    fn carry_out_decision(&self, mut waiting: Waiting, deadline: Instant) -> Result<(), Refusal> {
-        let decision = self.decision.lock().unwrap().take().ok_or(Refusal::Failed)?;
-        let left = deadline.saturating_duration_since(Instant::now());
-        let decision = match decision.recv_timeout(left) {
-            Ok((id, decision)) if id == waiting.session.id => decision,
-            _ => Err(Refusal::Failed),
-        };
-        waiting.link.requests.send(match decision {
-            Ok(()) => b"ready",
-            Err(Refusal::BadSecret) => b"refused:bad-secret",
-            Err(_) => b"refused:failed",
-        })?;
-        decision.map(|()| waiting.run())
+    /// Node's `ready` or `refuse`. It counts only for the living session that Node was
+    /// given. Anything else ends that session, also when it is running already.
+    fn decide(&self, session_id: &str, decision: Result<(), Refusal>) -> Answer {
+        let session = self.delivered.get().ok_or(Refusal::NotWaiting)?;
+        let session = session.upgrade().ok_or(Refusal::Failed)?;
+        let mut undecided = self.undecided.lock().unwrap();
+        let in_time = undecided.as_ref().is_none_or(|(_, deadline)| Instant::now() < *deadline);
+        let counts = in_time && session.id == session_id && session.ended().is_none();
+        let decision = if counts { decision } else { Err(Refusal::Failed) };
+        if let Some((waiting, _)) = undecided.take() {
+            answer_front(waiting, decision)?;
+        } else if decision.is_err() {
+            session.end(End::PeerClosed);
+        }
+        counts.then(nothing).ok_or(Refusal::Failed)
     }
 
     fn prepare(self: &Arc<Self>, link: handoff::Link) -> Result<Waiting, Refusal> {
@@ -214,9 +214,10 @@ impl Keeper {
             let Some(keeper) = keeper.upgrade() else { return };
             keeper.sessions.lock().unwrap().remove(&session.id);
             let event =
-                json!({ "event": "session-end", "sessionId": session.id, "reason": end.name() });
+                json!({ "event": "session-end", "sessionId": session.id, "reason": end.name() })
+                    .to_string();
             let nodes = keeper.nodes.lock().unwrap();
-            nodes.iter().for_each(|node| write_line(node, &event));
+            nodes.iter().for_each(|node| write_line(node, &[&event]));
         };
         let waiting = Waiting::new(link, &self.sockets, Box::new(on_end))?;
         let session = waiting.session.clone();
@@ -247,19 +248,28 @@ impl Keeper {
         Ok(())
     }
 
-    fn serve_node(self: &Arc<Self>, node: UnixStream) -> Result<(), Refusal> {
+    fn serve_node(self: &Arc<Self>, mut node: UnixStream) -> Result<(), Refusal> {
         let writer = Arc::new(Mutex::new(node.try_clone()?));
         self.nodes.lock().unwrap().push(writer.clone());
-        let mut reader = BufReader::new(node);
-        loop {
-            let mut line = Zeroizing::new(Vec::new());
-            let read = (&mut reader).take(MAX_LINE as u64).read_until(b'\n', &mut line);
-            if read.is_err() || !line.ends_with(b"\n") {
-                break;
+        // One buffer that is wiped, not a BufReader, which would keep parts of secrets.
+        let mut buffer = Zeroizing::new(vec![0; MAX_LINE]);
+        let mut filled = 0;
+        while let Ok(count @ 1..) = node.read(&mut buffer[filled..]) {
+            let mut start = 0;
+            for at in filled..filled + count {
+                if buffer[at] != b'\n' {
+                    continue;
+                }
+                let line = Zeroizing::new(buffer[start..=at].to_vec());
+                start = at + 1;
+                // A thread per call: `assign` and `assignment` take their time.
+                let (keeper, writer) = (self.clone(), writer.clone());
+                crate::spawn("api-call", move || keeper.answer(&line, &writer));
             }
-            // A thread per call: `assign` and `assignment` take their time.
-            let (keeper, writer) = (self.clone(), writer.clone());
-            crate::spawn("api-call", move || keeper.answer(&line, &writer));
+            filled += count;
+            buffer.copy_within(start..filled, 0);
+            buffer[filled - start..filled].zeroize();
+            filled -= start;
         }
         self.nodes.lock().unwrap().retain(|other| !Arc::ptr_eq(other, &writer));
         Ok(())
@@ -269,8 +279,8 @@ impl Keeper {
         let Ok(Request { id, op, args }) = serde_json::from_slice(line) else { return };
         let mut started = None;
         match self.run(op, args, &mut started) {
-            Ok(value) => write_line(writer, &json!({ "id": id, "ok": value })),
-            Err(why) => write_line(writer, &json!({ "id": id, "error": why })),
+            Ok(value) => write_line(writer, &[&format!("{{\"id\":{id},\"ok\":"), &value, "}"]),
+            Err(why) => write_line(writer, &[&json!({ "id": id, "error": why }).to_string()]),
         }
         // Only now can `session-end` follow: Node knows the session.
         if let Some(waiting) = started {
@@ -281,11 +291,13 @@ impl Keeper {
     fn run(self: &Arc<Self>, op: &str, args: &RawValue, started: &mut Option<Waiting>) -> Answer {
         let args: Args = serde_json::from_str(args.get()).map_err(|_| Refusal::NotAllowed)?;
         match (self.role == FRONT, op) {
-            (_, "status") => Ok(self.status()),
+            (_, "status") => Ok(text(self.status())),
             (true, "deriveKey") => {
                 let derived = self.seed()?.key(given(args.path)?, &self.settings.app_id)?;
-                let chain = derived.signature_chain.map(hex::encode);
-                Ok(json!({ "key": hex::encode(&derived.key[..]), "signatureChain": chain }))
+                let key = Zeroizing::new(hex::encode(&derived.key[..]));
+                let chain = json!(derived.signature_chain.map(hex::encode)).to_string();
+                let parts = ["{\"key\":\"", &key, "\",\"signatureChain\":", &chain, "}"];
+                Ok(Zeroizing::new(parts.concat()))
             }
             (true, "info") => {
                 let mut report_data = [0; 32];
@@ -293,21 +305,21 @@ impl Keeper {
                     .map_err(|_| Refusal::NotAllowed)?;
                 let purpose = identity_purpose(&report_data);
                 let document = attest::document(&*self.me.nsm, &purpose, None, None)?;
-                Ok(json!({
+                Ok(text(json!({
                     "appId": hex_0x(&self.settings.app_id),
                     "composeHash": hex_0x(&sha256(&self.me.image)),
                     "attestationDocument": hex_0x(&document),
-                }))
+                })))
             }
             (true, "assign") => {
                 let person = SocketAddr::from((given(args.slot.as_ref())?.address, PERSON_PORT));
                 let waiting = self.assign(person, given(args.secret)?.get().as_bytes())?;
-                Ok(describe(&started.insert(waiting).session))
+                Ok(text(describe(&started.insert(waiting).session)))
             }
             (true, "release") => {
                 let session = self.sessions.lock().unwrap().get(given(args.session_id)?).cloned();
                 session.iter().for_each(|session| session.end(End::Released));
-                Ok(Value::Null)
+                Ok(nothing())
             }
             (false, "assignment") => {
                 let assignment = self.assignment.lock().unwrap().take();
@@ -318,13 +330,6 @@ impl Keeper {
             (false, "refuse") => self.decide(given(args.session_id)?, Err(given(args.reason)?)),
             _ => Err(Refusal::NotAllowed),
         }
-    }
-
-    /// Node decides once. A decision for another session ends the handoff too.
-    fn decide(&self, session_id: &str, decision: Result<(), Refusal>) -> Answer {
-        let decided = self.decided.lock().unwrap().take().ok_or(Refusal::NotWaiting)?;
-        let sent = decided.send((session_id.into(), decision));
-        sent.map(|()| Value::Null).map_err(|_| Refusal::NotWaiting)
     }
 
     fn status(&self) -> Value {
@@ -386,9 +391,41 @@ fn hex_0x(bytes: &[u8]) -> String {
     format!("0x{}", hex::encode(bytes))
 }
 
-fn write_line(node: &Mutex<UnixStream>, message: &Value) {
-    let line = Zeroizing::new(format!("{message}\n"));
-    let _ = node.lock().unwrap().write_all(line.as_bytes());
+fn text(value: Value) -> Zeroizing<String> {
+    Zeroizing::new(value.to_string())
+}
+
+/// The answer of an operation that returns nothing.
+fn nothing() -> Zeroizing<String> {
+    text(Value::Null)
+}
+
+/// Tells the front door what Node decided. Starts the session if that was `ready`,
+/// and ends it otherwise.
+fn answer_front(mut waiting: Waiting, decision: Result<(), Refusal>) -> Result<(), Refusal> {
+    let sent = waiting.link.requests.send(match decision {
+        Ok(()) => b"ready",
+        Err(Refusal::BadSecret) => b"refused:bad-secret",
+        Err(_) => b"refused:failed",
+    });
+    match decision.and(sent) {
+        Ok(()) => waiting.run(),
+        Err(why) => {
+            log("handoff-refused", &why.name());
+            waiting.session.end(End::PeerClosed);
+        }
+    }
+    sent
+}
+
+/// Write borrowed parts under one lock so the secret needs no further copy.
+fn write_line(node: &Mutex<UnixStream>, parts: &[&str]) {
+    let mut node = node.lock().unwrap();
+    for part in parts.iter().chain(["\n"].iter()) {
+        if node.write_all(part.as_bytes()).is_err() {
+            break;
+        }
+    }
 }
 
 /// The console belongs to the host. Only fixed event names and refusal names go

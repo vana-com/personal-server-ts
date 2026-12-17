@@ -1,8 +1,8 @@
 //! The keeper: holds the front door's seed, proves which image this sandbox runs,
 //! hands one person's secret to one person sandbox, and encrypts what the two say.
 //!
-//! Read in this order: PROTOCOL.md, `wire`, `attest`, `handoff`, `channel`, `seed`,
-//! `keeper`, `boot`, `main`. `testing` is not part of a release build.
+//! Read in this order: PROTOCOL.md, `wire`, `attest`, `handoff`, `channel`, `cms`,
+//! `seed`, `keeper`, `boot`, `main`. `testing` is not part of a release build.
 
 #[cfg(all(feature = "fake-nsm", not(debug_assertions)))]
 compile_error!("fake-nsm trusts a public test key. It must never be in a release build.");
@@ -11,6 +11,7 @@ pub mod attest;
 #[cfg(target_os = "linux")]
 pub mod boot;
 pub mod channel;
+mod cms;
 pub mod handoff;
 pub mod keeper;
 pub mod seed;

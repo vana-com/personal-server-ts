@@ -13,7 +13,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 /// The most plaintext in one record once Node's bytes flow.
 const MAX_CHUNK: usize = 64 * 1024;
@@ -21,13 +21,23 @@ const MAX_CHUNK: usize = 64 * 1024;
 /// One direction of one connection, at one of its ends. The counter is the nonce,
 /// so it only ever goes up, and the receiver accepts nothing but the next one.
 pub struct Direction {
-    cipher: Aes256Gcm,
+    /// One cipher. A Vec lets us wipe the allocation safely after its destructor runs.
+    cipher: Vec<Aes256Gcm>,
     counter: u64,
+}
+
+impl Drop for Direction {
+    fn drop(&mut self) {
+        // On x86 the runtime-selected POLYVAL backend stores its key in a union
+        // with no destructor. Clear the entire allocation, including that key.
+        self.cipher.clear();
+        self.cipher.spare_capacity_mut().zeroize();
+    }
 }
 
 impl Direction {
     pub fn new(key: &[u8; 32]) -> Direction {
-        Direction { cipher: Aes256Gcm::new(key.into()), counter: 0 }
+        Direction { cipher: vec![Aes256Gcm::new(key.into())], counter: 0 }
     }
 
     fn nonce(&self) -> [u8; 12] {
@@ -37,7 +47,7 @@ impl Direction {
     }
 
     pub fn seal(&mut self, plaintext: &[u8]) -> Result<Vec<u8>, Refusal> {
-        let sealed = self.cipher.encrypt(Nonce::from_slice(&self.nonce()), plaintext);
+        let sealed = self.cipher[0].encrypt(Nonce::from_slice(&self.nonce()), plaintext);
         let record = [&self.counter.to_be_bytes()[..], &sealed.map_err(|_| Refusal::Failed)?];
         self.counter = self.counter.checked_add(1).ok_or(Refusal::Sequence)?;
         Ok(record.concat())
@@ -48,7 +58,7 @@ impl Direction {
         if u64::from_be_bytes(*counter) != self.counter {
             return Err(Refusal::Sequence);
         }
-        let plaintext = self.cipher.decrypt(Nonce::from_slice(&self.nonce()), sealed);
+        let plaintext = self.cipher[0].decrypt(Nonce::from_slice(&self.nonce()), sealed);
         let plaintext = plaintext.map_err(|_| Refusal::AuthenticationFailed)?;
         self.counter = self.counter.checked_add(1).ok_or(Refusal::Sequence)?;
         Ok(Zeroizing::new(plaintext))

@@ -232,7 +232,7 @@ fn person_key(document: &[u8], opening: &Opening) -> [u8; 32] {
         nonce: &opening.t1(),
         purpose: PURPOSE_PERSON,
     };
-    check(document, &expected, attest::clock_ms()).unwrap()
+    check(document, &expected, test_clock()).unwrap()
 }
 
 #[test]
@@ -298,7 +298,7 @@ fn a_handoff_document_is_no_identity_evidence() {
             nonce: &nonce,
             purpose: &attest::identity_purpose(&[4; 32]),
         };
-        let refusal = check(&document, &expected, attest::clock_ms());
+        let refusal = check(&document, &expected, test_clock());
         assert_eq!(refusal, Err(Refusal::WrongPurpose));
     }
 }
@@ -571,7 +571,7 @@ fn row_14_broken_documents() {
         attest::measure_and_lock(nsm, attest::ROLE_PCR, b"front").unwrap();
         attest::document(nsm, PURPOSE_FRONT, Some(&nonce), Some(&[1; 32])).unwrap()
     };
-    let verdict = |document: &[u8]| check(document, &expected, attest::clock_ms());
+    let verdict = |document: &[u8]| check(document, &expected, test_clock());
     let good = make(&FakeNsm::new(TEST_IMAGE));
     assert_eq!(verdict(&good), Ok([1; 32]));
 
@@ -587,7 +587,7 @@ fn row_14_broken_documents() {
         assert!(verdict(&random).is_err());
     }
 
-    let now = attest::clock_ms() / 1000;
+    let now = test_clock().now_ms().unwrap() / 1000;
     let expired = make(&FakeNsm::valid_between(TEST_IMAGE, (now - 100, now - 10)));
     assert_eq!(verdict(&expired), Err(Refusal::Chain));
     let early = make(&FakeNsm::valid_between(TEST_IMAGE, (now + 100, now + 200)));
@@ -634,7 +634,7 @@ fn row_15_a_clock_that_is_wrong_and_cannot_be_set() {
     assert_eq!(live.ask("fine").unwrap(), "fine");
 
     let mut wrong = FakeNsm::new(TEST_IMAGE);
-    wrong.time_offset_ms = 24 * 60 * 60 * 1000;
+    wrong.time_offset_ms = 60 * 60 * 1000;
     let wrong = front_with(wrong, 2_000);
     let mut live = assign(&wrong, self::person().address).unwrap();
     if unsafe { libc::geteuid() } == 0 {
@@ -649,7 +649,7 @@ fn row_15_a_clock_that_is_wrong_and_cannot_be_set() {
 
     // A person sandbox with such a clock takes no person: its Node sees no secret.
     let mut nsm = FakeNsm::new(TEST_IMAGE);
-    nsm.time_offset_ms = 24 * 60 * 60 * 1000;
+    nsm.time_offset_ms = 60 * 60 * 1000;
     let person = person_with(nsm, 2_000);
     person.inner.keeper.check_clock();
     assert_eq!(assign_refusal(&self::front(), person.address), Refusal::Failed);
@@ -692,7 +692,11 @@ fn link(address: SocketAddr, assignment: [u8; 32], record: &[u8]) -> Result<Vec<
     let conn = dial(address);
     let link = json!({ "assignment": hex::encode(assignment) });
     conn.send(Frame::Link, link.to_string().as_bytes()).unwrap();
-    let _ = conn.send(Frame::Record, record);
+    // A rejected LINK gets an immediate ERR. Sending an extra, unread frame
+    // can reset the TCP connection before the test reads that ERR.
+    if !record.is_empty() {
+        conn.send(Frame::Record, record).unwrap();
+    }
     conn.receive(Frame::Record, soon())
 }
 
@@ -719,9 +723,8 @@ fn row_18_callbacks_dialled_twice_or_at_the_wrong_time() {
 
     // For another assignment than the one that is waiting.
     let person = self::person();
-    let (_conn, keys) = crooked_front(person.address);
-    let record = Direction::new(&keys.key("callbacks", "fd->sb")).seal(b"link").unwrap();
-    assert_eq!(link(person.address, [1; 32], &record), Err(Refusal::NotWaiting));
+    let (_conn, _keys) = crooked_front(person.address);
+    assert_eq!(link(person.address, [1; 32], &[]), Err(Refusal::NotWaiting));
     assert_eq!(person.next(), Seen::Refused("not-waiting".into()));
 }
 
@@ -733,4 +736,64 @@ fn a_secret_without_the_callbacks_connection_is_not_taken() {
     conn.send(Frame::Record, &secret).unwrap();
     assert_eq!(conn.receive(Frame::Record, soon()), Err(Refusal::Failed));
     assert_eq!(person.next(), Seen::Refused("failed".into()));
+}
+
+#[test]
+fn a_good_readback_cannot_hide_a_failed_extend_or_lock() {
+    use aws_nitro_enclaves_nsm_api::api::{ErrorCode, Request, Response};
+    use keeper::attest::{Nsm, ROLE_PCR};
+
+    struct Broken(FakeNsm, u8);
+    impl Nsm for Broken {
+        fn call(&self, request: Request) -> Response {
+            // The hardware did the work, but the caller did not get its acknowledgement.
+            match (self.0.call(request), self.1) {
+                (Response::ExtendPCR { .. }, 0) | (Response::LockPCR, 1) => {
+                    Response::Error(ErrorCode::InvalidOperation)
+                }
+                (Response::ExtendPCR { .. }, 2) => Response::ExtendPCR { data: vec![0; 48] },
+                (answer, _) => answer,
+            }
+        }
+    }
+
+    for fault in 0..3 {
+        let nsm = Broken(FakeNsm::new(TEST_IMAGE), fault);
+        assert_eq!(attest::measure_and_lock(&nsm, ROLE_PCR, b"front"), Err(Refusal::Failed));
+    }
+}
+
+#[test]
+fn certificate_validity_follows_the_nsm_even_when_the_wall_clock_is_ahead_or_behind() {
+    let nonce = [1; 32];
+    let expected = Expected {
+        image: &TEST_IMAGE,
+        role: FRONT,
+        assignment: None,
+        nonce: &nonce,
+        purpose: PURPOSE_FRONT,
+    };
+    let proof = |from, until| {
+        let signer = FakeNsm::valid_between(TEST_IMAGE, (from, until));
+        attest::measure_and_lock(&signer, attest::ROLE_PCR, b"front").unwrap();
+        attest::document(&signer, PURPOSE_FRONT, Some(&nonce), Some(&[3; 32])).unwrap()
+    };
+    let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
+        as i64;
+    let valid_on_wall = proof(wall - 60, wall + 60);
+    let clock = attest::Clock::default();
+    assert_eq!(check(&valid_on_wall, &expected, &clock), Err(Refusal::Clock));
+    for skew in [-3600, 3600] {
+        // Move the wall relative to the signed time without setting the machine's clock.
+        let mut nsm = FakeNsm::new(TEST_IMAGE);
+        nsm.time_offset_ms = -skew * 1000;
+        let drift = clock.check(&nsm, i64::MAX).unwrap();
+        assert!((drift - skew * 1000).abs() < 5000);
+        assert_eq!(check(&valid_on_wall, &expected, &clock), Err(Refusal::Chain));
+        let valid_on_nitro = proof(wall - skew - 60, wall - skew + 60);
+        assert_eq!(check(&valid_on_nitro, &expected, &clock), Ok([3; 32]));
+        let before = clock.now_ms().unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+        assert!(clock.now_ms().unwrap() > before);
+    }
 }

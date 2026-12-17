@@ -257,34 +257,16 @@ pub fn seal_like_kms(recipient: &PKey<openssl::pkey::Public>, secret: &[u8]) -> 
     sealed_key.truncate(length);
     let content = encrypt(Cipher::aes_256_cbc(), &key, Some(&iv), secret).unwrap();
 
-    const DATA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x01];
-    const ENVELOPED: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x03];
-    const OAEP: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x07];
-    const MGF1: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x08];
-    const SHA256: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01];
-    const AES_256_CBC: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x01, 0x2a];
-    let sequence = |parts: &[Vec<u8>]| der(0x30, &parts.concat());
-    let oid = |bytes: &[u8]| der(0x06, bytes);
-    let sha256 = || sequence(&[oid(SHA256), der(0x05, &[])]);
-    let version = || der(0x02, &[2]);
-    let oaep = sequence(&[
-        oid(OAEP),
-        sequence(&[der(0xa0, &sha256()), der(0xa1, &sequence(&[oid(MGF1), sha256()]))]),
-    ]);
-    let recipient = sequence(&[version(), der(0x80, &[7; 20]), oaep, der(0x04, &sealed_key)]);
-    let encrypted =
-        sequence(&[oid(DATA), sequence(&[oid(AES_256_CBC), der(0x04, &iv)]), der(0x80, &content)]);
-    let enveloped = sequence(&[version(), der(0x31, &recipient), encrypted]);
-    sequence(&[oid(ENVELOPED), der(0xa0, &enveloped)])
-}
-
-fn der(tag: u8, content: &[u8]) -> Vec<u8> {
-    let length = (content.len() as u16).to_be_bytes();
-    let head = match content.len() {
-        0..=127 => vec![tag, length[1]],
-        _ => vec![tag, 0x82, length[0], length[1]],
-    };
-    [&head, content].concat()
+    // Preserve the BER framing of the SDK's real response. Substitute only the
+    // recipient identifier, wrapped key, IV and content. OpenSSL checks the result.
+    let sample: serde_json::Value =
+        serde_json::from_str(include_str!("../vectors/kms-answer.json")).unwrap();
+    let mut cms = hex::decode(sample["ciphertextForRecipient"].as_str().unwrap()).unwrap();
+    cms[33..65].copy_from_slice(&crate::wire::sha256(&recipient.public_key_to_der().unwrap()));
+    cms[131..387].copy_from_slice(&sealed_key);
+    cms[415..431].copy_from_slice(&iv);
+    cms[435..483].copy_from_slice(&content);
+    cms
 }
 
 // --- The binary, outside a sandbox: `keeper <settings file> net <ip>/30 <host> <role>`
@@ -293,8 +275,10 @@ pub const RUN_DIR: &str = "/tmp";
 
 #[cfg(target_os = "linux")]
 pub fn boot(
+    clock: &crate::attest::Clock,
 ) -> Result<(crate::keeper::Settings, crate::boot::BootLine, std::io::Stdout), crate::wire::Refusal>
 {
+    clock.check(&*device(), i64::MAX)?;
     let words: Vec<String> = std::env::args().skip(1).collect();
     let (settings, line) = words.split_first().ok_or(crate::wire::Refusal::Failed)?;
     let settings = crate::boot::read_settings(settings)?;

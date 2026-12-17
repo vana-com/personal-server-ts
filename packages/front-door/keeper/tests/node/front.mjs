@@ -24,7 +24,25 @@ async function main() {
   });
 
   const slot = { slotId: "s1", address: "127.0.0.2", state: "ready" };
-  const secret = { v: 1, owner: "0xabc", positions: [] };
+  const secret = {
+    v: 1,
+    owner: `0x${"11".repeat(20)}`,
+    chainId: 14800,
+    epoch: 7,
+    serverAddress: `0x${"22".repeat(20)}`,
+    serverPublicKey: `0x04${"33".repeat(64)}`,
+    secretVersion: 2,
+    secret: `0x${"44".repeat(32)}`,
+    positions: [
+      {
+        connector: "example",
+        namespace: "messages",
+        controlVersion: 2,
+        logPosition: 3,
+        logHash: "55".repeat(32),
+      },
+    ],
+  };
   const session = await keeper.call("assign", { slot, secret });
   const closed = keeper.closed(session.sessionId);
 
@@ -48,7 +66,7 @@ async function main() {
       stream.end(body);
     });
 
-  assert.equal(String(await send("/owner")), "0xabc");
+  assert.deepEqual(JSON.parse(String(await send("/handoff"))), secret);
   // The person asks back while it answers.
   assert.equal(String(await send("/callback")), "signed /read/7");
 
@@ -80,7 +98,7 @@ async function main() {
   await assert.rejects(keeper.call("assign", { slot, secret }), {
     message: "already-assigned",
   });
-  assert.equal(String(await send("/owner")), "0xabc");
+  assert.deepEqual(JSON.parse(String(await send("/handoff"))), secret);
 
   client.on("error", () => {});
   await keeper.call("release", { sessionId: session.sessionId });

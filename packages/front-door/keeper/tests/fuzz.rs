@@ -77,12 +77,12 @@ fn documents() {
     };
     rounds("documents", u32::MAX, |random| {
         let broken = mutate(random, &good);
-        let verdict = check(&broken, &expected, attest::clock_ms());
+        let verdict = check(&broken, &expected, test_clock());
         assert!(broken == good || verdict.is_err());
         // Signed by a true key, so that the mutation gets past the signature.
         // It may hit a part that is not checked; it must not panic.
         let signed = nsm.sign(&mutate(random, &parts.2));
-        let _ = check(&signed, &expected, attest::clock_ms());
+        let _ = check(&signed, &expected, test_clock());
     });
 }
 

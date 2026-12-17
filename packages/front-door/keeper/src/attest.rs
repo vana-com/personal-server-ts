@@ -17,7 +17,8 @@ use serde_bytes::{ByteBuf, Bytes};
 use serde_cbor::tags::Tagged;
 use sha2::{Digest, Sha384};
 use std::collections::BTreeMap;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::Mutex;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 pub const IMAGE_PCR: u16 = 0;
 /// Extended with the assignment, in a person sandbox only.
@@ -84,12 +85,14 @@ pub fn extended_once(data: &[u8]) -> [u8; 48] {
 
 /// Extends a PCR once and locks it, then reads it back. Any doubt is an error.
 pub fn measure_and_lock(nsm: &dyn Nsm, index: u16, data: &[u8]) -> Result<(), Refusal> {
-    nsm.call(Request::ExtendPCR { index, data: data.to_vec() });
-    nsm.call(Request::LockPCR { index });
-    match nsm.call(Request::DescribePCR { index }) {
-        Response::DescribePCR { lock: true, data: value } if value == extended_once(data) => Ok(()),
-        _ => Err(Refusal::Failed),
-    }
+    let expected = extended_once(data);
+    let extended = nsm.call(Request::ExtendPCR { index, data: data.to_vec() });
+    require(matches!(extended, Response::ExtendPCR { data } if data == expected), Refusal::Failed)?;
+    let locked = nsm.call(Request::LockPCR { index });
+    require(matches!(locked, Response::LockPCR), Refusal::Failed)?;
+    let now = nsm.call(Request::DescribePCR { index });
+    let right = matches!(now, Response::DescribePCR { lock: true, data } if data == expected);
+    require(right, Refusal::Failed)
 }
 
 pub fn random(nsm: &dyn Nsm) -> Result<Vec<u8>, Refusal> {
@@ -118,36 +121,48 @@ pub fn document(
     }
 }
 
-// --- The clock. The guest's comes from the host; Nitro's signed time does not.
+// --- The clock
 
-/// How far off the clock may be between checks.
+/// How far off the guest's wall clock may be between checks.
 pub const ALLOWED_DRIFT_MS: i64 = 5_000;
 
-pub fn clock_ms() -> i64 {
-    let since = SystemTime::now().duration_since(UNIX_EPOCH);
-    since.map_or(0, |time| time.as_millis() as i64)
-}
+/// The time for every security decision: Nitro's, from the last clock document, moved
+/// on by the kernel's monotonic clock. The wall clock comes from the host and has no
+/// say here. It is corrected for Node's sake only.
+#[derive(Default)]
+pub struct Clock(Mutex<Option<(i64, Instant)>>);
 
-/// Our clock minus the time that Nitro signs into every document. It comes straight
-/// from our own NSM, which we trust for our measurements too, so the signature is
-/// not checked.
-fn clock_drift_ms(nsm: &dyn Nsm) -> Result<i64, Refusal> {
-    let ours = document(nsm, PURPOSE_CLOCK, None, None)?;
-    Ok(clock_ms() - CoseSign1::parse(&ours)?.document()?.timestamp as i64)
-}
-
-/// Sets the clock if it is off by more than `allowed_ms`. Returns what is left.
-pub fn correct_clock(nsm: &dyn Nsm, allowed_ms: i64) -> Result<i64, Refusal> {
-    let drift = clock_drift_ms(nsm)?;
-    if drift.abs() <= allowed_ms {
-        return Ok(drift);
+impl Clock {
+    pub fn now_ms(&self) -> Result<i64, Refusal> {
+        let (signed, at) = self.0.lock().unwrap().ok_or(Refusal::Clock)?;
+        Ok(signed + at.elapsed().as_millis() as i64)
     }
-    let now = clock_ms() - drift;
-    let now = libc::timespec { tv_sec: now / 1000, tv_nsec: (now % 1000) * 1_000_000 };
-    // SAFETY: `now` outlives the call, which only reads it.
-    let set = unsafe { libc::clock_settime(libc::CLOCK_REALTIME, &now) } == 0;
-    let drift = clock_drift_ms(nsm)?;
-    (set && drift.abs() <= allowed_ms).then_some(drift).ok_or(Refusal::Clock)
+
+    /// Asks Nitro for the time. Then sets the wall clock if it is off by more than
+    /// `allowed_ms`. Returns what is left of the difference.
+    pub fn check(&self, nsm: &dyn Nsm, allowed_ms: i64) -> Result<i64, Refusal> {
+        let drift = self.wall_clock_drift(nsm)?;
+        if drift.abs() <= allowed_ms {
+            return Ok(drift);
+        }
+        let now = self.now_ms()?;
+        let now = libc::timespec { tv_sec: now / 1000, tv_nsec: (now % 1000) * 1_000_000 };
+        // SAFETY: `now` outlives the call, which only reads it.
+        let set = unsafe { libc::clock_settime(libc::CLOCK_REALTIME, &now) } == 0;
+        let drift = self.wall_clock_drift(nsm)?;
+        (set && drift.abs() <= allowed_ms).then_some(drift).ok_or(Refusal::Clock)
+    }
+
+    /// The document comes straight from our own NSM, which we trust for our
+    /// measurements too, so its signature is not checked.
+    fn wall_clock_drift(&self, nsm: &dyn Nsm) -> Result<i64, Refusal> {
+        let ours = document(nsm, PURPOSE_CLOCK, None, None)?;
+        let received = Instant::now();
+        let signed = CoseSign1::parse(&ours)?.document()?.timestamp as i64;
+        *self.0.lock().unwrap() = Some((signed, received));
+        let wall = SystemTime::now().duration_since(UNIX_EPOCH);
+        Ok(wall.map_or(0, |wall| wall.as_millis() as i64) - self.now_ms()?)
+    }
 }
 
 // --- The check of the other side's document
@@ -165,7 +180,8 @@ pub struct Expected<'a> {
 
 /// Checks a document in the order of PROTOCOL.md and returns its X25519 key.
 /// The first failure is the answer.
-pub fn check(document: &[u8], expected: &Expected, now_ms: i64) -> Result<[u8; 32], Refusal> {
+pub fn check(document: &[u8], expected: &Expected, clock: &Clock) -> Result<[u8; 32], Refusal> {
+    let now_ms = clock.now_ms()?;
     let cose = CoseSign1::parse(document)?;
     let claims = cose.document()?;
     let leaf = check_chain(&claims, now_ms)?;

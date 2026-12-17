@@ -13,8 +13,8 @@ callbacks.on("error", () => {});
 
 let cancelled = 0;
 const server = http2.createServer(async (request, response) => {
-  if (request.url === "/owner") {
-    response.end(secret.owner);
+  if (request.url === "/handoff") {
+    response.end(JSON.stringify(secret));
   } else if (request.url === "/echo") {
     request.pipe(response);
   } else if (request.url === "/callback") {

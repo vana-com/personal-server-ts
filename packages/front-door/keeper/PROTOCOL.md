@@ -92,7 +92,15 @@ sandbox answers `A2` with `already-assigned` and anything else with
 
 The second limit is `handoffTimeoutMs` in the image's settings. If the person's
 Node says nothing in time, or names another session, both connections end and the
-answer is `failed`.
+answer is `failed`. Before assignment, either local decision returns `not-waiting`.
+After assignment, an unknown or ended session returns `failed`. The cases in
+`vectors/person-answers.json` run against both keepers and the TypeScript fake.
+
+The keeper borrows the JSON secret from the input line and wipes the line, its
+read buffer, the decrypted record and the serialized reply buffers on drop.
+It also wipes the derived key and its hex encoding. The kernel's socket buffers
+and Node's buffers and parsed objects remain outside the keeper's control.
+Compiler temporaries and internal library copies may remain.
 
 ## 4. Proofs and keys
 
@@ -113,6 +121,18 @@ K[label][direction] = HKDF-SHA256(ikm = a | b | tr, salt = empty,
 
 `a` and `b` come from opposite sides, so both contribute. All four keys cover the
 whole transcript.
+
+AWS signs the payload and the keeper hashes raw documents only to bind this
+transcript, never as identities, so it requires neither canonical CBOR nor a
+separate check for duplicate PCR keys.
+
+Certificate verification uses the timestamp of the last clock document from
+the local NSM plus elapsed monotonic time and refuses with `clock` before the
+first sample. We assume the guest monotonic clock advances at the correct rate
+between samples and the host cannot stop it or move it in either direction.
+The keeper samples at boot and every 60 seconds. It corrects the wall clock
+for Node and ends sessions if correction fails. Wall time never supplies the
+certificate verification time.
 
 A document is checked in this order. The first failure is the answer.
 
@@ -162,12 +182,12 @@ pings.
 
 ## 6. How a session ends
 
-| Reason        | Cause                                                            |
-| ------------- | ---------------------------------------------------------------- |
-| `released`    | `release`, `refuse`, or the local Node closed one of its sockets |
-| `peer-closed` | A connection ended, or an `ERR` arrived                          |
-| `tampered`    | A bad record, or a frame that may not come now                   |
-| `clock`       | The clock is wrong and cannot be corrected                       |
+| Reason        | Cause                                                                    |
+| ------------- | ------------------------------------------------------------------------ |
+| `released`    | `release` or the local Node closed one of its sockets                    |
+| `peer-closed` | A connection ended, an `ERR` arrived, or the person refused or timed out |
+| `tampered`    | A bad record, or a frame that may not come now                           |
+| `clock`       | The clock is wrong and cannot be corrected                               |
 
 ## 7. The seed (front door only)
 
@@ -179,17 +199,21 @@ pings.
 3. Open the CMS, derive the commitment (`../vectors/README.md`), compare it with
    the one in the image.
 
-No answer, or status 5xx: try again every 2 s with a new key. Any other status:
-`no-seed`, and stop. No code creates a seed.
+The launcher returns HTTP 403 for a KMS denial. This and other non-200
+responses outside 5xx stop the keeper's seed request with `no-seed`. If there
+is no answer or the relay reports a temporary failure (5xx, including 502),
+retry after 2 seconds with a fresh key. No code here creates a seed.
 
-**Opening has one refusal, `seed-commitment-mismatch`, whatever went wrong.** KMS
-encrypts the seed with AES-256-CBC, which has no integrity check, and the host
-passes the bytes on. If a host could tell "bad padding" from "wrong seed", it
-could change the bytes, watch which one comes back, and read the seed out piece
-by piece: the seed is the same every time, so new keys and restarts do not stop
-that. The keeper therefore does the same work and gives the same answer in both
-cases. Anything else that opens a KMS answer holding a long-lived secret needs
-the same rule.
+**Only the commitment decides whether the seed is accepted.** The reader accepts
+the 493-byte BER envelope in the [AWS SDK sample](https://github.com/aws/aws-nitro-enclaves-sdk-c/blob/main/tests/kmstool-enclaves/cms_test.c)
+and rejects other framing. It expects one RSA-2048 recipient, OAEP with SHA-256
+and MGF1-SHA-256, and 48 bytes of AES-256-CBC ciphertext. The host knows the
+shape and length. If unwrap fails or gives the wrong length, the keeper uses
+a fresh random content key. In every well-formed envelope it decrypts the first
+two blocks, ignores the padding block entirely, and compares the commitment in
+constant time. Changing only the padding block therefore leaves a valid seed
+valid. All failures return `seed-commitment-mismatch`. Checking padding would
+give the host information about a secret reused across boots.
 
 The host chooses the KMS encryption context, and the KMS answer does not carry
 it. Only the key policy can check it. What the keeper checks is the commitment,

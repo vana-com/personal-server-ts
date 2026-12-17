@@ -11,6 +11,7 @@ description = "Holds the front door's seed, proves the image, hands one person's
 fake-nsm = []
 
 [dependencies]
+aes = { version = "0.8", features = ["zeroize"] }
 aes-gcm = { version = "0.10", features = ["zeroize"] }
 aws-nitro-enclaves-nsm-api = "0.4"
 base64 = "0.22"
@@ -20,6 +21,10 @@ hpke = { version = "0.12", features = ["x25519", "std"] }
 k256 = { version = "0.13", features = ["ecdsa"] }
 libc = "0.2"
 openssl = "0.10"
+# Named only to turn on their wiping; aes-gcm and hpke bring them in without it.
+ghash = { version = "0.5", features = ["zeroize"] }
+polyval = { version = "0.6", features = ["zeroize"] }
+x25519-dalek = { version = "2", default-features = false, features = ["zeroize"] }
 rand = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_bytes = "0.11"

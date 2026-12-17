@@ -123,49 +123,70 @@ fn quiet_person(timeout_ms: u64) -> (Sandbox, SocketAddr, Node) {
     (person, address, node)
 }
 
-#[test]
-fn the_persons_node_decides() {
-    let id = |assigned: &Value| assigned["session"]["sessionId"].clone();
-    type Say = fn(&mut Node, Value);
-    let refuse: Say = |node, id| {
-        let args = json!({ "sessionId": id, "reason": "bad-secret" });
-        node.call("refuse", args).unwrap();
-    };
-    let give_up: Say = |node, id| {
-        let args = json!({ "sessionId": id, "reason": "failed" });
-        node.call("refuse", args).unwrap();
-    };
-    let wrong_session: Say = |node, _| {
-        let args = json!({ "sessionId": "00".repeat(32) });
-        node.call("ready", args).unwrap();
-    };
-    let silence: Say = |_, _| {};
-    let cases = [
-        (refuse, Refusal::BadSecret),
-        (give_up, Refusal::Failed),
-        (wrong_session, Refusal::Failed),
-        (silence, Refusal::Failed),
-    ];
-    let front = front();
-    for (say, expected) in cases {
-        let (_person, address, mut node) = quiet_person(500);
-        std::thread::scope(|scope| {
-            let result = scope.spawn(|| assign(&front, address).err());
-            let assigned = node.call("assignment", json!({})).unwrap();
-            let secret: Value = serde_json::from_slice(SECRET).unwrap();
-            assert_eq!(assigned["secret"], secret);
-            say(&mut node, id(&assigned));
-            assert_eq!(result.join().unwrap(), Some(expected));
-            let event = node.next_event();
-            assert_eq!(event["event"], "session-end");
-            assert_eq!(event["sessionId"], id(&assigned));
-        });
-        // Once per life, all of it.
-        let again = refused(node.call("assignment", json!({})));
-        assert_eq!(again, "already-assigned");
-        let late = node.call("ready", json!({ "sessionId": "x" }));
-        assert_eq!(refused(late), "not-waiting");
+fn answer_steps(node: &mut Node, steps: &Value, own: &str, name: &str) {
+    for step in steps.as_array().unwrap() {
+        let id = if step["session"] == "own" { own } else { "other" };
+        let mut args = json!({ "sessionId": id });
+        if let Some(reason) = step.get("reason") {
+            args["reason"] = reason.clone();
+        }
+        let answer = node.call(step["op"].as_str().unwrap(), args);
+        let answer = match answer {
+            Ok(Value::Null) => "ok".to_owned(),
+            Err(why) => why,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(answer, step["answer"].as_str().unwrap(), "{name}: {step}");
     }
+}
+
+#[test]
+fn the_keeper_answers_as_the_typescript_fake_does() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/vectors/person-answers.json");
+    let vectors: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let cases = vectors["cases"].as_array().unwrap();
+    assert!(cases.len() >= 12);
+    let front = front();
+    std::thread::scope(|scope| {
+        for case in cases {
+            let front = &front;
+            scope.spawn(move || {
+                let name = case["name"].as_str().unwrap();
+                let (_person, address, mut node) = quiet_person(1_500);
+                answer_steps(&mut node, &case["before"], "", name);
+                let assigned = scope.spawn(move || assign(front, address));
+                let assignment = node.call("assignment", json!({})).unwrap();
+                let secret: Value = serde_json::from_slice(SECRET).unwrap();
+                assert_eq!(assignment["secret"], secret);
+                let own = assignment["session"]["sessionId"].as_str().unwrap();
+
+                answer_steps(&mut node, &case["during"], own, name);
+                let result = assigned.join().unwrap();
+                let outcome = result.as_ref().map_or_else(|why| why.name(), |_| "ok".into());
+                assert_eq!(outcome, case["front"].as_str().unwrap(), "{name}");
+                let mut end = result.is_err().then(|| node.next_event());
+                answer_steps(&mut node, &case["late"], own, name);
+                if end.is_none() && !case["end"].is_null() {
+                    end = Some(node.next_event());
+                }
+                match end {
+                    Some(event) => {
+                        assert_eq!(event["event"], "session-end", "{name}");
+                        assert_eq!(event["sessionId"], own, "{name}");
+                        assert_eq!(event["reason"], case["end"], "{name}");
+                    }
+                    None => {
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                        node.call("status", json!({})).unwrap();
+                        assert!(node.events.is_empty() && case["end"].is_null(), "{name}");
+                    }
+                }
+                // The secret is handed over once.
+                let again = node.call("assignment", json!({}));
+                assert_eq!(again, Err("already-assigned".into()), "{name}");
+            });
+        }
+    });
 }
 
 #[test]

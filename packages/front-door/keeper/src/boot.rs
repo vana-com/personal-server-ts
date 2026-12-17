@@ -57,7 +57,7 @@ pub fn read_settings(path: &str) -> Result<Settings, Refusal> {
 
 /// Everything up to a configured network. The role is not locked yet.
 /// The host waits on the returned stream for `ok`.
-pub fn boot() -> Result<(Settings, BootLine, File), Refusal> {
+pub fn boot(clock: &attest::Clock) -> Result<(Settings, BootLine, File), Refusal> {
     if std::process::id() != 1 {
         return Err(Refusal::NotAllowed);
     }
@@ -74,7 +74,7 @@ pub fn boot() -> Result<(Settings, BootLine, File), Refusal> {
     // host has no hand in.
     let random = attest::random(&Device)?;
     std::fs::write("/dev/urandom", random)?;
-    attest::correct_clock(&Device, 100)?;
+    clock.check(&Device, 100)?;
 
     let settings = read_settings(SETTINGS)?;
     let mut host = host_stream()?;

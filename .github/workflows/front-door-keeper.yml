@@ -9,6 +9,7 @@ on:
       - packages/front-door/keeper/**
       - packages/front-door/vectors/**
       - packages/front-door/src/contracts/keeper.ts
+      - packages/front-door/src/testing/fake-host.ts
       - .github/workflows/front-door-keeper.yml
   push:
     branches: [main, develop]
@@ -16,6 +17,7 @@ on:
       - packages/front-door/keeper/**
       - packages/front-door/vectors/**
       - packages/front-door/src/contracts/keeper.ts
+      - packages/front-door/src/testing/fake-host.ts
       - .github/workflows/front-door-keeper.yml
 
 permissions:
@@ -32,13 +34,17 @@ defaults:
 jobs:
   test:
     name: Keeper tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
-          node-version: 22
+          node-version: "22.23.0"
+      - name: Exercise the shared keeper cases against the TypeScript fake
+        run: |
+          (cd ../../.. && npm ci --ignore-scripts --no-audit --no-fund)
+          node --import tsx --test tests/person-answers.test.ts
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install
       - name: Vectors match their own generator
@@ -53,7 +59,7 @@ jobs:
         run: |
           export NODE="$(command -v node)"
           cargo test --locked --features fake-nsm --no-fail-fast \
-            --test attacks --test seed --test api --test vectors
+            --lib --test attacks --test seed --test api --test vectors
           cargo test --locked --features fake-nsm --test two_keepers -- --nocapture
       - name: Fuzz every parser, 20 seconds each
         env:
@@ -62,12 +68,17 @@ jobs:
 
   release:
     name: Keeper release binary
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install
+      - name: Check that the release dependencies enable key wiping
+        run: |
+          for crate in aes polyval x25519-dalek; do
+            cargo tree --locked -e normal -i "$crate" --depth 0 -f '{p} {f}' | grep -w zeroize
+          done
       - name: Clippy without the test feature
         run: cargo clippy --locked --release -- -D warnings
       - name: Build

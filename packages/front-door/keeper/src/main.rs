@@ -17,7 +17,7 @@ fn main() {
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use keeper::attest::{measure_and_lock, measurement, IMAGE_PCR, ROLE_PCR};
+    use keeper::attest::{measure_and_lock, measurement, Clock, IMAGE_PCR, ROLE_PCR};
     use keeper::channel::SocketDir;
     use keeper::handoff::{Me, FRONT};
     use keeper::keeper::{Keeper, PERSON_PORT};
@@ -43,7 +43,8 @@ mod linux {
     }
 
     pub fn run() -> Result<(), Refusal> {
-        let (settings, line, host) = boot()?;
+        let clock = Clock::default();
+        let (settings, line, host) = boot(&clock)?;
         let nsm = device();
         // From here on every document says which role this is.
         measure_and_lock(&*nsm, ROLE_PCR, line.role.as_bytes())?;
@@ -53,7 +54,7 @@ mod linux {
             group: settings.node_user,
         };
         let api = sockets.path.join("api");
-        let me = Me { nsm, image };
+        let me = Me { nsm, image, clock };
         let keeper = Keeper::new(me, line.role, settings.clone(), sockets);
         let keeper = Arc::new(keeper);
         keeper.serve_api()?;
@@ -66,7 +67,6 @@ mod linux {
             let listener = TcpListener::bind((line.address, PERSON_PORT))?;
             spawn("person", move || worker.serve_person(listener));
         }
-        keeper.check_clock();
         spawn("clock", move || loop {
             std::thread::sleep(Duration::from_secs(60));
             keeper.check_clock();

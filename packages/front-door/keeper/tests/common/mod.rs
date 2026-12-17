@@ -2,7 +2,7 @@
 //! can do what it likes with the frames.
 #![allow(dead_code)]
 
-use keeper::attest::{measure_and_lock, ROLE_PCR};
+use keeper::attest::{measure_and_lock, Clock, ROLE_PCR};
 use keeper::channel::{End, Session, SocketDir};
 use keeper::handoff::{Me, FRONT, PERSON};
 use keeper::keeper::{Keeper, Settings};
@@ -95,12 +95,23 @@ impl Drop for Sandbox {
     }
 }
 
+pub fn test_clock() -> &'static Clock {
+    static CLOCK: OnceLock<Clock> = OnceLock::new();
+    CLOCK.get_or_init(|| {
+        let clock = Clock::default();
+        clock.check(&FakeNsm::new(TEST_IMAGE), i64::MAX).unwrap();
+        clock
+    })
+}
+
 pub fn keeper(role: &'static str, nsm: FakeNsm, timeout_ms: u64) -> Sandbox {
     no_silent_panics();
     measure_and_lock(&nsm, ROLE_PCR, role.as_bytes()).unwrap();
     let nsm = Arc::new(nsm);
     let image = keeper::attest::measurement(&*nsm, 0).unwrap();
-    let me = Me { nsm: nsm.clone(), image };
+    let clock = Clock::default();
+    clock.check(&*nsm, i64::MAX).unwrap();
+    let me = Me { nsm: nsm.clone(), image, clock };
     let dir = socket_dir();
     let keeper = Arc::new(Keeper::new(me, role, settings(timeout_ms), dir.clone()));
     keeper.serve_api().unwrap();
@@ -197,9 +208,8 @@ pub fn person_with(nsm: FakeNsm, timeout_ms: u64) -> PersonBox {
     let server = inner.keeper.clone();
     keeper::spawn("person", move || server.serve_person(listener));
     let (sender, seen) = channel();
-    let api = inner.api.clone();
+    let mut node = Node::connect(&inner.api);
     thread::spawn(move || {
-        let mut node = Node::connect(&api);
         node.reader.get_mut().set_read_timeout(None).unwrap();
         let assigned = match node.call("assignment", json!({})) {
             Ok(assigned) => assigned,

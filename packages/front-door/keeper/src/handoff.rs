@@ -1,7 +1,7 @@
 //! The handoff: both sides prove themselves, agree on keys, then the front door
 //! gives the secret. PROTOCOL.md sections 3 and 4. The order of steps matters.
 
-use crate::attest::{self, Expected, Nsm, PURPOSE_FRONT, PURPOSE_PERSON};
+use crate::attest::{self, Clock, Expected, Nsm, PURPOSE_FRONT, PURPOSE_PERSON};
 use crate::channel::{Channel, Direction};
 use crate::wire::{encode, hash, sha256, Conn, Frame, Refusal, MAX_SECRET, SEALED_SHARE};
 use hkdf::Hkdf;
@@ -28,10 +28,11 @@ type Aead = hpke::aead::AesGcm256;
 type Kdf = hpke::kdf::HkdfSha256;
 type Share = Zeroizing<[u8; 32]>;
 
-/// This sandbox: where its proofs come from, and the image it runs.
+/// This sandbox: where its proofs come from, the image it runs, and the time.
 pub struct Me {
     pub nsm: Arc<dyn Nsm>,
     pub image: Vec<u8>,
+    pub clock: Clock,
 }
 
 /// A finished handoff: two encrypted connections between the same two sandboxes.
@@ -218,7 +219,7 @@ fn agree_as_front(
         nonce: &opening.t1(),
         purpose: PURPOSE_PERSON,
     };
-    let person_key = attest::check(document, &expected, attest::clock_ms())?;
+    let person_key = attest::check(document, &expected, &me.clock)?;
 
     let (private, public) = new_key_pair();
     let t2 = opening.t2(&person_key, document);
@@ -330,7 +331,7 @@ fn agree_as_person(
         nonce: &t2,
         purpose: PURPOSE_FRONT,
     };
-    let front_key = attest::check(document, &expected, attest::clock_ms())?;
+    let front_key = attest::check(document, &expected, &me.clock)?;
 
     let tr = transcript(&t2, document);
     let a = open_share(&private, &tr, sealed_a)?;

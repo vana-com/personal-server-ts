@@ -2,11 +2,11 @@
 //! ../vectors/README.md fixes the derivation, PROTOCOL.md section 7 the fetching.
 
 use crate::attest::{self, Nsm, PURPOSE_SEED};
+use crate::cms::Sealed;
 use crate::wire::{encode, read_by, Refusal};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use hkdf::Hkdf;
 use k256::ecdsa::SigningKey;
-use openssl::cms::CmsContentInfo;
 use openssl::pkey::{PKey, Private};
 use openssl::rsa::Rsa;
 use serde::Deserialize;
@@ -130,32 +130,21 @@ fn sign(key: &SigningKey, message: &[u8]) -> Result<[u8; 65], Refusal> {
 }
 
 /// Opens what KMS encrypted for `key`, and accepts only the seed that the image
-/// names.
+/// names. The commitment alone decides.
 ///
-/// There is ONE refusal, and both outcomes do the same work. The ciphertext is
-/// AES-CBC without an integrity check, and it passes through the host. If the host
-/// could tell bad padding from a wrong seed, it could change the bytes and learn
-/// the seed from the answers, across restarts and fresh keys. See PROTOCOL.md.
+/// If the host could tell bad padding from a wrong seed, it could change the bytes
+/// and learn the seed from the answers, across restarts and fresh keys. `Sealed`
+/// has no such answer to give. See PROTOCOL.md section 7.
 pub fn open_seed(
     key: &PKey<Private>,
     cms: &[u8],
     chain_id: u64,
     commitment: &[u8; 32],
 ) -> Result<Seed, Refusal> {
-    let opened = CmsContentInfo::from_der(cms).and_then(|cms| cms.decrypt_without_cert_check(key));
-    let opened = Zeroizing::new(opened.unwrap_or_default());
-    let mut value = Zeroizing::new([0; 32]);
-    let right_length = opened.len() == value.len();
-    if right_length {
-        value.copy_from_slice(&opened);
-    }
-    let seed = Seed { value, chain_id: chain_id.to_string() };
+    let sealed = Sealed::parse(cms).ok_or(Refusal::SeedCommitmentMismatch)?;
+    let seed = Seed { value: sealed.open(key), chain_id: chain_id.to_string() };
     let matches = openssl::memcmp::eq(&seed.commitment(), commitment);
-    if right_length & matches {
-        Ok(seed)
-    } else {
-        Err(Refusal::SeedCommitmentMismatch)
-    }
+    matches.then_some(seed).ok_or(Refusal::SeedCommitmentMismatch)
 }
 
 /// Asks the host to relay one KMS decryption after another until one answers.

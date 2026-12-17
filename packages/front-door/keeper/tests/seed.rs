@@ -10,8 +10,6 @@ use keeper::handoff::{FRONT, PERSON};
 use keeper::seed::open_seed;
 use keeper::testing::{seal_like_kms, FakeKms, FakeNsm, TEST_IMAGE};
 use keeper::wire::Refusal;
-use openssl::pkey::PKey;
-use openssl::rsa::Rsa;
 use relay::{kms_answer, relay};
 use serde_json::json;
 use std::net::SocketAddr;
@@ -158,29 +156,69 @@ fn row_13_two_first_boots_make_no_seed() {
     }
 }
 
-/// AES-CBC has no integrity check. If the keeper said "bad padding" in other
-/// words than "wrong seed", the host could read the seed byte by byte from the
-/// answers: the seed is the same on every boot. So every answer is the same.
 #[test]
-fn a_changed_kms_answer_is_no_padding_oracle() {
+fn relay_retries_an_outage_but_stops_on_denial() {
+    let calls = Arc::new(AtomicU32::new(0));
+    let seen = calls.clone();
+    let (front, status) = boot(move |_| match seen.fetch_add(1, SeqCst) {
+        0 => (502, String::new()),
+        _ => (403, String::new()),
+    });
+    assert_eq!(status, "no-seed");
+    assert_eq!(calls.load(SeqCst), 2);
+    refuses_people(&front);
+}
+
+#[test]
+fn the_commitment_alone_decides_for_a_well_formed_envelope() {
+    let key = rsa_key();
     let commitment = commitment_of(&SEED, CHAIN);
-    let key = PKey::from_rsa(Rsa::generate(2048).unwrap()).unwrap();
-    let cms = seal_like_kms(&public(&key), &SEED);
-    assert!(open_seed(&key, &cms, CHAIN, &commitment).is_ok());
-    // The IV sits before the last 48 bytes (ciphertext) and their 2-byte head.
-    let iv = cms.len() - 48 - 2 - 16;
-    let last_before_padding = cms.len() - 17;
-    let mut opened_anyway = 0;
-    for position in [iv + 15, last_before_padding, cms.len() - 1] {
-        for change in 1..=255u8 {
-            let mut changed = cms.clone();
-            changed[position] ^= change;
-            // OpenSSL itself does tell these apart.
-            let parsed = openssl::cms::CmsContentInfo::from_der(&changed).unwrap();
-            opened_anyway += parsed.decrypt_without_cert_check(&key).is_ok() as u32;
-            let refusal = open_seed(&key, &changed, CHAIN, &commitment).err();
-            assert_eq!(refusal, Some(Refusal::SeedCommitmentMismatch));
-        }
-    }
-    assert!((1..765).contains(&opened_anyway), "the test lost its point");
+    let cms = seal_like_kms(&public(key), &SEED);
+    // An independent CMS implementation can open the software KMS response.
+    let parsed = openssl::cms::CmsContentInfo::from_der(&cms).unwrap();
+    assert_eq!(parsed.decrypt_without_cert_check(key).unwrap(), SEED);
+    assert!(open_seed(key, &cms, CHAIN, &commitment).is_ok());
+
+    let refuse = |bytes: &[u8]| {
+        assert_eq!(
+            open_seed(key, bytes, CHAIN, &commitment).err(),
+            Some(Refusal::SeedCommitmentMismatch)
+        );
+    };
+    let change = |at: usize| {
+        let mut changed = cms.clone();
+        changed[at] ^= 1;
+        changed
+    };
+    // Offsets in the AWS sample. The last ten bytes close five BER containers.
+    let content = cms.len() - 10 - 48;
+    let iv = content - 4 - 16;
+    let wrong = seal_like_kms(&public(key), &[6; 32]);
+    refuse(&wrong);
+    refuse(&change(iv));
+    refuse(&change(131)); // wrapped key
+                          // Flipping the last byte of block two changes the seed and deterministically
+                          // breaks the third block's padding. A normal CMS decoder rejects that padding.
+    let broken = change(content + 31);
+    let parsed = openssl::cms::CmsContentInfo::from_der(&broken).unwrap();
+    assert!(parsed.decrypt_without_cert_check(key).is_err());
+    refuse(&broken);
+    let mut cut = cms.clone();
+    cut.remove(content);
+    refuse(&cut);
+    refuse(&change(0)); // unexpected shape
+    refuse(&[&cms[..], &[0]].concat());
+
+    // Changing just the third block leaves the same seed. No padding check may veto it.
+    let padding_only = change(content + 47);
+    assert!(open_seed(key, &padding_only, CHAIN, &commitment).is_ok());
+    let wrong_commitment = commitment_of(&[6; 32], CHAIN);
+    assert_eq!(
+        open_seed(key, &padding_only, CHAIN, &wrong_commitment).err(),
+        Some(Refusal::SeedCommitmentMismatch)
+    );
+    // A change to the IV affects exactly the corresponding byte of the candidate.
+    let mut candidate = SEED;
+    candidate[0] ^= 1;
+    assert!(open_seed(key, &change(iv), CHAIN, &commitment_of(&candidate, CHAIN)).is_ok());
 }
