@@ -110,6 +110,9 @@ print("history-loss" if c.get("historyLoss") else f if isinstance(f, str) else "
   PDPP_VANA_ACCOUNT_DB_PORT="$(port ACCOUNT_DB)"
   PDPP_VANA_ACCOUNT_GATEWAY_PORT="$(port GATEWAY)"
   export PDPP_VANA_PORT PDPP_VANA_ACCOUNT_PORT PDPP_VANA_ACCOUNT_DB_PORT PDPP_VANA_ACCOUNT_GATEWAY_PORT
+  # Each instance runs Account from its own copy of the app (vana-account.sh slot): several `next dev` servers in one app
+  # directory share one .next, and none of them serves. The Account port is unique to this instance on this machine.
+  export PDPP_VANA_ACCOUNT_SLOT="p$PDPP_VANA_ACCOUNT_PORT"
   mkdir -p -- "$PDPP_VANA_STATE_DIR" "$PDPP_VANA_ACCOUNT_STATE_DIR"
 
   trap 'stop_all; exit 0' TERM INT
