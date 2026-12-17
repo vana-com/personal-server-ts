@@ -113,9 +113,10 @@ export function createHostClient(origin: string): HostControl {
     },
     // The pool reopens this stream and reconciles its list on EOF or failure.
     async *events(signal) {
-      subscribing = open("GET", "events", 200, undefined, signal);
-      const response = await subscribing.finally(() => {
-        subscribing = undefined;
+      const pendingHeaders = open("GET", "events", 200, undefined, signal);
+      subscribing = pendingHeaders;
+      const response = await pendingHeaders.finally(() => {
+        if (subscribing === pendingHeaders) subscribing = undefined;
       });
       let pending = "";
       for await (const chunk of bounded(response)) {
