@@ -6,9 +6,10 @@
 
 import type { DataPortabilityGatewayConfig } from "@opendatalabs/vana-sdk/node";
 import { parseGatewayGrantDeadline } from "@opendatalabs/personal-server-ts-core/grants";
-import type {
-  McpConnectionGrant,
-  McpConnectionRecord,
+import {
+  narrowGrants,
+  type McpConnectionGrant,
+  type McpConnectionRecord,
 } from "@opendatalabs/personal-server-ts-core/mcp";
 import type { McpOwnerBinding } from "@opendatalabs/personal-server-ts-server/mcp/tee";
 import { ProtocolError } from "@opendatalabs/personal-server-ts-core/errors";
@@ -22,7 +23,7 @@ const LOOKUPS_AT_ONCE = 8;
 
 export interface CheckedGrants {
   live: McpConnectionGrant[];
-  /** Revoked or expired. Nothing brings them back. */
+  /** Revoked, expired, or removed from a newer signed registration. */
   dead: McpConnectionGrant[];
   /** Unknown to the Gateway, or not what was approved. Says nothing final. */
   refused: McpConnectionGrant[];
@@ -42,7 +43,9 @@ export async function checkGrants(options: {
   const builder = await client.getBuilder(connection.granteeAddress);
   const checked: CheckedGrants = { live: [], dead: [], refused: [] };
 
-  const check = async (asked: McpConnectionGrant) => {
+  const check = async (
+    asked: McpConnectionGrant,
+  ): Promise<McpConnectionGrant | "dead" | "refused"> => {
     const grant = await client.getGrant(asked.grantId);
     if (
       !builder ||
@@ -83,8 +86,6 @@ export async function checkGrants(options: {
       if (error instanceof ProtocolError && error.code < 500) return "refused";
       throw error;
     }
-    if (asked.scopes.some((scope) => !grant.scopes.includes(scope)))
-      return "refused";
     const now = Date.now();
     const deadline = parseGatewayGrantDeadline(grant.expiresAt);
     if (
@@ -104,17 +105,31 @@ export async function checkGrants(options: {
         !(status === "expired" && expired))
     )
       return "refused";
-    return expired ? "dead" : "live";
+    if (expired) return "dead";
+    return (
+      narrowGrants(
+        [asked],
+        [{ grantId: asked.grantId, scopes: grant.scopes }],
+      )[0] ?? "dead"
+    );
   };
   for (let from = 0; from < grants.length; from += LOOKUPS_AT_ONCE) {
     options.signal?.throwIfAborted();
     const some = grants.slice(from, from + LOOKUPS_AT_ONCE);
     const results = await Promise.all(some.map(check));
-    results.forEach((result, i) => checked[result].push(some[i]!));
+    results.forEach((result, i) => {
+      const asked = some[i]!;
+      if (typeof result === "string") return checked[result].push(asked);
+      checked.live.push(result);
+      const removed = asked.scopes.filter(
+        (scope) => !result.scopes.includes(scope),
+      );
+      if (removed.length) checked.dead.push({ ...asked, scopes: removed });
+    });
   }
   return checked;
 }
 
-function isSameId(left: string, right: string): boolean {
-  return left.toLowerCase() === right.toLowerCase();
+function isSameId(left: unknown, right: string): boolean {
+  return typeof left === "string" && left.toLowerCase() === right.toLowerCase();
 }

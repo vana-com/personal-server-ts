@@ -797,3 +797,49 @@ it("ends a running read and refresh on a versioned Gateway revocation", async ()
   });
   await result.body!.cancel().catch(() => {});
 });
+
+it("keeps the signed subset, stops a narrowed read and permits reapproval under the same id", async () => {
+  const client = await signIn(local, gateway, owner);
+  const grantId = client.grants[0]!.grantId;
+  const builder = [...gateway.builders.values()][0]!;
+  const path = "/v1/mcp/connections/" + client.connectionId + "/approve";
+  const both = ["github.profile", "spotify.profile"];
+  const update = async (version: bigint, scopes: string[]) => {
+    const row = await signedGrant(1, owner, builder, scopes, 0n, version);
+    gateway.grants.set(grantId, { ...row, id: grantId });
+  };
+  await update(2n, both);
+  expect(
+    (await ownerConnections(path, [{ grantId, scopes: both }])).status,
+  ).toBe(200);
+  const normal = answer;
+  answer = ({ response }) => {
+    response.writeHead(200);
+    response.write("{");
+  };
+  const reading = await client.call();
+  const active = calls[0]!;
+  expect((await sign(active)).status).toBe(200);
+  answer = normal;
+  await update(3n, ["spotify.profile", "reddit.profile"]);
+  const retained = await client.call("spotify.profile");
+  expect(retained.status).toBe(200);
+  await retained.text();
+  expect(calls.at(-1)!.body.connection.grants).toEqual([
+    { grantId, scopes: ["spotify.profile"] },
+  ]);
+  expect((await sign(active)).status).toBe(403);
+  await reading.body!.cancel().catch(() => {});
+  expect(await (await client.call()).text()).toContain("was revoked");
+  expect(
+    (await ownerConnections(path, [{ grantId, scopes: ["spotify.profile"] }]))
+      .status,
+  ).toBe(200);
+  const asked = await (await askFor(client.token, ["github.profile"])).json();
+  expect(JSON.parse(asked.result.content[0].text).requestRecorded).toBe(true);
+  await update(4n, both);
+  expect(
+    (await ownerConnections(path, [{ grantId, scopes: both }])).status,
+  ).toBe(200);
+  expect(await (await client.call()).text()).toContain(owner.address);
+});
