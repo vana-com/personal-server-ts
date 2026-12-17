@@ -12,6 +12,7 @@ COPY packages/core/package.json packages/core/
 COPY packages/lite/package.json packages/lite/
 COPY packages/server/package.json packages/server/
 COPY packages/cli/package.json packages/cli/
+COPY packages/front-door/package.json packages/front-door/
 COPY packages/enclave/package.json packages/enclave/
 
 RUN npm ci
