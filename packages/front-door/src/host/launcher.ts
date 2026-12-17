@@ -61,7 +61,7 @@ export interface LauncherDeps {
   system: HostSystem;
   log: Log;
   kms?: KmsRelay;
-  restart?: () => never;
+  restart?: () => void;
   /** Resolves when the address accepts on the port. */
   waitForPort?: typeof waitForPort;
 }
@@ -110,6 +110,8 @@ export function createLauncher(
     (config.seed && createKmsRelay(system, config.seed, config.runDir));
   const portOpen = deps.waitForPort ?? waitForPort;
 
+  const quarantined = new Set<number>();
+  let restartTimer: NodeJS.Timeout | undefined;
   let activeKms = 0;
   const people = new Map<string, Guest>();
   // Used in turn, so an address rests as long as possible before its next use.
@@ -216,20 +218,28 @@ export function createLauncher(
       if (g.role === "user") emit({ type: "dead", slotId: g.slot.slotId });
       // clear repeats expel after any in-flight admission and must succeed
       // before either a replacement front or a person can use this address.
-      for (let delay = 100; ; delay *= 2) {
+      for (let delay = 100; ; delay = Math.min(delay * 2, 5000)) {
         try {
           await network.clear(g.place);
           break;
-        } catch {
-          log({ event: "cleanup-failed", ...tell(g) });
-          if (delay > 400) {
-            if (deps.restart) deps.restart();
-            process.exit(1);
+        } catch (error) {
+          if (closing.signal.aborted) throw error;
+          if (delay === 100) {
+            log({ event: "cleanup-failed", ...tell(g) });
+            if (
+              g.role === "user" &&
+              quarantined.add(g.place).size === config.capacity
+            )
+              restartTimer = setTimeout(
+                deps.restart ?? (() => process.exit(1)),
+                60_000,
+              );
           }
           await sleep(delay);
         }
       }
       if (g.role === "front") return;
+      if (quarantined.delete(g.place)) clearTimeout(restartTimer);
       people.delete(g.slot.slotId);
       freePlaces.push(g.place);
     })());
@@ -395,6 +405,7 @@ export function createLauncher(
     },
     close: () =>
       (closed ??= (async () => {
+        clearTimeout(restartTimer);
         closing.abort(new LaunchError("stopped"));
         await opening?.catch(() => undefined);
         try {

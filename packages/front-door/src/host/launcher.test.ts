@@ -362,25 +362,31 @@ it("reaps stale guests before replacing their config", async () => {
   expect(host.commands[0]).toContain("/old/firecracker");
 });
 
-it("requests supervised restart after bounded cleanup retries", async () => {
+it("keeps unrelated guests up through a second of failed cleanup", async () => {
   const { system } = createRecordingSystem();
   const restart = vi.fn(() => {
     throw new Error("restart");
   });
-  const launcher = await open({ capacity: 1 }, { system, restart });
+  const launcher = await open({}, { system, restart });
   const slot = await launcher.start();
-  const run = system.run;
+  await launcher.start();
+  const other = host.pid("tap3"),
+    front = host.pid("tap1");
+  const run = system.run,
+    until = Date.now() + 1000;
   system.run = async (cmd, args) => {
-    if (cmd === "conntrack" && args.at(-1) === slot.address) throw new Error();
+    if (
+      cmd === "conntrack" &&
+      args.at(-1) === slot.address &&
+      Date.now() < until
+    )
+      throw new Error();
     return run(cmd, args);
   };
-  await expect(launcher.stop(slot.slotId)).rejects.toThrow("restart");
-  const cleanup = host.cleanup;
-  host.cleanup = async () => {
-    await expect(cleanup()).rejects.toThrow("restart");
-  };
-  expect(restart).toHaveBeenCalledOnce();
-  expect(host.logs.filter((e) => e.event === "cleanup-failed")).toHaveLength(4);
+  await launcher.stop(slot.slotId);
+  expect(restart).not.toHaveBeenCalled();
+  expect(isRunning(other) && isRunning(front)).toBe(true);
+  expect((await launcher.start()).address).toBe(slot.address);
 });
 
 it("cancels host commands at the start deadline before admitting a place", async () => {
@@ -463,4 +469,39 @@ open=lambda *_:io.BytesIO(b"/old/firecracker\0--no-api\0--config-file\0/run/fron
   await writeFile(host.runDir + "/.front-door-launcher", binary);
   await host.launcher.open(async () => undefined);
   expect(signals.trim()).toBe("2");
+});
+
+it("restarts only after every person place is quarantined for a minute", async () => {
+  const { system } = createRecordingSystem();
+  const restart = vi.fn();
+  const launcher = await open({}, { system, restart });
+  const slots = await Promise.all([launcher.start(), launcher.start()]);
+  const run = system.run;
+  let failed: (address: string) => void;
+  system.run = async (cmd, args) => {
+    if (cmd === "conntrack") {
+      setImmediate(failed, args.at(-1)!);
+      throw new Error();
+    }
+    return run(cmd, args);
+  };
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const stopping: Promise<void>[] = [];
+  try {
+    for (const slot of slots) {
+      const failure = new Promise<string>((resolve) => {
+        failed = resolve;
+      });
+      stopping.push(launcher.stop(slot.slotId));
+      expect(await failure).toBe(slot.address);
+      vi.advanceTimersByTime(59_999);
+      expect(restart).not.toHaveBeenCalled();
+    }
+    vi.advanceTimersByTime(1);
+    expect(restart).toHaveBeenCalledOnce();
+  } finally {
+    system.run = run;
+    vi.useRealTimers();
+    await Promise.all(stopping);
+  }
 });
