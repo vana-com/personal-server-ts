@@ -94,6 +94,7 @@ import {
   type McpOAuthClientRecord,
   type McpOAuthClientStore,
   type McpActivityRecorder,
+  type McpProfile,
   type McpScopeRequestApprovalUrlHook,
 } from "@opendatalabs/personal-server-ts-core/mcp";
 import {
@@ -132,6 +133,8 @@ import { unwiredLegacyWriteSeal } from "../storage/unwired-legacy-write-seal.js"
 import type { LegacyWriteSeal } from "@opendatalabs/personal-server-ts-core/storage/legacy-write-seal";
 
 export interface McpRouteDeps {
+  /** The tools and instructions offered. Default: all. */
+  profile?: McpProfile;
   logger: Logger;
   /** The seal for the fallback storage built when no `dataStorage` is given. */
   legacyWriteSeal?: LegacyWriteSeal;
@@ -605,6 +608,7 @@ export function executeMcpConnectionRequest(
   const { streamSyncRead } = dataApiDeps;
   const loaded = streamSyncRead?.onDemand?.forRequest();
   return handleMcpStreamableHttpRequest(request, {
+    ...(deps.profile && { profile: deps.profile }),
     connection,
     readClient: readClientOver(),
     writeClient: loads
