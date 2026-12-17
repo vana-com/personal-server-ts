@@ -2937,6 +2937,103 @@ describe("the size limits and old files", () => {
       expect(await wholeScope(hosted, scope)).toContain("garden");
   });
 
+  describe("a call that has loaded its files and not read them yet", () => {
+    const names = ["chatgpt", "github", "spotify"];
+    const [A, B, C] = names.map((name) => `${name}.items`) as [
+      string,
+      string,
+      string,
+    ];
+    /** There is room for two. `pause` stops the next look at the grant. */
+    async function threeFiles() {
+      const text = `garden ${"x".repeat(8_000)}`;
+      const a = await withOldFiles({ [A]: text, [B]: text, [C]: text });
+      let paused: { reached(): void; resumed: Promise<void> } | undefined;
+      const grant: Grant = { scopes: ["*"], revoked: false };
+      const gateway = gatewayClient(grant);
+      const hosted = await boot(["*"], {
+        ...LIMIT,
+        gatewayClient: {
+          ...gateway,
+          getGrant: async (id: string) => {
+            const now = paused;
+            // Only once the call has downloaded what it asked for.
+            if (now && a.remote.gets.length > 0) {
+              paused = undefined;
+              now.reached();
+              await now.resumed;
+            }
+            return gateway.getGrant(id);
+          },
+        },
+      });
+      const pause = () => {
+        const reached = Promise.withResolvers<void>();
+        const resumed = Promise.withResolvers<void>();
+        paused = { reached: reached.resolve, resumed: resumed.promise };
+        return { reached: reached.promise, resume: resumed.resolve };
+      };
+      return { hosted, grant, pause };
+    }
+
+    it.each(["read_scope", "HTTP"])(
+      "still has them after other calls, over %s",
+      async (kind) => {
+        const { hosted, pause } = await threeFiles();
+        const { reached, resume } = pause();
+        const reading =
+          kind === "HTTP"
+            ? hosted.get(`/v1/data/${A}`, "grantee").then((r) => r.text())
+            : wholeScope(hosted, A);
+        await reached;
+        for (const scope of [B, C])
+          expect(await wholeScope(hosted, scope)).toContain("garden");
+        resume();
+        expect(await reading).toContain("garden");
+      },
+    );
+
+    it.each(["answers", "is refused", "times out"])(
+      "lets others have the room once it %s",
+      async (what) => {
+        const { hosted, grant, pause } = await threeFiles();
+        const { reached, resume } = pause();
+        const searching = hosted.tool("search_personal_context", {
+          query: "garden",
+          scopes: [A, B],
+        });
+        await reached;
+        expect(await hosted.tool("read_scope", { scope: C })).toMatchObject({
+          isError: true,
+          body: { scope: C, retryable: true },
+        });
+        grant.revoked = what === "is refused";
+        // Otherwise the look at the grant ends by its own limit.
+        if (what !== "times out") resume();
+        const { isError, body } = await searching;
+        expect(isError).toBe(what === "times out");
+        if (!isError)
+          expect(body.searchedScopes).toEqual(grant.revoked ? [] : [A, B]);
+        grant.revoked = false;
+        expect(await wholeScope(hosted, C)).toContain("garden");
+      },
+      15_000,
+    );
+
+    it("lets others have the room once an HTTP list is refused", async () => {
+      const { hosted, grant, pause } = await threeFiles();
+      grant.scopes = [A, B];
+      const { reached, resume } = pause();
+      const listing = hosted.get("/v1/data?grantId=grant-1", "grantee");
+      await reached;
+      grant.revoked = true;
+      resume();
+      expect((await listing).ok).toBe(false);
+      Object.assign(grant, { scopes: ["*"], revoked: false });
+      expect(await wholeScope(hosted, C)).toContain("garden");
+    });
+  });
+
   it("has no limit with stream reads off", async () => {
     await bigAndSmall();
     const hosted = await boot([BIG], { hostedStreamReads: undefined });

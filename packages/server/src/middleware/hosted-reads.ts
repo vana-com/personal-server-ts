@@ -25,10 +25,13 @@ export interface HostedReadsDeps {
   refreshAccountMode: () => Promise<void>;
   /** When a data read that began at `startedAt` must end. Absent: no limit. */
   deadlineOf?: (startedAt: number) => number | undefined;
-  /** Load scopes as they are now. Establishes the mode as well. */
+  /**
+   * Load scopes as they are now. Establishes the mode as well. `heldUntil`
+   * aborts once the answer is made, and its files are needed until then.
+   */
   loadScopes: (
     scopes: string[],
-    options: { signal: AbortSignal; startedAt: number },
+    options: { signal: AbortSignal; startedAt: number; heldUntil: AbortSignal },
   ) => Promise<ScopeLoad[]>;
   /**
    * Answer a data read from what `loads` verified, and nothing else. A read
@@ -125,8 +128,9 @@ export function hostedReads(deps: HostedReadsDeps): MiddlewareHandler {
     { signal }: Request,
     scopes: string[],
     startedAt: number,
+    heldUntil: AbortSignal,
   ): Promise<ScopeLoad[]> {
-    const loads = await loadScopes(scopes, { signal, startedAt });
+    const loads = await loadScopes(scopes, { signal, startedAt, heldUntil });
     const failed = loads.find((load) => load.state === "failed");
     // In the other modes the route's own refusal says more.
     if (failed?.state === "failed" && isUnswitched())
@@ -236,6 +240,10 @@ export function hostedReads(deps: HostedReadsDeps): MiddlewareHandler {
     }
 
     const grantId = selectedGrantId(request, new URL(request.url));
+    const reading = new AbortController();
+    const done = () => reading.abort();
+    const load = (scopes: string[]) =>
+      loadOrRefuse(request, scopes, startedAt, reading.signal);
     if (dataRead[1] === undefined)
       return release(
         c,
@@ -244,7 +252,7 @@ export function hostedReads(deps: HostedReadsDeps): MiddlewareHandler {
         async (builder) => {
           if (builder)
             return builder.grantedScopes.length > 0
-              ? loadOrRefuse(request, [...builder.grantedScopes], startedAt)
+              ? load([...builder.grantedScopes])
               : [];
           await checkMode(startedAt);
           if (isUnswitched())
@@ -256,7 +264,7 @@ export function hostedReads(deps: HostedReadsDeps): MiddlewareHandler {
           return nothing;
         },
         (before, now) => sameScopes(before?.grantedScopes, now?.grantedScopes),
-      );
+      ).finally(done);
 
     const parsed = parseDataScopeContract(decodeScope(dataRead[1]));
     return release(
@@ -270,13 +278,13 @@ export function hostedReads(deps: HostedReadsDeps): MiddlewareHandler {
           metadataOnly: true,
         }),
       async () => {
-        if (parsed.ok) return loadOrRefuse(request, [parsed.scope], startedAt);
+        if (parsed.ok) return load([parsed.scope]);
         await checkMode(startedAt);
         return nothing;
       },
       // Its grant still covers the scope, or it would have been refused.
       () => true,
-    );
+    ).finally(done);
   };
 }
 

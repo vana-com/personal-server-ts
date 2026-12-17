@@ -614,9 +614,9 @@ export function createApp(deps: AppDeps): Hono {
         accountStorageMode,
         refreshAccountMode: deps.refreshAccountMode ?? (async () => {}),
         deadlineOf: (startedAt) => onDemand?.since(startedAt).deadlineAt,
-        loadScopes: (scopes, { signal, startedAt }) =>
+        loadScopes: (scopes, { startedAt, ...asked }) =>
           loadScopes(scopes, {
-            signal,
+            ...asked,
             checkWithinMs:
               onDemand && onDemand.since(startedAt).deadlineAt - Date.now(),
           }),
@@ -1289,11 +1289,16 @@ export function createApp(deps: AppDeps): Hono {
             limit: searchScopeLimit(message),
             signal: request.signal,
           };
+          // What the request loaded last stays until it is answered.
+          let reading = new AbortController();
           const loadFor = async (some: string[]) => {
+            reading.abort();
+            reading = new AbortController();
             const files =
               some.length > 0
                 ? await loadScopes(some, {
                     ...asked,
+                    heldUntil: reading.signal,
                     checkWithinMs: reads && reads.deadlineAt - Date.now(),
                   })
                 : [];
@@ -1311,26 +1316,30 @@ export function createApp(deps: AppDeps): Hono {
                 );
           };
           const scopes = scopesFor(connection);
-          const loads = await loadFor(scopes);
-          return executeMcpConnectionRequest(
-            request,
-            connection,
-            reads && streamSyncRead
-              ? {
-                  ...mcpRouteDeps,
-                  streamSyncRead: { ...streamSyncRead, onDemand: reads },
-                }
-              : mcpRouteDeps,
-            loads,
-            // Made again, or for fewer grants: the places of a limited search
-            // go to the scopes granted now.
-            async (granted, again, afresh) => {
-              const now = scopesFor(granted);
-              const same = now.join("\n") === scopes.join("\n");
-              if (same && !(afresh && again)) return loads;
-              return again ? again.load(now, asked) : loadFor(now);
-            },
-          );
+          try {
+            const loads = await loadFor(scopes);
+            return await executeMcpConnectionRequest(
+              request,
+              connection,
+              reads && streamSyncRead
+                ? {
+                    ...mcpRouteDeps,
+                    streamSyncRead: { ...streamSyncRead, onDemand: reads },
+                  }
+                : mcpRouteDeps,
+              loads,
+              // Made again, or for fewer grants: the places of a limited search
+              // go to the scopes granted now.
+              async (granted, again, afresh) => {
+                const now = scopesFor(granted);
+                const same = now.join("\n") === scopes.join("\n");
+                if (same && !(afresh && again)) return loads;
+                return again ? again.load(now, asked) : loadFor(now);
+              },
+            );
+          } finally {
+            reading.abort();
+          }
         },
       }),
     );

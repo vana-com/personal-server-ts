@@ -232,6 +232,12 @@ export interface HydrateScopesOptions {
   signal?: AbortSignal;
   /** How long `canSync` may take, if less than the load itself may. */
   checkWithinMs?: number;
+  /**
+   * Aborts when the caller has read what it loaded. Until then, or until
+   * `signal` aborts, its files make no room for others. See
+   * `SyncManagerOptions.requestedFileLimits`.
+   */
+  heldUntil?: AbortSignal;
 }
 
 /**
@@ -698,8 +704,10 @@ export function createSyncManager(
   function hydrateScopesNow(
     scopes: string[],
     signal = requestedScopesOnly ? loadDeadline() : undefined,
-    limit?: number,
+    { limit, heldUntil, signal: caller }: HydrateScopesOptions = {},
   ): Promise<ScopeLoad[]> {
+    const done =
+      heldUntil && caller ? AbortSignal.any([heldUntil, caller]) : heldUntil;
     return downloadScopes(workerDownloadDeps, scopes, {
       retryMemory: downloadRetryMemory,
       limit,
@@ -708,7 +716,7 @@ export function createSyncManager(
           newestSeen,
           inTurn: inScopeTurn,
           signal,
-          files: fileRoom?.forCall(signal),
+          files: fileRoom?.forCall(signal, done),
         },
       }),
       onLoad(load) {
@@ -2009,7 +2017,7 @@ export function createSyncManager(
       if (deadline && modeNow !== "switched") {
         clearBlockBeforePass(modeNow);
         statusMayHaveChanged();
-        return hydrateScopesNow(scopes, deadline, asked?.limit);
+        return hydrateScopesNow(scopes, deadline, asked);
       }
       return exclusive(async () => {
         // The mode may have moved while this waited its turn.

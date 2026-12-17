@@ -40,10 +40,22 @@ interface FileVersion {
   readonly expectedVersion: string;
 }
 
+/** A call that reads its files after it loaded them. */
+interface Hold {
+  readonly done: AbortSignal;
+  readonly until: number;
+}
+
+/** More than any call takes, for one that never says that it is done. */
+const HOLD_LIMIT_MS = 180_000;
+const isHeld = ({ done, until }: Hold) => !done.aborted && Date.now() < until;
+
 interface RoomFile {
   bytes: number;
   /** A load works on it, so it cannot make room. */
   isLoading: boolean;
+  /** By the calls that may still read it, so it cannot make room either. */
+  holds: Hold[];
   /** The local copy, once there is one. */
   local?: IndexEntry;
   /** The local copy is from before this room, so it passed no limit. */
@@ -55,7 +67,7 @@ interface RoomFile {
 /** One file, while one load works on it. */
 export interface FileInRoom {
   download(storage: StorageAdapter, url: string): Promise<Uint8Array>;
-  /** The local copy stays, until another file needs its room. */
+  /** The local copy stays, until no call holds it and its room is needed. */
   keep(local: IndexEntry): void;
   end(): void;
 }
@@ -76,8 +88,11 @@ export interface CallFiles {
 }
 
 export interface FileRoom {
-  /** Once `signal` aborts, the call removes and downloads nothing more. */
-  forCall(signal: AbortSignal): CallFiles;
+  /**
+   * Once `signal` aborts, the call removes and downloads nothing more. Its
+   * files are held until `done` aborts. Absent: only while they load.
+   */
+  forCall(signal: AbortSignal, done?: AbortSignal): CallFiles;
   /** For an account that reads no files any more. */
   forgetRefusals(): void;
 }
@@ -108,6 +123,7 @@ export function createFileRoom(
         files.set(keyOf(local.dataPointId, local.version), {
           bytes: local.sizeBytes,
           isLoading: false,
+          holds: [],
           local,
           isLeftover: true,
         });
@@ -143,8 +159,9 @@ export function createFileRoom(
     return removing;
   }
 
-  function forCall(signal: AbortSignal): CallFiles {
+  function forCall(signal: AbortSignal, done?: AbortSignal): CallFiles {
     const own = new Set<RoomFile>();
+    const hold = done && { done, until: Date.now() + HOLD_LIMIT_MS };
 
     /** Remove files of earlier calls until `need` bytes of `file` fit. */
     async function makeRoom(file: RoomFile, need: number): Promise<void> {
@@ -159,6 +176,7 @@ export function createFileRoom(
           ([, other]) =>
             !other.isLoading &&
             !other.removal &&
+            !other.holds.some(isHeld) &&
             !own.has(other) &&
             !stuck.has(other),
         );
@@ -191,11 +209,18 @@ export function createFileRoom(
         const key = keyOf(id, expectedVersion);
         let held = files.get(key);
         while (held?.removal || held?.isLeftover) {
+          signal.throwIfAborted();
           await (held.removal ?? evict(key, held));
           held = files.get(key);
         }
-        const file: RoomFile = held ?? { bytes: 0, isLoading: true };
+        const file: RoomFile = held ?? {
+          bytes: 0,
+          isLoading: true,
+          holds: [],
+        };
         file.isLoading = true;
+        file.holds = file.holds.filter(isHeld);
+        if (hold) file.holds.push(hold);
         files.delete(key);
         files.set(key, file);
         own.add(file);

@@ -1,7 +1,7 @@
 /** The size limits of a server that holds the files a request asks for. */
 import { encryptWithPassword } from "@opendatalabs/vana-sdk/node";
 import { createMessage, encrypt, enums } from "openpgp";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import {
   createOwnerKeyring,
   openpgpWriteKey,
@@ -12,7 +12,11 @@ import type { DataStoragePort } from "../../ports/index.js";
 import type { DownloadWorkerDeps } from "../workers/download.js";
 import { createFileRoom, type FileLimits } from "../workers/file-room.js";
 import type { UploadWorkerDeps } from "../workers/upload.js";
-import { createSyncManager, type SyncManager } from "./sync-manager.js";
+import {
+  createSyncManager,
+  type HydrateScopesOptions,
+  type SyncManager,
+} from "./sync-manager.js";
 
 const OWNER = "0x1111111111111111111111111111111111111111";
 const CHUNK = 500;
@@ -49,6 +53,7 @@ async function encrypted(
 
 const managers: SyncManager[] = [];
 afterEach(async () => {
+  vi.useRealTimers();
   for (const manager of managers.splice(0)) await manager.stop();
 });
 
@@ -195,20 +200,17 @@ function build(
   );
   managers.push(manager);
   /** What each scope came to, by its name. */
-  const load = (...scopes: string[]) => loadUntil(undefined, ...scopes);
-  const loadUntil = async (
-    signal: AbortSignal | undefined,
-    ...scopes: string[]
-  ) =>
+  const load = (...scopes: string[]) => loadWith({}, ...scopes);
+  const loadWith = async (asked: HydrateScopesOptions, ...scopes: string[]) =>
     Object.fromEntries(
-      (await manager.hydrateScopes(scopes, { signal })).map((one) => [
+      (await manager.hydrateScopes(scopes, asked)).map((one) => [
         one.scope,
         one.state === "failed" ? `${one.reason} ${one.retryable}` : one.state,
       ]),
     );
   const held = () => stored.map(({ scope, version }) => `${scope}@${version}`);
   const { storage } = deps;
-  return { remote, account, traffic, storage, stored, load, loadUntil, held };
+  return { remote, account, traffic, storage, stored, load, loadWith, held };
 }
 
 const LIMITS = { maxFileBytes: 10_000, maxTotalBytes: 20_000 };
@@ -460,7 +462,7 @@ it.each(["its caller leaves", "its time is over"])(
   "removes no more files for a load once %s",
   async (what) => {
     const before = build(LIMITS, undefined, 300);
-    const { remote, traffic, loadUntil, load, held } = before;
+    const { remote, traffic, loadWith, load, held } = before;
     for (const scope of ["a.file", "b.file", "c.file"])
       remote.set(scope, { version: 1, pad: 6_000 });
     await load("a.file", "b.file", "c.file");
@@ -472,7 +474,7 @@ it.each(["its caller leaves", "its time is over"])(
       return resumed.promise;
     };
     const caller = new AbortController();
-    const loading = loadUntil(caller.signal, "d.file");
+    const loading = loadWith({ signal: caller.signal }, "d.file");
     await reached.promise;
     if (what === "its caller leaves") caller.abort();
     expect(await loading).toEqual({ "d.file": "storage_unavailable true" });
@@ -505,7 +507,7 @@ it.each(["its deletion", "its removal by other means"])(
 it.each(["fails", "is aborted", "times out", "cannot be stored"])(
   "has the room of a file back when its download %s",
   async (what) => {
-    const { remote, traffic, load, loadUntil, held } = build(
+    const { remote, traffic, load, loadWith, held } = build(
       LIMITS,
       undefined,
       300,
@@ -522,7 +524,7 @@ it.each(["fails", "is aborted", "times out", "cannot be stored"])(
         if (what === "is aborted") caller.abort();
         await new Promise(() => {});
       };
-    expect(await loadUntil(caller.signal, "a.file")).toEqual({
+    expect(await loadWith({ signal: caller.signal }, "a.file")).toEqual({
       "a.file": "storage_unavailable true",
     });
     traffic.commit = traffic.arriving = undefined;
@@ -546,4 +548,64 @@ it("still counts the files of an account that switched and came back", async () 
   expect(traffic.gets).toHaveLength(2);
   await load("c.file");
   expect(held()).toEqual(["a.file@1", "c.file@1"]);
+});
+
+it.each(["says so", "leaves", "never says so"])(
+  "keeps the files of a call until it is done, when it %s",
+  async (what) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const { remote, load, loadWith, held } = build(LIMITS);
+    for (const scope of ["a.file", "b.file", "c.file"])
+      remote.set(scope, { version: 1, pad: 8_000 });
+    const [done, caller, other] = [1, 2, 3].map(() => new AbortController());
+    const asked = { heldUntil: done!.signal, signal: caller!.signal };
+    await loadWith(asked, "a.file");
+    await loadWith({ heldUntil: other!.signal }, "a.file");
+    await load("b.file");
+    // Used longer ago than b, but in use.
+    expect(await load("c.file")).toEqual({ "c.file": "loaded" });
+    expect(held()).toEqual(["a.file@1", "c.file@1"]);
+
+    await loadWith(asked, "c.file");
+    other!.abort();
+    expect(await load("b.file")).toEqual({ "b.file": "loading true" });
+    expect(held()).toEqual(["a.file@1", "c.file@1"]);
+
+    if (what === "says so") done!.abort();
+    else if (what === "leaves") caller!.abort();
+    else vi.setSystemTime(Date.now() + 10 * 60_000);
+    expect(await load("b.file")).toEqual({ "b.file": "loaded" });
+    expect(held()).toEqual(["c.file@1", "b.file@1"]);
+  },
+);
+
+it("removes no file of an earlier server for a load that was cancelled", async () => {
+  const before = build(undefined);
+  for (const scope of ["a.file", "c.file"])
+    before.remote.set(scope, { version: 1, pad: 8_000 });
+  await before.load("a.file");
+  const { traffic, load, loadWith, held } = build(
+    { maxFileBytes: 10_000, maxTotalBytes: 10_000 },
+    before,
+  );
+  const reached = Promise.withResolvers<void>();
+  const failed = Promise.withResolvers<void>();
+  let removals = 0;
+  traffic.removal = (when) => {
+    if (when === "before") removals += 1;
+    reached.resolve();
+    return removals === 1 ? failed.promise : Promise.resolve();
+  };
+  const other = load("c.file");
+  await reached.promise;
+  const caller = new AbortController();
+  const loading = loadWith({ signal: caller.signal }, "a.file");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  caller.abort();
+  await loading;
+  failed.reject(new Error("the disk failed"));
+  await other;
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(removals).toBe(1);
+  expect(held()).toEqual(["a.file@1"]);
 });

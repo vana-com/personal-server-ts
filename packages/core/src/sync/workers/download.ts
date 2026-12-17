@@ -308,6 +308,7 @@ async function loadCurrentVersion(
       try {
         if (dataPoint) inRoom = await current.files?.begin(dataPoint);
       } catch (err) {
+        signal.throwIfAborted();
         deps.logger.warn(
           { scope, error: (err as Error).message },
           "Could not remove a local file that passed no size limit",
