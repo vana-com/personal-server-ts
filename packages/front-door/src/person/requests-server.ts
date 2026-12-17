@@ -18,6 +18,19 @@ import type { PersonAnswer } from "./person-server.js";
 /** The front door takes 256 KB of an app, and adds the grants. */
 const MAX_BODY_BYTES = 512 * 1024;
 const MAX_STREAMS = 32;
+const MAX_ACTIVITY_BYTES = 8 * 1024;
+
+function activityHeader(activity: PersonAnswer["activity"]): string {
+  const encode = (value: PersonAnswer["activity"]) =>
+    Buffer.from(JSON.stringify(value)).toString("base64url");
+  const header = encode(activity);
+  if (header.length <= MAX_ACTIVITY_BYTES) return header;
+  // Source lists can be long. Keep the outcome without cutting a JSON value.
+  const summary = encode({ ...activity, sources: [] });
+  return summary.length <= MAX_ACTIVITY_BYTES
+    ? summary
+    : encode({ ...activity, sources: [], tool: null });
+}
 /** More than the whole time limit of a request. */
 const MAX_DEADLINE_MS = 120_000;
 const REQUEST_ID = /^[A-Za-z0-9_-]{8,128}$/;
@@ -121,13 +134,13 @@ export function serveRequests(options: {
         const { body, activity } = await options.answer(request, live);
         check();
         const encoded = body === null ? undefined : JSON.stringify(body);
-        const header = Buffer.from(JSON.stringify(activity)).toString(
-          "base64url",
-        );
+        const header = activityHeader(activity);
         check();
         stream.respond({
           ":status": body === null ? 202 : 200,
           "content-type": "application/json",
+          "content-length":
+            encoded === undefined ? 0 : Buffer.byteLength(encoded),
           [ACTIVITY_HEADER]: header,
         });
         // Keep the request alive while HTTP/2 waits for the peer's window.

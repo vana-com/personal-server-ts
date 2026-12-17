@@ -120,3 +120,34 @@ it("answers 413 before closing an oversized request stream", async () => {
     p.close();
   }
 });
+
+it("caps encoded activity at 8 KiB and reports the UTF-8 response length", async () => {
+  const result = { text: "café 🎼" };
+  const p = await peer(() => ({
+    body: result,
+    activity: {
+      ...activity,
+      sources: Array.from({ length: 750 }, (_, i) => "Source" + i),
+    },
+  }));
+  try {
+    const { stream, headers } = p.send();
+    stream.end(body);
+    const response = await headers;
+    expect(response[":status"]).toBe(200);
+    const field = String(response["x-vana-activity"]);
+    expect(field.length).toBeLessThanOrEqual(8192);
+    expect(JSON.parse(Buffer.from(field, "base64url").toString())).toEqual(
+      activity,
+    );
+    expect(response["content-length"]).toBe(
+      String(Buffer.byteLength(JSON.stringify(result))),
+    );
+    let text = "";
+    stream.setEncoding("utf8");
+    for await (const chunk of stream) text += chunk;
+    expect(JSON.parse(text)).toEqual(result);
+  } finally {
+    p.close();
+  }
+});
