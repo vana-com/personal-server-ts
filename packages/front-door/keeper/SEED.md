@@ -1,49 +1,51 @@
-# Create and check a seed
+# Create a seed
 
-Build separate images with `seed-maker` or `seed-check` as PID 1, no arguments.
-Use the keeper's measured settings and the boot line `net <guest>/30 <host> front`.
-For the checker, bake in `seedCommitment` and put the compressed hex `kmsRootPubkey` in `/etc/kms-root`.
+Build the tools with `cargo build --locked --release --features seed-maker --bin seed-maker --bin seed-verify`.
+The normal keeper build leaves that feature off.
 
-## Key policy
+## Image and policy
 
-Run `python3 scripts/seed_policy.py < settings.json`. Give it the following inputs.
+Provision a dedicated key with admin access only. Build a separate image
+with `seed-maker` as PID 1, no arguments and the usual keeper settings.
+Bake in the key ARN at `/etc/seed-key-arn` and [Amazon Root CA 1–4](https://www.amazontrust.com/repository/)
+alone at `/etc/amazon-roots.pem`. The ARN fixes the region. The image's
+`chainId` fixes the decimal network string. The purpose is always `seed`.
 
-- `admin` and `host` are separate IAM role ARNs. Only the admin can replace the policy.
-- `images` lists approved reader PCR0s, including the checker while in use.
-- `pcr3` and `pcr17` must equal the [PCR](PROTOCOL.md) of the host role ARN and
-  of `front`, respectively. Use lowercase hex for all measurements.
-- `network` is the decimal chain ID as a string.
-- Only during creation, add `makerImage` (the maker's PCR0) and `maker` (a
-  separate role ARN for the one-time relay). The instance role stays the same.
-  Keep the maker out of the reader list. Remove both temporary fields and
-  replace the policy immediately after creation.
+To grant creation access, run
+`python3 scripts/seed_policy.py create < create.json`. Both policies take
+separate `admin` and `host` role ARNs, `network`, and the [PCR](PROTOCOL.md)
+values `pcr3` for the host ARN and `pcr17` for `front`. Use lowercase hex.
 
-Use a dedicated key with no other grants. The policy cannot limit generation
-to a single call. Keep control of the temporary role separate from the host.
+Creation also takes a separate signing role ARN `maker` and its image PCR0
+`makerImage`. Only that role and image can generate. Nobody can decrypt.
 
-## One boot
+## Run and verify
 
-On an isolated host with Python 3 and boto3, start the relay before Firecracker.
-Use a private socket directory and the host address on the guest's link.
+On the isolated host with botocore and the temporary signing role, start
+the relay before Firecracker. Give it a JSON file with `keyId`, `region`
+and `encryptionContext` matching the image.
 
 ```sh
-python3 scripts/seed_relay.py make seed.json "$VSOCK_PATH" "$GUEST" "$HOST" "$PORT"
+python3 scripts/seed_relay.py seed.json "$VSOCK_PATH" "$GUEST" "$HOST" "$PORT" > output.json
 ```
 
-Use the launcher's seed object as `seed.json` with `keyId`, `region` and
-`encryptionContext` containing exactly `network` and `purpose` (`seed`).
-Omit `ciphertext` during creation. The port is the image's `hostPort`.
-The relay handles the boot socket at `$VSOCK_PATH` with suffix `_5000`.
-The guest returns its one result there instead of starting Node.
+The relay sends `net <guest>/30 <host> front` on the boot socket. It signs
+one request there and forwards one TCP connection on `hostPort` to KMS.
+The maker checks TLS using Nitro time and binds all six output values to
+a Nitro document. Its user data is SHA-256 of `keeper-seed-output-v1:`
+followed by compact JSON of `values` with sorted keys.
 
-The maker posts the [seed request](PROTOCOL.md#7-the-seed-front-door-only) to
-`/v1/kms/generate-data-key`. The answer adds the base64 `ciphertext` to
-`ciphertextForRecipient`. Check the returned `chainId`. Treat all four
-values as provisional. A changed envelope can produce plausible public values.
+On your own machine, use the maker PCR0 from the trusted build. Verify
+promptly while the document's certificate is valid. A valid proof can be
+replayed, so keep the verified result and retire the maker policy after use.
 
-Add `ciphertext` to the seed object. Run the same command with `check` and the
-host role, then boot the checker. It makes one ordinary Decrypt request and
-checks both the commitment and the root. Expect `ok` (exit 0) or `refused`
-(exit 1). Start a fresh boot for a retry. The ordinary keeper checks only
-the commitment. Only use the checked values after independently verifying
-the image and execution. The host can forge an unsigned console result.
+```sh
+target/release/seed-verify "$MAKER_PCR0" < output.json
+```
+
+Use only the verified output. Stop the signer and bake the commitment into
+the keeper image. Replace the key policy with the result of
+`python3 scripts/seed_policy.py read < read.json`. Replace the maker fields
+with `images`, the approved reader PCR0 list. Only the host role with those
+images can decrypt. Nobody can generate. Start the keeper with the verified
+blob and check that its seed status is ready.

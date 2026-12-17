@@ -1,73 +1,60 @@
-"""One Firecracker boot, one KMS request, one result on the boot socket."""
+"""One maker boot. Sign one body, forward one TCP connection, copy the result."""
+import base64
 import json
+from pathlib import Path
+import select
 import socket
 import sys
-from base64 import b64decode, b64encode
-from http.server import BaseHTTPRequestHandler, HTTPServer
-from pathlib import Path
 
 
-def relay(kms, seed, mode, path, request):
-    if request["blob"] != "seed":
+def validate(config, body):
+    try:
+        doc = json.loads(body)["Recipient"]["AttestationDocument"]
+        if not base64.b64decode(doc, validate=True):
+            raise ValueError()
+    except (TypeError, KeyError) as error:
+        raise ValueError() from error
+    expected = dict(KeyId=config["keyId"], NumberOfBytes=32,
+                    EncryptionContext=config["encryptionContext"],
+                    Recipient=dict(KeyEncryptionAlgorithm="RSAES_OAEP_SHA_256",
+                                   AttestationDocument=doc))
+    if body != json.dumps(expected, separators=(",", ":"), sort_keys=True).encode():
         raise ValueError()
-    args = dict(KeyId=seed["keyId"], EncryptionContext=seed["encryptionContext"],
-                Recipient=dict(KeyEncryptionAlgorithm="RSAES_OAEP_SHA_256",
-                               AttestationDocument=b64decode(request["attestationDocument"], validate=True)))
-    if mode == "make" and path == "/v1/kms/generate-data-key":
-        result = kms.generate_data_key(NumberOfBytes=32, **args)
-    elif mode == "check" and path == "/v1/kms/decrypt":
-        result = kms.decrypt(CiphertextBlob=b64decode(seed["ciphertext"], validate=True), **args)
-    else:
-        raise ValueError()
-    if result.get("Plaintext") or not result["CiphertextForRecipient"]:
-        raise ValueError()
-    answer = {"ciphertextForRecipient": b64encode(result["CiphertextForRecipient"]).decode()}
-    if mode == "make":
-        answer["ciphertext"] = b64encode(result["CiphertextBlob"]).decode()
-    return answer
 
 
-def run(mode, config, vsock, guest, host, port):
-    import boto3
-    from botocore.config import Config
+def sign(config, domain, body):
+    from botocore.auth import SigV4Auth
+    from botocore.awsrequest import AWSRequest
+    from botocore.session import get_session
 
-    seed = json.loads(Path(config).read_text())
-    if mode not in ("make", "check") or (mode == "check") != ("ciphertext" in seed):
-        raise ValueError()
-    kms = boto3.client("kms", region_name=seed["region"],
-                       config=Config(retries={"total_max_attempts": 1}, connect_timeout=2, read_timeout=6))
+    validate(config, body)
+    request = AWSRequest(method="POST", url=f"https://{domain}/", data=body,
+                         headers={"Content-Type": "application/x-amz-json-1.1",
+                                  "X-Amz-Target": "TrentService.GenerateDataKey"})
+    role = get_session().get_credentials().get_frozen_credentials()
+    SigV4Auth(role, "kms", config["region"]).add_auth(request)
+    fields = ("Authorization", "X-Amz-Date", "X-Amz-Security-Token")
+    return json.dumps({name: request.headers[name] for name in fields}).encode() + b"\n"
 
-    class Server(HTTPServer):
-        def handle_error(self, request, client_address):
-            # A disconnected guest must not trigger a traceback.
-            pass
 
-    class Handler(BaseHTTPRequestHandler):
-        protocol_version = "HTTP/1.1"
+def forward(guest, kms):
+    while True:
+        ready, _, _ = select.select([guest, kms], [], [], 30)
+        if not ready:
+            raise TimeoutError()
+        for source in ready:
+            data = source.recv(65536)
+            if not data:
+                return
+            (kms if source is guest else guest).sendall(data)
 
-        def log_message(self, *args):
-            pass
 
-        def do_POST(self):
-            self.close_connection = True
-            try:
-                size = int(self.headers["Content-Length"])
-                if self.client_address[0] != guest or not 0 < size <= 65536:
-                    raise ValueError()
-                request = json.loads(self.rfile.read(size))
-                body = json.dumps(relay(kms, seed, mode, self.path, request)).encode()
-                self.send_response(200)
-            except Exception:
-                body = b""
-                self.send_response(403)
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-
+def run(settings, vsock, guest, host, port):
+    config = json.loads(Path(settings).read_text())
+    domain = f"kms.{config['region']}.amazonaws.com"
     socket.setdefaulttimeout(30)
     path = Path(vsock + "_5000")
-    with Server((host, int(port)), Handler) as http, socket.socket(socket.AF_UNIX) as boot:
-        http.timeout = 30
+    with socket.create_server((host, int(port)), backlog=1) as tcp, socket.socket(socket.AF_UNIX) as boot:
         boot.bind(str(path))
         try:
             boot.listen(1)
@@ -75,22 +62,23 @@ def run(mode, config, vsock, guest, host, port):
                 if lines.readline(16) != b"init\n":
                     raise ValueError()
                 conn.sendall(f"net {guest}/30 {host} front\n".encode())
-                http.handle_request()
-                result = lines.readline(16384)
+                line = lines.readline(32768)
+                if not line.endswith(b"\n"):
+                    raise ValueError()
+                conn.sendall(sign(config, domain, line[:-1]))
+                with tcp.accept()[0] as peer:
+                    if peer.getpeername()[0] != guest:
+                        raise ValueError()
+                    tcp.close()
+                    with socket.create_connection((domain, 443)) as kms:
+                        forward(peer, kms)
+                sys.stdout.buffer.write(lines.readline(65536))
         finally:
             path.unlink()
-    if mode == "check" and result == b"ok\n":
-        return "ok"
-    if mode == "make":
-        data = json.loads(result)
-        if set(data) == {"chainId", "seedCommitment", "kmsRootPubkey", "ciphertext"}:
-            return json.dumps(data)
-    raise ValueError()
 
 
 if __name__ == "__main__":
     try:
-        print(run(*sys.argv[1:]))
+        run(*sys.argv[1:])
     except Exception:
-        print("refused")
-        sys.exit(1)
+        sys.exit("relay failed")

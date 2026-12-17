@@ -57,3 +57,23 @@ class Policy(unittest.TestCase):
                        dict(images=IMAGES), dict(makerImage="0" * 96)]:
             with self.assertRaises(ValueError):
                 policy("create", **{**CONFIG, "maker": MAKER, "makerImage": IMAGES[0], **change})
+
+
+class Signer(unittest.TestCase):
+    def test_sign_only_the_expected_body(self):
+        import json
+        from seed_relay import validate
+        config = dict(keyId="key", encryptionContext={"network": "14800", "purpose": "seed"})
+        recipient = dict(AttestationDocument="ZG9j", KeyEncryptionAlgorithm="RSAES_OAEP_SHA_256")
+        request = dict(KeyId="key", NumberOfBytes=32, Recipient=recipient,
+                       EncryptionContext=config["encryptionContext"])
+
+        def body(**change):
+            return json.dumps({**request, **change}, separators=(",", ":"), sort_keys=True).encode()
+
+        validate(config, body())
+        for bad in (body(Recipient=None), body(KeyId="other"), body(NumberOfBytes=64),
+                    body(EncryptionContext={}), body(GrantTokens=[]),
+                    body(Recipient={**recipient, "extra": 1}), body() + b"\n"):
+            with self.assertRaises(ValueError):
+                validate(config, bad)
