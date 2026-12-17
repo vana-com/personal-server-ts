@@ -1,3 +1,4 @@
+import tls from "node:tls";
 import type { DataPortabilityGatewayConfig } from "@opendatalabs/vana-sdk/node";
 import { isAddress } from "viem";
 
@@ -21,10 +22,12 @@ function origin(value: unknown): string {
 
 /** Throws unless every setting is there: a default could name another network. */
 export function parsePersonSettings(value: unknown): PersonSettings {
-  const { gateway, storageUrl } = (value ?? {}) as {
+  const { gateway, storageUrl, testRoot } = (value ?? {}) as {
     gateway?: { url?: unknown; chainId?: unknown; contracts?: unknown };
     storageUrl?: unknown;
+    testRoot?: unknown;
   };
+  if (typeof testRoot === "string") tls.setDefaultCACertificates([testRoot]);
   const chainId = gateway?.chainId;
   if (!Number.isSafeInteger(chainId) || (chainId as number) < 1)
     throw new Error("settings: the chain is missing");

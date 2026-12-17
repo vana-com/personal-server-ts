@@ -75,7 +75,7 @@ fn two_node_programs_speak_http2_through_two_keepers() {
     }
     // Node has ended, so its keeper has: the sandbox would stop here.
     let mut front = front;
-    assert_eq!(front.0.wait().unwrap().code(), Some(1));
+    assert!(front.0.wait().unwrap().success());
     assert!(passed, "see the lines above");
     // 120 MB went through the other keeper. None of it may have piled up.
     let status = std::fs::read_to_string(format!("/proc/{}/status", person.0.id())).unwrap();

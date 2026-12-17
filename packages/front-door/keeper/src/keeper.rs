@@ -139,6 +139,8 @@ impl Keeper {
             Ok(drift) => self.clock_drift_ms.store(drift, SeqCst),
             Err(why) => {
                 self.clock_lost.store(true, SeqCst);
+                #[cfg(feature = "measure")]
+                crate::measure::note("clock-lost".into());
                 log("clock-lost", &why.name());
                 let sessions: Vec<_> = self.sessions.lock().unwrap().values().cloned().collect();
                 sessions.iter().for_each(|session| session.end(End::Clock));
@@ -321,7 +323,15 @@ impl Keeper {
             }
             (true, "assign") => {
                 let person = SocketAddr::from((given(args.slot.as_ref())?.address, PERSON_PORT));
+                #[cfg(feature = "measure")]
+                let start = Instant::now();
                 let waiting = self.assign(person, given(args.secret)?.get().as_bytes())?;
+                #[cfg(feature = "measure")]
+                crate::measure::note(format!(
+                    "handoff {} {}",
+                    person.ip(),
+                    start.elapsed().as_micros()
+                ));
                 Ok(text(describe(&started.insert(waiting).session)))
             }
             (true, "release") => {
@@ -330,6 +340,8 @@ impl Keeper {
                 Ok(nothing())
             }
             (false, "assignment") => {
+                #[cfg(feature = "measure")]
+                crate::measure::note("waiting".into());
                 let assignment = self.assignment.lock().unwrap().take();
                 let assignment = assignment.ok_or(Refusal::AlreadyAssigned)?;
                 assignment.recv().map_err(|_| Refusal::Failed)?

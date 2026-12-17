@@ -380,6 +380,10 @@ describe("the wait of one request", () => {
       code: 503,
       details: { retryable: true },
     });
+    // A timer can fire a millisecond before Date.now() reaches the deadline.
+    await vi.waitFor(() =>
+      expect(Date.now()).toBeGreaterThanOrEqual(request.deadlineAt),
+    );
     await expect(
       request.forGrant([scope]).list({ canRead: () => true }),
     ).rejects.toMatchObject(late);

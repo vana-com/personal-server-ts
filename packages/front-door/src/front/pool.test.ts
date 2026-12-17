@@ -502,6 +502,27 @@ it("takes a place as used until the host has stopped the sandbox", async () => {
   await done;
 });
 
+it("lists again after reconnect even when the previous list is late", async () => {
+  const previous = deferred<void>();
+  let lists = 0;
+  const { clock } = await setUp({
+    spare: 0,
+    host: {
+      events: async function* () {
+        return;
+      },
+      async list() {
+        if (++lists === 1) await previous.promise;
+        return { capacity: 1, slots: [] };
+      },
+    },
+  });
+  await clock.advance(SECOND);
+  previous.resolve();
+  await settle();
+  expect(lists).toBe(2);
+});
+
 it("cancels event reconnect and periodic comparison at drain", async () => {
   let subscriptions = 0;
   const { pool, clock } = await setUp({

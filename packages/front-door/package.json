@@ -36,7 +36,7 @@
     "dist"
   ],
   "scripts": {
-    "build": "tsc --build && node dist/scripts/bundle-person.js"
+    "build": "tsc --build && npm run copy-ui -w @opendatalabs/personal-server-ts-server && node dist/scripts/bundle-person.js"
   },
   "dependencies": {
     "@hono/node-server": "^1.19.17",
@@ -46,7 +46,8 @@
     "@opendatalabs/personal-server-ts-stream-sync": "*",
     "@opendatalabs/vana-sdk": "4.8.0",
     "hono": "^4.13.12",
-    "viem": "^2.54.2"
+    "viem": "^2.54.2",
+    "zod": "^4.4.3"
   },
   "devDependencies": {
     "@modelcontextprotocol/sdk": "^1.29.0",

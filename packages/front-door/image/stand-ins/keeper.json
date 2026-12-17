@@ -1,8 +1,0 @@
-{
-  "chainId": 14800,
-  "appId": "0000000000000000000000000000000000000000",
-  "seedCommitment": "0000000000000000000000000000000000000000000000000000000000000000",
-  "nodeUser": 1000,
-  "frontCommand": ["/usr/bin/node", "/app/main.mjs", "front"],
-  "userCommand": ["/usr/bin/node", "/app/main.mjs", "user"]
-}

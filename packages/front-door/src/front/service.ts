@@ -47,6 +47,8 @@ export interface FrontPorts {
   requestFetch?: typeof fetch;
   report?: Report;
   positions?: Positions;
+  /** Transfer the startup subscription to the pool. */
+  beforePoolOpen?(): void;
   /** Stop accepting HTTPS connections and let pending writes flush. */
   onDrain?(remainingMs: number): void;
 }
@@ -339,6 +341,7 @@ export async function createFrontDoor(
   let reporting = false;
   let samples = 0;
   const scheduleSample = () => clock.after(10_000, () => void sample());
+  ports.beforePoolOpen?.();
   let cancelSample = scheduleSample();
   async function sample() {
     const status = await keeper.status().catch(() => null);

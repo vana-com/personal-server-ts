@@ -10,6 +10,7 @@ description = "Holds the front door's seed, proves the image, hands one person's
 # A software NSM with its own root, for tests. Refused in a release build.
 fake-nsm = []
 seed-maker = []
+measure = []
 
 [[bin]]
 name = "seed-maker"
@@ -84,3 +85,7 @@ debug = "line-tables-only"
 # Tests move megabytes through the channel.
 [profile.dev.package."*"]
 opt-level = 2
+
+[[example]]
+name = "fake-kms"
+required-features = ["fake-nsm"]

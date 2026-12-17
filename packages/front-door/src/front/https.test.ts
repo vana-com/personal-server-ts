@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { connect } from "node:net";
 import { once } from "node:events";
 import { createFakeClock, deferred } from "./clock.test-utils.js";
@@ -86,6 +87,11 @@ it("runs OAuth and two MCP clients over verified TLS without crossing answers or
     fetch(input, { ...init, dispatcher: agent } as RequestInit);
   const clients: Client[] = [];
   try {
+    // An empty DELETE has no Content-Length on the wire.
+    const missingAuth = await local(origin + "/v1/mcp/connections/unknown", {
+      method: "DELETE",
+    });
+    expect(missingAuth.status).toBe(401);
     const sessions = await Promise.all(
       owners.map((owner) => signIn(local, gateway, owner)),
     );
@@ -223,3 +229,58 @@ it("closes unfinished TLS handshakes at the drain deadline", async () => {
     ca.close();
   }
 });
+
+it.each(["seed", "chain"])(
+  "repeats a lost acknowledgement and exits cleanly while waiting for the %s",
+  (stage) => {
+    const child = spawnSync(
+      process.execPath,
+      [
+        "--import",
+        "tsx",
+        "--input-type=module",
+        "-e",
+        `
+      import { createFakeFrontKeeper, createFakeHost } from "./src/testing/fake-host.ts";
+      import { runFrontDoor } from "./src/front/https.ts";
+      import { readFileSync } from "node:fs";
+      const { gateway, ...settings } = JSON.parse(readFileSync("image/test/settings.json"));
+      const host = createFakeHost();
+      const keeper = createFakeFrontKeeper({ host });
+      const status = await keeper.status();
+      const drain = () => host.drain(3000);
+      const drained = host.drained;
+      let lost = false;
+      host.drained = () => {
+        if (lost) return drained();
+        lost = true;
+        return Promise.reject(new Error("lost"));
+      };
+      if (process.argv[1] === "seed") keeper.status = async () => {
+        drain();
+        return { ...status, seed: "waiting" };
+      };
+      else host.tlsChain = async () => {
+        drain();
+        return new Promise(() => {});
+      };
+      process.on("exit", () => {
+        if (host.drainAcknowledgements.length !== 1) process.exitCode = 2;
+      });
+      setTimeout(() => process.exit(3), 1500);
+      await runFrontDoor({ ...settings, gatewayUrl: gateway.url, gatewayConfig: gateway }, { host, keeper });
+    `,
+        stage,
+      ],
+      {
+        cwd: new URL("../../", import.meta.url),
+        encoding: "utf8",
+        timeout: 8000,
+      },
+    );
+    expect(child.status, child.stdout + child.stderr).toBe(0);
+    expect(child.stdout).toContain('"event":"drained"');
+    expect(child.stdout).not.toContain('"event":"fatal"');
+  },
+  10000,
+);
