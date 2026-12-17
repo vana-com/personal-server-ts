@@ -29,6 +29,8 @@ export interface HostedStreamReadsSettings {
   readonly maxTotalBytes?: number;
   /** How long one request waits for its sources in all. Default 20 s. */
   readonly waitMs?: number;
+  readonly maxConcurrentLoads?: number;
+  readonly maxConcurrentBodies?: number;
   /** Where the newest position of each source is kept. Default: nowhere. */
   readonly positions?: HostedPositionStore;
 }
@@ -120,6 +122,7 @@ export function createServerHostedStreamReads(options: {
   return createHostedStreamReads({
     ...HOSTED_SOURCE_NAMES,
     waitMs,
+    maxConcurrentBodies: settings.maxConcurrentBodies,
     logger,
     ...(settings.positions && { positions: settings.positions }),
     open: async (knownPositions, onPosition) => {
@@ -137,6 +140,7 @@ export function createServerHostedStreamReads(options: {
           streamCrypto: nodeStreamCrypto,
           logger,
           requestSignal: options.requestSignal,
+          maxConcurrentLoads: settings.maxConcurrentLoads,
           maxSourceBytes,
           maxTotalBytes,
           waitMs,

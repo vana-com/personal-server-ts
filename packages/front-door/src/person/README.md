@@ -5,8 +5,14 @@ workspace emits `dist/person-bundle/person.mjs` and `modules.txt`. The SQLite
 worker is embedded. The image must also provide the native packages
 `better-sqlite3` and `secp256k1` for its Node version and architecture.
 
-The keeper starts `node /path/to/person.mjs /path/to/person-settings.json`
-with `KEEPER_SOCKET` set. Put the settings in the measured image. They contain
+Set `KEEPER_SOCKET` in the keeper and launch the sandbox with
+`node --max-old-space-size=160 /path/to/person.mjs /path/to/person-settings.json`.
+The flag limits V8 old space. Native memory and buffers also count toward
+the sandbox's memory budget. The process admits one stream load and one
+body at a time. A queued request that reaches its deadline gets HTTP 504
+with a one-second retry delay.
+
+Put the settings in the measured image. They contain
 `gateway` (origin as `url`, numeric `chainId` and all six `contracts` from
 the server configuration) and `storageUrl` (an origin). No owner or keys are
 configured at boot. The first `ready` log means the program has loaded and
@@ -20,7 +26,8 @@ The front door is trusted to identify the calling connection. It sends one
 and builder registration on the configured Gateway. No app private key is
 sent. The caller resets a stream to cancel. A deadline returns 504 before
 headers and resets the stream after them. Tool errors travel in JSON-RPC
-responses with HTTP 200.
+responses with HTTP 200. A JSON-RPC array gets a single invalid-request
+error because each call needs its own release checks.
 `x-vana-activity` contains base64url-encoded JSON, separate from process logs.
 It is limited to 8 KiB and omits source details if necessary.
 

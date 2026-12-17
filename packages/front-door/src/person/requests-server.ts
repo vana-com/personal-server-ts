@@ -217,7 +217,7 @@ export function serveRequests(options: {
           stream.respond({
             ":status": status,
             "content-length": 0,
-            ...(status === 503 && { "retry-after": "1" }),
+            ...((status === 503 || status === 504) && { "retry-after": "1" }),
           });
           stream.end(() => {
             if (!stream.readableEnded)

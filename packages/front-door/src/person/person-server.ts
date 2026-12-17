@@ -52,7 +52,7 @@ import type { CancellableCallbacks } from "./callbacks.js";
 import type { LiveRequest, LiveRequests } from "./live-requests.js";
 import type { CountingLogger } from "./log.js";
 import { createFilesInMemory, createOldFileLoads } from "./old-files.js";
-import type { PersonSettings } from "./settings.js";
+import { PERSON_READ_CONCURRENCY, type PersonSettings } from "./settings.js";
 
 /** Only inside this process: reads are signed for it and checked against it. */
 const ORIGIN = "https://person.invalid";
@@ -235,6 +235,7 @@ export function createPersonServer(options: {
     requestSignal: () => requests.current()?.signal ?? AbortSignal.abort(),
     settings: {
       ...limits,
+      ...PERSON_READ_CONCURRENCY,
       positions: {
         load: async () => secret.positions,
         async save(position) {

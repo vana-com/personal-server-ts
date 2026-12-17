@@ -199,10 +199,14 @@ async function sandbox() {
       cleanup.push(() => {
         listener.close();
       });
-      const child = spawn(process.execPath, [entry, settings], {
-        env: { KEEPER_SOCKET: path },
-        stdio: ["ignore", "pipe", "pipe"],
-      });
+      const child = spawn(
+        process.execPath,
+        ["--max-old-space-size=160", entry, settings],
+        {
+          env: { KEEPER_SOCKET: path },
+          stdio: ["ignore", "pipe", "pipe"],
+        },
+      );
       exited = once(child, "exit").then(([code]) => code);
       cleanup.push(async () => {
         if (child.exitCode === null) child.kill();
@@ -309,10 +313,12 @@ async function sandbox() {
       });
       stream.on("error", () => undefined);
       let status = 0;
+      let retryAfter: string | undefined;
       let activity: ActivityResult | undefined;
       let body = "";
       stream.on("response", (h) => {
         status = Number(h[":status"]);
+        retryAfter = h["retry-after"];
         if (h[ACTIVITY_HEADER])
           activity = JSON.parse(
             Buffer.from(String(h[ACTIVITY_HEADER]), "base64url").toString(),
@@ -321,12 +327,13 @@ async function sandbox() {
       stream.on("data", (chunk) => (body += chunk));
       const answer = new Promise<{
         status: number;
+        retryAfter?: string;
         body: string;
         activity?: ActivityResult;
       }>((resolve) => {
         stream.on("close", () => {
           active.delete(id);
-          resolve({ body, status, activity });
+          resolve({ body, status, activity, retryAfter });
         });
       });
       stream.end(JSON.stringify({ message, connection }));
@@ -966,3 +973,35 @@ it.each(["reset", "deadline", "refusal"])(
     }
   },
 );
+
+it("bounds person loads and bodies and times out a queued read", async () => {
+  const s = await sandbox();
+  await s.account.collect("chatgpt", {
+    conversations: [{ id: "1", title: DATA }],
+  });
+  await s.account.collect("spotify", {
+    saved_tracks: [{ id: "t1", name: "song" }],
+  });
+  s.state.holdSigning = true;
+  const { call } = await s.assign();
+  const first = call();
+  await vi.waitFor(() => expect(s.held.length).toBeGreaterThan(0), {
+    timeout: 4000,
+  });
+  const queued = call(1, undefined, 500);
+  expect(await queued.answer).toMatchObject({ status: 504, retryAfter: "1" });
+  expect(
+    s.callbacks.some(
+      (c) => c.id === queued.id && c.path === "/v1/storage-reads/sign",
+    ),
+  ).toBe(false);
+  first.cancel();
+  await first.answer;
+  s.state.holdSigning = false;
+  expect((await call(1).answer).body).toContain("song");
+  const { PERSON_READ_CONCURRENCY } = await import("./settings.js");
+  expect(PERSON_READ_CONCURRENCY).toEqual({
+    maxConcurrentLoads: 1,
+    maxConcurrentBodies: 1,
+  });
+});

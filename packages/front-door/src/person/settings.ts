@@ -51,3 +51,9 @@ export function parsePersonSettings(value: unknown): PersonSettings {
     storageUrl: origin(storageUrl),
   };
 }
+
+/** Limit concurrent decryption and materialization in a 512 MiB sandbox. */
+export const PERSON_READ_CONCURRENCY = {
+  maxConcurrentLoads: 1,
+  maxConcurrentBodies: 1,
+} as const;
