@@ -68,9 +68,7 @@ afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close();
 });
 
-async function sandbox() {
-  const root = await mkdtemp(join(tmpdir(), "person-"));
-  cleanup.push(() => rm(root, { recursive: true, force: true }));
+async function hostedAccount() {
   const account = await createHostedAccount({
     owner,
     masterSignature: secret.secret,
@@ -84,10 +82,16 @@ async function sandbox() {
   const grants = await Promise.all(
     [CHAT, MUSIC].map((s, i) => signedGrant(i + 1, owner, builder, [s])),
   );
+  return { account, grants };
+}
+
+async function sandbox() {
+  const root = await mkdtemp(join(tmpdir(), "person-"));
+  cleanup.push(() => rm(root, { recursive: true, force: true }));
+  const { account, grants } = await hostedAccount();
   const state = {
     refusePosition: false,
     holdPosition: false,
-    afterGrantLookup: () => {},
     down: false,
     remainingGrantLookups: Infinity,
     refuse: false,
@@ -109,11 +113,9 @@ async function sandbox() {
         if (origin === GATEWAY && url.pathname.startsWith("/v1/grants/")) {
           if (state.remainingGrantLookups-- <= 0)
             return new Response(null, { status: 503 });
-          const response = Response.json({
+          return Response.json({
             data: grants.find((g) => url.pathname.endsWith(g.id)),
           });
-          state.afterGrantLookup();
-          return response;
         }
         if (origin === STORAGE) {
           tokens.push(req.headers.authorization ?? "");
@@ -749,31 +751,86 @@ it("withholds the answer when a grant ends during a position save", async () => 
   expect(reply.activity?.outcome).toBe("refused");
 });
 
-it.each([204, 503])(
-  "cancels the save before the last grant check even if it would return %i late",
-  async (status) => {
-    const { s, call, request, revoke, release } = await pendingPosition();
-    const grant = s.grants[0]!;
-    // A grant ends when the outstanding callback is cancelled. If a lookup
-    // gets ahead of cancellation it takes a live snapshot, then the late
-    // completion revokes access before that snapshot reaches the sandbox.
-    const save = s.held[0]!;
-    save.once("aborted", revoke);
-    await new Promise((resolve) => setTimeout(resolve, 1000));
-    s.state.afterGrantLookup = () => {
-      revoke();
-      release(status);
-    };
-    const reply = await request.answer;
-    expect(reply.body).not.toContain(DATA);
-    expect(save.rstCode).toBe(http2.constants.NGHTTP2_CANCEL);
-    s.state.afterGrantLookup = () => {};
-    s.grants[0] = grant;
-    const retry = call();
-    expect((await retry.answer).body).toContain(DATA);
-    expect(
-      s.callbacks.some((c) => c.id === retry.id && c.path === "/v1/positions"),
-    ).toBe(true);
+it.each(["success", "failure"])(
+  "starts the last grant lookup after local save cancellation and late %s",
+  async (result) => {
+    const { createPersonServer } = await import("./person-server.js");
+    const { createCountingLogger } = await import("./log.js");
+    const { createLiveRequests } = await import("./live-requests.js");
+    const { account, grants } = await hostedAccount();
+    await account.collect("chatgpt", {
+      conversations: [{ id: "1", title: DATA }],
+    });
+    const requests = createLiveRequests();
+    const grant = grants[0]!;
+    const events: string[] = [];
+    const sign = async () => ({ authorization: "Web3Signed " + TOKEN });
+    const server = createPersonServer({
+      settings: {
+        gateway: { ...gatewayConfig, url: GATEWAY },
+        storageUrl: STORAGE,
+      },
+      secret,
+      requests,
+      logger: createCountingLogger(),
+      fetch: async (input, init) => {
+        const url = new URL(String(input));
+        if (url.pathname.startsWith("/v1/builders/"))
+          return Response.json({ data: builder });
+        if (url.pathname.startsWith("/v1/grants/")) {
+          events.push("lookup");
+          return Response.json({ data: grant });
+        }
+        return account.fetch(input, init);
+      },
+      callbacks: {
+        signCutoverRead: sign,
+        signStorageRead: sign,
+        async savePosition(_, signal) {
+          events.push("save");
+          await once(signal, "abort");
+          events.push("cancel");
+          // Completion need not be synchronous with abort.
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          events.push("settled");
+          if (result === "failure") throw new Error("late refusal");
+        },
+      },
+    });
+    cleanup.push(() => server.close());
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const answer = requests.run(
+        { id: "request-1", signal: new AbortController().signal },
+        (live) =>
+          server.answer(
+            {
+              connection: {
+                id: TOKEN,
+                granteeAddress: app.address,
+                granteePublicKey: app.publicKey,
+                grants: [{ grantId: grant.id, scopes: grant.scopes }],
+              },
+              message: tool("read_scope", { scope: CHAT }),
+            },
+            live,
+          ),
+      );
+      await vi.waitFor(() => expect(events).toContain("save"), {
+        timeout: 4000,
+      });
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(JSON.stringify((await answer).body)).toContain(DATA);
+      expect(events.slice(events.indexOf("save"))).toEqual([
+        "save",
+        "cancel",
+        "settled",
+        "lookup",
+      ]);
+    } finally {
+      vi.useRealTimers();
+      requests.close();
+    }
   },
 );
 
