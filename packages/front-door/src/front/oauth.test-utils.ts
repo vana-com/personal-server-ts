@@ -33,6 +33,7 @@ export async function signIn(
   gateway: FakeGateway,
   owner: ReturnType<typeof privateKeyToAccount>,
   scopes = ["github.profile"],
+  expiresAt = 0n,
 ) {
   let client: OAuthClientInformationMixed | undefined;
   let pair: OAuthTokens | undefined;
@@ -77,9 +78,13 @@ export async function signIn(
   const builder = gateway.builders.get(granteeAddress.toLowerCase())!;
   const grants = [];
   for (const scope of scopes) {
-    const grant = await signedGrant(gateway.grants.size + 1, owner, builder, [
-      scope,
-    ]);
+    const grant = await signedGrant(
+      gateway.grants.size + 1,
+      owner,
+      builder,
+      [scope],
+      expiresAt,
+    );
     gateway.grants.set(grant.id, grant);
     grants.push({ grantId: grant.id, scopes: [scope] });
   }

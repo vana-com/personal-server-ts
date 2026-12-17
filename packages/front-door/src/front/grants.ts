@@ -4,20 +4,15 @@
  * others with it, and only a grant that is known to have ended counts as dead.
  */
 
-import type {
-  DataPortabilityGatewayConfig,
-  GatewayGrantResponse,
-} from "@opendatalabs/vana-sdk/node";
-import { gatewayGrantLiveness } from "@opendatalabs/personal-server-ts-core/grants";
+import type { DataPortabilityGatewayConfig } from "@opendatalabs/vana-sdk/node";
+import { parseGatewayGrantDeadline } from "@opendatalabs/personal-server-ts-core/grants";
 import type {
   McpConnectionGrant,
   McpConnectionRecord,
 } from "@opendatalabs/personal-server-ts-core/mcp";
-import {
-  McpGrantRejectedError,
-  verifyTeeMcpGrants,
-  type McpOwnerBinding,
-} from "@opendatalabs/personal-server-ts-server/mcp/tee";
+import type { McpOwnerBinding } from "@opendatalabs/personal-server-ts-server/mcp/tee";
+import { ProtocolError } from "@opendatalabs/personal-server-ts-core/errors";
+import { verifyHistoricalGrantSignatures } from "@opendatalabs/personal-server-ts-core/policy";
 import type { Gateway } from "./gateway.js";
 
 const LOOKUPS_AT_ONCE = 8;
@@ -40,29 +35,67 @@ export async function checkGrants(options: {
 }): Promise<CheckedGrants> {
   const { gateway, gatewayConfig, connection, binding, grants } = options;
   const { client } = gateway;
-  const builder = client.getBuilder(connection.granteeAddress);
-  // Its failure is seen below, also when there is nothing to check.
-  builder.catch(() => undefined);
+  const builder = await client.getBuilder(connection.granteeAddress);
   const checked: CheckedGrants = { live: [], dead: [], refused: [] };
 
   const check = async (asked: McpConnectionGrant) => {
     const grant = await client.getGrant(asked.grantId);
+    if (
+      !builder ||
+      !grant ||
+      binding.chainId !== gatewayConfig.chainId ||
+      !isSameId(builder.granteeAddress, connection.granteeAddress) ||
+      !isSameId(builder.publicKey, connection.granteePublicKey) ||
+      !isSameId(grant.id, asked.grantId)
+    )
+      return "refused";
     try {
-      await verifyTeeMcpGrants({
-        connection,
-        binding,
-        grants: [asked],
+      // Revocation is Gateway metadata. Verify the underlying signed fields
+      // even for a revoked grant, then check the metadata separately.
+      await verifyHistoricalGrantSignatures({
+        grant,
+        builder,
         gatewayConfig,
-        chainId: gatewayConfig.chainId,
-        gateway: { getBuilder: () => builder, getGrant: async () => grant },
+        ownerAddress: binding.owner,
       });
-      return "live";
     } catch (error) {
-      if (!(error instanceof McpGrantRejectedError)) throw error;
-      return grant && isSameId(grant.id, asked.grantId) && hasEnded(grant)
+      if (error instanceof ProtocolError && error.code < 500) return "refused";
+      throw error;
+    }
+    if (asked.scopes.some((scope) => !grant.scopes.includes(scope)))
+      return "refused";
+    const now = Date.now();
+    const deadline = parseGatewayGrantDeadline(grant.expiresAt);
+    if (
+      deadline === undefined ||
+      (deadline &&
+        (deadline.unixSeconds <= 0n || deadline.expiryMs % 1000 !== 0))
+    )
+      return "refused";
+    const expired = deadline !== null && deadline.expiryMs <= now;
+    const status: unknown = grant.status;
+    if (
+      (grant.expired !== undefined && grant.expired !== expired) ||
+      (status !== undefined &&
+        status !== "confirmed" &&
+        status !== "active" &&
+        status !== "finalized" &&
+        !(status === "expired" && expired))
+    )
+      return "refused";
+    if (grant.revokedAt !== null) {
+      const at = grant.revokedAt;
+      if (
+        typeof at !== "string" ||
+        !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(at)
+      )
+        return "refused";
+      const time = parseGatewayGrantDeadline(at);
+      return time && time.expiryMs > 0 && time.expiryMs <= now
         ? "dead"
         : "refused";
     }
+    return expired ? "dead" : "live";
   };
   for (let from = 0; from < grants.length; from += LOOKUPS_AT_ONCE) {
     const some = grants.slice(from, from + LOOKUPS_AT_ONCE);
@@ -70,16 +103,6 @@ export async function checkGrants(options: {
     results.forEach((result, i) => checked[result].push(some[i]!));
   }
   return checked;
-}
-
-/** Said outright: a missing field is a faulty answer, not a revocation. */
-function hasEnded(grant: GatewayGrantResponse): boolean {
-  return (
-    (typeof grant.revokedAt === "string" &&
-      Number.isFinite(Date.parse(grant.revokedAt))) ||
-    (grant.revokedAt === null &&
-      gatewayGrantLiveness(grant, Date.now()).status === "expired")
-  );
 }
 
 function isSameId(left: string, right: string): boolean {

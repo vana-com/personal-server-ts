@@ -88,7 +88,10 @@ export function createReads(options: {
     if (!current) throw new GatewayUnavailable();
     if (current.connection.status === "revoked") throw new Revoked();
     // An approval may have added a live grant while the old set was checked.
-    if (current.connection.revision !== connection.revision)
+    if (
+      grants.refused.length ||
+      current.connection.revision !== connection.revision
+    )
       throw new GatewayUnavailable();
     if (
       !identity ||
@@ -98,8 +101,7 @@ export function createReads(options: {
       await revoke(connection.id);
       throw new Revoked();
     }
-    if (!grants.live.length || grants.refused.length)
-      throw new GatewayUnavailable();
+    if (!grants.live.length) throw new GatewayUnavailable();
     // If a second check observes a withdrawal, end reads that were still
     // permitted to sign under it. Unaffected grants remain usable.
     const ended = new Set(grants.dead.map((g) => g.grantId));

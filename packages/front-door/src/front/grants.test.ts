@@ -46,7 +46,10 @@ const check = (grants: ReturnType<typeof asked>) =>
 
 it("tells the grants that ended from those that live", async () => {
   change(2, { revokedAt: "2026-02-01T00:00:00.000Z" });
-  change(3, { expired: true });
+  gateway.grants.set(
+    id(3),
+    await signedGrant(3, owner, await signedBuilder(app), scopes, 1n),
+  );
   expect(await check(asked(1, 2, 3, 4))).toEqual({
     live: asked(1, 4),
     dead: asked(2, 3),

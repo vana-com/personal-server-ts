@@ -1,7 +1,7 @@
 import { buildWeb3SignedHeader } from "@opendatalabs/vana-sdk/node";
 import { origin, settings, signIn } from "./oauth.test-utils.js";
 import { privateKeyToAccount } from "viem/accounts";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { gatewayConfig } from "../../../server/src/mcp/signed-grants.test-utils.js";
 import { createFakeFrontKeeper, createFakeHost } from "../testing/fake-host.js";
 import { createFakeKeyDeriver } from "../testing/fake-keys.js";
@@ -62,6 +62,7 @@ beforeEach(async () => {
   });
 });
 afterEach(async () => {
+  vi.restoreAllMocks();
   const done = service?.drain(0);
   await clock.advance(0);
   await done;
@@ -160,11 +161,15 @@ it("revoking one connection cancels its read and its refresh, leaving another li
 it.each(["expired", "retired"])(
   "ends a connection when access is %s",
   async (why) => {
-    const client = await signIn(local, gateway, owner);
+    const client = await signIn(
+      local,
+      gateway,
+      owner,
+      undefined,
+      BigInt(Math.floor(Date.now() / 1000) + 60),
+    );
     if (why === "expired")
-      Object.assign(gateway.grants.get(client.grants[0]!.grantId)!, {
-        expired: true,
-      });
+      vi.spyOn(Date, "now").mockReturnValue(Date.now() + 120000);
     else gateway.people.get(id)!.state = "retired";
     await expectRevoked(await client.call());
     expect(await (await client.refresh()).json()).toMatchObject({
@@ -394,4 +399,23 @@ it("refuses the read if positions cannot be loaded", async () => {
   expect((await client.call()).status).toBe(503);
   expect(calls).toHaveLength(0);
   expect(logs.join("")).not.toContain("position-marker");
+});
+
+it.each([
+  { expiresAt: "2020-01-01T00:00:00Z" },
+  { expired: true },
+  { status: "expired" },
+  { revokedAt: "2026" },
+  { revokedAt: "2026-02-30T12:00:00Z" },
+  { revokedAt: "2100-01-01T00:00:00Z" },
+  { revokedAt: "2025-01-01T00:00:00Z", signature: "bad" },
+])("keeps access and refresh on inconclusive grant %j", async (patch) => {
+  const client = await signIn(local, gateway, owner);
+  const grant = gateway.grants.get(client.grants[0]!.grantId)!;
+  gateway.grants.set(grant.id, Object.assign({ ...grant }, patch));
+  expect((await client.call()).status).toBe(503);
+  expect(calls).toHaveLength(0);
+  gateway.grants.set(grant.id, grant);
+  expect(await (await client.call()).text()).toContain(owner.address);
+  expect((await client.refresh()).status).toBe(200);
 });
