@@ -250,3 +250,18 @@ it("accepts exactly 64 MiB and refuses one extra byte on that stream", async () 
   expect(await count()).toBe(64 * 1024 * 1024);
   await expect(count()).rejects.toThrow();
 });
+
+it("rejects HTTP 200 headers reset before the JSON body without losing the session", async () => {
+  let first = true;
+  const { send } = await open((call) => {
+    if (!first) return answerJson(call, "ok");
+    first = false;
+    call.response.writeHead(200, { "content-type": "application/json" });
+    setTimeout(
+      () => call.response.stream.close(http2.constants.NGHTTP2_NO_ERROR),
+      10,
+    );
+  });
+  await expect(send()).rejects.toThrow();
+  expect(await textOf(await send())).toBe('"ok"');
+});

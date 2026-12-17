@@ -137,7 +137,10 @@ export function connectPerson(options: {
       let first: IteratorResult<Uint8Array>;
       try {
         first = await chunks.next();
-        if (headers[":status"] === undefined)
+        if (
+          headers[":status"] === undefined ||
+          (first.done && headers[":status"] === 200)
+        )
           throw new Error("Missing response");
         activity = readActivity(headers[ACTIVITY_HEADER]);
       } catch {
