@@ -133,18 +133,49 @@ export async function dispatch(options: {
       release();
       return new Response(null, { status: answer.status });
     }
-    // pipeTo propagates cancellation and backpressure. A lease and its signing
-    // permission last through the last chunk, including a slow client.
-    const stream = new TransformStream<Uint8Array, Uint8Array>();
+    // Revoke synchronously before resetting HTTP/2. Waiting for pipeTo or
+    // iterator.return() can otherwise wait behind an indefinitely slow read.
+    const reader = answer.body.getReader();
     read.streaming = true;
-    void answer.body
-      .pipeTo(stream.writable, { signal: active })
-      .catch(() => report("mcp-failed", { requestId }))
-      .finally(() => {
-        release();
-        read.done();
-      });
-    return new Response(stream.readable, {
+    const done = () => {
+      active.removeEventListener("abort", aborted);
+      release();
+      read.done();
+    };
+    let controller: ReadableStreamDefaultController<Uint8Array>;
+    const aborted = () => {
+      done();
+      controller.error(active.reason);
+      void reader.cancel().catch(() => undefined);
+    };
+    const stream = new ReadableStream<Uint8Array>(
+      {
+        start(c) {
+          controller = c;
+          active.addEventListener("abort", aborted, { once: true });
+        },
+        async pull(c) {
+          try {
+            const chunk = await reader.read();
+            if (active.aborted) return;
+            if (chunk.done) {
+              done();
+              c.close();
+            } else c.enqueue(chunk.value);
+          } catch (error) {
+            done();
+            report("mcp-failed", { requestId });
+            c.error(error);
+          }
+        },
+        cancel() {
+          done();
+          return reader.cancel();
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    return new Response(stream, {
       status: answer.status,
       headers: { "content-type": answer.contentType },
     });

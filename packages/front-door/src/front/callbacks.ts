@@ -55,7 +55,7 @@ export function createCallbacks(options: CallbacksOptions): Callbacks {
 
   async function answer(
     request: Http2ServerRequest,
-  ): Promise<{ status: number; body?: unknown }> {
+  ): Promise<{ status: number; body?: unknown; isLive?: () => boolean }> {
     const id = singleHeader(request.headers, REQUEST_ID_HEADER);
     const asked = live.get(id);
     if (!asked) return { status: 403 };
@@ -74,12 +74,14 @@ export function createCallbacks(options: CallbacksOptions): Callbacks {
         const signer = { keys, storageUrl, allowsScope };
         return {
           status: 200,
+          isLive: session.isLive,
           body: await signStorageRead(signer, session, body),
         };
       }
       case "POST /v1/cutover-reads/sign":
         return {
           status: 200,
+          isLive: session.isLive,
           body: await signCutoverRead({ keys, gatewayUrl }, session),
         };
       case "PUT /v1/positions": {
@@ -112,20 +114,27 @@ export function createCallbacks(options: CallbacksOptions): Callbacks {
       response.on("error", () => undefined);
       void answer(request)
         .catch((error: unknown) => ({ status: statusOf(error) }))
-        .then((result: { status: number; body?: unknown }) => {
-          if (result.status >= 400)
-            report("callback-refused", { status: result.status });
-          if (response.stream.destroyed) return;
-          response.writeHead(result.status, {
-            ...(result.body === undefined
-              ? {}
-              : { "content-type": "application/json" }),
-            "cache-control": "no-store",
-          });
-          response.end(
-            result.body === undefined ? "" : JSON.stringify(result.body),
-          );
-        })
+        .then(
+          (result: {
+            status: number;
+            body?: unknown;
+            isLive?: () => boolean;
+          }) => {
+            if (result.isLive && !result.isLive()) result = { status: 403 };
+            if (result.status >= 400)
+              report("callback-refused", { status: result.status });
+            if (response.stream.destroyed) return;
+            response.writeHead(result.status, {
+              ...(result.body === undefined
+                ? {}
+                : { "content-type": "application/json" }),
+              "cache-control": "no-store",
+            });
+            response.end(
+              result.body === undefined ? "" : JSON.stringify(result.body),
+            );
+          },
+        )
         .catch(() => undefined);
     },
   };

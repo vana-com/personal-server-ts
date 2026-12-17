@@ -145,7 +145,7 @@ export function connectPerson(options: {
         contentType: type?.startsWith("text/event-stream")
           ? "text/event-stream"
           : "application/json",
-        body: first.done ? null : streamOf(first.value, chunks),
+        body: first.done ? null : streamOf(first.value, chunks, cancel),
       };
     },
   };
@@ -169,6 +169,7 @@ async function* wholeStream(
 function streamOf(
   first: Uint8Array,
   rest: AsyncGenerator<Uint8Array, void>,
+  reset: () => void,
 ): ReadableStream<Uint8Array> {
   return new ReadableStream({
     start: (controller) => controller.enqueue(first),
@@ -178,6 +179,7 @@ function streamOf(
       else controller.enqueue(value);
     },
     async cancel() {
+      reset();
       await rest.return();
     },
   });

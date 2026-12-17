@@ -566,3 +566,40 @@ it("stops on a keeper clock refusal even with stale zero drift and a ready seed"
     createFrontDoor(settings, { keeper, host, clock }),
   ).rejects.toThrow("Keeper unavailable");
 });
+
+const sign = (call: PersonCall) =>
+  call.callback("POST", "/v1/storage-reads/sign", {
+    method: "GET",
+    uri: `/v1/chains/${gatewayConfig.chainId}/blobs/${owner.address.toLowerCase()}/pdpp.github~/h-${"1".repeat(64)}`,
+  });
+it("revokes signing immediately when a half-read body is cancelled", async () => {
+  const client = await signIn(local, gateway, owner);
+  answer = ({ response }) => {
+    response.writeHead(200);
+    response.write("{");
+  };
+  const reader = (await client.call()).body!.getReader();
+  await reader.read();
+  const call = calls[0]!;
+  expect((await sign(call)).status).toBe(200);
+  const original = keeper.deriveKey.bind(keeper);
+  const deriving = deferred<void>();
+  const resume = deferred<void>();
+  keeper.deriveKey = async (...args) => {
+    deriving.resolve();
+    await resume.promise;
+    return original(...args);
+  };
+  const pending = sign(call);
+  await deriving.promise;
+  await reader.cancel();
+  resume.resolve();
+  expect(await pending).toEqual({ status: 403, body: "" });
+  expect((await sign(call)).status).toBe(403);
+  expect(call.cancelled.aborted).toBe(true);
+});
+it("denies signing on a completed read while its sandbox remains warm", async () => {
+  const client = await signIn(local, gateway, owner);
+  await (await client.call()).text();
+  expect((await sign(calls[0]!)).status).toBe(403);
+});
