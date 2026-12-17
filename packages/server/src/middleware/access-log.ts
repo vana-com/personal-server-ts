@@ -44,8 +44,8 @@ export function createAccessLogMiddleware(
           scope,
           timestamp: new Date().toISOString(),
           ipAddress:
-            c.req.header("x-forwarded-for") ??
-            c.req.header("x-real-ip") ??
+            c.req.header("x-forwarded-for")?.trim() ||
+            c.req.header("x-real-ip")?.trim() ||
             "unknown",
           userAgent: c.req.header("user-agent") ?? "unknown",
         })

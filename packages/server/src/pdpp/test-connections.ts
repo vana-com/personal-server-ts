@@ -29,9 +29,16 @@ export async function registerTestConnection(
   if (!ownerResponse.ok) {
     throw new Error(`owner token request failed: ${ownerResponse.status}`);
   }
-  const { access_token: token } = (await ownerResponse.json()) as {
-    access_token: string;
-  };
+  const payload: unknown = await ownerResponse.json();
+  const token =
+    payload && typeof payload === "object" && "access_token" in payload
+      ? payload.access_token
+      : undefined;
+  if (typeof token !== "string" || token.trim() === "") {
+    throw new Error(
+      "owner token response did not contain a usable access token",
+    );
+  }
   const registration = await app.request(
     `/pdpp/connections/${encodeURIComponent(connectionId)}`,
     {

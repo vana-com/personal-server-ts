@@ -193,18 +193,28 @@ export interface Frame {
 class ByteSource {
   private piece: Uint8Array = new Uint8Array(0);
   private at = 0;
+  private ended = false;
   private readonly iterator: AsyncIterator<Uint8Array>;
   constructor(source: AsyncIterable<Uint8Array>) {
     this.iterator = source[Symbol.asyncIterator]();
   }
   private async fill(): Promise<boolean> {
+    if (this.ended) return false;
     while (this.at >= this.piece.length) {
       const next = await this.iterator.next();
-      if (next.done === true) return false;
+      if (next.done === true) {
+        this.ended = true;
+        return false;
+      }
       this.piece = next.value;
       this.at = 0;
     }
     return true;
+  }
+  async close(): Promise<void> {
+    if (this.ended) return;
+    this.ended = true;
+    await this.iterator.return?.();
   }
   /** True when no byte is left. */
   async atEnd(): Promise<boolean> {
@@ -251,6 +261,26 @@ export async function* readFrames(
   generation: "v2" | "v3" = "v2",
 ): AsyncGenerator<Frame> {
   const input = new ByteSource(source);
+  let failed = false;
+  try {
+    yield* readFrameSequence(input, makeSha256, generation);
+  } catch (error) {
+    failed = true;
+    throw error;
+  } finally {
+    try {
+      await input.close();
+    } catch (error) {
+      if (!failed) throw error;
+    }
+  }
+}
+
+async function* readFrameSequence(
+  input: ByteSource,
+  makeSha256: Sha256StreamFactory | undefined,
+  generation: "v2" | "v3",
+): AsyncGenerator<Frame> {
   while (!(await input.atEnd())) {
     const envelope = decodeEnvelope(
       await input.line(ENVELOPE_LIMIT_BYTES),

@@ -226,7 +226,10 @@ export async function handleWriteSessionRequest(
       // accept under this token.
       scope: session.writeScopes.join(" "),
     };
-    return jsonResponse(body, 200);
+    const response = jsonResponse(body, 200);
+    // This response contains a short-lived bearer credential.
+    response.headers.set("Cache-Control", "no-store");
+    return response;
   } catch (err) {
     if (err instanceof ProtocolError) {
       return jsonResponse(err.toJSON(), err.code);

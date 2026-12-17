@@ -96,17 +96,32 @@ export async function loadConfig(
 
   const parsed = raw !== undefined ? parseConfigJson(raw) : {};
 
-  // Allow env vars to override config-file values (useful for cloud / Docker deployments)
-  applyEnvOverrides(parsed);
+  // Cloud environment settings apply to this process, not the file reused by
+  // later starts. Keep the original parsed input for the defaults write-back.
+  const cloudMode = process.env.CLOUD_MODE === "true";
+  const runtimeInput = cloudMode ? structuredClone(parsed) : parsed;
+  applyEnvOverrides(runtimeInput);
 
   // The write-back below materializes every schema default into the file, so
   // the model this install first ran is pinned on disk from then on. Move a
   // superseded default forward before it is written and before Desktop reads
   // it back out as an explicit `configDefaults` entry.
-  const config = withCurrentInferenceModel(ServerConfigSchema.parse(parsed));
+  const config = withCurrentInferenceModel(
+    ServerConfigSchema.parse(runtimeInput),
+  );
 
   // Write back so that defaults are visible and editable in config.json
-  const serialized = JSON.stringify(config, null, 2) + "\n";
+  const diskInput = cloudMode
+    ? ServerConfigSchema.safeParse(parsed)
+    : undefined;
+  // An environment override can make the runtime config valid even if the
+  // file alone is not. In that case retain the file rather than baking in the
+  // temporary override or changing the outcome of this load.
+  if (diskInput && !diskInput.success) return config;
+  const diskConfig = diskInput
+    ? withCurrentInferenceModel(diskInput.data)
+    : config;
+  const serialized = JSON.stringify(diskConfig, null, 2) + "\n";
   if (serialized !== raw) {
     await mkdir(dirname(configPath), { recursive: true });
     await writeFile(configPath, serialized);

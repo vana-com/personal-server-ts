@@ -144,6 +144,12 @@ export async function startFleetCentral(
     // every later caller; nothing reads the guest agent before this point.
     identity: () => warmDstackInfo(client, logger),
   });
+  // Reject invalid listener settings before allocating any controller resources.
+  const listenerPorts = {
+    control: port(env, "FLEET_CONTROL_PORT", 8790),
+    admin: port(env, "FLEET_ADMIN_PORT", 8791),
+    peer: port(env, "FLEET_PEER_PORT", 8792),
+  };
   if (env.CONTROLLER_TERM !== undefined && env.CONTROLLER_TERM !== "1")
     throw new Error("Only singleton controller term 1 is supported");
   // The signed config already fixed CHAIN_ID; re-check it here so an
@@ -499,7 +505,7 @@ export async function startFleetCentral(
   const servers = [
     serve({
       hostname: env.FLEET_CONTROL_HOST ?? "0.0.0.0",
-      port: port(env, "FLEET_CONTROL_PORT", 8790),
+      port: listenerPorts.control,
       fetch: createFleetControlHttp({
         ...common,
         credential: gatewayToken,
@@ -508,7 +514,7 @@ export async function startFleetCentral(
     }),
     serve({
       hostname: env.FLEET_ADMIN_HOST ?? "0.0.0.0",
-      port: port(env, "FLEET_ADMIN_PORT", 8791),
+      port: listenerPorts.admin,
       fetch: createFleetControlHttp({
         ...common,
         credential: adminToken,
@@ -517,7 +523,7 @@ export async function startFleetCentral(
     }),
     serve({
       hostname: env.FLEET_PEER_HOST ?? "0.0.0.0",
-      port: port(env, "FLEET_PEER_PORT", 8792),
+      port: listenerPorts.peer,
       fetch: createFleetPeerServer({
         identity,
         client,

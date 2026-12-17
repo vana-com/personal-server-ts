@@ -133,10 +133,10 @@ async function migrateSyncCursor(
 }
 
 async function migrateTokensFile(tokensPath: string): Promise<boolean> {
-  let parsed: TokensFile;
+  let parsed: TokensFile | null;
   try {
     const raw = await readFile(tokensPath, "utf-8");
-    parsed = JSON.parse(raw) as TokensFile;
+    parsed = JSON.parse(raw) as TokensFile | null;
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") {
       return false;
@@ -144,7 +144,7 @@ async function migrateTokensFile(tokensPath: string): Promise<boolean> {
     throw err;
   }
 
-  if (parsed.version === TOKEN_STORE_VERSION) {
+  if (parsed === null || parsed.version === TOKEN_STORE_VERSION) {
     return false;
   }
   if (!Array.isArray(parsed.tokens)) {
