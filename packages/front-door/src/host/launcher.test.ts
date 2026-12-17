@@ -514,3 +514,26 @@ it("refuses an acknowledged drain followed by a front crash", async () => {
   await drain;
   expect(host.logs.some((e) => e.event === "drained")).toBe(false);
 });
+
+it.each(["before rename", "during deletion", "after marker removal"])(
+  "recovers retirement interrupted %s",
+  async (phase) => {
+    const { mkdir, writeFile } = await import("node:fs/promises");
+    host = await createTestHost();
+    const retired = host.runDir + ".retired";
+    const dir = phase === "before rename" ? host.runDir : retired;
+    await mkdir(dir, { mode: 0o700 });
+    if (phase !== "after marker removal") {
+      await writeFile(dir + "/.front-door-launcher", "/old/firecracker");
+      await mkdir(dir + "/1");
+    }
+    await mkdir(host.runDir + ".new", { mode: 0o700 });
+    await writeFile(
+      host.runDir + ".new/.front-door-launcher",
+      "/new/firecracker",
+    );
+    await host.launcher.open(async () => undefined);
+    expect(existsSync(retired)).toBe(false);
+    expect(existsSync(host.runDir + "/.front-door-launcher")).toBe(true);
+  },
+);

@@ -5,6 +5,7 @@ import {
   lstat,
   mkdir,
   readFile,
+  readdir,
   rm,
   writeFile,
   rename,
@@ -34,9 +35,29 @@ async function check(dir: string) {
   return owner;
 }
 
+const exists = (dir: string) =>
+  lstat(dir).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+  });
+
+// Remove the marker last. Only an empty retired directory may lack it.
+async function discard(dir: string) {
+  await privateDirectory(dir);
+  const entries = await readdir(dir);
+  if (entries.length) {
+    await check(dir);
+    for (const name of entries)
+      if (name !== marker) await rm(join(dir, name), { recursive: true });
+    await rm(join(dir, marker));
+  }
+  await rmdir(dir);
+}
+
 export async function removeRuntime(dir: string) {
   await check(dir);
-  await rm(dir, { recursive: true });
+  const retired = dir + ".retired";
+  await rename(dir, retired);
+  await discard(retired);
 }
 
 export async function prepareRuntime(
@@ -45,24 +66,19 @@ export async function prepareRuntime(
   system: HostSystem,
 ) {
   const stage = dir + ".new";
-  try {
-    await mkdir(stage, { mode: 0o700 });
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  const retired = dir + ".retired";
+  if (await exists(retired)) await discard(retired);
+  if (await exists(stage)) {
     await privateDirectory(stage);
     await rm(join(stage, marker), { force: true });
     await rmdir(stage);
-    await mkdir(stage, { mode: 0o700 });
   }
+  await mkdir(stage, { mode: 0o700 });
   await writeFile(join(stage, marker), firecracker, {
     flag: "wx",
     mode: 0o600,
   });
-  if (
-    await lstat(dir).catch((error: NodeJS.ErrnoException) => {
-      if (error.code !== "ENOENT") throw error;
-    })
-  ) {
+  if (await exists(dir)) {
     const previous = await check(dir);
     await system.run("python3", ["-c", reap, dir, previous]);
     await removeRuntime(dir);
