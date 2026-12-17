@@ -1848,22 +1848,23 @@ describe("a read whose own grant check gets no answer", () => {
     20_000,
   );
 
-  it("leaves the pages that were searched, and says that the scope is cut", async () => {
+  it("asks once for all pages of a file, and gives nothing if the last check gets no answer", async () => {
     await putFile(OLD, "", false, undefined, {
       messages: Array.from({ length: 40 }, (_, i) => ({
         text: `${i} `.repeat(200),
       })),
     });
     const hosted = await boot({}, [OLD]);
+    const pages = () => search({ maxBytes: 4_000 })(hosted);
+    expect((await pages()).isError).toBe(false);
+    expect(remote.readChecks).toBe(2);
+
+    remote.readChecks = 0;
     remote.readCheck = (nth) => (nth === 2 ? "down" : "ok");
-    const { isError, body } = await search({ maxBytes: 4_000 })(hosted);
-    expect(remote.readChecks).toBeGreaterThan(1);
-    expect(isError).toBe(false);
-    expect(body.searchedScopes).toEqual([OLD]);
-    expect(body.truncatedScopes).toEqual([OLD]);
-    expect(body.notice).toBe(
-      "Only a part of ChatGPT could be searched. Try again shortly.",
-    );
+    const { isError, body } = await pages();
+    expect(isError).toBe(true);
+    expect(body.retryable).toBe(true);
+    expect(body.results).toBeUndefined();
   });
 
   const PATHS = [read(OLD), "/v1/data?grantId=grant-1", "/v1/data"];

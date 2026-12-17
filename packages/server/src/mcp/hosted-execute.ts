@@ -23,7 +23,7 @@ export type LoadScopes = (
 
 export interface HostedMcpExecutorDeps extends Omit<
   McpExecutionDeps,
-  "access"
+  "access" | "isSearch"
 > {
   /**
    * The mode the reads go by. `loadScopes` may settle it: it is read again
@@ -104,6 +104,7 @@ export function createHostedMcpExecutor(
         {
           ...deps,
           ...(access && { access }),
+          isSearch: asked.limit !== undefined,
           ...(reads &&
             streamSyncRead && {
               streamSyncRead: { ...streamSyncRead, onDemand: reads },

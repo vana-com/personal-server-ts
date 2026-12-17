@@ -1,0 +1,232 @@
+{
+  "comment": "What a person sandbox's Node may answer, and what both sides hear. Run against the TypeScript fake by tests/person-answers.test.ts and against the real keeper by tests/api.rs. before: calls before there is an assignment. during: once Node has it, one after another. late: after the front door has its result and, if that was a refusal, the person's session has ended. session: own or other. front: what the front door's assign gives. end: why the person's session ended, or null if it goes on.",
+  "cases": [
+    {
+      "name": "ready",
+      "before": [],
+      "during": [
+        {
+          "op": "ready",
+          "session": "own",
+          "answer": "ok"
+        }
+      ],
+      "late": [],
+      "front": "ok",
+      "end": null
+    },
+    {
+      "name": "an answer before the assignment does not count",
+      "before": [
+        {
+          "op": "ready",
+          "session": "other",
+          "answer": "not-waiting"
+        },
+        {
+          "op": "refuse",
+          "session": "other",
+          "reason": "failed",
+          "answer": "not-waiting"
+        }
+      ],
+      "during": [
+        {
+          "op": "ready",
+          "session": "own",
+          "answer": "ok"
+        }
+      ],
+      "late": [],
+      "front": "ok",
+      "end": null
+    },
+    {
+      "name": "refuse: bad-secret",
+      "before": [],
+      "during": [
+        {
+          "op": "refuse",
+          "session": "own",
+          "reason": "bad-secret",
+          "answer": "ok"
+        }
+      ],
+      "late": [],
+      "front": "bad-secret",
+      "end": "peer-closed"
+    },
+    {
+      "name": "refuse: failed",
+      "before": [],
+      "during": [
+        {
+          "op": "refuse",
+          "session": "own",
+          "reason": "failed",
+          "answer": "ok"
+        }
+      ],
+      "late": [],
+      "front": "failed",
+      "end": "peer-closed"
+    },
+    {
+      "name": "ready for another session",
+      "before": [],
+      "during": [
+        {
+          "op": "ready",
+          "session": "other",
+          "answer": "failed"
+        }
+      ],
+      "late": [],
+      "front": "failed",
+      "end": "peer-closed"
+    },
+    {
+      "name": "refuse for another session",
+      "before": [],
+      "during": [
+        {
+          "op": "refuse",
+          "session": "other",
+          "reason": "bad-secret",
+          "answer": "failed"
+        }
+      ],
+      "late": [],
+      "front": "failed",
+      "end": "peer-closed"
+    },
+    {
+      "name": "the right answer after a wrong one",
+      "before": [],
+      "during": [
+        {
+          "op": "ready",
+          "session": "other",
+          "answer": "failed"
+        }
+      ],
+      "late": [
+        {
+          "op": "ready",
+          "session": "own",
+          "answer": "failed"
+        },
+        {
+          "op": "refuse",
+          "session": "own",
+          "reason": "bad-secret",
+          "answer": "failed"
+        }
+      ],
+      "front": "failed",
+      "end": "peer-closed"
+    },
+    {
+      "name": "ready after refuse",
+      "before": [],
+      "during": [
+        {
+          "op": "refuse",
+          "session": "own",
+          "reason": "bad-secret",
+          "answer": "ok"
+        }
+      ],
+      "late": [
+        {
+          "op": "ready",
+          "session": "own",
+          "answer": "failed"
+        }
+      ],
+      "front": "bad-secret",
+      "end": "peer-closed"
+    },
+    {
+      "name": "ready twice",
+      "before": [],
+      "during": [
+        {
+          "op": "ready",
+          "session": "own",
+          "answer": "ok"
+        }
+      ],
+      "late": [
+        {
+          "op": "ready",
+          "session": "own",
+          "answer": "ok"
+        }
+      ],
+      "front": "ok",
+      "end": null
+    },
+    {
+      "name": "refuse after ready",
+      "before": [],
+      "during": [
+        {
+          "op": "ready",
+          "session": "own",
+          "answer": "ok"
+        }
+      ],
+      "late": [
+        {
+          "op": "refuse",
+          "session": "own",
+          "reason": "failed",
+          "answer": "ok"
+        }
+      ],
+      "front": "ok",
+      "end": "peer-closed"
+    },
+    {
+      "name": "ready for another session after ready",
+      "before": [],
+      "during": [
+        {
+          "op": "ready",
+          "session": "own",
+          "answer": "ok"
+        }
+      ],
+      "late": [
+        {
+          "op": "ready",
+          "session": "other",
+          "answer": "failed"
+        }
+      ],
+      "front": "ok",
+      "end": "peer-closed"
+    },
+    {
+      "name": "no answer in time",
+      "before": [],
+      "during": [],
+      "late": [
+        {
+          "op": "ready",
+          "session": "own",
+          "answer": "failed"
+        },
+        {
+          "op": "refuse",
+          "session": "own",
+          "reason": "bad-secret",
+          "answer": "failed"
+        }
+      ],
+      "front": "failed",
+      "end": "peer-closed"
+    }
+  ]
+}

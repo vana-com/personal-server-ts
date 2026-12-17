@@ -101,7 +101,13 @@ import {
   type McpActivityRecorder,
   type McpProfile,
   type McpScopeRequestApprovalUrlHook,
+  createFileSearchCheck,
+  type FileSearchCheck,
 } from "@opendatalabs/personal-server-ts-core/mcp";
+import {
+  gatewayGrantLiveness,
+  type GatewayGrantResponse,
+} from "@opendatalabs/personal-server-ts-core/grants";
 import {
   holdReadRecords,
   type OwnedAccountStorageMode,
@@ -494,6 +500,8 @@ export interface McpExecutionDeps extends Omit<McpRouteDeps, "profile"> {
   /** The tools and instructions offered. Default: all. */
   profile?: McpProfile;
   readonly access?: McpRequestAccess;
+  /** The request is a search, which may read a file in many pages. */
+  readonly isSearch?: boolean;
 }
 
 function buildDataApiDeps(
@@ -629,8 +637,16 @@ export function executeMcpConnectionRequest(
     });
   const dataApiDeps = buildDataApiDeps(deps, loads);
   let chosen = { loads, dataApiDeps };
-  const readClientOver = (over: Partial<PersonalServerDataApiDeps> = {}) =>
+  /** The last grants the Gateway showed, to see them expire without asking. */
+  const shown = new Map<string, GatewayGrantResponse>();
+  const isLive = (grant: GatewayGrantResponse) =>
+    gatewayGrantLiveness(grant, Date.now()).status === "live";
+  const readClientOver = (
+    over: Partial<PersonalServerDataApiDeps> = {},
+    fileSearch?: FileSearchCheck,
+  ) =>
     createMcpDataReadClient({
+      fileSearch,
       serverOrigin: resolveOrigin(deps.serverOrigin),
       granteeAccount,
       dataApiDeps: { ...chosen.dataApiDeps, ...over },
@@ -650,7 +666,14 @@ export function executeMcpConnectionRequest(
     activityRecorder: deps.activityRecorder,
     verifyGrantsLive: () =>
       loads
-        ? lookUpLiveMcpGrants(connection, deps.gateway)
+        ? lookUpLiveMcpGrants(connection, {
+            async getGrant(id) {
+              const grant = await deps.gateway.getGrant(id);
+              if (grant && isLive(grant)) shown.set(id, grant);
+              else shown.delete(id);
+              return grant;
+            },
+          })
         : liveMcpGrants(connection, deps.gateway),
     hosted: loads && {
       async openAnswer(granted, afresh) {
@@ -667,15 +690,27 @@ export function executeMcpConnectionRequest(
         const touchedFiles =
           readsFiles && now.some((load) => load.state !== "failed");
         const { refreshAccountMode } = deps;
+        const fileSearch =
+          deps.isSearch && touchedFiles && refreshAccountMode
+            ? createFileSearchCheck(request.signal)
+            : undefined;
+        // Its many log entries are written as it reads, so that nothing slow
+        // is left to do after the last check. Reports wait for the release.
+        if (fileSearch)
+          records.accessLogWriter = chosen.dataApiDeps.accessLogWriter;
         return {
+          fileSearch,
           readClient: withScopeLoads(
-            readClientOver({
-              ...records,
-              ...(streamSyncRead &&
-                reads && {
-                  streamSyncRead: { ...streamSyncRead, onDemand: reads },
-                }),
-            }),
+            readClientOver(
+              {
+                ...records,
+                ...(streamSyncRead &&
+                  reads && {
+                    streamSyncRead: { ...streamSyncRead, onDemand: reads },
+                  }),
+              },
+              fileSearch,
+            ),
             now,
             reads &&
               ((scope) => reads.load([scope], { signal: request.signal })),
@@ -688,7 +723,10 @@ export function executeMcpConnectionRequest(
             },
           }),
           assertCurrent() {
+            request.signal.throwIfAborted();
             if (mode && readsFiles) assertReadsFiles(mode);
+            if (fileSearch && ![...shown.values()].every(isLive))
+              throw new Error("A grant of this search has expired");
           },
           // Nothing tells this server of a switch, so an answer from old files
           // waits for the Gateway to say the account still reads them.
