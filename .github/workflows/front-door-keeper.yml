@@ -49,6 +49,8 @@ jobs:
         run: rustup toolchain install
       - name: Vectors match their own generator
         run: node vectors/generate.mjs --check
+      - name: Seed relay and policy
+        run: python3 -B -m unittest discover -s scripts
       - name: Format
         run: cargo fmt --check
       - name: Clippy, tests and test code
