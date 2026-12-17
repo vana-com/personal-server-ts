@@ -110,14 +110,14 @@ it.runIf(guest && process.env.LAUNCHER_PID)(
     server.listen(443, "198.51.100.7");
     await once(server, "listening");
     async function during<T>(reading: Promise<Response>, started: Promise<T>) {
-      await Promise.race([
-        started,
-        reading.then(async (res) => {
-          throw new Error(
-            "early answer " + res.status + " " + (await res.text()),
-          );
-        }),
+      const early = await Promise.race([
+        started.then(() => undefined),
+        reading,
       ]);
+      if (early)
+        throw new Error(
+          "early answer " + early.status + " " + (await early.text()),
+        );
     }
     try {
       await vi.waitFor(
