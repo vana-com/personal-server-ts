@@ -1,3 +1,5 @@
+import { connect } from "node:net";
+import { once } from "node:events";
 import { createFakeClock, deferred } from "./clock.test-utils.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -179,4 +181,45 @@ it("rejects a keeper clock refusal before deriving TLS keys", async () => {
   await expect(startFrontDoor(settings, { host, keeper })).rejects.toThrow(
     "Keeper unavailable",
   );
+});
+
+it("closes unfinished TLS handshakes at the drain deadline", async () => {
+  const clock = createFakeClock();
+  const ca = createTestAuthority();
+  const host = createFakeHost();
+  let chain = "";
+  host.tlsChain = async () => chain;
+  const server = await startFrontDoor(
+    settings,
+    {
+      host,
+      clock,
+      keeper: createFakeFrontKeeper({ host }),
+      report: createReport(() => {}),
+    },
+    {
+      port: 0,
+      bind: "127.0.0.1",
+      roots: [ca.root],
+      printRequest(csr) {
+        chain = ca.issue(csr, [new URL(origin).hostname]) + ca.intermediate;
+      },
+    },
+  );
+  const tcp = connect(server.port, "127.0.0.1");
+  try {
+    await once(tcp, "connect");
+    await clock.advance(0);
+    let done = false;
+    void server.drain(50).then(() => (done = true));
+    await clock.advance(49);
+    expect(done).toBe(false);
+    await clock.advance(1);
+    expect(done).toBe(true);
+    expect(tcp.destroyed).toBe(true);
+  } finally {
+    tcp.destroy();
+    await server.drained;
+    ca.close();
+  }
 });

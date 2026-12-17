@@ -1,3 +1,4 @@
+import type { Socket } from "node:net";
 import { createServer, type Server } from "node:https";
 import { getRequestListener } from "@hono/node-server";
 import { bounded, pause, systemClock } from "./clock.js";
@@ -48,6 +49,7 @@ export async function startFrontDoor(
   const print =
     options.printRequest ?? ((pem: string) => process.stdout.write(pem));
   print(signingRequest(key, hostname));
+  const sockets = new Set<Socket>();
   let server: Server | undefined;
   let stop = () => {};
   let flushed = Promise.resolve();
@@ -61,7 +63,10 @@ export async function startFrontDoor(
       flushed = new Promise<void>((resolve) => {
         // Public HTTPS is HTTP/1.1. close() stops accepts and lets admitted
         // requests flush their writes. Only the hard deadline resets sockets.
-        const force = () => listener.closeAllConnections();
+        const force = () => {
+          // closeAllConnections misses peers that never finished TLS.
+          for (const socket of sockets) socket.destroy();
+        };
         const cancel = clock.after(ms, force);
         listener.close(() => {
           cancel();
@@ -103,6 +108,10 @@ export async function startFrontDoor(
           listener,
         );
         server = https;
+        https.on("connection", (socket) => {
+          sockets.add(socket);
+          socket.once("close", () => sockets.delete(socket));
+        });
         https.on("error", failed);
         https.listen(options.port ?? 443, options.bind ?? "0.0.0.0", () => {
           const address = https.address();
