@@ -35,6 +35,7 @@ import type {
 import type { GatewayClient } from "@opendatalabs/vana-sdk/node";
 
 export interface ServerApiAuthDeps {
+  granteePublicKey?: string;
   serverOrigin: string | (() => string);
   serverOwner?: `0x${string}`;
   gateway: GatewayClient;
@@ -398,6 +399,7 @@ export function createServerApiAuth(
           signer: result.auth.signer,
           grantId: result.auth.payload.grantId ?? input.grantId,
           requestedScope: input.scope,
+          granteePublicKey: deps.granteePublicKey,
           fileId: input.fileId ?? selectedEntry?.fileId ?? undefined,
           serverOwner: deps.serverOwner,
         },

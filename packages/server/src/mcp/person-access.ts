@@ -177,6 +177,7 @@ export function createPersonAccess(
         await verifyDataReadPolicy(
           {
             signer: granteeAddress,
+            granteePublicKey,
             grantId: grant.grantId,
             requestedScope: scope,
             fileId,

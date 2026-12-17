@@ -113,6 +113,8 @@ export interface HandleMcpRequestOptions {
 
 /** What one answer of an always-on server is made from. */
 export interface HostedAnswer {
+  /** Drop the whole search if permissions changed during a file scan. */
+  readonly requireUnchangedGrants?: boolean;
   readonly readClient: McpDataReadClient;
   /** Throws when the account no longer reads what this answer read. */
   assertCurrent(): void;
@@ -754,6 +756,8 @@ export function createMcpServerForConnection(
         callCtx.connection.grants,
         now.connection.grants,
       );
+      if (!granted && answer?.requireUnchangedGrants)
+        throw new McpNotReleasedError("access_not_confirmed");
       if (granted && isNewest()) {
         if ("error" in made) {
           if (giveOutdated && made.error instanceof McpToolTimeoutError)

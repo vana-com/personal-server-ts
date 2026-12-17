@@ -9,6 +9,7 @@ import {
   type HydrateScopesOptions,
   type ScopeLoad,
 } from "@opendatalabs/personal-server-ts-core/sync";
+import { startSearchGrants } from "./search-grants.js";
 import {
   executeMcpConnectionRequest,
   type McpExecutionDeps,
@@ -23,7 +24,7 @@ export type LoadScopes = (
 
 export interface HostedMcpExecutorDeps extends Omit<
   McpExecutionDeps,
-  "access"
+  "access" | "searchGrants"
 > {
   /**
    * The mode the reads go by. `loadScopes` may settle it: it is read again
@@ -97,12 +98,24 @@ export function createHostedMcpExecutor(
     };
     const scopes = scopesFor(connection);
     try {
+      const searchGrants =
+        asked.limit !== undefined &&
+        scopes.length > 0 &&
+        deps.refreshAccountMode &&
+        accountStorageMode.read() !== "switched"
+          ? startSearchGrants(
+              connection,
+              deps.gateway,
+              accountStorageMode.owner,
+            )
+          : undefined;
       const loads = await loadFor(scopes);
       return await executeMcpConnectionRequest(
         request,
         connection,
         {
           ...deps,
+          searchGrants,
           ...(access && { access }),
           ...(reads &&
             streamSyncRead && {

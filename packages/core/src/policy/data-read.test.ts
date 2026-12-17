@@ -106,6 +106,33 @@ describe("verifyDataReadPolicy", () => {
     });
   });
 
+  it("looks up a hosted builder and grant together and checks the connection key", async () => {
+    const grant = makeGrant();
+    const getGrant = vi.fn(async () => grant);
+    const read = verifyDataReadPolicy(
+      {
+        signer: BUILDER_ADDRESS,
+        granteePublicKey: "0xother",
+        grantId: grant.id,
+        requestedScope: "instagram.profile",
+        serverOwner: "0xOwner",
+      },
+      {
+        authSessionVerifier: {
+          getBuilder: async () => {
+            await Promise.resolve();
+            expect(getGrant).toHaveBeenCalledWith(grant.id);
+            return builder;
+          },
+        },
+        grantVerifier: { getGrant },
+      },
+    );
+    await expect(read).rejects.toMatchObject({
+      errorCode: "INVALID_SIGNATURE",
+    });
+  });
+
   it("returns the grant after builder, grant, scope, expiry, revocation pass", async () => {
     // Payment gating is now enforced by the X402 layer on the GET handler,
     // not by the data-read policy. The policy returns the grant once the

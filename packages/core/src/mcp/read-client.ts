@@ -588,6 +588,8 @@ export interface CreateMcpDataReadClientOptions {
    * session). Surfaced as `McpDataReadClient.enforcesPayment`.
    */
   enforcesPayment?: boolean;
+  /** One answer only, with a fresh builder, grant and mode check at release. */
+  hostedFileSearch?: boolean;
 }
 
 type BuilderReadAuthorization = Awaited<
@@ -909,6 +911,19 @@ export function createMcpDataReadClient(
     }
   }
 
+  // Only the immediate continuation of this exact file can use its first
+  // page's authorization. Deletion, redaction and logging still run per page.
+  let continuation:
+    | {
+        scope: string;
+        grantId: string;
+        fileId?: string;
+        at: string;
+        cursor: string;
+        authorization: Awaited<ReturnType<typeof authorizeScopeRead>>;
+      }
+    | undefined;
+
   return {
     enforcesPayment: options.enforcesPayment ?? false,
     ...(onDemand &&
@@ -1185,15 +1200,28 @@ export function createMcpDataReadClient(
       // x402 there, and deleted data must never be charged for.
       await assertScopeReadable(scope, selectedEntry);
 
-      const { request, authResult } = await authorizeScopeRead({
-        scope,
-        grantId,
-        fileId: selectedEntry.fileId ?? undefined,
-        // The exact version this read serves (cursor-pinned or latest) —
-        // a payment-enforcing auth port binds the x402 settlement to it.
-        at: selectedEntry.collectedAt,
-        payment,
-      });
+      const fileId = selectedEntry.fileId ?? undefined;
+      const at = selectedEntry.collectedAt;
+      const search =
+        options.hostedFileSearch &&
+        !options.enforcesPayment &&
+        !options.dataApiDeps.paymentEnabled &&
+        payment === undefined &&
+        !blockIds?.length &&
+        tool === "search_personal_context";
+      const previous = continuation;
+      continuation = undefined;
+      const authorization =
+        search &&
+        previous &&
+        previous.cursor === cursor &&
+        previous.scope === scope &&
+        previous.grantId === grantId &&
+        previous.fileId === fileId &&
+        previous.at === at
+          ? previous.authorization
+          : await authorizeScopeRead({ scope, grantId, fileId, at, payment });
+      const { request, authResult } = authorization;
 
       try {
         const result = await storage.readScopeBlocks(
@@ -1205,6 +1233,15 @@ export function createMcpDataReadClient(
             ...(blockIds?.length ? { blockIds } : {}),
           },
         );
+        if (search && result.nextCursor)
+          continuation = {
+            scope,
+            grantId,
+            fileId,
+            at,
+            cursor: result.nextCursor,
+            authorization,
+          };
         const { logId, timestamp, ipAddress, userAgent } =
           await writeReadAccessLog(request, { scope, grantId, authResult });
         // A block-addressed read serves a hand-picked subset, so it never
