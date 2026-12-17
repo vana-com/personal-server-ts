@@ -27,9 +27,9 @@ for name in better-sqlite3 secp256k1; do
   (cd "$name" && node "$node/lib/node_modules/npm/node_modules/node-gyp/bin/node-gyp.js" rebuild --nodedir="$node")
   mkdir -p "$modules/$name/build/Release"
   cp -r "$name"/{package.json,lib} "$modules/$name/"
-  for file in "$name"/build/Release/*.node; do
-    strip -o "$modules/$file" "$file"
-  done
+  file=addon.node
+  if [ "$name" = better-sqlite3 ]; then file=better_sqlite3.node; fi
+  strip -o "$modules/$name/build/Release/$file" "$name/build/Release/$file"
 done
 cp secp256k1/{index,bindings}.js "$modules/secp256k1/"
 for name in bindings file-uri-to-path node-gyp-build; do
