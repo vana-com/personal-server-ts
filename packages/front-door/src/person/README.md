@@ -18,9 +18,18 @@ The front door is trusted to identify the calling connection. It sends one
 `PersonMcpRequest` per HTTP/2 POST to `/v1/mcp`, with a fresh request ID
 (a UUID works) and remaining milliseconds. The sandbox checks signed grants
 and builder registration on the configured Gateway. No app private key is
-sent. The caller resets a stream to cancel. A deadline returns 504 if the
-stream is still open. Tool errors travel in JSON-RPC responses with HTTP 200.
+sent. The caller resets a stream to cancel. A deadline returns 504 before
+headers and resets the stream after them. Tool errors travel in JSON-RPC
+responses with HTTP 200.
 `x-vana-activity` contains base64url-encoded JSON, separate from process logs.
+It is limited to 8 KiB and omits source details if necessary.
+
+The sandbox reserves at most 32 MiB for serialized response bodies waiting
+for HTTP/2 flow control. This allows four 8 MiB answers and leaves 480 MiB
+of the 512 MiB budget for Node, SQLite, source data and temporary copies
+during encoding. Process memory can exceed the queue limit.
+A single answer over 32 MiB gets 413. A full queue returns 503 with a
+one-second retry delay. Completion or a reset releases the space.
 
 Keep the request live for signing and position callbacks until completion
 or cancellation. Check the request's current access again before returning

@@ -18,6 +18,8 @@ import type { PersonAnswer } from "./person-server.js";
 /** The front door takes 256 KB of an app, and adds the grants. */
 const MAX_BODY_BYTES = 512 * 1024;
 const MAX_STREAMS = 32;
+// One sixteenth of the sandbox for serialized answers waiting for HTTP/2.
+const MAX_QUEUED_BYTES = 32 * 1024 * 1024;
 const MAX_ACTIVITY_BYTES = 8 * 1024;
 
 function activityHeader(activity: PersonAnswer["activity"]): string {
@@ -37,7 +39,7 @@ const REQUEST_ID = /^[A-Za-z0-9_-]{8,128}$/;
 
 class Refused extends Error {
   constructor(readonly status: number) {
-    super("The request is malformed");
+    super("Request refused");
   }
 }
 
@@ -108,6 +110,42 @@ export function serveRequests(options: {
 }): { close(): void } {
   const { requests, log } = options;
 
+  let queuedBytes = 0;
+
+  // Keep only the wire buffer while waiting for the peer's receive window.
+  function send(
+    stream: ServerHttp2Stream,
+    { body, activity }: PersonAnswer,
+    check: () => void,
+  ): Promise<void> {
+    check();
+    const encoded = body === null ? "" : JSON.stringify(body);
+    const size = Buffer.byteLength(encoded);
+    if (size > MAX_QUEUED_BYTES) throw new Refused(413);
+    if (size > MAX_QUEUED_BYTES - queuedBytes) throw new Refused(503);
+    const header = activityHeader(activity);
+    const bytes = Buffer.from(encoded);
+    check();
+    stream.respond({
+      ":status": body === null ? 202 : 200,
+      "content-type": "application/json",
+      "content-length": size,
+      [ACTIVITY_HEADER]: header,
+    });
+    queuedBytes += size;
+    return new Promise<void>((resolve) => {
+      const release = () => {
+        stream.off("close", release);
+        stream.off("finish", release);
+        queuedBytes -= size;
+        resolve();
+      };
+      stream.once("close", release);
+      stream.once("finish", release);
+      stream.end(bytes);
+    });
+  }
+
   async function handle(
     stream: ServerHttp2Stream,
     headers: IncomingHttpHeaders,
@@ -131,20 +169,8 @@ export function serveRequests(options: {
         };
         const request = await bodyOf(stream);
         check();
-        const { body, activity } = await options.answer(request, live);
-        check();
-        const encoded = body === null ? undefined : JSON.stringify(body);
-        const header = activityHeader(activity);
-        check();
-        stream.respond({
-          ":status": body === null ? 202 : 200,
-          "content-type": "application/json",
-          "content-length":
-            encoded === undefined ? 0 : Buffer.byteLength(encoded),
-          [ACTIVITY_HEADER]: header,
-        });
-        // Keep the request alive while HTTP/2 waits for the peer's window.
-        await new Promise<void>((resolve) => stream.end(encoded, resolve));
+        if (queuedBytes >= MAX_QUEUED_BYTES) throw new Refused(503);
+        return send(stream, await options.answer(request, live), check);
       },
     );
   }
@@ -181,7 +207,11 @@ export function serveRequests(options: {
               : 500;
         if (stream.headersSent) stream.close(http2.constants.NGHTTP2_CANCEL);
         else {
-          stream.respond({ ":status": status });
+          stream.respond({
+            ":status": status,
+            "content-length": 0,
+            ...(status === 503 && { "retry-after": "1" }),
+          });
           stream.end(() => {
             if (!stream.readableEnded)
               stream.close(http2.constants.NGHTTP2_NO_ERROR);
