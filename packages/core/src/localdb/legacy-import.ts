@@ -2,7 +2,7 @@ import {
   controlScope,
   IDENTITYLESS_NS,
 } from "@opendatalabs/personal-server-ts-stream-sync";
-import { syncBeforeBegin } from "./bootstrap.js";
+import { syncBeforeBegin } from "./sync-before-begin.js";
 import { EXPLICIT_DELETE_RANK } from "./log-batch.js";
 import { recoverLogTombstones } from "./log-tombstone-recovery.js";
 import { DeleteEpochChanged, fenceApply } from "./delete-epoch.js";

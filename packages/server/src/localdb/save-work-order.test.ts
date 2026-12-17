@@ -4,7 +4,7 @@ import {
   logScope,
 } from "@opendatalabs/personal-server-ts-stream-sync";
 import { bootstrapConnections } from "../../../core/src/localdb/bootstrap.js";
-import { applyConnection } from "../../../core/src/localdb/apply.js";
+import { applyConnection } from "../../../core/src/localdb/device-apply.js";
 import {
   createSaveWorkAdmission,
   shareBackgroundWaitBudget,

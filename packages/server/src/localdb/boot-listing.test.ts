@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from "vitest";
-import { applyConnection } from "../../../core/src/localdb/apply.js";
+import { applyConnection } from "../../../core/src/localdb/device-apply.js";
 import {
   closeWorldDrivers,
   CONNECTION_ID,

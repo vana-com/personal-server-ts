@@ -1,4 +1,3 @@
-import { publishLog } from "./log-publish.js";
 import { ELIGIBLE_CHANGE } from "./publication-work.js";
 import type { LocalSyncDeps } from "./deps.js";
 
@@ -29,47 +28,4 @@ export async function registeredReadPosition(
     [connectionId, ...streams],
   );
   return row?.position ?? null;
-}
-
-/** Try the existing publisher once; the caller reselects its body afterwards. */
-export async function ensureRegisteredRead(
-  deps: LocalSyncDeps,
-  connectionId: string,
-  streams: readonly string[],
-  signal?: AbortSignal,
-): Promise<boolean> {
-  if (signal?.aborted) return false;
-  if ((await registeredReadPosition(deps, connectionId, streams)) !== null)
-    return true;
-  try {
-    signal?.throwIfAborted();
-    // publishLog owns its queue slots. A request ending stops its wait, not
-    // the shared publication's registration/reconciliation obligation.
-    const publication = publishLog(deps, connectionId);
-    if (!signal) await publication;
-    else {
-      let abort: () => void = () => {};
-      try {
-        await Promise.race([
-          publication,
-          new Promise<never>((_, reject) => {
-            abort = () => reject(signal.reason);
-            signal.addEventListener("abort", abort, { once: true });
-            if (signal.aborted) abort();
-          }),
-        ]);
-      } finally {
-        signal.removeEventListener("abort", abort);
-      }
-    }
-  } catch (error) {
-    deps.logger.warn(
-      { error: String(error) },
-      "paid read publication did not complete",
-    );
-  }
-  return (
-    !signal?.aborted &&
-    (await registeredReadPosition(deps, connectionId, streams)) !== null
-  );
 }

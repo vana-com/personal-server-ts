@@ -56,7 +56,7 @@ vi.mock("../../../core/src/localdb/listing.js", () => ({
     return { listScopes: vi.fn(), status: vi.fn(), cacheKey: vi.fn() };
   },
 }));
-vi.mock("../../../core/src/localdb/resolve.js", () => ({
+vi.mock("../../../core/src/localdb/device-resolve.js", () => ({
   createLocalResolver: (...args: unknown[]) => {
     ports.resolver(...args);
     return { resolve: vi.fn() };

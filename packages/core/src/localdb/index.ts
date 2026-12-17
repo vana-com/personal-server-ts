@@ -25,7 +25,8 @@ export {
 } from "./open.js";
 export { connectionQueue, type OperationKind } from "./queue.js";
 export type { ConnectionQueue, ConnectionRow, LocalSyncDeps } from "./deps.js";
-export { bootstrapConnections, syncBeforeBegin } from "./bootstrap.js";
+export { syncBeforeBegin } from "./sync-before-begin.js";
+export { bootstrapConnections } from "./bootstrap.js";
 export { checkRunFence, type FencePoint, type FenceTrip } from "./fence.js";
 export { createRunIntakeStore, type RunIntakeStore } from "./run-intake.js";
 export { createRunEndStore, type RunEndStore } from "./run-end.js";
@@ -34,14 +35,14 @@ export {
   replaceMayApply,
   type ReplaceInput,
 } from "./replace.js";
-export { applyConnection } from "./apply.js";
+export { applyConnection } from "./device-apply.js";
 export {
   leavesUnconfirmed,
   type PublishResult,
   type PublicationReceipt,
 } from "./publish.js";
+export { applyLog } from "./device-log-apply.js";
 export {
-  applyLog,
   LogDivergedError,
   applySegmentOperations,
   applySnapshotPart,
@@ -113,13 +114,13 @@ export {
   type RecordQuery,
   type StoredRecord,
 } from "./query.js";
-export {
-  createLocalResolver,
-  type LocalResolver,
-  type LocalAliasTarget,
-  type LocalAliasRecord,
-  type AliasScopes,
-  type AliasTargets,
+export { createLocalResolver } from "./device-resolve.js";
+export type {
+  LocalResolver,
+  LocalAliasTarget,
+  LocalAliasRecord,
+  AliasScopes,
+  AliasTargets,
 } from "./resolve.js";
 export {
   createLocalListing,

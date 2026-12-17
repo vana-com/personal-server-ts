@@ -41,7 +41,7 @@ import {
   type ConnectionCheckpoint,
   type IntakeDeclarations,
 } from "../stream-sync/intake.js";
-import { syncBeforeBegin } from "./bootstrap.js";
+import { syncBeforeBegin } from "./sync-before-begin.js";
 import { foldAppliedCursors } from "./cursor.js";
 import {
   captureDeleteEpochs,

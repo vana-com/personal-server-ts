@@ -19,7 +19,7 @@ import {
   connectionQueue,
   createLocalSync,
 } from "../../../core/src/localdb/index.js";
-import { applyConnection } from "../../../core/src/localdb/apply.js";
+import { applyConnection } from "../../../core/src/localdb/device-apply.js";
 import { applyRegistryDelta } from "../../../core/src/localdb/delta-apply.js";
 import { fenceApply } from "../../../core/src/localdb/delete-epoch.js";
 import { runCycle } from "../../../core/src/localdb/cycle.js";

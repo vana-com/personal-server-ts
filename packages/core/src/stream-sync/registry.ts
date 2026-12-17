@@ -35,6 +35,7 @@ import {
   RegistryOverloadError,
   ChangeCursorRejectedError,
   ChangeFeedAbsentError,
+  RegistryReadRefusedError,
   RegistryRefusedError,
   RegistryStampAheadError,
   RegistryBatchRouteMissingError,
@@ -169,6 +170,11 @@ function wireRequirement(requirement: RegistryRequirement) {
     }),
   };
 }
+
+const refusedRead = (message: string, status: number): Error =>
+  status === 401 || status === 403
+    ? new RegistryReadRefusedError(message, status)
+    : new Error(message);
 
 /** Reads the status of a reply that did not say whether the write landed. */
 function ambiguousOrRefused(
@@ -431,7 +437,10 @@ export function createGatewayStreamSyncRegistry(
     try {
       const read = fetchForRead(url, pageSignal).then(async (res) => {
         if (!res.ok) {
-          throw new Error(`registry listing failed: ${res.status}`);
+          throw refusedRead(
+            `registry listing failed: ${res.status}`,
+            res.status,
+          );
         }
         const page = parseOwnerPage(await bodyForRead(res), pageNumber);
         pageSignal.throwIfAborted();
@@ -641,7 +650,10 @@ export function createGatewayStreamSyncRegistry(
       );
       if (res.status === 404) return observe(scope, { found: false }, observed);
       if (res.status !== 200) {
-        throw new Error(`registry read of ${scope} failed: ${res.status}`);
+        throw refusedRead(
+          `registry read of ${scope} failed: ${res.status}`,
+          res.status,
+        );
       }
       const read = toControlRead(unwrap(await bodyForRead(res)));
       sampleValidatedResponse(res);

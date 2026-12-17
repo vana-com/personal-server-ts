@@ -56,6 +56,10 @@
       "types": "./dist/localdb/index.d.ts",
       "import": "./dist/localdb/index.js"
     },
+    "./hosted-stream-reader": {
+      "types": "./dist/localdb/hosted-reader.d.ts",
+      "import": "./dist/localdb/hosted-reader.js"
+    },
     "./localdb/conformance": {
       "types": "./dist-test/localdb/conformance.d.ts",
       "import": "./dist-test/localdb/conformance.js"
