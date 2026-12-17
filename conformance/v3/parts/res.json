@@ -5,7 +5,10 @@
     "https://pdpp-conformance.invalid/source/selection": "https://pdpp-conformance.invalid/source/selection"
   },
   "connectionAliases": {
-    "https://fixture.invalid/source": "conformance-notes:${OWNER_ADDRESS}",
+    "https://fixture.invalid/source": {
+      "first": "conformance-notes:${OWNER_ADDRESS}",
+      "second": "conn_0c6f2d1e-8a4b-4c2d-9e7f-3b5a1d2c4e6f"
+    },
     "https://fixture.invalid/owner-alternate-source": "seed:${OWNER_ADDRESS}",
     "https://pdpp-conformance.invalid/source/selection": "selection:${OWNER_ADDRESS}"
   },
