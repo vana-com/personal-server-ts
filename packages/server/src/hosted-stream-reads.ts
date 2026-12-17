@@ -4,8 +4,8 @@ import {
   type HostedPositionStore,
   type HostedStreamReads,
 } from "@opendatalabs/personal-server-ts-core/hosted-stream-reads";
+import { HOSTED_SOURCE_NAMES } from "@opendatalabs/personal-server-ts-core/hosted-read-access";
 import { createHostedStreamReader } from "@opendatalabs/personal-server-ts-core/hosted-stream-reader";
-import { legacyAliasScopes } from "@opendatalabs/personal-server-ts-core/legacy-projection";
 import type { BoundedStorageAdapter } from "@opendatalabs/personal-server-ts-core/storage/adapters";
 import {
   createStorageStreamSyncBlobs,
@@ -13,11 +13,9 @@ import {
   type BoundedStreamSyncBlobReader,
   type StreamSyncRegistryReader,
 } from "@opendatalabs/personal-server-ts-core/stream-sync";
-import { sourceStreams } from "@opendatalabs/personal-server-ts-core/stream-sync-read/source-streams";
 import type { StreamSyncReadPort } from "@opendatalabs/personal-server-ts-core/api";
 import type { Logger } from "pino";
 import { openBetterSqlite3 } from "./localdb/better-sqlite3-driver.js";
-import { aliasScopes } from "./localdb/sync.js";
 import { nodeStreamCrypto } from "./stream-sync/node-stream-crypto.js";
 
 /** Settings of stream reads on an always-on server. Absent: reads are off. */
@@ -118,13 +116,8 @@ export function createServerHostedStreamReads(options: {
           retryBudgetMs: OBJECT_DEADLINE_MS,
           initialWindow: FIRST_REQUESTS,
         });
-  const names = {
-    streamScopeDeclarations: sourceStreams,
-    aliasScopes,
-    aliasTargets: legacyAliasScopes,
-  };
   return createHostedStreamReads({
-    ...names,
+    ...HOSTED_SOURCE_NAMES,
     waitMs,
     logger,
     ...(settings.positions && { positions: settings.positions }),
@@ -133,7 +126,7 @@ export function createServerHostedStreamReads(options: {
       const driver = openBetterSqlite3(":memory:");
       try {
         return await createHostedStreamReader({
-          ...names,
+          ...HOSTED_SOURCE_NAMES,
           driver,
           owner,
           network,

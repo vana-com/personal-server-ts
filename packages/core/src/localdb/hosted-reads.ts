@@ -7,11 +7,6 @@ import type {
 } from "../api/on-demand-reads.js";
 import { ProtocolError } from "../errors/catalog.js";
 import { isSystemScope } from "../policy/reserved-scopes.js";
-import { sourceKeyFromId } from "../stream-sync-read/routing.js";
-import {
-  createStreamScopeResolver,
-  type SourceStreamDeclaration,
-} from "../stream-sync-read/scope-resolution.js";
 import {
   failedLoad,
   incompleteNotice,
@@ -23,6 +18,7 @@ import {
   type ScopeLoad,
   type ScopeLoadFailure,
 } from "../sync/scope-load.js";
+import { createGrantedSources, type SourceNames } from "./granted-sources.js";
 import {
   HostedReadError,
   type HostedGrantReader,
@@ -30,8 +26,6 @@ import {
   type HostedSourceStatus,
   type HostedStreamReader,
 } from "./hosted-reader.js";
-import { targetsForScope } from "./read-selection.js";
-import type { AliasScopes, AliasTargets } from "./resolve.js";
 
 /**
  * Keeps the newest position seen of each source outside the server, so a new
@@ -57,7 +51,8 @@ const CONFIRM_WAIT_MS = 5_000;
 /** The part of a request's wait its load leaves for the reads after it. */
 const CONFIRM_SHARE = 1 / 4;
 
-export interface HostedStreamReadsOptions {
+/** Holds the same declarations and aliases the reader was given. */
+export interface HostedStreamReadsOptions extends SourceNames {
   /**
    * Opens the one reader of this process. Called again after it failed. The
    * reader refuses what is older than `knownPositions`, and all it read since.
@@ -66,10 +61,6 @@ export interface HostedStreamReadsOptions {
     knownPositions: readonly HostedSourcePosition[],
     onPosition: (position: HostedSourcePosition) => void,
   ) => Promise<HostedStreamReader>;
-  /** The same declarations and aliases the reader was given. */
-  readonly streamScopeDeclarations: readonly SourceStreamDeclaration[];
-  readonly aliasScopes: AliasScopes;
-  readonly aliasTargets: AliasTargets;
   readonly positions?: HostedPositionStore;
   readonly waitMs: number;
   /** How many reads may hold a whole scope in memory at once. Default 2. */
@@ -154,38 +145,8 @@ function failureOf(error: unknown): ScopeLoadFailure | null {
 export function createHostedStreamReads(
   options: HostedStreamReadsOptions,
 ): HostedStreamReads {
-  const scopes = createStreamScopeResolver(options.streamScopeDeclarations);
-  const aliasNames = new Set(options.aliasScopes());
-  const sourceKeys = new Map<string, string>();
-  for (const { connector, sourceId } of options.streamScopeDeclarations) {
-    const key = sourceKeyFromId(sourceId);
-    if (key !== null) sourceKeys.set(connector, key);
-  }
-  /** Every scope of a connector's streams. */
-  const patternOf = (connector: string) =>
-    `pdpp.${sourceKeys.get(connector) ?? connector}.*`;
-
-  const named = (scope: string): string[] =>
-    targetsForScope(scope, aliasNames, options.aliasTargets, scopes).map(
-      ({ connector }) => connector as string,
-    );
-
-  /** The connectors one grant entry names; "all" for one that names any. */
-  function connectorsOf(entry: string): ReadonlySet<string> | "all" {
-    if (entry === "*" || entry === "pdpp.*") return "all";
-    if (!entry.endsWith(".*")) return new Set(named(entry));
-    const prefix = entry.slice(0, -1);
-    const connectors = new Set(
-      [...aliasNames].filter((name) => name.startsWith(prefix)).flatMap(named),
-    );
-    const source = /^pdpp\.([^.]+)\./.exec(prefix)?.[1];
-    if (source !== undefined) {
-      connectors.add(source);
-      for (const [connector, key] of sourceKeys)
-        if (key === source) connectors.add(connector);
-    }
-    return connectors;
-  }
+  const { named, connectorsOf, connectorsFor, patternOf } =
+    createGrantedSources(options);
 
   function notice(
     status: HostedSourceStatus,
@@ -388,17 +349,6 @@ export function createHostedStreamReads(
       },
       copy: () => madeFrom(new Map(loads), [...reads], new Map(found), under),
     };
-  }
-
-  function connectorsFor(
-    entries: readonly string[],
-  ): readonly string[] | "all" {
-    const sets = entries.map(connectorsOf);
-    // The reader finds them in the listing that it loads from: another one
-    // could show a source that this one does not.
-    return sets.includes("all")
-      ? "all"
-      : [...new Set(sets.flatMap((set) => [...(set as ReadonlySet<string>)]))];
   }
 
   const within = (
