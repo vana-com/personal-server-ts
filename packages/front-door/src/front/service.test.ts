@@ -2,7 +2,10 @@ import { buildWeb3SignedHeader } from "@opendatalabs/vana-sdk/node";
 import { origin, settings, signIn } from "./oauth.test-utils.js";
 import { privateKeyToAccount } from "viem/accounts";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { gatewayConfig } from "../../../server/src/mcp/signed-grants.test-utils.js";
+import {
+  gatewayConfig,
+  signedGrant,
+} from "../../../server/src/mcp/signed-grants.test-utils.js";
 import { createFakeFrontKeeper, createFakeHost } from "../testing/fake-host.js";
 import { createFakeKeyDeriver } from "../testing/fake-keys.js";
 import { deferred, createFakeClock } from "./clock.test-utils.js";
@@ -419,3 +422,78 @@ it.each([
   expect(await (await client.call()).text()).toContain(owner.address);
   expect((await client.refresh()).status).toBe(200);
 });
+
+async function ownerConnections(
+  uri = "/v1/mcp/connections",
+  grants?: unknown[],
+) {
+  const body = grants && JSON.stringify({ grants });
+  const method = body ? "POST" : "GET";
+  const iat = Math.floor(Date.now() / 1000);
+  const authorization = await buildWeb3SignedHeader({
+    signMessage: (message) => owner.signMessage({ message }),
+    aud: origin,
+    method,
+    uri,
+    iat,
+    exp: iat + 60,
+    ...(body ? { body: new TextEncoder().encode(body) } : {}),
+  });
+  return request(uri, {
+    method,
+    headers: { authorization, "content-type": "application/json" },
+    body,
+  });
+}
+function askFor(token: string, scopes: string[]) {
+  return request("/mcp", {
+    method: "POST",
+    headers: {
+      authorization: "Bearer " + token,
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 71,
+      method: "tools/call",
+      params: { name: "request_scope_access", arguments: { scopes } },
+    }),
+  });
+}
+
+it.each([true, false])(
+  "regains a revoked scope while keeping live access (old grant included %s)",
+  async (includeDead) => {
+    const client = await signIn(local, gateway, owner, [
+      "github.profile",
+      "spotify.profile",
+    ]);
+    const [live, dead] = client.grants;
+    revokeGrant(dead!.grantId);
+    await (await askFor(client.token, dead!.scopes)).text();
+    expect(await (await ownerConnections()).json()).toMatchObject({
+      connections: [{ scopeAccessRequest: { scopes: dead!.scopes } }],
+    });
+    const replacement = await signedGrant(
+      3,
+      owner,
+      [...gateway.builders.values()][0]!,
+      dead!.scopes,
+    );
+    gateway.grants.set(replacement.id, replacement);
+    const fresh = { grantId: replacement.id, scopes: dead!.scopes };
+    const path = "/v1/mcp/connections/" + client.connectionId + "/approve";
+    expect((await ownerConnections(path, [fresh])).status).toBe(400);
+    const proposed = includeDead ? [live, dead, fresh] : [live, fresh];
+    const previous = gateway.grants.get(dead!.grantId)!;
+    gateway.grants.set(dead!.grantId, { ...previous, revokedAt: "2026" });
+    expect((await ownerConnections(path, proposed)).status).toBe(503);
+    gateway.grants.set(dead!.grantId, previous);
+    expect((await ownerConnections(path, proposed)).status).toBe(200);
+    expect(await (await client.call("spotify.profile")).text()).toContain(
+      owner.address,
+    );
+    expect(calls.at(-1)?.body.connection.grants).toEqual([live, fresh]);
+  },
+);

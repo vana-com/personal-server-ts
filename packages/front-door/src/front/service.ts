@@ -20,7 +20,8 @@ import { deriveSignInKeys, openMemorySignIn } from "../state/index.js";
 import { createAgentRoutes, AGENT_PREFIX } from "./agent-routes.js";
 import { systemClock, type Clock } from "./clock.js";
 import { createEnvelopes } from "./envelope.js";
-import { createGateway } from "./gateway.js";
+import { checkGrants } from "./grants.js";
+import { createGateway, GatewayUnavailable } from "./gateway.js";
 import { createIdentities } from "./identity.js";
 import {
   createLimiter,
@@ -175,17 +176,27 @@ export async function createFrontDoor(
       }
     },
     async verifyGrants(connection, binding, grants) {
+      return verifyTeeMcpGrants({
+        connection,
+        binding,
+        grants,
+        chainId,
+        gatewayConfig,
+        gateway: gateway.client,
+      });
+    },
+    async verifyCurrentGrants(connection, binding) {
       const read = reads.current();
-      if (!read)
-        return verifyTeeMcpGrants({
-          connection,
-          binding,
-          grants,
-          chainId,
-          gatewayConfig,
-          gateway: gateway.client,
-        });
-      await reads.verify(read, connection, binding);
+      if (read) return reads.verify(read, connection, binding);
+      const grants = await checkGrants({
+        gateway,
+        gatewayConfig,
+        connection,
+        binding,
+        grants: connection.grants,
+      });
+      if (grants.refused.length) throw new GatewayUnavailable();
+      return grants.live;
     },
     async dispatch(request, connection, binding) {
       const read = reads.current()!;

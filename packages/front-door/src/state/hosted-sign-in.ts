@@ -395,7 +395,7 @@ export function createHostedSignIn(options: HostedSignInOptions): HostedSignIn {
       });
     },
 
-    async revoke(connectionId) {
+    async revoke(connectionId, expectedRevision) {
       await currentEra();
       // No limit of attempts: whatever else is going on, revoking wins.
       return untilWritten(async () => {
@@ -403,6 +403,11 @@ export function createHostedSignIn(options: HostedSignInOptions): HostedSignIn {
         if (!stored) throw new McpOAuthConflictError("No such connection");
         const { connection, binding } = stored.value;
         if (connection.status === "revoked") return connection;
+        if (
+          expectedRevision !== undefined &&
+          expectedRevision !== (connection.revision ?? 0)
+        )
+          throw new McpOAuthConflictError("The connection changed");
         const at = clock();
         const revoked = await edit(connection, (latest) => ({
           ...latest,
@@ -424,7 +429,7 @@ export function createHostedSignIn(options: HostedSignInOptions): HostedSignIn {
       }, Infinity);
     },
 
-    async widen({ connectionId, grants }) {
+    async widen({ connectionId, grants, checked }) {
       await currentEra();
       return untilWritten(async () => {
         const stored = await loadConnection(connectionId);
@@ -432,7 +437,8 @@ export function createHostedSignIn(options: HostedSignInOptions): HostedSignIn {
         if (
           !current ||
           current.status !== "approved" ||
-          !includesMcpGrants(grants, current.grants)
+          (checked && checked.revision !== (current.revision ?? 0)) ||
+          !includesMcpGrants(grants, checked?.live ?? current.grants)
         )
           throw new McpOAuthConflictError("The connection changed");
         const connection = await approveMcpConnection(
@@ -453,11 +459,18 @@ export function createHostedSignIn(options: HostedSignInOptions): HostedSignIn {
         if (stored?.value.connection.status !== "approved")
           throw new McpOAuthConflictError("The connection changed");
         const current = stored.value.connection;
-        const outcome = await requestMcpScopeAccess(input, {
-          store: draftOf(current),
-          now: clock,
-        });
-        const { connection } = outcome;
+        if (input.checked && input.checked.revision !== (current.revision ?? 0))
+          throw new McpOAuthConflictError("The connection changed");
+        const outcome = await requestMcpScopeAccess(
+          { ...input, liveGrants: input.checked?.live },
+          {
+            store: draftOf(current),
+            now: clock,
+          },
+        );
+        // The reply projects only live scopes. Preserve the original grant
+        // set until an owner-approved widening replaces it.
+        const connection = { ...outcome.connection, grants: current.grants };
         if (connection.revision !== (current.revision ?? 0))
           await table.write([
             putConnection({ ...stored.value, connection }, stored),

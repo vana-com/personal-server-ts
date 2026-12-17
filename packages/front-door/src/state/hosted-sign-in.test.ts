@@ -455,6 +455,24 @@ describe("revoking", () => {
 describe("widening and asking for access", () => {
   const more = { grantId: "0xdef", scopes: ["github.profile"] };
 
+  it("rejects stale grant checks inside both transactions", async () => {
+    const { connectionId } = await signedIn(door);
+    const checked = {
+      revision:
+        (await door.getConnection(connectionId))!.connection.revision ?? 0,
+      live: GRANTS,
+    };
+    await door.widen({ connectionId, grants: [...GRANTS, more] });
+    await conflicts(door.revoke(connectionId, checked.revision));
+    await conflicts(
+      door.requestAccess({ connectionId, scopes: more.scopes, checked }),
+    );
+    await conflicts(door.widen({ connectionId, grants: GRANTS, checked }));
+    expect((await door.getConnection(connectionId))!.connection.grants).toEqual(
+      [...GRANTS, more],
+    );
+  });
+
   it("keeps the sign-in and never drops access given meanwhile", async () => {
     const { pair, connectionId } = await signedIn(door);
     await door.requestAccess({ connectionId, scopes: more.scopes });

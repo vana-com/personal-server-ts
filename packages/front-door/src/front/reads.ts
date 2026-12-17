@@ -56,8 +56,8 @@ export function createReads(options: {
   const active = new Set<Read>();
   const tokens = createSignInTokens(tokenKey);
 
-  async function revoke(id: string) {
-    const result = await signIn.revoke(id);
+  async function revoke(id: string, revision?: number) {
+    const result = await signIn.revoke(id, revision);
     for (const read of active)
       if (read.connectionId === id) read.abort.abort(new Revoked());
     return result;
@@ -98,7 +98,7 @@ export function createReads(options: {
       (grants.dead.length > 0 &&
         grants.dead.length === connection.grants.length)
     ) {
-      await revoke(connection.id);
+      await revoke(connection.id, connection.revision ?? 0);
       throw new Revoked();
     }
     if (!grants.live.length) throw new GatewayUnavailable();
@@ -114,6 +114,7 @@ export function createReads(options: {
         other.abort.abort();
     }
     read.checked = { person: identity, grants };
+    return grants.live;
   }
 
   return {
