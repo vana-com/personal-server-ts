@@ -5,6 +5,7 @@ import { createControlServer } from "./control.js";
 import { createLauncher } from "./launcher.js";
 import { logToStdout as log } from "./log.js";
 import { CONTROL_PORT, FRONT_PLACE, gatewayAddress } from "./network.js";
+import { UnverifiedGuest } from "./runtime.js";
 import { linux } from "./system.js";
 
 /** Open requests may take this long to finish when the host is told to stop. */
@@ -41,7 +42,7 @@ async function main(configPath: string | undefined) {
 }
 
 /** systemd then kills what is left and starts the launcher again. */
-function exit(detail: "startup" | "runtime") {
+function exit(detail: "startup" | "runtime" | "guest-executable-unverified") {
   log({ event: "fatal", detail });
   process.exit(1);
 }
@@ -50,4 +51,10 @@ function fatal() {
 }
 process.on("uncaughtException", fatal);
 process.on("unhandledRejection", fatal);
-main(process.argv[2]).catch(() => exit("startup"));
+main(process.argv[2]).catch((error) =>
+  exit(
+    error instanceof UnverifiedGuest
+      ? "guest-executable-unverified"
+      : "startup",
+  ),
+);

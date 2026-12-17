@@ -1,4 +1,4 @@
-import type { HostSystem } from "./system.js";
+import { CommandFailed, type HostSystem } from "./system.js";
 import { once } from "node:events";
 import { createServer } from "node:net";
 import {
@@ -12,6 +12,8 @@ import {
   rmdir,
 } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
+
+export class UnverifiedGuest extends Error {}
 
 const marker = ".front-door-launcher";
 
@@ -80,7 +82,13 @@ export async function prepareRuntime(
   });
   if (await exists(dir)) {
     const previous = await check(dir);
-    await system.run("python3", ["-c", reap, dir, previous]);
+    try {
+      await system.run("python3", ["-c", reap, dir, previous]);
+    } catch (error) {
+      if (error instanceof CommandFailed && error.status === 2)
+        throw new UnverifiedGuest("cannot verify prior Firecracker executable");
+      throw error;
+    }
     await removeRuntime(dir);
   }
   await rename(stage, dir);
@@ -118,8 +126,13 @@ for pid in os.listdir("/proc"):
             continue
         if not re.fullmatch(re.escape(directory) + r"/[1-9][0-9]{0,2}/config\.json", args[3]):
             continue
-        if not os.path.samefile("/proc/" + pid + "/exe", executable):
-            continue
+        try:
+            if not os.path.samefile("/proc/" + pid + "/exe", executable):
+                sys.exit(2)
+        except OSError:
+            if select.select([fd], [], [], 0)[0]:
+                continue  # exited while we inspected it
+            sys.exit(2)
         signal.pidfd_send_signal(fd, signal.SIGKILL)
         if not select.select([fd], [], [], 3)[0]:
             sys.exit(1)

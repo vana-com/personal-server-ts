@@ -35,7 +35,10 @@ export type LogEvent =
   | { event: "drain"; deadlineMs: number; people: number }
   | { event: "drained"; acknowledged: true }
   | { event: "closed" }
-  | { event: "fatal"; detail: "startup" | "runtime" };
+  | {
+      event: "fatal";
+      detail: "startup" | "runtime" | "guest-executable-unverified";
+    };
 
 export type Role = "front" | "user";
 /** `exited`: Firecracker ended. `refused`: the guest did not answer `ok`. */

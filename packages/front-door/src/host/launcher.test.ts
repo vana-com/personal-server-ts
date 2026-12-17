@@ -431,45 +431,60 @@ it("waits for concurrent kill and stop before reusing the place", async () => {
   await killed;
 });
 
-it("ignores a process with matching arguments but another executable", async () => {
-  const { mkdir, writeFile } = await import("node:fs/promises");
-  const { execFileSync } = await import("node:child_process");
-  const { system } = createRecordingSystem();
-  const run = system.run;
-  const binary = "/old/firecracker";
-  let signals = "";
-  system.run = async (cmd, args) => {
-    if (cmd === "python3" && args.at(-1) === binary) {
-      signals = execFileSync(
-        "python3",
-        [
-          "-c",
-          String.raw`
+it.each(["matching", "replaced", "missing"])(
+  "checks a stale process with a %s executable",
+  async (state) => {
+    const { mkdir, writeFile } = await import("node:fs/promises");
+    const { linux } = await import("./system.js");
+    const { system } = createRecordingSystem();
+    const run = system.run;
+    const binary = "/old/firecracker";
+    let signals = "";
+    system.run = async (cmd, args) => {
+      if (cmd === "python3" && args.at(-1) === binary) {
+        signals = await linux.run(
+          "python3",
+          [
+            "-c",
+            String.raw`
 import io, os, re, sys, signal, select, types
-os.listdir=lambda _: ["1","2"]
+os.listdir=lambda _: ["2"]
 os.stat=lambda _:types.SimpleNamespace(st_uid=os.getuid())
 os.pidfd_open=lambda pid:pid
 os.close=lambda _:None
-os.path.samefile=lambda path,exe: path=="/proc/2/exe" and exe==sys.argv[2]
+def verify(path,exe):
+    if "${state}"=="missing": raise FileNotFoundError()
+    return "${state}"=="matching" and path=="/proc/2/exe" and exe==sys.argv[2]
+os.path.samefile=verify
 signal.pidfd_send_signal=lambda fd,*args:print(fd)
-select.select=lambda *args:([2],[],[])
+select.select=lambda *args:([2] if args[-1] else [],[],[])
 open=lambda *_:io.BytesIO(b"/old/firecracker\0--no-api\0--config-file\0/run/front-door/1/config.json\0")
 ` + args[1],
-          "/run/front-door",
-          binary,
-        ],
-        { encoding: "utf8", timeout: 3000 },
+            "/run/front-door",
+            binary,
+          ],
+          { timeout: 3000 },
+        );
+        return "";
+      }
+      return run(cmd, args);
+    };
+    host = await createTestHost({}, { system });
+    await mkdir(host.runDir, { mode: 0o700 });
+    await writeFile(host.runDir + "/.front-door-launcher", binary);
+    const opening = host.launcher.open(async () => undefined);
+    if (state === "matching") {
+      await opening;
+      expect(signals.trim()).toBe("2");
+    } else {
+      await expect(opening).rejects.toThrow(
+        "cannot verify prior Firecracker executable",
       );
-      return "";
+      expect(existsSync(host.runDir + "/.front-door-launcher")).toBe(true);
+      expect(signals).toBe("");
     }
-    return run(cmd, args);
-  };
-  host = await createTestHost({}, { system });
-  await mkdir(host.runDir, { mode: 0o700 });
-  await writeFile(host.runDir + "/.front-door-launcher", binary);
-  await host.launcher.open(async () => undefined);
-  expect(signals.trim()).toBe("2");
-});
+  },
+);
 
 it("restarts only after every person place is quarantined for a minute", async () => {
   const { system } = createRecordingSystem();
