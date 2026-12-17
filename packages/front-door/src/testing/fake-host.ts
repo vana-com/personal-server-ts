@@ -33,6 +33,8 @@ const HANDOFF_TIMEOUT_MS = 10_000;
 
 export interface FakeHostOptions {
   capacity?: number;
+  /** Measures a drain. Default: real time. */
+  now?(): number;
   /** A dead slot occupies its place until cleanup finishes. */
   cleanup?(slot: Slot): Promise<void>;
   /** From `assign` to the person's answer. */
@@ -109,6 +111,7 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
   const events = new EventEmitter().setMaxListeners(0);
   let launches = 0;
   let drainEnds: number | undefined;
+  const now = options.now ?? (() => performance.now());
   const emit = (event: HostEvent) => events.emit("event", event);
 
   async function remove(slotId: string) {
@@ -162,11 +165,7 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
     reported: [],
     drainAcknowledgements: [],
     async drained() {
-      if (
-        drainEnds === undefined ||
-        performance.now() >= drainEnds ||
-        sandboxes.size
-      )
+      if (drainEnds === undefined || now() >= drainEnds || sandboxes.size)
         throw Object.assign(new Error("cannot acknowledge"), {
           code: "bad-request",
         });
@@ -239,7 +238,7 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
       for (const link of running(slotId).links) link.freeze();
     },
     drain(deadlineMs) {
-      drainEnds = performance.now() + deadlineMs;
+      drainEnds = now() + deadlineMs;
       emit({ type: "drain", deadlineMs });
     },
     async assign({ slot, secret }) {
