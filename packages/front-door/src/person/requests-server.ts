@@ -103,20 +103,35 @@ export function serveRequests(options: {
     const id = idOf(headers);
     // A callback names one request by this.
     if (requests.has(id)) throw new Refused(409);
-    const limit = AbortSignal.timeout(deadlineOf(headers));
-    const { body, activity } = await requests.run(
+    const ms = deadlineOf(headers);
+    const expires = performance.now() + ms;
+    const limit = AbortSignal.timeout(ms);
+    await requests.run(
       { id, signal: AbortSignal.any([signal, limit]) },
-      async (live) => options.answer(await bodyOf(stream), live),
+      async (live) => {
+        const check = () => {
+          live.signal.throwIfAborted();
+          if (performance.now() >= expires)
+            throw new DOMException("Deadline passed", "TimeoutError");
+        };
+        const request = await bodyOf(stream);
+        check();
+        const { body, activity } = await options.answer(request, live);
+        check();
+        const encoded = body === null ? undefined : JSON.stringify(body);
+        const header = Buffer.from(JSON.stringify(activity)).toString(
+          "base64url",
+        );
+        check();
+        stream.respond({
+          ":status": body === null ? 202 : 200,
+          "content-type": "application/json",
+          [ACTIVITY_HEADER]: header,
+        });
+        // Keep the request alive while HTTP/2 waits for the peer's window.
+        await new Promise<void>((resolve) => stream.end(encoded, resolve));
+      },
     );
-    if (stream.destroyed) return;
-    stream.respond({
-      ":status": body === null ? 202 : 200,
-      "content-type": "application/json",
-      [ACTIVITY_HEADER]: Buffer.from(JSON.stringify(activity)).toString(
-        "base64url",
-      ),
-    });
-    stream.end(body === null ? undefined : JSON.stringify(body));
   }
 
   const server = http2.createServer({
@@ -149,7 +164,14 @@ export function serveRequests(options: {
             : (error as { name?: unknown } | null)?.name === "TimeoutError"
               ? 504
               : 500;
-        stream.respond({ ":status": status }, { endStream: true });
+        if (stream.headersSent) stream.close(http2.constants.NGHTTP2_CANCEL);
+        else {
+          stream.respond({ ":status": status });
+          stream.end(() => {
+            if (!stream.readableEnded)
+              stream.close(http2.constants.NGHTTP2_NO_ERROR);
+          });
+        }
         log("request", line(status));
       },
     );
