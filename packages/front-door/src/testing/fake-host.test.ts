@@ -265,3 +265,13 @@ it.each([
   await host.start();
   expect((await host.list()).slots).toEqual([]);
 });
+
+it("waits for concurrent kill and stop to free the same assigned place", async () => {
+  host = createFakeHost({ capacity: 1 });
+  const slot = await host.start();
+  await host.assign({ slot, secret });
+  const killed = host.kill(slot.slotId);
+  await host.stop(slot.slotId);
+  expect((await host.start()).address).toBe(slot.address);
+  await killed;
+});

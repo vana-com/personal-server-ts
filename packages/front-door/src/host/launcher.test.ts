@@ -415,3 +415,12 @@ it("recovers an interrupted runtime before marker publication", async () => {
   expect(existsSync(host.runDir + ".new")).toBe(false);
   expect(existsSync(host.runDir + "/.front-door-launcher")).toBe(true);
 });
+
+it("waits for concurrent kill and stop before reusing the place", async () => {
+  const launcher = await open({ capacity: 1 });
+  const slot = await launcher.start();
+  const killed = launcher.kill(slot.slotId);
+  await launcher.stop(slot.slotId);
+  expect((await launcher.start()).address).toBe(slot.address);
+  await killed;
+});

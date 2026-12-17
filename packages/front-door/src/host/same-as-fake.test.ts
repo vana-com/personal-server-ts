@@ -16,7 +16,7 @@ afterEach(async () => {
 interface Host {
   control: HostControl & { drain(deadlineMs: number): void | Promise<void> };
   /** The sandbox with this address dies by itself. */
-  crash(slotId: string, address: string): Promise<void>;
+  crash(slotId: string): Promise<void>;
 }
 const hosts: Record<string, (capacity: number) => Promise<Host>> = {
   async fake(capacity) {
@@ -29,9 +29,7 @@ const hosts: Record<string, (capacity: number) => Promise<Host>> = {
     await host.launcher.open(async () => undefined);
     return {
       control: host.launcher,
-      async crash(_, address) {
-        process.kill(host.pid(`tap${address.split(".")[2]}`), "SIGKILL");
-      },
+      crash: host.launcher.kill,
     };
   },
 };
@@ -52,6 +50,17 @@ describe.each(Object.keys(hosts))("%s", (name) => {
       "10.9.4.2",
     ]);
     expect(d.slotId).not.toBe(b.slotId);
+  });
+
+  it("expires occupied slots at the drain deadline", async () => {
+    const { control } = await hosts[name]!(1);
+    await control.start();
+    const done = control.drain(30);
+    expect((await control.list()).slots).toHaveLength(1);
+    await done;
+    await vi.waitFor(async () =>
+      expect((await control.list()).slots).toEqual([]),
+    );
   });
 
   it("refuses starts after drain and tells late subscribers", async () => {
@@ -94,7 +103,7 @@ describe.each(Object.keys(hosts))("%s", (name) => {
     const a = await control.start();
     const b = await control.start();
     await control.stop(a.slotId);
-    await crash(b.slotId, b.address);
+    await crash(b.slotId);
     await vi.waitFor(() => expect(events).toHaveLength(4));
     expect(events).toEqual([
       { type: "ready", slotId: a.slotId },

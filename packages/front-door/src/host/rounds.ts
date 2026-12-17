@@ -179,7 +179,7 @@ export async function main(
       checking(at + "stop and crash");
       await Promise.all([
         launcher.stop(slots[0]!.slotId),
-        crash(slots[1]!, config.runDir),
+        launcher.kill(slots[1]!.slotId),
       ]);
       await until(`${at}a sandbox stayed`, () =>
         slots.every((slot) =>
@@ -269,19 +269,6 @@ export async function main(
   };
   console.log(JSON.stringify(result, null, 2));
   process.exitCode = result.ok ? 0 : 1;
-}
-
-/** Ends the process from outside, as a crash does. */
-async function crash(slot: Slot, runDir: string) {
-  const place = slot.address.split(".")[2];
-  const pids = await lines("pgrep", [
-    "-f",
-    "--",
-    `--config-file ${runDir}/${place}/`,
-  ]);
-  if (pids.length !== 1 || !/^\d+$/.test(pids[0]!))
-    throw new Error("ambiguous sandbox process");
-  process.kill(Number(pids[0]), "SIGKILL");
 }
 
 /** Ask the experimental keeper to attest a fresh challenge. */

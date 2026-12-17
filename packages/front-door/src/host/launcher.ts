@@ -69,6 +69,8 @@ export interface LauncherDeps {
 export interface Launcher extends HostControl {
   /** The caller may give up on a start; the sandbox is then stopped. */
   start(signal?: AbortSignal): Promise<Slot>;
+  /** Local crash check. No HTTP endpoint. */
+  kill(slotId: string): Promise<void>;
   /** Network, then `listen`, then the front door. */
   open(listen: () => Promise<void>): Promise<void>;
   /** Called each time the front door is gone, to drop its connections. */
@@ -318,6 +320,12 @@ export function createLauncher(
     },
     onFrontGone: (callback) => void frontGone.push(callback),
     start,
+    async kill(slotId) {
+      const guest = people.get(slotId);
+      if (!guest?.sandbox) throw new HostError("not-found");
+      await guest.sandbox.kill();
+      await remove(guest);
+    },
     async stop(slotId) {
       const g = people.get(slotId);
       if (g) await remove(g);

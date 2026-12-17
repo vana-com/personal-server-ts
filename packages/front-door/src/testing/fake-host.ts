@@ -63,6 +63,7 @@ export interface FakeHost extends HostControl {
 type Assignment = Awaited<ReturnType<PersonKeeper["assignment"]>>;
 
 interface Sandbox {
+  gone?: Promise<void>;
   slot: Slot;
   /** Set once the secret was delivered. */
   sessionId?: string;
@@ -109,11 +110,14 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
   async function remove(slotId: string) {
     const sandbox = sandboxes.get(slotId);
     if (!sandbox) return;
-    sandboxes.delete(slotId);
+    if (sandbox.gone) return sandbox.gone;
     sandbox.slot.state = "dead";
-    await sandbox.end("peer-closed");
-    free.push(sandbox.slot.address);
-    emit({ type: "dead", slotId });
+    return (sandbox.gone = (async () => {
+      await sandbox.end("peer-closed");
+      sandboxes.delete(slotId);
+      free.push(sandbox.slot.address);
+      emit({ type: "dead", slotId });
+    })());
   }
   function running(slotId: string): Sandbox {
     const sandbox = sandboxes.get(slotId);
@@ -172,7 +176,7 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
       };
       sandboxes.set(slot.slotId, sandbox);
       if (host.startDelayMs > 0) await sleep(host.startDelayMs);
-      if (!sandboxes.has(slot.slotId)) throw new Error("sandbox is gone");
+      if (sandbox.gone) throw new Error("sandbox is gone");
       slot.state = "ready";
       void run(sandbox);
       emit({ type: "ready", slotId: slot.slotId });
@@ -217,6 +221,9 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
       if (drainEnds !== undefined) return;
       drainEnds = Date.now() + deadlineMs;
       emit({ type: "drain", deadlineMs });
+      setTimeout(() => {
+        for (const id of sandboxes.keys()) void remove(id);
+      }, deadlineMs).unref();
     },
     async assign({ slot, secret }) {
       const sandbox = running(slot.slotId);
