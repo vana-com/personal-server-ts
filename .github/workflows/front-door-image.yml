@@ -36,6 +36,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           path: ${{ matrix.path }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - working-directory: ${{ matrix.path }}/packages/front-door/image
         run: |
@@ -51,6 +52,7 @@ jobs:
           if-no-files-found: error
 
   compare:
+    permissions: {}
     name: The two builds are the same
     needs: build
     runs-on: ubuntu-24.04
@@ -75,6 +77,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
