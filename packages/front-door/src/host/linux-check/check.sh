@@ -40,6 +40,7 @@ fi
 
 bundles=$1 rounds=$2
 work=$(mktemp -d)
+trap 'cat "$work/log"; rm -rf "$work"' EXIT
 # Where the Nitro driver's files would be. This mount is ours alone.
 mount -t tmpfs tmpfs /sys/class/misc
 mkdir -p /sys/class/misc/nitro_enclaves/mem_pool
@@ -54,7 +55,7 @@ cat >"$work/config.json" <<J
 J
 
 echo "== who can reach whom"
-node "$bundles/launcher.mjs" "$work/config.json" >"$work/log" &
+node "$bundles/launcher.mjs" "$work/config.json" >"$work/log" 2>&1 &
 launcher=$!
 in_place() { # PLACE COMMAND...
   local pid
@@ -111,7 +112,6 @@ sys.exit(1)" && echo "place 2 -> host over IPv6: refused" || { echo "IPv6 is ope
 
 kill -TERM $launcher
 wait $launcher || { echo "the launcher failed"; failed=1; }
-cat "$work/log"
 [ $failed = 0 ]
 
 echo "== $rounds rounds"
