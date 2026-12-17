@@ -2,7 +2,7 @@ import type { Socket } from "node:net";
 import { createServer, type Server } from "node:https";
 import { getRequestListener } from "@hono/node-server";
 import { bounded, pause, systemClock, untilAborted } from "./clock.js";
-import { createReport, silenceConsole } from "./report.js";
+import { createReport } from "./report.js";
 import {
   trustedKeeper,
   approvalCors,
@@ -212,7 +212,6 @@ export async function runFrontDoor(
   roots?: readonly string[],
 ): Promise<never> {
   const report = ports.report ?? createReport();
-  silenceConsole(report);
   function fatal(): never {
     report("fatal");
     process.exit(1);

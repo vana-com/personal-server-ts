@@ -1,4 +1,7 @@
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { readFileSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { expect, it } from "vitest";
 import { createFakeKeyDeriver } from "../testing/fake-keys.js";
 import { checkChain, openTlsKey } from "./tls.js";
@@ -28,3 +31,36 @@ it("matches the experimental image to the software KMS, Gateway and test certifi
     now: new Date(),
   });
 });
+
+it.each(["front", "person"])(
+  "keeps bad %s settings out of startup logs",
+  (role) => {
+    const dir = mkdtempSync(join(tmpdir(), "bad-settings-"));
+    try {
+      const path = join(dir, "settings");
+      writeFileSync(path, "MARKER-broken-settings");
+      const child = spawnSync(
+        process.execPath,
+        ["--import", "tsx", "src/" + role + "/main.ts", path],
+        {
+          cwd: new URL("../../", import.meta.url),
+          env: {
+            ...process.env,
+            KEEPER_SOCKET: join(dir, "api"),
+            HOST_CONTROL_URL: "http://127.0.0.1",
+          },
+          encoding: "utf8",
+          timeout: 8000,
+        },
+      );
+      expect(child.status).toBe(1);
+      expect(child.stderr).toBe("");
+      expect(JSON.parse(child.stdout)).toMatchObject({
+        event: role === "front" ? "fatal" : "uncaught-SyntaxError",
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+  10000,
+);
