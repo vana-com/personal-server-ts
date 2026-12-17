@@ -1,16 +1,7 @@
 import { CommandFailed, type HostSystem } from "./system.js";
 import { once } from "node:events";
 import { createServer } from "node:net";
-import {
-  lstat,
-  mkdir,
-  readFile,
-  readdir,
-  rm,
-  writeFile,
-  rename,
-  rmdir,
-} from "node:fs/promises";
+import * as fs from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 
 export class UnverifiedGuest extends Error {}
@@ -18,7 +9,7 @@ export class UnverifiedGuest extends Error {}
 const marker = ".front-door-launcher";
 
 async function privateDirectory(dir: string) {
-  const stat = await lstat(dir);
+  const stat = await fs.lstat(dir);
   if (
     !isAbsolute(dir) ||
     !stat.isDirectory() ||
@@ -31,34 +22,36 @@ async function privateDirectory(dir: string) {
 async function check(dir: string) {
   await privateDirectory(dir);
   const id = join(dir, marker);
-  if (!(await lstat(id)).isFile()) throw new Error("missing ownership marker");
-  const owner = await readFile(id, "utf8");
+  if (!(await fs.lstat(id)).isFile())
+    throw new Error("missing ownership marker");
+  const owner = await fs.readFile(id, "utf8");
   if (!isAbsolute(owner)) throw new Error("invalid ownership marker");
   return owner;
 }
 
 const exists = (dir: string) =>
-  lstat(dir).catch((error: NodeJS.ErrnoException) => {
+  fs.lstat(dir).catch((error: NodeJS.ErrnoException) => {
     if (error.code !== "ENOENT") throw error;
   });
 
 // Remove the marker last. Only an empty retired directory may lack it.
 async function discard(dir: string) {
   await privateDirectory(dir);
-  const entries = await readdir(dir);
+  const entries = await fs.readdir(dir);
   if (entries.length) {
     await check(dir);
     for (const name of entries)
-      if (name !== marker) await rm(join(dir, name), { recursive: true });
-    await rm(join(dir, marker));
+      if (name !== marker) await fs.rm(join(dir, name), { recursive: true });
+    await fs.rm(join(dir, marker));
   }
-  await rmdir(dir);
+  await fs.rmdir(dir);
 }
 
 export async function removeRuntime(dir: string) {
   await check(dir);
   const retired = dir + ".retired";
-  await rename(dir, retired);
+  if (await exists(retired)) throw new Error("retirement path in use");
+  await fs.rename(dir, retired);
   await discard(retired);
 }
 
@@ -72,11 +65,11 @@ export async function prepareRuntime(
   if (await exists(retired)) await discard(retired);
   if (await exists(stage)) {
     await privateDirectory(stage);
-    await rm(join(stage, marker), { force: true });
-    await rmdir(stage);
+    await fs.rm(join(stage, marker), { force: true });
+    await fs.rmdir(stage);
   }
-  await mkdir(stage, { mode: 0o700 });
-  await writeFile(join(stage, marker), firecracker, {
+  await fs.mkdir(stage, { mode: 0o700 });
+  await fs.writeFile(join(stage, marker), firecracker, {
     flag: "wx",
     mode: 0o600,
   });
@@ -91,7 +84,7 @@ export async function prepareRuntime(
     }
     await removeRuntime(dir);
   }
-  await rename(stage, dir);
+  await fs.rename(stage, dir);
 }
 
 // Linux abstract sockets disappear on process death, even after SIGKILL.
@@ -127,9 +120,10 @@ for pid in os.listdir("/proc"):
         if not re.fullmatch(re.escape(directory) + r"/[1-9][0-9]{0,2}/config\.json", args[3]):
             continue
         try:
-            if not os.path.samefile("/proc/" + pid + "/exe", executable):
-                sys.exit(2)
+            matches = os.path.samefile("/proc/" + pid + "/exe", executable)
         except OSError:
+            matches = False
+        if not matches:
             if select.select([fd], [], [], 0)[0]:
                 continue  # exited while we inspected it
             sys.exit(2)

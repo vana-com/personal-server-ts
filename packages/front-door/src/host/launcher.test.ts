@@ -431,8 +431,14 @@ it("waits for concurrent kill and stop before reusing the place", async () => {
   await killed;
 });
 
-it.each(["matching", "replaced", "missing"])(
-  "checks a stale process with a %s executable",
+it.each([
+  "matching",
+  "replaced",
+  "missing",
+  "exited-replaced",
+  "exited-missing",
+])(
+  "checks a stale process during executable verification (%s)",
   async (state) => {
     const { mkdir, writeFile } = await import("node:fs/promises");
     const { linux } = await import("./system.js");
@@ -453,11 +459,11 @@ os.stat=lambda _:types.SimpleNamespace(st_uid=os.getuid())
 os.pidfd_open=lambda pid:pid
 os.close=lambda _:None
 def verify(path,exe):
-    if "${state}"=="missing": raise FileNotFoundError()
+    if "${state}".endswith("missing"): raise FileNotFoundError()
     return "${state}"=="matching" and path=="/proc/2/exe" and exe==sys.argv[2]
 os.path.samefile=verify
 signal.pidfd_send_signal=lambda fd,*args:print(fd)
-select.select=lambda *args:([2] if args[-1] else [],[],[])
+select.select=lambda *args:([2] if args[-1] or "${state}".startswith("exited") else [],[],[])
 open=lambda *_:io.BytesIO(b"/old/firecracker\0--no-api\0--config-file\0/run/front-door/1/config.json\0")
 ` + args[1],
             "/run/front-door",
@@ -473,7 +479,10 @@ open=lambda *_:io.BytesIO(b"/old/firecracker\0--no-api\0--config-file\0/run/fron
     await mkdir(host.runDir, { mode: 0o700 });
     await writeFile(host.runDir + "/.front-door-launcher", binary);
     const opening = host.launcher.open(async () => undefined);
-    if (state === "matching") {
+    if (state.startsWith("exited")) {
+      await opening;
+      expect(signals).toBe("");
+    } else if (state === "matching") {
       await opening;
       expect(signals.trim()).toBe("2");
     } else {
@@ -517,3 +526,17 @@ it.each(["before rename", "during deletion", "after marker removal"])(
     expect(existsSync(host.runDir + "/.front-door-launcher")).toBe(true);
   },
 );
+
+it("refuses an unrelated empty retirement directory before rename", async () => {
+  const { mkdir } = await import("node:fs/promises");
+  const { prepareRuntime, removeRuntime } = await import("./runtime.js");
+  host = await createTestHost();
+  await prepareRuntime(host.runDir, "/fake", createRecordingSystem().system);
+  const other = host.runDir + ".retired";
+  await mkdir(other, { mode: 0o700 });
+  await expect(removeRuntime(host.runDir)).rejects.toThrow(
+    "retirement path in use",
+  );
+  expect(existsSync(host.runDir + "/.front-door-launcher")).toBe(true);
+  expect(existsSync(other)).toBe(true);
+});
