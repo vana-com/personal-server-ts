@@ -61,7 +61,7 @@ fn two_node_programs_speak_http2_through_two_keepers() {
     let mut person = start("127.0.0.2", "user");
     let output = person.stdout.take().unwrap();
     let mut lines = BufReader::new(output).lines().map_while(Result::ok);
-    let _person = Running(person);
+    let person = Running(person);
     assert!(lines.any(|line| line == "ok"), "the person sandbox did not start");
     let _rest = std::thread::spawn(move || lines.for_each(|line| println!("person: {line}")));
 
@@ -77,5 +77,38 @@ fn two_node_programs_speak_http2_through_two_keepers() {
     let mut front = front;
     assert_eq!(front.0.wait().unwrap().code(), Some(1));
     assert!(passed, "see the lines above");
+    // 120 MB went through the other keeper. None of it may have piled up.
+    let status = std::fs::read_to_string(format!("/proc/{}/status", person.0.id())).unwrap();
+    let peak = status.lines().find_map(|line| line.strip_prefix("VmHWM:")).unwrap();
+    println!("peak memory of a keeper: {}", peak.trim());
+    let peak: u32 = peak.split_whitespace().next().unwrap().parse().unwrap();
+    assert!(peak < 24 * 1024, "{peak} kB");
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A front door serves one person after another for weeks.
+#[test]
+fn nothing_of_an_ended_session_stays_in_a_front_door() {
+    let session_threads = || {
+        let tasks = std::fs::read_dir("/proc/self/task").unwrap().flatten();
+        let names = tasks.filter_map(|task| std::fs::read_to_string(task.path().join("comm")).ok());
+        names.filter(|name| name.starts_with("keeper-session")).count()
+    };
+    let front = common::front();
+    for round in 0..20 {
+        let person = common::person();
+        let waiting = front.keeper.assign(person.address, common::SECRET).unwrap();
+        let session = waiting.session.clone();
+        waiting.run();
+        if round % 2 == 0 {
+            // Without this, Node never came for its sockets.
+            let _ = std::os::unix::net::UnixStream::connect(&session.sockets[0]).unwrap();
+        }
+        session.end(keeper::channel::End::Released);
+    }
+    let give_up = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while session_threads() > 0 {
+        assert!(std::time::Instant::now() < give_up, "{} threads are left", session_threads());
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
 }

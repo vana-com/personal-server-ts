@@ -59,6 +59,10 @@ async function main() {
   ]);
   assert.equal(hash(echoed), hash(big));
   small.forEach((data, i) => assert.equal(String(data), `small ${i}`));
+  // Again and again: the test looks at the keeper's peak memory afterwards.
+  for (let i = 0; i < 5; i += 1) {
+    assert.equal(hash(await send("/echo", big)), hash(big));
+  }
 
   // Cancel: one stream ends on both sides, the others go on.
   const endless = client.request({ ":path": "/endless" });

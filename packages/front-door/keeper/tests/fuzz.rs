@@ -18,14 +18,14 @@ use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
-fn rounds(name: &str, mut round: impl FnMut(&mut StdRng)) {
+fn rounds(name: &str, most: u32, mut round: impl FnMut(&mut StdRng)) {
     let number = |name: &str| std::env::var(name).ok().and_then(|text| text.parse().ok());
     let seed = number("FUZZ_SEED").unwrap_or_else(rand::random);
     println!("{name}: FUZZ_SEED={seed}");
     let mut random = StdRng::seed_from_u64(seed);
     let end = Instant::now() + Duration::from_secs(number("FUZZ_SECONDS").unwrap_or(5));
     let mut count = 0;
-    while Instant::now() < end {
+    while Instant::now() < end && count < most {
         round(&mut random);
         count += 1;
     }
@@ -75,7 +75,7 @@ fn documents() {
         nonce: &nonce,
         purpose: PURPOSE_FRONT,
     };
-    rounds("documents", |random| {
+    rounds("documents", u32::MAX, |random| {
         let broken = mutate(random, &good);
         let verdict = check(&broken, &expected, attest::clock_ms());
         assert!(broken == good || verdict.is_err());
@@ -95,7 +95,7 @@ fn frames() {
         good.extend(vec![b'x'; size as usize]);
     }
     let mut opener = Direction::new(&[0; 32]);
-    rounds("frames", |random| {
+    rounds("frames", u32::MAX, |random| {
         // A socket pair: thousands of TCP connections a second use up the ports.
         let (mut sender, receiver) = UnixStream::pair().unwrap();
         let conn = Conn(TcpStream::from(OwnedFd::from(receiver)));
@@ -114,7 +114,8 @@ fn frames() {
 #[test]
 fn handoffs() {
     let front = front_with(FakeNsm::new(TEST_IMAGE), 300);
-    rounds("handoffs", |random| {
+    // A sandbox lives as long as its process, so each round leaves threads behind.
+    rounds("handoffs", 400, |random| {
         let person = person_with(FakeNsm::new(TEST_IMAGE), 300);
         let mut inner = StdRng::seed_from_u64(random.gen());
         let (conn, index) = (inner.gen_range(0..2), inner.gen_range(0..3));
@@ -139,7 +140,7 @@ fn handoffs() {
 fn kms_answers() {
     let commitment = commitment_of(&[5; 32], CHAIN);
     let good = seal_like_kms(&public(rsa_key()), &[5; 32]);
-    rounds("kms answers", |random| {
+    rounds("kms answers", u32::MAX, |random| {
         let broken = mutate(random, &good);
         // Some bytes carry no meaning, as the recipient's ID: the seed is right
         // then, or there is none.
@@ -157,7 +158,7 @@ fn paths() {
         "front/tls/front.example/v1".into(),
         "mcp/ingress/state/v1".into(),
     ];
-    rounds("paths", |random| {
+    rounds("paths", u32::MAX, |random| {
         let pick = random.gen_range(0..good.len());
         let broken = mutate(random, good[pick].as_bytes());
         let broken = String::from_utf8_lossy(&broken);

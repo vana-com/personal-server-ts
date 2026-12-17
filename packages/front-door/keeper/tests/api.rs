@@ -202,37 +202,24 @@ fn a_secret_up_to_a_megabyte_fits() {
     assert_eq!(refused.err(), Some(Refusal::Failed));
 }
 
-/// Ten megabytes both ways on both connections at once, several times over.
+/// Ten megabytes both ways on both connections at once.
+/// `two_keepers.rs` watches the keeper's memory.
 #[test]
-fn ten_megabytes_through_the_channel_without_growth() {
+fn ten_megabytes_through_the_channel() {
     const SIZE: usize = 10 << 20;
     let (front, person) = (front(), person());
     let mut live = assign(&front, person.address).unwrap();
     let data: Vec<u8> = (0..SIZE).map(|at| (at * 31 + at / 251) as u8).collect();
-    let pass = || {
-        std::thread::scope(|scope| {
-            for stream in [&live.requests, &live.callbacks] {
-                let (data, mut writer, mut reader) = (&data, stream, stream);
-                scope.spawn(move || writer.write_all(data).unwrap());
-                scope.spawn(move || {
-                    let mut back = vec![0; SIZE];
-                    reader.read_exact(&mut back).unwrap();
-                    assert!(back == *data, "bytes changed on the way");
-                });
-            }
-        });
-    };
-    pass();
-    let before = resident_kb();
-    (0..2).for_each(|_| pass());
-    let grown = resident_kb().saturating_sub(before);
-    assert!(grown < 30 * 1024, "grew by {grown} kB");
+    std::thread::scope(|scope| {
+        for stream in [&live.requests, &live.callbacks] {
+            let (data, mut writer, mut reader) = (&data, stream, stream);
+            scope.spawn(move || writer.write_all(data).unwrap());
+            scope.spawn(move || {
+                let mut back = vec![0; SIZE];
+                reader.read_exact(&mut back).unwrap();
+                assert!(back == *data, "bytes changed on the way");
+            });
+        }
+    });
     assert_eq!(live.ask("after that").unwrap(), "after that");
-}
-
-/// Linux only; 0 elsewhere.
-fn resident_kb() -> u64 {
-    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
-    let line = status.lines().find(|line| line.starts_with("VmRSS"));
-    line.and_then(|line| line.split_whitespace().nth(1)?.parse().ok()).unwrap_or(0)
 }
