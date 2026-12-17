@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ServerConfigSchema } from "../../schemas/server-config.js";
 import { AdditionsBudget } from "../../additions/budget.js";
+import { createStorageStreamSyncBlobs } from "../../stream-sync/blobs.js";
 import { createVanaSyncStorageAdapter } from "./vana.js";
+import { StorageReadNotSignedError } from "./vana-read-claims.js";
 import type { StorageReadAuthorizer } from "./vana-audience.js";
 
 const OWNER = "0x1111111111111111111111111111111111111111";
@@ -13,7 +15,10 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function setup(authorizeRead: StorageReadAuthorizer) {
+function setup(
+  authorizeRead: StorageReadAuthorizer,
+  onSigningFailure?: "read-unsigned" | "refuse",
+) {
   const sent: RequestInit[] = [];
   const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
     sent.push(init);
@@ -30,7 +35,7 @@ function setup(authorizeRead: StorageReadAuthorizer) {
     }),
     serverOwner: OWNER,
     serverAccount: { address: OWNER, signMessage: vi.fn() },
-    readOnly: { authorizeRead },
+    readOnly: { authorizeRead, onSigningFailure },
     logger: { warn },
     fetch: fetchMock as unknown as typeof fetch,
   });
@@ -43,7 +48,7 @@ function setup(authorizeRead: StorageReadAuthorizer) {
       ),
     exists: (signal?: AbortSignal) => adapter.exists(BLOB_URL, signal),
   };
-  return { sent, warn, reads };
+  return { adapter, sent, warn, reads };
 }
 
 const authorization = (init: RequestInit) =>
@@ -152,4 +157,79 @@ describe("a read whose signing fails goes unsigned, as before read auth", () => 
     expect(sent).toEqual([]);
     expect(warn).not.toHaveBeenCalled();
   });
+});
+
+const refusal = (status: number) =>
+  Object.assign(new Error(`Storage read signing refused (${status})`), {
+    status,
+  });
+
+describe("a read that must be signed is not sent when signing fails", () => {
+  it.each<[string, StorageReadAuthorizer]>([
+    ["refuses", () => Promise.reject(refusal(403))],
+    ["fails", () => Promise.reject(new TypeError("fetch failed"))],
+    [
+      "throws at once",
+      () => {
+        throw new Error("no session");
+      },
+    ],
+    ["gives an empty claim", async () => ""],
+    ["gives no claim", async () => undefined as unknown as string],
+  ])("when the authorizer %s", async (_name, authorize) => {
+    const { sent, warn, reads } = setup(authorize, "refuse");
+
+    for (const read of [
+      reads.download(),
+      reads.downloadBounded(),
+      reads.exists(),
+    ])
+      await expect(read).rejects.toBeInstanceOf(StorageReadNotSignedError);
+
+    expect(sent).toEqual([]);
+    expect(warn.mock.calls[0]![1]).toBe(
+      "Storage read signing failed; the read was not sent",
+    );
+  });
+
+  it("nor when the signature comes too late", async () => {
+    vi.useFakeTimers();
+    let release!: (claim: string) => void;
+    const { sent, reads } = setup(
+      () => new Promise<string>((resolve) => (release = resolve)),
+      "refuse",
+    );
+    const read = reads.downloadBounded().catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(await read).toMatchObject({
+      name: "StorageReadNotSignedError",
+      cause: { name: "TimeoutError" },
+    });
+    release("Web3Signed late");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent).toEqual([]);
+  });
+
+  it("sends a signed read with its claim", async () => {
+    const { sent, reads } = setup(async () => "Web3Signed ok", "refuse");
+    await reads.download();
+    await reads.downloadBounded();
+    await reads.exists();
+    expect(sent.map(authorization)).toEqual(Array(3).fill("Web3Signed ok"));
+  });
+
+  it.each([403, 404])(
+    "and a signer's %i never reads as a missing object",
+    async (status) => {
+      const authorize = vi.fn(() => Promise.reject(refusal(status)));
+      const { adapter, sent } = setup(authorize, "refuse");
+      const blobs = createStorageStreamSyncBlobs(adapter);
+      await expect(blobs.get("scope.name/1")).rejects.toBeInstanceOf(
+        StorageReadNotSignedError,
+      );
+      expect(sent).toEqual([]);
+      // Once for the read, once for its probe: a refusal is not retried.
+      expect(authorize).toHaveBeenCalledTimes(2);
+    },
+  );
 });
