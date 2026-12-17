@@ -77,3 +77,8 @@ it("gives no answer when the Gateway leaves one open", async () => {
     path.includes("builders") ? new Error("down") : undefined;
   await expect(check(asked(1))).rejects.toThrow(GatewayUnavailable);
 });
+
+it("does not end a connection on an unreadable revocation date", async () => {
+  change(1, { revokedAt: "unknown" });
+  expect((await check(asked(1))).refused).toEqual(asked(1));
+});

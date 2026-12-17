@@ -8,7 +8,11 @@ import type { Clock } from "./clock.js";
 import type { CheckedGrants } from "./grants.js";
 import type { Identity } from "./identity.js";
 import { failure, revokedScopes, revokedScopesAnswer } from "./mcp-answers.js";
-import { connectPerson, type PersonLink } from "./person-link.js";
+import {
+  connectPerson,
+  PersonRequestTooLarge,
+  type PersonLink,
+} from "./person-link.js";
 import {
   createPool,
   PoolBusy,
@@ -35,7 +39,7 @@ export function personPool(
   report: Report,
 ): Sandboxes {
   const { host, keeper } = ports;
-  const positions = createPositions();
+  const positions = ports.positions ?? createPositions();
   return createPool<Identity, OwnerHandoff, Assigned>({
     host,
     clock,
@@ -84,7 +88,6 @@ export async function dispatch(options: {
   report: Report;
   read: Read;
   connection: McpConnectionRecord;
-
   message: unknown;
 }): Promise<Response> {
   const { pool, clock, report, connection, message, read } = options;
@@ -152,6 +155,8 @@ export function placementFailure(
   error: unknown,
   report: Report,
 ): Response | undefined {
+  if (error instanceof PersonRequestTooLarge)
+    return failure(message, "This request is too large. Ask for fewer scopes.");
   if (error instanceof PoolBusy) {
     report("mcp-busy");
     return failure(message, "Busy, try again in 15 seconds.");

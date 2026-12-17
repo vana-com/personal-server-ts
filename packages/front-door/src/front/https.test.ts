@@ -1,4 +1,4 @@
-import { deferred } from "./clock.test-utils.js";
+import { createFakeClock, deferred } from "./clock.test-utils.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { Agent, buildConnector } from "undici";
@@ -132,4 +132,33 @@ it("runs OAuth and two MCP clients over verified TLS without crossing answers or
     await server.drain(0);
     ca.close();
   }
+});
+
+it("waits for the keeper before requesting a key and never serves a refused seed", async () => {
+  const clock = createFakeClock();
+  const host = createFakeHost();
+  const keeper = createFakeFrontKeeper({ host });
+  const status = await keeper.status();
+  const events: string[] = [];
+  let tries = 0;
+  keeper.status = async () => ({
+    ...status,
+    seed: ++tries === 1 ? "waiting" : "refused",
+  });
+  const starting = startFrontDoor(
+    settings,
+    {
+      host,
+      keeper,
+      clock,
+      report: createReport((line) => events.push(JSON.parse(line).event)),
+    },
+    { printRequest: () => events.push("csr") },
+  );
+  const refused = expect(starting).rejects.toThrow("Keeper unavailable");
+  await clock.advance(999);
+  expect(events).toEqual(["seed-waiting"]);
+  await clock.advance(1);
+  await refused;
+  expect(events).toEqual(["seed-waiting", "seed-refused"]);
 });

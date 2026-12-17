@@ -161,18 +161,19 @@ it("answers others while one large answer is not being read", async () => {
   expect((await textOf(slow)).length).toBe(large.length);
 });
 
-it("answers others while one large request is still going out", async () => {
+it("refuses a request over the person body limit without closing the other streams", async () => {
   const { link, session } = await open(async (call) =>
     answerJson(call, "done"),
   );
   void (session satisfies Session);
-  const message = "x".repeat(12 * 1024 * 1024);
+  const message = "x".repeat(512 * 1024);
   const large = link.send({
     requestId: REQUEST_ID,
     deadlineMs: 1,
     body: { message } as PersonMcpRequest,
     signal: new AbortController().signal,
   });
+  await expect(large).rejects.toThrow("Person request too large");
   const small = link.send({
     requestId: REQUEST_ID,
     deadlineMs: 1,
@@ -180,5 +181,4 @@ it("answers others while one large request is still going out", async () => {
     signal: new AbortController().signal,
   });
   expect(await textOf(await small)).toBe('"done"');
-  expect(await textOf(await large)).toBe('"done"');
 });

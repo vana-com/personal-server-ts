@@ -1,4 +1,6 @@
+import { getPath } from "hono/utils/url";
 import { SandboxLost } from "./pool.js";
+import type { Positions } from "./positions.js";
 import { createReads } from "./reads.js";
 import { personPool, dispatch, placementFailure } from "./dispatch.js";
 
@@ -46,6 +48,7 @@ export interface FrontPorts {
   clock?: Clock;
   requestFetch?: typeof fetch;
   report?: Report;
+  positions?: Positions;
 }
 
 export interface FrontDoor {
@@ -219,7 +222,7 @@ export async function createFrontDoor(
   ]);
   async function handle(request: Request, address?: string) {
     const url = new URL(request.url);
-    const path = url.pathname;
+    const path = getPath(request);
     if (path.startsWith(AGENT_PREFIX)) return agents.fetch(request);
     if (draining) return unavailable();
     if (path === "/mcp")

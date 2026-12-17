@@ -16,6 +16,9 @@ import {
 import type { Clock } from "./clock.js";
 import { SandboxLost, type Link } from "./pool.js";
 
+/** Same as the person entry, including the selected grants. */
+const MAX_REQUEST_BYTES = 512 * 1024;
+export class PersonRequestTooLarge extends Error {}
 const PING_MS = 5_000;
 const MISSED_PINGS = 2;
 /** Far above what a source may hold; an answer beyond it is a fault. */
@@ -106,6 +109,9 @@ export function connectPerson(options: {
     async send({ requestId, deadlineMs, body, signal }) {
       signal.throwIfAborted();
       if (ended) throw new SandboxLost();
+      const encoded = JSON.stringify(body);
+      if (Buffer.byteLength(encoded) > MAX_REQUEST_BYTES)
+        throw new PersonRequestTooLarge("Person request too large");
       const stream = client.request({
         ":method": "POST",
         ":path": PERSON_MCP_PATH,
@@ -120,7 +126,7 @@ export function connectPerson(options: {
       stream.on("close", over);
       let headers: http2.IncomingHttpHeaders & { ":status"?: number } = {};
       stream.on("response", (received) => (headers = received));
-      stream.end(JSON.stringify(body));
+      stream.end(encoded);
 
       const chunks = wholeStream(stream);
       let first: IteratorResult<Uint8Array>;

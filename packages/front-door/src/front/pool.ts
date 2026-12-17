@@ -106,7 +106,7 @@ export interface Pool<P extends Person, L extends Link> {
   forget(id: string): void;
   /**
    * Takes nobody new, lets open requests finish until `deadlineMs`, ends the
-   * rest, and resolves when every sandbox is stopped.
+   * rest, and resolves on the last stop or the deadline, whichever is first.
    */
   drain(deadlineMs: number): Promise<void>;
   numbers(): { used: number; total: number; queued: number; open: number };
@@ -149,6 +149,8 @@ export function createPool<P extends Person, Secret, L extends Link>(
   let mayStartAt = 0;
   let cancelLook: (() => void) | undefined;
   let draining = false;
+  let deadlineReached = false;
+  let cancelDrain: (() => void) | undefined;
   const closing = new AbortController();
   const emptied: (() => void)[] = [];
 
@@ -164,7 +166,10 @@ export function createPool<P extends Person, Secret, L extends Link>(
     while (queue.length > 0 && waiting.length > 0)
       queue.shift()!.give(waiting.shift()!);
     if (draining) {
-      if (taken() === 0) for (const done of emptied.splice(0)) done();
+      if (taken() === 0 || deadlineReached) {
+        cancelDrain?.();
+        for (const done of emptied.splice(0)) done();
+      }
       return;
     }
     // Places that are free or about to be, less the sandboxes already coming.
@@ -530,11 +535,17 @@ export function createPool<P extends Person, Secret, L extends Link>(
         for (const place of [...people.values()])
           if (!place.slot) end(place, new PoolBusy("Leaving"));
           else if (isIdle(place)) end(place, new SandboxLost("Drained"));
-        clock.after(Math.min(deadlineMs, POOL_LIMITS.drainMs), () => {
-          for (const place of [...people.values()])
-            end(place, new PoolBusy("Leaving"));
-          balance();
-        });
+        cancelLook?.();
+        cancelDrain = clock.after(
+          Math.min(deadlineMs, POOL_LIMITS.drainMs),
+          () => {
+            for (const place of [...people.values()])
+              end(place, new PoolBusy("Leaving"));
+            // A lost acknowledgement from the launcher cannot prolong drain.
+            deadlineReached = true;
+            balance();
+          },
+        );
       }
       balance();
       await empty;

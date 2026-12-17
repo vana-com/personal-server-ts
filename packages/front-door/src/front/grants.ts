@@ -75,7 +75,8 @@ export async function checkGrants(options: {
 /** Said outright: a missing field is a faulty answer, not a revocation. */
 function hasEnded(grant: GatewayGrantResponse): boolean {
   return (
-    typeof grant.revokedAt === "string" ||
+    (typeof grant.revokedAt === "string" &&
+      Number.isFinite(Date.parse(grant.revokedAt))) ||
     (grant.revokedAt === null &&
       gatewayGrantLiveness(grant, Date.now()).status === "expired")
   );

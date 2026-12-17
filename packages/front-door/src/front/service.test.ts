@@ -46,6 +46,7 @@ beforeEach(async () => {
   gateway = createFakeGateway();
   id = await gateway.enrol(keys, owner);
   host = createFakeHost({
+    capacity: 1,
     person: personThat((call) => {
       calls.push(call);
       return answer(call);
@@ -245,7 +246,7 @@ it("reports numerical counts and stops serving if the keeper loses clock integri
   expect(host.reported).toContainEqual(
     expect.objectContaining({
       requests: 1,
-      places_total_now: 10,
+      places_total_now: 1,
       clock_drift_ms_now: 0,
     }),
   );
@@ -254,4 +255,143 @@ it("reports numerical counts and stops serving if the keeper loses clock integri
   await clock.advance(10_000);
   expect((await request("/healthz")).status).toBe(503);
   await service.drained;
+});
+
+it("ends the retry at 55 seconds from the original arrival", async () => {
+  const client = await signIn(local, gateway, owner);
+  const first = deferred<PersonCall>();
+  const second = deferred<PersonCall>();
+  answer = (call) => (calls.length === 1 ? first : second).resolve(call);
+  const reading = client.call();
+  const one = await first.promise;
+  await clock.advance(15_000);
+  await host.kill(one.slotId);
+  const two = await second.promise;
+  expect(two.deadlineMs).toBe(40_000);
+  await clock.advance(39_999);
+  expect(two.cancelled.aborted).toBe(false);
+  await clock.advance(1);
+  expect((await reading).status).toBe(503);
+  expect(two.cancelled.aborted).toBe(true);
+});
+
+it("does not retry a stream that already delivered an answer byte", async () => {
+  const client = await signIn(local, gateway, owner);
+  answer = ({ response }) => {
+    response.writeHead(200);
+    response.write("x");
+  };
+  const reader = (await client.call()).body!.getReader();
+  expect((await reader.read()).value?.[0]).toBe(120);
+  await host.kill(calls[0]!.slotId);
+  await expect(reader.read()).rejects.toThrow();
+  expect(calls).toHaveLength(1);
+});
+
+it("returns a clear tool error and holds after a second death", async () => {
+  const client = await signIn(local, gateway, owner);
+  answer = (call) => host.kill(call.slotId);
+  for (let i = 0; i < 2; i++) {
+    const result = await client.call();
+    expect(result.status).toBe(200);
+    expect(await result.json()).toMatchObject({
+      result: {
+        isError: true,
+        content: [{ text: expect.stringContaining("60 seconds") }],
+      },
+    });
+  }
+  expect(calls).toHaveLength(2);
+});
+
+it("answers busy as a tool result after the 20 second queue", async () => {
+  const other = privateKeyToAccount(`0x${"33".repeat(32)}`);
+  await gateway.enrol(keys, other);
+  const a = await signIn(local, gateway, owner);
+  const b = await signIn(local, gateway, other);
+  await (await a.call()).text();
+  const queued = b.call();
+  await clock.advance(20_000);
+  const response = await queued;
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({
+    result: {
+      isError: true,
+      content: [{ text: "Busy, try again in 15 seconds." }],
+    },
+  });
+  expect(calls).toHaveLength(1);
+});
+
+it("takes the launcher's drain deadline as time left and stops admitting requests", async () => {
+  const client = await signIn(local, gateway, owner);
+  const first = deferred<PersonCall>();
+  answer = (call) => first.resolve(call);
+  const reading = client.call();
+  const call = await first.promise;
+  await clock.advance(2000);
+  host.drain(3000);
+  await clock.advance(2999);
+  expect((await request("/healthz")).status).toBe(503);
+  expect((await client.call()).status).toBe(503);
+  expect(call.cancelled.aborted).toBe(false);
+  await clock.advance(1);
+  await service.drained;
+  await reading;
+  expect((await host.list()).slots).toHaveLength(0);
+});
+
+it.each([
+  ["register", 100, "POST"],
+  ["authorize", 20, "GET"],
+] as const)(
+  "limits %s by socket address even across alternate path spellings",
+  async (path, count, method) => {
+    const start = (i: number, address: string) =>
+      service.fetch(
+        new Request(
+          origin + "/mcp/oauth/" + (i % 2 ? path : path.replace("e", "%65")),
+          { method, headers: { "x-forwarded-for": "192.0.2." + i } },
+        ),
+        address,
+      );
+    for (let i = 0; i < count; i++)
+      expect((await start(i, "192.0.2.1")).status).toBe(400);
+    const limited = await start(count, "192.0.2.1");
+    expect(limited.status).toBe(429);
+    expect(Number(limited.headers.get("retry-after"))).toBeGreaterThan(0);
+    expect((await start(count, "192.0.2.2")).status).toBe(400);
+  },
+);
+
+it("stops at the drain deadline even if the launcher never acknowledges stop", async () => {
+  await clock.advance(0);
+  host.stop = () => new Promise(() => {});
+  let done = false;
+  void service.drain(200).then(() => {
+    done = true;
+  });
+  await clock.advance(200);
+  expect(done).toBe(true);
+});
+
+it("refuses the read if positions cannot be loaded", async () => {
+  await service.drain(0);
+  service = await createFrontDoor(settings, {
+    host,
+    keeper,
+    clock,
+    requestFetch: gateway.fetch,
+    report: createReport((line) => logs.push(line)),
+    positions: {
+      of() {
+        throw new Error("position-marker");
+      },
+      save() {},
+    },
+  });
+  const client = await signIn(local, gateway, owner);
+  expect((await client.call()).status).toBe(503);
+  expect(calls).toHaveLength(0);
+  expect(logs.join("")).not.toContain("position-marker");
 });
