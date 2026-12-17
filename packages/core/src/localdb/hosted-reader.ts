@@ -635,6 +635,9 @@ export async function createHostedStreamReader(
       known.logHash &&
       (!current.head || current.head.position < known.logPosition)
     ) {
+      // At this height the previously checked hash is authoritative. Do
+      // not pin a conflicting first listing after the Gateway corrects it.
+      current.listed.delete(known.logPosition);
       current.head = {
         position: known.logPosition,
         hash: known.logHash.toLowerCase(),
@@ -812,13 +815,9 @@ export async function createHostedStreamReader(
     const { connector, ns } = parseScope(id)!;
     const log = found(rows, logScope(connector, ns));
     if (!log) return known.log > 0;
-    const shown = known.listed.get(log.version);
-    if (
-      known.head?.position === log.version &&
-      known.head.hash &&
-      log.dataHash.toLowerCase() !== known.head.hash
-    )
-      return true;
+    const shown =
+      known.listed.get(log.version) ??
+      (known.head?.position === log.version ? known.head.hash : undefined);
     return (
       log.version < known.log ||
       (shown !== undefined && log.dataHash.toLowerCase() !== shown)

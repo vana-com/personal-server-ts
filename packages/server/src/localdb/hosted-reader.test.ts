@@ -1232,7 +1232,9 @@ describe("hosted reader: a gateway that went back", () => {
   });
 
   it("checks the first listing against a lazily fetched hash at the same height", async () => {
-    const { w } = await withDelete();
+    const { w, log } = await withDelete();
+    const original = log[2]!;
+    log[2] = { ...original, dataHash: "0x" + "0".repeat(64) };
     const seen: string[] = [];
     const { reader, gets } = await hosted(w, {
       loadPosition: async (source) => {
@@ -1241,13 +1243,15 @@ describe("hosted reader: a gateway that went back", () => {
           ...source,
           controlVersion: 1,
           logPosition: 3,
-          logHash: "0x" + "0".repeat(64),
+          logHash: original.dataHash,
         };
       },
     });
     expect(await refused(keysOf(reader))).toMatchObject(rolledBack);
-    expect(seen).toEqual([CONNECTOR]);
     expect(gets).toEqual([]);
+    log[2] = original;
+    expect(await keysOf(reader)).toEqual(["kept"]);
+    expect(seen).toEqual([CONNECTOR]);
   });
 
   it("holds a new process to the positions it is given", async () => {
