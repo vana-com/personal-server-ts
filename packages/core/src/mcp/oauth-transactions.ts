@@ -69,8 +69,10 @@ export interface McpOAuthTransactions {
   ): Promise<McpOAuthTokenOutput>;
   /**
    * Outcome unknown: if it happened, repeating it within the refresh grace
-   * returns the lost pair. Later, or with grace off, the repeat looks like a
-   * stolen token: it ends the chain, and the client signs in again.
+   * returns the lost pair, as long as the token has not expired and no other
+   * refresh followed. With grace over or off, the repeat of an unexpired token
+   * looks stolen: it ends the chain. An expired token is refused and changes
+   * nothing. In both cases the client signs in again.
    */
   refresh(input: RefreshMcpOAuthTokenInput): Promise<McpOAuthTokenOutput>;
   /**
