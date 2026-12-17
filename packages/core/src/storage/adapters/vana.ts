@@ -53,6 +53,9 @@ export function resolveVanaStorageEndpoint(config: ServerConfig): string {
  *   signature; only the SDK's GET is signed.
  * - `readOnly`: a host that holds no signing key (the enclave sandbox). Every
  *   read is authorized by `authorizeRead`; uploads and deletes are unavailable.
+ *   A read that cannot be signed goes out unsigned, as `readClaims` says,
+ *   unless `onSigningFailure` is `"refuse"`: then nothing is sent, and the read
+ *   fails with `StorageReadNotSignedError`.
  * The SDK's own GET, PUT and DELETE are signed with `serverAccount` unless
  * `readOnly`. A JavaScript caller that passes neither gets the
  * `"owner-signer"` behaviour (unsigned probes and bounded GETs).
@@ -63,7 +66,11 @@ export type StorageReadSigning =
       readOnly?: undefined;
     }
   | {
-      readOnly: { authorizeRead: StorageReadAuthorizer };
+      readOnly: {
+        authorizeRead: StorageReadAuthorizer;
+        /** Default `"read-unsigned"`. */
+        onSigningFailure?: "read-unsigned" | "refuse";
+      };
       serverAccountKind?: undefined;
     };
 
@@ -116,6 +123,7 @@ export function createVanaSyncStorageAdapter(
             signer: params.serverAccount,
           }).authorizeRead
         : undefined),
+    failClosed: params.readOnly?.onSigningFailure === "refuse",
     ...(params.logger ? { logger: params.logger } : {}),
   });
   const downloadBounded = boundedBlobDownload(blobPrefix, feed.fetch, claim);

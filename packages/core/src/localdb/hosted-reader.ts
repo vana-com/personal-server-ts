@@ -15,6 +15,7 @@ import {
   type SegmentRef,
 } from "@opendatalabs/personal-server-ts-stream-sync";
 import { ProtocolError } from "../errors/catalog.js";
+import { isReservedSystemConnector } from "../policy/reserved-scopes.js";
 import type { StreamCryptoPort } from "../stream-sync/crypto-port.js";
 import { keccakOf } from "../stream-sync/crypto-port.js";
 import {
@@ -227,7 +228,8 @@ export interface HostedStreamReaderOptions {
 export interface HostedGrant {
   /**
    * The connectors this read may see. Nothing of another one is fetched. "all"
-   * is each one the listing of the read shows, and each one seen before.
+   * is each one the listing of the read shows, and each one seen before,
+   * without this server's own records (`vana-system-*`).
    */
   readonly connectors: readonly string[] | "all";
   /**
@@ -920,9 +922,9 @@ export async function createHostedStreamReader(
         if (answered.has(id)) return true;
         const { connector } = parseScope(id)!;
         return !(
-          within === "all" ||
-          within.has(connector) ||
-          absent.has(connector)
+          (within === "all"
+            ? !isReservedSystemConnector(connector)
+            : within.has(connector)) || absent.has(connector)
         );
       })
     );
@@ -1939,9 +1941,10 @@ export async function createHostedStreamReader(
   ): readonly Source[] {
     const named =
       connectors === "all"
-        ? [...listing.rows.keys(), ...seen.keys()].map(
-            (id) => parseScope(id)!.connector,
-          )
+        ? [...listing.rows.keys(), ...seen.keys()]
+            .map((id) => parseScope(id)!.connector)
+            // No pattern names this server's own records, such as its access log.
+            .filter((connector) => !isReservedSystemConnector(connector))
         : connectors;
     return [...new Set(named)].flatMap((connector) => {
       const own = new Set<Source>();
@@ -1970,7 +1973,12 @@ export async function createHostedStreamReader(
   function forGrant(grant: HostedGrant): HostedGrantReader {
     const { connectors: given } = grant;
     const named = given === "all" ? undefined : new Set(given);
-    const granted = { has: (name: string) => !named || named.has(name) };
+    // "all" is every source of the owner's, and not this server's own records:
+    // only a grant that names those reads them.
+    const granted = {
+      has: (name: string) =>
+        named?.has(name) ?? !isReservedSystemConnector(name),
+    };
     // Every local read below goes through these, so rows another grant loaded
     // are not candidates.
     const streamScopes: StreamScopeResolver = {

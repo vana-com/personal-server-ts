@@ -64,6 +64,10 @@
       "types": "./dist/localdb/hosted-reads.d.ts",
       "import": "./dist/localdb/hosted-reads.js"
     },
+    "./hosted-read-access": {
+      "types": "./dist/policy/hosted-read-access.d.ts",
+      "import": "./dist/policy/hosted-read-access.js"
+    },
     "./localdb/conformance": {
       "types": "./dist-test/localdb/conformance.d.ts",
       "import": "./dist-test/localdb/conformance.js"
