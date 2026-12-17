@@ -33,6 +33,8 @@ const HANDOFF_TIMEOUT_MS = 10_000;
 
 export interface FakeHostOptions {
   capacity?: number;
+  /** A dead slot occupies its place until cleanup finishes. */
+  cleanup?(slot: Slot): Promise<void>;
   /** From `assign` to the person's answer. */
   handoffTimeoutMs?: number;
   /**
@@ -65,6 +67,7 @@ export interface FakeHost extends HostControl {
 type Assignment = Awaited<ReturnType<PersonKeeper["assignment"]>>;
 
 interface Sandbox {
+  removal?: Promise<void>;
   slot: Slot;
   /** Set once the secret was delivered. */
   sessionId?: string;
@@ -105,15 +108,19 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
   const sessions = new Map<string, Sandbox>();
   const events = new EventEmitter().setMaxListeners(0);
   let launches = 0;
+  let drainEnds: number | undefined;
   const emit = (event: HostEvent) => events.emit("event", event);
 
   async function remove(slotId: string) {
     const sandbox = sandboxes.get(slotId);
     if (!sandbox) return;
-    sandboxes.delete(slotId);
+    if (sandbox.removal) return sandbox.removal;
     sandbox.slot.state = "dead";
-    await sandbox.end("peer-closed");
-    emit({ type: "dead", slotId });
+    return (sandbox.removal = sandbox.end("peer-closed").then(async () => {
+      emit({ type: "dead", slotId });
+      if (options.cleanup) await options.cleanup({ ...sandbox.slot });
+      sandboxes.delete(slotId);
+    }));
   }
   function running(slotId: string): Sandbox {
     const sandbox = sandboxes.get(slotId);
@@ -155,11 +162,20 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
     reported: [],
     drainAcknowledgements: [],
     async drained() {
-      if (sandboxes.size) throw new Error("still running");
+      if (
+        drainEnds === undefined ||
+        performance.now() >= drainEnds ||
+        sandboxes.size
+      )
+        throw Object.assign(new Error("cannot acknowledge"), {
+          code: "bad-request",
+        });
       host.drainAcknowledgements.push(0);
     },
     async start(signal) {
       signal?.throwIfAborted();
+      if (drainEnds !== undefined)
+        throw Object.assign(new Error("draining"), { code: "draining" });
       if (sandboxes.size >= capacity)
         throw Object.assign(new Error("no free place"), { code: "full" });
       const slot: Slot = {
@@ -184,7 +200,7 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
           throw error;
         }
       }
-      if (!sandboxes.has(slot.slotId))
+      if (slot.state === "dead")
         throw Object.assign(new Error("sandbox is gone"), {
           code: "launch-failed",
         });
@@ -222,7 +238,10 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
     freeze(slotId) {
       for (const link of running(slotId).links) link.freeze();
     },
-    drain: (deadlineMs) => void emit({ type: "drain", deadlineMs }),
+    drain(deadlineMs) {
+      drainEnds = performance.now() + deadlineMs;
+      emit({ type: "drain", deadlineMs });
+    },
     async assign({ slot, secret }) {
       const sandbox = running(slot.slotId);
       if (sandbox.assigned) throw new KeeperRefused("already-assigned");
