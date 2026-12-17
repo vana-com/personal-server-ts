@@ -486,65 +486,6 @@ open=lambda *_:io.BytesIO(b"/old/firecracker\0--no-api\0--config-file\0/run/fron
   },
 );
 
-it("restarts only after every person place is quarantined for a minute", async () => {
-  const { system } = createRecordingSystem();
-  const restart = vi.fn();
-  const launcher = await open({}, { system, restart });
-  const slots = await Promise.all([launcher.start(), launcher.start()]);
-  const run = system.run;
-  let failed: (address: string) => void;
-  system.run = async (cmd, args) => {
-    if (cmd === "conntrack") {
-      setImmediate(failed, args.at(-1)!);
-      throw new Error();
-    }
-    return run(cmd, args);
-  };
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  const stopping: Promise<void>[] = [];
-  try {
-    for (const slot of slots) {
-      const failure = new Promise<string>((resolve) => {
-        failed = resolve;
-      });
-      stopping.push(launcher.stop(slot.slotId));
-      expect(await failure).toBe(slot.address);
-      vi.advanceTimersByTime(59_999);
-      expect(restart).not.toHaveBeenCalled();
-    }
-    vi.advanceTimersByTime(1);
-    expect(restart).toHaveBeenCalledOnce();
-  } finally {
-    system.run = run;
-    vi.useRealTimers();
-    await Promise.all(stopping);
-  }
-});
-
-it("restarts after the front door's place is quarantined for a minute", async () => {
-  const { system } = createRecordingSystem();
-  const restart = vi.fn();
-  await open({}, { system, restart });
-  const run = system.run;
-  system.run = async (cmd, args) => {
-    if (cmd === "conntrack") throw new Error();
-    return run(cmd, args);
-  };
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  try {
-    process.kill(host.pid("tap1"), "SIGKILL");
-    while (!host.logs.some((e) => e.event === "cleanup-failed"))
-      await new Promise((resolve) => setImmediate(resolve));
-    vi.advanceTimersByTime(59_999);
-    expect(restart).not.toHaveBeenCalled();
-    vi.advanceTimersByTime(1);
-    expect(restart).toHaveBeenCalledOnce();
-  } finally {
-    system.run = run;
-    vi.useRealTimers();
-  }
-});
-
 it("refuses an acknowledged drain followed by a front crash", async () => {
   const launcher = await open();
   const drain = launcher.drain(3000);

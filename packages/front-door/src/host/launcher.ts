@@ -5,7 +5,7 @@
 
 import { randomUUID } from "node:crypto";
 import { on, EventEmitter } from "node:events";
-import { readFile } from "node:fs/promises";
+import { readFile, rm } from "node:fs/promises";
 import { connect } from "node:net";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -75,10 +75,7 @@ export interface Launcher extends HostControl {
   open(listen: () => Promise<void>): Promise<void>;
   /** Called each time the front door is gone, to drop its connections. */
   onFrontGone(callback: () => void): void;
-  /**
-   * Tells the front door, waits until it has finished and ended by itself, or
-   * until the deadline, then closes.
-   */
+  /** Ask the front to finish, then close on exit or at the deadline. */
   drain(deadlineMs: number): Promise<void>;
   acknowledgeDrain(): void;
   /** Kills everything and leaves nothing behind. */
@@ -94,15 +91,16 @@ interface Guest {
   launched: Promise<void>;
   sandbox?: Sandbox;
   startedAt: number;
-  gone?: Promise<void>;
+  removal?: { dead: Promise<void>; clean: Promise<void> };
 }
 
 export function createLauncher(
   config: LauncherConfig,
   deps: LauncherDeps,
 ): Launcher {
-  const { system, log } = deps;
-  const places = config.capacity + FRONT_PLACE;
+  const { system, log, restart = () => process.exit(1) } = deps;
+  const { capacity, image, firecracker } = config;
+  const places = capacity + FRONT_PLACE;
   const network = createNetwork(system, places);
   const memory = createSandboxMemory(system);
   const kms =
@@ -110,14 +108,16 @@ export function createLauncher(
     (config.seed && createKmsRelay(system, config.seed, config.runDir));
   const portOpen = deps.waitForPort ?? waitForPort;
 
-  const quarantined = new Set<number>();
-  let restartTimer: NodeJS.Timeout | undefined;
+  let stuckPeople = 0;
+  const timers: Partial<Record<Role, NodeJS.Timeout>> = {};
   let activeKms = 0;
+  // Retain quarantined guests across front restarts. Only people are visible.
+  const guests = new Set<Guest>();
   const people = new Map<string, Guest>();
   // Used in turn, so an address rests as long as possible before its next use.
   const freePlaces = Array.from(
-    { length: config.capacity },
-    (_, i) => FRONT_PLACE + 1 + i,
+    { length: capacity },
+    (_, i) => FRONT_PLACE + i + 1,
   );
   const turn = createTurns(STARTS_AT_ONCE);
   const bus = new EventEmitter().setMaxListeners(0);
@@ -131,27 +131,24 @@ export function createLauncher(
   let front: Promise<void> = Promise.resolve();
 
   const emit = (event: HostEvent) => bus.emit("event", event);
-  const tell = (g: Guest) => ({
-    role: g.role,
-    slotId: g.slot.slotId,
-    place: g.place,
-  });
+  function tell({ role, slot, place }: Guest) {
+    return { role, slotId: slot.slotId, place };
+  }
 
   function newGuest(role: Role, place: number): Guest {
-    const slot: Slot = {
-      slotId: randomUUID(),
-      address: guestAddress(place),
-      state: "starting",
-    };
-    return {
+    const address = guestAddress(place);
+    const guest: Guest = {
       role,
-      slot,
+      slot: { slotId: randomUUID(), address, state: "starting" },
       place,
       launch: new AbortController(),
       launched: Promise.resolve(),
       startedAt: performance.now(),
     };
+    guests.add(guest);
+    return guest;
   }
+  const directory = (g: Guest) => join(config.runDir, String(g.place));
   const age = (g: Guest) => Math.round(performance.now() - g.startedAt);
 
   async function launch(g: Guest): Promise<void> {
@@ -170,9 +167,9 @@ export function createLauncher(
           ...(g.role === "front" ? config.front : config.person),
           role: g.role,
           place: g.place,
-          image: config.image,
-          firecracker: config.firecracker,
-          dir: join(config.runDir, String(g.place)),
+          image,
+          firecracker,
+          dir: directory(g),
           signal,
         });
         if (g.role === "user") {
@@ -194,62 +191,69 @@ export function createLauncher(
   }
 
   async function logFailure(g: Guest, error: unknown) {
-    const known = error instanceof LaunchError;
     log({
       event: "launch-failed",
       ...tell(g),
-      reason: known ? error.reason : "host",
-
+      reason: error instanceof LaunchError ? error.reason : "host",
       poolFreeMib: await memory.freeMib().catch(() => -1),
     });
   }
 
-  /** Restart after a minute in which the host could not serve anyone new. */
-  function watchQuarantine() {
-    if (quarantined.has(FRONT_PLACE) || quarantined.size === config.capacity) {
-      restartTimer ??= setTimeout(
-        deps.restart ?? (() => process.exit(1)),
-        60_000,
-      );
-    } else {
-      clearTimeout(restartTimer);
-      restartTimer = undefined;
-    }
+  function quarantine(role: Role, stuck: boolean) {
+    if (role === "user") stuckPeople += stuck ? 1 : -1;
+    if (!stuck) clearTimeout(timers[role]);
+    else if (role === "front" || stuckPeople === capacity)
+      timers[role] = setTimeout(restart, 60_000);
   }
 
   /** Every way a sandbox ends comes through here, once. */
-  function remove(g: Guest, why = new LaunchError("stopped")): Promise<void> {
-    return (g.gone ??= (async () => {
-      const ran = g.slot.state === "ready";
-      g.slot.state = "dead";
-      g.launch.abort(why);
-      // First, so that open connections are refused while the process ends.
-      await network.expel(g.place).catch(() => undefined);
-      await g.launched.catch(() => undefined);
-      await g.sandbox?.kill();
-      if (ran) log({ event: "dead", ...tell(g), ms: age(g) });
-      if (g.role === "user") emit({ type: "dead", slotId: g.slot.slotId });
-      // clear repeats expel after any in-flight admission and must succeed
-      // before either a replacement front or a person can use this address.
-      for (let delay = 100; ; delay = Math.min(delay * 2, 5000)) {
-        try {
-          await network.clear(g.place);
-          break;
-        } catch (error) {
-          if (closing.signal.aborted) throw error;
-          if (delay === 100) {
-            log({ event: "cleanup-failed", ...tell(g) });
-            quarantined.add(g.place);
-            watchQuarantine();
-          }
-          await sleep(delay);
+  function remove(g: Guest) {
+    if (!g.removal) {
+      const dead = end(g);
+      const clean = dead.then(() => cleanPlace(g));
+      void clean.catch(() => undefined); // close also observes background failures
+      g.removal = { dead, clean };
+    }
+    return g.removal;
+  }
+
+  async function end(g: Guest) {
+    const ran = g.slot.state === "ready";
+    g.slot.state = "dead";
+    g.launch.abort(new LaunchError("stopped"));
+    // First, so that open connections are refused while the process ends.
+    await network.expel(g.place).catch(() => undefined);
+    await g.launched.catch(() => undefined);
+    await g.sandbox?.kill();
+    if (ran) log({ event: "dead", ...tell(g), ms: age(g) });
+    if (g.role === "user") emit({ type: "dead", slotId: g.slot.slotId });
+  }
+
+  const pause = (ms: number, signal = closing.signal) =>
+    sleep(ms, undefined, { signal }).catch(() => undefined);
+
+  async function cleanPlace(g: Guest) {
+    // clear repeats expel after any in-flight admission and must succeed
+    // before either a replacement front or a person can use this address.
+    for (let delay = 100; ; delay = Math.min(delay * 2, 5000)) {
+      try {
+        await network.clear(g.place);
+        await rm(directory(g), { recursive: true, force: true });
+        if (delay !== 100) quarantine(g.role, false);
+        break;
+      } catch (error) {
+        if (closing.signal.aborted) throw error;
+        if (delay === 100) {
+          log({ event: "cleanup-failed", ...tell(g) });
+          quarantine(g.role, true);
         }
+        await pause(delay);
       }
-      if (quarantined.delete(g.place)) watchQuarantine();
-      if (g.role === "front") return;
-      people.delete(g.slot.slotId);
-      freePlaces.push(g.place);
-    })());
+    }
+    guests.delete(g);
+    if (g.role === "front") return;
+    people.delete(g.slot.slotId);
+    freePlaces.push(g.place);
   }
 
   async function start(signal?: AbortSignal): Promise<Slot> {
@@ -259,7 +263,7 @@ export function createLauncher(
     if (place === undefined) throw new HostError("full");
     const g = newGuest("user", place);
     people.set(g.slot.slotId, g);
-    const giveUp = () => void remove(g).catch(() => undefined);
+    const giveUp = () => void remove(g);
     signal?.addEventListener("abort", giveUp, { once: true });
     if (signal?.aborted) giveUp();
     g.launched = launch(g);
@@ -267,7 +271,7 @@ export function createLauncher(
       await g.launched;
     } catch (error) {
       await logFailure(g, g.launch.signal.reason ?? error);
-      await remove(g);
+      await remove(g).clean;
       throw new HostError("launch-failed");
     } finally {
       // From here on the caller's connection closing means nothing.
@@ -279,12 +283,10 @@ export function createLauncher(
   }
 
   /** Its people's sessions end with the front door, so they go too. */
-  async function runFront(onGone: () => void): Promise<void> {
+  async function runFront() {
     let wait = FRONT_RESTART_MS.first;
     while (!closing.signal.aborted && drainEnds === undefined) {
       const g = newGuest("front", FRONT_PLACE);
-      const stop = () => void remove(g).catch(() => undefined);
-      closing.signal.addEventListener("abort", stop, { once: true });
       g.launched = launch(g);
       let drained = false;
       try {
@@ -293,24 +295,21 @@ export function createLauncher(
       } catch (error) {
         await logFailure(g, g.launch.signal.reason ?? error);
       }
-      closing.signal.removeEventListener("abort", stop);
-      await remove(g);
-      onGone();
-      await Promise.all([...people.values()].map((p) => remove(p)));
+      bus.emit("frontGone");
+      const deaths = Array.from(people.values(), (p) => remove(p).dead);
+      people.clear();
+      await Promise.all([remove(g).clean, ...deaths]);
       if (drainEnds !== undefined) {
         if (drained && !closing.signal.aborted && remaining() > 0)
           log({ event: "drained", acknowledged: true });
         return;
       }
       if (age(g) > FRONT_SETTLED_MS) wait = FRONT_RESTART_MS.first;
-      await sleep(wait, undefined, { signal: closing.signal }).catch(
-        () => undefined,
-      );
+      await pause(wait);
       wait = Math.min(wait * 2, FRONT_RESTART_MS.most);
     }
   }
 
-  const frontGone: (() => void)[] = [];
   const remaining = () => Math.max(0, (drainEnds ?? 0) - Date.now());
 
   const launcher: Launcher = {
@@ -319,7 +318,7 @@ export function createLauncher(
         return Promise.reject(new Error("already opened or closed"));
       return (opening = (async () => {
         unlock = await lockRuntime(config.runDir);
-        await prepareRuntime(config.runDir, config.firecracker, system);
+        await prepareRuntime(config.runDir, firecracker, system);
         owned = true;
         await memory.reserveSlots(places);
         closing.signal.throwIfAborted();
@@ -327,29 +326,26 @@ export function createLauncher(
         closing.signal.throwIfAborted();
         await listen();
         closing.signal.throwIfAborted();
-        log({
-          event: "opened",
-          capacity: config.capacity,
-          poolFreeMib: await memory.freeMib(),
-        });
+        const poolFreeMib = await memory.freeMib();
+        log({ event: "opened", capacity, poolFreeMib });
         closing.signal.throwIfAborted();
-        front = runFront(() => frontGone.forEach((callback) => callback()));
+        front = runFront();
       })());
     },
-    onFrontGone: (callback) => void frontGone.push(callback),
+    onFrontGone: (callback) => void bus.on("frontGone", callback),
     start,
     async kill(slotId) {
       const guest = people.get(slotId);
       if (!guest?.sandbox) throw new HostError("not-found");
       await guest.sandbox.kill();
-      await remove(guest);
+      await remove(guest).clean;
     },
     async stop(slotId) {
       const g = people.get(slotId);
-      if (g) await remove(g);
+      if (g) await remove(g).clean;
     },
     list: async () => ({
-      capacity: config.capacity,
+      capacity,
       slots: [...people.values()].map((g) => ({ ...g.slot })),
     }),
     events(signal) {
@@ -398,28 +394,33 @@ export function createLauncher(
       acknowledged = true;
     },
     async drain(deadlineMs) {
-      if (drainEnds === undefined) {
-        drainEnds = Date.now() + deadlineMs;
-        log({ event: "drain", deadlineMs, people: people.size });
-        emit({ type: "drain", deadlineMs });
-        const late = new AbortController();
-        await Promise.race([
-          sleep(deadlineMs, undefined, { signal: late.signal }),
-          front,
-        ]);
+      if (drainEnds !== undefined) return launcher.close();
+      drainEnds = Date.now() + deadlineMs;
+      log({ event: "drain", deadlineMs, people: people.size });
+      emit({ type: "drain", deadlineMs });
+      const late = new AbortController();
+      try {
+        await Promise.race([pause(deadlineMs, late.signal), front]);
+      } finally {
         late.abort();
+        await launcher.close();
       }
-      await launcher.close();
     },
     close: () =>
       (closed ??= (async () => {
-        clearTimeout(restartTimer);
+        clearTimeout(timers.front);
+        clearTimeout(timers.user);
+        void front.catch(() => undefined); // observed after all process exits
         closing.abort(new LaunchError("stopped"));
         await opening?.catch(() => undefined);
+        const tasks = Array.from(guests, remove);
+        const cleanup = tasks.map((t) => t.clean);
+        await Promise.allSettled(cleanup);
+        // A failed kill must retain the lock even when the other guests ended.
+        await Promise.all(tasks.map((t) => t.dead));
         try {
           if (!owned) return;
-          await front;
-          await Promise.all([...people.values()].map((p) => remove(p)));
+          await Promise.all([front, ...cleanup]);
           await network.close();
           await removeRuntime(config.runDir);
           log({ event: "closed" });

@@ -2,7 +2,7 @@
 
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { createServer, type Server, type Socket } from "node:net";
 import { join } from "node:path";
 import type { LaunchFailure, Role } from "./log.js";
@@ -69,7 +69,6 @@ const hexByte = (n: number) => n.toString(16).padStart(2, "0");
 /** Resolves when the guest has its role and its address. Cleans up if not. */
 export async function launchSandbox(o: SandboxOptions): Promise<Sandbox> {
   o.signal.throwIfAborted();
-  await rm(o.dir, { recursive: true, force: true });
   await mkdir(o.dir, { recursive: true, mode: 0o700 });
   const vsockPath = join(o.dir, "v.sock");
   const configPath = join(o.dir, "config.json");
@@ -95,15 +94,14 @@ export async function launchSandbox(o: SandboxOptions): Promise<Sandbox> {
       if (child.pid === undefined) resolve(null);
     });
     child.on("close", resolve);
-  });
-  const cleaned = exited.then(async () => {
+  }).then((status) => {
     for (const socket of connections) socket.destroy();
     boot.close();
-    await rm(o.dir, { recursive: true, force: true });
+    return status;
   });
-  const kill = () => {
+  const kill = async () => {
     child.kill("SIGKILL");
-    return cleaned;
+    await exited;
   };
 
   try {
