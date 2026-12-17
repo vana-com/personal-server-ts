@@ -16,7 +16,7 @@ import { followChain, openTlsKey, signingRequest } from "./tls.js";
 export interface Listener {
   port: number;
   drain(deadlineMs: number): Promise<void>;
-  drained: Promise<void>;
+  drained: Promise<boolean>;
 }
 
 interface ListenOptions {
@@ -84,7 +84,10 @@ export async function startFrontDoor(
       errorHandler: () => approvalCors(unavailable(), settings.approvalUrl),
     },
   );
-  const drained = service.drained.then(() => flushed);
+  const drained = service.drained.then(async (clean) => {
+    await flushed;
+    return clean;
+  });
   return new Promise<Listener>((resolve, reject) => {
     const failed = () => {
       void service.drain(0);
@@ -147,8 +150,7 @@ export async function runFrontDoor(
   try {
     const listener = await startFrontDoor(settings, { ...ports, report });
     process.once("SIGTERM", () => void listener.drain(60_000));
-    await listener.drained;
-    process.exit(0);
+    process.exit((await listener.drained) ? 0 : 1);
   } catch {
     return fatal();
   }

@@ -54,7 +54,7 @@ export interface FrontPorts {
 export interface FrontDoor {
   fetch(request: Request, address?: string): Promise<Response>;
   drain(deadlineMs: number): Promise<void>;
-  drained: Promise<void>;
+  drained: Promise<boolean>;
 }
 
 /** Match ingress CORS even for responses produced before or after Hono. */
@@ -162,8 +162,8 @@ export async function createFrontDoor(
     },
   });
   let draining = false;
-  let finish!: () => void;
-  const drained = new Promise<void>((resolve) => {
+  let finish!: (clean: boolean) => void;
+  const drained = new Promise<boolean>((resolve) => {
     finish = resolve;
   });
   const agents = createAgentRoutes({
@@ -302,7 +302,7 @@ export async function createFrontDoor(
   let admitted = 0;
   let handlersDone: (() => void) | undefined;
   async function drain(deadlineMs: number, fromLauncher = false) {
-    if (draining) return drained;
+    if (draining) return void (await drained);
     draining = true;
     cancelSample();
     const ms = Math.max(0, Math.min(POOL_LIMITS.drainMs, deadlineMs));
@@ -321,23 +321,14 @@ export async function createFrontDoor(
         handlersDone = resolve;
       });
     handlersDone = undefined;
-    await pool.drain(Math.max(0, until - clock.now()));
+    const clean = await pool.drain(
+      Math.max(0, until - clock.now()),
+      fromLauncher ? () => ports.host.drained() : undefined,
+    );
     cancel?.();
     closing.abort();
-    // The launcher accepts this only during its own drain window. A lost
-    // acknowledgement cannot keep the front door alive past the deadline.
-    const remaining = until - clock.now();
-    if (fromLauncher && remaining > 0) {
-      try {
-        await bounded(clock, ports.host.drained(), {
-          ms: Math.min(remaining, 1000),
-        });
-      } catch {
-        report("host-unreachable");
-      }
-    }
-    report("drained");
-    finish();
+    report(clean ? "drained" : "host-unreachable");
+    finish(clean);
   }
   // The keeper checks signed time. The untrusted host only receives numbers
   // and a stalled metrics sink must never stall the next keeper check.

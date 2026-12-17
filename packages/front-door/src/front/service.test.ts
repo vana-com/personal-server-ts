@@ -1037,7 +1037,7 @@ it("ends signing when the sandbox finishes even if the caller has not read its a
   expect(await response.json()).toEqual({ done: true });
 });
 
-it("waits for an outstanding launch and stops it before acknowledging drain", async () => {
+it("cancels an outstanding launch and stops its listed slot before acknowledging drain", async () => {
   await service.drain(0);
   const launched = deferred<void>();
   const release = deferred<void>();
@@ -1062,7 +1062,7 @@ it("waits for an outstanding launch and stops it before acknowledging drain", as
   release.resolve();
   await clock.advance(10);
   await service.drained;
-  expect(early).toEqual([]);
+  expect(early).toEqual([0]);
   expect(host.drainAcknowledgements).toEqual([0]);
 });
 
@@ -1141,7 +1141,7 @@ it.each(["revoked", "outage"])(
 );
 
 it.each([true, false])(
-  "never acknowledges an unresolved timed-out launch (late reply %s)",
+  "acknowledges a timed-out launch only after its listed slot is gone (late reply %s)",
   async (reply) => {
     await service.drain(0);
     const started = deferred<void>(),
@@ -1167,11 +1167,13 @@ it.each([true, false])(
     void service.drained.then(() => (done = true));
     await clock.advance(500);
     const early = done;
+    const remaining = (await host.list()).slots;
     if (reply) release.resolve();
     await clock.advance(4500);
-    expect(early).toBe(false);
+    expect(early).toBe(true);
+    expect(remaining).toEqual([]);
     expect(done).toBe(true);
-    expect(host.drainAcknowledgements).toEqual(reply ? [0] : []);
+    expect(host.drainAcknowledgements).toEqual([0]);
     release.resolve();
     await clock.advance(1);
     expect((await host.list()).slots).toHaveLength(0);
@@ -1260,3 +1262,65 @@ it.each(["same version", "older version"])(
     await reading.body!.cancel();
   },
 );
+
+it("reconciles a broken launch reply during drain before acknowledging", async () => {
+  await service.drain(0);
+  const start = host.start,
+    launched = deferred<void>(),
+    fail = deferred<void>();
+  host.start = async () => {
+    await start();
+    launched.resolve();
+    await fail.promise;
+    throw Error("lost");
+  };
+  service = await createFrontDoor(settings, {
+    host,
+    keeper,
+    clock,
+    requestFetch: gateway.fetch,
+    report: createReport((line) => logs.push(line)),
+  });
+  await launched.promise;
+  host.drain(3000);
+  await clock.advance(1);
+  fail.resolve();
+  await clock.advance(2999);
+  expect(host.drainAcknowledgements).toEqual([0]);
+  expect((await host.list()).slots).toHaveLength(0);
+});
+
+it("never reports a clean drain when its deadline timer fires early with a live sandbox", async () => {
+  await clock.advance(0);
+  const after = clock.after;
+  clock.after = (ms, task) => after(Math.max(0, ms - 1), task);
+  host.stop = async () => new Promise(() => {});
+  host.drain(500);
+  await clock.advance(500);
+  expect(host.drainAcknowledgements).toEqual([]);
+  expect(await service.drained).toBe(false);
+  expect(logs.map((line) => JSON.parse(line).event)).not.toContain("drained");
+  expect(clock.pending()).toBe(0);
+});
+
+it("lists again after a refused acknowledgement and retries until accepted", async () => {
+  await clock.advance(0);
+  const list = host.list,
+    drained = host.drained;
+  const history: string[] = [];
+  host.list = async () => {
+    history.push("list");
+    return list();
+  };
+  let tries = 0;
+  host.drained = async () => {
+    history.push("ack");
+    if (!tries++) throw Error("refused");
+    await drained();
+  };
+  host.drain(2000);
+  await clock.advance(2000);
+  expect(history.slice(-4)).toEqual(["list", "ack", "list", "ack"]);
+  expect(host.drainAcknowledgements).toEqual([0]);
+  expect(clock.pending()).toBe(0);
+});

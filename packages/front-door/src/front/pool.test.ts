@@ -655,27 +655,35 @@ it("retries full with backoff after dead without a second launcher event", async
 });
 
 it("reserves a timed-out launch until its late slot is stopped outside drain", async () => {
-  const late = deferred<Slot>(),
+  const launcher = createFakeHost({ capacity: 1 });
+  const late = deferred<void>(),
     removed = deferred<void>();
   let calls = 0;
   const { clock, pool } = await setUp({
     capacity: 1,
     host: {
-      start: async () =>
-        ++calls === 1
-          ? late.promise
-          : { state: "ready", slotId: "fresh", address: "10.9.1.2" },
-      stop: async () => removed.promise,
+      ...launcher,
+      async start() {
+        calls++;
+        const slot = await launcher.start();
+        if (calls === 1) await late.promise;
+        return slot;
+      },
+      async stop(id) {
+        await removed.promise;
+        await launcher.stop(id);
+      },
     },
   });
   await clock.advance(12000);
   expect(calls).toBe(1);
-  late.resolve({ state: "ready", slotId: "late", address: "10.9.1.2" });
+  late.resolve();
   await settle();
   expect(calls).toBe(1);
   removed.resolve();
-  await settle();
-  expect((await pool.acquire(person("next"), never)).slotId).toBe("fresh");
+  await clock.advance(100);
+  expect(calls).toBe(2);
+  (await pool.acquire(person("next"), never)).release();
 });
 
 it("stops an abandoned handoff in time for drain acknowledgement", async () => {
@@ -694,4 +702,37 @@ it("stops an abandoned handoff in time for drain acknowledgement", async () => {
   await clock.advance(999);
   await done;
   expect(remaining).toHaveLength(0);
+});
+
+it("closes a lost start and reclaims its place after stopping and relisting the orphan", async () => {
+  const launcher = createFakeHost({ capacity: 1 });
+  let signal: AbortSignal | undefined;
+  let starts = 0;
+  const history: string[] = [];
+  const { pool, clock } = await setUp({
+    capacity: 1,
+    spare: 1,
+    host: {
+      ...launcher,
+      async start(cancel?: AbortSignal) {
+        history.push("start");
+        const slot = await launcher.start();
+        if (++starts > 1) return slot;
+        signal = cancel;
+        return new Promise<Slot>(() => {});
+      },
+      async list() {
+        history.push("list");
+        return launcher.list();
+      },
+      async stop(id) {
+        history.push("stop");
+        await launcher.stop(id);
+      },
+    },
+  });
+  await clock.advance(12000);
+  expect(signal?.aborted).toBe(true);
+  expect(history).toEqual(["list", "start", "list", "stop", "list", "start"]);
+  (await pool.acquire(person("next"), never)).release();
 });
