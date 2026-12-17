@@ -208,3 +208,18 @@ it("asks the agent for nothing but the owner's own read", async () => {
   ).rejects.toThrow();
   expect(lookups).toBe(0);
 });
+
+it("keeps its refusal messages", async () => {
+  const message = async (body: unknown) =>
+    (await (await call(body)).json()).error;
+  for (const body of [[], null, "text"])
+    expect(await message(body)).toBe("Switch status reads unavailable");
+  expect(await message({})).toBe("Read refused");
+  lookups = 0;
+  onLookup = (count) => {
+    if (count === 2) lookup = { kind: "stale" };
+  };
+  expect(await message({ owner: owner.address, chainId })).toBe(
+    "Placement changed",
+  );
+});
