@@ -95,6 +95,36 @@ export function createStorageStreamSyncBlobs(
   storage: StorageAdapter,
   policy: Partial<StorageAccessPolicy> = {},
 ): StreamSyncBlobs & Partial<BoundedStreamSyncBlobReader> {
+  const reads = storageReads(storage, policy);
+  const { governor } = reads;
+  return {
+    ...reads,
+    put: (key, bytes, beforeAttempt) =>
+      governor.run({ kind: "put", beforeAttempt }, async (signal) => {
+        try {
+          await storage.upload(key, bytes, signal);
+        } catch (error) {
+          if (error instanceof StoredBlobConflictError) return;
+          throw error;
+        }
+      }),
+  };
+}
+
+export function createStorageStreamSyncReader(
+  storage: BoundedStorageAdapter,
+  policy: Partial<StorageAccessPolicy> = {},
+): BoundedStreamSyncBlobReader {
+  const reads = storageReads(storage, policy);
+  if (!reads.getBounded)
+    throw new Error("A hosted reader needs bounded storage");
+  return { ...reads, getBounded: reads.getBounded };
+}
+
+function storageReads(
+  storage: StorageAdapter,
+  policy: Partial<StorageAccessPolicy>,
+) {
   const governor = governorFor(storage, {
     ...DEFAULT_STORAGE_ACCESS_POLICY,
     ...policy,
@@ -131,19 +161,10 @@ export function createStorageStreamSyncBlobs(
   }
   return {
     governor,
-    put: (key, bytes, beforeAttempt) =>
-      governor.run({ kind: "put", beforeAttempt }, async (signal) => {
-        try {
-          await storage.upload(key, bytes, signal);
-        } catch (error) {
-          if (error instanceof StoredBlobConflictError) return;
-          throw error;
-        }
-      }),
     // A HEAD probe through the same retry and limiter as `get`. The adapter
     // answers "absent" only for a definitive not-found.
     exists: probe,
-    get: (key, signal) =>
+    get: (key: string, signal?: AbortSignal) =>
       read(key, signal, (url, signal) => storage.download(url, signal)),
     ...(storage.downloadBounded && {
       getBounded: (key: string, room: DownloadRoom, signal?: AbortSignal) =>

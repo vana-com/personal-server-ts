@@ -2874,10 +2874,579 @@ export async function listOwnerVisibleScopes(
   };
 }
 
-export async function handlePersonalServerDataRequest(
+/** What the handlers that change stored data get from the dispatch. */
+interface DataMutationContext {
+  readonly request: Request;
+  readonly deps: PersonalServerDataApiDeps;
+  readonly url: URL;
+  readonly mode: ReturnType<typeof readAccountStorageMode>;
+}
+
+type ScopeMutationContext = DataMutationContext & {
+  readonly scopeParam: string;
+};
+
+/** `PUT /:scope/imports/:operation`. */
+async function importDataVersion({
+  request,
+  deps,
+  url,
+  mode,
+  parts,
+}: DataMutationContext & { readonly parts: string[] }): Promise<Response> {
+  await deps.auth.authorizeOwner(request);
+  const modeRefusal = legacyMutationRefusal(mode);
+  if (modeRefusal) return modeRefusal;
+  // Owner-only: a builder has no durable-import route, so a signature
+  // header earns no exemption here. This runs on the normalized path, so
+  // `/imports/<op>/` and repeated slashes land here too.
+  const refusal = refuseLegacyWrite(deps.accountStorageMode);
+  if (refusal) return refusal;
+  const scopeResult = parseDataScopeContract(decodePathPart(parts[0]));
+  if (!scopeResult.ok) return contractErrorResponse(scopeResult);
+  const operation = decodePathPart(parts[2]);
+  if (!/^[a-f0-9]{64}$/.test(operation)) {
+    return errorResponse(
+      400,
+      "INVALID_IMPORT_OPERATION",
+      "operation must be 64 lowercase hexadecimal characters",
+    );
+  }
+  if (!deps.storage.commitVersion) {
+    throw new ProtocolError(
+      501,
+      "IMPORT_UNSUPPORTED",
+      "This storage backend does not support durable owner imports",
+    );
+  }
+  if (!deps.serverOwner)
+    throw new ServerNotConfiguredError({
+      reason: "serverOwner is required for durable owner imports",
+    });
+  if (!isJsonContentType(request) || url.search.length > 0) {
+    return errorResponse(
+      400,
+      "INVALID_IMPORT",
+      "Owner imports accept JSON root writes without query parameters",
+    );
+  }
+  const parsed = await parseJsonObjectBody(
+    request,
+    "Request body must be valid JSON",
+  );
+  if (!parsed.ok) return contractResponse(parsed.result);
+  if ("lineage" in parsed.body || "$binary" in parsed.body) {
+    return errorResponse(
+      400,
+      "INVALID_IMPORT",
+      "Owner imports do not accept binary or lineage writes",
+    );
+  }
+  const bodySha256 = await sha256Hex(canonicalJsonBytes(parsed.body));
+  const authority = deps.gatewayConfig
+    ? `${deps.gatewayConfig.chainId}:${deps.gatewayConfig.contracts.dataRegistry.toLowerCase()}`
+    : "local";
+  const result = await ingestDataContract({
+    storage: deps.storage,
+    scopeParam: scopeResult.scope,
+    body: parsed.body,
+    collectedAt: (deps.now ?? (() => new Date()))().toISOString(),
+    status: deps.syncManager ? "syncing" : "stored",
+    afterTombstoneVersion: await ingestTombstoneMarker(deps, scopeResult.scope),
+    import: {
+      operation,
+      bodySha256,
+      owner: deps.serverOwner.toLowerCase(),
+      authority,
+    },
+  });
+  if (!result.ok) return contractErrorResponse(result);
+  notifyNewData(deps.syncManager);
+  if (!result.replay)
+    notifyDataWritten(deps, {
+      scope: result.scope,
+      collectedAt: result.collectedAt,
+    });
+  return jsonResponse(result.response, {
+    status: result.replay ? 200 : 201,
+  });
+}
+
+/** `POST /:scope`. */
+async function ingestDataRequest({
+  request,
+  deps,
+  url,
+  mode,
+  scopeParam,
+}: ScopeMutationContext): Promise<Response> {
+  // Delegated writes: an auth port that supports write sessions handles
+  // both paths in authorizeWrite (builder session token -> write policy +
+  // attribution; anything else -> owner path). Ports without it keep
+  // today's owner-only gate.
+  let writeAuth: PersonalServerWriteAuthResult | undefined;
+  if (deps.auth.authorizeWrite) {
+    writeAuth =
+      (await deps.auth.authorizeWrite({ request, scope: scopeParam })) ??
+      undefined;
+  } else {
+    await deps.auth.authorizeOwner(request);
+  }
+  const modeRefusal = legacyMutationRefusal(mode);
+  if (modeRefusal) {
+    await writeAuth?.releaseProof?.();
+    return modeRefusal;
+  }
+  // `?supersede=legacy`: once this write commits, delete the scope's
+  // older legacy-form versions (see supersedeLegacyVersions). It deletes
+  // data, so only the owner may ask for it.
+  const supersede = url.searchParams.get("supersede");
+  if (supersede !== null && supersede !== "legacy") {
+    await writeAuth?.releaseProof?.();
+    return errorResponse(
+      400,
+      "INVALID_SUPERSEDE",
+      'supersede must be "legacy" or absent',
+    );
+  }
+  if (supersede !== null && writeAuth) {
+    await writeAuth.releaseProof?.();
+    return errorResponse(
+      403,
+      "FORBIDDEN",
+      "Only the owner can supersede stored versions",
+    );
+  }
+  // A write that fails before commit hands the proof back (replay guard)
+  // so the builder's retry with the same still-valid proof is accepted;
+  // after commit the proof stays consumed (a retry would be a duplicate).
+  let committed = false;
+  let ingestStamp: ReturnType<typeof reserveIngestStamp>;
+  const failWrite = async <T>(response: T): Promise<T> => {
+    await writeAuth?.releaseProof?.();
+    return response;
+  };
+  try {
+    const scopeResult = parseDataScopeContract(scopeParam);
+    if (!scopeResult.ok) return failWrite(contractErrorResponse(scopeResult));
+    const parsedPrecondition = parseLegacyPrecondition(request);
+    if (parsedPrecondition instanceof Response)
+      return failWrite(parsedPrecondition);
+    const producerHeader = parseProducerHeader(request);
+    if (producerHeader instanceof Response) return failWrite(producerHeader);
+    if (writeAuth && producerHeader.producer) {
+      return failWrite(
+        errorResponse(403, "NOT_OWNER", "Only the owner may assert a producer"),
+      );
+    }
+    ingestStamp = reserveIngestStamp(
+      deps.now ?? (() => new Date()),
+      deps.storage,
+      scopeResult.scope,
+    );
+    if (!ingestStamp) {
+      return failWrite(
+        errorResponse(
+          429,
+          "INGEST_CAPACITY",
+          "Too many writes for this scope; retry when the clock advances",
+        ),
+      );
+    }
+    const collectedAtValue = ingestStamp.collectedAt;
+    const status = deps.syncManager ? "syncing" : "stored";
+    const afterTombstoneVersion = await ingestTombstoneMarker(
+      deps,
+      scopeResult.scope,
+    );
+
+    // Builder writes land in the same access log as builder reads, so the
+    // owner sees who wrote what under which grant.
+    // Best-effort: it runs AFTER the record is committed, so a log failure
+    // must not turn a successful write into a 500 (the builder would retry
+    // and store a duplicate). The ingest log line above still names the
+    // builder; the failure itself is logged for the owner.
+    const logBuilderWrite = async (): Promise<void> => {
+      if (!writeAuth) return;
+      try {
+        await deps.accessLogWriter.write({
+          logId: deps.createLogId?.() ?? crypto.randomUUID(),
+          grantId: writeAuth.grantId,
+          builder: writeAuth.builder,
+          action: "write",
+          scope: scopeResult.scope,
+          timestamp: (deps.now ?? (() => new Date()))().toISOString(),
+          ipAddress:
+            request.headers.get("x-forwarded-for") ??
+            request.headers.get("x-real-ip") ??
+            "unknown",
+          userAgent: request.headers.get("user-agent") ?? "unknown",
+        });
+      } catch (err) {
+        deps.logger?.warn?.(
+          {
+            scope: scopeResult.scope,
+            builder: writeAuth.builder,
+            grantId: writeAuth.grantId,
+            error: err instanceof Error ? err.message : String(err),
+          },
+          "Builder write access-log entry failed; record already stored",
+        );
+      }
+    };
+
+    // Binary / unstructured data (e.g. a PDF): the body is raw bytes. DPv2
+    // data points are scope-addressed and carry no schemaId, so unstructured
+    // data needs no schema at all — we ingest it schemaless. (Structured JSON
+    // below still resolves a schema for validation/metadata.)
+    if (!isJsonContentType(request)) {
+      if (producerHeader.producer) {
+        return failWrite(
+          errorResponse(
+            400,
+            "INVALID_PRODUCER",
+            "Producer attribution requires a JSON body",
+          ),
+        );
+      }
+      if (supersede !== null) {
+        return failWrite(
+          errorResponse(
+            400,
+            "INVALID_SUPERSEDE",
+            "supersede applies to JSON writes only",
+          ),
+        );
+      }
+      const bytes = new Uint8Array(await request.arrayBuffer());
+      const metadata = parseMetadataHeader(
+        request.headers.get("x-vana-metadata"),
+      );
+      // A binary derivative names its sources inside the metadata
+      // object; the validated mirror lands at the top of the record.
+      const lineage = await prepareWriteLineage(
+        deps,
+        scopeResult.scope,
+        extractLineageField(metadata),
+      );
+      const result = await ingestBinaryDataContract({
+        storage: deps.storage,
+        scopeParam: scopeResult.scope,
+        bytes,
+        mimeType: binaryMimeType(request),
+        filename: binaryFilename(request),
+        metadata,
+        collectedAt: collectedAtValue,
+        status,
+        attribution: writeAuth?.attribution,
+        lineage,
+        afterTombstoneVersion,
+        precondition: parsedPrecondition,
+      });
+      if (!result.ok) return failWrite(contractErrorResponse(result));
+      committed = true;
+      deps.logger?.info?.(
+        {
+          scope: scopeResult.scope,
+          collectedAt: collectedAtValue,
+          path: result.writeResult.relativePath,
+          mimeType: binaryMimeType(request),
+          sizeBytes: bytes.length,
+          ...(writeAuth ? { builder: writeAuth.builder } : {}),
+        },
+        "Binary data file ingested",
+      );
+      await logBuilderWrite();
+      notifyNewData(deps.syncManager);
+      notifyDataWritten(deps, {
+        scope: scopeResult.scope,
+        collectedAt: collectedAtValue,
+        lineageSources: lineage?.sources,
+      });
+      return jsonResponse(result.response, { status: 201 });
+    }
+
+    const parsed = await parseJsonObjectBody(
+      request,
+      "Request body must be valid JSON",
+    );
+    if (!parsed.ok) return failWrite(contractResponse(parsed.result));
+    const provenance = await parseProducerProvenance(
+      producerHeader.encodedProvenance,
+      parsed.body,
+    );
+    if (provenance instanceof Response) return failWrite(provenance);
+    // Derivative writes: validate the caller's `lineage` before anything
+    // is stored (a failure here throws, releasing the builder's proof).
+    const lineage = await prepareWriteLineage(
+      deps,
+      scopeResult.scope,
+      extractLineageField(parsed.body),
+    );
+    // DPv2 is scope-addressed and the gateway records no schemas, so JSON
+    // ingest is schemaless too — no lookup, no schemaId/$schema stamped.
+    const result = await ingestDataContract({
+      storage: deps.storage,
+      scopeParam: scopeResult.scope,
+      body: parsed.body,
+      collectedAt: collectedAtValue,
+      status,
+      attribution: writeAuth?.attribution,
+      lineage,
+      afterTombstoneVersion,
+      precondition: parsedPrecondition,
+      producer: producerHeader.producer,
+      producerProvenance: provenance,
+    });
+    if (!result.ok) return failWrite(contractErrorResponse(result));
+    if (result.replay) throw new Error("Ordinary POST cannot replay an import");
+    committed = true;
+    deps.logger?.info?.(
+      {
+        scope: scopeResult.scope,
+        collectedAt: collectedAtValue,
+        path: result.writeResult.relativePath,
+        ...(writeAuth ? { builder: writeAuth.builder } : {}),
+      },
+      "Data file ingested",
+    );
+    await logBuilderWrite();
+    const supersedeResult =
+      supersede === "legacy"
+        ? await supersedeAfterCommit(deps, scopeResult.scope, collectedAtValue)
+        : undefined;
+    notifyNewData(deps.syncManager);
+    // The parsed body is the envelope's `data`, which is where a producer
+    // stamps `$pdpp`. Offered here rather than inside the ingest contract
+    // so the import stays strictly after the record is durable.
+    await importIngestedIntoPdpp(deps, {
+      scope: scopeResult.scope,
+      collectedAt: collectedAtValue,
+      data: parsed.body,
+    });
+    notifyDataWritten(deps, {
+      scope: scopeResult.scope,
+      collectedAt: collectedAtValue,
+      lineageSources: lineage?.sources,
+    });
+    return jsonResponse(
+      supersedeResult
+        ? {
+            ...result.response,
+            superseded: supersedeResult.superseded,
+            ...(supersedeResult.refused
+              ? { supersedeRefused: supersedeResult.refused }
+              : {}),
+          }
+        : result.response,
+      { status: 201 },
+    );
+  } catch (err) {
+    // An envelope that reached storage before indexing failed is
+    // persisted (a re-index surfaces it): keep the proof consumed so a
+    // retry cannot store it twice; the builder needs a fresh proof.
+    if (err instanceof IngestPersistedError) {
+      deps.logger?.error?.(
+        {
+          scope: scopeParam,
+          path: err.relativePath,
+          error:
+            err.cause instanceof Error ? err.cause.message : String(err.cause),
+        },
+        "Envelope write incomplete after durable commit; boot recovery may finish it",
+      );
+    } else if (!committed) {
+      await writeAuth?.releaseProof?.();
+    }
+    throw err;
+  } finally {
+    ingestStamp?.release();
+  }
+}
+
+/** `DELETE /:scope`. */
+async function deleteDataRequest({
+  request,
+  deps,
+  url,
+  mode,
+  scopeParam,
+}: ScopeMutationContext): Promise<Response> {
+  await deps.auth.authorizeOwner(request);
+  // A data set is not a connection, and mapping one to streams needs the
+  // bindings (C2). Once the account is switched the connection delete is
+  // the way to erase data, so this refuses every client, one that declares
+  // stream sync included.
+  if (mode === "unknown") return accountModeUnknownResponse();
+  if (mode === "switched") {
+    const control = /^pdpp\.[^.~]+~[0-9a-f]{16}$/.test(scopeParam);
+    if (!control) return switchedDeleteRefusalResponse();
+    const response = errorResponse(
+      409,
+      "STREAM_SYNC_CONTROL_SCOPE",
+      "Delete the connection instead of an individual data scope",
+    );
+    response.headers.set("cache-control", "no-store");
+    return response;
+  }
+  const cascade = url.searchParams.get("cascade");
+  if (cascade !== null && cascade !== "lineage") {
+    throw new InvalidCascadeError({ cascade });
+  }
+  // Parse the scope first so an invalid scope still 400s without a
+  // wasted remote call.
+  const parsed = parseDataScopeContract(scopeParam);
+  if (!parsed.ok) return contractErrorResponse(parsed);
+  if (cascade === "lineage") {
+    // Specified (docs/derivative-data-api.md, "Delete") but not
+    // implemented here. The durable per-scope delete below is what a
+    // cascade node needs; the missing part is the lineage walk itself
+    // (owner view of the gateway graph, deepest derivatives first,
+    // truncation and cross-owner handling, all-or-nothing before the
+    // first tombstone). Until that lands the only honest answer is 501.
+    throw new LineageCascadeUnavailableError({ scope: parsed.scope });
+  }
+
+  // A canonical-owned scope's latest body is its connection's rows. No
+  // store seam deletes one legacy scope's rows (streams can be shared,
+  // and the account and its generation are the unit of erasure), so a
+  // 200 here would leave the data readable. Refuse before any gateway or
+  // file change; the connection's own delete erases its rows.
+  if (deps.legacyScopeView?.ownsScope(parsed.scope)) {
+    return jsonResponse(
+      {
+        error: "CANONICAL_DELETE_UNSUPPORTED",
+        message: `Scope "${parsed.scope}" has connector records that this route cannot delete. Nothing was deleted; delete the connection to erase its records.`,
+        scope: parsed.scope,
+      },
+      { status: 409 },
+    );
+  }
+
+  // Durable order: gateway tombstone -> storage blobs -> local copy. The
+  // sync manager owns the remote ports; without one (sync disabled or
+  // no owner key material) only the local copy goes and the result says
+  // so (`durable: false`) rather than pretending.
+  //
+  // The mode decision and the delete are one `commit`: on a switched
+  // account a legacy-only delete would report "deleted" while the stream
+  // rows stay readable, so it is refused (409) and the connector delete is
+  // the way to erase. An unknown mode (or a storage with no seal) is a
+  // retryable 503. An On cannot land between the decision and the delete.
+  const seal = deps.storage.legacyWriteSeal;
+  if (!seal) return accountModeUnknownResponse();
+  let result: DeleteScopeResult;
+  try {
+    result = deps.syncManager?.deleteScope
+      ? await deps.syncManager.deleteScope(parsed.scope, seal.commit.bind(seal))
+      : await seal.commit((hold) =>
+          deleteScopeLocally(
+            {
+              storage: deps.storage,
+              serverOwner: deps.serverOwner,
+              deleteData: null,
+              logger: apiLoggerAsLogger(deps.logger),
+            },
+            parsed.scope,
+            { hold },
+          ),
+        );
+  } catch (err) {
+    if (err instanceof LegacyWriteRefusedError) {
+      return err.verdict === "switched"
+        ? switchedDeleteRefusalResponse()
+        : err.response;
+    }
+    throw err;
+  }
+
+  if (result.steps.gateway.status === "failed") {
+    // Nothing was deleted: the local copy is kept on purpose so sync
+    // cannot resurrect a half-deleted scope. Surface it as an upstream
+    // failure with the per-step result attached.
+    throw new DeleteTombstoneFailedError({
+      scope: parsed.scope,
+      result,
+    });
+  }
+
+  // Audit entry, best-effort: the deletion above is irreversible and
+  // already done, so a failed log write must not turn it into an error
+  // response that invites a misleading retry. The failure is logged.
+  try {
+    await deps.accessLogWriter.write({
+      logId: deps.createLogId?.() ?? crypto.randomUUID(),
+      grantId: "owner",
+      builder: deps.serverOwner ?? "owner",
+      action: "delete",
+      scope: parsed.scope,
+      timestamp: (deps.now ?? (() => new Date()))().toISOString(),
+      ipAddress:
+        request.headers.get("x-forwarded-for") ??
+        request.headers.get("x-real-ip") ??
+        "unknown",
+      userAgent: request.headers.get("user-agent") ?? "unknown",
+    });
+  } catch (err) {
+    deps.logger?.warn?.(
+      {
+        scope: parsed.scope,
+        error: err instanceof Error ? err.message : String(err),
+      },
+      "Delete access-log entry failed; scope already deleted",
+    );
+  }
+  deps.logger?.info?.(
+    {
+      scope: parsed.scope,
+      durable: result.durable,
+      gateway: result.steps.gateway.status,
+      storage: result.steps.storage.status,
+      local: result.steps.local.status,
+      deletedCount: result.steps.local.deletedCount,
+    },
+    "Scope deleted",
+  );
+  return jsonResponse(result, { status: 200 });
+}
+
+/**
+ * Everything on the data route that changes stored data, in one table, so a
+ * program that only reads can be built without any of it: see
+ * `handlePersonalServerDataRead`.
+ */
+const DATA_MUTATIONS = {
+  payForRead,
+  scopeUpload: handleScopeUploadRequest,
+  importVersion: importDataVersion,
+  ingest: ingestDataRequest,
+  deleteScope: deleteDataRequest,
+};
+
+/** The data route: reads, and writes, imports, uploads and deletes. */
+export function handlePersonalServerDataRequest(
   request: Request,
   deps: PersonalServerDataApiDeps,
   options: PersonalServerApiDispatchOptions = {},
+): Promise<Response> {
+  return dispatchDataRequest(request, deps, options, DATA_MUTATIONS);
+}
+
+/** The data route of a caller that only reads: any other method is a 405. */
+export function handlePersonalServerDataRead(
+  request: Request,
+  deps: PersonalServerDataApiDeps,
+  options: PersonalServerApiDispatchOptions = {},
+): Promise<Response> {
+  if (deps.paymentEnabled) throw new Error("Paid reads need the full data API");
+  return dispatchDataRequest(request, deps, options);
+}
+
+async function dispatchDataRequest(
+  request: Request,
+  deps: PersonalServerDataApiDeps,
+  options: PersonalServerApiDispatchOptions,
+  mutations?: typeof DATA_MUTATIONS,
 ): Promise<Response> {
   // Filled in as the dispatch narrows, so a 500 thrown deep in a read is
   // logged against the route that served it rather than a generic label. It
@@ -3036,95 +3605,12 @@ export async function handlePersonalServerDataRequest(
 
     const parts = pathname.split("/").filter(Boolean);
     if (parts.length >= 2 && parts[1] === "uploads") {
-      return await handleScopeUploadRequest(
-        request,
-        deps,
-        parts,
-        undefined,
-        mode,
-      );
+      if (!mutations) return notFound();
+      return await mutations.scopeUpload(request, deps, parts, undefined, mode);
     }
     if (parts.length === 3 && parts[1] === "imports") {
-      if (request.method !== "PUT") return methodNotAllowed();
-      await deps.auth.authorizeOwner(request);
-      const modeRefusal = legacyMutationRefusal(mode);
-      if (modeRefusal) return modeRefusal;
-      // Owner-only: a builder has no durable-import route, so a signature
-      // header earns no exemption here. This runs on the normalized path, so
-      // `/imports/<op>/` and repeated slashes land here too.
-      const refusal = refuseLegacyWrite(deps.accountStorageMode);
-      if (refusal) return refusal;
-      const scopeResult = parseDataScopeContract(decodePathPart(parts[0]));
-      if (!scopeResult.ok) return contractErrorResponse(scopeResult);
-      const operation = decodePathPart(parts[2]);
-      if (!/^[a-f0-9]{64}$/.test(operation)) {
-        return errorResponse(
-          400,
-          "INVALID_IMPORT_OPERATION",
-          "operation must be 64 lowercase hexadecimal characters",
-        );
-      }
-      if (!deps.storage.commitVersion) {
-        throw new ProtocolError(
-          501,
-          "IMPORT_UNSUPPORTED",
-          "This storage backend does not support durable owner imports",
-        );
-      }
-      if (!deps.serverOwner)
-        throw new ServerNotConfiguredError({
-          reason: "serverOwner is required for durable owner imports",
-        });
-      if (!isJsonContentType(request) || url.search.length > 0) {
-        return errorResponse(
-          400,
-          "INVALID_IMPORT",
-          "Owner imports accept JSON root writes without query parameters",
-        );
-      }
-      const parsed = await parseJsonObjectBody(
-        request,
-        "Request body must be valid JSON",
-      );
-      if (!parsed.ok) return contractResponse(parsed.result);
-      if ("lineage" in parsed.body || "$binary" in parsed.body) {
-        return errorResponse(
-          400,
-          "INVALID_IMPORT",
-          "Owner imports do not accept binary or lineage writes",
-        );
-      }
-      const bodySha256 = await sha256Hex(canonicalJsonBytes(parsed.body));
-      const authority = deps.gatewayConfig
-        ? `${deps.gatewayConfig.chainId}:${deps.gatewayConfig.contracts.dataRegistry.toLowerCase()}`
-        : "local";
-      const result = await ingestDataContract({
-        storage: deps.storage,
-        scopeParam: scopeResult.scope,
-        body: parsed.body,
-        collectedAt: (deps.now ?? (() => new Date()))().toISOString(),
-        status: deps.syncManager ? "syncing" : "stored",
-        afterTombstoneVersion: await ingestTombstoneMarker(
-          deps,
-          scopeResult.scope,
-        ),
-        import: {
-          operation,
-          bodySha256,
-          owner: deps.serverOwner.toLowerCase(),
-          authority,
-        },
-      });
-      if (!result.ok) return contractErrorResponse(result);
-      notifyNewData(deps.syncManager);
-      if (!result.replay)
-        notifyDataWritten(deps, {
-          scope: result.scope,
-          collectedAt: result.collectedAt,
-        });
-      return jsonResponse(result.response, {
-        status: result.replay ? 200 : 201,
-      });
+      if (request.method !== "PUT" || !mutations) return methodNotAllowed();
+      return await mutations.importVersion({ request, deps, url, mode, parts });
     }
     if (parts.length === 2 && parts[1] === "versions") {
       if (request.method !== "GET") return methodNotAllowed();
@@ -3602,7 +4088,7 @@ export async function handlePersonalServerDataRequest(
             if (charge) {
               let paid: Awaited<ReturnType<typeof payForRead>>;
               try {
-                paid = await payForRead(deps, request, charge, {
+                paid = await mutations!.payForRead(deps, request, charge, {
                   scope: scopeResult.scope,
                   servedEntry: served,
                 });
@@ -3700,7 +4186,7 @@ export async function handlePersonalServerDataRequest(
         });
       }
       if (charge) {
-        const paid = await payForRead(deps, request, charge, {
+        const paid = await mutations!.payForRead(deps, request, charge, {
           scope: scopeResult.scope,
           fileIdParam,
           atParam,
@@ -3867,444 +4353,18 @@ export async function handlePersonalServerDataRequest(
       return response;
     }
 
-    if (request.method === "POST") {
-      // Delegated writes: an auth port that supports write sessions handles
-      // both paths in authorizeWrite (builder session token -> write policy +
-      // attribution; anything else -> owner path). Ports without it keep
-      // today's owner-only gate.
-      let writeAuth: PersonalServerWriteAuthResult | undefined;
-      if (deps.auth.authorizeWrite) {
-        writeAuth =
-          (await deps.auth.authorizeWrite({ request, scope: scopeParam })) ??
-          undefined;
-      } else {
-        await deps.auth.authorizeOwner(request);
-      }
-      const modeRefusal = legacyMutationRefusal(mode);
-      if (modeRefusal) {
-        await writeAuth?.releaseProof?.();
-        return modeRefusal;
-      }
-      // `?supersede=legacy`: once this write commits, delete the scope's
-      // older legacy-form versions (see supersedeLegacyVersions). It deletes
-      // data, so only the owner may ask for it.
-      const supersede = url.searchParams.get("supersede");
-      if (supersede !== null && supersede !== "legacy") {
-        await writeAuth?.releaseProof?.();
-        return errorResponse(
-          400,
-          "INVALID_SUPERSEDE",
-          'supersede must be "legacy" or absent',
-        );
-      }
-      if (supersede !== null && writeAuth) {
-        await writeAuth.releaseProof?.();
-        return errorResponse(
-          403,
-          "FORBIDDEN",
-          "Only the owner can supersede stored versions",
-        );
-      }
-      // A write that fails before commit hands the proof back (replay guard)
-      // so the builder's retry with the same still-valid proof is accepted;
-      // after commit the proof stays consumed (a retry would be a duplicate).
-      let committed = false;
-      let ingestStamp: ReturnType<typeof reserveIngestStamp>;
-      const failWrite = async <T>(response: T): Promise<T> => {
-        await writeAuth?.releaseProof?.();
-        return response;
-      };
-      try {
-        const scopeResult = parseDataScopeContract(scopeParam);
-        if (!scopeResult.ok)
-          return failWrite(contractErrorResponse(scopeResult));
-        const parsedPrecondition = parseLegacyPrecondition(request);
-        if (parsedPrecondition instanceof Response)
-          return failWrite(parsedPrecondition);
-        const producerHeader = parseProducerHeader(request);
-        if (producerHeader instanceof Response)
-          return failWrite(producerHeader);
-        if (writeAuth && producerHeader.producer) {
-          return failWrite(
-            errorResponse(
-              403,
-              "NOT_OWNER",
-              "Only the owner may assert a producer",
-            ),
-          );
-        }
-        ingestStamp = reserveIngestStamp(
-          deps.now ?? (() => new Date()),
-          deps.storage,
-          scopeResult.scope,
-        );
-        if (!ingestStamp) {
-          return failWrite(
-            errorResponse(
-              429,
-              "INGEST_CAPACITY",
-              "Too many writes for this scope; retry when the clock advances",
-            ),
-          );
-        }
-        const collectedAtValue = ingestStamp.collectedAt;
-        const status = deps.syncManager ? "syncing" : "stored";
-        const afterTombstoneVersion = await ingestTombstoneMarker(
-          deps,
-          scopeResult.scope,
-        );
-
-        // Builder writes land in the same access log as builder reads, so the
-        // owner sees who wrote what under which grant.
-        // Best-effort: it runs AFTER the record is committed, so a log failure
-        // must not turn a successful write into a 500 (the builder would retry
-        // and store a duplicate). The ingest log line above still names the
-        // builder; the failure itself is logged for the owner.
-        const logBuilderWrite = async (): Promise<void> => {
-          if (!writeAuth) return;
-          try {
-            await deps.accessLogWriter.write({
-              logId: deps.createLogId?.() ?? crypto.randomUUID(),
-              grantId: writeAuth.grantId,
-              builder: writeAuth.builder,
-              action: "write",
-              scope: scopeResult.scope,
-              timestamp: (deps.now ?? (() => new Date()))().toISOString(),
-              ipAddress:
-                request.headers.get("x-forwarded-for") ??
-                request.headers.get("x-real-ip") ??
-                "unknown",
-              userAgent: request.headers.get("user-agent") ?? "unknown",
-            });
-          } catch (err) {
-            deps.logger?.warn?.(
-              {
-                scope: scopeResult.scope,
-                builder: writeAuth.builder,
-                grantId: writeAuth.grantId,
-                error: err instanceof Error ? err.message : String(err),
-              },
-              "Builder write access-log entry failed; record already stored",
-            );
-          }
-        };
-
-        // Binary / unstructured data (e.g. a PDF): the body is raw bytes. DPv2
-        // data points are scope-addressed and carry no schemaId, so unstructured
-        // data needs no schema at all — we ingest it schemaless. (Structured JSON
-        // below still resolves a schema for validation/metadata.)
-        if (!isJsonContentType(request)) {
-          if (producerHeader.producer) {
-            return failWrite(
-              errorResponse(
-                400,
-                "INVALID_PRODUCER",
-                "Producer attribution requires a JSON body",
-              ),
-            );
-          }
-          if (supersede !== null) {
-            return failWrite(
-              errorResponse(
-                400,
-                "INVALID_SUPERSEDE",
-                "supersede applies to JSON writes only",
-              ),
-            );
-          }
-          const bytes = new Uint8Array(await request.arrayBuffer());
-          const metadata = parseMetadataHeader(
-            request.headers.get("x-vana-metadata"),
-          );
-          // A binary derivative names its sources inside the metadata
-          // object; the validated mirror lands at the top of the record.
-          const lineage = await prepareWriteLineage(
-            deps,
-            scopeResult.scope,
-            extractLineageField(metadata),
-          );
-          const result = await ingestBinaryDataContract({
-            storage: deps.storage,
-            scopeParam: scopeResult.scope,
-            bytes,
-            mimeType: binaryMimeType(request),
-            filename: binaryFilename(request),
-            metadata,
-            collectedAt: collectedAtValue,
-            status,
-            attribution: writeAuth?.attribution,
-            lineage,
-            afterTombstoneVersion,
-            precondition: parsedPrecondition,
-          });
-          if (!result.ok) return failWrite(contractErrorResponse(result));
-          committed = true;
-          deps.logger?.info?.(
-            {
-              scope: scopeResult.scope,
-              collectedAt: collectedAtValue,
-              path: result.writeResult.relativePath,
-              mimeType: binaryMimeType(request),
-              sizeBytes: bytes.length,
-              ...(writeAuth ? { builder: writeAuth.builder } : {}),
-            },
-            "Binary data file ingested",
-          );
-          await logBuilderWrite();
-          notifyNewData(deps.syncManager);
-          notifyDataWritten(deps, {
-            scope: scopeResult.scope,
-            collectedAt: collectedAtValue,
-            lineageSources: lineage?.sources,
-          });
-          return jsonResponse(result.response, { status: 201 });
-        }
-
-        const parsed = await parseJsonObjectBody(
-          request,
-          "Request body must be valid JSON",
-        );
-        if (!parsed.ok) return failWrite(contractResponse(parsed.result));
-        const provenance = await parseProducerProvenance(
-          producerHeader.encodedProvenance,
-          parsed.body,
-        );
-        if (provenance instanceof Response) return failWrite(provenance);
-        // Derivative writes: validate the caller's `lineage` before anything
-        // is stored (a failure here throws, releasing the builder's proof).
-        const lineage = await prepareWriteLineage(
-          deps,
-          scopeResult.scope,
-          extractLineageField(parsed.body),
-        );
-        // DPv2 is scope-addressed and the gateway records no schemas, so JSON
-        // ingest is schemaless too — no lookup, no schemaId/$schema stamped.
-        const result = await ingestDataContract({
-          storage: deps.storage,
-          scopeParam: scopeResult.scope,
-          body: parsed.body,
-          collectedAt: collectedAtValue,
-          status,
-          attribution: writeAuth?.attribution,
-          lineage,
-          afterTombstoneVersion,
-          precondition: parsedPrecondition,
-          producer: producerHeader.producer,
-          producerProvenance: provenance,
-        });
-        if (!result.ok) return failWrite(contractErrorResponse(result));
-        if (result.replay)
-          throw new Error("Ordinary POST cannot replay an import");
-        committed = true;
-        deps.logger?.info?.(
-          {
-            scope: scopeResult.scope,
-            collectedAt: collectedAtValue,
-            path: result.writeResult.relativePath,
-            ...(writeAuth ? { builder: writeAuth.builder } : {}),
-          },
-          "Data file ingested",
-        );
-        await logBuilderWrite();
-        const supersedeResult =
-          supersede === "legacy"
-            ? await supersedeAfterCommit(
-                deps,
-                scopeResult.scope,
-                collectedAtValue,
-              )
-            : undefined;
-        notifyNewData(deps.syncManager);
-        // The parsed body is the envelope's `data`, which is where a producer
-        // stamps `$pdpp`. Offered here rather than inside the ingest contract
-        // so the import stays strictly after the record is durable.
-        await importIngestedIntoPdpp(deps, {
-          scope: scopeResult.scope,
-          collectedAt: collectedAtValue,
-          data: parsed.body,
-        });
-        notifyDataWritten(deps, {
-          scope: scopeResult.scope,
-          collectedAt: collectedAtValue,
-          lineageSources: lineage?.sources,
-        });
-        return jsonResponse(
-          supersedeResult
-            ? {
-                ...result.response,
-                superseded: supersedeResult.superseded,
-                ...(supersedeResult.refused
-                  ? { supersedeRefused: supersedeResult.refused }
-                  : {}),
-              }
-            : result.response,
-          { status: 201 },
-        );
-      } catch (err) {
-        // An envelope that reached storage before indexing failed is
-        // persisted (a re-index surfaces it): keep the proof consumed so a
-        // retry cannot store it twice; the builder needs a fresh proof.
-        if (err instanceof IngestPersistedError) {
-          deps.logger?.error?.(
-            {
-              scope: scopeParam,
-              path: err.relativePath,
-              error:
-                err.cause instanceof Error
-                  ? err.cause.message
-                  : String(err.cause),
-            },
-            "Envelope write incomplete after durable commit; boot recovery may finish it",
-          );
-        } else if (!committed) {
-          await writeAuth?.releaseProof?.();
-        }
-        throw err;
-      } finally {
-        ingestStamp?.release();
-      }
+    if (request.method === "POST" && mutations) {
+      return await mutations.ingest({ request, deps, url, mode, scopeParam });
     }
 
-    if (request.method === "DELETE") {
-      await deps.auth.authorizeOwner(request);
-      // A data set is not a connection, and mapping one to streams needs the
-      // bindings (C2). Once the account is switched the connection delete is
-      // the way to erase data, so this refuses every client, one that declares
-      // stream sync included.
-      if (mode === "unknown") return accountModeUnknownResponse();
-      if (mode === "switched") {
-        const control = /^pdpp\.[^.~]+~[0-9a-f]{16}$/.test(scopeParam);
-        if (!control) return switchedDeleteRefusalResponse();
-        const response = errorResponse(
-          409,
-          "STREAM_SYNC_CONTROL_SCOPE",
-          "Delete the connection instead of an individual data scope",
-        );
-        response.headers.set("cache-control", "no-store");
-        return response;
-      }
-      const cascade = url.searchParams.get("cascade");
-      if (cascade !== null && cascade !== "lineage") {
-        throw new InvalidCascadeError({ cascade });
-      }
-      // Parse the scope first so an invalid scope still 400s without a
-      // wasted remote call.
-      const parsed = parseDataScopeContract(scopeParam);
-      if (!parsed.ok) return contractErrorResponse(parsed);
-      if (cascade === "lineage") {
-        // Specified (docs/derivative-data-api.md, "Delete") but not
-        // implemented here. The durable per-scope delete below is what a
-        // cascade node needs; the missing part is the lineage walk itself
-        // (owner view of the gateway graph, deepest derivatives first,
-        // truncation and cross-owner handling, all-or-nothing before the
-        // first tombstone). Until that lands the only honest answer is 501.
-        throw new LineageCascadeUnavailableError({ scope: parsed.scope });
-      }
-
-      // A canonical-owned scope's latest body is its connection's rows. No
-      // store seam deletes one legacy scope's rows (streams can be shared,
-      // and the account and its generation are the unit of erasure), so a
-      // 200 here would leave the data readable. Refuse before any gateway or
-      // file change; the connection's own delete erases its rows.
-      if (deps.legacyScopeView?.ownsScope(parsed.scope)) {
-        return jsonResponse(
-          {
-            error: "CANONICAL_DELETE_UNSUPPORTED",
-            message: `Scope "${parsed.scope}" has connector records that this route cannot delete. Nothing was deleted; delete the connection to erase its records.`,
-            scope: parsed.scope,
-          },
-          { status: 409 },
-        );
-      }
-
-      // Durable order: gateway tombstone -> storage blobs -> local copy. The
-      // sync manager owns the remote ports; without one (sync disabled or
-      // no owner key material) only the local copy goes and the result says
-      // so (`durable: false`) rather than pretending.
-      //
-      // The mode decision and the delete are one `commit`: on a switched
-      // account a legacy-only delete would report "deleted" while the stream
-      // rows stay readable, so it is refused (409) and the connector delete is
-      // the way to erase. An unknown mode (or a storage with no seal) is a
-      // retryable 503. An On cannot land between the decision and the delete.
-      const seal = deps.storage.legacyWriteSeal;
-      if (!seal) return accountModeUnknownResponse();
-      let result: DeleteScopeResult;
-      try {
-        result = deps.syncManager?.deleteScope
-          ? await deps.syncManager.deleteScope(
-              parsed.scope,
-              seal.commit.bind(seal),
-            )
-          : await seal.commit((hold) =>
-              deleteScopeLocally(
-                {
-                  storage: deps.storage,
-                  serverOwner: deps.serverOwner,
-                  deleteData: null,
-                  logger: apiLoggerAsLogger(deps.logger),
-                },
-                parsed.scope,
-                { hold },
-              ),
-            );
-      } catch (err) {
-        if (err instanceof LegacyWriteRefusedError) {
-          return err.verdict === "switched"
-            ? switchedDeleteRefusalResponse()
-            : err.response;
-        }
-        throw err;
-      }
-
-      if (result.steps.gateway.status === "failed") {
-        // Nothing was deleted: the local copy is kept on purpose so sync
-        // cannot resurrect a half-deleted scope. Surface it as an upstream
-        // failure with the per-step result attached.
-        throw new DeleteTombstoneFailedError({
-          scope: parsed.scope,
-          result,
-        });
-      }
-
-      // Audit entry, best-effort: the deletion above is irreversible and
-      // already done, so a failed log write must not turn it into an error
-      // response that invites a misleading retry. The failure is logged.
-      try {
-        await deps.accessLogWriter.write({
-          logId: deps.createLogId?.() ?? crypto.randomUUID(),
-          grantId: "owner",
-          builder: deps.serverOwner ?? "owner",
-          action: "delete",
-          scope: parsed.scope,
-          timestamp: (deps.now ?? (() => new Date()))().toISOString(),
-          ipAddress:
-            request.headers.get("x-forwarded-for") ??
-            request.headers.get("x-real-ip") ??
-            "unknown",
-          userAgent: request.headers.get("user-agent") ?? "unknown",
-        });
-      } catch (err) {
-        deps.logger?.warn?.(
-          {
-            scope: parsed.scope,
-            error: err instanceof Error ? err.message : String(err),
-          },
-          "Delete access-log entry failed; scope already deleted",
-        );
-      }
-      deps.logger?.info?.(
-        {
-          scope: parsed.scope,
-          durable: result.durable,
-          gateway: result.steps.gateway.status,
-          storage: result.steps.storage.status,
-          local: result.steps.local.status,
-          deletedCount: result.steps.local.deletedCount,
-        },
-        "Scope deleted",
-      );
-      return jsonResponse(result, { status: 200 });
+    if (request.method === "DELETE" && mutations) {
+      return await mutations.deleteScope({
+        request,
+        deps,
+        url,
+        mode,
+        scopeParam,
+      });
     }
 
     return methodNotAllowed();
@@ -4556,6 +4616,7 @@ export {
 export * from "./pdpp-records-list.js";
 export type {
   OnDemandGrantReads,
+  OnDemandRequestReads,
   OnDemandStreamReads,
   StreamSourceNotice,
 } from "./on-demand-reads.js";

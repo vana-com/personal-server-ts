@@ -41,6 +41,7 @@ import type { FileSearchCheck } from "./file-search-check.js";
 import { signMcpGranteeRequest } from "./grantee.js";
 import {
   assertScopeNotDeleted,
+  handlePersonalServerDataRead,
   handlePersonalServerDataRequest,
   isOwnerView,
   listOwnerVisibleScopes,
@@ -638,6 +639,20 @@ interface WholeScopeRead {
 export function createMcpDataReadClient(
   given: CreateMcpDataReadClientOptions,
 ): McpDataReadClient {
+  return buildReadClient(given, handlePersonalServerDataRequest);
+}
+
+/** The sandbox has neither a payment channel nor data mutations. */
+export function createHostedDataReadClient(
+  given: CreateMcpDataReadClientOptions,
+): McpDataReadClient {
+  return buildReadClient(given, handlePersonalServerDataRead);
+}
+
+function buildReadClient(
+  given: CreateMcpDataReadClientOptions,
+  dispatch: typeof handlePersonalServerDataRead,
+): McpDataReadClient {
   const { streamSyncRead } = given.dataApiDeps;
   // One client serves one request. The host loaded the sources before it made
   // this client, as a part of the same request, so one deadline covers both.
@@ -688,7 +703,7 @@ export function createMcpDataReadClient(
       },
       signal: params.signal,
     });
-    return handlePersonalServerDataRequest(request, options.dataApiDeps, {
+    return dispatch(request, options.dataApiDeps, {
       basePath,
       inProcess: params.inProcess,
       includeIncomplete: true,
@@ -958,11 +973,10 @@ export function createMcpDataReadClient(
         headers: { Authorization: authorization },
       });
 
-      const response = await handlePersonalServerDataRequest(
-        request,
-        options.dataApiDeps,
-        { basePath, includeIncomplete: true },
-      );
+      const response = await dispatch(request, options.dataApiDeps, {
+        basePath,
+        includeIncomplete: true,
+      });
 
       const body = await parseJsonOrText(response);
 
@@ -1464,20 +1478,16 @@ export function createMcpDataReadClient(
       // before it charges, logs or serves anything. The file it selected is
       // the file whose bytes it serves, and that is the identity reported.
       let selected: { fileId?: string; collectedAt: string } | undefined;
-      const response = await handlePersonalServerDataRequest(
-        request,
-        options.dataApiDeps,
-        {
-          basePath,
-          includeIncomplete: true,
-          inProcess: {
-            onServed: () => {},
-            onRawSelected: (file) => {
-              selected = file;
-            },
+      const response = await dispatch(request, options.dataApiDeps, {
+        basePath,
+        includeIncomplete: true,
+        inProcess: {
+          onServed: () => {},
+          onRawSelected: (file) => {
+            selected = file;
           },
         },
-      );
+      });
       if (!response.ok) {
         throw new McpDataReadError(
           response.status,

@@ -12,7 +12,8 @@ import {
 } from "@opendatalabs/vana-sdk/browser";
 import { handlePersonalServerDataRequest } from "../api/index.js";
 import { createMcpDataReadClient, McpDataReadError } from "./read-client.js";
-import { MCP_TOOLS, type McpToolContext } from "./tools.js";
+import { MCP_TOOLS } from "./memory-tools.js";
+import type { McpToolContext } from "./tools.js";
 import type { McpConnectionRecord } from "./types.js";
 import { createMcpSessionAuthPort } from "./session.js";
 import { encodePaymentHeader, nextPaymentNonce } from "../payment/x402.js";

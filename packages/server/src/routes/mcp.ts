@@ -23,10 +23,7 @@ import { randomBytes } from "node:crypto";
 import { Hono } from "hono";
 import type { Context } from "hono";
 import type { Logger } from "pino";
-import {
-  assertReadsFiles,
-  type ScopeLoad,
-} from "@opendatalabs/personal-server-ts-core/sync";
+import type { ScopeLoad } from "@opendatalabs/personal-server-ts-core/sync";
 import type {
   DataPortabilityGatewayConfig,
   GatewayClient,
@@ -39,7 +36,6 @@ import {
   editMcpConnectionAccess,
   liveGrants,
   liveMcpGrants,
-  lookUpLiveMcpGrants,
   narrowGrants,
   buildMcpProtectedResourceMetadataUrl,
   buildMcpUrl,
@@ -60,7 +56,6 @@ import {
   createMcpDataWriteClient,
   McpDataWriteError,
   type McpDataWriteClient,
-  withScopeLoads,
   denyMcpScopeAccessRequest,
   getMcpConnectionView,
   handleMcpStreamableHttpRequest,
@@ -101,15 +96,8 @@ import {
   type McpActivityRecorder,
   type McpProfile,
   type McpScopeRequestApprovalUrlHook,
-  createFileSearchCheck,
-  type FileSearchCheck,
 } from "@opendatalabs/personal-server-ts-core/mcp";
 import {
-  gatewayGrantLiveness,
-  type GatewayGrantResponse,
-} from "@opendatalabs/personal-server-ts-core/grants";
-import {
-  holdReadRecords,
   type OwnedAccountStorageMode,
   type PersonalServerDataApiDeps,
   type PersonalServerApiAuthPort,
@@ -139,6 +127,12 @@ import type {
 } from "@opendatalabs/personal-server-ts-core/ports";
 import type { TokenStore } from "../token-store.js";
 import { withLegacyProjection } from "@opendatalabs/personal-server-ts-core/storage/legacy-projection";
+import {
+  buildDataApiDeps,
+  executeMcpRequest,
+  resolveOrigin,
+  type McpHostParts,
+} from "../mcp/execute.js";
 import { createNodeDataStorage } from "../storage/node-data-storage.js";
 import { unwiredLegacyWriteSeal } from "../storage/unwired-legacy-write-seal.js";
 import type { LegacyWriteSeal } from "@opendatalabs/personal-server-ts-core/storage/legacy-write-seal";
@@ -268,10 +262,6 @@ export interface McpRouteDeps {
   localApprovalPort?: number;
   /** Main (tunneled) port; a collision with `localApprovalPort` disables local MCP. */
   serverPort?: number;
-}
-
-function resolveOrigin(origin: string | (() => string)): string {
-  return typeof origin === "function" ? origin() : origin;
 }
 
 type ListenerDeps = Pick<
@@ -448,31 +438,6 @@ async function parseFormBody(request: Request): Promise<URLSearchParams> {
   return new URLSearchParams(text);
 }
 
-/**
- * A switched request must never accidentally answer from the old store.
- * Every operation fails loudly, including optional reads that callers might
- * otherwise treat as a missing entry or an empty listing.
- */
-function sealedMcpLegacyStorage(mode: "switched" | "unknown"): DataStoragePort {
-  return new Proxy({} as DataStoragePort, {
-    get() {
-      return () => {
-        throw mode === "unknown"
-          ? new ProtocolError(
-              503,
-              "ACCOUNT_MODE_UNKNOWN",
-              "The account's storage mode is not known yet. Try again shortly.",
-            )
-          : new ProtocolError(
-              503,
-              "STREAM_SYNC_LEGACY_STORAGE",
-              "Legacy storage is sealed for a switched account.",
-            );
-      };
-    },
-  });
-}
-
 function streamSyncMemoryWriteRefusal(
   message = "Memory writes are not available through stream sync.",
 ): McpDataWriteClient {
@@ -492,6 +457,8 @@ function streamSyncMemoryWriteRefusal(
  */
 export interface McpRequestAccess {
   readonly granteeAccount: ServerAccount;
+  /** Finish request callbacks before the hosted answer is checked. */
+  beforeReleaseChecks?(): Promise<void>;
   readonly auth: PersonalServerApiAuthPort;
 }
 
@@ -504,70 +471,18 @@ export interface McpExecutionDeps extends Omit<McpRouteDeps, "profile"> {
   readonly isSearch?: boolean;
 }
 
-function buildDataApiDeps(
-  deps: McpExecutionDeps,
-  loads?: readonly ScopeLoad[],
-): PersonalServerDataApiDeps {
-  // Pin the account's answer before constructing either path. A reader being
-  // wired is a runtime capability, not permission to use it.
-  const mode = deps.accountStorageMode?.read() ?? "unknown";
-  const switched = mode === "switched";
-  const dataStorage =
-    mode !== "unswitched"
-      ? sealedMcpLegacyStorage(mode)
-      : ((loads && deps.loadedStorage?.(loads)) ??
-        deps.dataStorage ??
-        (deps.indexManager && deps.hierarchyOptions
-          ? withLegacyProjection(
-              createNodeDataStorage({
-                indexManager: deps.indexManager,
-                hierarchyOptions: deps.hierarchyOptions,
-                legacyWriteSeal:
-                  deps.legacyWriteSeal ?? unwiredLegacyWriteSeal(),
-              }),
-            )
-          : undefined));
-  if (!dataStorage) {
-    throw new Error(
-      "mcpRoutes requires either `dataStorage` or `{ indexManager, hierarchyOptions }` to build the read path",
-    );
-  }
-
-  const auth: PersonalServerApiAuthPort =
-    deps.access?.auth ??
-    createServerApiAuth({
-      serverOrigin: deps.serverOrigin,
-      serverOwner: deps.serverOwner,
-      gateway: deps.gateway,
-      devToken: deps.devToken,
-      accessToken: deps.accessToken,
-      tokenStore: deps.tokenStore,
-      dataStorage: mode === "unswitched" ? dataStorage : undefined,
-      runtimeAvailability: deps.runtimeAvailability,
-    });
-
-  return {
-    storage: dataStorage,
-    streamSyncRead: switched ? deps.streamSyncRead : undefined,
-    history: switched ? deps.history : undefined,
-    accountStorageMode: {
-      owner: deps.accountStorageMode?.owner ?? deps.serverOwner ?? "",
-      read: () => mode,
-    },
-    auth,
-    accessLogWriter: deps.accessLogWriter,
-    readFulfillmentReporter: deps.readFulfillmentReporter,
-    runtimeAvailability: deps.runtimeAvailability,
-    logger: deps.logger,
-  };
-}
-
 /** Writes as the connection grantee, when the host wired MCP writes. */
 function buildWriteClient(
   deps: McpExecutionDeps,
-  granteeAccount: ReturnType<typeof loadMcpGranteeAccount>,
+  granteeAccount: ServerAccount,
   dataApiDeps: PersonalServerDataApiDeps,
+  loads?: readonly ScopeLoad[],
 ): McpDataWriteClient | undefined {
+  if (loads) {
+    return streamSyncMemoryWriteRefusal(
+      "Claude can't save memories through always-on yet.",
+    );
+  }
   if (dataApiDeps.accountStorageMode?.read() === "switched") {
     return streamSyncMemoryWriteRefusal();
   }
@@ -609,14 +524,36 @@ function buildWriteClient(
   });
 }
 
-/**
- * Shared engine for ordinary MCP connections and authenticated TEE dispatch.
- * `loads` is what an always-on server just loaded for this request: a scope
- * that could not be loaded is named, and nothing can be written. `loadsFor`
- * gives the loads of an answer made for `granted`, which may be fewer than the
- * stored grants `loads` was chosen by, or of one made `afresh`, through the
- * stream reads of that answer.
- */
+/** What this server adds to a request: its files, its checks, its writes. */
+export const MCP_SERVER_PARTS: McpHostParts = {
+  readClient: createMcpDataReadClient,
+  handle: (request, options) =>
+    handleMcpStreamableHttpRequest(request, options),
+  storage: (deps) =>
+    deps.indexManager && deps.hierarchyOptions
+      ? withLegacyProjection(
+          createNodeDataStorage({
+            indexManager: deps.indexManager,
+            hierarchyOptions: deps.hierarchyOptions,
+            legacyWriteSeal: deps.legacyWriteSeal ?? unwiredLegacyWriteSeal(),
+          }),
+        )
+      : undefined,
+  auth: (deps, dataStorage) =>
+    createServerApiAuth({
+      serverOrigin: deps.serverOrigin,
+      serverOwner: deps.serverOwner,
+      gateway: deps.gateway,
+      devToken: deps.devToken,
+      accessToken: deps.accessToken,
+      tokenStore: deps.tokenStore,
+      dataStorage,
+      runtimeAvailability: deps.runtimeAvailability,
+    }),
+  writeClient: buildWriteClient,
+};
+
+/** `executeMcpRequest` with everything this server has. */
 export function executeMcpConnectionRequest(
   request: Request,
   connection: McpConnectionRecord,
@@ -628,126 +565,14 @@ export function executeMcpConnectionRequest(
     afresh: boolean,
   ) => Promise<readonly ScopeLoad[]>,
 ): Promise<Response> {
-  const granteeAccount =
-    deps.access?.granteeAccount ??
-    loadMcpGranteeAccount({
-      address: connection.granteeAddress,
-      publicKey: connection.granteePublicKey,
-      encryptedPrivateKey: connection.encryptedGranteePrivateKey,
-    });
-  const dataApiDeps = buildDataApiDeps(deps, loads);
-  let chosen = { loads, dataApiDeps };
-  /** The last grants the Gateway showed, to see them expire without asking. */
-  const shown = new Map<string, GatewayGrantResponse>();
-  const isLive = (grant: GatewayGrantResponse) =>
-    gatewayGrantLiveness(grant, Date.now()).status === "live";
-  const readClientOver = (
-    over: Partial<PersonalServerDataApiDeps> = {},
-    fileSearch?: FileSearchCheck,
-  ) =>
-    createMcpDataReadClient({
-      fileSearch,
-      serverOrigin: resolveOrigin(deps.serverOrigin),
-      granteeAccount,
-      dataApiDeps: { ...chosen.dataApiDeps, ...over },
-    });
-  // Only a switched account reads streams; see `buildDataApiDeps`.
-  const { streamSyncRead } = dataApiDeps;
-  const loaded = streamSyncRead?.onDemand?.forRequest();
-  return handleMcpStreamableHttpRequest(request, {
-    ...(deps.profile && { profile: deps.profile }),
+  return executeMcpRequest(
+    request,
     connection,
-    readClient: readClientOver(),
-    writeClient: loads
-      ? streamSyncMemoryWriteRefusal(
-          "Claude can't save memories through always-on yet.",
-        )
-      : buildWriteClient(deps, granteeAccount, dataApiDeps),
-    activityRecorder: deps.activityRecorder,
-    verifyGrantsLive: () =>
-      loads
-        ? lookUpLiveMcpGrants(connection, {
-            async getGrant(id) {
-              const grant = await deps.gateway.getGrant(id);
-              if (grant && isLive(grant)) shown.set(id, grant);
-              else shown.delete(id);
-              return grant;
-            },
-          })
-        : liveMcpGrants(connection, deps.gateway),
-    hosted: loads && {
-      async openAnswer(granted, afresh) {
-        const reads = loaded?.forAnswer({ afresh });
-        const now = loadsFor ? await loadsFor(granted, reads, afresh) : loads;
-        if (now !== chosen.loads)
-          chosen = { loads: now, dataApiDeps: buildDataApiDeps(deps, now) };
-        const { take, ...records } = holdReadRecords(chosen.dataApiDeps);
-        const mode = deps.accountStorageMode;
-        // Set once per request; another request may learn of a switch since.
-        const readsFiles =
-          dataApiDeps.accountStorageMode?.read() === "unswitched";
-        // An answer that touched no file holds in either mode.
-        const touchedFiles =
-          readsFiles && now.some((load) => load.state !== "failed");
-        const { refreshAccountMode } = deps;
-        const fileSearch =
-          deps.isSearch && touchedFiles && refreshAccountMode
-            ? createFileSearchCheck(request.signal)
-            : undefined;
-        // Its many log entries are written as it reads, so that nothing slow
-        // is left to do after the last check. Reports wait for the release.
-        if (fileSearch)
-          records.accessLogWriter = chosen.dataApiDeps.accessLogWriter;
-        return {
-          fileSearch,
-          readClient: withScopeLoads(
-            readClientOver(
-              {
-                ...records,
-                ...(streamSyncRead &&
-                  reads && {
-                    streamSyncRead: { ...streamSyncRead, onDemand: reads },
-                  }),
-              },
-              fileSearch,
-            ),
-            now,
-            reads &&
-              ((scope) => reads.load([scope], { signal: request.signal })),
-          ),
-          ...(reads && {
-            isNewest: reads.isNewest,
-            outdated: {
-              catchUp: reads.catchUp,
-              isStillHeld: reads.isStillHeld,
-            },
-          }),
-          assertCurrent() {
-            request.signal.throwIfAborted();
-            if (mode && readsFiles) assertReadsFiles(mode);
-            if (fileSearch && ![...shown.values()].every(isLive))
-              throw new Error("A grant of this search has expired");
-          },
-          // Nothing tells this server of a switch, so an answer from old files
-          // waits for the Gateway to say the account still reads them.
-          ...(mode &&
-            touchedFiles &&
-            refreshAccountMode && {
-              async confirmCurrent() {
-                await refreshAccountMode();
-                assertReadsFiles(mode);
-              },
-            }),
-          takeRecords: take,
-        };
-      },
-    },
-    // Denied tool calls are recorded by the wrapper, not the read path.
-    reporterDeps: {
-      readFulfillmentReporter: deps.readFulfillmentReporter,
-      logger: deps.logger,
-    },
-  });
+    deps,
+    MCP_SERVER_PARTS,
+    loads,
+    loadsFor,
+  );
 }
 
 /** Activity-log tool names for owner answers to a client's scope request. */
@@ -1473,7 +1298,7 @@ export function mcpStreamableHttpRoutes(deps: McpRouteDeps): Hono {
     c: Context,
   ): PersonalServerDataApiDeps | Response {
     try {
-      return buildDataApiDeps(deps);
+      return buildDataApiDeps(deps, MCP_SERVER_PARTS);
     } catch (caught) {
       deps.logger.error({ err: caught }, "mcp route data deps failed");
       return c.json(

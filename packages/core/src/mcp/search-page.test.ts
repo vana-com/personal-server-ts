@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { buildDataBlocksAsync } from "../storage/blocks/build.js";
 import { readBuiltScopeBlocks } from "../storage/blocks/page.js";
 import { McpDataReadError, type McpDataReadClient } from "./read-client.js";
-import { MCP_TOOLS } from "./tools.js";
+import { MCP_TOOLS } from "./memory-tools.js";
 import type { McpConnectionRecord } from "./types.js";
 
 const SCOPE = "pdpp.chatgpt.messages";

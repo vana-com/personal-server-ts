@@ -218,6 +218,13 @@ describe("an executor put together without the app", () => {
     expect(await tool("read_scope", { scope: CHAT })).toContain("garden plans");
   }, 30_000);
 
+  it("keeps the full tool list when a server does not choose a profile", async () => {
+    const { rpc } = await person([[CHAT]]);
+    const tools = await rpc("tools/list", {}, { profile: undefined });
+    expect(tools).toContain('"remember"');
+    expect(tools).toContain('"forget"');
+  });
+
   it("answers the handshake and refuses a write without a load", async () => {
     const { account, rpc, tool } = await person([[CHAT]]);
     expect(await rpc("tools/list")).not.toContain("remember");
@@ -465,4 +472,26 @@ describe("an executor over old files", () => {
       "Vana can't reach your data right now",
     );
   });
+});
+
+it("drops a hosted stream answer if its grant expires while logging the read", async () => {
+  const { grants, tool } = await person([[CHAT]]);
+  const expires = BigInt(Math.floor(Date.now() / 1000) + 60);
+  grants[0] = await signedGrant(1, owner, builder, [CHAT], expires);
+  const clock = vi.spyOn(Date, "now");
+  try {
+    const write = vi.fn(async () => {
+      clock.mockReturnValue(Number(expires) * 1000 + 1);
+    });
+    const reply = await tool(
+      "read_scope",
+      { scope: CHAT },
+      { accessLogWriter: { write } },
+    );
+    expect(write).toHaveBeenCalled();
+    expect(reply).not.toContain("garden plans");
+    expect(reply).toContain("temporarily_unavailable");
+  } finally {
+    clock.mockRestore();
+  }
 });

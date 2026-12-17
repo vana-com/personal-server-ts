@@ -17,6 +17,7 @@ export {
 } from "./sdk.js";
 export {
   createVanaSyncStorageAdapter,
+  createVanaReadOnlyStorageAdapter,
   resolveVanaStorageEndpoint,
   type StorageReadSigning,
 } from "./vana.js";

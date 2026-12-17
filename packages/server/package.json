@@ -20,6 +20,10 @@
       "types": "./dist/mcp/index.d.ts",
       "import": "./dist/mcp/index.js"
     },
+    "./person": {
+      "types": "./dist/person.d.ts",
+      "import": "./dist/person.js"
+    },
     ".": {
       "types": "./dist/api.d.ts",
       "import": "./dist/api.js"
