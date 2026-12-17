@@ -29,6 +29,8 @@ if [ "${INSIDE:-}" != 1 ]; then
   for ns in fd-host fd-world; do ip -n $ns link set lo up; done
   ip -n fd-host link set up0 up
   ip -n fd-world link set host0 up
+  ip -n fd-host -6 address add 2001:db8::2/64 dev up0 nodad
+  ip -n fd-world -6 address add 2001:db8::1/64 dev host0 nodad
   ip -n fd-world route add 10.9.1.1/32 via 203.0.113.2
   ip -n fd-host route add default via 203.0.113.1
   ip netns exec fd-world python3 "$here/listen.py" 22 53 80 443 7000 &
@@ -130,6 +132,17 @@ sys.exit(1)" && echo "place 2 -> host over IPv6: refused" || { echo "IPv6 is ope
 # From outside, port 443 of the machine is the front door and nothing else is open.
 in_place $front python3 "$here/listen.py" 443 &
 sleep 1
+# Bind a real IPv6 listener for the test. Port 22 proves the route works.
+python3 - <<'IPV6'
+import socket, subprocess
+address = "2001:db8::2"
+probe = ["nsenter", "--net=/run/netns/fd-world", "nc", "-6", "-z", "-w", "2", address]
+with socket.create_server((address, 8080), family=socket.AF_INET6):
+    subprocess.run(probe + ["22"], check=True, timeout=4)
+    if subprocess.run(probe + ["8080"], timeout=4).returncode != 1:
+        raise SystemExit("expected IPv6 control refusal")
+print("world -> IPv6 control port 8080: refused")
+IPV6
 # Route directly to the listener address from the uplink.
 nsenter --net=/run/netns/fd-world python3 - <<'PYEND'
 import socket
