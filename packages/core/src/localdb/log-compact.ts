@@ -43,6 +43,7 @@ import {
 } from "@opendatalabs/personal-server-ts-stream-sync";
 import type { LocalSyncDeps } from "./deps.js";
 import { rootConnectionQueue } from "./slot.js";
+import { onLogSuperseded } from "./log-superseded.js";
 import { keccakOf } from "../stream-sync/crypto-port.js";
 import {
   fetchWireSegment,
@@ -130,6 +131,7 @@ function maintenanceOf(deps: LocalSyncDeps): Maintenance {
       closed: false,
     };
     maintenanceByQueue.set(queue, state);
+    onLogSuperseded(queue, invalidateCompaction);
   }
   return state;
 }
@@ -147,7 +149,7 @@ const OPTIONAL_FOLD_BYTES = 8 * DEFAULT_PART_TARGET_BYTES;
 
 /** Called when another head or an ended lifetime supersedes captured work. */
 export async function invalidateCompaction(
-  deps: LocalSyncDeps,
+  deps: Pick<LocalSyncDeps, "queue" | "logger">,
   id: string,
 ): Promise<void> {
   const state = maintenanceByQueue.get(rootConnectionQueue(deps.queue));

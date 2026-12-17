@@ -5,7 +5,7 @@ import {
 import { withScopeLock } from "../additions/scope-lock.js";
 import { createImportLedger, WINDOW_CLOSED_REASON } from "./import-ledger.js";
 import { importLegacySource } from "./legacy-import.js";
-import { syncBeforeBegin } from "./bootstrap.js";
+import { syncBeforeBegin } from "./sync-before-begin.js";
 import { insideQueue } from "./slot.js";
 import type { LocalSyncDeps } from "./deps.js";
 import type { ImportReceipt, ImportSource } from "./legacy-import-types.js";

@@ -1,11 +1,11 @@
-import { invalidateCompaction } from "./log-compact.js";
+import { logSuperseded } from "./log-superseded.js";
 import {
   invalidateLogHints,
   type ConnectionEvidence,
   type ValidatedOutcome,
 } from "./log-observation.js";
-import { forgetUploadedBlobs } from "./blobs.js";
-import type { LocalSyncDeps } from "./deps.js";
+import { forgetUploadedBlobs } from "./uploaded-blobs.js";
+import type { LocalReadDeps } from "./deps.js";
 import { fenceApply } from "./delete-epoch.js";
 import { submitBatch, type SqlStatement } from "./driver.js";
 import { endParticipation } from "./lifetime.js";
@@ -135,7 +135,7 @@ export function onConnectionPurged(
  * caller is told (`stale`). Same rule as `applyConnection` for a control read.
  */
 export async function adoptDelete(
-  deps: LocalSyncDeps,
+  deps: LocalReadDeps,
   connectionId: string,
   deleted: PurgedTombstone,
   evidence: ConnectionEvidence,
@@ -195,7 +195,7 @@ export async function adoptDelete(
  * rows are left alone: the purge removes staged rows, not run history.
  */
 export async function purgeConnection(
-  deps: LocalSyncDeps,
+  deps: LocalReadDeps,
   connectionId: string,
   deleted: PurgedTombstone,
   evidence?: ConnectionEvidence,
@@ -313,7 +313,7 @@ export async function purgeConnection(
       }
     }
     lifetimes.get(deps.db)?.delete(connectionId);
-    await invalidateCompaction(deps, connectionId);
+    await logSuperseded(deps, connectionId);
     // The lifetime is over: nothing uploaded for it is known to be there.
     forgetUploadedBlobs(deps.db);
     deps.logger.info(

@@ -8,11 +8,9 @@ import {
   controlScope,
   type ControlRead,
 } from "@opendatalabs/personal-server-ts-stream-sync";
-import {
-  bootstrapConnections,
-  syncBeforeBegin,
-} from "../../../core/src/localdb/bootstrap.js";
-import { applyConnection } from "../../../core/src/localdb/apply.js";
+import { syncBeforeBegin } from "../../../core/src/localdb/sync-before-begin.js";
+import { bootstrapConnections } from "../../../core/src/localdb/bootstrap.js";
+import { applyConnection } from "../../../core/src/localdb/device-apply.js";
 import { purgeConnection } from "../../../core/src/localdb/purge.js";
 import { connectionQueue } from "../../../core/src/localdb/queue.js";
 import { openLocalDb } from "../../../core/src/localdb/open.js";
@@ -26,7 +24,7 @@ import {
 } from "../../../core/src/stream-sync/ports.js";
 import { openBetterSqlite3 } from "./better-sqlite3-driver.js";
 
-vi.mock("../../../core/src/localdb/apply.js", () => ({
+vi.mock("../../../core/src/localdb/device-apply.js", () => ({
   applyConnection: vi.fn(),
 }));
 vi.mock("../../../core/src/localdb/purge.js", () => ({

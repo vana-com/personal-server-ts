@@ -19,7 +19,7 @@ import type * as StreamSync from "@opendatalabs/personal-server-ts-stream-sync";
 import { applyConnection } from "../../../core/src/localdb/index.js";
 import { createLocalListing } from "../../../core/src/localdb/listing.js";
 import { createRecordQuery } from "../../../core/src/localdb/query.js";
-import { createLocalResolver } from "../../../core/src/localdb/resolve.js";
+import { createLocalResolver } from "../../../core/src/localdb/device-resolve.js";
 import {
   CONNECTION_ID,
   CONNECTOR,
