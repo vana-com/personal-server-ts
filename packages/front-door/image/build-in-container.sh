@@ -33,6 +33,12 @@ mkdir kernel
 rpm2cpio ./kernel*.rpm | (cd kernel && cpio -idm --quiet)
 depmod -b $W/kernel "$KERNEL"
 
+# The kernel ignores a name it does not know, so a renamed driver would start.
+for name in $(sed 's/.*initcall_blacklist=\([^ ]*\).*/\1/; s/,/ /g' <<<"$CMDLINE"); do
+  grep -q " $name\$" "kernel/lib/modules/$KERNEL/System.map" ||
+    { echo "the kernel has no $name" >&2; exit 1; }
+done
+
 build_tool() {
   step "eif_build $EIF_BUILD_REV"
   git init -q eif
@@ -79,10 +85,12 @@ for pid in "${pids[@]}"; do wait "$pid"; done
 
 # program PATH...: copies it and every library it loads.
 program() {
-  local file library
+  local file libraries library
   for file in "$@"; do
     install -Dm755 "$file" "$R$file"
-    for library in $(ldd "$file" | grep -o '/[^ ]*'); do
+    # Fails for a script, whose interpreter would be missing.
+    libraries=$(ldd "$file")
+    for library in $(grep -o '/[^ ]*' <<<"$libraries"); do
       [ -e "$R$library" ] || install -Dm755 "$library" "$R$library"
     done
   done
@@ -99,8 +107,11 @@ pack() {
 step "files"
 mkdir -p $R/{app,dev,etc,proc,sys,tmp,usr/{bin,sbin,lib,lib64}}
 for dir in bin sbin lib lib64; do ln -s usr/$dir $R/$dir; done
-program /usr/bin/{bash,false,keeper,mount,node} /usr/sbin/{ip,modprobe}
+program /usr/bin/{bash,keeper,mount,node} /usr/sbin/{ip,modprobe}
 install -m755 /image/init $R/init
+# Amazon's own is a script for a program that is not in the image.
+printf '#!/usr/bin/bash\nexit 1\n' >$R/usr/bin/false
+chmod 755 $R/usr/bin/false
 cp -r "/image/$APP/." $R/app/
 modules=$(for module in virtio_pci virtio_net vmw_vsock_virtio_transport nsm; do
   modprobe --dirname $W/kernel --set-version "$KERNEL" --show-depends $module

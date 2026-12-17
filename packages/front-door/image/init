@@ -1,7 +1,7 @@
 #!/usr/bin/bash
 # The guest's first program. It prepares the kernel and becomes the keeper, so
 # when the keeper ends, the sandbox ends. Nothing here reads a disk or a
-# setting from the host: there is no block device driver in this image.
+# setting from the host, and the kernel starts no disk driver (inputs.env).
 export PATH=/usr/bin:/usr/sbin HOME=/tmp
 mount -t proc -o nosuid,nodev,noexec proc /proc
 mount -t sysfs -o nosuid,nodev,noexec sysfs /sys

@@ -1,8 +1,8 @@
 # Front-door image
 
 One image for both roles. Kernel, keeper, Node and our code are all in the
-initial file system, so PCR0 covers them. There is no disk and no driver for
-one: the content of a disk is not measured.
+initial file system, so PCR0 covers them. There is no disk, and the kernel's
+disk drivers are never started: the content of a disk is not measured.
 
 ```sh
 packages/front-door/image/build.sh out   # docker and network needed
