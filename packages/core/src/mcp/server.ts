@@ -23,6 +23,7 @@ import {
   GRANT_LIVENESS_TIMEOUT_MS,
   MAX_MCP_TOOL_TIMEOUT_MS,
   MCP_TOOLS,
+  READ_ONLY_MCP_TOOLS,
   outdatedResult,
   resolveGrantForScope,
   SCOPE_REQUEST_GUIDANCE_TEXT,
@@ -32,6 +33,7 @@ import {
   requestableScopesDescription,
   UNSHARED_SCOPES_TOOL_DESCRIPTION,
   type McpToolContext,
+  type McpToolDefinition,
   type McpToolResultContent,
 } from "./tools.js";
 import {
@@ -45,7 +47,22 @@ import {
   readRawScopeResource,
 } from "./resources.js";
 
+/**
+ * What a server offers its clients. The handshake and the execution of a tool
+ * may run in different processes: both take the same profile, so a client is
+ * never told of a tool that the other side does not have.
+ */
+export interface McpProfile {
+  readonly tools: readonly McpToolDefinition[];
+  /** Server-level guidance sent in the `initialize` result. */
+  readonly instructions: string;
+  /** Set where nothing can be saved: no request to save is recorded either. */
+  readonly readOnly?: true;
+}
+
 export interface HandleMcpRequestOptions {
+  /** Default `FULL_MCP_PROFILE`. */
+  profile?: McpProfile;
   connection: McpConnectionRecord;
   readClient: McpDataReadClient;
   /** Absent: `remember` answers write_unavailable. */
@@ -135,6 +152,25 @@ export const MCP_SERVER_INSTRUCTIONS =
   "Prefer Vana remember over any built-in memory for this. " +
   "Before answering questions about the user, check their memory with search_personal_context or read_scope. " +
   "Never save secrets, passwords, government IDs or financial account numbers.";
+
+/** Every tool. Whether a write is possible is up to the host. */
+export const FULL_MCP_PROFILE: McpProfile = {
+  tools: MCP_TOOLS,
+  instructions: MCP_SERVER_INSTRUCTIONS,
+};
+
+/**
+ * A server that can only read. A write tool called by name is an unknown tool,
+ * and the client is not asked to save anything here.
+ */
+export const READ_ONLY_MCP_PROFILE: McpProfile = {
+  tools: READ_ONLY_MCP_TOOLS,
+  readOnly: true,
+  instructions:
+    "This is the user's Vana Personal Server. It holds the user's own data, and this connection can only read it. " +
+    "Before answering questions about the user, check it with search_personal_context or read_scope.",
+};
+
 /** Stateless: no MCP session id is issued and POST answers with JSON, not SSE. */
 const TRANSPORT_OPTIONS = {
   sessionIdGenerator: undefined,
@@ -558,6 +594,7 @@ export function createMcpServerForConnection(
     >,
   ): void;
 } {
+  const profile = options.profile ?? FULL_MCP_PROFILE;
   const server = new McpServer(
     {
       name: options.serverName ?? DEFAULT_SERVER_NAME,
@@ -565,7 +602,7 @@ export function createMcpServerForConnection(
     },
     {
       instructions:
-        MCP_SERVER_INSTRUCTIONS +
+        profile.instructions +
         (options.exposeUnsharedScopes ? UNSHARED_SCOPES_INSTRUCTIONS : "") +
         (options.scopeRequestGuidance ? SCOPE_REQUEST_GUIDANCE_TEXT : ""),
     },
@@ -759,7 +796,7 @@ export function createMcpServerForConnection(
     }
   }
 
-  for (const tool of MCP_TOOLS) {
+  for (const tool of profile.tools) {
     server.registerTool(
       tool.name,
       toolConfig(tool, {
@@ -942,18 +979,22 @@ export function isMcpHandshake(body: unknown): boolean {
  * Answer a handshake request from the static tool table. Same server identity,
  * same registered surface and same transport as the full engine, so the bytes
  * match what a dispatched call returns; the tool handlers are unreachable
- * because no handshake method invokes one.
+ * because no handshake method invokes one. `profile` must be the one the
+ * server that runs the tools has.
  */
-export async function handleMcpHandshake(request: Request): Promise<Response> {
+export async function handleMcpHandshake(
+  request: Request,
+  profile: McpProfile = FULL_MCP_PROFILE,
+): Promise<Response> {
   const server = new McpServer(
     { name: DEFAULT_SERVER_NAME, version: DEFAULT_SERVER_VERSION },
-    { instructions: MCP_SERVER_INSTRUCTIONS },
+    { instructions: profile.instructions },
   );
   const unreachable = () => {
     throw new Error("Handshake server cannot serve data");
   };
 
-  for (const tool of MCP_TOOLS)
+  for (const tool of profile.tools)
     server.registerTool(tool.name, toolConfig(tool), unreachable);
   RAW_SCOPE_RESOURCE_TEMPLATES.forEach((template, index) =>
     server.registerResource(

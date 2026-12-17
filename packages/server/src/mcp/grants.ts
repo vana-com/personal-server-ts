@@ -19,9 +19,29 @@ export class McpGrantRejectedError extends Error {
   override readonly name = "McpGrantRejectedError";
 }
 
+/** One or more grants, each with an id and at least one scope. */
+export function isGrantList(value: unknown): value is McpConnectionGrant[] {
+  return (
+    Array.isArray(value) &&
+    value.length > 0 &&
+    value.every(
+      (grant) =>
+        grant &&
+        typeof grant === "object" &&
+        typeof grant.grantId === "string" &&
+        grant.grantId.length > 0 &&
+        Array.isArray(grant.scopes) &&
+        grant.scopes.length > 0 &&
+        grant.scopes.every(
+          (scope: unknown) => typeof scope === "string" && scope.length > 0,
+        ),
+    )
+  );
+}
+
 /** Rejects with `McpGrantRejectedError` only for a confirmed rejection. */
 export async function verifyTeeMcpGrants(options: {
-  connection: McpConnectionRecord;
+  connection: Pick<McpConnectionRecord, "granteeAddress" | "granteePublicKey">;
   binding: McpOwnerBinding;
   grants: McpConnectionGrant[];
   gateway: Pick<GatewayClient, "getGrant" | "getBuilder">;

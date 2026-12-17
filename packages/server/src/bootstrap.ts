@@ -384,6 +384,11 @@ function requireBounded(
 
 export interface CreateServerOptions {
   /**
+   * `false` keeps no list of recent MCP calls in memory. The list holds part
+   * of each text that was searched for. Default: kept.
+   */
+  mcpActivityRecording?: boolean;
+  /**
    * Where the account-mode module keeps its per-owner records. Default: files
    * under the storage root, outside the data database. Tests inject a store.
    */
@@ -2393,6 +2398,9 @@ async function bootstrapServer(
   };
 
   const app = createApp({
+    ...(options?.mcpActivityRecording === false && {
+      mcpActivityRecorder: false as const,
+    }),
     accountModeAuthority,
     refreshAccountMode: hostedMode?.refresh,
     legacyWriteSeal,

@@ -4,6 +4,7 @@ import { cors } from "hono/cors";
 import { isAddress, type Address } from "viem";
 import type { GatewayClient } from "@opendatalabs/vana-sdk/node";
 import {
+  asksToWrite,
   handleMcpHandshake,
   includesMcpGrants,
   isMcpHandshake,
@@ -14,6 +15,7 @@ import {
   type McpConnectionGrant,
   type McpConnectionRecord,
   type McpOAuthTransactions,
+  type McpProfile,
 } from "@opendatalabs/personal-server-ts-core/mcp";
 import { authenticateRequest } from "@opendatalabs/personal-server-ts-core/auth";
 import {
@@ -23,7 +25,7 @@ import {
 import { mcpOAuthRoutes } from "../routes/mcp.js";
 import { createBodyLimit } from "../middleware/body-limit.js";
 import type { McpDurableState, McpOwnerBinding } from "./durable-state.js";
-import { McpGrantRejectedError } from "./grants.js";
+import { isGrantList, McpGrantRejectedError } from "./grants.js";
 import { durableIngressStore, type IngressStore } from "./ingress-store.js";
 
 /** Stable, non-retryable code for a caller whose owner withdrew enclave access
@@ -90,6 +92,8 @@ export interface TeeMcpIngressHooks {
     connection: McpConnectionRecord,
     binding: McpOwnerBinding,
   ): Promise<Response>;
+  /** What `dispatch` offers: the handshake is answered here. Default: all. */
+  profile?: McpProfile;
   ownerReady?(binding: McpOwnerBinding): Promise<boolean>;
   /** Runs only after signed grants are verified, before durable approval. */
   beforeOwnerApproval?(binding: McpOwnerBinding): Promise<void>;
@@ -346,13 +350,20 @@ export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
     } catch {
       body = undefined;
     }
-    if (isMcpHandshake(body)) return handleMcpHandshake(c.req.raw.clone());
+    if (isMcpHandshake(body))
+      return handleMcpHandshake(c.req.raw.clone(), deps.profile);
     try {
       await deps.verifyGrants(connection, binding, connection.grants);
     } catch (err) {
       return grantCheckFailed(c, err, "MCP grants are no longer valid");
     }
-    const scopeRequest = parseMcpScopeAccessRequest(body);
+    const asked = parseMcpScopeAccessRequest(body);
+    // `dispatch` refuses a request to save where nothing can be saved, so the
+    // owner must not be asked for it.
+    const scopeRequest =
+      asked && deps.profile?.readOnly && asksToWrite(asked.scopes)
+        ? null
+        : asked;
     const dispatchConnection = scopeRequest
       ? await exclusive(async () => {
           const outcome = await store.requestAccess({
@@ -435,25 +446,6 @@ function grantCheckFailed(c: Context, err: unknown, rejected: string) {
 
 function isSameOwner(left: Address, right: Address): boolean {
   return left.toLowerCase() === right.toLowerCase();
-}
-
-function isGrantList(value: unknown): value is McpConnectionGrant[] {
-  return (
-    Array.isArray(value) &&
-    value.length > 0 &&
-    value.every(
-      (grant) =>
-        grant &&
-        typeof grant === "object" &&
-        typeof grant.grantId === "string" &&
-        grant.grantId.length > 0 &&
-        Array.isArray(grant.scopes) &&
-        grant.scopes.length > 0 &&
-        grant.scopes.every(
-          (scope: unknown) => typeof scope === "string" && scope.length > 0,
-        ),
-    )
-  );
 }
 
 function jsonError(status: number, body: Record<string, string>): Response {
