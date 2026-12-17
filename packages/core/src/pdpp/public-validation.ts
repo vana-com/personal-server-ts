@@ -28,6 +28,7 @@
  * in `validateSelectionRequest`, whose failures the route defers to review.
  */
 
+import { parseResourceKey } from "./resource-key.js";
 import {
   parseTime,
   compareTime,
@@ -225,21 +226,8 @@ function checkWindow(
 function checkResource(raw: unknown): string | null {
   if (typeof raw !== "string" || raw.length === 0)
     return "resources entries must be non-empty strings";
-  if (!raw.startsWith("[")) return null;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return `resource '${raw}' is not a canonical compound key`;
-  }
-  if (
-    !Array.isArray(parsed) ||
-    parsed.length === 0 ||
-    !parsed.every((part) => typeof part === "string" && part.length > 0)
-  )
-    return `resource '${raw}' must be an array of non-empty key strings`;
-  if (JSON.stringify(parsed) !== raw)
-    return `resource '${raw}' is not in RFC 8785 canonical form`;
+  const key = parseResourceKey(raw);
+  if (key.kind === "invalid") return `resource '${raw}' ${key.reason}`;
   return null;
 }
 

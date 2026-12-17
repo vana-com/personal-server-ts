@@ -76,6 +76,17 @@ export interface ChangesSinceCursorPayload extends IntegrityBinding {
   orderKey?: "code-point";
   /** Page cursors only: the session's direction. Absent: ascending. */
   order?: "asc" | "desc";
+  /**
+   * `[instance, key]` of each record this session served with a reference
+   * redacted because its target was deleted after the session horizon
+   * (spec-core §4 "Cross-stream references"). On a checkpoint, the records
+   * the next session returns even with an unchanged projection.
+   */
+  redacted?: [string, string][];
+  /** Too many such records to carry: the next session expires (410). */
+  redactedOverflow?: true;
+  /** Page cursors only: the `redacted` set of the checkpoint this session resumed. */
+  redelivered?: [string, string][];
 }
 
 export type CursorPayload = ListCursorPayload | ChangesSinceCursorPayload;

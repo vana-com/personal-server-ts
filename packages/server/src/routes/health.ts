@@ -7,11 +7,14 @@ import type { RuntimeAvailabilityPort } from "@opendatalabs/personal-server-ts-c
 import type { Logger } from "pino";
 
 import type { IdentityInfo } from "../app.js";
+import type { BuildIdentity } from "../build-identity.js";
 import type { TunnelStatusInfo } from "../tunnel/index.js";
 import type { DrkStatus } from "../drk/live-owner-keys.js";
 
 export interface HealthDeps {
   version: string;
+  /** Which build is running, read once at start-up; absent when unknown. */
+  build?: BuildIdentity;
   startedAt: Date;
   serverOrigin?: string | (() => string);
   serverOwner?: `0x${string}`;
@@ -95,6 +98,15 @@ export function healthRoute(deps: HealthDeps): Hono {
     return c.json({
       status: runtimeAvailable ? "healthy" : "unavailable",
       version: deps.version,
+      ...(deps.build
+        ? {
+            build: {
+              commit: deps.build.commit,
+              dirty: deps.build.dirty,
+              source: deps.build.source,
+            },
+          }
+        : {}),
       uptime: Math.floor(uptimeMs / 1000),
       owner: deps.serverOwner ?? null,
       apiOrigin,

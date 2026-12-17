@@ -55,6 +55,23 @@ describe("healthRoute", () => {
     });
   });
 
+  it("says which build is running when the build is known", async () => {
+    const build = {
+      commit: "0123456789abcdef0123456789abcdef01234567",
+      dirty: false,
+      source: "git" as const,
+    };
+    const res = await healthRoute({ ...deps, build }).request("/health");
+    const body = await res.json();
+    expect(body.build).toEqual(build);
+  });
+
+  it("carries no build when the build is unknown", async () => {
+    const res = await createApp().request("/health");
+    const body = await res.json();
+    expect("build" in body).toBe(false);
+  });
+
   it("exposes runtime availability when an availability port is configured", async () => {
     const runtimeAvailability: RuntimeAvailabilityPort = {
       isAvailable: vi.fn().mockResolvedValue(false),

@@ -49,6 +49,21 @@ function jsonResponse(body: string, init: ResponseInit = {}): Response {
 }
 
 describe("§10 — retrieval is fenced", () => {
+  it("requires an explicit transport in shared PDPP code", async () => {
+    const result = await retrieveDeclaration(
+      "https://declaration.invalid/manifest.json",
+      SOURCE_ID,
+      openPolicy,
+    );
+    expect(result).toEqual({
+      ok: false,
+      failure: {
+        code: "fetch_failed",
+        message: "Declaration retrieval requires a configured transport",
+      },
+    });
+  });
+
   it("keeps the retrieval deadline active while reading the declaration body", async () => {
     vi.useFakeTimers();
     let signal: AbortSignal | undefined;
@@ -198,6 +213,29 @@ describe("§10 — retrieval is fenced", () => {
 });
 
 describe("§5 — declaration acceptance", () => {
+  it("keeps per-stream views, accepting id as the view name", () => {
+    const result = parseDeclaration(
+      validDocument({
+        streams: [
+          {
+            name: "top_artists",
+            fields: ["id", "name", "source_updated_at"],
+            required_fields: ["id"],
+            consent_time_field: "source_updated_at",
+            primary_key: ["id"],
+            views: [{ id: "summary", fields: ["id", "name"] }],
+          },
+        ],
+      }),
+      SOURCE_ID,
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.snapshot.streams[0]?.views).toEqual([
+      { name: "summary", fields: ["id", "name"] },
+    ]);
+  });
+
   it("rejects a declaration claiming a different source_id", () => {
     // Otherwise a trusted host could serve authority for a source it does not own.
     const result = parseDeclaration(
@@ -265,6 +303,39 @@ describe("§5 — declaration acceptance", () => {
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.failure.code).toBe("invalid_document");
+  });
+
+  it("names a duplicate-stream preset by its id", () => {
+    const result = parseDeclaration(
+      validDocument({
+        selection_presets: [
+          {
+            id: "dupe_id",
+            name: "dupe_name",
+            streams: [{ name: "top_artists" }, { name: "top_artists" }],
+          },
+        ],
+      }),
+      SOURCE_ID,
+    );
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.failure.message).toContain("'dupe_id'");
+    expect(result.failure.message).not.toContain("dupe_name");
+  });
+
+  it("retains a preset identified only by id", () => {
+    const result = parseDeclaration(
+      validDocument({
+        selection_presets: [
+          { id: "summary", streams: [{ name: "top_artists" }] },
+        ],
+      }),
+      SOURCE_ID,
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.snapshot.selection_presets?.[0]?.id).toBe("summary");
   });
 
   it("rejects a stream declared twice", () => {

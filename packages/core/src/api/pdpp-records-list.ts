@@ -19,8 +19,9 @@ import {
   resolveReadScope,
 } from "../storage/pdpp-records/enforcement.js";
 import {
-  redactResourceRefs,
+  serveResourceRefs,
   withBlobFetchUrls,
+  type ResourceRefResolver,
 } from "../storage/pdpp-records/served-values.js";
 import type {
   ChangesSinceOptions,
@@ -35,7 +36,19 @@ import type {
   StreamDeclaration,
   StreamDeclarationRegistry,
 } from "../storage/pdpp-records/stream-declaration.js";
+import {
+  rangeFilterBinding,
+  resolveOwnerRangeFiltersForInstances,
+  type OwnerRangePredicate,
+} from "./pdpp-owner-range-filter.js";
 import { parseRecordQuery, requestedCountGrade } from "./pdpp-record-query.js";
+import {
+  expandedMember,
+  expansionBinding,
+  recordQueryChildren,
+  type ResolvedExpansion,
+  resolveExpansions,
+} from "./pdpp-records-expand.js";
 
 export interface LocalRecord {
   readonly instance: string;
@@ -85,7 +98,10 @@ function servedData(
   fields: string[] | undefined,
   blobBase: string | undefined,
 ): Record<string, unknown> {
-  const projected = redactResourceRefs(projectFields(row.data ?? {}, fields));
+  const projected = serveResourceRefs(
+    projectFields(row.data ?? {}, fields),
+    row.resolveReference,
+  );
   return blobBase === undefined
     ? projected
     : withBlobFetchUrls(projected, row.instance, blobBase);
@@ -104,6 +120,11 @@ export interface ServedRow {
   readonly confirmation?: string;
   readonly visibility?: string;
   readonly status?: string;
+  /**
+   * The `instance_id` each `resource_ref` resolves to for this reader, or
+   * undefined to serve it redacted (spec-core §4). Absent: all redacted.
+   */
+  readonly resolveReference?: ResourceRefResolver;
 }
 
 /**
@@ -208,6 +229,8 @@ export async function localRecordPage(
   withTotal = false,
   /** Client listing order (spec-core §8 "Stable sort"). */
   sort?: ListSort,
+  /** Owner range filters: a record outside them is not in the list. */
+  ownerFilter?: OwnerRangePredicate,
 ): Promise<{
   data: LocalRecord[];
   hasMore: boolean;
@@ -292,6 +315,12 @@ export async function localRecordPage(
             deleted: false,
           }),
       }),
+      // An owner range filter decides on the same raw snapshot rows, so a
+      // record outside it never consumes a page or escapes in a cursor.
+      ...(owner &&
+        ownerFilter && {
+          isVisible: (row: PdppStoredRecord) => ownerFilter(row),
+        }),
     });
     return {
       data: page.data.map(toLocal),
@@ -301,6 +330,13 @@ export async function localRecordPage(
     };
   }
 
+  // The keyset fallback pages by key and cannot filter a page without
+  // shortening it, so a filtered read needs the snapshot history.
+  if (ownerFilter)
+    throw new PdppError(
+      "STREAM_HISTORY_UNAVAILABLE",
+      "Range filters need the stream snapshot history, which is unavailable",
+    );
   const after = localListCursors(input.cursor, stream, instances);
   const records: { index: number; record: StoredRecord }[] = [];
   let more = false;
@@ -405,6 +441,13 @@ export interface RecordListPlan {
   readonly sort?: ListSort;
   /** This RS's blob endpoint, for `fetch_url`. */
   readonly blobBase?: string;
+  /** Owner `expand[]` relations; every reader serves them (spec-core §8). */
+  readonly expansions: readonly ResolvedExpansion[];
+  /**
+   * Owner range filters (spec-core §8): decides which records the list
+   * contains. Absent when the request carries none.
+   */
+  readonly ownerFilter?: OwnerRangePredicate;
 }
 
 /**
@@ -439,6 +482,12 @@ export interface PdppRecordListPorts {
    * opens every one it receives. Hosts pass one keyed by a persisted secret.
    */
   cursorSeal?: CursorSeal;
+  /**
+   * Called once the request's query, scope, instances and cursors have all
+   * been accepted and before any storage read. A host charges its read
+   * budget here; throwing refuses the read.
+   */
+  admit?(): void;
 }
 
 export interface RecordListResult {
@@ -502,6 +551,32 @@ export async function listPdppRecords(
     : requested.fields;
   const scope = resolveReadScope(context, stream, declaration, requestedFields);
   const instanceIds = owner ? ownerInstanceIds : scope.instanceIds;
+  // spec-core §8 "Expansion": only an owner token reaches this point with
+  // `expand[]` (a client token was refused by the parser, before any
+  // declaration lookup); an undeclared relation is 400 `invalid_expand`.
+  const expansions = owner
+    ? resolveExpansions(
+        typeof declaration === "function" ? declaration() : declaration,
+        requested,
+        (related) =>
+          (instanceIds[0] !== undefined
+            ? ports.declarations.forInstance(instanceIds[0], related)
+            : undefined) ?? ports.declarations.get(related),
+      )
+    : [];
+  // spec-core §8: an owner range filter is served only for what the stream's
+  // current serving metadata declares; anything else is a 400.
+  // Every owned instance in scope has to declare it (see the resolver).
+  const ownerFilter = owner
+    ? resolveOwnerRangeFiltersForInstances(
+        requested.rangeFilters,
+        ownerInstanceIds.length > 0
+          ? ownerInstanceIds.map((instance) =>
+              ports.declarations.forInstance(instance, stream),
+            )
+          : [typeof declaration === "function" ? declaration() : declaration],
+      )
+    : undefined;
   if (!owner) ports.requireRegisteredConnections?.(instanceIds);
   if (owner && instanceIds.length === 0) {
     throw new PdppError(
@@ -532,6 +607,13 @@ export async function listPdppRecords(
     requestedFields ?? null,
     requested.order,
     requested.source ?? null,
+    // Appended only when expanding, so a plain read binds as it always did.
+    ...(expansions.length > 0 ? [expansionBinding(expansions)] : []),
+    // Likewise only when filtering: a cursor serves the filters it was
+    // issued under and no other set (spec-core §8 "List records").
+    ...(requested.rangeFilters.length > 0
+      ? [["filter", rangeFilterBinding(requested.rangeFilters)]]
+      : []),
   ];
   const pageBinding = [...binding, requested.changesSince ?? null];
   const query = {
@@ -578,6 +660,8 @@ export async function listPdppRecords(
       ? { by: "field", field: scope.streamGrant.sort_field }
       : { by: "key" };
 
+  ports.admit?.();
+
   const candidate = grantUsesLockedRules(context.grant);
   const warnings: { code: string; message: string; param?: string }[] = [];
   if (query.clamped)
@@ -622,6 +706,7 @@ export async function listPdppRecords(
         owner ? scope.fields : scope.streamGrant?.fields,
         wantsCount && countable,
         sort,
+        ownerFilter,
       ),
     );
     const count =
@@ -637,15 +722,28 @@ export async function listPdppRecords(
         ...(page.nextChangesSince !== undefined && {
           next_changes_since: page.nextChangesSince,
         }),
-        data: page.data.map((row) =>
-          localRecordJson(
-            stream,
-            // AS item 29: a client sees its pairwise handle.
-            { ...row, instance: clientHandleFor(context, row.instance) },
-            scope.fields,
-            owner ? "owner" : "client",
-            input.blobBase,
-          ),
+        data: await Promise.all(
+          page.data.map(async (row) => {
+            const json = localRecordJson(
+              stream,
+              // AS item 29: a client sees its pairwise handle.
+              { ...row, instance: clientHandleFor(context, row.instance) },
+              scope.fields,
+              owner ? "owner" : "client",
+              input.blobBase,
+            );
+            return expansions.length > 0 && localQuery && !row.deleted
+              ? {
+                  ...json,
+                  expanded: await expandedMember(
+                    recordQueryChildren(localQuery),
+                    { instance: row.instance, recordKey: row.recordKey },
+                    expansions,
+                    input.blobBase,
+                  ),
+                }
+              : json;
+          }),
         ),
         ...((count || warnings.length > 0) && {
           meta: {
@@ -674,6 +772,8 @@ export async function listPdppRecords(
         instanceIds,
         sort,
         blobBase: input.blobBase,
+        expansions,
+        ownerFilter,
       }),
     ),
   };

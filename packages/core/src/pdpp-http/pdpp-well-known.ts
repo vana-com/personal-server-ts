@@ -1,5 +1,9 @@
 import { Hono } from "hono";
-import { PDPP_VERSION } from "../pdpp-version.js";
+import { PDPP_VERSION, SUPPORTED_PDPP_VERSIONS } from "../pdpp-version.js";
+import { servedContractDescriptor } from "./pdpp-contract-discovery.js";
+
+/** The name a consent surface shows for this resource server when the deployment does not set its own. */
+export const PDPP_RESOURCE_NAME = "Vana Personal Server";
 
 export interface PdppWellKnownRouteDeps {
   /** This resource server's own identifier (RFC 9728 §2 `resource`). */
@@ -8,6 +12,7 @@ export interface PdppWellKnownRouteDeps {
   coreQueryBase: string;
   /** Omit when the authorization-server set is not enumerable (RFC 9728 §2). */
   authorizationServers?: string[];
+  /** RFC 9728 `resource_name`; defaults to {@link PDPP_RESOURCE_NAME} so a consent surface always has a name to show. */
   resourceName?: string;
   selfExportSupported?: boolean;
 }
@@ -18,11 +23,25 @@ export function pdppProtectedResourceMetadata(deps: PdppWellKnownRouteDeps) {
     ...(deps.authorizationServers && {
       authorization_servers: deps.authorizationServers,
     }),
-    ...(deps.resourceName && { resource_name: deps.resourceName }),
+    resource_name: deps.resourceName || PDPP_RESOURCE_NAME,
     pdpp_core_query_base: deps.coreQueryBase,
     pdpp_token_kinds_supported: ["owner", "client"],
     pdpp_self_export_supported: deps.selfExportSupported ?? true,
     pdpp_provider_connect_version: PDPP_VERSION,
+    pdpp_served_contracts: SUPPORTED_PDPP_VERSIONS.map((version) =>
+      servedContractDescriptor({
+        contract: version,
+        version,
+        compatibleWithCore01: version === "0.1",
+        role: "resource_server",
+        selector: "PDPP-Version",
+        pdpp_core_query_base: deps.coreQueryBase,
+        default_contract: PDPP_VERSION,
+        malformed_selector_error: "invalid_request",
+        unknown_contract_error: "unsupported_version",
+        automatically_selects_alternative: false,
+      }),
+    ),
   };
 }
 

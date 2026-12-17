@@ -1,4 +1,8 @@
-import { expandedRequestFields, validateTimeRangeBounds } from "./selection.js";
+import {
+  expandedRequestFields,
+  findDeclaredView,
+  validateTimeRangeBounds,
+} from "./selection.js";
 import {
   declaredTimeType,
   compareTime,
@@ -164,7 +168,7 @@ function requestedFields(
 ): { ok: true; fields: string[] } | { ok: false; failure: ResolutionFailure } {
   if (
     request.view !== undefined &&
-    !snapshot.views?.some((v) => v.name === request.view)
+    !findDeclaredView(declared, snapshot, request.view)
   ) {
     return {
       ok: false,
@@ -584,9 +588,14 @@ export function expandSelections(
   snapshot: DeclarationSnapshot,
 ): StreamRequest[] {
   if (request.selection_preset !== undefined) {
-    const preset = snapshot.selection_presets?.find(
-      (p) => p.name === request.selection_preset,
-    );
+    // Core L782: match on `id`; `name` is only a legacy fallback.
+    const preset =
+      snapshot.selection_presets?.find(
+        (p) => p.id === request.selection_preset,
+      ) ??
+      snapshot.selection_presets?.find(
+        (p) => p.name === request.selection_preset,
+      );
     return !preset
       ? []
       : usesLockedRules(request.type)

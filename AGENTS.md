@@ -13,6 +13,7 @@
 - Full local validation: `npm run lint && npm run lint:eslint && npm run format:check && npm test`.
 - CI also requires `npm run build && npm test` on Node 20 and 22.
 - Unit/integration tests: `npm test` (`packages/*/src/**/*.test.ts`). Focus with Vitest args, e.g. `npm test -- packages/server/src/routes/data.test.ts`.
+- Server and lite tests import `@opendatalabs/personal-server-ts-core/...` through `packages/core/dist`, not its source. After any core change, and in any fresh checkout, run `npm run build -w @opendatalabs/personal-server-ts-core` before them; a stale or missing core build shows up as odd failures in `packages/lite/src/runtime-pdpp.test.ts`. That file also needs `packages/lite/dist/pdpp-sqlite.bundle.js`; `scripts/vitest-global-setup.mjs` builds it when it is missing (without it every request answers 503 "PDPP state is unavailable"). Run on Node 22 or 24 (the sqlite binary does not load under Node 26).
 - E2E tests are separate: `npm run test:e2e` (`tests/e2e/**/*.e2e.test.ts`, 15s timeout).
 - `npm run dev` performs a full `tsc --build` before `tsx watch`; `npm start` rebuilds before running `packages/server/dist/index.js`.
 - Server package build has an extra UI artifact step: `packages/server` runs `copy-ui` so `src/ui/index.html` lands in `dist/ui`.

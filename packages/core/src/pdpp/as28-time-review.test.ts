@@ -181,6 +181,20 @@ describe("AS item 28 — time-bounded review payload", () => {
     });
   });
 
+  it("flags a time field whose schema allows null, and only that one (Core 885)", () => {
+    const body = JSON.parse(declaration()) as {
+      streams: Array<{ schema: { properties: Record<string, unknown> } }>;
+    };
+    body.streams[0].schema.properties.booked_at = {
+      type: ["string", "null"],
+      format: "date-time",
+    };
+    const r = review(snapshotOf(JSON.stringify(body)), ["en"]);
+    const byName = Object.fromEntries(r.data.streams.map((s) => [s.name, s]));
+    expect(byName.transactions.consent_time_nullable).toBe(true);
+    expect("consent_time_nullable" in byName.months).toBe(false);
+  });
+
   it("uses the default-language meaning when no preference matches", () => {
     const r = review(snapshotOf(declaration()), []);
     expect(r.data.streams[0].time_constraint?.meaning).toBe(

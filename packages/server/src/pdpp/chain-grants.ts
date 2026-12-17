@@ -37,6 +37,7 @@ import {
 } from "@opendatalabs/personal-server-ts-core/grants";
 import {
   grantUsesLockedRules,
+  parseGrantEnd,
   isV02Grant,
   type ChainRegistration,
   type Grant,
@@ -421,9 +422,16 @@ const MAX_BINDINGS_PER_REQUEST = 100;
 /** Below the gateway's 1 MiB request cap, leaving room for the envelope. */
 const MAX_BINDINGS_BYTES = 900 * 1024;
 
-function grantExpirySeconds(grant: Grant): bigint {
-  if (!grant.expires_at) return 0n;
-  return BigInt(Math.ceil(Date.parse(grant.expires_at) / 1000));
+/**
+ * The grant's end in whole seconds; 0 means none. An end that is present but
+ * unreadable counts as already ended (1 second after the epoch, so it is
+ * never the "none" 0 and never throws), never as endless.
+ */
+export function grantExpirySeconds(grant: Grant): bigint {
+  const end = parseGrantEnd(grant.expires_at);
+  if (end.kind === "none") return 0n;
+  if (end.kind === "invalid") return 1n;
+  return BigInt(Math.ceil(end.ms / 1000));
 }
 
 /** The later of two expiries, 0 meaning none. */

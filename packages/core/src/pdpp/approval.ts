@@ -26,10 +26,12 @@
  *      excuse approving something other than what they reviewed.
  */
 
+import { grantEndAllowsIssuing } from "./grant-end.js";
 import { randomHex } from "./crypto.js";
 import {
   buildConsentReview,
   type ConsentReviewModel,
+  type DisplayValueShown,
   type ExistingGrant,
   type RequesterIdentity,
 } from "./review.js";
@@ -41,7 +43,7 @@ import {
   type InstanceInventory,
   type OwnerChoices,
 } from "./resolve.js";
-import type { PdppAuthStore } from "./auth-state.js";
+import type { AuthorizationAttemptLink, PdppAuthStore } from "./auth-state.js";
 import type { PdppTokenService } from "./tokens.js";
 import { resolveCommitments } from "./commitments.js";
 import {
@@ -63,6 +65,8 @@ export interface AuthorizationSession {
   session_id: string;
   /** The subject this session belongs to. An approval must authenticate as this. */
   subject_id: string;
+  /** Private, immutable Personal Server ingress commitment. Not part of the review envelope. */
+  authorization_attempt?: AuthorizationAttemptLink;
   request: SelectionRequest;
   snapshot: DeclarationSnapshot;
   requester: RequesterIdentity;
@@ -84,6 +88,8 @@ export interface AuthorizationSession {
    * review binds (AS item 34). Never part of the grant.
    */
   language_priority?: string[];
+  /** Exact stream text from successful owner review responses; never used to authorize data. */
+  reviewed_stream_display_values?: DisplayValueShown[];
   /**
    * Set when an owner-dependent check failed when the request arrived:
    * private declaration acceptance, declaration-dependent validation, or the
@@ -158,6 +164,7 @@ export class AuthorizationSessionStore {
     subjectId: string;
     request: SelectionRequest;
     snapshot: DeclarationSnapshot;
+    authorizationAttempt?: AuthorizationAttemptLink;
     requester: RequesterIdentity;
     redirectUri: string;
     stateParam?: string;
@@ -186,7 +193,9 @@ export class AuthorizationSessionStore {
         now.getTime() + REVIEW_SESSION_TTL_SECONDS * 1000,
       ).toISOString(),
       status: "pending",
-      ...(input.grantExpiresAt && { grant_expires_at: input.grantExpiresAt }),
+      ...(input.grantExpiresAt !== undefined && {
+        grant_expires_at: input.grantExpiresAt,
+      }),
       ...(input.streamDescriptions && {
         stream_descriptions: input.streamDescriptions,
       }),
@@ -194,6 +203,9 @@ export class AuthorizationSessionStore {
         input.languagePriority.length > 0 && {
           language_priority: input.languagePriority,
         }),
+      ...(input.authorizationAttempt && {
+        authorization_attempt: input.authorizationAttempt,
+      }),
       ...(input.ineligible && { ineligible: input.ineligible }),
     };
     this.sessions.set(session.session_id, session);
@@ -207,6 +219,18 @@ export class AuthorizationSessionStore {
   setStatus(sessionId: string, status: SessionState): void {
     const session = this.sessions.get(sessionId);
     if (session) session.status = status;
+  }
+
+  /**
+   * Replace the end date a pending session will issue. Used when the owner
+   * opens a review after the date fixed at `/authorize` has already passed:
+   * the review then shows, and the approval then issues, a fresh date.
+   */
+  setGrantExpiry(sessionId: string, grantExpiresAt: string | undefined): void {
+    const session = this.sessions.get(sessionId);
+    if (!session) return;
+    if (grantExpiresAt !== undefined) session.grant_expires_at = grantExpiresAt;
+    else delete session.grant_expires_at;
   }
 
   /**
@@ -627,6 +651,20 @@ export function fetchReview(input: {
       : undefined,
   });
 
+  // Draft selections can include a stream that the owner drops later. Keep the
+  // text actually returned under this authenticated session, not a re-resolution
+  // with default choices. Display IDs are stable in the locked snapshot.
+  const shown = review.display_values?.filter(({ id }) =>
+    id.startsWith("streams["),
+  );
+  if (shown?.length) {
+    const values = new Map<string, DisplayValueShown>(
+      session.reviewed_stream_display_values?.map((row) => [row.id, row]) ?? [],
+    );
+    for (const row of shown) values.set(row.id, { ...row });
+    session.reviewed_stream_display_values = [...values.values()];
+  }
+
   return {
     ok: true,
     result: {
@@ -707,6 +745,28 @@ export function approveAuthorization(input: {
     };
   }
 
+  // The end date was fixed when the app asked, and the review may have sat
+  // open past it (a short configured lifetime). Approving would issue access
+  // that has already ended, so this is staleness: the owner re-fetches the
+  // review, which then carries a fresh end date.
+  // The same threshold as the token mint (MIN_ACCESS_REMAINING_MS): access
+  // the mint would refuse is not approved. An end that is present but not a
+  // valid instant (a restored or damaged session) is refused too, never read
+  // as "no end".
+  if (
+    session.grant_expires_at !== undefined &&
+    !grantEndAllowsIssuing(session.grant_expires_at, now.getTime())
+  ) {
+    return {
+      ok: false,
+      failure: {
+        code: "stale_review",
+        message:
+          "the access period shown on this review has already ended; review again",
+      },
+    };
+  }
+
   // spec-core L1228: an owner-dependent failure is explained to the
   // authenticated owner only; the only thing the client ever sees is the
   // `access_denied` the owner's decline produces (deny route).
@@ -757,6 +817,7 @@ export function approveAuthorization(input: {
     standingTerms: input.standingTerms,
     requester: session.requester,
     approvedReviewDigest: input.reviewDigest,
+    previousReviewDisplayValues: session.reviewed_stream_display_values ?? [],
     explicitAiTrainingConsent: input.explicitAiTrainingConsent,
     expiresAt: session.grant_expires_at,
     streamDescriptions: session.stream_descriptions,

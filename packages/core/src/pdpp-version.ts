@@ -66,7 +66,7 @@ export function negotiatePdppVersion(
     return {
       ok: false,
       code: "unsupported_version",
-      message: "Unsupported HTTP API contract.",
+      message: `Unsupported HTTP API contract. Supported contracts: ${SUPPORTED_PDPP_VERSIONS.join(", ")}.`,
     };
   }
   return { ok: true, selected: value };

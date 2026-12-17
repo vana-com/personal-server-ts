@@ -15,10 +15,13 @@
  * authority over this source" are different questions.
  */
 
+// The npm alias keeps this dialect separate from legacy validators using Ajv 6.
+import { Ajv2020 } from "ajv2020/dist/2020.js";
 import { sha256Hex } from "./crypto.js";
 import type {
   DeclarationSnapshot,
   DeclaredDisplay,
+  DeclaredView,
   DeclaredFieldDisplay,
   SourceKind,
 } from "./types.js";
@@ -28,6 +31,8 @@ import {
   validateLanguageMap,
   type LanguageMap,
 } from "./language.js";
+import { declaredTimeType } from "./time.js";
+import { isPrivateAddressError } from "./declaration-fetch-errors.js";
 
 export { MAX_DECLARATION_BYTES };
 export const MAX_REDIRECTS = 3;
@@ -78,9 +83,9 @@ export interface DeclarationTrustPolicy {
 /**
  * Private, loopback, link-local, and unique-local ranges. Checked against
  * address *literals* in the URL. A hostname that resolves into these ranges is
- * a DNS-rebinding concern the fetch layer must also handle; we reject the
- * literal form here and keep the redirect chain bounded so a rebind has a much
- * smaller window to work in.
+ * a DNS-rebinding concern; the literal form is rejected here, and the
+ * resolved address is checked and pinned per connection attempt in
+ * declaration-pinned-fetch.ts.
  */
 function isPrivateAddressLiteral(host: string): boolean {
   // WHATWG URL supplies canonical dotted IPv4 and bracketed IPv6.
@@ -288,7 +293,38 @@ function metaValidateSchema(schema: unknown): string | null {
     return `schema declares $schema '${String(dialect)}', but §5 fixes the dialect at ${SCHEMA_DIALECT}`;
   }
 
-  return findRemoteReference(schema);
+  const remote = findRemoteReference(schema);
+  if (remote) return remote;
+
+  // The dialect and reference checks alone accept a schema whose own
+  // keywords are ill-typed — `maxProperties: "2"`, a numeric `title` — a
+  // shape no consumer can interpret the same way twice. Meta-validate
+  // against the draft 2020-12 metaschema itself, which fixes the type of
+  // every known keyword, recursively through subschemas. `strict: false`
+  // keeps unknown keywords and formats as annotations, matching record
+  // validation, so an extension keyword is not a refusal. A fresh instance
+  // lets separate declarations reuse the same `$id`.
+  const ajv = new Ajv2020({
+    allErrors: false,
+    strict: false,
+    validateFormats: false,
+  });
+  let valid: boolean;
+  try {
+    valid = ajv.validateSchema(schema) === true;
+  } catch (err) {
+    return `schema is not a valid draft 2020-12 schema: ${
+      err instanceof Error ? err.message : String(err)
+    }`;
+  }
+  if (!valid) {
+    const [error] = ajv.errors ?? [];
+    const where = error?.instancePath ? ` at ${error.instancePath}` : "";
+    return `schema is not a valid draft 2020-12 schema${where}: ${
+      error?.message ?? "does not match the metaschema"
+    }`;
+  }
+  return null;
 }
 
 /**
@@ -526,6 +562,39 @@ function readDeclaredFieldDisplay(
     if (Object.keys(entry).length > 0) out[field] = entry;
   }
   return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/**
+ * §5 `streams[].views`, projected onto `DeclaredView`: the declaration keys
+ * each view by `id`, which becomes the view's `name` (a legacy `name` is
+ * accepted too). Entries without a usable identifier or field list are
+ * dropped rather than kept as views no request could resolve — keeping one
+ * would turn a malformed declaration entry into a crash at lookup time.
+ * Absence stays absence, like `display`.
+ */
+function readDeclaredViews(
+  value: unknown,
+): { views: DeclaredView[] } | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const views: DeclaredView[] = [];
+  for (const raw of value) {
+    if (typeof raw !== "object" || raw === null) continue;
+    const { id, name, fields } = raw as {
+      id?: unknown;
+      name?: unknown;
+      fields?: unknown;
+    };
+    const viewName =
+      typeof id === "string" && id.length > 0
+        ? id
+        : typeof name === "string" && name.length > 0
+          ? name
+          : undefined;
+    if (viewName === undefined || !Array.isArray(fields)) continue;
+    if (!fields.every((f) => typeof f === "string")) continue;
+    views.push({ name: viewName, fields: fields as string[] });
+  }
+  return views.length > 0 ? { views } : undefined;
 }
 
 /** A value that passed `validateDisplayLanguages` as a language map. */
@@ -790,6 +859,38 @@ export function parseDeclaration(
     };
   }
 
+  // Source-level views are a legacy fallback for any stream without a
+  // matching local view. Retain both supported aliases as lookup does.
+  const sourceViews: DeclaredView[] = Array.isArray(doc.views)
+    ? doc.views.flatMap((raw: unknown) => {
+        if (typeof raw !== "object" || raw === null) return [];
+        const {
+          id: rawId,
+          name: rawName,
+          fields,
+          ...metadata
+        } = raw as Record<string, unknown>;
+        const id =
+          typeof rawId === "string" && rawId.length > 0 ? rawId : undefined;
+        const name =
+          typeof rawName === "string" && rawName.length > 0 ? rawName : id;
+        if (
+          !name ||
+          !Array.isArray(fields) ||
+          !fields.every((field) => typeof field === "string")
+        ) {
+          return [];
+        }
+        return [
+          {
+            ...metadata,
+            name,
+            ...(id === undefined ? {} : { id }),
+            fields: fields as string[],
+          },
+        ];
+      })
+    : [];
   const streams = [];
   const seenStreams = new Set<string>();
   for (const raw of doc.streams) {
@@ -827,6 +928,24 @@ export function parseDeclaration(
     const requiredFields = Array.isArray(s.required_fields)
       ? (s.required_fields as string[])
       : [];
+    // §7: a grant's required_fields is a set of unique names (StreamGrant
+    // table) frozen from this floor. A schema declaration cannot repeat one
+    // (meta-validation refuses a non-unique root `required`), but the flat
+    // shape carries the floor as a plain list and skips meta-validation, so
+    // refuse a repeat here rather than issue a grant the owner approved and
+    // no client can use.
+    const repeated = requiredFields.filter(
+      (f, i) => requiredFields.indexOf(f) !== i,
+    );
+    if (repeated.length > 0) {
+      return {
+        ok: false,
+        failure: {
+          code: "invalid_document",
+          message: `stream '${s.name}' lists a required field more than once: ${[...new Set(repeated)].join(", ")}`,
+        },
+      };
+    }
     const missing = requiredFields.filter((f) => !fields.includes(f));
     if (missing.length > 0) {
       return {
@@ -894,6 +1013,18 @@ export function parseDeclaration(
     // Absence stays legal — §5: "Streams that cannot define a stable
     // `consent_time_field` simply omit it."
     if (
+      s.consent_time_field !== undefined &&
+      typeof s.consent_time_field !== "string"
+    ) {
+      return {
+        ok: false,
+        failure: {
+          code: "invalid_document",
+          message: `stream '${s.name}' declares a non-string consent_time_field`,
+        },
+      };
+    }
+    if (
       typeof s.consent_time_field === "string" &&
       !fields.includes(s.consent_time_field)
     ) {
@@ -902,6 +1033,29 @@ export function parseDeclaration(
         failure: {
           code: "invalid_document",
           message: `stream '${s.name}' names consent_time_field '${s.consent_time_field}', which its schema does not declare`,
+        },
+      };
+    }
+
+    // Naming a declared field is not enough: the field must actually hold
+    // dates or date-times, or a `time_range` bound is evaluated against
+    // values that cannot be ordered against it. Only checked when a schema
+    // is present — the internal flat shape carries a field list and no
+    // property definitions to check a format against (cf. the schema
+    // meta-validation below).
+    if (
+      typeof s.consent_time_field === "string" &&
+      s.schema !== undefined &&
+      declaredTimeType({
+        consent_time_field: s.consent_time_field,
+        schema: s.schema as Record<string, unknown>,
+      }) === undefined
+    ) {
+      return {
+        ok: false,
+        failure: {
+          code: "invalid_document",
+          message: `stream '${s.name}' names consent_time_field '${s.consent_time_field}', which is not declared as a string with format date or date-time`,
         },
       };
     }
@@ -964,6 +1118,32 @@ export function parseDeclaration(
       }
     }
 
+    // A view is a named field set composed from fields declared in the
+    // stream schema. Refuse a view naming an absent field rather than
+    // dropping it silently: admission would build consent and grants around
+    // a field that does not exist and hide the publisher's mistake. Checked
+    // against `fields` for the same reason as primary_key/cursor_field
+    // above — it is the schema-properties projection for a normative
+    // document and the flat shape's field list, so one check covers both.
+    // Only views readDeclaredViews would keep (usable id/name and a string
+    // field list) are checked; unusable entries stay dropped as before.
+    // Source-level views are checked once, against the whole source, after
+    // this loop: each applies to a stream through the fields that stream
+    // declares (expandedRequestFields, stream-declarations.ts).
+    const declaredViews = readDeclaredViews(s.views)?.views ?? [];
+    for (const view of declaredViews) {
+      const undeclared = view.fields.filter((f) => !fields.includes(f));
+      if (undeclared.length > 0) {
+        return {
+          ok: false,
+          failure: {
+            code: "invalid_document",
+            message: `stream '${s.name}' view '${view.name}' names fields its schema does not declare: ${undeclared.join(", ")}`,
+          },
+        };
+      }
+    }
+
     // §5: meta-validate the embedded schema before accepting the declaration.
     // Only when one is present — the internal flat shape carries a field list
     // and no schema, and §5's obligation is about the schema a normative
@@ -985,6 +1165,29 @@ export function parseDeclaration(
     // every consumer uses to decide how to interpret fetched bytes, so one no
     // registry defines means each client guesses differently — and the guess
     // is frozen into the document the owner's consent is written against.
+    if (s.schema !== null && typeof s.schema === "object") {
+      const properties = (s.schema as { properties?: unknown }).properties;
+      if (
+        properties !== null &&
+        typeof properties === "object" &&
+        !Array.isArray(properties)
+      ) {
+        const names = new Set(Object.keys(properties));
+        if (
+          fields.length !== names.size ||
+          new Set(fields).size !== names.size ||
+          fields.some((name) => !names.has(name))
+        ) {
+          return {
+            ok: false,
+            failure: {
+              code: "invalid_document",
+              message: `stream '${s.name}' fields do not match schema.properties`,
+            },
+          };
+        }
+      }
+    }
     const mediaTypeProblem = findInvalidBlobMediaType(s);
     if (mediaTypeProblem) {
       return {
@@ -1053,21 +1256,57 @@ export function parseDeclaration(
       }),
       primary_key: s.primary_key as string[],
       // Carried verbatim from the normative declaration so §8 metadata can
-      // report record shape and selection capability without a second lookup.
+      // report record shape, selection and query capability, and declared
+      // relationships without a second lookup.
       ...(typeof s.schema === "object" && s.schema !== null
         ? { schema: s.schema as Record<string, unknown> }
         : {}),
       ...(typeof s.selection === "object" && s.selection !== null
         ? { selection: s.selection as Record<string, unknown> }
         : {}),
+      // §5 `streams[].views`: kept on the stream that declares them.
+      // Dropping them left a preset expansion naming such a view refused
+      // at review as an undefined view, even though the declaration the
+      // owner consented to defines it.
+      ...(readDeclaredViews(s.views) ?? {}),
+      ...(typeof s.query === "object" &&
+      s.query !== null &&
+      !Array.isArray(s.query)
+        ? { query: s.query as Record<string, unknown> }
+        : {}),
+      ...(Array.isArray(s.relationships)
+        ? { relationships: s.relationships as unknown[] }
+        : {}),
     });
+  }
+
+  // A source-level view is a legacy fallback that applies to each stream
+  // through the fields that stream declares: consent expands it per stream
+  // (selection.ts expandedRequestFields) and owner metadata filters it per
+  // stream (stream-declarations.ts). A stream lacking some of its fields is
+  // therefore not an error, but a view naming a field that no stream of the
+  // source declares can never be received, so the declaration is refused
+  // rather than letting consent be built around a field that does not exist.
+  const sourceFields = new Set(streams.flatMap((stream) => stream.fields));
+  for (const view of sourceViews) {
+    const undeclared = view.fields.filter((f) => !sourceFields.has(f));
+    if (undeclared.length > 0) {
+      return {
+        ok: false,
+        failure: {
+          code: "invalid_document",
+          message: `view '${view.name}' names fields no stream declares: ${undeclared.join(", ")}`,
+        },
+      };
+    }
   }
 
   // §6: a preset naming the same stream twice makes the declaration invalid.
   // That is a declaration-acceptance failure, not deferred to issuance.
   const presets = Array.isArray(doc.selection_presets)
     ? (doc.selection_presets as Array<{
-        name: string;
+        id?: string;
+        name?: string;
         streams: Array<{ name: string }>;
       }>)
     : undefined;
@@ -1080,7 +1319,7 @@ export function parseDeclaration(
             ok: false,
             failure: {
               code: "invalid_document",
-              message: `selection preset '${preset.name}' names stream '${stream.name}' more than once`,
+              message: `selection preset '${preset.id ?? preset.name}' names stream '${stream.name}' more than once`,
             },
           };
         }
@@ -1113,9 +1352,7 @@ export function parseDeclaration(
       // string: a blank name would outrank the source id in the renderer's
       // fallback chain and put an empty heading on the consent surface.
       ...(Object.keys(sourceDisplay).length > 0 && { display: sourceDisplay }),
-      ...(Array.isArray(doc.views) && {
-        views: doc.views as DeclarationSnapshot["views"],
-      }),
+      ...(Array.isArray(doc.views) && { views: sourceViews }),
       ...(presets && {
         selection_presets: presets as DeclarationSnapshot["selection_presets"],
       }),
@@ -1171,7 +1408,7 @@ async function readCapped(
   return new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes);
 }
 
-/** Injected so tests exercise the bounds without real network access. */
+/** The host supplies the transport; shared PDPP code never opens a connection itself. */
 export type DeclarationFetcher = (
   url: string,
   init: { redirect: "manual"; signal: AbortSignal },
@@ -1188,14 +1425,25 @@ export async function retrieveDeclaration(
   url: string,
   expectedSourceId: string,
   policy: DeclarationTrustPolicy,
-  options: { fetcher?: DeclarationFetcher; expectedDigest?: string } = {},
+  options: {
+    fetcher?: DeclarationFetcher;
+    expectedDigest?: string;
+  } = {},
 ): Promise<DeclarationResult> {
-  const fetcher = options.fetcher ?? ((u, init) => fetch(u, init));
-
+  const { fetcher } = options;
   let current = url;
   for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
     const problem = checkDeclarationUrl(current, policy);
     if (problem) return { ok: false, failure: problem };
+    if (!fetcher) {
+      return {
+        ok: false,
+        failure: {
+          code: "fetch_failed",
+          message: "Declaration retrieval requires a configured transport",
+        },
+      };
+    }
 
     const controller = new AbortController();
     const timer = setTimeout(
@@ -1265,6 +1513,15 @@ export async function retrieveDeclaration(
 
       return parseDeclaration(body, expectedSourceId, options.expectedDigest);
     } catch (err) {
+      if (isPrivateAddressError(err)) {
+        return {
+          ok: false,
+          failure: {
+            code: "private_address",
+            message: err instanceof Error ? err.message : String(err),
+          },
+        };
+      }
       return {
         ok: false,
         failure: {

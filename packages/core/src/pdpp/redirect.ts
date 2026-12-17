@@ -47,6 +47,12 @@ export interface RedirectFailure {
 export interface RegisteredRedirectPolicy {
   client_id: string;
   redirect_uris: string[];
+  /**
+   * Confidential-client secret, when the operator registered one. Its
+   * presence makes this a confidential client: the token endpoint requires
+   * the secret before issuing or refreshing tokens. Absent = public client.
+   */
+  client_secret?: string;
 }
 
 /**

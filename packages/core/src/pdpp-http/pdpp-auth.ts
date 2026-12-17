@@ -59,8 +59,12 @@
  *     an instance to pick.
  */
 
+import { grantEndAllowsIssuing, parseGrantEnd } from "../pdpp/grant-end.js";
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { readNamedQueryValues } from "./pdpp-auth-query-keys.js";
+import { canonicalJsonBytes } from "../derivatives/e2ee/jcs.js";
+import { sha256Hex } from "../pdpp/crypto.js";
+import { AuthorizationAttemptAlreadyApprovedError } from "../pdpp/auth-state.js";
 import type {
   ClientIdentityResult,
   ClientIdMetadataDocument,
@@ -92,6 +96,7 @@ import {
   GrantLifecycleService,
   HISTORY_RETRY_AFTER_SECONDS,
   PDPP_GRANT_LIFECYCLE_TYPE,
+  DURABILITY_STATEMENT,
   PENDING_HISTORY_STATEMENT,
   type OwnerActionResult,
   type OwnerEndingAction,
@@ -103,11 +108,18 @@ import {
   type OwnerConditions,
   type PdppAuthStore,
   type RecipientTerms,
+  type RegisteredClientMetadata,
   type RegisteredRedirectPolicy,
   type SelectionRequest,
   type StoredGrant,
 } from "../pdpp/index.js";
 import { canonicalSourceIdCandidate } from "../pdpp/source-id-compat.js";
+import {
+  PDPP_GRANT_VERSION,
+  PDPP_GRANT_VERSION_CANDIDATE,
+  PDPP_GRANT_VERSION_V02,
+} from "../pdpp/types.js";
+import { servedContractDescriptor } from "./pdpp-contract-discovery.js";
 
 /** No-store on everything: tokens, codes, and review models are all sensitive. */
 const NO_STORE = {
@@ -122,6 +134,12 @@ export interface PdppAuthRouteDeps {
   /** Candidate protocol behavior is opt-in per deployment. */
   protocolProfile?: "current" | "candidate-0.1.0";
   coreV01Only?: boolean;
+  /**
+   * Bare HTTPS origin of the Account app, which serves clients' authorize page
+   * and pushed-request endpoint. Unset: the metadata keeps naming this
+   * server's own `/authorize`.
+   */
+  accountUrl?: string;
   /** Enable the short lifecycle paths and RFC 7009 form alias on Lite. */
   liteAliases?: boolean;
   logger: {
@@ -172,7 +190,10 @@ export interface PdppAuthRouteDeps {
    * unregistered, and an unregistered client cannot receive an authorization
    * code — the AS fails closed rather than trusting the requested target.
    */
-  registeredClient?(clientId: string): RegisteredRedirectPolicy | null;
+  registeredClient?(
+    clientId: string,
+  ):
+    (RegisteredRedirectPolicy & { identity?: RegisteredClientMetadata }) | null;
   /**
    * Resolve a URL-hosted client identity (§6) when a client is not locally
    * registered. Optional: leaving it unset preserves registration-only
@@ -263,6 +284,115 @@ function bearer(c: Context): string | undefined {
   if (!header?.toLowerCase().startsWith("bearer ")) return undefined;
   const token = header.slice(7).trim();
   return token.length > 0 ? token : undefined;
+}
+
+/** Constant-time string equality (lengths leak, contents do not). */
+function secretEquals(a: string, b: string): boolean {
+  const enc = new TextEncoder();
+  const x = enc.encode(a);
+  const y = enc.encode(b);
+  let diff = x.length ^ y.length;
+  const n = Math.max(x.length, y.length);
+  for (let i = 0; i < n; i++) diff |= (x[i] ?? 0) ^ (y[i] ?? 0);
+  return diff === 0;
+}
+
+/**
+ * Client credentials presented at the token endpoint: HTTP Basic
+ * (`client_secret_basic`) or a `client_secret` form field
+ * (`client_secret_post`), per RFC 6749 §2.3.1. Both at once is refused —
+ * a client must not use more than one authentication method per request.
+ */
+function presentedClientAuth(
+  c: Context,
+  body: Record<string, unknown>,
+): { clientId?: string; secret?: string; multipleMethods?: boolean } {
+  const header = c.req.header("authorization") ?? "";
+  let basic: { clientId: string; secret: string } | undefined;
+  if (header.toLowerCase().startsWith("basic ")) {
+    try {
+      const decoded = atob(header.slice(6).trim());
+      const sep = decoded.indexOf(":");
+      if (sep >= 0) {
+        basic = {
+          clientId: decodeURIComponent(decoded.slice(0, sep)),
+          secret: decodeURIComponent(decoded.slice(sep + 1)),
+        };
+      }
+    } catch {
+      basic = undefined;
+    }
+  }
+  const formSecret =
+    typeof body.client_secret === "string" && body.client_secret.length > 0
+      ? body.client_secret
+      : undefined;
+  const formId =
+    typeof body.client_id === "string" && body.client_id.length > 0
+      ? body.client_id
+      : undefined;
+  return {
+    clientId: basic?.clientId ?? formId,
+    secret: basic?.secret ?? formSecret,
+    ...(basic && formSecret !== undefined && { multipleMethods: true }),
+  };
+}
+
+/**
+ * Authenticate a confidential client at the token endpoint. A registered
+ * client with a secret must present it; a public client (no registered
+ * secret) needs none, but presenting an unverifiable secret is refused
+ * rather than silently ignored. Returns an error response, or null to
+ * proceed. Checked before any code is consumed or token rotated, so a
+ * failed authentication burns nothing.
+ */
+function authenticateTokenClient(
+  deps: PdppAuthRouteDeps,
+  c: Context,
+  body: Record<string, unknown>,
+  expectedClientId: string | undefined,
+): Response | null {
+  const presented = presentedClientAuth(c, body);
+  if (presented.multipleMethods) {
+    return errorResponse(
+      c,
+      400,
+      "invalid_request",
+      "use only one client authentication method",
+    );
+  }
+  const clientId = expectedClientId ?? presented.clientId;
+  if (!clientId) return null;
+  if (presented.clientId && presented.clientId !== clientId) {
+    return errorResponse(
+      c,
+      401,
+      "invalid_client",
+      "client authentication failed",
+    );
+  }
+  const registeredSecret = deps.registeredClient?.(clientId)?.client_secret;
+  if (registeredSecret !== undefined) {
+    if (
+      presented.secret === undefined ||
+      !secretEquals(presented.secret, registeredSecret)
+    ) {
+      return errorResponse(
+        c,
+        401,
+        "invalid_client",
+        "client authentication failed",
+      );
+    }
+  } else if (presented.secret !== undefined) {
+    return errorResponse(
+      c,
+      401,
+      "invalid_client",
+      "client authentication failed",
+    );
+  }
+  return null;
 }
 
 function resolveScopedOwnerToken(
@@ -391,6 +521,26 @@ function scopedOwnerCoversSnapshot(
   );
 }
 
+/**
+ * The display values a grant's consent evidence retained, read defensively:
+ * evidence is stored JSON, so only entries with a string id and value come back.
+ * Empty when the grant retained none.
+ */
+function retainedDisplayValues(
+  evidence: Record<string, unknown> | null,
+): { id: string; value: string; language?: string }[] {
+  const values = (
+    evidence?.displayed as { display_values?: unknown } | undefined
+  )?.display_values;
+  if (!Array.isArray(values)) return [];
+  return values.flatMap((entry) => {
+    const { id, value, language } = (entry ?? {}) as Record<string, unknown>;
+    return typeof id === "string" && typeof value === "string"
+      ? [{ id, value, ...(typeof language === "string" && { language }) }]
+      : [];
+  });
+}
+
 function grantContainedByOwnerScope(
   subjectId: string,
   stored: StoredGrant,
@@ -401,11 +551,12 @@ function grantContainedByOwnerScope(
     stored.subjectId === subjectId &&
     (!ownerSourceId || stored.grant.source.id === ownerSourceId) &&
     (!ownerInstanceIds ||
-      stored.grant.streams.every((stream) =>
-        stream.instance_ids.every((instance) =>
-          ownerInstanceIds.includes(instance),
-        ),
-      ))
+      (!stored.unreadable &&
+        stored.grant.streams.every((stream) =>
+          stream.instance_ids.every((instance) =>
+            ownerInstanceIds.includes(instance),
+          ),
+        )))
   );
 }
 
@@ -452,6 +603,7 @@ export function pdppAsMetadataHandler(
   issuerSource: PdppAuthRouteDeps["issuer"],
   protocolProfile: PdppAuthRouteDeps["protocolProfile"] = "current",
   coreV01Only = false,
+  accountUrl?: string,
 ): (c: Context) => Response {
   return (c: Context) => {
     const issuer =
@@ -465,13 +617,77 @@ export function pdppAsMetadataHandler(
       );
     }
     const base = pdppIssuerIdentifier(issuer);
+    const authorization = accountUrl
+      ? {
+          authorization_endpoint: `${accountUrl.replace(/\/+$/, "")}/pdpp/authorize`,
+          pushed_authorization_request_endpoint: `${accountUrl.replace(/\/+$/, "")}/api/pdpp/par`,
+          require_pushed_authorization_requests: true,
+        }
+      : { authorization_endpoint: `${base}/authorize` };
+    const tokenEndpoint = `${base}/token`;
+    const detailContracts = [
+      {
+        contract: PDPP_DATA_ACCESS_TYPE,
+        version: PDPP_GRANT_VERSION,
+        compatibleWithCore01: true,
+        purpose: "data_access",
+      },
+      {
+        contract: PDPP_GRANT_LIFECYCLE_TYPE,
+        // The unversioned recovery type is defined by locked Core, §7 / AS item 47.
+        version: PDPP_GRANT_VERSION,
+        compatibleWithCore01: true,
+        purpose: "lifecycle_recovery",
+      },
+      ...(!coreV01Only
+        ? ([
+            {
+              contract: PDPP_DATA_ACCESS_TYPE_V02,
+              version: PDPP_GRANT_VERSION_V02,
+              compatibleWithCore01: false,
+              purpose: "data_access",
+            },
+          ] as const)
+        : []),
+      // The Core-only gate (see the authorize route) refuses every type but
+      // the locked data-access type, so it also takes precedence over the
+      // candidate profile here: never list a type the route refuses.
+      ...(protocolProfile === "candidate-0.1.0" && !coreV01Only
+        ? ([
+            {
+              contract: PDPP_DATA_ACCESS_TYPE_CANDIDATE,
+              version: PDPP_GRANT_VERSION_CANDIDATE,
+              compatibleWithCore01: false,
+              purpose: "data_access",
+            },
+          ] as const)
+        : []),
+    ] as const;
+    const servedContracts = detailContracts.map((descriptor) =>
+      servedContractDescriptor({
+        ...descriptor,
+        ...authorization,
+        role: "authorization_server",
+        selector: "authorization_details.type",
+        token_endpoint: tokenEndpoint,
+        unknown_contract_error: "invalid_authorization_details",
+        automatically_selects_alternative: false,
+      }),
+    );
     return c.json(
       {
         // RFC 8414 §2/§3: the issuer whose path-inserted well-known URL is
         // this document (see `pdppIssuerIdentifier`).
         issuer: base,
-        authorization_endpoint: `${base}/authorize`,
-        token_endpoint: `${base}/token`,
+        // This server serves only the owner-authenticated `POST /authorize`
+        // for the consent broker. Clients are served by Account, so with an
+        // Account origin configured the metadata names Account's authorize
+        // page and pushed-request endpoint (RFC 8414 allows endpoints on
+        // another host). Account's authorize page serves only a pushed
+        // request (a GET without `request_uri` shows "This link is missing
+        // its request"), so the metadata says so (RFC 9126 §5).
+        ...authorization,
+        token_endpoint: tokenEndpoint,
         introspection_endpoint: `${base}/introspect`,
         // AS item 25 / spec-core L2781: an AS that supports RFC 7009
         // revocation MUST advertise `revocation_endpoint`. It points at the
@@ -480,25 +696,31 @@ export function pdppAsMetadataHandler(
         // AS item 39 / spec-core L1692: the grant lifecycle operation.
         pdpp_grant_lifecycle_endpoint: `${base}/grant-lifecycle`,
         // AS item 33 / L1802: data access and lifecycle recovery.
-        authorization_details_types_supported: [
-          PDPP_DATA_ACCESS_TYPE,
-          PDPP_GRANT_LIFECYCLE_TYPE,
-          ...(!coreV01Only ? [PDPP_DATA_ACCESS_TYPE_V02] : []),
-          ...(protocolProfile === "candidate-0.1.0"
-            ? [PDPP_DATA_ACCESS_TYPE_CANDIDATE]
-            : []),
-        ],
+        authorization_details_types_supported: detailContracts.map(
+          ({ contract }) => contract,
+        ),
+        pdpp_served_contracts: servedContracts,
         // AS item 14 / spec-core L1126: only permissions whose complete
         // defining contract the AS implements. None (case O7).
         pdpp_processing_permissions_supported: [
           ...SUPPORTED_PROCESSING_PERMISSIONS,
         ],
         grant_types_supported: ["authorization_code", "refresh_token"],
+        token_endpoint_auth_methods_supported: [
+          "none",
+          "client_secret_basic",
+          "client_secret_post",
+        ],
         response_types_supported: ["code"],
         // PKCE is required on this flow, not merely supported: PDPP clients
         // are public clients, so an intercepted code without a verifier is
         // redeemable by whoever intercepted it.
         code_challenge_methods_supported: ["S256"],
+        // spec-core L1075: an AS that supports `ui_locales` SHOULD publish
+        // the languages of its user interface. The consent surface the owner
+        // reads (Account) is English only; the declaration's own language
+        // maps are chosen by the priority list, not by this list.
+        ui_locales_supported: ["en"],
       },
       200,
       NO_STORE,
@@ -517,6 +739,7 @@ function resolvedClientName(
   store: PdppAuthStore,
   stored: StoredGrant,
 ): string | undefined {
+  if (stored.unreadable) return undefined;
   const evidence = store.getConsentEvidence(stored.grant.grant_id);
   const shown = (
     evidence?.displayed as { client?: { display_name?: unknown } } | undefined
@@ -660,6 +883,8 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
       ...(deps.tokens.clock && { clock: deps.tokens.clock }),
     });
   const now = () => lifecycle.clock();
+  const sourceDisplayName = (sourceId: string) =>
+    deps.resolveDeclaration(sourceId)?.display?.name;
 
   // No PDPP-Version negotiation here: "It does not negotiate OAuth
   // authorization, token, revocation, introspection, or grant lifecycle
@@ -712,7 +937,12 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
    */
   app.get(
     "/.well-known/oauth-authorization-server",
-    pdppAsMetadataHandler(deps.issuer, deps.protocolProfile, deps.coreV01Only),
+    pdppAsMetadataHandler(
+      deps.issuer,
+      deps.protocolProfile,
+      deps.coreV01Only,
+      deps.accountUrl,
+    ),
   );
 
   /**
@@ -924,6 +1154,7 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
       );
     }
 
+    const receivedAt = now();
     const clientDisplayFailure =
       body.client_display === undefined
         ? null
@@ -980,7 +1211,8 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
     // Only when a client is NOT registered does §6 require us to try its
     // URL-hosted identity: rejecting solely for absence of preregistration is
     // the one reason the spec names as insufficient.
-    let redirectPolicy = deps.registeredClient?.(body.client_id) ?? null;
+    const registration = deps.registeredClient?.(body.client_id) ?? null;
+    let redirectPolicy: RegisteredRedirectPolicy | null = registration;
     // The document that earned redirect admission, carried forward so the
     // consent surface shows the identity the verified domain asserted rather
     // than whatever the client put in `client_display`. §6 ranks validated
@@ -1060,6 +1292,9 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
           parsed.message,
         );
       }
+      // The owner token authenticates the owner only. Its source does not
+      // limit recovery: each named grant is checked by owner and client
+      // (L1804), so one request may name grants on several sources.
       const owner = resolveScopedOwnerToken(deps, bearer(c), subjectId);
       if (!owner.ok) return scopedOwnerFailureResponse(c, owner.failure);
       const opened = lifecycle.openRecoverySession({
@@ -1072,13 +1307,6 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
         ...(body.code_challenge_method && {
           codeChallengeMethod: body.code_challenge_method,
         }),
-        inScope: (stored) =>
-          grantContainedByOwnerScope(
-            subjectId,
-            stored,
-            owner.sourceId,
-            owner.instanceIds,
-          ),
       });
       if (!opened.ok) {
         // L1804: reject without revealing which grant failed.
@@ -1117,6 +1345,20 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
         400,
         "invalid_authorization_details",
         publicValidation.failure.message,
+      );
+    }
+
+    // Commit to the parsed PS ingress parameters, before pairwise handle resolution
+    // or other session normalization. An Account-origin request is a different fact.
+    let requestDigest: string;
+    try {
+      requestDigest = sha256Hex(canonicalJsonBytes(body));
+    } catch {
+      return errorResponse(
+        c,
+        400,
+        "invalid_request",
+        "request parameters are not canonical JSON",
       );
     }
 
@@ -1189,6 +1431,25 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
       owner.instanceIds,
     );
     const declarationValidation = validateSelectionRequest(request, snapshot);
+    const authorizationAttempt = {
+      attemptId: crypto.randomUUID(),
+      requestDigest,
+      instanceIds: owner.instanceIds ? [...owner.instanceIds] : null,
+    };
+    try {
+      deps.store.recordAuthorizationAttempt({
+        attempt: authorizationAttempt,
+        subjectId: owner.subjectId,
+        sourceId: request.source.id,
+        receivedAt,
+      });
+    } catch (err) {
+      // Nothing was opened yet, so a retry starts clean. The detail stays in
+      // the log; the client sees only the retryable envelope.
+      deps.logger.error({ err }, "PDPP authorization attempt not recorded");
+      return unavailable(c, "the request could not be recorded; retry", 5);
+    }
+
     const ineligibleReason = !retained
       ? "this server holds no accepted declaration for the requested source"
       : outsideCeiling
@@ -1205,6 +1466,9 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
       snapshot,
       requester: resolveRequesterIdentity({
         client_id: body.client_id,
+        ...(registration?.identity?.client_id === body.client_id && {
+          registered: registration.identity,
+        }),
         document: validatedClientDocument,
         inline: body.client_display,
       }),
@@ -1215,6 +1479,7 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
       grantExpiresAt: deps.grantExpiryFor?.(request, body.client_id),
       // AS item 34: unparseable tags are ignored, never rejected (L1073).
       languagePriority: parseUiLocales(body.ui_locales),
+      authorizationAttempt,
       ...(ineligibleReason !== undefined && {
         ineligible: { message: ineligibleReason },
       }),
@@ -1250,7 +1515,14 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
         lifecycle.recoverySessionSubject(sessionId),
       );
       if (!owner.ok) return scopedOwnerFailureResponse(c, owner.failure);
-      const review = lifecycle.recoveryReview(sessionId, owner.subjectId);
+      // Core 1804: the review shows each grant's source. The id alone is not what an owner knows it by, so the
+      // source's declared name travels with it, from the same declaration the consent review's source name comes from.
+      // The name is part of what is shown, so the review digest covers it.
+      const review = lifecycle.recoveryReview(
+        sessionId,
+        owner.subjectId,
+        sourceDisplayName,
+      );
       if (!review.ok)
         return errorResponse(
           c,
@@ -1333,6 +1605,31 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
         return errorResponse(c, 400, "invalid_owner_choices", invalid);
     }
 
+    // The end date was fixed when the app asked (or last refreshed here). If
+    // this review opens when that date has passed, leaves under a second, or
+    // cannot be read as a time (a long-open tab, a short configured lifetime,
+    // a restored session), the owner would be shown access that cannot be
+    // issued; give it a fresh one. With no lifetime to apply, a readable end
+    // that has passed is dropped (the deployment now sets none), but an
+    // unreadable one is left as it is so approval refuses it: it is never
+    // turned into "no end".
+    if (
+      session &&
+      session.status === "pending" &&
+      session.grant_expires_at !== undefined &&
+      !grantEndAllowsIssuing(session.grant_expires_at, Date.now())
+    ) {
+      const fresh = deps.grantExpiryFor?.(
+        session.request,
+        session.requester.client_id,
+      );
+      if (
+        fresh !== undefined ||
+        parseGrantEnd(session.grant_expires_at).kind !== "invalid"
+      )
+        deps.sessions.setGrantExpiry(sessionId, fresh);
+    }
+
     const result = fetchReview({
       sessions: deps.sessions,
       tokens: deps.tokens,
@@ -1406,6 +1703,7 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
           typeof recoveryBody?.review_digest === "string"
             ? recoveryBody.review_digest
             : "",
+        sourceDisplayName,
       });
       if (!approved.ok) {
         if (approved.code === "temporarily_unavailable")
@@ -1587,25 +1885,58 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
     // fails, the session stays "pending" so the same reviewed approval can
     // be retried rather than being stranded as already-decided with nothing
     // durable behind it.
-    const code = `pdpp_code_${crypto.randomUUID().replace(/-/g, "")}`;
-    deps.store.insertGrantWithAuthCode({
-      grant: issued.grant,
-      subjectId: session!.subject_id,
-      reviewDigest: issued.consentEvidence.review_digest,
-      consentEvidence: issued.consentEvidence,
-      ...(chainRegistration && { chainRegistration }),
-      code,
-      authCode: {
-        grantId: result.grant.grant_id,
-        clientId: result.grant.client.client_id,
-        redirectUri: session!.redirect_uri,
-        // Carried from the authorization request, so redemption can prove the
-        // redeemer is the client that asked (RFC 7636 §4.4).
-        codeChallenge: session!.code_challenge ?? null,
-        codeChallengeMethod: session!.code_challenge_method ?? null,
-        expiresAt: new Date(now().getTime() + 60_000).toISOString(),
-      },
+    const attempt = session!.authorization_attempt;
+    // Only the digest-verified final review's consent projection supplies values. The projection keeps only the members a
+    // stream's review carried (issuance.ts reviewedStreams), so a member it lacks is read back as null, "the review
+    // carried none", never inferred from the request, the declaration or the resolver.
+    const observed = new Map(
+      (issued.consentEvidence.streams ?? []).map((row) => [row.name, row]),
+    );
+    const minimum = issued.grant.streams.map(({ name }) => {
+      const row = observed.get(name);
+      return {
+        stream: name,
+        requiredFields:
+          row?.required_fields === undefined ? null : [...row.required_fields],
+        window: row?.time_window ?? null,
+      };
     });
+    const authorizationApproval = attempt && {
+      attempt,
+      approvedMinimum: minimum,
+    };
+    const code = `pdpp_code_${crypto.randomUUID().replace(/-/g, "")}`;
+    try {
+      deps.store.insertGrantWithAuthCode({
+        grant: issued.grant,
+        subjectId: session!.subject_id,
+        reviewDigest: issued.consentEvidence.review_digest,
+        consentEvidence: issued.consentEvidence,
+        ...(authorizationApproval && { authorizationApproval }),
+        ...(chainRegistration && { chainRegistration }),
+        code,
+        authCode: {
+          grantId: result.grant.grant_id,
+          clientId: result.grant.client.client_id,
+          redirectUri: session!.redirect_uri,
+          // Carried from the authorization request, so redemption can prove the
+          // redeemer is the client that asked (RFC 7636 §4.4).
+          codeChallenge: session!.code_challenge ?? null,
+          codeChallengeMethod: session!.code_challenge_method ?? null,
+          expiresAt: new Date(now().getTime() + 60_000).toISOString(),
+        },
+      });
+    } catch (error) {
+      if (error instanceof AuthorizationAttemptAlreadyApprovedError) {
+        return errorResponse(
+          c,
+          409,
+          "invalid_request",
+          "this authorization request was already approved",
+        );
+      }
+      throw error;
+    }
 
     deps.sessions.setStatus(session!.session_id, "approved");
 
@@ -1747,7 +2078,10 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
 
     if (grantType === "authorization_code") {
       const code = asString(body.code);
-      const clientId = asString(body.client_id);
+      const clientId =
+        asString(body.client_id) ??
+        presentedClientAuth(c, body).clientId ??
+        null;
       const redirectUri = asString(body.redirect_uri);
       if (!code || !clientId || !redirectUri) {
         return errorResponse(
@@ -1757,6 +2091,8 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
           "code, client_id, and redirect_uri are required",
         );
       }
+      const authFailure = authenticateTokenClient(deps, c, body, clientId);
+      if (authFailure) return authFailure;
       // L1806: a lifecycle recovery code redeems to a lifecycle-only token.
       if (lifecycle.isRecoveryCode(code)) {
         const recovered = lifecycle.redeemRecoveryCode({
@@ -1808,6 +2144,17 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
           "refresh_token is required",
         );
       }
+      const inspected = deps.store.inspectRefreshToken(refreshToken);
+      const grantClientId = inspected
+        ? deps.store.getGrant(inspected.grantId)?.clientId
+        : undefined;
+      const refreshAuthFailure = authenticateTokenClient(
+        deps,
+        c,
+        body,
+        grantClientId,
+      );
+      if (refreshAuthFailure) return refreshAuthFailure;
       let result: ReturnType<typeof deps.tokens.refresh>;
       try {
         result = deps.tokens.refresh({ refreshToken });
@@ -1954,7 +2301,10 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
     }
     const body = await c.req.parseBody();
     const token = asString(body.token);
-    const clientId = asString(body.client_id);
+    // RFC 7009 §2.1 / RFC 6749 §2.3.1: a confidential client may identify
+    // itself with HTTP Basic alone, so the id comes from either place.
+    const presentedAuth = presentedClientAuth(c, body);
+    const clientId = presentedAuth.clientId;
     if (!token || !clientId) {
       return errorResponse(
         c,
@@ -1963,6 +2313,12 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
         "token and client_id are required",
       );
     }
+    // RFC 7009 requires the configured client authentication before token
+    // lookup or revocation. Public clients still need only their identifier.
+    const authFailure = authenticateTokenClient(deps, c, body, clientId);
+    if (authFailure) return authFailure;
+    // A verified secret, not a public client identifier, is current client authentication.
+    const clientAuthenticated = presentedAuth.secret !== undefined;
     const rawDisposition = body.pdpp_disposition;
     if (
       rawDisposition !== undefined &&
@@ -2015,6 +2371,7 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
         }),
         ...(typeof reportedAt === "string" && { reportedAt }),
         ...(bearer(c) !== undefined && { bearer: bearer(c) }),
+        ...(clientAuthenticated && { clientAuthenticated }),
       });
     } catch (err) {
       // spec-core L2787: 200 only once every ending and disposition is
@@ -2083,7 +2440,7 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
     const clientFilter = c.req.query("client_id");
     const at = now();
     const grants = deps.store
-      .listGrantsForSubject(caller.subjectId)
+      .listOwnerGrantsForSubject(caller.subjectId)
       .filter((stored) => !clientFilter || stored.clientId === clientFilter)
       .filter((stored) =>
         grantContainedByOwnerScope(
@@ -2213,6 +2570,99 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
       actionId: asString(body.action_id) ?? `act_${crypto.randomUUID()}`,
       legacyGrantId: grantId,
     });
+  });
+
+  /**
+   * What an owner was shown and approved for one of their grants, as the
+   * consent evidence retained it: `display_values` (Core 7.2-13: each value's
+   * id, exact string and chosen language tag) and `evidence`, the retained
+   * record itself (review digest, the required floor and time window per
+   * stream, client claims, recipient terms, what review displayed), exactly
+   * as stored and never rebuilt from the current declaration. `evidence` is
+   * null when the grant retained none. The record holds no token material.
+   *
+   *   ?grant_id=<id> or ?request_digest=<Personal Server SHA-256>
+   *
+   * Scoped like the owner's other grant reads: a grant of another subject, or
+   * outside the owner token's source or instances, answers as not found.
+   */
+  app.get("/owner/grants/consent", (c) => {
+    const caller = resolveOwner(c);
+    if (!caller.ok) return caller.response;
+    const params = new URL(c.req.url).searchParams;
+    const grantId = params.get("grant_id");
+    const requestDigest = params.get("request_digest");
+    if (
+      requestDigest !== null &&
+      (grantId !== null ||
+        params.getAll("request_digest").length !== 1 ||
+        requestDigest.length !== 64 ||
+        !/^[0-9a-f]{64}$/u.test(requestDigest))
+    ) {
+      return errorResponse(
+        c,
+        400,
+        "invalid_request",
+        "supply one grant_id or one request_digest",
+      );
+    }
+    if (!grantId && requestDigest === null) {
+      return errorResponse(c, 400, "invalid_request", "grant_id is required");
+    }
+    const inScope = (stored: StoredGrant) =>
+      grantContainedByOwnerScope(
+        caller.subjectId,
+        stored,
+        caller.sourceId,
+        caller.instanceIds,
+      );
+    type Link = NonNullable<
+      ReturnType<PdppAuthStore["getRequestApprovalLink"]>
+    >;
+    let stored: StoredGrant;
+    let link: Link | null;
+    if (requestDigest !== null) {
+      let match: { grant: StoredGrant; evidence: Link } | undefined;
+      // Apply the subject/source/instance scope before comparing digests or deciding ambiguity.
+      const candidates = deps.store
+        .listGrantsForSubject(caller.subjectId)
+        .filter(inScope);
+      for (const candidate of candidates) {
+        const observed = deps.store.getRequestApprovalLink(
+          candidate.grant.grant_id,
+        );
+        if (!observed || observed.requestDigest !== requestDigest) continue;
+        if (match) return c.json({ ambiguous: true }, 200, NO_STORE);
+        match = { grant: candidate, evidence: observed };
+      }
+      if (!match) return errorResponse(c, 404, "not_found", "grant not found");
+      stored = match.grant;
+      link = match.evidence;
+    } else {
+      const direct = grantId && deps.store.getGrant(grantId);
+      if (!direct || !inScope(direct)) {
+        return errorResponse(c, 404, "not_found", "grant not found");
+      }
+      stored = direct;
+      link = deps.store.getRequestApprovalLink(stored.grant.grant_id);
+    }
+    const evidence = deps.store.getConsentEvidence(stored.grant.grant_id);
+    return c.json(
+      {
+        grant_id: stored.grant.grant_id,
+        requestDigest: link?.requestDigest ?? null,
+        reviewDigest:
+          link?.reviewDigest ??
+          (/^[0-9a-f]{64}$/u.test(stored.reviewDigest)
+            ? stored.reviewDigest
+            : null),
+        approvedMinimum: link?.approvedMinimum ?? null,
+        display_values: retainedDisplayValues(evidence),
+        evidence,
+      },
+      200,
+      NO_STORE,
+    );
   });
 
   /**
@@ -2580,6 +3030,9 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
     return c.json(
       {
         current: status.current,
+        // AS item 44: always served, not only when history is not
+        // current, so Account can show the durability limits.
+        durability_statement: DURABILITY_STATEMENT,
         ...(!status.current && {
           reason: status.reason,
           statement: PENDING_HISTORY_STATEMENT,
@@ -2673,9 +3126,11 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
 
   /**
    * The grant lifecycle operation (spec-core L1686-L1801, AS item 39):
-   * `application/x-www-form-urlencoded` POST. Queries authenticate with any
-   * token the AS issued to the client covering the grant; writes need
-   * current client authentication. 200 with `{ grants }`; request-level
+   * `application/x-www-form-urlencoded` POST. A public client's queries
+   * authenticate with any token the AS issued to the client covering the
+   * grant; a confidential client authenticates as at the token endpoint
+   * and may query several of its grants at once; writes need current
+   * client authentication. 200 with `{ grants }`; request-level
    * failures per RFC 6749 §5.2; 503 with Retry-After while the history is
    * not current; 429 past the per-grant query allowance.
    */
@@ -2693,7 +3148,84 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
     for (const [k, v] of new URLSearchParams(await c.req.text())) {
       params.set(k, [...(params.get(k) ?? []), v]);
     }
-    const result = lifecycle.handleLifecycleRequest(params);
+    // Client authentication exactly as at the token endpoint, through the
+    // same function: a registered client with a secret must present it
+    // (Basic or `client_secret`), and a secret presented for a client with
+    // none registered is refused. Only a client with a registered secret
+    // counts as confidential here; a public client presenting no secret
+    // takes the unchanged token path below.
+    const body: Record<string, unknown> = {};
+    for (const [k, values] of params) body[k] = values[0];
+    const presented = presentedClientAuth(c, body);
+    let confidentialClientId: string | undefined;
+    if (
+      presented.clientId !== undefined &&
+      deps.registeredClient?.(presented.clientId)?.client_secret !== undefined
+    ) {
+      if ((params.get("client_secret")?.length ?? 0) > 1) {
+        return errorResponse(
+          c,
+          400,
+          "invalid_request",
+          "client_secret must not repeat",
+        );
+      }
+      const authFailure = authenticateTokenClient(
+        deps,
+        c,
+        body,
+        presented.clientId,
+      );
+      if (authFailure) return authFailure;
+      confidentialClientId = presented.clientId;
+    } else {
+      // A token of a client with a registered secret does not stand in for
+      // that secret, whether or not the request names a client: the client the
+      // token belongs to must authenticate, as at the revocation route, and
+      // a client_id naming another client is refused. An unknown token falls
+      // through to the invalid_token answer below.
+      const tokenParam = params.get("token")?.[0];
+      const tokenClientId =
+        tokenParam !== undefined && tokenParam.length > 0
+          ? lifecycle.clientOfToken(
+              tokenParam,
+              params.get("token_type_hint")?.[0],
+            )
+          : undefined;
+      if (
+        tokenClientId !== undefined &&
+        deps.registeredClient?.(tokenClientId)?.client_secret !== undefined
+      ) {
+        if ((params.get("client_secret")?.length ?? 0) > 1) {
+          return errorResponse(
+            c,
+            400,
+            "invalid_request",
+            "client_secret must not repeat",
+          );
+        }
+        const authFailure = authenticateTokenClient(
+          deps,
+          c,
+          body,
+          tokenClientId,
+        );
+        if (authFailure) return authFailure;
+        confidentialClientId = tokenClientId;
+      } else if (presented.secret !== undefined) {
+        const authFailure = authenticateTokenClient(
+          deps,
+          c,
+          body,
+          presented.clientId,
+        );
+        if (authFailure) return authFailure;
+      }
+    }
+    const result = lifecycle.handleLifecycleRequest(
+      params,
+      confidentialClientId,
+    );
     const headers: Record<string, string> = { ...NO_STORE };
     if (
       "retryAfterSeconds" in result &&
@@ -2820,7 +3352,7 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
     );
     const legacy = input.legacyGrantId
       ? (() => {
-          const stored = deps.store.getGrant(input.legacyGrantId);
+          const stored = deps.store.getGrantForOwner(input.legacyGrantId);
           const view = stored ? lifecycle.ownerView(stored, now()) : undefined;
           return {
             grant_id: input.legacyGrantId,

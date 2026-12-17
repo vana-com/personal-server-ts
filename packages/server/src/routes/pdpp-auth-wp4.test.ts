@@ -369,6 +369,78 @@ describe("review model (AS items 6, 15, 31, 34)", () => {
     });
   });
 
+  it("retains declaration, client claims and recipient terms in stored consent evidence (items 7, 16, 31)", async () => {
+    const { grantId } = await approveAndRedeem(
+      body({
+        client_claims: {
+          commitments: ["  Data   used only for recommendations "],
+        },
+      }),
+    );
+    const db = new Database(join(dir, "auth.db"), { readonly: true });
+    const row = db
+      .prepare(
+        "SELECT consent_evidence_json FROM pdpp_grants WHERE grant_id = ?",
+      )
+      .get(grantId) as { consent_evidence_json: string };
+    db.close();
+    const evidence = JSON.parse(row.consent_evidence_json) as {
+      declaration: { source_id: string; version: string; digest: string };
+      client_claims: { attributed_to: string; commitments: string[] };
+      recipient_terms: { id: string; version: string };
+    };
+    // Binding 3: the exact declaration snapshot consent was given against.
+    expect(evidence.declaration).toEqual({
+      source_id: SOURCE_ID,
+      version: snapshot.version,
+      digest: snapshot.digest,
+    });
+    // Binding 4: normalized client claims, attributed to the client.
+    expect(evidence.client_claims).toEqual({
+      attributed_to: "Concert Finder",
+      commitments: ["Data used only for recommendations"],
+    });
+    // Binding 6: evidence identifying the recipient terms and their version;
+    // here the commitments came from the client's own request.
+    expect(evidence.recipient_terms).toEqual({
+      id: "urn:pdpp:recipient-terms:selection-request",
+      version: snapshot.version,
+    });
+  });
+
+  it("binds one review digest: shown at decision, on the grant row, in the evidence (item 15)", async () => {
+    const { token, sessionId, reviewed } = await openReview(
+      body({}, { ui_locales: "es" }),
+    );
+    const { review } = (await reviewed.json()) as {
+      review: { review_digest: string };
+    };
+    const shown = review.review_digest;
+    const approved = await postJson(
+      `/pdpp/v1/authorize/${sessionId}/approve`,
+      { review_digest: shown },
+      token,
+    );
+    expect(approved.status).toBe(200);
+    const { grant_id } = (await approved.json()) as { grant_id: string };
+    const db = new Database(join(dir, "auth.db"), { readonly: true });
+    const row = db
+      .prepare(
+        "SELECT review_digest, consent_evidence_json FROM pdpp_grants WHERE grant_id = ?",
+      )
+      .get(grant_id) as {
+      review_digest: string;
+      consent_evidence_json: string;
+    };
+    db.close();
+    const evidence = JSON.parse(row.consent_evidence_json) as {
+      review_digest: string;
+    };
+    expect(shown).toMatch(/\S/);
+    expect(row.review_digest).toBe(shown);
+    expect(evidence.review_digest).toBe(shown);
+  });
+
   it("rejects an approval whose digest bound a different language (item 15)", async () => {
     const token = ownerToken();
     const es = await openReview(body({}, { ui_locales: "es" }));

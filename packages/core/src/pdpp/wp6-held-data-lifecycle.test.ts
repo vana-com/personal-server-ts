@@ -37,6 +37,7 @@ import {
 } from "./lifecycle.js";
 import { hashToken, openPdppAuthStore, type PdppAuthStore } from "./store.js";
 import { PdppTokenService } from "./tokens.js";
+import { DURABILITY_STATEMENT } from "./held-data-statements.js";
 import { SUPPORTED_PROCESSING_PERMISSIONS } from "./public-validation.js";
 import { PDPP_GRANT_VERSION, type AccessMode, type Grant } from "./types.js";
 
@@ -767,11 +768,13 @@ describe("P3 / AS item 46 — narrowing", () => {
     if (!affected.ok) throw new Error();
     const opts = affected.grants[0]!.options;
     expect(opts.delete.statements[0]).toMatch(
-      /delete its copy from the old grant/,
+      /delete its copy of the data from the old access/,
     );
-    expect(opts.delete.statements[0]).toMatch(/read again under the new grant/);
+    expect(opts.delete.statements[0]).toMatch(
+      /data that the new access covers can come back, by the app reading it again/,
+    );
     expect(opts.keep.surviving_use).toMatch(
-      /including data that the new grant does not cover/,
+      /including data that the new access does not cover/,
     );
     ownerEnd(
       "narrowing",
@@ -1001,6 +1004,77 @@ describe("P7 / AS item 46 — security revocation", () => {
   });
 });
 
+describe("P7 — operator security ending of an app", () => {
+  const historyOf = (grantId: string) =>
+    (store as unknown as { db: Database.Database }).db
+      .prepare(
+        "SELECT kind, payload_json FROM pdpp_history_log WHERE grant_id = ? AND kind = 'grant_revoked'",
+      )
+      .all(grantId) as { kind: string; payload_json: string }[];
+
+  it("refuses the app's access token and refresh token at once, creates no instruction, and records the ending", () => {
+    const t = issued();
+    expect(tokens.introspect(t.access_token).active).toBe(true);
+    const result = lifecycle.securityEnd({
+      clientId: CLIENT,
+      reason: "client compromised",
+    });
+    expect(result).toEqual({
+      ended: [t.grant.grant_id],
+      already_ended: [],
+      not_found: [],
+    });
+    expect(tokens.introspect(t.access_token).active).toBe(false);
+    expect(tokens.refresh({ refreshToken: t.refresh_token! }).ok).toBe(false);
+    expect(store.lifecycle.getInstruction(t.grant.grant_id)).toBeNull();
+    expect(answer(t.access_token, t.grant.grant_id)).toMatchObject({
+      read_state: "revoked",
+      held_data: "permitted",
+    });
+    expect(view(t.grant.grant_id)).toMatchObject({
+      ending: { reason: "security", detail: "client compromised" },
+      disposition: "offered",
+    });
+    const rows = historyOf(t.grant.grant_id);
+    expect(rows).toHaveLength(1);
+    expect(JSON.parse(rows[0]!.payload_json)).toEqual({
+      reason: "security",
+      detail: "client compromised",
+    });
+  });
+
+  it("ends every grant of the named client only, and a repeat ends nothing twice", () => {
+    const a = issued();
+    const b = issued("continuous", {}, OTHER_CLIENT);
+    const c = issued();
+    const first = lifecycle.securityEnd({ clientId: CLIENT, reason: "r" });
+    expect(first.ended.sort()).toEqual(
+      [a.grant.grant_id, c.grant.grant_id].sort(),
+    );
+    expect(tokens.introspect(b.access_token).active).toBe(true);
+    const again = lifecycle.securityEnd({ clientId: CLIENT, reason: "r" });
+    expect(again.ended).toEqual([]);
+    expect(again.already_ended.sort()).toEqual(first.ended.sort());
+    expect(historyOf(a.grant.grant_id)).toHaveLength(1);
+  });
+
+  it("ends named grants, reports unknown ids and still ends the rest", () => {
+    const a = issued();
+    const result = lifecycle.securityEnd({
+      grantIds: [a.grant.grant_id, "grt_missing"],
+      reason: "r",
+    });
+    expect(result).toEqual({
+      ended: [a.grant.grant_id],
+      already_ended: [],
+      not_found: ["grt_missing"],
+    });
+    expect(
+      lifecycle.securityEnd({ clientId: "no_such_app", reason: "r" }),
+    ).toEqual({ ended: [], already_ended: [], not_found: ["no_such_app"] });
+  });
+});
+
 describe("P8 — refresh replay", () => {
   it("revokes the family, does not end the grant, and the superseded token still queries", () => {
     const t = issued();
@@ -1183,7 +1257,6 @@ function recover(grantIds: string[]): string {
     clientId: CLIENT,
     grantIds,
     redirectUri: REDIRECT,
-    inScope: all,
   });
   if (!opened.ok) throw new Error(opened.message);
   const review = lifecycle.recoveryReview(opened.session_id, OWNER);
@@ -1232,6 +1305,88 @@ describe("D2 — lifecycle authentication with an expired token", () => {
   });
 });
 
+describe("recovery review digest binds what the owner was shown", () => {
+  function openFor(grantIds: string[]): string {
+    const opened = lifecycle.openRecoverySession({
+      subjectId: OWNER,
+      clientId: CLIENT,
+      grantIds,
+      redirectUri: REDIRECT,
+    });
+    if (!opened.ok) throw new Error(opened.message);
+    return opened.session_id;
+  }
+
+  it("refuses the approval when a source display name changed after the review, and accepts it after a new review", () => {
+    const g1 = issued();
+    const sessionId = openFor([g1.grant.grant_id]);
+    let sourceName = "Music Library";
+    const lookup = () => sourceName;
+
+    const review = lifecycle.recoveryReview(sessionId, OWNER, lookup);
+    if (!review.ok) throw new Error();
+    expect(review.review.grants[0]!.source_display_name).toBe("Music Library");
+
+    sourceName = "Renamed Library";
+    expect(
+      lifecycle.approveRecovery({
+        sessionId,
+        subjectId: OWNER,
+        reviewDigest: review.review.review_digest,
+        sourceDisplayName: lookup,
+      }),
+    ).toEqual({ ok: false, code: "stale_review" });
+
+    const again = lifecycle.recoveryReview(sessionId, OWNER, lookup);
+    if (!again.ok) throw new Error();
+    expect(again.review.review_digest).not.toBe(review.review.review_digest);
+    expect(again.review.grants[0]!.source_display_name).toBe("Renamed Library");
+    expect(
+      lifecycle.approveRecovery({
+        sessionId,
+        subjectId: OWNER,
+        reviewDigest: again.review.review_digest,
+        sourceDisplayName: lookup,
+      }).ok,
+    ).toBe(true);
+  });
+
+  it("accepts the approval when the presentation is unchanged", () => {
+    const g1 = issued();
+    const sessionId = openFor([g1.grant.grant_id]);
+    const lookup = () => "Music Library";
+    const review = lifecycle.recoveryReview(sessionId, OWNER, lookup);
+    if (!review.ok) throw new Error();
+    expect(
+      lifecycle.approveRecovery({
+        sessionId,
+        subjectId: OWNER,
+        reviewDigest: review.review.review_digest,
+        sourceDisplayName: lookup,
+      }).ok,
+    ).toBe(true);
+  });
+
+  it("binds the name of a source that had none when the review was shown", () => {
+    const g1 = issued();
+    const sessionId = openFor([g1.grant.grant_id]);
+    let sourceName: string | undefined = undefined;
+    const lookup = () => sourceName;
+    const review = lifecycle.recoveryReview(sessionId, OWNER, lookup);
+    if (!review.ok) throw new Error();
+    expect(review.review.grants[0]).not.toHaveProperty("source_display_name");
+    sourceName = "Music Library";
+    expect(
+      lifecycle.approveRecovery({
+        sessionId,
+        subjectId: OWNER,
+        reviewDigest: review.review.review_digest,
+        sourceDisplayName: lookup,
+      }),
+    ).toEqual({ ok: false, code: "stale_review" });
+  });
+});
+
 describe("D3 / AS item 47 — recovery after lifecycle compromise", () => {
   it("disabled tokens get invalid_token; the recovery token authenticates queries and writes for approved grants only", () => {
     const g1 = issued();
@@ -1254,7 +1409,6 @@ describe("D3 / AS item 47 — recovery after lifecycle compromise", () => {
       clientId: CLIENT,
       grantIds: [g1.grant.grant_id],
       redirectUri: REDIRECT,
-      inScope: all,
     });
     if (!opened.ok) throw new Error();
     const review = lifecycle.recoveryReview(opened.session_id, OWNER);
@@ -1267,7 +1421,7 @@ describe("D3 / AS item 47 — recovery after lifecycle compromise", () => {
       issued_at: g1.grant.issued_at,
     });
     expect(review.review.statement).toMatch(
-      /no access to read your data and no processing authority/,
+      /does not let the app read your data, and it gives the app no permission to process it/,
     );
     const approved = lifecycle.approveRecovery({
       sessionId: opened.session_id,
@@ -1275,6 +1429,26 @@ describe("D3 / AS item 47 — recovery after lifecycle compromise", () => {
       reviewDigest: review.review.review_digest,
     });
     if (!approved.ok) throw new Error();
+    // The approval is retained with the exact client, grant set and digest.
+    const evidenceDb = new Database(dbPath, { readonly: true });
+    const approvals = evidenceDb
+      .prepare(
+        "SELECT client_id, grant_ids_json, review_digest, subject_id FROM pdpp_recovery_approvals",
+      )
+      .all() as Array<{
+      client_id: string;
+      grant_ids_json: string;
+      review_digest: string;
+      subject_id: string;
+    }>;
+    evidenceDb.close();
+    expect(approvals).toHaveLength(1);
+    expect(approvals[0]!.client_id).toBe(CLIENT);
+    expect(approvals[0]!.subject_id).toBe(OWNER);
+    expect(JSON.parse(approvals[0]!.grant_ids_json)).toEqual([
+      g1.grant.grant_id,
+    ]);
+    expect(approvals[0]!.review_digest).toBe(review.review.review_digest);
     const code = new URL(approved.redirect_uri).searchParams.get("code")!;
     const redeemed = lifecycle.redeemRecoveryCode({
       code,
@@ -1355,14 +1529,12 @@ describe("D3 / AS item 47 — recovery after lifecycle compromise", () => {
       clientId: CLIENT,
       grantIds: [mine.grant.grant_id, theirs.grant.grant_id],
       redirectUri: REDIRECT,
-      inScope: all,
     });
     const b = lifecycle.openRecoverySession({
       subjectId: OWNER,
       clientId: CLIENT,
       grantIds: ["grt_unknown"],
       redirectUri: REDIRECT,
-      inScope: all,
     });
     expect(a).toEqual(b);
     expect(a.ok).toBe(false);
@@ -1520,7 +1692,7 @@ describe("C1-C9 — time limits and clocks, AS side", () => {
     );
     expect(answer(t.access_token, t.grant.grant_id).held_data).toBe("erase");
     expect(view(t.grant.grant_id).erasure!.statements.join(" ")).toMatch(
-      /delete covered data within 30 days/,
+      /delete that data within 30 days/,
     );
   });
 
@@ -1944,6 +2116,22 @@ describe("D4 — history loss", () => {
       current: false,
       reason: "epoch_mismatch",
     });
+  });
+
+  it("answers a lifecycle query 503 temporarily_unavailable when the whole database is gone (the token is unknown to the new store)", () => {
+    const g = issued();
+    store.close();
+    for (const s of ["", "-wal", "-shm"])
+      if (existsSync(dbPath + s)) rmSync(dbPath + s);
+    open();
+    expect(store.history.isCurrent()).toBe(false);
+    const answer503 = call({
+      grant_id: g.grant.grant_id,
+      token: g.access_token,
+    });
+    expect(answer503.status).toBe(503);
+    expect(answer503.body).toMatchObject({ error: "temporarily_unavailable" });
+    expect(answer503.retryAfterSeconds).toBeGreaterThan(0);
   });
 });
 
@@ -2501,5 +2689,152 @@ describe("review round 4 — newest-64 digests across token kinds (T2)", () => {
     expect(
       call({ grant_id: g.grant.grant_id, token: g.access_token }).status,
     ).toBe(401);
+  });
+});
+
+describe("owner durability statement (AS item 44)", () => {
+  it("discloses the mechanism, one-disk loss and undetected revert, and is served in the delete review", () => {
+    const text = DURABILITY_STATEMENT.join(" ");
+    expect(text).toMatch(/history log/);
+    expect(text).toMatch(/chained to the one before it/);
+    expect(text).toMatch(/checkpoint file outside the database/);
+    expect(text).toMatch(/stops issuing tokens and giving positive answers/);
+    expect(text).toMatch(/one disk/);
+    expect(text).toMatch(
+      /does not promise that any record survives the loss of that disk/,
+    );
+    expect(text).toMatch(/cannot notice a rollback/);
+    expect(text).toMatch(/bring back access you had revoked/);
+    expect(text).toMatch(/single-use approvals that were already used/);
+    expect(text).toMatch(
+      /one-time codes that apps had already used to get access, if those codes have not yet expired/,
+    );
+    expect(text).toMatch(/refresh tokens that were already replaced/);
+    expect(text).toMatch(
+      /lose recorded keep or delete choices, deletion requests and deletion reports/,
+    );
+    const g = issued();
+    const affected = lifecycle.affectedSet({
+      subjectId: OWNER,
+      action: "revoke",
+      grantIds: [g.grant.grant_id],
+      inScope: () => true,
+    });
+    expect(affected.ok).toBe(true);
+    if (!affected.ok) return;
+    expect(affected.grants).toHaveLength(1);
+    // Each affected grant in the delete review carries the full statement.
+    expect(affected.grants[0].durability_statement).toEqual(
+      DURABILITY_STATEMENT,
+    );
+  });
+});
+
+describe("confidential client — several grants in one lifecycle query", () => {
+  // The HTTP layer passes the client id only after the token endpoint's
+  // client authentication succeeded; these cases pin what the service
+  // does with that authenticated client.
+  function confidentialCall(fields: Record<string, string | string[]>) {
+    const params = new Map<string, string[]>();
+    for (const [k, v] of Object.entries(fields))
+      params.set(k, Array.isArray(v) ? v : [v]);
+    return lifecycle.handleLifecycleRequest(params, CLIENT);
+  }
+
+  it("answers one entry per requested grant_id, in request order, with no token", () => {
+    const a = issued();
+    const b = issued();
+    const r = confidentialCall({
+      grant_id: [b.grant.grant_id, a.grant.grant_id, b.grant.grant_id],
+    });
+    expect(r.status).toBe(200);
+    if (r.status !== 200) throw new Error("unreachable");
+    expect(r.body.grants.map((g) => g.grant_id)).toEqual([
+      b.grant.grant_id,
+      a.grant.grant_id,
+      b.grant.grant_id,
+    ]);
+    for (const entry of r.body.grants)
+      expect(entry).toMatchObject({
+        read_state: "active",
+        held_data: "permitted",
+      });
+  });
+
+  it("gives an unknown id and another client's id the same per-grant error", () => {
+    const mine = issued();
+    const theirs = issued("continuous", {}, OTHER_CLIENT);
+    const r = confidentialCall({
+      grant_id: [
+        "grt_does_not_exist",
+        theirs.grant.grant_id,
+        mine.grant.grant_id,
+      ],
+    });
+    expect(r.status).toBe(200);
+    if (r.status !== 200) throw new Error("unreachable");
+    expect(r.body.grants[0]).toEqual({
+      grant_id: "grt_does_not_exist",
+      error: "invalid_grant",
+    });
+    expect(r.body.grants[1]).toEqual({
+      grant_id: theirs.grant.grant_id,
+      error: "invalid_grant",
+    });
+    expect(r.body.grants[2]).toMatchObject({ read_state: "active" });
+  });
+
+  it("still names exactly one grant on a write, and a single write succeeds", () => {
+    const a = issued();
+    const b = issued();
+    const multi = confidentialCall({
+      grant_id: [a.grant.grant_id, b.grant.grant_id],
+      pdpp_disposition: "delete",
+    });
+    expect(multi.status).toBe(400);
+    const single = confidentialCall({
+      grant_id: a.grant.grant_id,
+      pdpp_disposition: "delete",
+    });
+    expect(single.status).toBe(200);
+    if (single.status !== 200) throw new Error("unreachable");
+    expect(single.body.grants[0]).toMatchObject({
+      grant_id: a.grant.grant_id,
+      held_data: "erase",
+    });
+  });
+
+  it("records no first return for an answer it does not send while the history is not current", () => {
+    const g = issued();
+    const { db } = backup("b");
+    ownerEnd(
+      "revoke",
+      { [g.grant.grant_id]: "delete" },
+      { grantIds: [g.grant.grant_id] },
+    );
+    restoreFrom(db);
+    const firstReturns = () =>
+      store.pendingActions.list().filter((x) => x.kind === "first_return");
+    const refused = confidentialCall({
+      grant_id: [g.grant.grant_id, "grt_does_not_exist"],
+    });
+    expect(refused.status).toBe(503);
+    expect(firstReturns()).toHaveLength(0);
+    const answered = confidentialCall({ grant_id: g.grant.grant_id });
+    expect(answered.status).toBe(200);
+    expect(firstReturns()).toHaveLength(1);
+  });
+
+  it("refuses a write naming another client's grant as invalid_grant", () => {
+    const theirs = issued("continuous", {}, OTHER_CLIENT);
+    const r = confidentialCall({
+      grant_id: theirs.grant.grant_id,
+      pdpp_disposition: "delete",
+    });
+    expect(r.status).toBe(200);
+    if (r.status !== 200) throw new Error("unreachable");
+    expect(r.body.grants).toEqual([
+      { grant_id: theirs.grant.grant_id, error: "invalid_grant" },
+    ]);
   });
 });

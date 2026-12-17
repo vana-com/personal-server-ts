@@ -20,6 +20,12 @@ RUN npm ci
 COPY tsconfig.base.json ./
 COPY packages/ packages/
 
+# The commit this image is built from. The build context has no .git, so the
+# server build step takes it from these (CI passes them; see docker.yml) and
+# writes it into the bundle; without them the server reports no build.
+ARG PERSONAL_SERVER_BUILD_COMMIT
+ARG PERSONAL_SERVER_BUILD_DIRTY
+
 # Build only the workspaces needed by the server image. The root build also
 # compiles repo-local scripts that are intentionally absent from this image.
 RUN npm run build --workspace @opendatalabs/personal-server-ts-core \

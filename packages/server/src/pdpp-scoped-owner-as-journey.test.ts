@@ -687,7 +687,7 @@ describe("scoped owner tokens in the AS consent path", () => {
     });
   });
 
-  it("keeps deleted-connection grants listed and revocable while each read returns 404", async () => {
+  it("keeps deleted-connection grants listed and revocable while each client read returns 403 grant_invalid", async () => {
     const owner = await ownerToken(OURA);
     await ingestOuraSleep(owner);
     const { accessToken, grantId } = await issueOuraGrant(owner);
@@ -707,9 +707,10 @@ describe("scoped owner tokens in the AS consent path", () => {
       const response = await ctx!.app.request(path, {
         headers: { authorization: `Bearer ${accessToken}` },
       });
-      expect(response.status, path).toBe(404);
+      // Core 2014: a handle that names no stored instance is 403 grant_invalid.
+      expect(response.status, path).toBe(403);
       expect(await json(response), path).toMatchObject({
-        error: { code: "instance_unavailable" },
+        error: { code: "grant_invalid" },
       });
     }
 
@@ -732,6 +733,25 @@ describe("scoped owner tokens in the AS consent path", () => {
       }).toString(),
     });
     expect(revoked.status).toBe(200);
+  });
+
+  it("keeps the owner's answer for a read of an ended connection", async () => {
+    const owner = await ownerToken(OURA);
+    await ingestOuraSleep(owner);
+
+    const deleted = await ctx!.app.request(
+      `/pdpp/connections/${encodeURIComponent(instance(OURA))}`,
+      { method: "DELETE", headers: { authorization: `Bearer ${owner}` } },
+    );
+    expect(deleted.status).toBe(200);
+
+    const response = await ctx!.app.request("/v1/streams/sleep/records", {
+      headers: { authorization: `Bearer ${owner}` },
+    });
+    expect(response.status).toBe(403);
+    expect(await json(response)).toMatchObject({
+      error: { code: "grant_stream_not_allowed" },
+    });
   });
 
   it("asks for an account when two connections exist and grants only the chosen account", async () => {

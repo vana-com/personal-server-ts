@@ -15,6 +15,7 @@ export {
   usesLockedRules,
   isPreLockGrant,
   isSupportedPersistedGrant,
+  hasUnsupportedGrantMajor,
   PDPP_GRANT_VERSION_CANDIDATE,
   PDPP_GRANT_VERSION,
   PDPP_GRANT_VERSION_V02,
@@ -140,6 +141,16 @@ export type {
 } from "./tokens.js";
 
 export {
+  grantEndAllowsIssuing,
+  grantEndHasPassed,
+  MAX_GRANT_LIFETIME_SECONDS,
+  MIN_ACCESS_REMAINING_MS,
+  parseGrantEnd,
+  validateGrantLifetimeSeconds,
+} from "./grant-end.js";
+export type { GrantEnd } from "./grant-end.js";
+
+export {
   approveAuthorization,
   AuthorizationSessionStore,
   denyAuthorization,
@@ -181,6 +192,10 @@ export {
   PdppAuthStore,
   PDPP_AUTH_STATE_VERSION,
   translateGrantInstances,
+  AUTHORIZATION_ATTEMPT_RETENTION_MS,
+  MAX_UNBOUND_AUTHORIZATION_ATTEMPTS,
+  AuthorizationAttemptAlreadyApprovedError,
+  PairwiseKeyUnavailableError,
   UnsupportedAuthStateError,
 } from "./auth-state.js";
 export type {
@@ -236,6 +251,7 @@ export type {
 
 export {
   deleteStatements,
+  DURABILITY_STATEMENT,
   finalReviewHeldDataStatements,
   keepStatement,
   narrowingStatements,

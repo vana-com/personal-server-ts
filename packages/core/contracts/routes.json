@@ -129,6 +129,16 @@
       "methods": ["GET"]
     },
     {
+      "path": "/pdpp/operator/lookup-trace",
+      "hosts": ["server"],
+      "methods": ["GET"]
+    },
+    {
+      "path": "/pdpp/security-endings",
+      "hosts": ["server"],
+      "methods": ["POST"]
+    },
+    {
       "path": "/pdpp/v1",
       "hosts": ["lite", "server"]
     },
@@ -179,6 +189,11 @@
     },
     {
       "path": "/pdpp/v1/owner/grants/affected",
+      "hosts": ["server"],
+      "methods": ["GET"]
+    },
+    {
+      "path": "/pdpp/v1/owner/grants/consent",
       "hosts": ["server"],
       "methods": ["GET"]
     },
