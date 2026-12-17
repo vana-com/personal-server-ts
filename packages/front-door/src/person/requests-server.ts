@@ -21,6 +21,7 @@ const MAX_STREAMS = 32;
 // One sixteenth of the sandbox for serialized answers waiting for HTTP/2.
 const MAX_QUEUED_BYTES = 32 * 1024 * 1024;
 const MAX_ACTIVITY_BYTES = 8 * 1024;
+const RESET_DELAY_MS = 100;
 
 function activityHeader(activity: PersonAnswer["activity"]): string {
   const encode = (value: PersonAnswer["activity"]) =>
@@ -220,8 +221,13 @@ export function serveRequests(options: {
             ...((status === 503 || status === 504) && { "retry-after": "1" }),
           });
           stream.end(() => {
-            if (!stream.readableEnded)
-              stream.close(http2.constants.NGHTTP2_NO_ERROR);
+            if (stream.readableEnded || stream.destroyed) return;
+            // A reset can overtake an answer that is still queued.
+            const reset = setTimeout(
+              () => stream.close(http2.constants.NGHTTP2_NO_ERROR),
+              RESET_DELAY_MS,
+            );
+            stream.once("close", () => clearTimeout(reset));
           });
         }
         log("request", line(status));
