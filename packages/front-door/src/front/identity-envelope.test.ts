@@ -70,7 +70,7 @@ it("knows a person by owner, chain and the epoch of the moment", async () => {
   const second = await identities.current(binding);
   expect(second.epoch).toBe(2);
   expect(second.serverAddress).not.toBe(first.serverAddress);
-  expect(onEnded).not.toHaveBeenCalled();
+  expect(onEnded).toHaveBeenCalledExactlyOnceWith(id);
 });
 
 it("calls access ended only when the Gateway says so", async () => {

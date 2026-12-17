@@ -241,6 +241,8 @@ export async function createFrontDoor(
       for (let attempt = 0; ; attempt++) {
         try {
           if (attempt) await reads.verify(read, connection, binding);
+          // Identity verification may have finished before a slow grant lookup.
+          if (!identities.isCurrent(read.checked!.person)) return unavailable();
           return await dispatch({
             pool,
             clock,

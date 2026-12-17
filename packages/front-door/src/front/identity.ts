@@ -33,6 +33,7 @@ export class IdentityNotReady extends Error {
 }
 
 export interface Identities {
+  isCurrent(person: Identity): boolean;
   /**
    * Asked for every request, because the epoch decides who may still read.
    * Rejects with `McpOwnerAccessRevokedError` only when the Gateway says that
@@ -51,6 +52,7 @@ export function createIdentities(options: {
   onEnded(id: Hex): void;
 }): Identities {
   const { keys, gateway, chainId } = options;
+  const epochs = new Map<Hex, number>();
   const publicKeys = new Map<string, { address: Address; publicKey: Hex }>();
 
   /** Public values only, so they may stay. */
@@ -66,6 +68,7 @@ export function createIdentities(options: {
   }
 
   return {
+    isCurrent: ({ id, epoch }) => epochs.get(id) === epoch,
     async current({ owner, chainId: askedChain }, signal) {
       if (askedChain !== chainId) throw new IdentityNotReady();
       const id = userPsId(chainId, owner);
@@ -106,19 +109,25 @@ export function createIdentities(options: {
         !Number.isSafeInteger(said.epoch)
       )
         throw new GatewayUnavailable();
+      const epoch = said.epoch as number;
+      if (epoch < (epochs.get(id) ?? 0)) throw new IdentityNotReady();
       if (live.state === "retired")
         throw ended(new McpOwnerAccessRevokedError());
       // A new epoch that the owner has not finished.
       if (live.state !== "sealed" || live.sealed !== true)
         throw ended(new IdentityNotReady());
-      const epoch = said.epoch as number;
       const own = await ownKeys(id, epoch);
+      const previous = epochs.get(id);
+      if (previous !== undefined && epoch < previous)
+        throw new IdentityNotReady();
       // Enrolled with another server: these keys cannot act for it.
       if (
         !sameText(said.address, own.address) ||
         !sameText(said.publicKey, own.publicKey)
       )
         throw ended(new IdentityNotReady());
+      epochs.set(id, epoch);
+      if (previous !== undefined && previous < epoch) options.onEnded(id);
       return {
         id,
         epoch,

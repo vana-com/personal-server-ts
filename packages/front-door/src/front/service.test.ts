@@ -1377,3 +1377,48 @@ it("ends an old read when a newer signed grant expires during verification", asy
   expect((await client.refresh()).status).toBe(200);
   await reading.body!.cancel().catch(() => {});
 });
+
+it("retires an older read on readiness and ignores a delayed lower epoch", async () => {
+  const client = await signIn(local, gateway, owner);
+  answer = ({ response }) => {
+    response.writeHead(200);
+    response.write("{");
+  };
+  const first = await client.call();
+  const old = calls[0]!;
+  expect((await sign(old)).status).toBe(200);
+  const held = deferred<void>(),
+    release = deferred<void>();
+  upstream = async (input, init) => {
+    const reply = await gateway.fetch(input, init);
+    if (String(input).includes("/identity?")) {
+      upstream = gateway.fetch;
+      held.resolve();
+      await release.promise;
+    }
+    return reply;
+  };
+  const delayed = client.call();
+  await held.promise;
+  await gateway.enrol(keys, owner, 2);
+  expect(await ready()).toEqual({ ready: true });
+  await clock.advance(0);
+  expect(
+    await sign(old).then(
+      (r) => r.status,
+      () => 0,
+    ),
+  ).not.toBe(200);
+  expect(old.cancelled.aborted).toBe(true);
+  expect((await host.list()).slots.some((s) => s.slotId === old.slotId)).toBe(
+    false,
+  );
+  const second = await client.call();
+  release.resolve();
+  expect((await delayed).status).toBe(503);
+  expect(calls).toHaveLength(2);
+  expect(calls[1]!.secret.epoch).toBe(2);
+  expect((await sign(calls[1]!)).status).toBe(200);
+  await first.body!.cancel().catch(() => {});
+  await second.body!.cancel();
+});
