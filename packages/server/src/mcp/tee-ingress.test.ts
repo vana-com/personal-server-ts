@@ -7,6 +7,7 @@ import {
   createMcpOAuthAuthorization,
   handleMcpStreamableHttpRequest,
   MCP_TOKEN_TTL_MS,
+  READ_ONLY_MCP_PROFILE,
   revokeMcpConnection,
 } from "@opendatalabs/personal-server-ts-core/mcp";
 import {
@@ -18,6 +19,7 @@ import {
   createTeeMcpIngress,
   McpOwnerAccessRevokedError,
   OWNER_ACCESS_REVOKED_CODE,
+  type TeeMcpIngressDeps,
 } from "./tee-ingress.js";
 import { McpGrantRejectedError } from "./grants.js";
 
@@ -546,7 +548,7 @@ describe("TEE MCP ingress", () => {
     await state.bindOwner("connection-1", { owner: OWNER, chainId: 14800 });
     const dispatch = vi.fn().mockResolvedValue(new Response("{}"));
     const verifyGrants = vi.fn().mockResolvedValue(undefined);
-    const app = createTeeMcpIngress({
+    const deps: TeeMcpIngressDeps = {
       state,
       origin: "https://mcp-dev.vana.org",
       approvalUrl: "https://vana.example/mcp",
@@ -555,7 +557,8 @@ describe("TEE MCP ingress", () => {
       verifyGrants,
       registerGrantee: vi.fn(),
       dispatch,
-    });
+    };
+    const app = createTeeMcpIngress(deps);
     const post = (body: unknown, bearer = token) =>
       new Request("https://mcp-dev.vana.org/mcp", {
         method: "POST",
@@ -600,6 +603,22 @@ describe("TEE MCP ingress", () => {
     }
     expect(dispatch).not.toHaveBeenCalled();
     expect(verifyGrants).not.toHaveBeenCalled();
+
+    const readOnly = createTeeMcpIngress({
+      ...deps,
+      profile: READ_ONLY_MCP_PROFILE,
+    });
+    for (const message of [initialize, list]) {
+      const engine = await handleMcpStreamableHttpRequest(post(message), {
+        profile: READ_ONLY_MCP_PROFILE,
+        connection: {} as never,
+        readClient: {} as never,
+        verifyGrantsLive: async () => [],
+      });
+      expect(await (await readOnly.fetch(post(message))).text()).toBe(
+        await engine.text(),
+      );
+    }
 
     // A batch qualifies only as a whole, and the bearer still gates everything.
     const ping = { ...list, id: 3, method: "ping" };

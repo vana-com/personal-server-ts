@@ -14,6 +14,7 @@ import {
   type McpConnectionGrant,
   type McpConnectionRecord,
   type McpOAuthTransactions,
+  type McpProfile,
 } from "@opendatalabs/personal-server-ts-core/mcp";
 import { authenticateRequest } from "@opendatalabs/personal-server-ts-core/auth";
 import {
@@ -90,6 +91,8 @@ export interface TeeMcpIngressHooks {
     connection: McpConnectionRecord,
     binding: McpOwnerBinding,
   ): Promise<Response>;
+  /** What `dispatch` offers: the handshake is answered here. Default: all. */
+  profile?: McpProfile;
   ownerReady?(binding: McpOwnerBinding): Promise<boolean>;
   /** Runs only after signed grants are verified, before durable approval. */
   beforeOwnerApproval?(binding: McpOwnerBinding): Promise<void>;
@@ -346,7 +349,8 @@ export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
     } catch {
       body = undefined;
     }
-    if (isMcpHandshake(body)) return handleMcpHandshake(c.req.raw.clone());
+    if (isMcpHandshake(body))
+      return handleMcpHandshake(c.req.raw.clone(), deps.profile);
     try {
       await deps.verifyGrants(connection, binding, connection.grants);
     } catch (err) {
