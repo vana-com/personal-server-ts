@@ -1,0 +1,25 @@
+#!/bin/bash
+# Exercise the build gates without running Docker.
+set -euo pipefail
+cd "$(dirname "$0")"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+printf '%064d example-1.x86_64\n' 1 >"$work/expected"
+cp "$work/expected" "$work/actual"
+check() { bash check-inputs.sh "$work/expected" "$work/actual" "$work/tool.lock" "$work/keeper.lock"; }
+touch "$work/tool.lock" "$work/keeper.lock"
+check
+refuse() { if "$@"; then echo "unexpected success" >&2; exit 1; fi; }
+for lock in tool keeper; do
+  rm "$work/$lock.lock"
+  refuse check
+  touch "$work/$lock.lock"
+done
+for mode in missing extra changed; do
+  case $mode in
+    missing) : >"$work/actual" ;;
+    extra) cat "$work/expected" "$work/expected" >"$work/actual" ;;
+    changed) sed s/1/2/ "$work/expected" >"$work/actual" ;;
+  esac
+  refuse check
+done

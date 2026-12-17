@@ -10,7 +10,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
+import { setImmediate, setTimeout as sleep } from "node:timers/promises";
 import { hexToBytes, toHex, type Hex } from "viem";
 import {
   KeeperRefused,
@@ -63,6 +63,7 @@ export interface FakeHost extends HostControl {
 type Assignment = Awaited<ReturnType<PersonKeeper["assignment"]>>;
 
 interface Sandbox {
+  gone?: Promise<void>;
   slot: Slot;
   /** Set once the secret was delivered. */
   sessionId?: string;
@@ -102,16 +103,22 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
   const sandboxes = new Map<string, Sandbox>();
   const sessions = new Map<string, Sandbox>();
   const events = new EventEmitter().setMaxListeners(0);
-  let launches = 0;
+  let drainEnds: number | undefined;
+  const free = Array.from({ length: capacity }, (_, i) => `10.9.${i + 2}.2`);
   const emit = (event: HostEvent) => events.emit("event", event);
 
   async function remove(slotId: string) {
     const sandbox = sandboxes.get(slotId);
     if (!sandbox) return;
-    sandboxes.delete(slotId);
+    if (sandbox.gone) return sandbox.gone;
     sandbox.slot.state = "dead";
-    await sandbox.end("peer-closed");
-    emit({ type: "dead", slotId });
+    return (sandbox.gone = (async () => {
+      await sandbox.end("peer-closed");
+      emit({ type: "dead", slotId });
+      await setImmediate();
+      sandboxes.delete(slotId);
+      free.push(sandbox.slot.address);
+    })());
   }
   function running(slotId: string): Sandbox {
     const sandbox = sandboxes.get(slotId);
@@ -152,10 +159,13 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
     startDelayMs: 0,
     reported: [],
     async start() {
-      if (sandboxes.size >= capacity) throw new Error("no free place");
+      if (drainEnds !== undefined) throw new Error("draining");
+      const address = free.shift();
+      if (address === undefined)
+        throw Object.assign(new Error("no free place"), { code: "full" });
       const slot: Slot = {
         slotId: randomUUID(),
-        address: `10.9.${(launches++ % capacity) + 1}.2`,
+        address,
         state: "starting",
       };
       const sandbox: Sandbox = {
@@ -168,7 +178,7 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
       };
       sandboxes.set(slot.slotId, sandbox);
       if (host.startDelayMs > 0) await sleep(host.startDelayMs);
-      if (!sandboxes.has(slot.slotId)) throw new Error("sandbox is gone");
+      if (sandbox.gone) throw new Error("sandbox is gone");
       slot.state = "ready";
       void run(sandbox);
       emit({ type: "ready", slotId: slot.slotId });
@@ -184,9 +194,15 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
     },
     events(signal) {
       // Subscribed here, not at the first read, so no event is missed.
+      const late = drainEnds;
       const source = on(events, "event", { signal });
       return (async function* () {
         try {
+          if (late !== undefined)
+            yield {
+              type: "drain" as const,
+              deadlineMs: Math.max(0, late - Date.now()),
+            };
           for await (const [event] of source) yield event as HostEvent;
         } catch (error) {
           if (!signal.aborted) throw error;
@@ -203,7 +219,14 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
     freeze(slotId) {
       for (const link of running(slotId).links) link.freeze();
     },
-    drain: (deadlineMs) => void emit({ type: "drain", deadlineMs }),
+    drain(deadlineMs) {
+      if (drainEnds !== undefined) return;
+      drainEnds = Date.now() + deadlineMs;
+      emit({ type: "drain", deadlineMs });
+      setTimeout(() => {
+        for (const id of sandboxes.keys()) void remove(id);
+      }, deadlineMs).unref();
+    },
     async assign({ slot, secret }) {
       const sandbox = running(slot.slotId);
       if (sandbox.assigned) throw new KeeperRefused("already-assigned");

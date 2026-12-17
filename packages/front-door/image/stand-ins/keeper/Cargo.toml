@@ -1,0 +1,9 @@
+# STAND-IN. S2's keeper replaces this package; see ../../inputs.env.
+[package]
+name = "keeper"
+version = "0.0.0"
+edition = "2021"
+
+[profile.release]
+strip = true
+panic = "abort"

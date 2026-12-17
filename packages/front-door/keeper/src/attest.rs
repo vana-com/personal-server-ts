@@ -181,16 +181,8 @@ pub struct Expected<'a> {
 /// Checks a document in the order of PROTOCOL.md and returns its X25519 key.
 /// The first failure is the answer.
 pub fn check(document: &[u8], expected: &Expected, clock: &Clock) -> Result<[u8; 32], Refusal> {
-    let now_ms = clock.now_ms()?;
-    let cose = CoseSign1::parse(document)?;
-    let claims = cose.document()?;
-    let leaf = check_chain(&claims, now_ms)?;
-    cose.check_signature(&leaf)?;
-
+    let claims = authenticated(document, expected.image, clock.now_ms()?)?;
     let pcr = |index: u16| claims.pcrs.get(&index.into()).map(|value| value.as_slice());
-    let image = pcr(IMAGE_PCR).unwrap_or_default();
-    require(image.iter().any(|byte| *byte != 0), Refusal::DebugMode)?;
-    require(image == expected.image, Refusal::ImageNotApproved)?;
     if let Some(assignment) = expected.assignment {
         let bound = pcr(ASSIGNMENT_PCR) == Some(&extended_once(assignment));
         require(bound, Refusal::UserBinding)?;
@@ -201,6 +193,23 @@ pub fn check(document: &[u8], expected: &Expected, clock: &Clock) -> Result<[u8;
     require(is(&claims.user_data, expected.purpose), Refusal::WrongPurpose)?;
     let key = claims.public_key.ok_or(Refusal::NoPk)?;
     key.as_slice().try_into().map_err(|_| Refusal::NoPk)
+}
+
+pub(crate) fn authenticated(
+    document: &[u8],
+    expected_image: &[u8],
+    now_ms: i64,
+) -> Result<AttestationDoc, Refusal> {
+    let cose = CoseSign1::parse(document)?;
+    let claims = cose.document()?;
+    let leaf = check_chain(&claims, now_ms)?;
+    cose.check_signature(&leaf)?;
+
+    let pcr = |index: u16| claims.pcrs.get(&index.into()).map(|value| value.as_slice());
+    let image = pcr(IMAGE_PCR).unwrap_or_default();
+    require(image.iter().any(|byte| *byte != 0), Refusal::DebugMode)?;
+    require(image == expected_image, Refusal::ImageNotApproved)?;
+    Ok(claims)
 }
 
 fn require(holds: bool, otherwise: Refusal) -> Result<(), Refusal> {
