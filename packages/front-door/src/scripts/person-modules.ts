@@ -182,6 +182,7 @@ const ALLOWED = new Set([
   "fast-uri",
   "front-door/contracts/keeper.js",
   "front-door/contracts/person.js",
+  "front-door/keys/identity/paths.js",
   "front-door/person/activity.js",
   "front-door/person/callbacks.js",
   "front-door/person/keeper-client.js",

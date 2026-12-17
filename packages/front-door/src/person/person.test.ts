@@ -759,3 +759,34 @@ it("retries an unsaved position only on a request granted that source", async ()
   expect(saved.some((c) => c.id === music.id)).toBe(false);
   expect(saved.some((c) => c.id === retry.id)).toBe(true);
 });
+
+const position = {
+  connector: "chatgpt",
+  namespace: "",
+  controlVersion: 1,
+  logPosition: 0,
+};
+it.each([
+  { positions: [null] },
+  { positions: [{ ...position, connector: "bad~name" }] },
+  { positions: [{ ...position, namespace: "bad" }] },
+  { positions: [{ ...position, controlVersion: -1 }] },
+  { positions: [{ ...position, logPosition: 1.5 }] },
+  { positions: [{ ...position, logHash: "bad" }] },
+  { positions: [{ ...position, extra: 1 }] },
+  { epoch: 0 },
+  { epoch: 1000000000 },
+  { epoch: 1.5 },
+  { serverPublicKey: app.publicKey },
+  { unexpected: true },
+])("refuses a malformed handoff before ready (case %#)", async (bad) => {
+  const s = await sandbox();
+  await expect(
+    s.host.assign({
+      slot: s.slot,
+      secret: { ...secret, ...bad } as OwnerHandoff,
+    }),
+  ).rejects.toMatchObject({ reason: "bad-secret" });
+  expect(await s.exited()).toBe(0);
+  expect(s.operations).toEqual(["assignment", "refuse"]);
+});

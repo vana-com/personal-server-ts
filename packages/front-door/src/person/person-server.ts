@@ -16,10 +16,7 @@ import {
 } from "@opendatalabs/personal-server-ts-core/api";
 import { createHostedReadAccess } from "@opendatalabs/personal-server-ts-core/hosted-read-access";
 import type { HostedSourcePosition } from "@opendatalabs/personal-server-ts-core/hosted-stream-reader";
-import {
-  createOwnerKeyring,
-  createPublicOnlyAccount,
-} from "@opendatalabs/personal-server-ts-core/keys";
+import { createOwnerKeyring } from "@opendatalabs/personal-server-ts-core/keys";
 import { READ_ONLY_MCP_PROFILE } from "@opendatalabs/personal-server-ts-core/mcp";
 import { ServerConfigSchema } from "@opendatalabs/personal-server-ts-core/schemas";
 import { createVanaReadOnlyStorageAdapter } from "@opendatalabs/personal-server-ts-core/storage/adapters";
@@ -128,7 +125,6 @@ function refusal(
       };
 }
 
-/** Throws when the key or the address of the server is not what it says. */
 export function createPersonServer(options: {
   readonly settings: PersonSettings;
   readonly secret: OwnerHandoff;
@@ -148,10 +144,6 @@ export function createPersonServer(options: {
   const keyring = createOwnerKeyring({
     legacySignature: secret.secret,
     streamRoot: "legacy-v1",
-  });
-  createPublicOnlyAccount({
-    address: secret.serverAddress,
-    publicKey: secret.serverPublicKey,
   });
   const config = ServerConfigSchema.parse({
     gateway,

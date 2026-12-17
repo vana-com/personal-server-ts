@@ -1,6 +1,11 @@
 /** One life of a person sandbox: wait, become one person's server, end. */
 import { connect, type Socket } from "node:net";
-import { isOwnerMasterKeySignature } from "@opendatalabs/personal-server-ts-core/keys";
+import { secp256k1 } from "@noble/curves/secp256k1";
+import { FIRST_EPOCH, MAX_EPOCH } from "../keys/identity/paths.js";
+import {
+  createPublicOnlyAccount,
+  isOwnerMasterKeySignature,
+} from "@opendatalabs/personal-server-ts-core/keys";
 import { hexToBytes, isAddress, isHex } from "viem";
 import type { OwnerHandoff, PersonKeeper } from "../contracts/index.js";
 import { createCallbacks } from "./callbacks.js";
@@ -11,6 +16,32 @@ import { createReadOnlyFetch } from "./read-only-fetch.js";
 import { serveRequests } from "./requests-server.js";
 import type { PersonSettings } from "./settings.js";
 
+function validPosition(value: OwnerHandoff["positions"][number]): boolean {
+  if (!value || typeof value !== "object") return false;
+  const {
+    connector,
+    namespace,
+    controlVersion,
+    logPosition,
+    logHash,
+    ...extra
+  } = value;
+  return (
+    Object.keys(extra).length === 0 &&
+    typeof connector === "string" &&
+    /^[^~\r\n]{1,256}$/.test(connector) &&
+    typeof namespace === "string" &&
+    /^(?:[0-9a-f]{16})?$/.test(namespace) &&
+    Buffer.byteLength(`pdpp.${connector}~${namespace}`) <= 256 &&
+    Number.isSafeInteger(controlVersion) &&
+    controlVersion >= 0 &&
+    Number.isSafeInteger(logPosition) &&
+    logPosition >= 0 &&
+    (logHash === undefined ||
+      (typeof logHash === "string" && /^0x[0-9a-f]{64}$/.test(logHash)))
+  );
+}
+
 /**
  * Whether the secret is this owner's, on this network. Version 2 is refused: its
  * secret is a random key that names no owner, so nothing here could tell that it
@@ -20,15 +51,43 @@ async function isSecretOf(
   secret: OwnerHandoff,
   settings: PersonSettings,
 ): Promise<boolean> {
-  return (
-    secret.v === 1 &&
-    secret.secretVersion === 1 &&
-    secret.chainId === settings.gateway.chainId &&
-    isAddress(secret.owner, { strict: false }) &&
-    isHex(secret.secret) &&
-    Array.isArray(secret.positions) &&
-    (await isOwnerMasterKeySignature(hexToBytes(secret.secret), secret.owner))
-  );
+  const {
+    v,
+    secretVersion,
+    chainId,
+    owner,
+    serverAddress,
+    serverPublicKey,
+    epoch,
+    positions,
+    secret: signature,
+    ...extra
+  } = secret;
+  if (
+    Object.keys(extra).length ||
+    v !== 1 ||
+    secretVersion !== 1 ||
+    chainId !== settings.gateway.chainId ||
+    !Number.isSafeInteger(epoch) ||
+    epoch < FIRST_EPOCH ||
+    epoch > MAX_EPOCH ||
+    !isAddress(owner, { strict: false }) ||
+    !isAddress(serverAddress, { strict: false }) ||
+    !isHex(serverPublicKey) ||
+    !/^0x04[0-9a-fA-F]{128}$/.test(serverPublicKey) ||
+    !isHex(signature) ||
+    signature.length !== 132 ||
+    !Array.isArray(positions) ||
+    !positions.every(validPosition)
+  )
+    return false;
+  // Validate the point as well as the address derived from it.
+  secp256k1.ProjectivePoint.fromHex(hexToBytes(serverPublicKey));
+  createPublicOnlyAccount({
+    address: serverAddress,
+    publicKey: serverPublicKey,
+  });
+  return isOwnerMasterKeySignature(hexToBytes(signature), owner);
 }
 
 function dial(path: string): Promise<Socket> {
