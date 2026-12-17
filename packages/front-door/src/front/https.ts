@@ -1,6 +1,6 @@
 import { createServer, type Server } from "node:https";
 import { getRequestListener } from "@hono/node-server";
-import { pause, systemClock } from "./clock.js";
+import { bounded, pause, systemClock } from "./clock.js";
 import { createReport, silenceConsole } from "./report.js";
 import {
   trustedKeeper,
@@ -35,7 +35,7 @@ export async function startFrontDoor(
   const { keeper, host, clock = systemClock, report = createReport() } = ports;
   const hostname = new URL(settings.origin).hostname;
   for (;;) {
-    const status = await keeper.status();
+    const status = await bounded(clock, keeper.status(), { ms: 5000 });
     if (!trustedKeeper(status)) {
       report("seed-refused");
       throw new Error("Keeper unavailable");
@@ -44,7 +44,7 @@ export async function startFrontDoor(
     report("seed-waiting");
     await pause(clock, 1000);
   }
-  const key = await openTlsKey(keeper, hostname);
+  const key = await bounded(clock, openTlsKey(keeper, hostname));
   const print =
     options.printRequest ?? ((pem: string) => process.stdout.write(pem));
   print(signingRequest(key, hostname));

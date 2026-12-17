@@ -162,3 +162,25 @@ it("waits for the first chain, and swaps in a renewed one without a restart", as
   stop();
   server!.close();
 });
+
+it("retries a silent certificate fetch and cancels its timer on shutdown", async () => {
+  const clock = createFakeClock();
+  let asked = 0;
+  const use = vi.fn();
+  const stop = followChain({
+    clock,
+    host: {
+      tlsChain: async () =>
+        ++asked === 1 ? new Promise<string>(() => {}) : chain,
+    },
+    key,
+    hostname: HOST,
+    roots: [authority.root],
+    report: Object.assign(vi.fn(), { takeCounts: () => ({}) }),
+    use,
+  });
+  await clock.advance(41000);
+  expect(use).toHaveBeenCalledOnce();
+  stop();
+  expect(clock.pending()).toBe(0);
+});

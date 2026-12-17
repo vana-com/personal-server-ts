@@ -47,12 +47,13 @@ export function personPool(
     report,
     spare: settings.spare,
     prepare: envelopes.get,
-    async assign(person, slot, sealed) {
+    async assign(person, slot, sealed, signal) {
       const secret = await envelopes.handoff(
         person,
         positions.of(keyOf(person)),
         sealed,
       );
+      signal.throwIfAborted();
       const session = await keeper
         .assign({ slot, secret })
         .catch((error: unknown) => {
@@ -62,6 +63,10 @@ export function personPool(
           if (refusal === "failed") throw new SandboxLost();
           throw error;
         });
+      if (signal.aborted) {
+        await keeper.release(session.sessionId);
+        throw signal.reason;
+      }
       const callbacks = createCallbacks({
         person,
         keys: keeper,

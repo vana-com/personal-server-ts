@@ -665,3 +665,24 @@ it("cancels upstream identity and grant checks and skips subsequent batches", as
   expect(signals).toHaveLength(9);
   expect(signals.every((signal) => signal.aborted)).toBe(true);
 });
+
+it("bounds a silent startup status and resumes metrics after a lost acknowledgement", async () => {
+  const stalled = { ...keeper, status: () => new Promise<never>(() => {}) };
+  const startup = createFrontDoor(settings, {
+    host,
+    keeper: stalled,
+    clock,
+  }).then(
+    () => false,
+    () => true,
+  );
+  let stopped = false;
+  void startup.then((result) => (stopped = result));
+  let reports = 0;
+  host.metrics = async () => {
+    if (++reports === 1) await new Promise(() => {});
+  };
+  await clock.advance(31000);
+  expect(stopped).toBe(true);
+  expect(reports).toBeGreaterThan(1);
+});

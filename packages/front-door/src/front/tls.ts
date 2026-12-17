@@ -14,7 +14,7 @@ import {
 import { rootCertificates } from "node:tls";
 import { p256 } from "@noble/curves/p256";
 import type { FrontKeeper, HostControl } from "../contracts/index.js";
-import type { Clock } from "./clock.js";
+import { bounded, type Clock } from "./clock.js";
 import type { EventName, Report } from "./report.js";
 
 const MAX_CHAIN_BYTES = 64 * 1024;
@@ -186,6 +186,7 @@ export function followChain(options: {
   const date = options.date ?? (() => new Date());
   const keyPem = key.export({ type: "pkcs8", format: "pem" }) as string;
   let inUse = "";
+  const controller = new AbortController();
   let stopped = false;
   let cancel: () => void = () => undefined;
   let said: EventName | undefined;
@@ -193,7 +194,9 @@ export function followChain(options: {
   const load = async () => {
     let outcome: EventName;
     try {
-      const pem = await host.tlsChain();
+      const pem = await bounded(clock, host.tlsChain(), {
+        signal: controller.signal,
+      });
       const cert = checkChain({ pem, key, hostname, roots, now: date() });
       if (stopped) return;
       outcome = "chain-loaded";
@@ -217,6 +220,7 @@ export function followChain(options: {
   void load();
   return () => {
     stopped = true;
+    controller.abort();
     cancel();
   };
 }

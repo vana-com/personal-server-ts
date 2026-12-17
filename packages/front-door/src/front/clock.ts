@@ -48,3 +48,50 @@ export function untilAborted<T>(
       .finally(() => signal.removeEventListener("abort", stop));
   });
 }
+
+/** A lost RPC cannot hold a place forever. A timed-out operation can still
+ * create a resource, so its eventual owner must dispose of a late reply. */
+export function bounded<T>(
+  clock: Clock,
+  work: Promise<T>,
+  options: {
+    ms?: number;
+    signal?: AbortSignal;
+    late?: (result: T) => void;
+    timeout?: Error;
+  } = {},
+): Promise<T> {
+  return new Promise((resolve, reject) => {
+    let finished = false;
+    const { signal } = options;
+    const stop = () => {
+      finished = true;
+      cancel();
+      signal?.removeEventListener("abort", abort);
+    };
+    const abort = () => {
+      stop();
+      reject(signal!.reason);
+    };
+    const cancel = clock.after(options.ms ?? 10000, () => {
+      stop();
+      reject(options.timeout ?? new Error("Timed out"));
+    });
+    if (signal?.aborted) abort();
+    else signal?.addEventListener("abort", abort, { once: true });
+    void work.then(
+      (value) => {
+        if (finished) {
+          options.late?.(value);
+          return;
+        }
+        stop();
+        resolve(value);
+      },
+      (error) => {
+        stop();
+        reject(error);
+      },
+    );
+  });
+}

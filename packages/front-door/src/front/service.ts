@@ -19,7 +19,7 @@ import type { FrontKeeper, HostControl } from "../contracts/index.js";
 import type { KeyDeriver } from "../keys/index.js";
 import { deriveSignInKeys, openMemorySignIn } from "../state/index.js";
 import { createAgentRoutes, AGENT_PREFIX } from "./agent-routes.js";
-import { systemClock, type Clock } from "./clock.js";
+import { bounded, systemClock, type Clock } from "./clock.js";
 import { createEnvelopes } from "./envelope.js";
 import { checkGrants } from "./grants.js";
 import { createGateway, GatewayUnavailable } from "./gateway.js";
@@ -94,7 +94,21 @@ export async function createFrontDoor(
   settings: FrontSettings,
   ports: FrontPorts,
 ): Promise<FrontDoor> {
-  const { keeper, clock = systemClock, report = createReport() } = ports;
+  const { keeper: raw, clock = systemClock, report = createReport() } = ports;
+  const closing = new AbortController();
+  const { signal } = closing;
+  // The pool separately bounds the entire assignment, including unsealing.
+  const keeper: FrontKeeper = {
+    status: () => bounded(clock, raw.status(), { ms: 5000, signal }),
+    deriveKey: (path) =>
+      bounded(clock, raw.deriveKey(path), {
+        signal,
+        late: (value) => value.key.fill(0),
+      }),
+    info: (data) => bounded(clock, raw.info(data), { signal }),
+    assign: (input) => raw.assign(input),
+    release: (id) => bounded(clock, raw.release(id), { signal }),
+  };
   const {
     origin,
     approvalUrl,
@@ -132,7 +146,13 @@ export async function createFrontDoor(
     gateway,
     gatewayUrl,
   });
-  const pool = personPool(settings, ports, envelopes, clock, report);
+  const pool = personPool(
+    settings,
+    { ...ports, keeper },
+    envelopes,
+    clock,
+    report,
+  );
   const identities = createIdentities({
     keys,
     chainId,
@@ -303,6 +323,7 @@ export async function createFrontDoor(
     draining = true;
     cancelSample();
     await pool.drain(deadlineMs);
+    closing.abort();
     report("drained");
     finish();
   }
@@ -312,9 +333,7 @@ export async function createFrontDoor(
   const scheduleSample = () => clock.after(10_000, () => void sample());
   let cancelSample = scheduleSample();
   async function sample() {
-    const timeout = clock.after(5000, () => void drain(0));
     const status = await keeper.status().catch(() => null);
-    timeout();
     if (draining) return;
     if (!status || !trustedKeeper(status) || status.seed !== "ready") {
       report("fatal");
@@ -325,13 +344,17 @@ export async function createFrontDoor(
     reporting = true;
     const { used, total, queued } = pool.numbers();
     try {
-      await ports.host.metrics({
-        ...report.takeCounts(),
-        places_used_now: used,
-        places_total_now: total,
-        queued_now: queued,
-        clock_drift_ms_now: status.clockDriftMs,
-      });
+      await bounded(
+        clock,
+        ports.host.metrics({
+          ...report.takeCounts(),
+          places_used_now: used,
+          places_total_now: total,
+          queued_now: queued,
+          clock_drift_ms_now: status.clockDriftMs,
+        }),
+        { signal },
+      );
     } catch {
       report("host-unreachable");
     } finally {

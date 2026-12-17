@@ -2,7 +2,7 @@
 import { afterEach, expect, it } from "vitest";
 import type { HostEvent, Slot } from "../contracts/index.js";
 import { createFakeHost, type FakeHost } from "../testing/index.js";
-import { createFakeClock, settle } from "./clock.test-utils.js";
+import { createFakeClock, deferred, settle } from "./clock.test-utils.js";
 import {
   createPool,
   PersonForgotten,
@@ -123,8 +123,8 @@ it("keeps some sandboxes waiting, refills, and starts at most two at once", asyn
   starts.held = true;
   starts.made = 0;
   for (const id of ["a", "b", "c"]) await pool.acquire(person(id), never);
-  await clock.advance(MINUTE);
-  expect(starts.made).toBe(POOL_LIMITS.startsAtOnce);
+  await clock.advance(999);
+  expect(starts.made).toBe(2);
   starts.waiting.shift()!();
   await settle();
   expect(starts.made).toBe(3);
@@ -516,4 +516,114 @@ it("cancels event reconnect and periodic comparison at drain", async () => {
   await clock.advance(30000);
   expect(subscriptions).toBe(1);
   expect(clock.pending()).toBe(0);
+});
+
+it("recovers silent starts and discards a late slot", async () => {
+  const late = deferred<Slot>();
+  let calls = 0;
+  const stopped: string[] = [];
+  const { clock, pool } = await setUp({
+    host: {
+      start: async () => {
+        const n = ++calls;
+        if (n <= 2) return late.promise;
+        return { state: "ready", slotId: "s" + n, address: "10.9.1.2" };
+      },
+      stop: async (id) => {
+        stopped.push(id);
+      },
+    },
+  });
+  await clock.advance(15000);
+  expect(calls).toBe(4);
+  late.resolve({ state: "ready", slotId: "orphan", address: "10.9.2.2" });
+  await settle();
+  expect(stopped).toContain("orphan");
+  expect((await pool.acquire(person("a"), never)).slotId).toBe("s3");
+});
+
+it("recovers a silent initial list and kills unclaimed sandboxes instead of adopting them", async () => {
+  const launcher = createFakeHost({ capacity: 1 });
+  const orphan = await launcher.start();
+  let first = true;
+  const { clock } = await setUp({
+    host: {
+      ...launcher,
+      list: async () => {
+        if (first) {
+          first = false;
+          return new Promise(() => {});
+        }
+        return launcher.list();
+      },
+    },
+  });
+  await clock.advance(15000);
+  const { slots } = await launcher.list();
+  expect(slots).toHaveLength(1);
+  expect(slots[0]!.slotId).not.toBe(orphan.slotId);
+});
+
+it("reclaims missing stop acknowledgements even without death events", async () => {
+  const launcher = createFakeHost({ capacity: 1 });
+  const { pool, clock } = await setUp({
+    host: {
+      ...launcher,
+      events: async function* () {
+        await new Promise(() => {});
+      },
+      stop: async (id) => {
+        await launcher.stop(id);
+        return new Promise(() => {});
+      },
+    },
+  });
+  const lease = await pool.acquire(person("a"), never);
+  lease.release();
+  pool.forget("a");
+  await clock.advance(31000);
+  expect((await launcher.list()).slots).toHaveLength(1);
+});
+
+it("bounds a silent handoff independently and closes a late link", async () => {
+  const handoff = deferred<TestLink>();
+  const { pool, clock, slots } = await setUp({
+    capacity: 1,
+    assign: () => handoff.promise,
+  });
+  const pending = pool.acquire(person("a"), never);
+  pending.catch(() => {});
+  await clock.advance(11000);
+  expect(await stateOf(pending)).toBeInstanceOf(SandboxLost);
+  expect(pool.numbers().open).toBe(0);
+  expect(await slots()).toHaveLength(1);
+  let closed = 0;
+  handoff.resolve({
+    person: "a",
+    closed: new Promise(() => {}),
+    close() {
+      closed++;
+    },
+  });
+  await settle();
+  expect(closed).toBe(1);
+});
+
+it("closes a resolved assignment forgotten before the lease is claimed", async () => {
+  const handoff = deferred<TestLink>();
+  const { pool } = await setUp({ assign: () => handoff.promise });
+  const pending = pool.acquire(person("a"), never);
+  pending.catch(() => {});
+  await settle();
+  let closed = 0;
+  handoff.resolve({
+    person: "a",
+    closed: new Promise(() => {}),
+    close() {
+      closed++;
+    },
+  });
+  queueMicrotask(() => pool.forget("a"));
+  await expect(pending).rejects.toThrow(PersonForgotten);
+  expect(closed).toBe(1);
 });
