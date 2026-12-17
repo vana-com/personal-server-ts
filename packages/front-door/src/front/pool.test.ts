@@ -627,3 +627,29 @@ it("closes a resolved assignment forgotten before the lease is claimed", async (
   await expect(pending).rejects.toThrow(PersonForgotten);
   expect(closed).toBe(1);
 });
+
+it("retries full with backoff after dead without a second launcher event", async () => {
+  const launcher = createFakeHost({ capacity: 1 });
+  let attempts = 0;
+  const { pool, clock } = await setUp({
+    host: {
+      ...launcher,
+      start: async () => {
+        attempts++;
+        if (attempts === 2) throw new Error("full");
+        return launcher.start();
+      },
+    },
+  });
+  const first = await pool.acquire(person("a"), never);
+  await launcher.kill(first.slotId);
+  first.release();
+  const next = pool.acquire(person("b"), never);
+  await clock.advance(999);
+  expect(attempts).toBe(2);
+  await clock.advance(1);
+  expect(attempts).toBe(3);
+  const lease = await next;
+  expect(lease.slotId).not.toBe(first.slotId);
+  lease.release();
+});
