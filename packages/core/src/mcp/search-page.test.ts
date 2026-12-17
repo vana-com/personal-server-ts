@@ -1,7 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { buildDataBlocksAsync } from "../storage/blocks/build.js";
 import { readBuiltScopeBlocks } from "../storage/blocks/page.js";
-import type { McpDataReadClient } from "./read-client.js";
+import { McpDataReadError, type McpDataReadClient } from "./read-client.js";
 import { MCP_TOOLS } from "./tools.js";
 import type { McpConnectionRecord } from "./types.js";
 
@@ -31,6 +31,18 @@ async function messageScope() {
     .map((block) => block.id);
   return { built, holding };
 }
+
+type Read = McpDataReadClient["readScopeBlocks"];
+
+/** As a server that builds the whole scope for a read: it passes each page. */
+const passingPages =
+  (read: Read): Read =>
+  async (params) => {
+    const first = await read(params);
+    for (let page = first; params.onPage?.(page) && page.nextCursor;)
+      page = await read({ ...params, cursor: page.nextCursor });
+    return first;
+  };
 
 function client(
   built: Awaited<ReturnType<typeof messageScope>>["built"],
@@ -99,5 +111,87 @@ describe("a search of one large page", () => {
     expect((await searchAll(client(built, {}), 20)).sort()).toEqual(
       [...holding].sort(),
     );
+  });
+});
+
+describe("a search of a scope that is built for every read", () => {
+  const hosted = { searchPageBytes: 64 * 1024, scopesChangePerCall: true };
+
+  async function setUp(extra: Partial<McpDataReadClient> = {}) {
+    const { built, holding } = await messageScope();
+    const perPage = client(built, { ...hosted, ...extra });
+    const read = vi.fn(passingPages(perPage.readScopeBlocks));
+    return {
+      holding,
+      perPage,
+      read,
+      once: { ...perPage, readScopeBlocks: read },
+    };
+  }
+  const ask = async (
+    readClient: McpDataReadClient,
+    args: Record<string, unknown> = {},
+  ) => {
+    const { content } = await search.handler(
+      { query: WORD, scopes: [SCOPE], ...args },
+      { connection, readClient },
+    );
+    const body = JSON.parse((content[0] as { text: string }).text);
+    return { ...body, elapsedMs: 0 } as Record<string, unknown> & {
+      results: unknown[];
+      nextSearchCursor?: string;
+    };
+  };
+
+  it.each([1, 3, 20])(
+    "answers as one that reads a page at a time, %i results at a time",
+    async (maxResults) => {
+      const { perPage, once, read, holding } = await setUp();
+      let cursor: string | undefined;
+      let calls = 0;
+      do {
+        const args = { maxResults, ...(cursor && { cursor }) };
+        const answer = await ask(once, args);
+        // The places are the same too, so either goes on from the other's.
+        expect(answer).toEqual(await ask(perPage, args));
+        cursor = answer.nextSearchCursor;
+        calls += 1;
+      } while (cursor);
+      expect(calls).toBe(Math.ceil(holding.length / maxResults));
+      expect(read).toHaveBeenCalledTimes(calls);
+    },
+  );
+
+  it("reads it once when nothing is found", async () => {
+    const { once, read } = await setUp();
+    const answer = await ask(once, { query: "absentword" });
+    expect(answer).toMatchObject({ results: [], searchedScopes: [SCOPE] });
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it("gives nothing that a read found before it was refused", async () => {
+    const { once, read } = await setUp();
+    const given = read.getMockImplementation()!;
+    read.mockImplementation(async (params) => {
+      await given(params);
+      throw new McpDataReadError(403, { error: "GRANT_REVOKED" });
+    });
+    const answer = await ask(once);
+    expect(answer).toMatchObject({ results: [], errors: [{ status: 403 }] });
+  });
+
+  it("gives nothing of another version than the place it goes on from", async () => {
+    const { once, read } = await setUp();
+    const given = read.getMockImplementation()!;
+    let version = 1;
+    read.mockImplementation(async (params) => ({
+      ...(await given(params)),
+      version,
+    }));
+    const { nextSearchCursor: cursor } = await ask(once, { maxResults: 1 });
+    version = 2;
+    expect(await ask(once, { maxResults: 1, cursor })).toMatchObject({
+      error: "search_cursor_stale",
+    });
   });
 });
