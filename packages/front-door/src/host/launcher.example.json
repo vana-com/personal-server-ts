@@ -1,0 +1,15 @@
+{
+  "image": "/run/front-door-image/front-door.eif",
+  "firecracker": "/usr/local/bin/firecracker",
+  "runDir": "/run/front-door",
+  "capacity": 10,
+  "front": { "memoryMib": 1024, "vcpus": 2 },
+  "person": { "memoryMib": 512, "vcpus": 1 },
+  "tlsChainFile": "/etc/front-door/chain.pem",
+  "seed": {
+    "ciphertext": "BASE64-OF-THE-ENCRYPTED-SEED",
+    "keyId": "KMS-KEY-ARN",
+    "region": "AWS-REGION",
+    "encryptionContext": { "network": "14800", "purpose": "seed" }
+  }
+}

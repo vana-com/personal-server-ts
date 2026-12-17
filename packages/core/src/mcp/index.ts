@@ -3,6 +3,7 @@ export * from "./store.js";
 export * from "./token-expiry.js";
 export * from "./grantee.js";
 export * from "./builder-registration.js";
+export * from "./file-search-check.js";
 export * from "./read-client.js";
 export * from "./scope-loads.js";
 export * from "./write-client.js";

@@ -32,6 +32,7 @@ export interface Slot {
 }
 
 export type HostEvent =
+  /** `dead` precedes cleanup. A start may still return `full`. Retry or await stop(slotId). */
   | { type: "ready" | "dead"; slotId: string }
   /** The host is leaving. A lie only causes an outage. */
   | { type: "drain"; deadlineMs: number };

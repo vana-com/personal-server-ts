@@ -1,7 +1,7 @@
 import { once } from "node:events";
 import http2 from "node:http2";
 import { connect } from "node:net";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import type {
   HostEvent,
   OwnerHandoff,
@@ -263,7 +263,17 @@ it.each([
     },
   });
   await host.start();
-  expect((await host.list()).slots).toEqual([]);
+  await vi.waitFor(async () => expect((await host.list()).slots).toEqual([]));
+});
+
+it("waits for concurrent kill and stop to free the same assigned place", async () => {
+  host = createFakeHost({ capacity: 1 });
+  const slot = await host.start();
+  await host.assign({ slot, secret });
+  const killed = host.kill(slot.slotId);
+  await host.stop(slot.slotId);
+  expect((await host.start()).address).toBe(slot.address);
+  await killed;
 });
 
 it("removes an unfinished launch when the connection closes", async () => {
