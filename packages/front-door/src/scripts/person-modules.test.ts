@@ -1,17 +1,23 @@
-import { readFileSync } from "node:fs";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, it } from "vitest";
+import { bundlePerson } from "./bundle-person.js";
 import { assertOnlyReads } from "./person-modules.js";
 
 const bundle = new URL("../../dist/person-bundle/", import.meta.url);
-it("ships no remote mutation implementation, even from a shared SDK module", () => {
-  const code = readFileSync(new URL("person.mjs", bundle), "utf8");
-  // The only POST constructed here is the in-process MCP request.
-  expect(code.match(/method:"(?:POST|PUT|PATCH|DELETE)"/g)).toEqual([
-    'method:"POST"',
-  ]);
-  expect(
-    code.match(/registerDataPoint\(|revokeGrant\(|postBatch\(|\.upload\(/g),
-  ).toBeNull();
+it("rejects a bundle containing the MCP write client", async () => {
+  const outDir = await mkdtemp(join(tmpdir(), "person-write-"));
+  try {
+    await expect(
+      bundlePerson({
+        entry: "packages/core/dist/mcp/write-client.js",
+        outDir,
+      }),
+    ).rejects.toThrow("core/mcp/write-client.js");
+  } finally {
+    await rm(outDir, { recursive: true, force: true });
+  }
 });
 
 it("recognizes the same read modules with Windows path separators", () => {
@@ -48,6 +54,5 @@ it("requires review of new dependencies, including innocently named ones", () =>
 });
 
 it("ships its SQLite worker inside the single program", async () => {
-  const { readdir } = await import("node:fs/promises");
   expect((await readdir(bundle)).sort()).toEqual(["modules.txt", "person.mjs"]);
 });
