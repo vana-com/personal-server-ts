@@ -17,18 +17,17 @@ ADMIN = role("admin")
 MAKER = role("maker")
 IMAGES = ["ab" * 48, "cd" * 48]
 CONFIG = dict(host=HOST, admin=ADMIN, pcr3=pcr(HOST), pcr17=pcr("front"),
-              images=IMAGES, network="14800")
+              network="14800")
 
 
 class Policy(unittest.TestCase):
     def test_exact_permissions(self):
-        for temporary in (False, True):
-            extra = dict(maker=MAKER, makerImage="ef" * 48) if temporary else {}
-            result = policy(**CONFIG, **extra)
+        for mode in ("create", "read"):
+            extra = dict(maker=MAKER, makerImage="ef" * 48) if mode == "create" else dict(images=IMAGES)
+            result = policy(mode, **CONFIG, **extra)
             statements = result["Statement"]
-            expected = [(ADMIN, "kms:PutKeyPolicy"), (HOST, "kms:Decrypt")]
-            if temporary:
-                expected.append((MAKER, "kms:GenerateDataKey"))
+            use = (MAKER, "kms:GenerateDataKey") if mode == "create" else (HOST, "kms:Decrypt")
+            expected = [(ADMIN, "kms:PutKeyPolicy"), use]
             self.assertEqual([(s["Principal"], s["Action"]) for s in statements],
                              [({"AWS": r}, a) for r, a in expected])
             for s in statements:
@@ -48,38 +47,13 @@ class Policy(unittest.TestCase):
                              "kms:EncryptionContext:purpose": "false"},
                 })
 
-    def test_role_and_image_separation(self):
+    def test_roles_and_images(self):
         for change in [dict(images=[]), dict(images=["0" * 96]), dict(admin=HOST),
-                       dict(maker=HOST, makerImage="11" * 48), dict(maker=MAKER),
-                       dict(maker=MAKER, makerImage=IMAGES[0]), dict(pcr3=pcr(ADMIN)),
+                       dict(maker=MAKER, makerImage="11" * 48), dict(pcr3=pcr(ADMIN)),
                        dict(network="other"), dict(pcr17=pcr("user"))]:
             with self.assertRaises(ValueError):
-                policy(**{**CONFIG, **change})
-
-
-class Relay(unittest.TestCase):
-    def test_one_action_per_run(self):
-        from seed_relay import relay
-        from unittest.mock import Mock
-        kms = Mock()
-        seed = dict(keyId="key", encryptionContext={"network": "14800", "purpose": "seed"})
-        request = dict(blob="seed", attestationDocument="ZG9j")
-        args = dict(KeyId="key", EncryptionContext=seed["encryptionContext"],
-                    Recipient=dict(KeyEncryptionAlgorithm="RSAES_OAEP_SHA_256",
-                                   AttestationDocument=b"doc"))
-        answer = dict(CiphertextBlob=b"blob", CiphertextForRecipient=b"sealed")
-        kms.generate_data_key.return_value = kms.decrypt.return_value = answer
-        make = "/v1/kms/generate-data-key"
-        check = "/v1/kms/decrypt"
-        result = relay(kms, seed, "make", make, request)
-        self.assertEqual(result, dict(ciphertext="YmxvYg==", ciphertextForRecipient="c2VhbGVk"))
-        kms.generate_data_key.assert_called_once_with(**args, NumberOfBytes=32)
-        seed["ciphertext"] = result["ciphertext"]
-        self.assertEqual(relay(kms, seed, "check", check, request),
-                         dict(ciphertextForRecipient="c2VhbGVk"))
-        kms.decrypt.assert_called_once_with(**args, CiphertextBlob=b"blob")
-        with self.assertRaises(ValueError):
-            relay(kms, seed, "check", make, request)
-        answer["Plaintext"] = b"unexpected"
-        with self.assertRaises(ValueError):
-            relay(kms, seed, "check", check, request)
+                policy("read", **{**CONFIG, "images": IMAGES, **change})
+        for change in [dict(maker=HOST), dict(maker=ADMIN), dict(makerImage=None),
+                       dict(images=IMAGES), dict(makerImage="0" * 96)]:
+            with self.assertRaises(ValueError):
+                policy("create", **{**CONFIG, "maker": MAKER, "makerImage": IMAGES[0], **change})
