@@ -999,3 +999,13 @@ it("retries failed stops before acknowledging and bounds a silent drain acknowle
   expect(done).toBe(true);
   expect(clock.pending()).toBe(0);
 });
+
+it("ends signing when the sandbox finishes even if the caller has not read its answer", async () => {
+  const client = await signIn(local, gateway, owner);
+  const response = await client.call();
+  await clock.advance(100);
+  const finished = calls[0]!;
+  expect(finished.cancelled.aborted).toBe(true);
+  expect((await sign(finished)).status).toBe(403);
+  expect(await response.text()).toContain(owner.address);
+});

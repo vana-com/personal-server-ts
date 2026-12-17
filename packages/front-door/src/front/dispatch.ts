@@ -127,6 +127,7 @@ export async function dispatch(options: {
       requestId,
       deadlineMs: deadline - clock.now(),
       signal: active,
+      onEnd: finish,
       body: {
         message,
         connection: { id, granteeAddress, granteePublicKey, grants: live },
