@@ -26,7 +26,7 @@ fixed event names, numbers and words from fixed lists (`log.ts`).
 - `deadlineMs` of `drain` is the time left, not a clock time. The front door
   finishes, stops its sandboxes, acknowledges completion with `POST /v1/drained` and then **ends its own process**. The host
   accepts the acknowledgement only once the last place is clear. A graceful
-  drain also requires Firecracker to exit with status zero before the deadline.
+  drain also waits for places an earlier front door left behind, and requires Firecracker to exit with status zero before the deadline.
 - When the front door dies, all person sandboxes are killed and it is started
   again, at once at first and then at most every 15 s.
 - A connection to a dead person sandbox is reset **when the front door next

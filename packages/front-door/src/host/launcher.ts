@@ -271,7 +271,10 @@ export function createLauncher(
       await g.launched;
     } catch (error) {
       await logFailure(g, g.launch.signal.reason ?? error);
-      await remove(g).clean;
+      // A place that stays stuck must not hold up the answer.
+      const { dead, clean } = remove(g);
+      await dead;
+      await Promise.race([clean, pause(1000)]);
       throw new HostError("launch-failed");
     } finally {
       // From here on the caller's connection closing means nothing.
@@ -300,6 +303,9 @@ export function createLauncher(
       people.clear();
       await Promise.all([remove(g).clean, ...deaths]);
       if (drainEnds !== undefined) {
+        // Places left over from an earlier front may still need cleaning.
+        const cleanup = Array.from(guests, (p) => remove(p).clean);
+        await Promise.race([Promise.allSettled(cleanup), pause(remaining())]);
         if (drained && !closing.signal.aborted && remaining() > 0)
           log({ event: "drained", acknowledged: true });
         return;

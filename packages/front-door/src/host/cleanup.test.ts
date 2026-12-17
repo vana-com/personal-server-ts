@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import type * as Fs from "node:fs/promises";
 import { setImmediate as tick } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
@@ -57,11 +58,11 @@ async function open(capacity = 1) {
 }
 afterEach(async () => {
   blocked.clear();
-  attempts.clear();
   await advance(5001);
   restart.mockClear();
   vi.useRealTimers();
   await host.cleanup();
+  attempts.clear(); // cleanup counts too
 });
 const stuck = (place: number) =>
   until(() =>
@@ -91,6 +92,53 @@ it("replaces a crashed front after process death without exposing quarantined sl
   expect((await launcher.start()).address).toBe("10.9.3.2");
   await expect(launcher.start()).rejects.toMatchObject({ code: "full" });
 });
+
+it("answers a failed start while its place is still stuck", async () => {
+  const { launcher } = await open(2);
+  await host.behave({ tap2: "refuse" });
+  blocked.add(2);
+  const start = expect(launcher.start()).rejects.toMatchObject({
+    code: "launch-failed",
+  });
+  await stuck(2);
+  await advance(1000);
+  await start;
+  expect((await launcher.start()).address).toBe("10.9.3.2");
+  await expect(launcher.start()).rejects.toMatchObject({ code: "full" });
+});
+
+it.each([true, false])(
+  "reports a drain only once an earlier front's places are clean: %s",
+  async (recovers) => {
+    const { launcher } = await open();
+    await launcher.start();
+    blocked.add(2);
+    process.kill(host.pid("tap1"), "SIGKILL");
+    await stuck(2);
+    const fronts = () =>
+      host.logs.filter((e) => e.event === "ready" && e.role === "front");
+    // The retry, the restart watchdog and the wait before the next front.
+    await until(() => vi.getTimerCount() === 3);
+    await advance(1000);
+    await until(() => fronts().length === 2);
+
+    const drain = launcher.drain(10_000).catch(() => undefined);
+    launcher.acknowledgeDrain();
+    process.kill(host.pid("tap1"), "SIGTERM");
+    const drained = () => host.logs.some((e) => e.event === "drained");
+    await until(() => attempts.get(1) === 2 && !existsSync(host.runDir + "/1"));
+    for (let i = 0; i < 20; i++) await tick();
+    expect(drained()).toBe(false);
+    if (recovers) {
+      blocked.clear();
+      await advance(5000);
+      await until(drained);
+    } else await advance(10_000);
+    await drain;
+    expect(drained()).toBe(recovers);
+    if (!recovers) expectCloseError("cleanup");
+  },
+);
 
 vi.mock("node:fs/promises", async (original) => {
   const fs = await original<typeof Fs>();
