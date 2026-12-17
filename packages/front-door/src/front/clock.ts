@@ -20,31 +20,28 @@ export function pause(
   ms: number,
   signal?: AbortSignal,
 ): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (signal?.aborted) return reject(signal.reason);
-    const stop = () => {
-      cancel();
-      reject(signal!.reason);
-    };
-    const cancel = clock.after(ms, () => {
-      signal?.removeEventListener("abort", stop);
-      resolve();
-    });
-    signal?.addEventListener("abort", stop, { once: true });
+  let cancel!: () => void;
+  const elapsed = new Promise<void>((resolve) => {
+    cancel = clock.after(ms, resolve);
   });
+  return signal ? untilAborted(elapsed, signal).finally(cancel) : elapsed;
 }
 
-/** `work`, or the reason of `signal` if that comes first. */
+/** Dispose of a successful reply if cancellation won the race. */
 export function untilAborted<T>(
   work: Promise<T>,
   signal: AbortSignal,
+  late?: (value: T) => void,
 ): Promise<T> {
   return new Promise((resolve, reject) => {
     const stop = () => reject(signal.reason);
     if (signal.aborted) stop();
-    signal.addEventListener("abort", stop, { once: true });
+    else signal.addEventListener("abort", stop, { once: true });
     void work
-      .then(resolve, reject)
+      .then((value) => {
+        if (signal.aborted) late?.(value);
+        else resolve(value);
+      }, reject)
       .finally(() => signal.removeEventListener("abort", stop));
   });
 }
@@ -61,37 +58,12 @@ export function bounded<T>(
     timeout?: Error;
   } = {},
 ): Promise<T> {
-  return new Promise((resolve, reject) => {
-    let finished = false;
-    const { signal } = options;
-    const stop = () => {
-      finished = true;
-      cancel();
-      signal?.removeEventListener("abort", abort);
-    };
-    const abort = () => {
-      stop();
-      reject(signal!.reason);
-    };
-    const cancel = clock.after(options.ms ?? 10000, () => {
-      stop();
-      reject(options.timeout ?? new Error("Timed out"));
-    });
-    if (signal?.aborted) abort();
-    else signal?.addEventListener("abort", abort, { once: true });
-    void work.then(
-      (value) => {
-        if (finished) {
-          options.late?.(value);
-          return;
-        }
-        stop();
-        resolve(value);
-      },
-      (error) => {
-        stop();
-        reject(error);
-      },
-    );
-  });
+  const deadline = new AbortController();
+  const signal = options.signal
+    ? AbortSignal.any([deadline.signal, options.signal])
+    : deadline.signal;
+  const cancel = clock.after(options.ms ?? 10000, () =>
+    deadline.abort(options.timeout ?? new Error("Timed out")),
+  );
+  return untilAborted(work, signal, options.late).finally(cancel);
 }
