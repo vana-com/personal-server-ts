@@ -16,6 +16,8 @@ const DERIVATION = "vana-fd/v1";
 const SEED_BYTES = 32;
 
 export const FAKE_SEED = new Uint8Array(SEED_BYTES).fill(0x42);
+/** Moksha. */
+export const FAKE_CHAIN_ID = 14800;
 export const FAKE_APP_ID: Hex = "0xfd00000000000000000000000000000000000001";
 
 /** Every path a keeper derives a key for, and the purpose it signs for it. */
@@ -40,6 +42,7 @@ export interface FakeKeyDeriver extends KeyDeriver {
   /** Refuses a `purpose` other than the keeper's own for the path. */
   deriveKey(path: string, purpose?: string): Promise<DerivedKey>;
   readonly appId: Hex;
+  readonly chainId: number;
   /** Makes the SDK's and the Gateway's verifiers accept this seed's evidence. */
   readonly anchors: EnclaveTrustAnchors;
   /** What an image built for this seed would carry. */
@@ -47,15 +50,20 @@ export interface FakeKeyDeriver extends KeyDeriver {
 }
 
 export function createFakeKeyDeriver(
-  options: { seed?: Uint8Array; appId?: Hex } = {},
+  options: { seed?: Uint8Array; chainId?: number; appId?: Hex } = {},
 ): FakeKeyDeriver {
   const seed = options.seed ?? FAKE_SEED;
+  const chainId = options.chainId ?? FAKE_CHAIN_ID;
   const appId = options.appId ?? FAKE_APP_ID;
   if (seed.length !== SEED_BYTES) throw new Error("seed must be 32 bytes");
   if (!/^0x[0-9a-f]{40}$/.test(appId))
     throw new Error("appId must be 20 bytes of lowercase hex");
-  const appRoot = hkdf32(seed, DERIVATION, "app-root");
-  const kmsRoot = hkdf32(seed, DERIVATION, "kms-root");
+  if (!Number.isSafeInteger(chainId) || chainId < 1)
+    throw new Error("chainId must be a positive integer");
+  const derive = (...parts: string[]) =>
+    hkdf32(seed, DERIVATION, String(chainId), ...parts);
+  const appRoot = derive("app-root");
+  const kmsRoot = derive("kms-root");
   const kmsLink = signLink(
     kmsRoot,
     concat([
@@ -67,16 +75,17 @@ export function createFakeKeyDeriver(
 
   return {
     appId,
+    chainId,
     anchors: {
       kmsRootPubkey: toHex(secp256k1.getPublicKey(kmsRoot, false)),
       appIds: [appId],
     },
-    seedCommitment: toHex(hkdf32(seed, DERIVATION, "commit")),
+    seedCommitment: toHex(derive("commit")),
     deriveKey: async (path, asked) => {
       const purpose = PURPOSES.find(([shape]) => shape.test(path))?.[1];
       if (purpose === undefined || (asked ?? purpose) !== purpose)
         throw new KeeperRefused("not-allowed");
-      const key = hkdf32(seed, DERIVATION, "key", path);
+      const key = derive("key", path);
       const publicKey = toHex(secp256k1.getPublicKey(key, true)).slice(2);
       return {
         key,

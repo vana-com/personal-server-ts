@@ -2,7 +2,7 @@
 
 Read by `src/testing/vectors.test.ts` and by the keeper's Rust tests. All values
 in `derivation.json` are lowercase hex without `0x`, except the paths and
-`purpose`. The handoff's vectors belong to `keeper/PROTOCOL.md`.
+`purpose`. `networks` holds one set per chain, from the same seed. The handoff's vectors belong to `keeper/PROTOCOL.md`.
 
 **The derivation strings can never change once someone is enrolled.**
 
@@ -18,19 +18,21 @@ path is its UTF-8 bytes too. An empty HKDF salt equals 32 zero bytes
 (RFC 5869).
 
 Two lists of parts never give the same bytes, so a key path cannot reach another
-key: a path is always the third part, after `"key"`.
+key: a path is always the fourth part, after `"key"`.
 
 ## Keys
 
-`seed` is 32 bytes.
+`seed` is 32 bytes. `chain` is the chain ID as decimal ASCII: `1480` for mainnet,
+`14800` for Moksha. It comes from the image, never from a caller. Each network
+still gets its own seed; this keeps a reused seed from giving the same keys.
 
-| Value                   | Derivation                                |
-| ----------------------- | ----------------------------------------- |
-| Key for a path          | `KDF(seed, "vana-fd/v1", "key", path)`    |
-| App root (signs link 0) | `KDF(seed, "vana-fd/v1", "app-root")`     |
-| KMS root (signs link 1) | `KDF(seed, "vana-fd/v1", "kms-root")`     |
-| Seed commitment         | `KDF(seed, "vana-fd/v1", "commit")`       |
-| `composeHash`           | `SHA-256(PCR0)`, PCR0 as its 48 raw bytes |
+| Value                   | Derivation                                    |
+| ----------------------- | --------------------------------------------- |
+| Key for a path          | `KDF(seed, "vana-fd/v1", chain, "key", path)` |
+| App root (signs link 0) | `KDF(seed, "vana-fd/v1", chain, "app-root")`  |
+| KMS root (signs link 1) | `KDF(seed, "vana-fd/v1", chain, "kms-root")`  |
+| Seed commitment         | `KDF(seed, "vana-fd/v1", chain, "commit")`    |
+| `composeHash`           | `SHA-256(PCR0)`, PCR0 as its 48 raw bytes     |
 
 The roots, and any key used for a signature chain, are secp256k1 private keys,
 big endian. A value of zero or not below the group order is an error, not a
