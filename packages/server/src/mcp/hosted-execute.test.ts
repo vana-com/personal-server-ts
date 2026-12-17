@@ -473,3 +473,25 @@ describe("an executor over old files", () => {
     );
   });
 });
+
+it("drops a hosted stream answer if its grant expires while logging the read", async () => {
+  const { grants, tool } = await person([[CHAT]]);
+  const expires = BigInt(Math.floor(Date.now() / 1000) + 60);
+  grants[0] = await signedGrant(1, owner, builder, [CHAT], expires);
+  const clock = vi.spyOn(Date, "now");
+  try {
+    const write = vi.fn(async () => {
+      clock.mockReturnValue(Number(expires) * 1000 + 1);
+    });
+    const reply = await tool(
+      "read_scope",
+      { scope: CHAT },
+      { accessLogWriter: { write } },
+    );
+    expect(write).toHaveBeenCalled();
+    expect(reply).not.toContain("garden plans");
+    expect(reply).toContain("temporarily_unavailable");
+  } finally {
+    clock.mockRestore();
+  }
+});

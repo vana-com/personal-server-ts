@@ -245,8 +245,13 @@ export function executeMcpRequest(
           assertCurrent() {
             request.signal.throwIfAborted();
             if (mode && readsFiles) assertReadsFiles(mode);
-            if (fileSearch && ![...shown.values()].every(isLive))
-              throw new Error("A grant of this search has expired");
+            // The release loop handles removed grants. Those still shown
+            // can expire during the other checks or the access log write.
+            for (const { grantId } of granted.grants) {
+              const grant = shown.get(grantId);
+              if (grant && !isLive(grant))
+                throw new Error("A grant of this answer has expired");
+            }
           },
           // Nothing tells this server of a switch, so an answer from old files
           // waits for the Gateway to say the account still reads them.
