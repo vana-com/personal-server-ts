@@ -268,6 +268,7 @@ async function createFixture(): Promise<Fixture> {
     logger: { info: vi.fn(), warn: vi.fn() },
     accessLogWriter,
     accountStorageMode: { read: () => "unswitched" as const },
+    refreshAccountMode: async () => {},
     resultUpload: {
       storageEndpoint: "https://storage.example",
       agentEndpoint: "http://agent:8787",
@@ -522,6 +523,24 @@ describe("executeJob", () => {
     await expectFailure(fixture, "INTERNAL", true);
     expect(fixture.resultUploadFetch).not.toHaveBeenCalled();
   });
+
+  it.each(["switched", "unknown"] as const)(
+    "uploads nothing when the Gateway says %s right before the upload",
+    async (now) => {
+      const fixture = await createFixture();
+      let mode: "unswitched" | typeof now = "unswitched";
+      fixture.deps.accountStorageMode = { read: () => mode };
+      fixture.deps.refreshAccountMode = async () => {
+        mode = now;
+      };
+      const uploads = () =>
+        vi
+          .mocked(fixture.resultUploadFetch)
+          .mock.calls.filter(([url]) => !String(url).endsWith("/sign"));
+      await expectFailure(fixture, "INTERNAL", true);
+      expect(uploads()).toEqual([]);
+    },
+  );
 
   it("reads only what its own load found, whatever the local copy holds", async () => {
     const fixture = await createFixture();

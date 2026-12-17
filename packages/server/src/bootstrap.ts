@@ -1936,6 +1936,7 @@ async function bootstrapServer(
             accessLogWriter,
             scopeDeletions,
             accountStorageMode,
+            refreshAccountMode: async () => hostedMode?.refresh(),
             hydrateScope: jobSyncManager
               ? async (scope) =>
                   (await jobSyncManager.hydrateScopes([scope]))[0]
