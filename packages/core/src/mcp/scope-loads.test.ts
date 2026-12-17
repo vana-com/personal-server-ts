@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { failedLoad, type ScopeLoad } from "../sync/scope-load.js";
-import type { McpDataReadClient } from "./read-client.js";
+import { McpDataReadError, type McpDataReadClient } from "./read-client.js";
 import { McpScopeUnavailableError, withScopeLoads } from "./scope-loads.js";
 import { MCP_TOOLS, requestedDataScopes } from "./tools.js";
 import type { McpConnectionRecord } from "./types.js";
@@ -382,6 +382,7 @@ describe("a search that stops early", () => {
     cursor,
     maxResults = 10,
     stall,
+    fail,
     slow,
     late,
     pages = () => 2,
@@ -392,6 +393,8 @@ describe("a search that stops early", () => {
     cursor?: string;
     maxResults?: number;
     stall?: string;
+    /** The scope whose reads the server refuses for now. */
+    fail?: string;
     slow?: string;
     late?: boolean;
     pages?: (scope: string) => number;
@@ -411,6 +414,10 @@ describe("a search that stops early", () => {
       const id = `${scope}#${page}`;
       if (at[id] !== undefined) vi.setSystemTime(start + at[id]);
       if (id === stall) return new Promise(() => {});
+      if (scope === fail)
+        throw new McpDataReadError(503, {
+          error: { message: "not now", details: { retryable: true } },
+        });
       if (id === slow) vi.setSystemTime(start + 800);
       return {
         status: 200,
@@ -439,6 +446,7 @@ describe("a search that stops early", () => {
       const body = JSON.parse((result.content[0] as { text: string }).text);
       return {
         ...body,
+        isError: result.isError,
         found: ((body.results ?? []) as Array<{ blockRef: string }>).map(
           ({ blockRef }) => blockRef,
         ),
@@ -562,7 +570,7 @@ describe("a search that stops early", () => {
     ]);
     expect(body.truncatedScopes).toContain(CHATS);
     expect(body.notice).toBe(
-      "Only a part of ChatGPT could be searched in time. Search it on its own to search all of it.",
+      `Only a part of ChatGPT could be searched in time. Search ${CHATS} on its own to reach more of it.`,
     );
   });
 
@@ -573,8 +581,23 @@ describe("a search that stops early", () => {
     });
     expect(body.found).toEqual([`${PROFILE}#1`, `${PROFILE}#2`]);
     expect(body.notice).toBe(
-      "ChatGPT took too long to search beside the others. Search it on its own to search all of it.",
+      `ChatGPT took too long to search beside the others. Search ${CHATS} on its own to reach more of it.`,
     );
+  });
+
+  it("tells every failure when nothing could be searched", async () => {
+    const body = await run({
+      loads: [loaded(CHATS), loaded(PROFILE)],
+      stall: `${CHATS}#1`,
+      fail: PROFILE,
+    });
+    expect(body.isError).toBe(true);
+    expect(body.errors).toEqual([
+      expect.objectContaining({ scope: CHATS, error: "scope_search_timeout" }),
+      expect.objectContaining({ scope: PROFILE, error: "scope_unavailable" }),
+    ]);
+    expect(body.notice).toContain("Spotify couldn't be loaded");
+    expect(body.notice).toContain(`Search ${CHATS} on its own`);
   });
 
   it("advises trying again only for the source where that can help", async () => {

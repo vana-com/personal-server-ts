@@ -104,9 +104,9 @@ export function partlySearchedNotice(
 }
 
 /**
- * For scopes that took longer than their share of a search's time. Searched
- * alone, a scope gets all of it, so trying the same search again would not
- * help.
+ * For scopes that took longer than their share of a search's time. Trying the
+ * same search again would not help, but a scope searched alone gets all of the
+ * time. The advice names scopes, because a source's scopes share it too.
  */
 export function slowSourcesNotice(
   scopes: readonly string[],
@@ -121,9 +121,9 @@ export function slowSourcesNotice(
     ...(partly.length > 0
       ? [`Only a part of ${sourceNames(partly)} could be searched in time.`]
       : []),
-    new Set(scopes.map(sourceName)).size === 1
-      ? "Search it on its own to search all of it."
-      : "Search each on its own to search all of them.",
+    scopes.length === 1
+      ? `Search ${scopes[0]} on its own to reach more of it.`
+      : "Search each scope marked scope_search_timeout on its own to reach more of it.",
   ].join(" ");
 }
 

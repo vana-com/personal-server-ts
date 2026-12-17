@@ -2190,11 +2190,8 @@ const searchPersonalContext: McpToolDefinition = {
 
     // Nothing was searched: an empty result would read as "no data". A search
     // that stopped early says where to go on from instead.
-    if (
-      unavailable.length > 0 &&
-      searchedScopes.length === 0 &&
-      !nextSearchCursor
-    ) {
+    const nothingSearched = searchedScopes.length === 0 && !nextSearchCursor;
+    if (unavailable.length > 0 && nothingSearched && slow.length === 0) {
       return scopeUnavailableResult(
         unavailable.find((err) => err.retryable) ?? unavailable[0]!,
       );
@@ -2249,7 +2246,7 @@ const searchPersonalContext: McpToolDefinition = {
     // relative order at the end.
     matches.sort((a, b) => (b.score ?? -1) - (a.score ?? -1));
 
-    return textResult({
+    const body = {
       query,
       ...(notices.length > 0 ? { notice: notices.join(" ") } : {}),
       results: matches,
@@ -2290,7 +2287,9 @@ const searchPersonalContext: McpToolDefinition = {
         maxPagesPerScope: SEARCH_MAX_PAGES_PER_SCOPE,
         totalTimeoutMs,
       },
-    });
+    };
+    // Nothing was searched, and more than one kind of failure may say why.
+    return textResult(body, nothingSearched && slow.length > 0);
   },
 };
 
