@@ -134,8 +134,8 @@ import { unwiredLegacyWriteSeal } from "../storage/unwired-legacy-write-seal.js"
 import type { LegacyWriteSeal } from "@opendatalabs/personal-server-ts-core/storage/legacy-write-seal";
 
 export interface McpRouteDeps {
-  /** The tools and instructions offered. Default: all. */
-  profile?: McpProfile;
+  /** The routes offer every tool; `createHostedMcpExecutor` takes a profile. */
+  profile?: never;
   logger: Logger;
   /** The seal for the fallback storage built when no `dataStorage` is given. */
   legacyWriteSeal?: LegacyWriteSeal;
@@ -479,7 +479,12 @@ export interface McpRequestAccess {
   readonly auth: PersonalServerApiAuthPort;
 }
 
-type McpExecutionDeps = McpRouteDeps & { readonly access?: McpRequestAccess };
+/** What one request is executed with, behind a route or without one. */
+export interface McpExecutionDeps extends Omit<McpRouteDeps, "profile"> {
+  /** The tools and instructions offered. Default: all. */
+  profile?: McpProfile;
+  readonly access?: McpRequestAccess;
+}
 
 function buildDataApiDeps(
   deps: McpExecutionDeps,
@@ -541,7 +546,7 @@ function buildDataApiDeps(
 
 /** Writes as the connection grantee, when the host wired MCP writes. */
 function buildWriteClient(
-  deps: McpRouteDeps,
+  deps: McpExecutionDeps,
   granteeAccount: ReturnType<typeof loadMcpGranteeAccount>,
   dataApiDeps: PersonalServerDataApiDeps,
 ): McpDataWriteClient | undefined {

@@ -6,6 +6,7 @@ import type { GatewayClient } from "@opendatalabs/vana-sdk/node";
 import {
   approveMcpConnection,
   approveMcpOAuthAuthorization,
+  asksToWrite,
   handleMcpHandshake,
   hashConnectionToken,
   isMcpHandshake,
@@ -344,7 +345,13 @@ export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
     } catch (err) {
       return grantCheckFailed(c, err, "MCP grants are no longer valid");
     }
-    const scopeRequest = parseMcpScopeAccessRequest(body);
+    const asked = parseMcpScopeAccessRequest(body);
+    // `dispatch` refuses a request to save where nothing can be saved, so the
+    // owner must not be asked for it.
+    const scopeRequest =
+      asked && deps.profile?.readOnly && asksToWrite(asked.scopes)
+        ? null
+        : asked;
     const dispatchConnection = scopeRequest
       ? await state.exclusive(async () => {
           const outcome = await requestMcpScopeAccess(

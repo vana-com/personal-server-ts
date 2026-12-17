@@ -11,8 +11,8 @@ import {
 } from "@opendatalabs/personal-server-ts-core/sync";
 import {
   executeMcpConnectionRequest,
+  type McpExecutionDeps,
   type McpRequestAccess,
-  type McpRouteDeps,
 } from "../routes/mcp.js";
 
 /** Loads the old files of scopes, for an account without stream sync. */
@@ -21,12 +21,15 @@ export type LoadScopes = (
   options?: HydrateScopesOptions,
 ) => Promise<ScopeLoad[]>;
 
-export interface HostedMcpExecutorDeps extends McpRouteDeps {
+export interface HostedMcpExecutorDeps extends Omit<
+  McpExecutionDeps,
+  "access"
+> {
   /**
    * The mode the reads go by. `loadScopes` may settle it: it is read again
    * after each load.
    */
-  accountStorageMode: NonNullable<McpRouteDeps["accountStorageMode"]>;
+  accountStorageMode: NonNullable<McpExecutionDeps["accountStorageMode"]>;
   /** Absent: an account that reads files has no data here. */
   loadScopes?: LoadScopes;
 }

@@ -1153,7 +1153,14 @@ describe("hosted reader: a gateway that went back", () => {
     expect(gets.join()).not.toContain(SYSTEM);
     // An answer about every source does not wait for one that was left out.
     expect(reader.isNewest(sources, "all")).toBe(true);
-    await reader.forGrant(grant(SYSTEM)).sources();
+    // Nor does a grant of every source hold them when they are named.
+    const before = gets.length;
+    expect(
+      await reader.forGrant({ connectors: "all" }).sources([SYSTEM]),
+    ).toEqual([{ connector: SYSTEM, namespace: "", state: "not_granted" }]);
+    expect(gets).toHaveLength(before);
+    const [named] = await reader.forGrant(grant(SYSTEM)).sources();
+    expect(named!.state).not.toBe("not_granted");
     expect(gets.join()).toContain(SYSTEM);
   });
 

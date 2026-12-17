@@ -56,6 +56,8 @@ export interface McpProfile {
   readonly tools: readonly McpToolDefinition[];
   /** Server-level guidance sent in the `initialize` result. */
   readonly instructions: string;
+  /** Set where nothing can be saved: no request to save is recorded either. */
+  readonly readOnly?: true;
 }
 
 export interface HandleMcpRequestOptions {
@@ -163,6 +165,7 @@ export const FULL_MCP_PROFILE: McpProfile = {
  */
 export const READ_ONLY_MCP_PROFILE: McpProfile = {
   tools: READ_ONLY_MCP_TOOLS,
+  readOnly: true,
   instructions:
     "This is the user's Vana Personal Server. It holds the user's own data, and this connection can only read it. " +
     "Before answering questions about the user, check it with search_personal_context or read_scope.",

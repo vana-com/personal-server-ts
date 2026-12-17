@@ -673,6 +673,32 @@ describe("TEE MCP ingress", () => {
     expect(
       (await state.connections.getById("connection-1"))?.scopeAccessRequest,
     ).toMatchObject({ scopes: ["chatgpt.history"] });
+
+    // A server that only reads does not ask the owner to let it save. Its
+    // tool says so, and one that does save records the same request.
+    const asking = (id: number, scopes: string[]) => ({
+      ...scopeRequest,
+      id,
+      params: { ...scopeRequest.params, arguments: { scopes } },
+    });
+    const recorded = async () =>
+      (await state.connections.getById("connection-1"))?.scopeAccessRequest
+        ?.scopes;
+    for (const scopes of [
+      ["write:memory.claude"],
+      [" write:memory.claude", "chatgpt.memories"],
+    ]) {
+      const message = asking(6, scopes);
+      await readOnly.fetch(post(message));
+      expect(await recorded()).toEqual(["chatgpt.history"]);
+      const [sent, dispatched] = dispatch.mock.lastCall!;
+      expect(await sent.json()).toEqual(message);
+      expect(dispatched.scopeAccessRequest.scopes).toEqual(["chatgpt.history"]);
+    }
+    await readOnly.fetch(post(asking(7, ["chatgpt.memories"])));
+    expect(await recorded()).toContain("chatgpt.memories");
+    await app.fetch(post(asking(8, ["write:memory.claude"])));
+    expect(await recorded()).toContain("write:memory.claude");
     expect((await app.fetch(post(initialize, "unknown"))).status).toBe(401);
   });
 
