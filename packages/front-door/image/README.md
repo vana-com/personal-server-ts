@@ -1,42 +1,58 @@
 # Front-door image
 
-**Experimental only. Do not deploy.** CI produces
-`experimental-not-deployable.eif` for isolated testing. The release command
-`build.sh out release` rejects the current stand-ins and zero identifiers.
-A release also requires a shell-free init and an exact reviewed path list
-(`release.files`, deliberately absent). The build checks the whole guest tree,
-including symlinks, and forbids Bash even if listed.
-
-One image for both roles. Kernel, keeper, Node and our code are all in the
-initial file system, so PCR0 covers them. There is no disk, and the kernel's
-disk drivers are never started: the content of a disk is not measured.
+Build on Linux with Docker and network access, from the repository root.
 
 ```sh
-packages/front-door/image/build.sh out   # docker and network needed
+packages/front-door/image/build.sh out
 ```
 
-`inputs.env` is the only list of inputs. **Three of them are stand-ins**, marked
-there: the keeper and its settings (S2), and the Node program (S4 and S5). To
-replace one, point its line at the real thing.
+The default is **experimental only**. Never grant its measurement access to
+a real seed. CI compares the manifests, PCRs and EIF bytes from two builds.
+The artifact contains `experimental-not-deployable.eif`, `pcr.json`, hashes,
+the package and file lists, and the public test chain and root.
 
-- The keeper is a Cargo package with a lock file that builds `keeper`. It is
-  linked against this Amazon Linux release; the build copies the libraries.
-  It becomes process 1 after `init`, gets its role over vsock, and runs Node as
-  user 1000.
-- The settings become `/etc/keeper.json`, one file per network. The build adds
-  `hostPort` from `CONTROL_PORT` in `src/host/network.ts`, so the launcher and
-  the measured image cannot disagree.
-- The program is a directory that becomes `/app`. The settings hold its command
-  for each role, and it finds the launcher in `HOST_CONTROL_URL`.
+## Start an isolated test
 
-## The same bytes each time
+Use the [launcher](../src/host/README.md) and its example configuration.
+Point `image` at the experimental EIF and `tlsChainFile` at `chain.pem`.
+Use the same image for the front and each person. The keeper is PID 1. It
+reads one vsock line on port 5000, configures the guest, locks its role,
+starts Node as uid 1000 and answers `ok`. The launcher probes TCP 7000
+for a person. Front readiness requires a successful TLS connection.
 
-CI builds the image on two machines with different systems and folders and
-fails if the files differ. `manifest.txt` lists every file with its hash, so a
-difference is easy to find. `build-in-container.sh` says what made builds
-differ and where each cause is removed.
+- The front needs the launcher on 10.9.1.1 port 8080, including a test
+  decryption relay. Supply a blob for the public test value (32 bytes of
+  0x42) on chain 14800 with context network `14800`, purpose `seed`.
+  Alternatively, a test relay can wrap the same value to the fresh recipient
+  in the request. The Linux check uses software documents only.
+- Point the test names in [settings](test/settings.json) at the test
+  systems. Both guests use the VPC resolver and HTTPS on port 443.
+  The front serves `mcp.example.org`. The Gateway and storage names are
+  `gateway.example` and `storage.example`. The test root is the only
+  authority for these names. The test chain covers all three. The Linux
+  check derives its matching key from the public test value with
+  `openTlsKey(createFakeKeyDeriver(), "mcp.example.org")`.
+- Trust `root.pem` only in the isolated test client. The test token digest
+  is a placeholder. Use the OAuth path, as in the Linux check. All sign-ins
+  disappear on restart. Send SIGTERM to the launcher to drain.
 
-The container digest pins the base system. `rpms.lock` records SHA-256
-and versioned names for the base, installation transaction and guest kernel.
-Review the complete diff when updating the repository snapshot. Regenerate
-Cargo locks separately for source changes. Builds never generate missing locks.
+## What goes in
+
+The kernel, initial filesystem and command line determine PCR0. There is no
+disk. The build pins the container, RPMs, Node and Rust in `inputs.env` and
+lock files. It builds both native modules from source with that Node's
+headers. The person runs with `--max-old-space-size=160`. Both programs use
+the same measured settings. The keeper supplies only the Unix socket and
+launcher URL. The public chain is verified against the derived key, name,
+time and trusted roots on each load.
+
+For the one-time [maker](../keeper/SEED.md), put `keeper.json` (including
+`hostPort`), `seed-key-arn` and `amazon-roots.pem` under the ignored `maker/`
+directory. Run `build.sh OUT maker` from this directory. This produces
+`seed-maker.eif` with the maker alone as PID 1. Use the maker relay instead
+of the launcher.
+
+A release requires separate `release/keeper.json`, `release/settings.json`
+and a reviewed `release.files` list. None are supplied. The release gate
+rejects the experimental commitment, test authority, marker and Bash.
+The stand-in Node script is used only for the launcher's network checks.

@@ -56,7 +56,7 @@ An unmarked directory or a conflicting interface requires manual inspection.
 ## Setting up a host
 
 These instructions require a future approved release. The CI experimental
-image has stand-ins and must never be deployed or granted access to a seed.
+image uses public test inputs. Never deploy it or grant it a real seed.
 
 Nothing but the launcher may run on the host: sandboxes and everything else
 share its memory.
@@ -100,6 +100,6 @@ share its memory.
 The number of sandbox slots (`pcie_slots`) is set by the launcher and only a
 reboot lowers it. A new image means a new host, not a restart.
 
-On an isolated experimental machine, run `node rounds.mjs /etc/front-door/launcher.json 50
-PCR0` as root with the matching experimental build. The check verifies the signed nonce, the Nitro chain and the measured PCR0. CI exercises networking without requesting a hardware proof. It prints one
-JSON object and exits with 1 if anything was left behind or PCR0 differs.
+The rounds harness requires the stand-in front program for its connection
+counters. CI uses it only for the network check. For the real programs, use
+the [image instructions](../../image/README.md).

@@ -13,8 +13,14 @@ for field, size in (("appId", 40), ("seedCommitment", 64)):
     value = settings.get(field, "")
     if not re.fullmatch("[a-fA-F0-9]{%d}" % size, value) or not int(value, 16):
         sys.exit(f"release requires a nonzero {field}")
+test = json.loads((Path(__file__).parent / "test/keeper.json").read_text())
+if settings["seedCommitment"].lower() == test["seedCommitment"]:
+    sys.exit("release refuses the public test seed")
 if tree:
     root, approved = map(Path, tree)
+    app_settings = root / "app/settings.json"
+    if app_settings.exists() and "testRoot" in json.loads(app_settings.read_text()):
+        sys.exit("release refuses a test authority")
     files = set()
     for path in root.rglob("*"):
         if path.name == "experimental-only":

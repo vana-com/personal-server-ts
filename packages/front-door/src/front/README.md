@@ -20,8 +20,9 @@ network, trusted root or upstream URL.
 | `spare`                                     | Waiting sandboxes to keep while space permits. Use 2 for 10 places or 3 for 22. The launcher supplies capacity. |
 
 The required ports are `FrontKeeper` and `HostControl`. Tests use
-`createFakeFrontKeeper` and `createFakeHost`. The image still needs clients
-for the keeper socket and launcher HTTP API. Only the keeper handles the NSM,
+`createFakeFrontKeeper` and `createFakeHost`. The image runs `front.mjs` with the
+measured settings file. It uses the shared keeper socket client and the
+launcher HTTP client. Only the keeper handles the NSM,
 seed and attested channel. Front Node can request keys for any identity and
 for tokens, state and TLS. It is trusted for all of them and for selecting the
 connection. The person verifies its own grants again.
