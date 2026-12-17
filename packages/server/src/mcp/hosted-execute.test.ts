@@ -213,6 +213,13 @@ describe("an executor put together without the app", () => {
     expect(await tool("read_scope", { scope: CHAT })).toContain("garden plans");
   }, 30_000);
 
+  it("keeps the full tool list when a server does not choose a profile", async () => {
+    const { rpc } = await person([[CHAT]]);
+    const tools = await rpc("tools/list", {}, { profile: undefined });
+    expect(tools).toContain('"remember"');
+    expect(tools).toContain('"forget"');
+  });
+
   it("answers the handshake and refuses a write without a load", async () => {
     const { account, rpc, tool } = await person([[CHAT]]);
     expect(await rpc("tools/list")).not.toContain("remember");

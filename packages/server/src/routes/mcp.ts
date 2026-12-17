@@ -494,7 +494,8 @@ function buildWriteClient(
 }
 
 /** What this server adds to a request: its files, its checks, its writes. */
-export const MCP_SERVER_PARTS: McpHostParts<McpExecutionDeps> = {
+export const MCP_SERVER_PARTS: McpHostParts = {
+  readClient: createMcpDataReadClient,
   handle: (request, options) =>
     handleMcpStreamableHttpRequest(request, options),
   storage: (deps) =>

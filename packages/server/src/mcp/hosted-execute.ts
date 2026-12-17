@@ -1,4 +1,5 @@
 import {
+  createHostedDataReadClient,
   handleMcpProfileRequest,
   isMcpHandshake,
   requestedDataScopes,
@@ -10,6 +11,7 @@ import {
   type HydrateScopesOptions,
   type ScopeLoad,
 } from "@opendatalabs/personal-server-ts-core/sync";
+import { MCP_SERVER_PARTS } from "../routes/mcp.js";
 import {
   executeMcpRequest,
   type McpExecutionDeps,
@@ -40,7 +42,8 @@ export interface HostedMcpExecutorDeps extends Omit<
  * A server with no app around it: every request brings its own grant checks,
  * nothing can be written, and the profile has to be named.
  */
-const READS_ONLY: McpHostParts<McpExecutionDeps> = {
+const READS_ONLY: McpHostParts = {
+  readClient: createHostedDataReadClient,
   handle(request, { profile, ...options }) {
     if (!profile) throw new Error("A hosted MCP server must name its profile");
     return handleMcpProfileRequest(request, { ...options, profile });
@@ -54,15 +57,29 @@ export const nameStreamSync = (loads: readonly ScopeLoad[]): boolean =>
       load.state === "failed" && load.reason === "stream_sync_unavailable",
   );
 
+/** The ordinary server keeps its default profile and its own auth and storage. */
+export function createHostedMcpExecutor(deps: HostedMcpExecutorDeps) {
+  return buildHostedExecutor(deps, MCP_SERVER_PARTS);
+}
+
+/** A separate entry lets the bundler discard the full server and its tools. */
+export function createPersonMcpExecutor(
+  deps: HostedMcpExecutorDeps & {
+    profile: NonNullable<HostedMcpExecutorDeps["profile"]>;
+  },
+) {
+  return buildHostedExecutor(deps, READS_ONLY);
+}
+
 /**
  * Answers one MCP request on a server that holds nothing in advance: loads
  * what the request names, from streams or from old files, and then answers.
  * `access` replaces the key and the grant checks of the connection; without
  * `host`, a request must have one.
  */
-export function createHostedMcpExecutor<Deps extends HostedMcpExecutorDeps>(
-  deps: Deps,
-  host: McpHostParts<Deps> = READS_ONLY,
+function buildHostedExecutor(
+  deps: HostedMcpExecutorDeps,
+  host: McpHostParts,
 ): (
   request: Request,
   connection: McpConnectionRecord,

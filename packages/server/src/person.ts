@@ -3,8 +3,7 @@
  * it. Nothing reachable from here writes to the Gateway or to storage: the
  * bundle check of packages/front-door holds that.
  */
-export { withAccessLookups } from "./access-lookups.js";
-export { withGatewayDeadlines } from "./gateway-deadlines.js";
+export { lookUpAccess } from "./access-lookups.js";
 export {
   createServerHostedStreamReads,
   hostedReadLimits,
@@ -14,8 +13,7 @@ export {
 } from "./hosted-stream-reads.js";
 export { McpGrantRejectedError } from "./mcp/grants.js";
 export {
-  createHostedMcpExecutor,
+  createPersonMcpExecutor as createHostedMcpExecutor,
   type LoadScopes,
 } from "./mcp/hosted-execute.js";
 export { createPersonAccess } from "./mcp/person-access.js";
-export { readOnlyGateway } from "./read-only-gateway.js";

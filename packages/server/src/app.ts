@@ -82,7 +82,6 @@ import { accessLogsRoutes } from "./routes/access-logs.js";
 import { syncRoutes, type SyncRouteDeps } from "./routes/sync.js";
 import {
   mcpActivityRoutes,
-  MCP_SERVER_PARTS,
   mcpConnectionsRoutes,
   mcpOAuthRoutes,
   mcpStreamableHttpRoutes,
@@ -1276,10 +1275,7 @@ export function createApp(deps: AppDeps): Hono {
       enclaveMcpRoutes({
         accessToken: deps.accessToken,
         serverOwner: deps.serverOwner,
-        execute: createHostedMcpExecutor(
-          { ...mcpRouteDeps, loadScopes },
-          MCP_SERVER_PARTS,
-        ),
+        execute: createHostedMcpExecutor({ ...mcpRouteDeps, loadScopes }),
       }),
     );
   }

@@ -7,7 +7,7 @@ import {
 import { ProtocolError } from "@opendatalabs/personal-server-ts-core/errors";
 import type { ServerAccount } from "@opendatalabs/personal-server-ts-core/keys";
 import {
-  createHostedDataReadClient,
+  type createMcpDataReadClient,
   liveMcpGrants,
   loadMcpGranteeAccount,
   lookUpLiveMcpGrants,
@@ -72,28 +72,29 @@ export interface McpExecutionDeps extends Omit<McpRouteDeps, "profile"> {
  * files on disk and memory writes. Given as a value, so a program that only
  * reads for another process is built without them.
  */
-export interface McpHostParts<Deps extends McpExecutionDeps> {
+export interface McpHostParts {
+  readClient: typeof createMcpDataReadClient;
   /** Answers the message, with the tools of the profile in `options`. */
   handle(request: Request, options: HandleMcpRequestOptions): Promise<Response>;
   /** The old files, for a request with no `dataStorage`. */
-  storage?(deps: Deps): DataStoragePort | undefined;
+  storage?(deps: McpExecutionDeps): DataStoragePort | undefined;
   /** The grant checks of a request that does not bring its own. */
   auth?(
-    deps: Deps,
+    deps: McpExecutionDeps,
     dataStorage: DataStoragePort | undefined,
   ): PersonalServerApiAuthPort;
   /** `loads`: see `executeMcpRequest`. */
   writeClient?(
-    deps: Deps,
+    deps: McpExecutionDeps,
     granteeAccount: ServerAccount,
     dataApiDeps: PersonalServerDataApiDeps,
     loads: readonly ScopeLoad[] | undefined,
   ): McpDataWriteClient | undefined;
 }
 
-export function buildDataApiDeps<Deps extends McpExecutionDeps>(
-  deps: Deps,
-  host: McpHostParts<Deps>,
+export function buildDataApiDeps(
+  deps: McpExecutionDeps,
+  host: McpHostParts,
   loads?: readonly ScopeLoad[],
 ): PersonalServerDataApiDeps {
   // Pin the account's answer before constructing either path. A reader being
@@ -144,11 +145,11 @@ export function buildDataApiDeps<Deps extends McpExecutionDeps>(
  * stored grants `loads` was chosen by, or of one made `afresh`, through the
  * stream reads of that answer.
  */
-export function executeMcpRequest<Deps extends McpExecutionDeps>(
+export function executeMcpRequest(
   request: Request,
   connection: McpConnectionRecord,
-  deps: Deps,
-  host: McpHostParts<Deps>,
+  deps: McpExecutionDeps,
+  host: McpHostParts,
   loads?: readonly ScopeLoad[],
   loadsFor?: (
     granted: McpConnectionRecord,
@@ -166,7 +167,7 @@ export function executeMcpRequest<Deps extends McpExecutionDeps>(
   const dataApiDeps = buildDataApiDeps(deps, host, loads);
   let chosen = { loads, dataApiDeps };
   const readClientOver = (over: Partial<PersonalServerDataApiDeps> = {}) =>
-    createHostedDataReadClient({
+    host.readClient({
       serverOrigin: resolveOrigin(deps.serverOrigin),
       granteeAccount,
       dataApiDeps: { ...chosen.dataApiDeps, ...over },

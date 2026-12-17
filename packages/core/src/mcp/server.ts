@@ -1006,16 +1006,9 @@ export function isMcpHandshake(body: unknown): boolean {
  * because no handshake method invokes one. `profile` must be the one the
  * server that runs the tools has.
  */
-export function handleMcpHandshake(
+export async function handleMcpHandshake(
   request: Request,
   profile: McpProfile = FULL_MCP_PROFILE,
-): Promise<Response> {
-  return handleMcpProfileHandshake(request, profile);
-}
-
-export async function handleMcpProfileHandshake(
-  request: Request,
-  profile: McpProfile,
 ): Promise<Response> {
   const server = new McpServer(
     { name: DEFAULT_SERVER_NAME, version: DEFAULT_SERVER_VERSION },
