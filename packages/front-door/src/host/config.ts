@@ -8,6 +8,9 @@ type Json = Record<string, unknown>;
 /** Throws an error that names the setting. */
 export function parseConfig(text: string): LauncherConfig {
   const root = object(JSON.parse(text), "the file");
+  const firecracker = string(root.firecracker, "firecracker");
+  if (!firecracker.startsWith("/"))
+    throw new Error("firecracker must be absolute");
   const size = (key: string) => {
     const value = object(root[key], key);
     return {
@@ -17,7 +20,7 @@ export function parseConfig(text: string): LauncherConfig {
   };
   return {
     image: string(root.image, "image"),
-    firecracker: string(root.firecracker, "firecracker"),
+    firecracker,
     runDir: runtimePath(root.runDir),
     // The place is one byte of the address, and place 1 is the front door.
     capacity: integer(root.capacity, "capacity", 1, 253),

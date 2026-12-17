@@ -33,8 +33,11 @@ export function createRecordingSystem() {
     async run(command, args) {
       const text = [command, ...args].join(" ");
       commands.push(text);
-      if (text.startsWith("ip tuntap add")) taps.add(args[3]!);
-      if (args[3] === "alias") owned.add(args[2]!);
+      if (command === "python3" && args[3] === "front-door-launcher") {
+        taps.add(args[2]!);
+        owned.add(args[2]!);
+        commands[commands.length - 1] = "create owned " + args[2];
+      }
       if (text.startsWith("ip link delete")) taps.delete(args[2]!);
       for (const [, verb, address] of text.matchAll(
         /(add|delete) element inet front_door live \{ (\S+) \}/g,

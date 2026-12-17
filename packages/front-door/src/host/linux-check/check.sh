@@ -31,6 +31,7 @@ if [ "${INSIDE:-}" != 1 ]; then
   for ns in fd-host fd-world; do ip -n $ns link set lo up; done
   ip -n fd-host link set up0 up
   ip -n fd-world link set host0 up
+  ip -n fd-world route add 10.9.1.1/32 via 203.0.113.2
   ip -n fd-host route add default via 203.0.113.1
   ip netns exec fd-world python3 "$here/listen.py" 22 53 80 443 7000 &
   ip netns exec fd-host python3 "$here/listen.py" 22 &
@@ -131,6 +132,14 @@ sys.exit(1)" && echo "place 2 -> host over IPv6: refused" || { echo "IPv6 is ope
 # From outside, port 443 of the machine is the front door and nothing else is open.
 in_place $front python3 "$here/listen.py" 443 &
 sleep 1
+# Route directly to the listener address from the uplink.
+nsenter --net=/run/netns/fd-world python3 - <<'PYEND'
+import socket
+with socket.socket() as client:
+    client.settimeout(2)
+    if client.connect_ex(("10.9.1.1", 8080)) == 0:
+        raise SystemExit("outside reached control")
+PYEND
 for port in 443 7000 8080; do
   hello=$(nsenter --net=/run/netns/fd-world timeout 2 bash -c "cat </dev/tcp/203.0.113.2/$port" 2>/dev/null || true)
   echo "world -> host port $port: ${hello:-refused}"

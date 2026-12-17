@@ -67,13 +67,14 @@ table ${TABLE} {
   }
   chain input {
     type filter hook input priority filter; policy accept;
+    iifname "${front}" ip saddr ${guestAddress(FRONT_PLACE)} ip daddr ${gatewayAddress(FRONT_PLACE)} tcp dport ${CONTROL_PORT} accept
+    tcp dport ${CONTROL_PORT} drop
     iifname "tap*" jump to_host
   }
   chain to_host {
     meta nfproto ipv6 drop
     iifname . ip saddr != @guests drop
     ct state established,related accept
-    iifname "${front}" ip daddr ${gatewayAddress(FRONT_PLACE)} tcp dport ${CONTROL_PORT} accept
     reject
   }
   chain prerouting {
@@ -99,6 +100,19 @@ export interface Network {
   /** Leaves no device, rule or connection behind. Also clears an old run. */
   close(): Promise<void>;
 }
+
+// A transient tap vanishes when its descriptor closes. Persist it only
+// after marking ownership, even if this process dies during setup.
+const createTap = `
+import fcntl, os, struct, sys
+name, owner = sys.argv[1:]
+fd = os.open("/dev/net/tun", os.O_RDWR)
+# TUNSETIFF with IFF_TAP | IFF_NO_PI | IFF_TUN_EXCL
+fcntl.ioctl(fd, 0x400454ca, struct.pack("16sH22x", name.encode(), 0x9002))
+with open("/sys/class/net/" + name + "/ifalias", "w") as alias:
+    alias.write(owner)
+fcntl.ioctl(fd, 0x400454cb, 1)  # TUNSETPERSIST
+`;
 
 export function createNetwork(system: HostSystem, places: number): Network {
   // As an argument: nft cannot read the kind of pipe that Node gives a child.
@@ -164,8 +178,7 @@ export function createNetwork(system: HostSystem, places: number): Network {
       for (let place = 1; place <= places; place++) {
         signal?.throwIfAborted();
         const tap = tapName(place);
-        await system.run("ip", ["tuntap", "add", "dev", tap, "mode", "tap"]);
-        await system.run("ip", ["link", "set", tap, "alias", OWNER]);
+        await system.run("python3", ["-c", createTap, tap, OWNER]);
         await system.run("ip", [
           "address",
           "add",

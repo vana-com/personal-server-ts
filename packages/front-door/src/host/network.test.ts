@@ -38,13 +38,14 @@ it("writes the firewall of the plan", () => {
       }
       chain input {
         type filter hook input priority filter; policy accept;
+        iifname "tap1" ip saddr 10.9.1.2 ip daddr 10.9.1.1 tcp dport 8080 accept
+        tcp dport 8080 drop
         iifname "tap*" jump to_host
       }
       chain to_host {
         meta nfproto ipv6 drop
         iifname . ip saddr != @guests drop
         ct state established,related accept
-        iifname "tap1" ip daddr 10.9.1.1 tcp dport 8080 accept
         reject
       }
       chain prerouting {
@@ -69,15 +70,11 @@ it("opens the firewall before any device, and removes both", async () => {
   expect(commands).toContain("ip link delete tap9");
   const rules = commands.findIndex((c) => c.includes("chain forward"));
   expect(rules).toBeLessThan(commands.indexOf("ip link delete tap9"));
-  expect(
-    commands.slice(commands.indexOf("ip tuntap add dev tap1 mode tap")),
-  ).toEqual([
-    "ip tuntap add dev tap1 mode tap",
-    "ip link set tap1 alias front-door-launcher",
+  expect(commands.slice(commands.indexOf("create owned tap1"))).toEqual([
+    "create owned tap1",
     "ip address add 10.9.1.1/30 dev tap1",
     "ip link set tap1 up",
-    "ip tuntap add dev tap2 mode tap",
-    "ip link set tap2 alias front-door-launcher",
+    "create owned tap2",
     "ip address add 10.9.2.1/30 dev tap2",
     "ip link set tap2 up",
   ]);
@@ -95,4 +92,17 @@ it("never drops the firewall during recovery or deletes foreign taps", async () 
   );
   await network.close();
   expect(taps).toEqual(new Set(["tap99"]));
+});
+
+it("rolls back a tap when assigning its alias fails", async () => {
+  const { system, taps } = createRecordingSystem();
+  const run = system.run;
+  system.run = async (cmd, args) => {
+    if (cmd === "python3" && args.includes("tap2")) throw new Error("alias");
+    return run(cmd, args);
+  };
+  const network = createNetwork(system, 2);
+  await expect(network.open()).rejects.toThrow("alias");
+  await network.close();
+  expect(taps.size).toBe(0);
 });

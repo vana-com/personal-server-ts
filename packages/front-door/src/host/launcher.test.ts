@@ -312,7 +312,7 @@ it("waits for open to settle before cleaning up once on stop", async () => {
   const run = system.run;
   system.run = async (cmd, args) => {
     const result = await run(cmd, args);
-    if (args.includes("tuntap") && args.includes("tap1")) await blocked;
+    if (cmd === "python3" && args.includes("tap1")) await blocked;
     return result;
   };
   host = await createTestHost({}, { system });
@@ -405,4 +405,13 @@ it("cancels host commands at the start deadline before admitting a place", async
   expect(commands).not.toContain(
     "nft add element inet front_door live { 10.9.2.2 }",
   );
+});
+
+it("recovers an interrupted runtime before marker publication", async () => {
+  const { mkdir } = await import("node:fs/promises");
+  host = await createTestHost();
+  await mkdir(host.runDir + ".new", { mode: 0o700 });
+  await host.launcher.open(async () => undefined);
+  expect(existsSync(host.runDir + ".new")).toBe(false);
+  expect(existsSync(host.runDir + "/.front-door-launcher")).toBe(true);
 });

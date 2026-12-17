@@ -1,12 +1,20 @@
 import type { HostSystem } from "./system.js";
 import { once } from "node:events";
 import { createServer } from "node:net";
-import { lstat, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  lstat,
+  mkdir,
+  readFile,
+  rm,
+  writeFile,
+  rename,
+  rmdir,
+} from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 
 const marker = ".front-door-launcher";
 
-async function check(dir: string) {
+async function privateDirectory(dir: string) {
   const stat = await lstat(dir);
   if (
     !isAbsolute(dir) ||
@@ -15,6 +23,10 @@ async function check(dir: string) {
     (stat.mode & 0o777) !== 0o700
   )
     throw new Error("unsafe runtime directory");
+}
+
+async function check(dir: string) {
+  await privateDirectory(dir);
   const id = join(dir, marker);
   if (!(await lstat(id)).isFile()) throw new Error("missing ownership marker");
   const owner = await readFile(id, "utf8");
@@ -32,16 +44,30 @@ export async function prepareRuntime(
   firecracker: string,
   system: HostSystem,
 ) {
+  const stage = dir + ".new";
   try {
-    await mkdir(dir, { mode: 0o700 });
+    await mkdir(stage, { mode: 0o700 });
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    await privateDirectory(stage);
+    await rm(join(stage, marker), { force: true });
+    await rmdir(stage);
+    await mkdir(stage, { mode: 0o700 });
+  }
+  await writeFile(join(stage, marker), firecracker, {
+    flag: "wx",
+    mode: 0o600,
+  });
+  if (
+    await lstat(dir).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+    })
+  ) {
     const previous = await check(dir);
     await system.run("python3", ["-c", reap, dir, previous]);
     await removeRuntime(dir);
-    await mkdir(dir, { mode: 0o700 });
   }
-  await writeFile(join(dir, marker), firecracker, { flag: "wx", mode: 0o600 });
+  await rename(stage, dir);
 }
 
 // Linux abstract sockets disappear on process death, even after SIGKILL.
