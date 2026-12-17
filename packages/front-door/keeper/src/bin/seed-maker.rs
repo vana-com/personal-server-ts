@@ -7,7 +7,7 @@ fn run() -> Result<(), keeper::wire::Refusal> {
         maker,
         wire::Refusal,
     };
-    use std::io::Write;
+    use std::io::{Read, Write};
     let (settings, line, mut host) = boot::boot(&Clock::default())?;
     if line.role != FRONT {
         return Err(Refusal::WrongRole);
@@ -22,7 +22,11 @@ fn run() -> Result<(), keeper::wire::Refusal> {
         &roots,
         &mut host,
     )?;
-    Ok(writeln!(host, "{result}")?)
+    writeln!(host, "{result}")?;
+    // Ending process 1 stops the kernel, and the line could be lost with it.
+    // The host closes the stream once it has read it.
+    let _ = host.read(&mut [0]);
+    Ok(())
 }
 
 fn main() {
