@@ -1002,12 +1002,17 @@ it("retries failed stops before acknowledging and bounds a silent drain acknowle
 
 it("ends signing when the sandbox finishes even if the caller has not read its answer", async () => {
   const client = await signIn(local, gateway, owner);
+  answer = ({ response }) => {
+    response.writeHead(200);
+    response.write("{");
+  };
   const response = await client.call();
+  calls[0]!.response.end('"done":true}');
   await clock.advance(100);
   const finished = calls[0]!;
   expect(finished.cancelled.aborted).toBe(true);
   expect((await sign(finished)).status).toBe(403);
-  expect(await response.text()).toContain(owner.address);
+  expect(await response.json()).toEqual({ done: true });
 });
 
 it("waits for an outstanding launch and stops it before acknowledging drain", async () => {

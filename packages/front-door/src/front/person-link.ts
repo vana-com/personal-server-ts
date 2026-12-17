@@ -41,8 +41,8 @@ export interface PersonRequest {
   /** What is left of the request's time. */
   deadlineMs: number;
   body: PersonMcpRequest;
-  /** The sandbox has finished, even if the public client reads slowly. */
-  onEnd?(): void;
+  /** close can be delayed by buffered bytes. Check closed directly. */
+  onStream?(stream: { closed: boolean }): void;
   /** Aborted when the request ends for any reason but its answer. */
   signal: AbortSignal;
 }
@@ -112,7 +112,7 @@ export function connectPerson(options: {
   return {
     closed,
     close,
-    async send({ requestId, deadlineMs, body, signal, onEnd }) {
+    async send({ requestId, deadlineMs, body, signal, onStream }) {
       signal.throwIfAborted();
       if (ended) throw new SandboxLost();
       const encoded = JSON.stringify(body);
@@ -130,7 +130,7 @@ export function connectPerson(options: {
       const over = () => signal.removeEventListener("abort", cancel);
       stream.on("error", () => undefined);
       stream.on("close", over);
-      if (onEnd) stream.once("close", onEnd);
+      onStream?.(stream);
       let headers: http2.IncomingHttpHeaders & { ":status"?: number } = {};
       let activity: ActivityResult | undefined;
       stream.once("response", (received) => {

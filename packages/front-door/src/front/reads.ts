@@ -36,6 +36,7 @@ function reconnect(origin: string): Response {
 export interface Read {
   deadline: number;
   limitTo(expiryMs: number): void;
+  mayContinue(stream?: { closed: boolean }): boolean;
   signal: AbortSignal;
   abort: AbortController;
   connectionId?: string;
@@ -159,6 +160,14 @@ export function createReads(options: {
       const read: Read = {
         withdrawn: new Set(),
         deadline: clock.now() + TIMEOUT_MS,
+        mayContinue(stream) {
+          return (
+            !signal.aborted &&
+            !stream?.closed &&
+            clock.now() < read.deadline &&
+            Date.now() < (read.checked?.grants.expiryMs ?? Infinity)
+          );
+        },
         limitTo(expiryMs) {
           const left = expiryMs - Date.now();
           if (left <= 0) throw new GatewayUnavailable();

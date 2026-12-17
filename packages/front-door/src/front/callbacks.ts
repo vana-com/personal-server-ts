@@ -44,13 +44,13 @@ export interface Callbacks {
   begin(
     requestId: string,
     access: HostedReadAccess,
-    expiryMs?: number,
+    allowed?: () => boolean,
   ): () => void;
   handle(request: Http2ServerRequest, response: Http2ServerResponse): void;
 }
 
 interface Live {
-  expiryMs: number;
+  allowed: () => boolean;
   access: HostedReadAccess;
 }
 
@@ -67,7 +67,7 @@ export function createCallbacks(options: CallbacksOptions): Callbacks {
     const { access } = asked;
     const session: ReadSession = {
       ...person,
-      isLive: () => live.get(id) === asked && Date.now() < asked.expiryMs,
+      isLive: () => live.get(id) === asked && asked.allowed(),
     };
     const body = await readJson(request);
     switch (`${request.method} ${request.url}`) {
@@ -107,8 +107,8 @@ export function createCallbacks(options: CallbacksOptions): Callbacks {
   }
 
   return {
-    begin(requestId, access, expiryMs = Infinity) {
-      const entry: Live = { access, expiryMs };
+    begin(requestId, access, allowed = () => true) {
+      const entry: Live = { access, allowed };
       live.set(requestId, entry);
       return () => {
         if (live.get(requestId) === entry) live.delete(requestId);
