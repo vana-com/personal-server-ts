@@ -63,6 +63,8 @@ interface Connection {
   abort(error: Error): Promise<void>;
 }
 
+// The single-file sandbox build supplies a data URL for this worker.
+declare const __SQLITE_WORKER_URL__: string | undefined;
 function connect(
   path: string,
   role: "writer" | "reader",
@@ -75,9 +77,12 @@ function connect(
   } = {},
 ): Connection {
   const worker = new Worker(
-    new URL("./better-sqlite3-worker.cjs", import.meta.url),
+    typeof __SQLITE_WORKER_URL__ === "string"
+      ? new URL(__SQLITE_WORKER_URL__)
+      : new URL("./better-sqlite3-worker.cjs", import.meta.url),
     {
       workerData: {
+        moduleUrl: import.meta.url,
         path,
         role,
         lockTimeoutMs: options.lockTimeoutMs,

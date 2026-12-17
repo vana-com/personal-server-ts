@@ -1,0 +1,36 @@
+# Person sandbox
+
+Build from the repository root with `npm run build`. The private front-door
+workspace emits `dist/person-bundle/person.mjs` and `modules.txt`. The SQLite
+worker is embedded. The image must also provide the native packages
+`better-sqlite3` and `secp256k1` for its Node version and architecture.
+
+The keeper starts `node /path/to/person.mjs /path/to/person-settings.json`
+with `KEEPER_SOCKET` set. Put the settings in the measured image. They contain
+`gateway` (origin as `url`, numeric `chainId` and all six `contracts` from
+the server configuration) and `storageUrl` (an origin). No owner or keys are
+configured at boot. The first `ready` log means the program has loaded and
+asked for its only assignment. The keeper's separate `ready(sessionId)` is
+sent after signature recovery, construction and connection to both sockets.
+Only a version 1 master signature is accepted. Session loss ends the process.
+
+The front door is trusted to identify the calling connection. It sends one
+`PersonMcpRequest` per HTTP/2 POST to `/v1/mcp`, with a fresh request ID
+(a UUID works) and remaining milliseconds. The sandbox checks signed grants
+and builder registration on the configured Gateway. No app private key is
+sent. The caller resets a stream to cancel. A deadline returns 504 if the
+stream is still open. Tool errors travel in JSON-RPC responses with HTTP 200.
+`x-vana-activity` contains base64url-encoded JSON, separate from process logs.
+
+Keep the request live for signing and position callbacks until completion
+or cancellation. Check the request's current access again before returning
+a signature. Storage may cache the server registration for up to 60 seconds.
+Retry a failed position save only under a grant for its source. The shared
+reader materializes encrypted files and stream history in process memory,
+including remote deletions. Its cache disappears with the process.
+
+The build checks contributing workspace modules and dependency packages
+against a reviewed list, and rejects known mutation calls in the output.
+Review changes to shared modules too. The module list alone cannot verify
+the behavior of arbitrary code inside an approved module. The runtime fetch
+guard permits only live, scoped reads with redirects disabled.

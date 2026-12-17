@@ -1,0 +1,108 @@
+/** What the person program asks of its front door: HTTP/2 on its own socket. */
+import http2 from "node:http2";
+import type { Duplex } from "node:stream";
+import { REQUEST_ID_HEADER, type PersonCallbacks } from "../contracts/index.js";
+import type { Log } from "./log.js";
+
+/** A signature takes a key derivation and no network. */
+const TIMEOUT_MS = 5_000;
+const MAX_ANSWER_BYTES = 64 * 1024;
+
+export class CallbackFailed extends Error {
+  override readonly name = "CallbackFailed";
+  constructor(readonly status: number) {
+    super("The front door did not answer a callback");
+  }
+}
+
+type WithSignal<F> = F extends (r: infer R) => infer Result
+  ? (r: R, signal: AbortSignal) => Result
+  : never;
+export type CancellableCallbacks = {
+  [Name in keyof PersonCallbacks]: WithSignal<PersonCallbacks[Name]>;
+};
+
+export function createCallbacks(
+  socket: Duplex,
+  log: Log,
+): CancellableCallbacks & { close(): void } {
+  const session = http2.connect("http://front-door", {
+    maxSessionMemory: 128,
+    createConnection: () => socket,
+  });
+  session.on("error", () => undefined);
+
+  async function send(
+    method: "POST" | "PUT",
+    path: string,
+    requestId: string,
+    body: unknown,
+    caller: AbortSignal,
+  ): Promise<unknown> {
+    const signal = AbortSignal.any([caller, AbortSignal.timeout(TIMEOUT_MS)]);
+    signal.throwIfAborted();
+    let status = 0;
+    try {
+      const stream = session.request(
+        {
+          ":method": method,
+          ":path": path,
+          [REQUEST_ID_HEADER]: requestId,
+          "content-type": "application/json",
+        },
+        { signal },
+      );
+      // Abort can race the interval between EOF and close after the async
+      // iterator detached. The iterator still rejects on errors during a read.
+      stream.on("error", () => undefined);
+      stream.on("response", (headers) => {
+        status = Number(headers[":status"]);
+      });
+      stream.setEncoding("utf8");
+      stream.end(JSON.stringify(body));
+      let text = "";
+      for await (const chunk of stream) {
+        text += chunk;
+        if (text.length > MAX_ANSWER_BYTES) {
+          stream.close(http2.constants.NGHTTP2_CANCEL);
+          throw new CallbackFailed(status);
+        }
+      }
+      signal.throwIfAborted();
+      if (status < 200 || status > 299) throw new CallbackFailed(status);
+      return text === "" ? undefined : JSON.parse(text);
+    } catch (error) {
+      caller.throwIfAborted();
+      log("callback-failed", { status });
+      throw error instanceof CallbackFailed
+        ? error
+        : new CallbackFailed(status);
+    }
+  }
+  const signed = async (answer: Promise<unknown>) => {
+    const { authorization } = ((await answer) ?? {}) as {
+      authorization?: unknown;
+    };
+    if (typeof authorization !== "string" || authorization.trim() === "")
+      throw new CallbackFailed(0);
+    return { authorization };
+  };
+
+  return {
+    signStorageRead: ({ requestId, method, uri }, signal) =>
+      signed(
+        send(
+          "POST",
+          "/v1/storage-reads/sign",
+          requestId,
+          { method, uri },
+          signal,
+        ),
+      ),
+    signCutoverRead: ({ requestId }, signal) =>
+      signed(send("POST", "/v1/cutover-reads/sign", requestId, {}, signal)),
+    savePosition: async ({ requestId, position }, signal) =>
+      void (await send("PUT", "/v1/positions", requestId, position, signal)),
+    close: () => session.destroy(),
+  };
+}
