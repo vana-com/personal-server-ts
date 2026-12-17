@@ -14,19 +14,42 @@ export type ReadClaim = (request: {
 }) => Promise<string | undefined>;
 
 /**
+ * A read that was not signed, so nothing was sent. It carries no HTTP status
+ * of its own: storage did not answer, and a signer's 404 must never be read as
+ * a missing blob. The signer's failure is the `cause`, which decides whether a
+ * retry may help.
+ */
+export class StorageReadNotSignedError extends Error {
+  override readonly name = "StorageReadNotSignedError";
+  constructor(cause: unknown) {
+    super("The storage read was not signed, so it was not sent", { cause });
+  }
+}
+
+/**
  * The claim for a read that storage served unsigned before read auth: a
  * signing failure (refusal, error, timeout) leaves the read unsigned, as it
  * was, and storage answers 401 itself when it enforces. Only the caller's
  * cancellation rejects, and then nothing is sent. The claim is settled before
  * the request leaves, so a late signature can never ride on an unsigned read.
+ *
+ * With `failClosed` a signing failure rejects with `StorageReadNotSignedError`
+ * instead, and so does an empty claim: no read ever leaves without one.
  */
 export function readClaims(input: {
   authorize: StorageReadAuthorizer | undefined;
   logger?: Pick<Logger, "warn">;
   timeoutMs?: number;
+  failClosed?: boolean;
 }): ReadClaim {
-  const authorize = input.authorize;
-  if (!authorize) return async ({ signal }) => void signal?.throwIfAborted();
+  const { authorize, failClosed = false } = input;
+  if (!authorize)
+    return async ({ signal }) => {
+      signal?.throwIfAborted();
+      if (failClosed)
+        throw new StorageReadNotSignedError(new Error("There is no signer"));
+      return undefined;
+    };
   const logger = input.logger ?? console;
   const warned = new Map<string, { at: number; suppressed: number }>();
   function warn(error: unknown) {
@@ -49,7 +72,9 @@ export function readClaims(input: {
           error instanceof Error ? error.message.slice(0, 200) : undefined,
         suppressedSinceLastWarning: last?.suppressed ?? 0,
       },
-      "Storage read signing failed; reading without authorization",
+      failClosed
+        ? "Storage read signing failed; the read was not sent"
+        : "Storage read signing failed; reading without authorization",
     );
   }
   return async ({ method, url, signal }) => {
@@ -66,10 +91,16 @@ export function readClaims(input: {
       ? AbortSignal.any([signal, timeout.signal])
       : timeout.signal;
     try {
-      return await raceAbort(authorize({ method, url, signal: stop }), stop);
+      const claim = await raceAbort(
+        authorize({ method, url, signal: stop }),
+        stop,
+      );
+      if (failClosed && !claim) throw new Error("The signer gave no claim");
+      return claim;
     } catch (error) {
       if (signal?.aborted) throw signal.reason;
       warn(error);
+      if (failClosed) throw new StorageReadNotSignedError(error);
       return undefined;
     } finally {
       clearTimeout(timer);

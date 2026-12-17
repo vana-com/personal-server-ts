@@ -32,3 +32,4 @@ export {
   vanaBlobRequests,
   type StorageReadAuthorizer,
 } from "./vana-audience.js";
+export { StorageReadNotSignedError } from "./vana-read-claims.js";
