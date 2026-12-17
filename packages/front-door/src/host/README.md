@@ -49,8 +49,8 @@ to that executable and the exact per-place config arguments. The launcher
 only deletes taps marked with its interface alias, replaces filtering in one
 transaction and clears old connections before reuse. A failed cleanup keeps
 the place reserved. Cleanup retries after 100 ms, doubling up to 5 s. The launcher
-exits for a supervised restart only after every person place has been in
-quarantine together for a full minute.
+exits for a supervised restart only after the front door's place, or every
+person place together, has been in quarantine for a full minute.
 An unmarked directory or a conflicting interface requires manual inspection.
 
 ## Setting up a host

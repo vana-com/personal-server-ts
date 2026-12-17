@@ -204,6 +204,19 @@ export function createLauncher(
     });
   }
 
+  /** Restart after a minute in which the host could not serve anyone new. */
+  function watchQuarantine() {
+    if (quarantined.has(FRONT_PLACE) || quarantined.size === config.capacity) {
+      restartTimer ??= setTimeout(
+        deps.restart ?? (() => process.exit(1)),
+        60_000,
+      );
+    } else {
+      clearTimeout(restartTimer);
+      restartTimer = undefined;
+    }
+  }
+
   /** Every way a sandbox ends comes through here, once. */
   function remove(g: Guest, why = new LaunchError("stopped")): Promise<void> {
     return (g.gone ??= (async () => {
@@ -226,20 +239,14 @@ export function createLauncher(
           if (closing.signal.aborted) throw error;
           if (delay === 100) {
             log({ event: "cleanup-failed", ...tell(g) });
-            if (
-              g.role === "user" &&
-              quarantined.add(g.place).size === config.capacity
-            )
-              restartTimer = setTimeout(
-                deps.restart ?? (() => process.exit(1)),
-                60_000,
-              );
+            quarantined.add(g.place);
+            watchQuarantine();
           }
           await sleep(delay);
         }
       }
+      if (quarantined.delete(g.place)) watchQuarantine();
       if (g.role === "front") return;
-      if (quarantined.delete(g.place)) clearTimeout(restartTimer);
       people.delete(g.slot.slotId);
       freePlaces.push(g.place);
     })());

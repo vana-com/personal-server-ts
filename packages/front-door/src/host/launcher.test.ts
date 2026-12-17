@@ -521,6 +521,30 @@ it("restarts only after every person place is quarantined for a minute", async (
   }
 });
 
+it("restarts after the front door's place is quarantined for a minute", async () => {
+  const { system } = createRecordingSystem();
+  const restart = vi.fn();
+  await open({}, { system, restart });
+  const run = system.run;
+  system.run = async (cmd, args) => {
+    if (cmd === "conntrack") throw new Error();
+    return run(cmd, args);
+  };
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    process.kill(host.pid("tap1"), "SIGKILL");
+    while (!host.logs.some((e) => e.event === "cleanup-failed"))
+      await new Promise((resolve) => setImmediate(resolve));
+    vi.advanceTimersByTime(59_999);
+    expect(restart).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(restart).toHaveBeenCalledOnce();
+  } finally {
+    system.run = run;
+    vi.useRealTimers();
+  }
+});
+
 it("refuses an acknowledged drain followed by a front crash", async () => {
   const launcher = await open();
   const drain = launcher.drain(3000);
