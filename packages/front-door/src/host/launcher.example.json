@@ -10,6 +10,6 @@
     "ciphertext": "BASE64-OF-THE-ENCRYPTED-SEED",
     "keyId": "KMS-KEY-ARN",
     "region": "AWS-REGION",
-    "encryptionContext": { "network": "moksha", "purpose": "seed" }
+    "encryptionContext": { "network": "14800", "purpose": "seed" }
   }
 }

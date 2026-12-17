@@ -11,7 +11,7 @@ const seed = {
   ciphertext: randomBytes(150).toString("base64"),
   keyId: "key-of-this-test",
   region: "us-east-2",
-  encryptionContext: { network: "moksha", purpose: "seed" },
+  encryptionContext: { network: "14800", purpose: "seed" },
 };
 let dir: string;
 beforeEach(() => (dir = mkdtempSync(join(tmpdir(), "kms-"))));

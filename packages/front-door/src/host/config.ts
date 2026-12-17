@@ -8,6 +8,7 @@ type Json = Record<string, unknown>;
 /** Throws an error that names the setting. */
 export function parseConfig(text: string): LauncherConfig {
   const root = object(JSON.parse(text), "the file");
+  if (root.runDir !== "/run/front-door") throw new Error("invalid runDir");
   const firecracker = string(root.firecracker, "firecracker");
   if (!firecracker.startsWith("/"))
     throw new Error("firecracker must be absolute");
@@ -21,7 +22,7 @@ export function parseConfig(text: string): LauncherConfig {
   return {
     image: string(root.image, "image"),
     firecracker,
-    runDir: runtimePath(root.runDir),
+    runDir: root.runDir,
     // The place is one byte of the address, and place 1 is the front door.
     capacity: integer(root.capacity, "capacity", 1, 253),
     front: size("front"),
@@ -45,6 +46,9 @@ export const readConfig = async (path: string) =>
 function seed(value: unknown): NonNullable<LauncherConfig["seed"]> {
   const o = object(value, "seed");
   const context = object(o.encryptionContext, "seed.encryptionContext");
+  const field = "seed.encryptionContext.network";
+  if (!/^[0-9]+$/.test(string(context.network, field)))
+    throw new Error(`${field} must be a decimal string`);
   return {
     ciphertext: string(o.ciphertext, "seed.ciphertext"),
     keyId: string(o.keyId, "seed.keyId"),
@@ -71,9 +75,4 @@ function integer(value: unknown, name: string, min: number, max: number) {
   if (!Number.isInteger(value) || Number(value) < min || Number(value) > max)
     throw new Error(`${name} must be a whole number from ${min} to ${max}`);
   return Number(value);
-}
-
-function runtimePath(value: unknown) {
-  if (value !== "/run/front-door") throw new Error("invalid runDir");
-  return value;
 }
