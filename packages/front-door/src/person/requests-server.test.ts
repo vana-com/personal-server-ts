@@ -102,3 +102,21 @@ it("sends 504 and closes an unfinished request body at the deadline", async () =
     p.close();
   }
 });
+
+it("answers 413 before closing an oversized request stream", async () => {
+  const p = await peer(() => {
+    throw new Error("Unexpected call");
+  });
+  try {
+    const { stream, headers } = p.send();
+    stream.resume();
+    stream.end(Buffer.alloc(512 * 1024 + 1));
+    const status = await Promise.race([
+      headers.then((h) => h[":status"]),
+      once(stream, "close").then(() => 0),
+    ]);
+    expect(status).toBe(413);
+  } finally {
+    p.close();
+  }
+});

@@ -44,7 +44,9 @@ function deadlineOf(headers: IncomingHttpHeaders): number {
 async function bodyOf(stream: ServerHttp2Stream): Promise<PersonMcpRequest> {
   const chunks: Buffer[] = [];
   let bytes = 0;
-  for await (const chunk of stream as AsyncIterable<Buffer>) {
+  // The default iterator destroys both directions on early return, losing 413.
+  const input = stream.iterator({ destroyOnReturn: false });
+  for await (const chunk of input as AsyncIterable<Buffer>) {
     bytes += chunk.byteLength;
     if (bytes > MAX_BODY_BYTES) throw new Refused(413);
     chunks.push(chunk);
