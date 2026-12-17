@@ -56,7 +56,10 @@ function governorFor(
 }
 
 /** The room of one download as the budget a storage adapter reads within. */
-function budgetOf(room: DownloadRoom, signal: AbortSignal): ByteBudget {
+export function downloadBudget(
+  room: DownloadRoom,
+  signal: AbortSignal,
+): ByteBudget {
   let arrived = 0;
   room.took(0);
   const receive = (bytes: number) => {
@@ -145,7 +148,7 @@ export function createStorageStreamSyncBlobs(
     ...(storage.downloadBounded && {
       getBounded: (key: string, room: DownloadRoom, signal?: AbortSignal) =>
         read(key, signal, (url, signal) =>
-          storage.downloadBounded!(url, budgetOf(room, signal)),
+          storage.downloadBounded!(url, downloadBudget(room, signal)),
         ),
     }),
   };

@@ -19,6 +19,7 @@ import {
   downloadScopes,
   unlessAborted,
 } from "../workers/download.js";
+import { createFileRoom, type FileLimits } from "../workers/file-room.js";
 import {
   deleteScope,
   DeleteCleanupFailedError,
@@ -208,6 +209,11 @@ export interface SyncManagerOptions {
   /** Most time one call may take with `requestedScopesOnly`. Default 20 s. */
   requestedScopesLimitMs?: number;
   /**
+   * Limits on the files `requestedScopesOnly` downloads, for a host that holds
+   * them in memory. Needs an adapter with `downloadBounded`. Default none.
+   */
+  requestedFileLimits?: FileLimits;
+  /**
    * A host's whole-file publisher hook (default absent). When `write` is
    * true, each upload cycle runs the publisher after the legacy upload. When
    * it is false or absent, nothing changes. No server config key sets it.
@@ -226,6 +232,12 @@ export interface HydrateScopesOptions {
   signal?: AbortSignal;
   /** How long `canSync` may take, if less than the load itself may. */
   checkWithinMs?: number;
+  /**
+   * Aborts when the caller has read what it loaded. Until then, or until
+   * `signal` aborts, its files make no room for others. See
+   * `SyncManagerOptions.requestedFileLimits`.
+   */
+  heldUntil?: AbortSignal;
 }
 
 /**
@@ -644,6 +656,9 @@ export function createSyncManager(
   // wait only for another load of the same scope, and each has a deadline.
   const newestSeen = new Map<string, number>();
   const scopeTurns = new Map<string, Promise<unknown>>();
+  const fileRoom =
+    options?.requestedFileLimits &&
+    createFileRoom(options.requestedFileLimits, downloadDeps.storage);
   let stopLoads = new AbortController();
   async function inScopeTurn<T>(
     scope: string,
@@ -689,12 +704,21 @@ export function createSyncManager(
   function hydrateScopesNow(
     scopes: string[],
     signal = requestedScopesOnly ? loadDeadline() : undefined,
-    limit?: number,
+    { limit, heldUntil, signal: caller }: HydrateScopesOptions = {},
   ): Promise<ScopeLoad[]> {
+    const done =
+      heldUntil && caller ? AbortSignal.any([heldUntil, caller]) : heldUntil;
     return downloadScopes(workerDownloadDeps, scopes, {
       retryMemory: downloadRetryMemory,
       limit,
-      ...(signal && { current: { newestSeen, inTurn: inScopeTurn, signal } }),
+      ...(signal && {
+        current: {
+          newestSeen,
+          inTurn: inScopeTurn,
+          signal,
+          files: fileRoom?.forCall(signal, done),
+        },
+      }),
       onLoad(load) {
         if (load.state === "failed") {
           hydratedScopes.delete(load.scope);
@@ -1975,6 +1999,7 @@ export function createSyncManager(
           (mode === "switched" && options?.localSync)
         )
           return null;
+        if (mode === "switched") fileRoom?.forgetRefusals();
         const reason =
           mode === "switched"
             ? "stream_sync_unavailable"
@@ -1992,7 +2017,7 @@ export function createSyncManager(
       if (deadline && modeNow !== "switched") {
         clearBlockBeforePass(modeNow);
         statusMayHaveChanged();
-        return hydrateScopesNow(scopes, deadline, asked?.limit);
+        return hydrateScopesNow(scopes, deadline, asked);
       }
       return exclusive(async () => {
         // The mode may have moved while this waited its turn.

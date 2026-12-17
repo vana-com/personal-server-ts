@@ -917,7 +917,15 @@ describe("a load that fails", () => {
         );
         const viaGet = await hosted.ownerRequest(read(OLD));
         expect(viaGet.status).toBe(503);
-        expect(await errorCode(viaGet)).toBe("DATA_LOAD_UNAVAILABLE");
+        expect(await viaGet.json()).toMatchObject({
+          error: {
+            errorCode: "DATA_LOAD_UNAVAILABLE",
+            message:
+              message === UNREACHABLE
+                ? "This server could not load the latest data. Try again."
+                : message,
+          },
+        });
       }
     },
   );
