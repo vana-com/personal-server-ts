@@ -49,10 +49,6 @@ impl Seed {
         *self.derive(&[b"commit"])
     }
 
-    fn evidence_root(&self) -> Result<Vec<u8>, Refusal> {
-        Ok(public_key(&signing_key(&self.derive(&[b"kms-root"]))?))
-    }
-
     /// The key for a path, and the evidence that it came from this seed. The two
     /// signing keys are made here, used once, and wiped.
     pub fn key(&self, path: &str, app_id: &[u8; 20]) -> Result<DerivedKey, Refusal> {
@@ -133,15 +129,16 @@ fn sign(key: &SigningKey, message: &[u8]) -> Result<[u8; 65], Refusal> {
     Ok(link)
 }
 
-/// The maker has no pinned commitment yet. Never give it a usable Seed.
-pub fn public_values(
+#[cfg(feature = "seed-maker")]
+pub(crate) fn public_values(
     key: &PKey<Private>,
     cms: &[u8],
     chain_id: u64,
 ) -> Result<([u8; 32], Vec<u8>), Refusal> {
     let sealed = Sealed::parse(cms).ok_or(Refusal::Failed)?;
     let seed = Seed { value: sealed.open(key), chain_id: chain_id.to_string() };
-    Ok((seed.commitment(), seed.evidence_root()?))
+    let root = signing_key(&seed.derive(&[b"kms-root"]))?;
+    Ok((seed.commitment(), public_key(&root)))
 }
 
 /// Opens what KMS encrypted for `key`, and accepts only the seed that the image
@@ -156,34 +153,10 @@ pub fn open_seed(
     chain_id: u64,
     commitment: &[u8; 32],
 ) -> Result<Seed, Refusal> {
-    let parsed = Sealed::parse(cms);
-    let valid = parsed.is_some();
-    let sealed = parsed.unwrap_or_else(Sealed::dummy);
+    let sealed = Sealed::parse(cms).ok_or(Refusal::SeedCommitmentMismatch)?;
     let seed = Seed { value: sealed.open(key), chain_id: chain_id.to_string() };
     let matches = openssl::memcmp::eq(&seed.commitment(), commitment);
-    (valid & matches).then_some(seed).ok_or(Refusal::SeedCommitmentMismatch)
-}
-
-/// One attempt. Even a denial or a broken envelope goes through RSA, AES,
-/// the commitment and a root derivation. Only the final verdict leaves.
-pub fn check(
-    nsm: &dyn Nsm,
-    host: SocketAddr,
-    chain_id: u64,
-    commitment: &[u8; 32],
-    root: &[u8; 33],
-) -> Result<(), Refusal> {
-    let (key, response) = request(nsm, host, "/v1/kms/decrypt")?;
-    let cms = match relay(&response) {
-        Relayed::Answer(cms) => cms,
-        _ => Vec::new(),
-    };
-    let checked = open_seed(&key, &cms, chain_id, commitment);
-    let accepted = checked.is_ok();
-    let seed =
-        checked.unwrap_or(Seed { value: Zeroizing::new([0; 32]), chain_id: chain_id.to_string() });
-    let matches = openssl::memcmp::eq(&seed.evidence_root()?, root);
-    (accepted & matches).then_some(()).ok_or(Refusal::Failed)
+    matches.then_some(seed).ok_or(Refusal::SeedCommitmentMismatch)
 }
 
 /// Asks the host to relay one KMS decryption after another until one answers.
@@ -195,8 +168,11 @@ pub fn fetch(
     commitment: &[u8; 32],
 ) -> Result<Seed, Refusal> {
     loop {
-        let (key, response) = request(nsm, host, "/v1/kms/decrypt")?;
-        match relay(&response) {
+        // A new key each time: an answer made for an earlier request is useless.
+        let key = PKey::from_rsa(Rsa::generate(2048)?)?;
+        let public = key.public_key_to_der()?;
+        let document = attest::document(nsm, PURPOSE_SEED, None, Some(&public))?;
+        match relay(host, &document) {
             Relayed::Answer(cms) => return open_seed(&key, &cms, chain_id, commitment),
             Relayed::Denied => return Err(Refusal::NoSeed),
             Relayed::Unavailable => std::thread::sleep(RETRY_EVERY),
@@ -216,21 +192,12 @@ struct KmsAnswer {
     ciphertext_for_recipient: String,
 }
 
-/// A new recipient for each attempt, including retries.
-pub fn request(
-    nsm: &dyn Nsm,
-    host: SocketAddr,
-    path: &str,
-) -> Result<(PKey<Private>, String), Refusal> {
-    let key = PKey::from_rsa(Rsa::generate(2048)?)?;
-    let public = key.public_key_to_der()?;
-    let document = attest::document(nsm, PURPOSE_SEED, None, Some(&public))?;
+/// `POST /v1/kms/decrypt`, the only request the keeper makes to the host.
+fn relay(host: SocketAddr, document: &[u8]) -> Relayed {
     let body = json!({ "blob": "seed", "attestationDocument": STANDARD.encode(document) });
-    let response = post(host, path, &body.to_string()).unwrap_or_default();
-    Ok((key, response))
-}
-
-fn relay(answer: &str) -> Relayed {
+    let Ok(answer) = post(host, "/v1/kms/decrypt", &body.to_string()) else {
+        return Relayed::Unavailable;
+    };
     let status = answer.strip_prefix("HTTP/1.1 ").and_then(|rest| rest.get(..3));
     match status {
         Some("200") => {}

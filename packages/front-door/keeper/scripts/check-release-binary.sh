@@ -28,12 +28,7 @@ grep -qaF "$line" "$fake" && fail "the test build should not trust the AWS root"
 for text in "$marker" "fake-nsm" "FakeNsm" "FakeKms"; do
   if grep -qaF "$text" "$release"; then fail "found '$text'"; fi
 done
-dir=$(dirname "$release")
-for text in /v1/kms/generate-data-key kmsRootPubkey; do
-  grep -qaF "$text" "$dir/seed-maker" || fail "missing maker marker '$text'"
-  for reader in "$release" "$dir/seed-check"; do
-    grep -qaF /v1/kms/decrypt "$reader" || fail "missing reader: $reader"
-    if grep -qaF "$text" "$reader"; then fail "maker code in $reader"; fi
-  done
-done
+marker=TrentService.GenerateDataKey
+grep -qaF "$marker" "$(dirname "$release")/seed-maker" || fail "missing maker marker"
+if grep -qaF "$marker" "$release"; then fail "maker code in keeper"; fi
 echo "release binary check: ok"

@@ -45,7 +45,22 @@ fn test_root_key() -> PKey<Private> {
 pub fn test_root() -> X509 {
     let key = test_root_key();
     let name = name(TEST_ROOT_NAME);
-    certificate(&name, &key, &name, &key, true, (0, 4_000_000_000))
+    certificate(&name, &key, &name, &key, true, (0, 4_000_000_000), None)
+}
+
+#[cfg(feature = "seed-maker")]
+pub fn server_certificate(host: &str) -> (X509, PKey<Private>) {
+    let key = new_key();
+    let cert = certificate(
+        &name(host),
+        &key,
+        &name(TEST_ROOT_NAME),
+        &test_root_key(),
+        false,
+        (now() - DAY, now() + DAY),
+        Some(host),
+    );
+    (cert, key)
 }
 
 fn new_key() -> PKey<Private> {
@@ -66,6 +81,7 @@ fn certificate(
     issuer_key: &PKey<Private>,
     is_ca: bool,
     (from, until): (i64, i64),
+    dns: Option<&str>,
 ) -> X509 {
     let mut builder = X509::builder().unwrap();
     builder.set_version(2).unwrap();
@@ -84,6 +100,13 @@ fn certificate(
     }
     let constraints = constraints.build().unwrap();
     builder.append_extension(constraints).unwrap();
+    if let Some(host) = dns {
+        let san = openssl::x509::extension::SubjectAlternativeName::new()
+            .dns(host)
+            .build(&builder.x509v3_context(None, None))
+            .unwrap();
+        builder.append_extension(san).unwrap();
+    }
     builder.sign(issuer_key, MessageDigest::sha384()).unwrap();
     builder.build()
 }
@@ -115,9 +138,9 @@ impl FakeNsm {
         let (zone_key, key) = (new_key(), new_key());
         let (root_name, zone_name) = (name(TEST_ROOT_NAME), name("zone"));
         let long = (0, 4_000_000_000);
-        let zone = certificate(&zone_name, &zone_key, &root_name, &root_key, true, long);
+        let zone = certificate(&zone_name, &zone_key, &root_name, &root_key, true, long, None);
         let leaf_name = name("sandbox");
-        let leaf = certificate(&leaf_name, &key, &zone_name, &zone_key, false, leaf_time);
+        let leaf = certificate(&leaf_name, &key, &zone_name, &zone_key, false, leaf_time, None);
         let mut pcrs = BTreeMap::new();
         for index in 0..32 {
             // The low ones are set by the machine and cannot be extended.

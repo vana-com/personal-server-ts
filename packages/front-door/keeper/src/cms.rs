@@ -66,10 +66,6 @@ impl Sealed<'_> {
         Some(Sealed { wrapped_key, iv, content })
     }
 
-    pub fn dummy() -> Self {
-        Self { wrapped_key: &[1; 256], iv: &[0; 16], content: [0; 48] }
-    }
-
     /// Always gives a 32-byte candidate. The padding block is never decrypted.
     pub fn open(&self, key: &PKey<Private>) -> Zeroizing<[u8; 32]> {
         let cipher = Aes256::new(self.content_key(key)[..].into());
