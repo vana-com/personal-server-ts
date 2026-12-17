@@ -36,6 +36,16 @@ for a person. Front readiness requires a successful TLS connection.
   is a placeholder. Use the OAuth path, as in the Linux check. All sign-ins
   disappear on restart. Send SIGTERM to the launcher to drain.
 
+## Optional test measurements
+
+Only the experimental keeper includes the `measure` feature. After `ok` the
+test host can write 32 random bytes on the boot socket. The keeper returns
+`proof HEX`, a Nitro document with that nonce and purpose
+`experimental-sample-v1`. It reports `memory AVAILABLE_KIB OOM_KILLS` every
+20 ms, `waiting` when Node requests an assignment, `handoff IP MICROSECONDS`
+after a successful keeper handoff and `clock-lost` on refusal. No other
+commands are read. Normal launchers can ignore this channel.
+
 ## What goes in
 
 The kernel, initial filesystem and command line determine PCR0. There is no

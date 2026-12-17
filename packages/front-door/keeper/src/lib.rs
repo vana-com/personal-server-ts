@@ -16,6 +16,8 @@ pub mod handoff;
 pub mod keeper;
 #[cfg(feature = "seed-maker")]
 pub mod maker;
+#[cfg(feature = "measure")]
+pub mod measure;
 pub mod seed;
 #[cfg(feature = "fake-nsm")]
 pub mod testing;

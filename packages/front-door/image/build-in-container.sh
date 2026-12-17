@@ -81,8 +81,14 @@ build_keeper() {
     (cd keeper && cargo build -q --release --locked --features seed-maker --bin seed-maker)
     install -m755 keeper/target/release/seed-maker /init
   else
-    (cd keeper && cargo build -q --release --locked --bin keeper)
+    flags=()
+    if [ "$MODE" = experimental ]; then flags+=(--features measure); fi
+    (cd keeper && cargo build -q --release --locked --bin keeper "${flags[@]}")
     install -m755 keeper/target/release/keeper /init
+    case "$MODE" in
+      experimental) grep -aq 'experimental-sample-v1' /init ;;
+      release) ! grep -aq 'experimental-sample-v1' /init || exit 1 ;;
+    esac
   fi
 }
 

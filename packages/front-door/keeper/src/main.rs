@@ -73,6 +73,15 @@ mod linux {
         });
 
         let node = boot::start_node(&settings, line.role, &api.to_string_lossy(), control)?;
+        #[cfg(all(feature = "measure", not(feature = "fake-nsm")))]
+        {
+            let mut host = host;
+            tell(&mut host)?;
+            spawn("measure", move || {
+                let _ = keeper::measure::sample(host);
+            });
+        }
+        #[cfg(any(not(feature = "measure"), feature = "fake-nsm"))]
         tell(host)?;
         boot::wait_for(node)?;
         #[cfg(feature = "fake-nsm")]
