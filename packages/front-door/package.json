@@ -43,5 +43,8 @@
     "@opendatalabs/personal-server-ts-core": "*",
     "@opendatalabs/vana-sdk": "4.8.0",
     "viem": "^2.54.2"
+  },
+  "devDependencies": {
+    "@opendatalabs/personal-server-ts-server": "*"
   }
 }

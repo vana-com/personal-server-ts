@@ -1,0 +1,601 @@
+import { createHmac } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
+import {
+  approveMcpConnection,
+  buildMcpOAuthAuthorization,
+  includesMcpGrants,
+  MCP_REFRESH_TTL_MS,
+  MCP_TOKEN_TTL_MS,
+  McpOAuthAuthorizationError,
+  McpOAuthConflictError,
+  nextMcpConnectionRevision,
+  requestMcpScopeAccess,
+  verifyPkceS256,
+  type McpConnectionBinding,
+  type McpConnectionRecord,
+  type McpConnectionStore,
+  type McpOAuthAuthorizationRecord,
+  type McpOAuthClientRecord,
+  type McpOAuthTokenOutput,
+  type McpOAuthTransactions,
+} from "@opendatalabs/personal-server-ts-core/mcp";
+import { createRecordCodec, lengthPrefixed } from "./record-codec.js";
+import { createMemoryStateTable } from "./memory-state-table.js";
+import {
+  raiseSignInEra,
+  readSignInEra,
+  SignInUnavailableError,
+} from "./sign-in-era.js";
+import { copyKey, type SignInKeys } from "./sign-in-keys.js";
+import { createSignInTokens } from "./sign-in-tokens.js";
+import {
+  ConditionFailed,
+  type Key,
+  type StateTable,
+  type WriteOp,
+} from "./state-table.js";
+
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
+/** How long records stay after they stop working. */
+const KEEP_SIGN_IN_MS = HOUR_MS;
+const KEEP_REVOKED_MS = 30 * DAY_MS;
+const KEEP_CLIENT_MS = DAY_MS;
+
+const MAX_REFRESH_GRACE_SECONDS = 60;
+const MAX_ATTEMPTS = 25;
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const CLIENT_ID = /^mcp-client-[0-9a-f-]{36}$/;
+
+export interface HostedSignInOptions {
+  table: StateTable;
+  /** Part of what a record is bound to. Another name cannot read the records. */
+  tableName: string;
+  keys: SignInKeys;
+  /** From the image. A table with a lower sign-in era is not served. */
+  minimumEra: number;
+  /**
+   * For this long after a refresh, repeating it returns the same pair again and
+   * the previous access token still works, so one lost reply does not sign the
+   * client out. Meanwhile a stolen old token works too. 0 is off, the default.
+   */
+  refreshGraceSeconds?: number;
+  now?: () => Date;
+}
+
+export interface HostedSignIn extends McpOAuthTransactions {
+  /** Throws `SignInUnavailableError` while this table must not be served. */
+  assertServable(): Promise<void>;
+}
+
+/** The current token pair. Times are Unix milliseconds. */
+interface TokenState {
+  /** 1 for the pair the sign-in code gave, one more for each refresh. */
+  generation: number;
+  rotatedAt: number;
+  accessExpiresAt: number;
+  previousAccessExpiresAt: number;
+  refreshExpiresAt: number;
+  /** An old refresh token came back, so none may work any more. */
+  refreshCancelled: boolean;
+}
+
+interface StoredConnection {
+  connection: McpConnectionRecord;
+  binding: McpConnectionBinding | null;
+  /** Null until the code is redeemed, and again once revoked. */
+  tokens: TokenState | null;
+}
+
+interface StoredSignIn {
+  era: number;
+  authorization: McpOAuthAuthorizationRecord;
+}
+
+interface Loaded<T> {
+  value: T;
+  rev: number;
+}
+
+/**
+ * Sign-in state that any number of front doors share. Each change reads the
+ * records, decides, and writes all of them on condition that none changed
+ * since; whoever loses that race reads again and decides again.
+ */
+export function createHostedSignIn(options: HostedSignInOptions): HostedSignIn {
+  const { table, minimumEra } = options;
+  const graceMs = (options.refreshGraceSeconds ?? 0) * 1000;
+  if (!(graceMs >= 0 && graceMs <= MAX_REFRESH_GRACE_SECONDS * 1000))
+    throw new Error(`Refresh grace is 0 to ${MAX_REFRESH_GRACE_SECONDS} s`);
+  if (!Number.isSafeInteger(minimumEra) || minimumEra < 1)
+    throw new Error("minimumEra is a whole number from 1");
+  const codec = createRecordCodec({
+    key: options.keys.state,
+    table: options.tableName,
+  });
+  const credentials = createSignInTokens(options.keys.tokens);
+  const lookupKey = copyKey(options.keys.lookup);
+  const clock = () => options.now?.() ?? new Date();
+  const nowMs = () => clock().getTime();
+  const currentEra = () => readSignInEra({ table, codec }, minimumEra);
+
+  const connectionKey = (id: string): Key => ({ pk: `C#${id}`, sk: "conn" });
+  const signInKey = (id: string): Key => ({ pk: `A#${id}`, sk: "auth" });
+  const clientKey = (id: string): Key => ({ pk: `N#${id}`, sk: "client" });
+  const ownerPk = (owner: string) => {
+    const mac = createHmac("sha256", lookupKey)
+      .update(lengthPrefixed("owner", owner.toLowerCase()))
+      .digest("base64url");
+    return `O#${mac}`;
+  };
+  const linkKey = (binding: McpConnectionBinding, id: string): Key => ({
+    pk: ownerPk(binding.owner),
+    sk: `C#${id}`,
+  });
+
+  async function load<T>(key: Key): Promise<Loaded<T> | null> {
+    const item = await table.get(key);
+    return item && { value: codec.open(item) as T, rev: item.rev };
+  }
+  const loadConnection = async (id: string) =>
+    UUID.test(id) ? load<StoredConnection>(connectionKey(id)) : null;
+  const loadSignIn = async (id: string) =>
+    UUID.test(id) ? load<StoredSignIn>(signInKey(id)) : null;
+
+  /** Creates the record, or replaces exactly the one that was loaded. */
+  function put(
+    key: Key,
+    value: unknown,
+    previous: { rev: number } | null,
+    deleteAtMs?: number,
+  ): WriteOp {
+    const ttl = deleteAtMs && { ttl: Math.ceil(deleteAtMs / 1000) };
+    const rev = (previous?.rev ?? 0) + 1;
+    return {
+      op: "put",
+      item: codec.seal({ ...key, rev, ...ttl, value }),
+      if: previous ? { rev: previous.rev } : "absent",
+    };
+  }
+  const putSignIn = (value: StoredSignIn, previous: { rev: number } | null) =>
+    put(
+      signInKey(value.authorization.id),
+      value,
+      previous,
+      Date.parse(value.authorization.expiresAt) + KEEP_SIGN_IN_MS,
+    );
+  const putConnection = (
+    value: StoredConnection,
+    previous: { rev: number } | null,
+    deleteAtMs?: number,
+  ) => put(connectionKey(value.connection.id), value, previous, deleteAtMs);
+
+  const pairOf = (
+    connectionId: string,
+    tokens: TokenState,
+    era: number,
+  ): McpOAuthTokenOutput => ({
+    accessToken: credentials.token(
+      "access",
+      connectionId,
+      tokens.generation,
+      era,
+    ),
+    refreshToken: credentials.token(
+      "refresh",
+      connectionId,
+      tokens.generation,
+      era,
+    ),
+    expiresIn: Math.max(
+      0,
+      Math.floor((tokens.accessExpiresAt - nowMs()) / 1000),
+    ),
+  });
+
+  return {
+    async assertServable() {
+      await currentEra();
+    },
+
+    async createPending(input) {
+      const era = await currentEra();
+      const { connection, authorization } = await buildMcpOAuthAuthorization(
+        input,
+        // Only for a `/mcp/<token>` URL, which OAuth does not return.
+        { publicOrigin: "", now: clock },
+      );
+      // The tokens follow from `TokenState`; none is stored, not even hashed.
+      delete connection.tokenExpiresAt;
+      const pending: StoredConnection = {
+        connection: { ...connection, tokenHash: "" },
+        binding: null,
+        tokens: null,
+      };
+      const deleteAt = Date.parse(authorization.expiresAt) + KEEP_SIGN_IN_MS;
+      await table.write([
+        putConnection(pending, null, deleteAt),
+        putSignIn({ era, authorization }, null),
+      ]);
+      return {
+        authorizationId: authorization.id,
+        connectionId: connection.id,
+        granteeAddress: connection.granteeAddress,
+        expiresAt: authorization.expiresAt,
+      };
+    },
+
+    async approve({ authorizationId, binding, grants }) {
+      const era = await currentEra();
+      const signIn = await loadSignIn(authorizationId);
+      const authorization = signIn?.value.authorization;
+      const stored =
+        authorization && (await loadConnection(authorization.connectionId));
+      if (
+        !signIn ||
+        !authorization ||
+        signIn.value.era !== era ||
+        authorization.status !== "pending" ||
+        !isFuture(authorization.expiresAt, nowMs()) ||
+        stored?.value.connection.status !== "pending"
+      )
+        throw new McpOAuthConflictError("The sign-in is no longer pending");
+
+      const connection = await approveMcpConnection(
+        { connectionId: authorization.connectionId, grants },
+        { store: draftOf(stored.value.connection), now: clock },
+      );
+      const approved: McpOAuthAuthorizationRecord = {
+        ...authorization,
+        status: "approved",
+        approvedAt: clock().toISOString(),
+      };
+      try {
+        await table.write([
+          putConnection({ connection, binding, tokens: null }, stored),
+          put(linkKey(binding, connection.id), null, null),
+          putSignIn({ era, authorization: approved }, signIn),
+        ]);
+      } catch (err) {
+        if (err instanceof ConditionFailed)
+          throw new McpOAuthConflictError("The sign-in is no longer pending");
+        throw err;
+      }
+
+      const authorizationCode = credentials.code(authorization.id, era);
+      const redirectTo = new URL(authorization.redirectUri);
+      redirectTo.searchParams.set("code", authorizationCode);
+      if (authorization.state)
+        redirectTo.searchParams.set("state", authorization.state);
+      return { redirectTo: redirectTo.toString(), authorizationCode };
+    },
+
+    async redeem(input) {
+      const era = await currentEra();
+      const code = credentials.readCode(input.authorizationCode, era);
+      if (!code) throw invalidGrant("Unknown MCP authorization code");
+      return untilWritten(async () => {
+        const signIn = await loadSignIn(code.authorizationId);
+        const authorization = signIn?.value.authorization;
+        if (!signIn || !authorization || signIn.value.era !== era)
+          throw invalidGrant("Unknown MCP authorization code");
+        if (authorization.status !== "approved")
+          throw invalidGrant(
+            "MCP authorization code has already been used or is not approved",
+          );
+        if (authorization.clientId !== input.clientId)
+          throw invalidGrant("client_id does not match authorization request");
+        if (authorization.redirectUri !== input.redirectUri)
+          throw invalidGrant(
+            "redirect_uri does not match authorization request",
+          );
+        const at = nowMs();
+        if (!isFuture(authorization.expiresAt, at))
+          throw invalidGrant("MCP authorization code expired");
+        const proven = await verifyPkceS256({
+          codeVerifier: input.codeVerifier,
+          expectedChallenge: authorization.codeChallenge,
+        });
+        if (!proven) throw invalidGrant("PKCE verification failed");
+        const stored = await loadConnection(authorization.connectionId);
+        if (
+          !stored ||
+          stored.value.connection.status !== "approved" ||
+          stored.value.tokens
+        )
+          throw invalidGrant("MCP connection is not approved");
+
+        const tokens: TokenState = {
+          generation: 1,
+          rotatedAt: at,
+          accessExpiresAt: at + MCP_TOKEN_TTL_MS,
+          previousAccessExpiresAt: 0,
+          refreshExpiresAt: at + MCP_REFRESH_TTL_MS,
+          refreshCancelled: false,
+        };
+        const redeemed: McpOAuthAuthorizationRecord = {
+          ...authorization,
+          status: "redeemed",
+          redeemedAt: new Date(at).toISOString(),
+        };
+        await table.write([
+          putConnection({ ...stored.value, tokens }, stored),
+          putSignIn({ era, authorization: redeemed }, signIn),
+        ]);
+        return {
+          ...pairOf(authorization.connectionId, tokens, era),
+          ...(authorization.scope ? { scope: authorization.scope } : {}),
+        };
+      });
+    },
+
+    async refresh(input) {
+      const era = await currentEra();
+      const token = credentials.readToken("refresh", input.refreshToken, era);
+      if (!token) throw invalidGrant("Unknown MCP refresh token");
+      return untilWritten(async () => {
+        const stored = await loadConnection(token.connectionId);
+        const tokens = stored?.value.tokens;
+        if (!tokens || stored.value.connection.status !== "approved")
+          throw invalidGrant("MCP connection is not approved");
+        const at = nowMs();
+        const isCurrent = token.generation === tokens.generation;
+        const isRepeat =
+          token.generation === tokens.generation - 1 &&
+          isInGrace(tokens, graceMs, at);
+
+        // Two holders have this chain of tokens, and which one is the thief is
+        // not knowable, so it ends for both. The access token runs out by
+        // itself within the hour.
+        if (token.generation < tokens.generation && !isRepeat) {
+          if (!tokens.refreshCancelled)
+            await table.write([
+              putConnection(
+                {
+                  ...stored.value,
+                  tokens: { ...tokens, refreshCancelled: true },
+                },
+                stored,
+              ),
+            ]);
+          throw invalidGrant(
+            "MCP refresh token was already used; connect again",
+          );
+        }
+        // A later generation than the record's: the table went back in time.
+        if (tokens.refreshCancelled || !(isCurrent || isRepeat))
+          throw invalidGrant("MCP refresh token no longer works");
+        if (stored.value.connection.clientId !== input.clientId)
+          throw invalidGrant(
+            "client_id does not match the issued refresh token",
+          );
+        if (!(tokens.refreshExpiresAt > at))
+          throw invalidGrant("MCP refresh token expired");
+        if (isRepeat) return pairOf(token.connectionId, tokens, era);
+
+        const next: TokenState = {
+          generation: tokens.generation + 1,
+          rotatedAt: at,
+          accessExpiresAt: at + MCP_TOKEN_TTL_MS,
+          previousAccessExpiresAt: tokens.accessExpiresAt,
+          refreshExpiresAt: at + MCP_REFRESH_TTL_MS,
+          refreshCancelled: false,
+        };
+        await table.write([
+          putConnection({ ...stored.value, tokens: next }, stored),
+        ]);
+        return pairOf(token.connectionId, next, era);
+      });
+    },
+
+    async revoke(connectionId) {
+      await currentEra();
+      // No limit of attempts: whatever else is going on, revoking wins.
+      return untilWritten(async () => {
+        const stored = await loadConnection(connectionId);
+        if (!stored) throw new McpOAuthConflictError("No such connection");
+        const { connection, binding } = stored.value;
+        if (connection.status === "revoked") return connection;
+        const at = clock();
+        const revoked = await edit(connection, (latest) => ({
+          ...latest,
+          status: "revoked",
+          revokedAt: at.toISOString(),
+        }));
+        const deleteAt = at.getTime() + KEEP_REVOKED_MS;
+        const key = binding && linkKey(binding, connectionId);
+        const link = key && (await table.get(key));
+        await table.write([
+          putConnection(
+            { connection: revoked, binding, tokens: null },
+            stored,
+            deleteAt,
+          ),
+          ...(key && link ? [put(key, null, link, deleteAt)] : []),
+        ]);
+        return revoked;
+      }, Infinity);
+    },
+
+    async widen({ connectionId, grants }) {
+      await currentEra();
+      return untilWritten(async () => {
+        const stored = await loadConnection(connectionId);
+        const current = stored?.value.connection;
+        if (
+          !current ||
+          current.status !== "approved" ||
+          !includesMcpGrants(grants, current.grants)
+        )
+          throw new McpOAuthConflictError("The connection changed");
+        const connection = await approveMcpConnection(
+          { connectionId, grants },
+          { store: draftOf(current), now: clock },
+        );
+        await table.write([
+          putConnection({ ...stored.value, connection }, stored),
+        ]);
+        return connection;
+      });
+    },
+
+    async requestAccess(input) {
+      await currentEra();
+      return untilWritten(async () => {
+        const stored = await loadConnection(input.connectionId);
+        if (stored?.value.connection.status !== "approved")
+          throw new McpOAuthConflictError("The connection changed");
+        const current = stored.value.connection;
+        const outcome = await requestMcpScopeAccess(input, {
+          store: draftOf(current),
+          now: clock,
+        });
+        const { connection } = outcome;
+        if (connection.revision !== (current.revision ?? 0))
+          await table.write([
+            putConnection({ ...stored.value, connection }, stored),
+          ]);
+        return outcome;
+      });
+    },
+
+    async resolve(accessToken) {
+      const era = await currentEra();
+      const token = credentials.readToken("access", accessToken, era);
+      if (!token) return null;
+      const stored = await loadConnection(token.connectionId);
+      if (!stored?.value.tokens) return null;
+      const { connection, binding, tokens } = stored.value;
+      if (connection.status !== "approved" || !binding) return null;
+      const at = nowMs();
+      const works =
+        token.generation === tokens.generation
+          ? tokens.accessExpiresAt > at
+          : token.generation === tokens.generation - 1 &&
+            isInGrace(tokens, graceMs, at) &&
+            !tokens.refreshCancelled &&
+            tokens.previousAccessExpiresAt > at;
+      return works ? { connection, binding } : null;
+    },
+
+    async getAuthorization(id) {
+      const era = await currentEra();
+      const signIn = await loadSignIn(id);
+      return signIn?.value.era === era &&
+        isFuture(signIn.value.authorization.expiresAt, nowMs())
+        ? signIn.value.authorization
+        : null;
+    },
+
+    async getConnection(id) {
+      await currentEra();
+      const stored = await loadConnection(id);
+      return (
+        stored && {
+          connection: stored.value.connection,
+          binding: stored.value.binding,
+        }
+      );
+    },
+
+    async ownerConnections(owner) {
+      await currentEra();
+      const links = await table.query(ownerPk(owner), "C#");
+      const loaded = await Promise.all(
+        links.map((link) => loadConnection(link.sk.slice("C#".length))),
+      );
+      return loaded
+        .flatMap((stored) =>
+          stored?.value.binding?.owner.toLowerCase() === owner.toLowerCase()
+            ? [stored.value.connection]
+            : [],
+        )
+        .sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1));
+    },
+
+    clients: {
+      async create(record) {
+        await currentEra();
+        await table.write([
+          put(
+            clientKey(record.clientId),
+            record,
+            null,
+            nowMs() + KEEP_CLIENT_MS,
+          ),
+        ]);
+      },
+      /** A label to show, or null. Nothing is decided by it. */
+      async getById(clientId) {
+        await currentEra();
+        if (!CLIENT_ID.test(clientId)) return null;
+        const client = await load<McpOAuthClientRecord>(clientKey(clientId));
+        return client?.value ?? null;
+      },
+    },
+  };
+}
+
+/** One front door on its own: the same logic over a table that a restart empties. */
+export async function openMemorySignIn(
+  options: Omit<HostedSignInOptions, "table" | "tableName">,
+): Promise<HostedSignIn> {
+  const table = createMemoryStateTable({ now: options.now });
+  const tableName = "memory";
+  const codec = createRecordCodec({
+    key: options.keys.state,
+    table: tableName,
+  });
+  await raiseSignInEra({ table, codec }, options.minimumEra);
+  return createHostedSignIn({ ...options, table, tableName });
+}
+
+/** Runs `attempt` again whenever another writer changed its records first. */
+async function untilWritten<T>(
+  attempt: () => Promise<T>,
+  maxAttempts = MAX_ATTEMPTS,
+): Promise<T> {
+  for (let failed = 1; ; failed++) {
+    try {
+      return await attempt();
+    } catch (err) {
+      if (!(err instanceof ConditionFailed)) throw err;
+    }
+    if (failed >= maxAttempts)
+      throw new SignInUnavailableError("The record is too busy");
+    await sleep(Math.random() * Math.min(100, 2 ** failed));
+  }
+}
+
+type Change = (record: McpConnectionRecord) => McpConnectionRecord;
+
+/** Applies a change the way a connection store does, without storing it. */
+async function edit(
+  connection: McpConnectionRecord,
+  change: Change,
+): Promise<McpConnectionRecord> {
+  const next = change(structuredClone(connection));
+  const revision = nextMcpConnectionRevision(connection, next);
+  return { ...next, revision };
+}
+
+/** Lets core's own functions work out the next version of one record. */
+function draftOf(
+  connection: McpConnectionRecord,
+): Pick<McpConnectionStore, "mutate"> {
+  return { mutate: (_id, change) => edit(connection, change) };
+}
+
+/** Off at 0 even when another front door's clock runs ahead of this one's. */
+function isInGrace(tokens: TokenState, graceMs: number, at: number): boolean {
+  return graceMs > 0 && at < tokens.rotatedAt + graceMs;
+}
+
+/** False for a date that cannot be read. */
+function isFuture(iso: string, at: number): boolean {
+  return Date.parse(iso) > at;
+}
+
+function invalidGrant(message: string): McpOAuthAuthorizationError {
+  return new McpOAuthAuthorizationError("invalid_grant", message);
+}
