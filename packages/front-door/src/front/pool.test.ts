@@ -864,3 +864,37 @@ it("retires listed dead slots without assigning them or holding their person", a
   (await pool.acquire(person("a"), never)).release();
   expect(events()).not.toContain("person-held");
 });
+
+it("ignores a delayed ready reply after a list already showed its slot dead", async () => {
+  const launcher = createFakeHost({ capacity: 1 });
+  const reply = deferred<void>();
+  let dead: string | undefined;
+  const { clock, pool } = await setUp({
+    spare: 0,
+    host: {
+      ...launcher,
+      async start() {
+        const slot = await launcher.start();
+        if (!dead) {
+          dead = slot.slotId;
+          await reply.promise;
+        }
+        return slot;
+      },
+      async list() {
+        const result = await launcher.list();
+        for (const slot of result.slots)
+          if (slot.slotId === dead) slot.state = "dead";
+        return result;
+      },
+    },
+  });
+  await clock.advance(29000);
+  const next = pool.acquire(person("next"), never);
+  await clock.advance(1100);
+  reply.resolve();
+  await clock.advance(2000);
+  const lease = await next;
+  expect(lease.slotId).not.toBe(dead);
+  lease.release();
+});

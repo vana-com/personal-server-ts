@@ -232,10 +232,9 @@ export function createPool<P extends Person, Secret, L extends Link>(
         signal: closing.signal,
         late: (slot) => stopOrphan(slot.slotId),
       });
-      if (deadEarly.delete(slot.slotId)) holdStarts();
-      else if (draining || slot.state !== "ready") {
+      if (deadEarly.delete(slot.slotId) || draining || slot.state !== "ready") {
         if (!draining) holdStarts();
-        void stop(slot.slotId);
+        if (!held.has(slot.slotId)) void stop(slot.slotId);
       } else {
         held.set(slot.slotId, null);
         report("sandbox-started", {
@@ -252,7 +251,7 @@ export function createPool<P extends Person, Secret, L extends Link>(
       holdStarts();
     }
     starting--;
-    if (!draining && !starting && uncertain) void reconcile();
+    if (!draining && !starting && uncertain) await reconcile();
     balance();
   }
 
@@ -476,7 +475,7 @@ export function createPool<P extends Person, Secret, L extends Link>(
     cancelCompare?.();
     const signal = draining ? stopped.signal : closing.signal;
     const before = starting ? -1 : launchNumber;
-    const known = [...held.keys()];
+    const known = new Set(held.keys());
     try {
       const { capacity: places, slots } = await bounded(clock, host.list(), {
         signal,
@@ -486,13 +485,16 @@ export function createPool<P extends Person, Secret, L extends Link>(
       const listed = new Map(slots.map((s) => [s.slotId, s.state]));
       // Quarantine every non-ready slot before rebalancing. A listed slot
       // still occupies its place and is not a failure of its person.
-      for (const id of known)
+      for (const [id, state] of listed) {
+        // A launch may reply after its death. Slot IDs are never reused.
+        if (state === "dead" && !held.has(id) && starting) died(id);
         if (
           held.get(id) === null &&
-          listed.has(id) &&
-          listed.get(id) !== "ready"
+          state !== "ready" &&
+          (state === "dead" || known.has(id))
         )
           died(id, true);
+      }
       // A list overlapping a start cannot distinguish it from an orphan.
       if (before === launchNumber) {
         const unknown = [...listed.keys()].filter(
