@@ -13,7 +13,7 @@ function requireProof(ok: unknown): asserts ok {
   if (!ok) throw new Error("invalid Nitro proof");
 }
 
-// The definite-length CBOR subset in NSM documents. Reject duplicate map
+// The CBOR subset in NSM documents. Reject duplicate map
 // keys, unsupported types, truncated values, deep nesting and trailing bytes.
 function decode(data: Buffer): unknown {
   let pos = 0;
@@ -28,9 +28,11 @@ function decode(data: Buffer): unknown {
     if (byte === 0xf6) return null;
     const type = byte >> 5,
       arg = byte & 31;
-    requireProof(arg <= 27);
-    const n =
-      arg < 24
+    const indefinite = byte === 0xbf;
+    requireProof(indefinite || arg <= 27);
+    const n = indefinite
+      ? 64
+      : arg < 24
         ? arg
         : arg === 27
           ? Number(take(8).readBigUInt64BE())
@@ -44,13 +46,15 @@ function decode(data: Buffer): unknown {
     if (type === 4) return Array.from({ length: n }, () => item(depth + 1));
     requireProof(type === 5);
     const map = new Map<unknown, unknown>();
-    for (let i = 0; i < n; i++) {
+    while (indefinite ? data[pos] !== 0xff : map.size < n) {
+      requireProof(map.size < 64);
       const key = item(depth + 1);
       requireProof(
         (typeof key === "string" || typeof key === "number") && !map.has(key),
       );
       map.set(key, item(depth + 1));
     }
+    if (indefinite) pos++;
     return map;
   }
   const value = item(0);

@@ -47,3 +47,21 @@ it("requires exactly the requested rounds and the front lifecycle in order", asy
   expect(completed(0, 0, all)).toBe(false);
   expect(completed(50, 50, [drain, ready, drained, closed])).toBe(false);
 });
+
+it("reports the failing check without raw input", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const result = spawnSync(
+    process.execPath,
+    [
+      "--import",
+      "tsx",
+      "packages/front-door/src/host/rounds-cli.ts",
+      "unused",
+      "invalidSecret",
+    ],
+    { encoding: "utf8", timeout: 5000 },
+  );
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("arguments: invalid arguments");
+  expect(result.stderr).not.toContain("invalidSecret");
+});

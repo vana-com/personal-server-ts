@@ -73,13 +73,17 @@ export function completed(
   );
 }
 
-export async function main([configPath, rounds = "50", pcr0]: string[]) {
+export async function main(
+  [configPath, rounds = "50", pcr0]: string[],
+  checking: (name: string) => void,
+) {
   if (!configPath) throw new Error("usage: rounds.mjs CONFIG [ROUNDS] [PCR0]");
   if (
     !/^[1-9][0-9]{0,4}$/.test(rounds) ||
     (pcr0 !== undefined && !/^[0-9a-f]{96}$/.test(pcr0))
   )
     throw new Error("invalid arguments");
+  checking("configuration");
   const config = await readConfig(configPath);
   const memory = createSandboxMemory(linux);
   const problems: string[] = [];
@@ -100,6 +104,7 @@ export async function main([configPath, rounds = "50", pcr0]: string[]) {
     files: existsSync(config.runDir),
   });
 
+  checking("initial inspection");
   await memory.reclaim();
   const before = { ...(await look()), poolFreeMib: await memory.freeMib() };
 
@@ -128,6 +133,7 @@ export async function main([configPath, rounds = "50", pcr0]: string[]) {
   const poolAfterRound: number[] = [];
   let measured: string | undefined;
   try {
+    checking("front startup");
     await launcher.open(async () => {
       await control.listen(CONTROL_PORT, gatewayAddress(FRONT_PLACE));
     });
@@ -142,6 +148,7 @@ export async function main([configPath, rounds = "50", pcr0]: string[]) {
 
     for (let round = 1; round <= Number(rounds); round++) {
       const at = `round ${round}: `;
+      checking(at + "launch");
       const started = await Promise.allSettled([
         launcher.start(),
         launcher.start(),
@@ -155,8 +162,10 @@ export async function main([configPath, rounds = "50", pcr0]: string[]) {
         `${at}the front door did not reach both`,
         () => reported("requests") === 2 * round,
       );
+      checking(at + "PCR0 proof");
       if (pcr0) measured ??= await readPcr0(slots[0]!);
 
+      checking(at + "stop and crash");
       await Promise.all([
         launcher.stop(slots[0]!.slotId),
         crash(slots[1]!, config.runDir),
@@ -170,6 +179,7 @@ export async function main([configPath, rounds = "50", pcr0]: string[]) {
         `${at}the front door's connections were not reset`,
         () => reported("sandbox_deaths") === 2 * round,
       );
+      checking(at + "inspection");
       const now = await look();
       check(now.processes === 1, `${at}${now.processes} processes`);
       check(now.rules.join() === idle.join(), `${at}the rules changed`);
@@ -189,6 +199,7 @@ export async function main([configPath, rounds = "50", pcr0]: string[]) {
     if (pcr0)
       check(measured === pcr0, "the machine's PCR0 is not the build's PCR0");
 
+    checking("drain");
     const drainedAt = Date.now();
     await launcher.drain(DRAIN_MS);
     check(
@@ -201,6 +212,7 @@ export async function main([configPath, rounds = "50", pcr0]: string[]) {
   }
 
   await memory.reclaim();
+  checking("final inspection");
   const after = { ...(await look()), poolFreeMib: await memory.freeMib() };
   for (const key of [
     "processes",
