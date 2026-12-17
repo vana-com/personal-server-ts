@@ -25,8 +25,6 @@ export interface HostedReadsDeps {
   refreshAccountMode: () => Promise<void>;
   /** When a data read that began at `startedAt` must end. Absent: no limit. */
   deadlineOf?: (startedAt: number) => number | undefined;
-  /** Say why a load failed for good, as MCP does, and not to try again. */
-  explainsLoadFailures?: boolean;
   /** Load scopes as they are now. Establishes the mode as well. */
   loadScopes: (
     scopes: string[],
@@ -135,9 +133,9 @@ export function hostedReads(deps: HostedReadsDeps): MiddlewareHandler {
       throw new ProtocolError(
         503,
         "DATA_LOAD_UNAVAILABLE",
-        deps.explainsLoadFailures && !failed.retryable
-          ? scopeLoadMessage(failed)
-          : "This server could not load the latest data. Try again.",
+        failed.retryable
+          ? "This server could not load the latest data. Try again."
+          : scopeLoadMessage(failed),
         {
           scope: failed.scope,
           reason: failed.reason,

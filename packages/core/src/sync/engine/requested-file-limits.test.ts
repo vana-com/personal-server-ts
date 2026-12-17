@@ -52,14 +52,27 @@ afterEach(async () => {
   for (const manager of managers.splice(0)) await manager.stop();
 });
 
-function build(requestedFileLimits: FileLimits | undefined) {
+type Row = { id: number; scope: string; version: number } & Record<
+  "dataPointId" | "collectedAt" | "path",
+  string
+> & { sizeBytes: number };
+
+/** `kept` is what an earlier server left: the remote files and local rows. */
+function build(
+  requestedFileLimits: FileLimits | undefined,
+  kept?: { remote: Map<string, RemoteFile>; stored: Row[] },
+  requestedScopesLimitMs?: number,
+) {
   /** What the Gateway and storage hold, by scope. */
-  const remote = new Map<string, RemoteFile>();
+  const remote = kept?.remote ?? new Map<string, RemoteFile>();
   const account = { mode: "unswitched" as "unswitched" | "switched" };
   const traffic = {
     gets: [] as string[],
     arrived: 0,
     declared: undefined as ((length: number) => number | undefined) | undefined,
+    /** Waited for before each part of a file arrives. */
+    arriving: undefined as
+      ((scope: string, sent: number) => Promise<void>) | undefined,
     /** Waited for before a file is stored. */
     commit: undefined as (() => Promise<void>) | undefined,
     /** Called before and after a file leaves the index. */
@@ -68,12 +81,8 @@ function build(requestedFileLimits: FileLimits | undefined) {
     /** Called as a load looks for its local file. */
     lookup: undefined as ((id: string) => void) | undefined,
   };
-  type Row = { id: number; scope: string; version: number } & Record<
-    "dataPointId" | "collectedAt" | "path",
-    string
-  >;
-  const stored: Row[] = [];
-  let rows = 0;
+  const stored: Row[] = [...(kept?.stored ?? [])];
+  let rows = stored.length;
   async function respond(url: string): Promise<Response> {
     const [scope, version] = url.split("/") as [string, string];
     traffic.gets.push(url);
@@ -84,7 +93,8 @@ function build(requestedFileLimits: FileLimits | undefined) {
     let sent = 0;
     const body = new ReadableStream<Uint8Array>(
       {
-        pull(controller) {
+        async pull(controller) {
+          await traffic.arriving?.(scope, sent);
           if (sent >= bytes.length) return controller.close();
           const chunk = bytes.slice(sent, sent + CHUNK);
           sent += chunk.length;
@@ -99,6 +109,16 @@ function build(requestedFileLimits: FileLimits | undefined) {
         declared === undefined ? {} : { "content-length": String(declared) },
     });
   }
+  const pointOf = (scope: string) => ({
+    id: `id:${scope}`,
+    ownerAddress: OWNER,
+    scope,
+    dataHash: `0x${"11".repeat(32)}`,
+    metadataHash: `0x${"22".repeat(32)}`,
+    expectedVersion: String(remote.get(scope)!.version),
+    addedAt: "2026-01-21T10:00:00.000Z",
+    deletedAt: remote.get(scope)!.deleted ? "2026-01-22T10:00:00.000Z" : null,
+  });
   const deps = {
     storage: {
       findByDataPointId: (id: string) => {
@@ -111,17 +131,31 @@ function build(requestedFileLimits: FileLimits | undefined) {
             row.scope === scope && (at === undefined || row.collectedAt === at),
         ),
       findUnsynced: () => [],
-      listVersions: () => [],
+      listScopes: () => ({
+        scopes: [...new Set(stored.map(({ scope }) => scope))].map((scope) => ({
+          scope,
+        })),
+      }),
+      listVersions: (scope: string) =>
+        stored.filter((row) => row.scope === scope),
       commitVersion: async ({ envelope, metadata }: Record<string, any>) => {
         await traffic.commit?.();
         const { scope, collectedAt } = envelope;
         const path = `${scope}/${collectedAt}`;
-        stored.push({ id: ++rows, scope, collectedAt, path, ...metadata });
+        const sizeBytes = JSON.stringify(envelope).length;
+        stored.push({
+          ...{ id: ++rows, scope, collectedAt, path, sizeBytes },
+          ...metadata,
+        });
         return { kind: "stored", writeResult: { relativePath: path } };
       },
-      deleteVersion: async (scope: string, _at: string, row: Row) => {
+      deleteVersion: async (scope: string, at: string, row?: Row) => {
         await traffic.removal?.("before", scope);
-        const index = stored.findIndex(({ id }) => id === row.id);
+        const index = stored.findIndex((one) =>
+          row
+            ? one.id === row.id
+            : one.scope === scope && one.collectedAt === at,
+        );
         if (index >= 0) stored.splice(index, 1);
         await traffic.removal?.("after", scope);
         return index >= 0;
@@ -136,21 +170,12 @@ function build(requestedFileLimits: FileLimits | undefined) {
     },
     gateway: {},
     dataPointFeed: {
-      getDataPoint: async ({ scope }: { scope: string }) => {
-        const file = remote.get(scope);
-        return file
-          ? {
-              id: `id:${scope}`,
-              ownerAddress: OWNER,
-              scope,
-              dataHash: `0x${"11".repeat(32)}`,
-              metadataHash: `0x${"22".repeat(32)}`,
-              expectedVersion: String(file.version),
-              addedAt: "2026-01-21T10:00:00.000Z",
-              deletedAt: file.deleted ? "2026-01-22T10:00:00.000Z" : null,
-            }
-          : null;
-      },
+      getDataPoint: async ({ scope }: { scope: string }) =>
+        remote.has(scope) ? pointOf(scope) : null,
+      listDataPointsByOwner: async () => ({
+        dataPoints: [...remote.keys()].map(pointOf),
+        cursor: null,
+      }),
     },
     cursor: { read: async () => null, write: async () => {} },
     keyring,
@@ -165,19 +190,25 @@ function build(requestedFileLimits: FileLimits | undefined) {
       requestedScopesOnly: true,
       accountStorageMode: { owner: OWNER, read: () => account.mode },
       requestedFileLimits,
+      ...(requestedScopesLimitMs && { requestedScopesLimitMs }),
     },
   );
   managers.push(manager);
   /** What each scope came to, by its name. */
-  const load = async (...scopes: string[]) =>
+  const load = (...scopes: string[]) => loadUntil(undefined, ...scopes);
+  const loadUntil = async (
+    signal: AbortSignal | undefined,
+    ...scopes: string[]
+  ) =>
     Object.fromEntries(
-      (await manager.hydrateScopes(scopes)).map((one) => [
+      (await manager.hydrateScopes(scopes, { signal })).map((one) => [
         one.scope,
         one.state === "failed" ? `${one.reason} ${one.retryable}` : one.state,
       ]),
     );
   const held = () => stored.map(({ scope, version }) => `${scope}@${version}`);
-  return { remote, account, traffic, stored, load, held };
+  const { storage } = deps;
+  return { remote, account, traffic, storage, stored, load, loadUntil, held };
 }
 
 const LIMITS = { maxFileBytes: 10_000, maxTotalBytes: 20_000 };
@@ -347,7 +378,7 @@ it("removes another file when one cannot be removed, and still counts that one",
   }
 });
 
-it.each(["its deletion", "a switch"])(
+it.each(["its deletion", "its deletion in a listing", "a switch"])(
   "forgets a refusal with %s",
   async (what) => {
     const { remote, account, traffic, load } = build(LIMITS);
@@ -356,7 +387,7 @@ it.each(["its deletion", "a switch"])(
     expect(await load("a.big")).toEqual({ "a.big": "too_large false" });
     if (what === "a switch") account.mode = "switched";
     else remote.set("a.big", { ...big, deleted: true });
-    await load("a.big");
+    await load(what === "its deletion in a listing" ? "a.*" : "a.big");
     account.mode = "unswitched";
     remote.set("a.big", big);
     expect(await load("a.big")).toEqual({ "a.big": "too_large false" });
@@ -365,10 +396,154 @@ it.each(["its deletion", "a switch"])(
 );
 
 it("keeps the refusal of the newest version of a file only", () => {
-  const files = createFileRoom(LIMITS).forCall();
+  const { storage } = build(LIMITS);
+  const files = createFileRoom(LIMITS, storage).forCall(
+    new AbortController().signal,
+  );
   const version = (expectedVersion: string) => ({ id: "a", expectedVersion });
   files.refuse(version("1"), "too_large");
   files.refuse(version("2"), "invalid_data");
   expect(files.refusalOf(version("1"))).toBeUndefined();
   expect(files.refusalOf(version("2"))).toBe("invalid_data");
+});
+
+it("removes the file used longest ago, and reads the others without a download", async () => {
+  const { remote, traffic, load, held } = build(LIMITS);
+  for (const scope of ["a.file", "b.file", "c.file"])
+    remote.set(scope, { version: 1, pad: 8_000 });
+  await load("a.file");
+  await load("b.file");
+  expect(await load("a.file")).toEqual({ "a.file": "loaded" });
+  expect(traffic.gets).toHaveLength(2);
+  await load("c.file");
+  expect(held()).toEqual(["a.file@1", "c.file@1"]);
+});
+
+it.each([
+  ["is too large", 40_000, "too_large false", []],
+  ["fits", 8_000, "loaded", ["a.file@1"]],
+])(
+  "loads a file again that an earlier server left, when it %s",
+  async (_what, pad, outcome, left) => {
+    const before = build(undefined);
+    before.remote.set("a.file", { version: 1, pad });
+    await before.load("a.file");
+    const { traffic, load, held } = build(LIMITS, before);
+    expect(await load("a.file")).toEqual({ "a.file": outcome });
+    expect(await load("a.file")).toEqual({ "a.file": outcome });
+    expect(traffic.gets[0]).toBe("a.file/1");
+    expect(new Set(traffic.gets).size).toBe(1);
+    expect(held()).toEqual(left);
+  },
+);
+
+it("counts the files an earlier server left, and serves none it cannot remove", async () => {
+  const before = build(undefined);
+  for (const scope of ["a.file", "b.file", "c.file"])
+    before.remote.set(scope, { version: 1, pad: 40_000 });
+  await before.load("a.file", "b.file", "c.file");
+  before.remote.set("d.file", { version: 1, pad: 8_000 });
+  const { traffic, load, held } = build(LIMITS, before);
+  traffic.removal = async (_when, scope) => {
+    if (scope === "a.file") throw new Error("the disk failed");
+  };
+  expect(await load("a.file")).toEqual({
+    "a.file": "storage_unavailable true",
+  });
+  expect(held()).toHaveLength(3);
+  traffic.removal = undefined;
+  expect(await load("d.file")).toEqual({ "d.file": "loaded" });
+  expect(held()).toEqual(["d.file@1"]);
+});
+
+it.each(["its caller leaves", "its time is over"])(
+  "removes no more files for a load once %s",
+  async (what) => {
+    const before = build(LIMITS, undefined, 300);
+    const { remote, traffic, loadUntil, load, held } = before;
+    for (const scope of ["a.file", "b.file", "c.file"])
+      remote.set(scope, { version: 1, pad: 6_000 });
+    await load("a.file", "b.file", "c.file");
+    remote.set("d.file", { version: 1, pad: 9_000 });
+    const reached = Promise.withResolvers<void>();
+    const resumed = Promise.withResolvers<void>();
+    traffic.removal = (when) => {
+      if (when === "before") reached.resolve();
+      return resumed.promise;
+    };
+    const caller = new AbortController();
+    const loading = loadUntil(caller.signal, "d.file");
+    await reached.promise;
+    if (what === "its caller leaves") caller.abort();
+    expect(await loading).toEqual({ "d.file": "storage_unavailable true" });
+    const gets = traffic.gets.length;
+    resumed.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(held()).toHaveLength(2);
+    expect(traffic.gets).toHaveLength(gets);
+  },
+);
+
+it.each(["its deletion", "its removal by other means"])(
+  "has the room of a file back after %s",
+  async (what) => {
+    const { remote, stored, load, held } = build(LIMITS);
+    for (const scope of ["a.file", "b.file", "c.file"])
+      remote.set(scope, { version: 1, pad: 8_000 });
+    await load("a.file");
+    await load("b.file");
+    if (what === "its deletion") {
+      remote.set("b.file", { version: 2, pad: 0, deleted: true });
+      expect(await load("b.file")).toEqual({ "b.file": "deleted" });
+    } else stored.pop();
+    expect(held()).toEqual(["a.file@1"]);
+    expect(await load("c.file")).toEqual({ "c.file": "loaded" });
+    expect(held()).toEqual(["a.file@1", "c.file@1"]);
+  },
+);
+
+it.each(["fails", "is aborted", "times out", "cannot be stored"])(
+  "has the room of a file back when its download %s",
+  async (what) => {
+    const { remote, traffic, load, loadUntil, held } = build(
+      LIMITS,
+      undefined,
+      300,
+    );
+    for (const scope of ["a.file", "b.file", "c.file"])
+      remote.set(scope, { version: 1, pad: 8_000 });
+    const caller = new AbortController();
+    if (what === "cannot be stored")
+      traffic.commit = () => Promise.reject(new Error("the disk is full"));
+    else
+      traffic.arriving = async (_scope, sent) => {
+        if (sent < 6_000) return;
+        if (what === "fails") throw new Error("the connection closed");
+        if (what === "is aborted") caller.abort();
+        await new Promise(() => {});
+      };
+    expect(await loadUntil(caller.signal, "a.file")).toEqual({
+      "a.file": "storage_unavailable true",
+    });
+    traffic.commit = traffic.arriving = undefined;
+    expect(await load("b.file", "c.file")).toEqual({
+      "b.file": "loaded",
+      "c.file": "loaded",
+    });
+    expect(held().sort()).toEqual(["b.file@1", "c.file@1"]);
+  },
+);
+
+it("still counts the files of an account that switched and came back", async () => {
+  const { remote, account, traffic, load, held } = build(LIMITS);
+  for (const scope of ["a.file", "b.file", "c.file"])
+    remote.set(scope, { version: 1, pad: 8_000 });
+  await load("a.file", "b.file");
+  account.mode = "switched";
+  await load("a.file");
+  account.mode = "unswitched";
+  expect(await load("a.file")).toEqual({ "a.file": "loaded" });
+  expect(traffic.gets).toHaveLength(2);
+  await load("c.file");
+  expect(held()).toEqual(["a.file@1", "c.file@1"]);
 });

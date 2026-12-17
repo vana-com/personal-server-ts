@@ -2942,6 +2942,26 @@ describe("the size limits and old files", () => {
     const hosted = await boot([BIG], { hostedStreamReads: undefined });
     expect(await wholeScope(hosted, BIG)).toContain("garden");
   });
+
+  it("holds the files of an earlier server to the limits as well", async () => {
+    const a = await bigAndSmall();
+    const before = await boot([BIG, SMALL], { hostedStreamReads: undefined });
+    for (const scope of [BIG, SMALL])
+      expect(await wholeScope(before, scope)).toContain("garden");
+    contexts.splice(contexts.indexOf(before.context), 1);
+    await before.context.cleanup();
+    a.remote.gets.length = 0;
+    const hosted = await boot([BIG, SMALL], {
+      ...LIMIT,
+      rootPath: before.root,
+    });
+    expect(await hosted.tool("read_scope", { scope: BIG })).toMatchObject({
+      isError: true,
+      body: { message: TOO_LARGE },
+    });
+    expect(await wholeScope(hosted, SMALL)).toContain("garden");
+    expect(a.remote.gets).toEqual([`${BIG}/1`, `${SMALL}/1`]);
+  });
 });
 
 /** The same for streams; `read_scope` and a search are tested above. */

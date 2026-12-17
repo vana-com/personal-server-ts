@@ -651,7 +651,8 @@ export function createSyncManager(
   const newestSeen = new Map<string, number>();
   const scopeTurns = new Map<string, Promise<unknown>>();
   const fileRoom =
-    options?.requestedFileLimits && createFileRoom(options.requestedFileLimits);
+    options?.requestedFileLimits &&
+    createFileRoom(options.requestedFileLimits, downloadDeps.storage);
   let stopLoads = new AbortController();
   async function inScopeTurn<T>(
     scope: string,
@@ -707,7 +708,7 @@ export function createSyncManager(
           newestSeen,
           inTurn: inScopeTurn,
           signal,
-          files: fileRoom?.forCall(),
+          files: fileRoom?.forCall(signal),
         },
       }),
       onLoad(load) {

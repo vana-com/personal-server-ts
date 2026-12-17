@@ -55,7 +55,6 @@ import {
 import { readStoredLineage } from "../../lineage/lineage.js";
 import { isPermanentRejection, type PdppImporter } from "../pdpp-import.js";
 import { recordStoredVersion } from "../../additions/ledger-store.js";
-import type { IndexEntry } from "../../storage/index/types.js";
 import {
   decryptUncompressed,
   FileRefusedError,
@@ -241,7 +240,7 @@ export async function downloadScopes(
   }
   const { current, limit = Infinity } = options;
   const found = new Map(
-    (await lookUpScopes(deps, scopes, current?.signal)).map((lookup) => [
+    (await lookUpScopes(deps, scopes, current)).map((lookup) => [
       "load" in lookup ? lookup.load.scope : lookup.scope,
       lookup,
     ]),
@@ -293,7 +292,7 @@ async function loadCurrentVersion(
       let { dataPoint } = lookup;
       if (dataPoint && isOlder(dataPoint)) {
         // Another load may have seen a newer version since this one looked.
-        const [again] = await lookUpScopes(deps, [scope], signal);
+        const [again] = await lookUpScopes(deps, [scope], current);
         if (!again || "load" in again)
           return again?.load ?? failedLoad(scope, "gateway_unavailable");
         dataPoint = again.dataPoint;
@@ -305,20 +304,29 @@ async function loadCurrentVersion(
           return failedLoad(scope, "gateway_unavailable");
         }
       }
-      const inRoom = dataPoint && (await current.files?.begin(dataPoint));
+      let inRoom: FileInRoom | undefined;
+      try {
+        if (dataPoint) inRoom = await current.files?.begin(dataPoint);
+      } catch (err) {
+        deps.logger.warn(
+          { scope, error: (err as Error).message },
+          "Could not remove a local file that passed no size limit",
+        );
+        return failedLoad(scope, "storage_unavailable");
+      }
       try {
         const load = await loadDataPoint(
           deps,
           scope,
           dataPoint,
           options,
-          inRoom ?? undefined,
+          inRoom,
         );
         const file = dataPoint && deps.storage.findByDataPointId(dataPoint.id);
         const isCurrent =
           file?.version === Number(dataPoint?.expectedVersion) &&
           file.dataPointId === dataPoint?.id;
-        if (isCurrent) inRoom?.keep(() => dropLocalFile(deps.storage, file));
+        if (isCurrent) inRoom?.keep(file);
         if (load.state !== "loaded") return load;
         // The room removes local files, and the next load has it again.
         if (inRoom && !isCurrent)
@@ -337,17 +345,6 @@ async function loadCurrentVersion(
   }
 }
 
-/** Remove one downloaded version, unless another took its place. */
-async function dropLocalFile(
-  storage: DataStoragePort,
-  file: IndexEntry,
-): Promise<void> {
-  const { scope, collectedAt } = file;
-  const now = storage.findEntry({ scope, at: collectedAt });
-  if (now?.id === file.id && now.version === file.version)
-    await storage.deleteVersion(scope, collectedAt, file);
-}
-
 type ScopeLookup =
   | { scope: string; dataPoint: DataPointFeedRecord | null }
   | { load: ScopeLoad };
@@ -355,11 +352,11 @@ type ScopeLookup =
 async function lookUpScopes(
   deps: DownloadWorkerDeps,
   scopes: string[],
-  deadline?: AbortSignal,
+  current?: CurrentVersionOptions,
 ): Promise<ScopeLookup[]> {
   const feed = deps.dataPointFeed ?? feedFromGatewayClient(deps.gateway);
   const limit = AbortSignal.timeout(LOOKUP_LIMIT_MS);
-  const signal = deadline ? AbortSignal.any([deadline, limit]) : limit;
+  const signal = current ? AbortSignal.any([current.signal, limit]) : limit;
   let onAbort = () => {};
   const expired = new Promise<never>((_, reject) => {
     onAbort = () => reject(new Error("The registry lookup timed out"));
@@ -381,14 +378,15 @@ async function lookUpScopes(
       signal.throwIfAborted();
       for (const dataPoint of page.dataPoints) {
         const { scope } = dataPoint;
+        const isDeleted = deletionTimestamp(dataPoint) !== null;
+        if (isDeleted) current?.files?.forget(dataPoint.id);
         if (
           patterns.some((pattern) => scopePatternCovers(pattern, scope)) &&
           !isSystemScope(scope) &&
           !isPhysicalScope(scope) &&
           !isReplicaScope(scope) &&
           // A deletion matters only for a copy this server may still hold.
-          (deletionTimestamp(dataPoint) === null ||
-            deps.storage.findEntry({ scope }))
+          (!isDeleted || deps.storage.findEntry({ scope }))
         )
           found.push({ scope, dataPoint });
       }
@@ -671,7 +669,7 @@ export async function downloadOne(
     encrypted = current
       ? await unlessAborted(
           inRoom
-            ? inRoom.download(storageAdapter, url, current.signal)
+            ? inRoom.download(storageAdapter, url)
             : storageAdapter.download(url, current.signal),
           current.signal,
         )

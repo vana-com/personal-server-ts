@@ -1,9 +1,12 @@
 /**
  * The room downloaded files have on a server that holds them in memory. Sizes
- * count the bytes storage holds, as the limits of the hosted stream reader do.
+ * count the bytes storage holds, as the limits of the hosted stream reader do,
+ * and for files of an earlier server the bytes of the local copy.
  */
 import { CompressedDataPacket, decrypt, readMessage } from "openpgp";
+import type { DataStoragePort } from "../../ports/index.js";
 import type { StorageAdapter } from "../../storage/adapters/interface.js";
+import type { IndexEntry } from "../../storage/index/types.js";
 import { downloadBudget } from "../../stream-sync/blobs.js";
 import { BlobOverLimitError } from "../../stream-sync/ports.js";
 
@@ -41,27 +44,28 @@ interface RoomFile {
   bytes: number;
   /** A load works on it, so it cannot make room. */
   isLoading: boolean;
+  /** The local copy, once there is one. */
+  local?: IndexEntry;
+  /** The local copy is from before this room, so it passed no limit. */
+  isLeftover?: boolean;
   /** Set while it is being removed. Never rejects. */
   removal?: Promise<void>;
-  /** Removes the local copy. Absent until there is one. */
-  remove?: () => Promise<unknown>;
 }
 
 /** One file, while one load works on it. */
 export interface FileInRoom {
-  download(
-    storage: StorageAdapter,
-    url: string,
-    signal: AbortSignal,
-  ): Promise<Uint8Array>;
+  download(storage: StorageAdapter, url: string): Promise<Uint8Array>;
   /** The local copy stays, until another file needs its room. */
-  keep(remove: () => Promise<unknown>): void;
+  keep(local: IndexEntry): void;
   end(): void;
 }
 
 /** The files of one call, which do not make room for one another. */
 export interface CallFiles {
-  /** Waits while another call removes the same file. */
+  /**
+   * Waits while another call removes the same file, and removes a copy that
+   * passed no limit. Rejects if that one cannot be removed.
+   */
   begin(file: FileVersion): Promise<FileInRoom>;
   /** Why this version can never be loaded, if that is known. */
   refusalOf(file: FileVersion): VersionRefusal | undefined;
@@ -72,12 +76,23 @@ export interface CallFiles {
 }
 
 export interface FileRoom {
-  forCall(): CallFiles;
+  /** Once `signal` aborts, the call removes and downloads nothing more. */
+  forCall(signal: AbortSignal): CallFiles;
   /** For an account that reads no files any more. */
   forgetRefusals(): void;
 }
 
-export function createFileRoom(limits: FileLimits): FileRoom {
+type LocalFiles = Pick<
+  DataStoragePort,
+  "listScopes" | "listVersions" | "findEntry" | "deleteVersion"
+>;
+
+const keyOf = (id: string, version: string | number) => `${id}@${version}`;
+
+export function createFileRoom(
+  limits: FileLimits,
+  storage: LocalFiles,
+): FileRoom {
   const { maxTotalBytes } = limits;
   const maxFileBytes = Math.min(limits.maxFileBytes, maxTotalBytes);
   /** By id and version, the one used longest ago first. */
@@ -87,6 +102,27 @@ export function createFileRoom(limits: FileLimits): FileRoom {
     string,
     { readonly version: string; readonly reason: VersionRefusal }
   >();
+  for (const { scope } of storage.listScopes({}).scopes)
+    for (const local of storage.listVersions(scope, {}))
+      if (local.dataPointId !== null)
+        files.set(keyOf(local.dataPointId, local.version), {
+          bytes: local.sizeBytes,
+          isLoading: false,
+          local,
+          isLeftover: true,
+        });
+
+  const isStored = ({ scope, collectedAt, id, version }: IndexEntry) => {
+    const now = storage.findEntry({ scope, at: collectedAt });
+    return now?.id === id && now.version === version;
+  };
+
+  /** Local copies also go without the room, as with a deletion. */
+  function dropGone(): void {
+    for (const [key, { local, isLoading, removal }] of files)
+      if (local && !isLoading && !removal && !isStored(local))
+        files.delete(key);
+  }
 
   const besides = (file: RoomFile): number => {
     let bytes = 0;
@@ -97,15 +133,17 @@ export function createFileRoom(limits: FileLimits): FileRoom {
 
   /** Remove the local copy. A file that stays keeps its place and its bytes. */
   function evict(key: string, file: RoomFile): Promise<void> {
+    const { local } = file;
     const removing = (async () => {
-      await file.remove?.();
+      if (local && isStored(local))
+        await storage.deleteVersion(local.scope, local.collectedAt, local);
       files.delete(key);
     })().finally(() => (file.removal = undefined));
     file.removal = removing.catch(() => {});
     return removing;
   }
 
-  function forCall(): CallFiles {
+  function forCall(signal: AbortSignal): CallFiles {
     const own = new Set<RoomFile>();
 
     /** Remove files of earlier calls until `need` bytes of `file` fit. */
@@ -113,7 +151,10 @@ export function createFileRoom(limits: FileLimits): FileRoom {
       if (need > maxFileBytes) throw new FileRefusedError("too_large");
       /** Those that could not be removed, and why. */
       const stuck = new Map<RoomFile, unknown>();
-      while (besides(file) + need > maxTotalBytes) {
+      for (;;) {
+        signal.throwIfAborted();
+        dropGone();
+        if (besides(file) + need <= maxTotalBytes) return;
         const oldest = [...files].find(
           ([, other]) =>
             !other.isLoading &&
@@ -123,7 +164,8 @@ export function createFileRoom(limits: FileLimits): FileRoom {
         );
         if (!oldest) {
           let together = need;
-          for (const other of own) if (other !== file) together += other.bytes;
+          for (const other of files.values())
+            if (other !== file && own.has(other)) together += other.bytes;
           if (together > maxTotalBytes)
             throw new FileRefusedError("over_budget");
           for (const error of stuck.values()) throw error;
@@ -146,44 +188,45 @@ export function createFileRoom(limits: FileLimits): FileRoom {
         void refusals.set(id, { version: expectedVersion, reason }),
       forget: (id) => void refusals.delete(id),
       async begin({ id, expectedVersion }) {
-        const key = `${id}@${expectedVersion}`;
-        for (let removal; (removal = files.get(key)?.removal);) await removal;
-        const file: RoomFile = files.get(key) ?? { bytes: 0, isLoading: true };
+        const key = keyOf(id, expectedVersion);
+        let held = files.get(key);
+        while (held?.removal || held?.isLeftover) {
+          await (held.removal ?? evict(key, held));
+          held = files.get(key);
+        }
+        const file: RoomFile = held ?? { bytes: 0, isLoading: true };
         file.isLoading = true;
         files.delete(key);
         files.set(key, file);
         own.add(file);
         return {
-          async download(storage, url, signal) {
-            if (!storage.downloadBounded)
+          async download(adapter, url) {
+            if (!adapter.downloadBounded)
               throw new Error("a size limit needs a bounded storage adapter");
-            for (;;)
+            const budget = {
+              limit: () =>
+                Math.min(maxFileBytes, maxTotalBytes - besides(file)),
+              took: (bytes: number) => void (file.bytes = bytes),
+            };
+            for (;;) {
+              signal.throwIfAborted();
               try {
-                return await storage.downloadBounded(
+                return await adapter.downloadBounded(
                   url,
-                  downloadBudget(
-                    {
-                      limit: () =>
-                        Math.min(maxFileBytes, maxTotalBytes - besides(file)),
-                      took: (bytes) => void (file.bytes = bytes),
-                    },
-                    signal,
-                  ),
+                  downloadBudget(budget, signal),
                 );
               } catch (error) {
                 file.bytes = 0;
                 if (!(error instanceof BlobOverLimitError)) throw error;
-                signal.throwIfAborted();
                 // With room made, it is downloaded again.
                 await makeRoom(file, error.bytes);
               }
+            }
           },
-          keep: (remove) => void (file.remove = remove),
+          keep: (local) => void (file.local = local),
           end() {
             file.isLoading = false;
-            if (file.remove) return;
-            files.delete(key);
-            own.delete(file);
+            if (!file.local) files.delete(key);
           },
         };
       },

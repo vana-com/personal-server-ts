@@ -920,7 +920,10 @@ describe("a load that fails", () => {
         expect(await viaGet.json()).toMatchObject({
           error: {
             errorCode: "DATA_LOAD_UNAVAILABLE",
-            message: "This server could not load the latest data. Try again.",
+            message:
+              message === UNREACHABLE
+                ? "This server could not load the latest data. Try again."
+                : message,
           },
         });
       }
