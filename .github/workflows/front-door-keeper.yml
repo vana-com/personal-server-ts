@@ -49,17 +49,19 @@ jobs:
         run: rustup toolchain install
       - name: Vectors match their own generator
         run: node vectors/generate.mjs --check
+      - name: Seed relay and policy
+        run: python3 -B -m unittest discover -s scripts
       - name: Format
         run: cargo fmt --check
       - name: Clippy, tests and test code
-        run: cargo clippy --locked --all-targets --features fake-nsm -- -D warnings
+        run: cargo clippy --locked --all-targets --features fake-nsm,seed-maker -- -D warnings
       - name: Build the tests
-        run: cargo test --locked --features fake-nsm --no-run
+        run: cargo test --locked --features fake-nsm,seed-maker --no-run
       - name: Attacks, seed, API, vectors, two keepers
         run: |
           export NODE="$(command -v node)"
-          cargo test --locked --features fake-nsm --no-fail-fast \
-            --lib --test attacks --test seed --test api --test vectors
+          cargo test --locked --features fake-nsm,seed-maker --no-fail-fast \
+            --lib --test maker --test attacks --test seed --test api --test vectors
           cargo test --locked --features fake-nsm --test two_keepers -- --nocapture
       - name: Fuzz every parser, 20 seconds each
         env:
@@ -84,6 +86,8 @@ jobs:
       - name: Build
         run: |
           cargo build --locked --release
+          test ! -e target/release/seed-maker
+          cargo build --locked --release --features seed-maker --bin seed-maker --bin seed-verify
           cargo build --locked --features fake-nsm
       - name: The test root cannot be built into a release
         run: |

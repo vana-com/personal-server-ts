@@ -1,0 +1,79 @@
+import hashlib
+import unittest
+
+from seed_policy import policy
+
+
+def role(name):
+    return "arn:aws:iam::" + "0" * 12 + ":role/" + name
+
+
+def pcr(text):
+    return hashlib.sha384(bytes(48) + text.encode()).hexdigest()
+
+
+HOST = role("host")
+ADMIN = role("admin")
+MAKER = role("maker")
+IMAGES = ["ab" * 48, "cd" * 48]
+CONFIG = dict(host=HOST, admin=ADMIN, pcr3=pcr(HOST), pcr17=pcr("front"),
+              network="14800")
+
+
+class Policy(unittest.TestCase):
+    def test_exact_permissions(self):
+        for mode in ("create", "read"):
+            extra = dict(maker=MAKER, makerImage="ef" * 48) if mode == "create" else dict(images=IMAGES)
+            result = policy(mode, **CONFIG, **extra)
+            statements = result["Statement"]
+            use = (MAKER, "kms:GenerateDataKey") if mode == "create" else (HOST, "kms:Decrypt")
+            expected = [(ADMIN, "kms:PutKeyPolicy"), use]
+            self.assertEqual([(s["Principal"], s["Action"]) for s in statements],
+                             [({"AWS": r}, a) for r, a in expected])
+            for s in statements:
+                self.assertEqual((s["Effect"], s["Resource"]), ("Allow", "*"))
+            for s in statements[1:]:
+                images = IMAGES if s["Action"] == "kms:Decrypt" else ["ef" * 48]
+                self.assertEqual(s["Condition"], {
+                    "StringEqualsIgnoreCase": {
+                        "kms:RecipientAttestation:PCR0": images,
+                        "kms:RecipientAttestation:PCR3": pcr(HOST),
+                        "kms:RecipientAttestation:PCR17": pcr("front"),
+                    },
+                    "StringEquals": {"kms:EncryptionContext:network": "14800",
+                                     "kms:EncryptionContext:purpose": "seed"},
+                    "ForAllValues:StringEquals": {"kms:EncryptionContextKeys": ["network", "purpose"]},
+                    "Null": {"kms:EncryptionContext:network": "false",
+                             "kms:EncryptionContext:purpose": "false"},
+                })
+
+    def test_roles_and_images(self):
+        for change in [dict(images=[]), dict(images=["0" * 96]), dict(admin=HOST),
+                       dict(maker=MAKER, makerImage="11" * 48), dict(pcr3=pcr(ADMIN)),
+                       dict(network="other"), dict(pcr17=pcr("user"))]:
+            with self.assertRaises(ValueError):
+                policy("read", **{**CONFIG, "images": IMAGES, **change})
+        for change in [dict(maker=HOST), dict(maker=ADMIN), dict(makerImage=None),
+                       dict(images=IMAGES), dict(makerImage="0" * 96)]:
+            with self.assertRaises(ValueError):
+                policy("create", **{**CONFIG, "maker": MAKER, "makerImage": IMAGES[0], **change})
+
+
+class Signer(unittest.TestCase):
+    def test_sign_only_the_expected_body(self):
+        import json
+        from seed_relay import validate
+        config = dict(keyId="key", encryptionContext={"network": "14800", "purpose": "seed"})
+        recipient = dict(AttestationDocument="ZG9j", KeyEncryptionAlgorithm="RSAES_OAEP_SHA_256")
+        request = dict(KeyId="key", NumberOfBytes=32, Recipient=recipient,
+                       EncryptionContext=config["encryptionContext"])
+
+        def body(**change):
+            return json.dumps({**request, **change}, separators=(",", ":"), sort_keys=True).encode()
+
+        validate(config, body())
+        for bad in (body(Recipient=None), body(KeyId="other"), body(NumberOfBytes=64),
+                    body(EncryptionContext={}), body(GrantTokens=[]),
+                    body(Recipient={**recipient, "extra": 1}), body() + b"\n"):
+            with self.assertRaises(ValueError):
+                validate(config, bad)

@@ -129,6 +129,18 @@ fn sign(key: &SigningKey, message: &[u8]) -> Result<[u8; 65], Refusal> {
     Ok(link)
 }
 
+#[cfg(feature = "seed-maker")]
+pub(crate) fn public_values(
+    key: &PKey<Private>,
+    cms: &[u8],
+    chain_id: u64,
+) -> Result<([u8; 32], Vec<u8>), Refusal> {
+    let sealed = Sealed::parse(cms).ok_or(Refusal::Failed)?;
+    let seed = Seed { value: sealed.open(key), chain_id: chain_id.to_string() };
+    let root = signing_key(&seed.derive(&[b"kms-root"]))?;
+    Ok((seed.commitment(), public_key(&root)))
+}
+
 /// Opens what KMS encrypted for `key`, and accepts only the seed that the image
 /// names. The commitment alone decides.
 ///
