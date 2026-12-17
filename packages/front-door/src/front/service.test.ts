@@ -921,3 +921,19 @@ it.each(["timer", "wall clock"])(
     expect((await client.refresh()).status).toBe(200);
   },
 );
+
+it("cancels shared envelope backoff at drain without another fetch", async () => {
+  gateway.instead = (_, path) =>
+    path.endsWith("/envelope") ? refused(503) : undefined;
+  const pending = ready();
+  await clock.advance(1);
+  const done = service.drain(0);
+  await clock.advance(1);
+  await done;
+  expect(clock.pending()).toBe(0);
+  await clock.advance(2000);
+  expect(await pending).toEqual({ ready: false });
+  expect(
+    gateway.calls.filter((path) => path.endsWith("/envelope")),
+  ).toHaveLength(1);
+});

@@ -69,11 +69,13 @@ interface Kept {
 export function createEnvelopes(options: {
   keys: KeyDeriver;
   gateway: Pick<Gateway, "get">;
+  /** Shared across requests, cancelled only at service shutdown. */
+  signal?: AbortSignal;
   gatewayUrl: string;
   clock: Clock;
   report: Report;
 }): Envelopes {
-  const { keys, gateway, clock, report } = options;
+  const { keys, gateway, clock, report, signal } = options;
   const origin = configuredOrigin(options.gatewayUrl);
   if (origin === null) throw new Error("gatewayUrl is not an https origin");
   const kept = new Map<string, Kept>();
@@ -103,7 +105,7 @@ export function createEnvelopes(options: {
       method: "GET",
       uri,
     });
-    return gateway.get(uri, { authorization: authorization! });
+    return gateway.get(uri, { authorization: authorization! }, signal);
   }
 
   async function load(entry: Kept, identity: Identity) {
@@ -141,7 +143,7 @@ export function createEnvelopes(options: {
         report("envelope-refused", { status });
         throw new GatewayUnavailable();
       }
-      await pause(clock, QUICK_PAUSE_MS * tries);
+      await pause(clock, QUICK_PAUSE_MS * tries, signal);
     }
   }
 

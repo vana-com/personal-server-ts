@@ -141,6 +141,7 @@ export async function createFrontDoor(
   const signIn = await openMemorySignIn({ keys: signInKeys, minimumEra });
   await signIn.assertServable();
   const envelopes = createEnvelopes({
+    signal,
     keys,
     clock,
     report,
