@@ -321,20 +321,20 @@ export async function createFrontDoor(
     const until = clock.now() + ms;
     ports.onDrain?.(ms);
     pool.stopStarting();
-    if (admitted && ms > 0) {
-      await bounded(
-        clock,
-        new Promise<void>((resolve) => {
-          handlersDone = resolve;
-        }),
-        { ms },
-      ).catch(() => undefined);
-      handlersDone = undefined;
-    }
-    const left = Math.max(0, until - clock.now());
-    if (!left) reads.abortAll();
-    await pool.drain(left);
-    reads.abortAll();
+    // Leave the final second for stopping sandboxes and acknowledging.
+    const budget = Math.max(0, ms - 1000);
+    const cutoff = () => {
+      reads.abortAll();
+      handlersDone?.();
+    };
+    const cancel = budget ? clock.after(budget, cutoff) : cutoff();
+    if (admitted && budget)
+      await new Promise<void>((resolve) => {
+        handlersDone = resolve;
+      });
+    handlersDone = undefined;
+    await pool.drain(Math.max(0, until - clock.now()));
+    cancel?.();
     closing.abort();
     // The launcher accepts this only during its own drain window. A lost
     // acknowledgement cannot keep the front door alive past the deadline.

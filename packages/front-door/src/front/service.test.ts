@@ -329,6 +329,28 @@ it("answers busy as a tool result after the 20 second queue", async () => {
   expect(calls).toHaveLength(1);
 });
 
+it.each([500, 3000])(
+  "reserves the last second of a %i ms drain for cleanup despite a stalled body",
+  async (ms) => {
+    const client = await signIn(local, gateway, owner);
+    answer = ({ response }) => {
+      response.writeHead(200);
+      response.write("{");
+    };
+    const result = await client.call();
+    host.drain(ms);
+    const budget = Math.max(0, ms - 1000);
+    await clock.advance(budget);
+    const stopped = calls[0]!.cancelled.aborted;
+    const acknowledged = host.drainAcknowledgements.slice();
+    await clock.advance(ms - budget);
+    await result.body!.cancel().catch(() => {});
+    expect(stopped).toBe(true);
+    expect(acknowledged).toEqual([0]);
+    expect(clock.pending()).toBe(0);
+  },
+);
+
 it("takes the launcher's drain deadline as time left and stops admitting requests", async () => {
   const client = await signIn(local, gateway, owner);
   const first = deferred<PersonCall>();
@@ -337,7 +359,7 @@ it("takes the launcher's drain deadline as time left and stops admitting request
   const call = await first.promise;
   await clock.advance(2000);
   host.drain(3000);
-  await clock.advance(2999);
+  await clock.advance(1999);
   expect((await request("/healthz")).status).toBe(503);
   expect((await client.call()).status).toBe(503);
   expect(call.cancelled.aborted).toBe(false);
