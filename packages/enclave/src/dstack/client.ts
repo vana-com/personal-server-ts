@@ -47,6 +47,8 @@ export interface DstackQuote {
 }
 
 export interface DstackClient {
+  /** Lifts the front door's epoch limit; see KeyDeriver. */
+  readonly maxEpoch?: number;
   info(): Promise<DstackInfo>;
   deriveKey(path: string, purpose: string): Promise<DerivedKey>;
   quote(reportData: Uint8Array): Promise<DstackQuote>;

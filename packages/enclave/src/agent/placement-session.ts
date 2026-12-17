@@ -6,15 +6,15 @@ import type { AgentJobsControl } from "./http.js";
 /**
  * The session of the sandbox holding `token`, and the rest of the body. Null
  * for an unknown or rotated token (403, not the 401 of job-result signing), and
- * for a body that names another owner or chain than the placement's own.
+ * for a body that names another owner or chain than the placement's own. The
+ * session throws `changed()` when the placement changed while signing.
  */
 export function placementSession(
   jobs: AgentJobsControl,
   token: string,
-  value: unknown,
+  value: object,
+  changed: () => Error,
 ): { session: ReadSession; rest: Record<string, unknown> } | null {
-  if (typeof value !== "object" || value === null || Array.isArray(value))
-    return null;
   const { owner, chainId, ...rest } = value as Record<string, unknown>;
   const lookup = jobs.lookupSandbox(token);
   if (
@@ -27,13 +27,15 @@ export function placementSession(
     return null;
   const isLive = () => {
     const fresh = jobs.lookupSandbox(token);
-    return (
-      fresh.kind === "active" &&
-      fresh.key === lookup.key &&
-      fresh.generation === lookup.generation &&
-      fresh.identity.userPsId === lookup.identity.userPsId &&
-      fresh.identity.epoch === lookup.identity.epoch
-    );
+    if (
+      fresh.kind !== "active" ||
+      fresh.key !== lookup.key ||
+      fresh.generation !== lookup.generation ||
+      fresh.identity.userPsId !== lookup.identity.userPsId ||
+      fresh.identity.epoch !== lookup.identity.epoch
+    )
+      throw changed();
+    return true;
   };
   return {
     session: {
@@ -44,4 +46,8 @@ export function placementSession(
     },
     rest,
   };
+}
+
+export function isJsonObject(value: unknown): value is object {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

@@ -24,6 +24,7 @@ interface NetworkVectors {
 interface DerivationVectors {
   seed: string;
   composeHash: { pcr0: string; value: string };
+  identityUserData: { reportData: string; value: string };
   networks: NetworkVectors[];
   refusedPaths: string[];
 }
@@ -110,4 +111,11 @@ it("refuses a chain ID that is not a positive integer", () => {
 it("hashes PCR0 into the compose hash", () => {
   const { pcr0, value } = derivation.composeHash;
   expect(hex(sha256(bytes(pcr0)))).toBe(value);
+});
+
+it("encodes the user_data of an identity document", () => {
+  const { reportData, value } = derivation.identityUserData;
+  expect(hex(encodeParts("vana-fd/identity/v1", bytes(reportData)))).toBe(
+    value,
+  );
 });

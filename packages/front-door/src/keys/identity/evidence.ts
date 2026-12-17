@@ -3,6 +3,7 @@ import type {
   ENCLAVE_IDENTITY_EVIDENCE_VERSION,
   EnclaveIdentityEvidence,
 } from "@opendatalabs/vana-sdk/protocol/identity";
+import type { FrontKeeper } from "../../contracts/index.js";
 import type { IdentityRequestBody } from "../delivery/types.js";
 import type { KeyDeriver } from "../key-deriver.js";
 import { recoverAppRoot, recoverKmsRoot } from "./chain.js";
@@ -20,6 +21,17 @@ export interface ImageAttestation {
   osImageHash?: string;
   quote: Uint8Array;
   eventLog?: string;
+}
+
+/** `attest` for a front door: the keeper's document carries the report data. */
+export function attestWithKeeper(
+  keeper: Pick<FrontKeeper, "info">,
+): (reportData: Uint8Array) => Promise<ImageAttestation> {
+  return async (reportData) => {
+    const { appId, composeHash, attestationDocument } =
+      await keeper.info(reportData);
+    return { appId, composeHash, quote: hexToBytes(attestationDocument) };
+  };
 }
 
 /** `attest` gets keccak256(userPsId || wallet address), for a quote that can carry it. */

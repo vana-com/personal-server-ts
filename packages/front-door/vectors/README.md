@@ -2,7 +2,8 @@
 
 Read by `src/testing/vectors.test.ts` and by the keeper's Rust tests. All values
 in `derivation.json` are lowercase hex without `0x`, except the paths and
-`purpose`. `networks` holds one set per chain, from the same seed. The handoff's vectors belong to `keeper/PROTOCOL.md`.
+`purpose`. `networks` holds one set per chain, from the same seed. The handoff's
+vectors belong to `keeper/PROTOCOL.md`.
 
 **The derivation strings can never change once someone is enrolled.**
 
@@ -70,3 +71,18 @@ The keeper picks the purpose from the path. Only `link0` depends on it.
 | `front/state-lookup/v1`                     | `vana.front-door.state-lookup.v1` |
 | `front/tokens/v1`                           | `vana.front-door.tokens.v1`       |
 | `front/tls/<name>/v1`                       | `vana.front-door.tls.v1`          |
+
+## Identity attestation
+
+```
+reportData = keccak256(userPsId(32) || wallet address(20))
+user_data  = enc("vana-fd/identity/v1", reportData)
+```
+
+`reportData` is exactly 32 bytes. `identityUserData` in `derivation.json` is one
+example.
+
+`evidence.json` is one complete identity evidence, with the trust anchors that
+accept it and the values a verifier expects. It is made from the fake seed in
+`src/testing/fake-keys.ts`, and its `quote` holds only the `user_data` above, not
+a real document. Any verifier of this evidence can use it as a fixture.

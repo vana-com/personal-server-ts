@@ -17,6 +17,8 @@ import { encodePacked, getAddress, keccak256 } from "viem";
 
 export const USER_PS_ID_DOMAIN = "vana.ps-enclave.v1";
 export const FIRST_EPOCH = 1;
+/** The keeper derives no key for a later epoch. */
+export const MAX_EPOCH = 999_999_999;
 
 const USERS_PREFIX = "users";
 const EPOCH_PREFIX = "v";
@@ -56,27 +58,33 @@ export function userPsId(
   return keccak256(packed);
 }
 
-export function walletPath(id: UserPsId, epoch: number): string {
-  return `${USERS_PREFIX}/${id}/${WALLET_PATH_PREFIX}/${epochSegment(epoch)}`;
+export function walletPath(
+  id: UserPsId,
+  epoch: number,
+  maxEpoch = MAX_EPOCH,
+): string {
+  return `${USERS_PREFIX}/${id}/${WALLET_PATH_PREFIX}/${epochSegment(epoch, maxEpoch)}`;
 }
 
 export function sealingPath(
   id: UserPsId,
   epoch: number,
   version: SealedSecretVersion = MASTER_SIGNATURE_SECRET_VERSION,
+  maxEpoch = MAX_EPOCH,
 ): string {
   const prefix =
     version === DRK_SECRET_VERSION
       ? DRK_SEALING_PATH_PREFIX
       : SEALING_PATH_PREFIX;
 
-  return `${USERS_PREFIX}/${id}/${prefix}/${epochSegment(epoch)}`;
+  return `${USERS_PREFIX}/${id}/${prefix}/${epochSegment(epoch, maxEpoch)}`;
 }
 
-function epochSegment(epoch: number): string {
+function epochSegment(epoch: number, maxEpoch: number): string {
   if (!Number.isInteger(epoch) || epoch < FIRST_EPOCH) {
     throw new Error(`epoch must be an integer >= ${FIRST_EPOCH}`);
   }
+  if (epoch > maxEpoch) throw new Error(`epoch must be at most ${maxEpoch}`);
 
   return `${EPOCH_PREFIX}${epoch}`;
 }

@@ -59,7 +59,7 @@ export async function seal(
 ): Promise<SealedEnvelope> {
   const aad = sealingAad(id, epoch);
   const { key: sealingKey } = await keys.deriveKey(
-    sealingPath(id, epoch, secretVersion),
+    sealingPath(id, epoch, secretVersion, keys.maxEpoch),
     SEALING_PURPOSE,
   );
 
@@ -91,7 +91,7 @@ export async function unseal(
 
   const aad = sealingAad(id, epoch);
   const { key: sealingKey } = await keys.deriveKey(
-    sealingPath(id, epoch, secretVersion),
+    sealingPath(id, epoch, secretVersion, keys.maxEpoch),
     SEALING_PURPOSE,
   );
 

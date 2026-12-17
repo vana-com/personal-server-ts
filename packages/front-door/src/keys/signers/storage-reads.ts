@@ -50,7 +50,10 @@ export interface StorageReadSignerOptions {
   keys: KeyDeriver;
   /** The audience is its origin: https, or http on loopback. */
   storageUrl: string;
-  /** Whether this session may read `scope`, decoded from the path. */
+  /**
+   * Whether this session may read `scope`, decoded from the path. Asked before
+   * signing and again just before the signature is returned.
+   */
   allowsScope(scope: string): boolean;
 }
 
@@ -82,11 +85,12 @@ export async function signStorageRead(
     throw new StorageReadRefused("Read refused");
   const aud = configuredOrigin(options.storageUrl);
   if (aud === null) throw new StorageReadRefused("Invalid configured origin");
-  const authorization = await signRead(options.keys, session, {
-    aud,
-    method: body.method,
-    uri: body.uri,
-  });
-  if (authorization === null) throw new StorageReadRefused("Session changed");
+  const authorization = await signRead(
+    options.keys,
+    session,
+    { aud, method: body.method, uri: body.uri },
+    () => options.allowsScope(scope),
+  );
+  if (authorization === null) throw new StorageReadRefused("Permission ended");
   return { authorization };
 }

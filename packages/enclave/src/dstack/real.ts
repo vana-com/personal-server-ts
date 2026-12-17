@@ -48,6 +48,7 @@ export function createRealDstackClient(endpoint?: string): DstackClient {
   const sdk = new SdkDstackClient(endpoint);
 
   return {
+    maxEpoch: Infinity,
     info: () => readInfo(sdk),
     deriveKey: (path, purpose) => readKey(sdk, path, purpose),
     quote: (reportData) => readQuote(sdk, reportData),

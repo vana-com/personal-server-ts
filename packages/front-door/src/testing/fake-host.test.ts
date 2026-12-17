@@ -12,6 +12,7 @@ import {
   createFakeHost,
   createFakeFrontKeeper,
   type FakeHost,
+  type FakeHostOptions,
 } from "./fake-host.js";
 
 const secret: OwnerHandoff = {
@@ -154,4 +155,113 @@ it("refuses to start beyond its places", async () => {
   host = createFakeHost({ capacity: 1 });
   await host.start();
   await expect(host.start()).rejects.toThrow("no free place");
+});
+
+/** One sandbox with `person`, and the front door's attempt to assign it. */
+async function attempt(
+  person: FakeHostOptions["person"],
+  handoffTimeoutMs?: number,
+) {
+  host = createFakeHost({ person, handoffTimeoutMs });
+  const slot = await host.start();
+  return {
+    slot,
+    assign: createFakeFrontKeeper({ host }).assign({ slot, secret }),
+  };
+}
+const failed = { reason: "failed" };
+
+it("never delivers the secret to a sandbox that died first", async () => {
+  let delivered: Promise<unknown> | undefined;
+  const { slot, assign } = await attempt((keeper) => {
+    delivered = keeper.assignment();
+    delivered.catch(() => undefined);
+  });
+  const refused = expect(assign).rejects.toMatchObject(failed);
+  await host.kill(slot.slotId);
+  await refused;
+  await expect(delivered).rejects.toMatchObject(failed);
+});
+
+it("refuses `ready` before there is an assignment", async () => {
+  let keeper!: PersonKeeper;
+  host = createFakeHost({ person: (k) => void (keeper = k) });
+  const slot = await host.start();
+  await expect(keeper.ready("any")).rejects.toMatchObject({
+    reason: "not-waiting",
+  });
+  await expect(keeper.refuse("any", "failed")).rejects.toMatchObject({
+    reason: "not-waiting",
+  });
+  // It did not count as an answer to the assignment that follows.
+  const assign = createFakeFrontKeeper({ host }).assign({ slot, secret });
+  const { session } = await keeper.assignment();
+  await keeper.ready(session.sessionId);
+  await expect(assign).resolves.toMatchObject({ sessionId: session.sessionId });
+});
+
+it.each(["ready", "refuse"] as const)(
+  "ends the handoff when `%s` names another session",
+  async (op) => {
+    let answered: Promise<void> | undefined;
+    let closed: Session["closed"] | undefined;
+    const { assign } = await attempt(async (keeper) => {
+      ({ closed } = (await keeper.assignment()).session);
+      answered =
+        op === "ready"
+          ? keeper.ready("other")
+          : keeper.refuse("other", "bad-secret");
+      answered.catch(() => undefined);
+    });
+    await expect(assign).rejects.toMatchObject(failed);
+    await expect(answered).rejects.toMatchObject(failed);
+    await expect(closed).resolves.toEqual({ reason: "peer-closed" });
+  },
+);
+
+it("gives up on a person that never answers", async () => {
+  const { slot, assign } = await attempt(() => undefined, 20);
+  await expect(assign).rejects.toMatchObject(failed);
+  // One assignment per life, also after a failure.
+  await expect(
+    createFakeFrontKeeper({ host }).assign({ slot, secret }),
+  ).rejects.toMatchObject({ reason: "already-assigned" });
+});
+
+it.each([
+  [
+    "throws",
+    () => {
+      throw new Error("crash");
+    },
+  ],
+  ["rejects", () => Promise.reject(new Error("crash"))],
+])("treats a person that %s as a dead sandbox", async (_name, crash) => {
+  host = createFakeHost({
+    person: async (keeper) => {
+      await keeper.assignment();
+      return crash();
+    },
+  });
+  const stop = new AbortController();
+  const events = host.events(stop.signal)[Symbol.asyncIterator]();
+  const slot = await host.start();
+  await expect(
+    createFakeFrontKeeper({ host }).assign({ slot, secret }),
+  ).rejects.toMatchObject(failed);
+  await events.next(); // ready
+  expect((await events.next()).value).toEqual({
+    type: "dead",
+    slotId: slot.slotId,
+  });
+  stop.abort();
+
+  // Also when it throws at once, before it returns a promise.
+  host = createFakeHost({
+    person: () => {
+      throw new Error("crash");
+    },
+  });
+  await host.start();
+  expect((await host.list()).slots).toEqual([]);
 });

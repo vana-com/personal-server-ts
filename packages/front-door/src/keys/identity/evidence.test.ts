@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { secp256k1 } from "@noble/curves/secp256k1";
 import {
   MASTER_KEY_MESSAGE,
@@ -17,10 +18,11 @@ import {
   createFakeHost,
   createFakeFrontKeeper,
   createFakeKeyDeriver,
+  encodeParts,
 } from "../../testing/index.js";
 import { sealDelivery } from "../delivery/seal.js";
 import { unsealOwnerSecret } from "../sealing/owner-secret.js";
-import { buildIdentityEvidence } from "./evidence.js";
+import { attestWithKeeper, buildIdentityEvidence } from "./evidence.js";
 import { userPsId } from "./paths.js";
 
 const owner = privateKeyToAccount(`0x${"11".repeat(32)}`);
@@ -28,20 +30,25 @@ const request = { ownerAddress: owner.address, chainId: 14800, epoch: 1 };
 const keys = createFakeKeyDeriver();
 const keeper = createFakeFrontKeeper({ host: createFakeHost(), keys });
 
-function evidence(): Promise<EnclaveIdentityEvidence> {
-  return buildIdentityEvidence(
-    keeper,
-    async () => {
-      const { attestationDocument, ...image } = await keeper.info();
-      return { ...image, quote: hexToBytes(attestationDocument) };
-    },
-    request,
-  );
-}
+const evidence = () =>
+  buildIdentityEvidence(keeper, attestWithKeeper(keeper), request);
+
+/** Made from the fake seed on Moksha. The Gateway's tests can read it too. */
+const fixture = JSON.parse(
+  readFileSync(
+    new URL("../../../vectors/evidence.json", import.meta.url),
+    "utf8",
+  ),
+) as {
+  evidence: EnclaveIdentityEvidence;
+  anchors: EnclaveTrustAnchors;
+  expected: typeof request;
+};
 
 /**
  * The Gateway's check, reproduced: its code is not published, so it cannot be
- * imported here. Beyond the SDK's check it wants exact field sizes.
+ * imported here. Beyond the SDK's check it wants exact field sizes. Hex fields
+ * compare without regard to case; the purpose compares exactly.
  */
 function gatewayAccepts(
   e: EnclaveIdentityEvidence,
@@ -51,6 +58,7 @@ function gatewayAccepts(
     new RegExp(`^0x[0-9a-fA-F]{${size * 2}}$`).test(value);
   const compress = (key: Hex) =>
     secp256k1.ProjectivePoint.fromHex(key.slice(2)).toRawBytes(true);
+  const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
   const recover = (message: Uint8Array, link: Hex) => {
     const bytes = hexToBytes(link);
     return secp256k1.Signature.fromCompact(bytes.subarray(0, 64))
@@ -82,23 +90,74 @@ function gatewayAccepts(
   );
   return (
     e.v === 1 &&
+    Number.isInteger(e.chainId) &&
+    e.chainId > 0 &&
+    Number.isInteger(e.epoch) &&
     e.epoch >= 1 &&
     e.purpose === "vana.ps-enclave.wallet.v1" &&
-    e.userPsId === userPsId(e.chainId, e.ownerAddress) &&
-    publicKeyToAddress(e.publicKey) === e.address &&
+    same(e.userPsId, userPsId(e.chainId, e.ownerAddress)) &&
+    same(publicKeyToAddress(e.publicKey), e.address) &&
     toHex(kmsRoot.toRawBytes(true)) ===
       toHex(compress(anchors.kmsRootPubkey)) &&
-    keccak256(kmsRoot.toRawBytes(false)) === e.kmsRootFingerprint &&
-    anchors.appIds.includes(e.appId)
+    same(keccak256(kmsRoot.toRawBytes(false)), e.kmsRootFingerprint) &&
+    anchors.appIds.some((appId) => same(appId, e.appId))
   );
 }
 
-it("makes evidence that the SDK's and the Gateway's checks accept", async () => {
-  const made = await evidence();
+it("still makes the fixed evidence, which both checks accept", async () => {
+  expect(await evidence()).toEqual(fixture.evidence);
+  expect(keys.anchors).toEqual(fixture.anchors);
+  expect(request).toEqual(fixture.expected);
   await expect(
-    verifyEnclaveIdentityEvidence(made, keys.anchors, request),
+    verifyEnclaveIdentityEvidence(
+      fixture.evidence,
+      fixture.anchors,
+      fixture.expected,
+    ),
   ).resolves.toBeUndefined();
-  expect(gatewayAccepts(made, keys.anchors)).toBe(true);
+  expect(gatewayAccepts(fixture.evidence, fixture.anchors)).toBe(true);
+});
+
+it("binds the attestation to this wallet, under the identity purpose", async () => {
+  const made = await evidence();
+  const digest = hexToBytes(keccak256(concat([made.userPsId, made.address])));
+  expect(made.quote).toBe(toHex(encodeParts("vana-fd/identity/v1", digest)));
+});
+
+it.each([0, 31, 33, 64])("refuses report data of %i bytes", async (length) => {
+  await expect(keeper.info(new Uint8Array(length))).rejects.toMatchObject({
+    reason: "not-allowed",
+  });
+});
+
+it.each([
+  ["a chain ID of zero", { chainId: 0 }],
+  ["a negative chain ID", { chainId: -1 }],
+  ["a fractional chain ID", { chainId: 1.5 }],
+  ["an epoch of zero", { epoch: 0 }],
+  ["a fractional epoch", { epoch: 1.5 }],
+  ["a purpose in another case", { purpose: "VANA.ps-enclave.wallet.v1" }],
+])("the Gateway refuses %s", (_name, change) => {
+  const changed = { ...fixture.evidence, ...change };
+  // The ID follows the chain where it can, so only the changed field is wrong.
+  if (Number.isInteger(changed.chainId) && changed.chainId >= 0)
+    changed.userPsId = userPsId(changed.chainId, changed.ownerAddress);
+  expect(
+    gatewayAccepts(changed as EnclaveIdentityEvidence, fixture.anchors),
+  ).toBe(false);
+});
+
+it("the Gateway compares hex without regard to case", () => {
+  const upper = (hex: Hex): Hex => `0x${hex.slice(2).toUpperCase()}`;
+  const { evidence } = fixture;
+  const shouted = {
+    ...evidence,
+    userPsId: upper(evidence.userPsId),
+    address: upper(evidence.address),
+    appId: upper(evidence.appId),
+    kmsRootFingerprint: upper(evidence.kmsRootFingerprint),
+  };
+  expect(gatewayAccepts(shouted, fixture.anchors)).toBe(true);
 });
 
 it("is refused under another seed's or another app's anchors", async () => {

@@ -39,11 +39,12 @@ export function configuredOrigin(value: string): string | null {
   return url.origin;
 }
 
-/** One claim for one request, or null when the session ended meanwhile. */
+/** One claim for one request, or null when it is no longer permitted. */
 export async function signRead(
   keys: KeyDeriver,
   session: ReadSession,
   request: { aud: string; method: string; uri: string },
+  permitted: () => boolean = () => true,
 ): Promise<string | null> {
   const account = await deriveEnclaveAccount(
     keys,
@@ -59,6 +60,6 @@ export async function signRead(
     nonce: randomUUID(),
   });
   // Derivation and signing are asynchronous: never release a claim for a
-  // session that ended meanwhile.
-  return session.isLive() ? authorization : null;
+  // session that ended, or a permission that was withdrawn, meanwhile.
+  return session.isLive() && permitted() ? authorization : null;
 }

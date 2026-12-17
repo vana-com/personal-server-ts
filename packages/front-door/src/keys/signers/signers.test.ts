@@ -29,7 +29,7 @@ it("signs a read of an allowed scope, and asks about the decoded scope", async (
     session(),
     read(`${blobs}/a%20b/c/7`),
   );
-  expect(asked).toEqual(["a b/c"]);
+  expect(asked).toEqual(["a b/c", "a b/c"]);
   expect(parseWeb3SignedHeader(authorization).payload).toMatchObject({
     aud: "https://storage.test",
     method: "GET",
@@ -66,4 +66,20 @@ it("releases nothing for a session that ended while it signed", async () => {
   await expect(
     signCutoverRead({ keys, gatewayUrl: "https://gateway.test" }, ended),
   ).rejects.toBeInstanceOf(CutoverReadRefused);
+});
+
+it("releases nothing when the scope was withdrawn while it signed", async () => {
+  let allowed = true;
+  const withdrawing = {
+    ...storage(() => allowed),
+    keys: {
+      deriveKey: (path: string, purpose: string) => {
+        allowed = false;
+        return keys.deriveKey(path, purpose);
+      },
+    },
+  };
+  await expect(
+    signStorageRead(withdrawing, session(), read(`${blobs}/ok/1`)),
+  ).rejects.toBeInstanceOf(StorageReadRefused);
 });

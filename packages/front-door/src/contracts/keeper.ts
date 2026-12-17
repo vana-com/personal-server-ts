@@ -16,8 +16,16 @@ export interface FrontKeeper {
   status(): Promise<KeeperStatus>;
   /** The keeper fixes the purpose per path; vectors/README.md has the table. */
   deriveKey(path: KeyPath): Promise<DerivedKey>;
-  /** `appId` is 20 bytes; `composeHash` is SHA-256 of the 48 raw PCR0 bytes. */
-  info(): Promise<{ appId: Hex; composeHash: Hex; attestationDocument: Hex }>;
+  /**
+   * Attests one identity. `reportData` is keccak256(userPsId || wallet address),
+   * exactly 32 bytes; any other length is refused with `not-allowed`. The
+   * document's `user_data` is enc("vana-fd/identity/v1", reportData), so it can
+   * never pass as a handoff document or the reverse. vectors/README.md has `enc`.
+   * `appId` is 20 bytes; `composeHash` is SHA-256 of the 48 raw PCR0 bytes.
+   */
+  info(
+    reportData: Uint8Array,
+  ): Promise<{ appId: Hex; composeHash: Hex; attestationDocument: Hex }>;
   /**
    * Full handoff. Resolves after the person's `ready`, with two local sockets
    * that the keeper moves bytes for. Rejects with KeeperRefused.
@@ -99,7 +107,7 @@ export const REFUSAL_REASONS = [
   "bad-secret",
   /** The person sandbox gave up, or the handoff timed out or lost a connection. */
   "failed",
-  /** An operation this role does not have, or a path that is no KeyPath. */
+  /** An operation this role does not have, or an argument it does not accept. */
   "not-allowed",
 ] as const;
 export type RefusalReason = (typeof REFUSAL_REASONS)[number];
@@ -119,7 +127,7 @@ export class KeeperRefused extends Error {
 export type KeeperRequest =
   | { id: number; op: "status"; args: Record<string, never> }
   | { id: number; op: "deriveKey"; args: { path: KeyPath } }
-  | { id: number; op: "info"; args: Record<string, never> }
+  | { id: number; op: "info"; args: { reportData: string } }
   | { id: number; op: "assign"; args: { slot: Slot; secret: OwnerHandoff } }
   | { id: number; op: "release"; args: { sessionId: string } }
   | { id: number; op: "assignment"; args: Record<string, never> }

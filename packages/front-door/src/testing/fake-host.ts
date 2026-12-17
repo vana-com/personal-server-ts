@@ -23,16 +23,22 @@ import {
   type SessionEnd,
   type Slot,
 } from "../contracts/index.js";
-import { sha256 } from "./encoding.js";
+import { encodeParts, sha256 } from "./encoding.js";
 import { createFakeKeyDeriver, type FakeKeyDeriver } from "./fake-keys.js";
 
 const FAKE_PCR0: Hex = `0x${"11".repeat(48)}`;
 
+const REPORT_DATA_BYTES = 32;
+const HANDOFF_TIMEOUT_MS = 10_000;
+
 export interface FakeHostOptions {
   capacity?: number;
+  /** From `assign` to the person's answer. */
+  handoffTimeoutMs?: number;
   /**
    * Runs one person sandbox: it waits for its assignment and answers `ready` or
-   * `refuse`. Left out, it answers `ready` and opens no socket.
+   * `refuse`. Left out, it answers `ready` and opens no socket. If it throws,
+   * the sandbox dies.
    */
   person?: (keeper: PersonKeeper, slot: Slot) => void | Promise<void>;
   tlsChain?: string;
@@ -58,6 +64,8 @@ type Assignment = Awaited<ReturnType<PersonKeeper["assignment"]>>;
 
 interface Sandbox {
   slot: Slot;
+  /** Set once the secret was delivered. */
+  sessionId?: string;
   assigned: boolean;
   assignment: Deferred<Assignment>;
   /** The person's `ready`, or its refusal. */
@@ -90,6 +98,7 @@ async function readyAtOnce(keeper: PersonKeeper) {
 export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
   const capacity = options.capacity ?? 10;
   const person = options.person ?? readyAtOnce;
+  const timeoutMs = options.handoffTimeoutMs ?? HANDOFF_TIMEOUT_MS;
   const sandboxes = new Map<string, Sandbox>();
   const sessions = new Map<string, Sandbox>();
   const events = new EventEmitter().setMaxListeners(0);
@@ -108,6 +117,35 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
     const sandbox = sandboxes.get(slotId);
     if (sandbox?.slot.state !== "ready") throw new KeeperRefused("failed");
     return sandbox;
+  }
+  /** The person's answer counts only for the session it was given. */
+  async function answered(sandbox: Sandbox, sessionId: string) {
+    if (sandbox.sessionId === undefined) throw new KeeperRefused("not-waiting");
+    if (sandbox.sessionId === sessionId && sessions.has(sessionId)) return;
+    await sandbox.end("peer-closed");
+    throw new KeeperRefused("failed");
+  }
+  async function run(sandbox: Sandbox) {
+    try {
+      await person(
+        {
+          status: async () => fakeStatus("user"),
+          assignment: () => sandbox.assignment.promise,
+          async ready(sessionId) {
+            await answered(sandbox, sessionId);
+            sandbox.ready.resolve();
+          },
+          async refuse(sessionId, reason) {
+            await answered(sandbox, sessionId);
+            sandbox.ready.reject(new KeeperRefused(reason));
+            await sandbox.end("peer-closed");
+          },
+        },
+        { ...sandbox.slot },
+      );
+    } catch {
+      await remove(sandbox.slot.slotId);
+    }
   }
 
   const host: FakeHost = {
@@ -132,16 +170,7 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
       if (host.startDelayMs > 0) await sleep(host.startDelayMs);
       if (!sandboxes.has(slot.slotId)) throw new Error("sandbox is gone");
       slot.state = "ready";
-      void person(
-        {
-          status: async () => fakeStatus("user"),
-          assignment: () => sandbox.assignment.promise,
-          ready: async () => sandbox.ready.resolve(),
-          refuse: async (_sessionId, reason) =>
-            sandbox.ready.reject(new KeeperRefused(reason)),
-        },
-        { ...slot },
-      );
+      void run(sandbox);
       emit({ type: "ready", slotId: slot.slotId });
       return { ...slot };
     },
@@ -190,19 +219,24 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
       let ended: Promise<void> | undefined;
       sandbox.end = (reason) => {
         sessions.delete(sessionId);
+        sandbox.assignment.reject(new KeeperRefused("failed"));
         sandbox.ready.reject(new KeeperRefused("failed"));
         closed.resolve({ reason });
         return (ended ??= dispose());
       };
       sessions.set(sessionId, sandbox);
       const end = (reason: SessionEnd) => void sandbox.end(reason);
+      const timer = setTimeout(end, timeoutMs, "peer-closed");
       try {
         dir = await mkdtemp(join(tmpdir(), "fd-"));
         const requests = await openLink(join(dir, "requests"), end);
         sandbox.links.push(requests);
         const callbacks = await openLink(join(dir, "callbacks"), end);
         sandbox.links.push(callbacks);
+        // Died or timed out meanwhile: the secret goes nowhere.
+        if (!sessions.has(sessionId)) throw new KeeperRefused("failed");
         const session = { sessionId, closed: closed.promise };
+        sandbox.sessionId = sessionId;
         sandbox.assignment.resolve({
           session: {
             ...session,
@@ -222,6 +256,8 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
         // `end` may have run before the sockets were open.
         await dispose();
         throw error;
+      } finally {
+        clearTimeout(timer);
       }
     },
     async release(sessionId) {
@@ -244,11 +280,18 @@ export function createFakeFrontKeeper(
   return {
     status: async () => fakeStatus("front"),
     deriveKey: (path) => keys.deriveKey(path),
-    info: async () => ({
-      appId: keys.appId,
-      composeHash: toHex(sha256(hexToBytes(FAKE_PCR0))),
-      attestationDocument: "0x00",
-    }),
+    async info(reportData) {
+      if (reportData.length !== REPORT_DATA_BYTES)
+        throw new KeeperRefused("not-allowed");
+      return {
+        appId: keys.appId,
+        composeHash: toHex(sha256(hexToBytes(FAKE_PCR0))),
+        // Not a document: only the `user_data` a real one would carry.
+        attestationDocument: toHex(
+          encodeParts("vana-fd/identity/v1", reportData),
+        ),
+      };
+    },
     assign: (i) => options.host.assign(i),
     release: (sessionId) => options.host.release(sessionId),
   };
