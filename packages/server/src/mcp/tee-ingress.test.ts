@@ -682,7 +682,7 @@ describe("TEE MCP ingress", () => {
     const owner = createTestWallet(1);
     const stranger = createTestWallet(2);
 
-    /** A worker CVM holds every owner's connections in one sealed store. */
+    /** The fixture keeps multiple owners in one sealed store. */
     async function sharedIngress() {
       const dir = await mkdtemp(join(tmpdir(), "tee-connections-"));
       dirs.push(dir);
