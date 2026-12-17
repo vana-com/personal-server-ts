@@ -32,7 +32,9 @@ for name in better-sqlite3 secp256k1; do
   strip -o "$modules/$name/build/Release/$file" "$name/build/Release/$file"
 done
 cp secp256k1/{index,bindings}.js "$modules/secp256k1/"
-for name in bindings file-uri-to-path node-gyp-build; do
+mkdir "$modules/node-gyp-build"
+cp node-gyp-build/{index.js,node-gyp-build.js,package.json} "$modules/node-gyp-build/"
+for name in bindings file-uri-to-path; do
   mkdir "$modules/$name"
   cp "$name"/*.js "$name/package.json" "$modules/$name/"
 done

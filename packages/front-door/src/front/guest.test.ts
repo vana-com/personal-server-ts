@@ -166,9 +166,13 @@ it.runIf(guest && process.env.LAUNCHER_PID)(
         ).status,
       ).toBe(200);
       revoke.release();
-      expect((await other).status).toBe(401);
+      const refused = await other;
+      expect(refused.status).toBe(401);
+      expect(await refused.json()).toEqual({ error: "invalid_token" });
       const again = await signIn(fetch, gateway, bob.owner, [old]);
-      expect(await (await again.call(old)).text()).toContain("oldgarden");
+      const oldAnswer = await (await again.call(old)).text();
+      expect(oldAnswer).toContain("oldgarden");
+      expect(oldAnswer).not.toContain("stream-marker");
       block = retry;
       process.kill(Number(assigned!.match(/^user-(\d+)\.log$/)![1]), "SIGKILL");
       await during(reading, retry.started);
@@ -183,7 +187,9 @@ it.runIf(guest && process.env.LAUNCHER_PID)(
         { timeout: 5000 },
       );
       retry.release();
-      expect(await (await reading).text()).toContain("stream-marker");
+      const streamAnswer = await (await reading).text();
+      expect(streamAnswer).toContain("stream-marker");
+      expect(streamAnswer).not.toContain("oldgarden");
       expect([
         ...alice.account.remote.writes,
         ...bob.account.remote.writes,
