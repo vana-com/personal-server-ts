@@ -143,7 +143,9 @@ export function createPool<P extends Person, Secret, L extends Link>(
   const people = new Map<string, Place<P, L>>();
   const waiting: Slot[] = [];
   const queue: Waiter[] = [];
-  const stopping = new Set<string>();
+  // One entry per possible launcher place. A launch ticket stays here even
+  // after timeout. Its ID replaces it on reply. Live slots have no timer.
+  const held = new Map<symbol | string, (() => void) | null>();
   /** Dead before we heard that they had started. */
   const deadEarly = new Set<string>();
   const deaths = new Map<string, number[]>();
@@ -151,7 +153,6 @@ export function createPool<P extends Person, Secret, L extends Link>(
   let capacity = 0;
   let starting = 0;
   let launchNumber = 0;
-  const retries = new Map<string, () => void>();
   const stopped = new AbortController();
   let open = 0;
   let failedStarts = 0;
@@ -167,8 +168,6 @@ export function createPool<P extends Person, Secret, L extends Link>(
   const emptied: (() => void)[] = [];
 
   const placed = () => [...people.values()].filter(({ slot }) => slot);
-  const taken = () =>
-    waiting.length + starting + stopping.size + placed().length;
   const keyOf = ({ id, epoch }: Person) => `${id}:${epoch}`;
 
   // --- Sandboxes
@@ -178,18 +177,15 @@ export function createPool<P extends Person, Secret, L extends Link>(
     while (queue.length > 0 && waiting.length > 0)
       queue.shift()!.give(waiting.shift()!);
     if (draining) {
-      if (taken() === 0 || deadlineReached) {
+      if (held.size === 0 || deadlineReached) {
         cancelDrain?.();
-        for (const cancel of retries.values()) cancel();
-        retries.clear();
+        for (const cancel of held.values()) cancel?.();
         stopped.abort();
         for (const done of emptied.splice(0)) done();
       }
       return;
     }
-    // Places that are free or about to be, less the sandboxes already coming.
-    let short =
-      queue.length - starting - stopping.size - Math.max(0, capacity - taken());
+    let short = queue.length + placed().length - capacity;
     while (short > 0 && evictLongestIdle()) short--;
 
     const now = clock.now();
@@ -198,7 +194,7 @@ export function createPool<P extends Person, Secret, L extends Link>(
       acceptingStarts &&
       now >= mayStartAt &&
       starting < POOL_LIMITS.startsAtOnce &&
-      taken() < capacity &&
+      held.size < capacity &&
       waiting.length + starting < wanted
     )
       void start();
@@ -224,25 +220,29 @@ export function createPool<P extends Person, Secret, L extends Link>(
     starting++;
     launchNumber++;
     const startedAt = clock.now();
-    let slot: Slot | undefined;
-    try {
-      // A launch in flight may already occupy a place. During drain, wait
-      // for its ID so we can stop it before acknowledging the launcher.
-      slot = await bounded(clock, host.start(), {
-        signal: stopped.signal,
-        late: (slot) => stop(slot.slotId),
-      });
-      if (deadEarly.delete(slot.slotId)) slot = undefined;
-    } catch {
-      // The host says why in its own log.
-    }
-    starting--;
-    if (!slot) {
+    const ticket = Symbol();
+    let late = false;
+    const cancel = clock.after(10000, () => {
+      late = true;
+      starting--;
       report("sandbox-not-started");
       holdStarts();
-    } else if (draining) {
-      stop(slot.slotId);
+      balance();
+    });
+    held.set(ticket, cancel);
+    const slot = await host.start().catch(() => undefined);
+    cancel();
+    held.delete(ticket);
+    if (!late) starting--;
+    if (!slot || deadEarly.delete(slot.slotId)) {
+      if (!late) {
+        report("sandbox-not-started");
+        holdStarts();
+      }
+    } else if (draining || late) {
+      void stop(slot.slotId);
     } else {
+      held.set(slot.slotId, null);
       report("sandbox-started", {
         slotId: slot.slotId,
         ms: clock.now() - startedAt,
@@ -257,34 +257,26 @@ export function createPool<P extends Person, Secret, L extends Link>(
     mayStartAt = clock.now() + Math.min(wait, START_RETRY_MS.most);
   }
 
-  /** Kills a sandbox. Its place counts as taken until the host says so. */
-  function stoppedSlot(slotId: string) {
-    retries.get(slotId)?.();
-    retries.delete(slotId);
-    return stopping.delete(slotId);
+  function drop(slotId: string) {
+    held.get(slotId)?.();
+    held.delete(slotId);
   }
 
-  function stop(slotId: string) {
-    if (stopping.has(slotId)) return;
-    stopping.add(slotId);
-    const attempt = async () => {
-      if (!stopping.has(slotId)) return;
-      try {
-        await bounded(clock, host.stop(slotId), { signal: stopped.signal });
-      } catch {
-        // A failed stop must not count as a successful drain.
-        if (!stopped.signal.aborted && stopping.has(slotId)) {
-          retries.set(
-            slotId,
-            clock.after(RECONNECT_MS, () => void attempt()),
-          );
-          return;
-        }
+  async function stop(slotId: string) {
+    held.set(slotId, () => {});
+    try {
+      await bounded(clock, host.stop(slotId), { signal: stopped.signal });
+    } catch {
+      if (!stopped.signal.aborted && held.has(slotId)) {
+        held.set(
+          slotId,
+          clock.after(RECONNECT_MS, () => void stop(slotId)),
+        );
+        return;
       }
-      stoppedSlot(slotId);
-      balance();
-    };
-    void attempt();
+    }
+    drop(slotId);
+    balance();
   }
 
   /** The host, or a lost connection, says that this sandbox is gone. */
@@ -292,6 +284,7 @@ export function createPool<P extends Person, Secret, L extends Link>(
     const index = waiting.findIndex((slot) => slot.slotId === slotId);
     if (index >= 0) {
       waiting.splice(index, 1);
+      drop(slotId);
       report("sandbox-dead", { slotId });
       // One that dies while it waits would be replaced in a tight loop.
       holdStarts();
@@ -299,7 +292,10 @@ export function createPool<P extends Person, Secret, L extends Link>(
     }
     const place = placed().find(({ slot }) => slot?.slotId === slotId);
     if (place) return lose(place);
-    if (stoppedSlot(slotId)) return balance();
+    if (held.has(slotId)) {
+      drop(slotId);
+      return balance();
+    }
     deadEarly.add(slotId);
     trim(deadEarly);
   }
@@ -328,7 +324,7 @@ export function createPool<P extends Person, Secret, L extends Link>(
     if (people.get(place.key) === place) people.delete(place.key);
     place.ended.abort(reason);
     place.link?.close();
-    if (place.slot) stop(place.slot.slotId);
+    if (place.slot) void stop(place.slot.slotId);
   }
 
   /** The sandbox ended by itself. */
@@ -470,11 +466,9 @@ export function createPool<P extends Person, Secret, L extends Link>(
 
   async function compareWithHost() {
     // Only what we had before asking: a later one is missing from the answer.
-    const known = [
-      ...waiting.map(({ slotId }) => slotId),
-      ...placed().map(({ slot }) => slot!.slotId),
-    ];
-    const retiring = [...stopping];
+    const known = new Set(
+      [...held.keys()].filter((id) => typeof id === "string"),
+    );
     const before = launchNumber;
     const canIdentify = starting === 0;
     const { capacity: places, slots } = await bounded(clock, host.list(), {
@@ -485,14 +479,11 @@ export function createPool<P extends Person, Secret, L extends Link>(
     const alive = new Set(
       slots.filter(({ state }) => state !== "dead").map((s) => s.slotId),
     );
-    for (const slotId of retiring) if (!alive.has(slotId)) stoppedSlot(slotId);
-    // Without a launch correlation ID we can only identify orphans across
-    // a list that overlapped no start. Never add one to the waiting list.
-    if (canIdentify && before === launchNumber) {
-      const accounted = new Set([...known, ...retiring]);
-      for (const id of alive) if (!accounted.has(id)) stop(id);
-    }
-    for (const slotId of known) if (!alive.has(slotId)) died(slotId);
+    // Never adopt a slot that cannot be matched to a launch.
+    if (canIdentify && before === launchNumber)
+      for (const id of alive)
+        if (!known.has(id) && !held.has(id)) void stop(id);
+    for (const id of known) if (held.has(id) && !alive.has(id)) died(id);
     balance();
   }
 
@@ -594,7 +585,7 @@ export function createPool<P extends Person, Secret, L extends Link>(
         closing.abort();
         cancelCompare?.();
         cancelFollow?.();
-        for (const slot of waiting.splice(0)) stop(slot.slotId);
+        for (const slot of waiting.splice(0)) void stop(slot.slotId);
         for (const place of [...people.values()])
           if (!place.slot) end(place, new PoolBusy("Leaving"));
           else if (isIdle(place)) end(place, new SandboxLost("Drained"));

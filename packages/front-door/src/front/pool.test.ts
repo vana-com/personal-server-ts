@@ -653,3 +653,27 @@ it("retries full with backoff after dead without a second launcher event", async
   expect(lease.slotId).not.toBe(first.slotId);
   lease.release();
 });
+
+it("reserves a timed-out launch until its late slot is stopped outside drain", async () => {
+  const late = deferred<Slot>(),
+    removed = deferred<void>();
+  let calls = 0;
+  const { clock, pool } = await setUp({
+    capacity: 1,
+    host: {
+      start: async () =>
+        ++calls === 1
+          ? late.promise
+          : { state: "ready", slotId: "fresh", address: "10.9.1.2" },
+      stop: async () => removed.promise,
+    },
+  });
+  await clock.advance(12000);
+  expect(calls).toBe(1);
+  late.resolve({ state: "ready", slotId: "late", address: "10.9.1.2" });
+  await settle();
+  expect(calls).toBe(1);
+  removed.resolve();
+  await settle();
+  expect((await pool.acquire(person("next"), never)).slotId).toBe("fresh");
+});

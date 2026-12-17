@@ -1117,3 +1117,42 @@ it.each(["revoked", "outage"])(
     } else expect(refresh.status).toBe(200);
   },
 );
+
+it.each([true, false])(
+  "never acknowledges an unresolved timed-out launch (late reply %s)",
+  async (reply) => {
+    await service.drain(0);
+    const started = deferred<void>(),
+      release = deferred<void>();
+    const start = host.start;
+    host.start = async () => {
+      const slot = await start();
+      started.resolve();
+      await release.promise;
+      return slot;
+    };
+    service = await createFrontDoor(settings, {
+      host,
+      keeper,
+      clock,
+      requestFetch: gateway.fetch,
+      report: createReport(() => {}),
+    });
+    await started.promise;
+    await clock.advance(10010);
+    host.drain(5000);
+    let done = false;
+    void service.drained.then(() => (done = true));
+    await clock.advance(500);
+    const early = done;
+    if (reply) release.resolve();
+    await clock.advance(4500);
+    expect(early).toBe(false);
+    expect(done).toBe(true);
+    expect(host.drainAcknowledgements).toEqual(reply ? [0] : []);
+    release.resolve();
+    await clock.advance(1);
+    expect((await host.list()).slots).toHaveLength(0);
+    expect(clock.pending()).toBe(0);
+  },
+);
