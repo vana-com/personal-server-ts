@@ -4,6 +4,9 @@ import { hexToBytes } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { expect, it } from "vitest";
 import { signOwnerMasterKey } from "@opendatalabs/personal-server-ts-core/keys";
+import { createStoredPositions } from "../state/positions.js";
+import { createMemoryStateTable } from "../state/memory-state-table.js";
+import { CODEC, KEYS } from "../state/sign-in.test-utils.js";
 import { seal } from "../keys/index.js";
 import { createFakeFrontKeeper, createFakeHost } from "../testing/fake-host.js";
 import { createFakeKeyDeriver } from "../testing/fake-keys.js";
@@ -81,11 +84,17 @@ it.runIf(!!process.env.PERSON_TEST_ROOT || existsSync(entry))(
       positions.push(input.secret.positions);
       return assign(input);
     };
+    const stored = createStoredPositions(
+      createMemoryStateTable(),
+      CODEC,
+      KEYS.lookup,
+    );
     const front = await createFrontDoor(
       { ...settings, spare: 0 },
       {
         keeper: createFakeFrontKeeper({ host, keys }),
         host,
+        positions: stored,
         requestFetch: gateway.fetch,
         report: createReport((line) => log.push(line)),
       },
@@ -116,13 +125,32 @@ it.runIf(!!process.env.PERSON_TEST_ROOT || existsSync(entry))(
       expect(await (await client.call(music)).text()).toContain(
         "Blue in Green",
       );
+      // Replay the pre-delete listing to a cold reader after thousands of
+      // other sources have advanced for this same identity.
+      const previous = structuredClone(account.gateway.versions);
+      await account.collect("spotify", {}, { saved_tracks: ["t1"] });
+      expect(await (await client.call(music)).text()).not.toContain(
+        "Blue in Green",
+      );
+      for (let i = 0; i < 4000; i++) {
+        await stored.save(id + ":1", {
+          connector: "a".repeat(220) + i,
+          namespace: "",
+          controlVersion: 1,
+          logPosition: 1,
+        });
+      }
+      account.gateway.versions.clear();
+      for (const [key, rows] of previous)
+        account.gateway.versions.set(key, rows);
       // A size refusal is cached for that source version in this sandbox.
       await host.kill((await host.list()).slots[0]!.slotId);
       const text = await (await client.call(scope)).text();
       expect(text).toContain("answer-marker");
-      expect(positions[1]).toContainEqual(
-        expect.objectContaining({ connector: "spotify" }),
-      );
+      const replay = await (await client.call(music)).json();
+      expect(JSON.stringify(replay)).not.toContain("Blue in Green");
+      expect(replay.result.isError).toBe(true);
+      expect(positions).toEqual([[], []]);
       expect(signed.length).toBeGreaterThan(1);
       expect(signed.every((token) => token.startsWith("Web3Signed "))).toBe(
         true,

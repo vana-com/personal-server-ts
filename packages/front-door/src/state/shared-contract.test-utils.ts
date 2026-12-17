@@ -60,8 +60,8 @@ export function describeSharedState(
         b.save("id:1", at(2, 4)),
         a.save("id:1", at(2, 5)),
       ]);
-      expect(await b.of("id:1")).toEqual([at(2, 5)]);
-      expect(await a.of("id:2")).toEqual([]);
+      expect(await b.load("id:1", at(1, 1))).toEqual(at(2, 5));
+      expect(await a.load("id:2", at(1, 1))).toBeNull();
     });
 
     it("cannot spend a stale registration bucket after TTL deletion and recreation", async () => {

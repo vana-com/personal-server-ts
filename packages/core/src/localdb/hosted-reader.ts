@@ -216,6 +216,10 @@ export interface HostedStreamReaderOptions {
    * held to them, as if this reader had read that far itself.
    */
   readonly knownPositions?: readonly HostedSourcePosition[];
+  /** Fetched once per granted source, before even an absent result can be served. */
+  readonly loadPosition?: (
+    source: HostedSourceId,
+  ) => Promise<HostedSourcePosition | null>;
   /**
    * Called when a source was read further than before: at once when its newest
    * segment is checked, also if the rest then does not load, and on a delete.
@@ -362,6 +366,7 @@ interface Listing {
 }
 
 interface Source extends HostedSourceId {
+  positionLoaded?: boolean;
   readonly id: string;
   /** The newest listing whose rows `status` answers for. */
   order: number;
@@ -609,26 +614,35 @@ export async function createHostedStreamReader(
   const { registry, blobs, keys } = options;
   let clock = 0;
   const seen = new Map<string, Seen>();
-  for (const known of options.knownPositions ?? []) {
+  function remember(known: HostedSourcePosition) {
     const id = controlScope(known.connector, known.namespace);
     const held = seen.get(id);
-    const ahead =
-      known.controlVersion - (held?.control?.version ?? 0) ||
-      known.logPosition - (held?.log ?? -1);
-    if (ahead <= 0) continue;
-    seen.set(id, {
-      control: { version: known.controlVersion },
-      log: known.logPosition,
-      ...(known.logHash && {
-        head: {
-          position: known.logPosition,
-          hash: known.logHash.toLowerCase(),
-        },
-      }),
-      listed: new Map(),
-      at: 0,
-    });
+    const version = held?.control?.version ?? 0;
+    if (version > known.controlVersion) return;
+    // A listing can already have arrived. Preserve its observations and
+    // check even a longer log against the saved hash from this lifetime.
+    const current: Seen =
+      held && version === known.controlVersion
+        ? held
+        : {
+            control: { version: known.controlVersion },
+            log: 0,
+            listed: new Map(),
+            at: 0,
+          };
+    current.log = Math.max(current.log, known.logPosition);
+    if (
+      known.logHash &&
+      (!current.head || current.head.position < known.logPosition)
+    ) {
+      current.head = {
+        position: known.logPosition,
+        hash: known.logHash.toLowerCase(),
+      };
+    }
+    seen.set(id, current);
   }
+  for (const known of options.knownPositions ?? []) remember(known);
   let operation = 0;
   // Only the read methods are carried, whatever object the host passed.
   const deps: LocalReadDeps = {
@@ -798,9 +812,13 @@ export async function createHostedStreamReader(
     const { connector, ns } = parseScope(id)!;
     const log = found(rows, logScope(connector, ns));
     if (!log) return known.log > 0;
-    const shown =
-      known.listed.get(log.version) ??
-      (known.head?.position === log.version ? known.head.hash : undefined);
+    const shown = known.listed.get(log.version);
+    if (
+      known.head?.position === log.version &&
+      known.head.hash &&
+      log.dataHash.toLowerCase() !== known.head.hash
+    )
+      return true;
     return (
       log.version < known.log ||
       (shown !== undefined && log.dataHash.toLowerCase() !== shown)
@@ -1356,6 +1374,22 @@ export async function createHostedStreamReader(
     source: Source,
     basis: { listing: Listing },
   ): Promise<Settled> {
+    if (options.loadPosition && !source.positionLoaded) {
+      try {
+        const saved = await options.loadPosition(sourceOf(source));
+        if (saved !== null) {
+          if (
+            saved.connector !== source.connector ||
+            saved.namespace !== source.namespace
+          )
+            return failed("gateway_unavailable");
+          remember(saved);
+        }
+        source.positionLoaded = true;
+      } catch {
+        return failed("gateway_unavailable");
+      }
+    }
     if (source.stale) await dropCopy(source);
     const rowsNow = () => basis.listing.rows.get(source.id) ?? [];
     const logAddress = logScope(source.connector, source.namespace);

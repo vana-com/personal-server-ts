@@ -11,7 +11,10 @@ import type {
   IncomingHttpHeaders,
 } from "node:http2";
 import type { HostedReadAccess } from "@opendatalabs/personal-server-ts-core/hosted-read-access";
-import type { HostedSourcePosition } from "@opendatalabs/personal-server-ts-core/hosted-stream-reader";
+import type {
+  HostedSourceId,
+  HostedSourcePosition,
+} from "@opendatalabs/personal-server-ts-core/hosted-stream-reader";
 import { REQUEST_ID_HEADER } from "../contracts/index.js";
 import {
   CutoverReadRefused,
@@ -21,7 +24,8 @@ import {
   type KeyDeriver,
   type ReadSession,
 } from "../keys/index.js";
-import { parsePosition } from "./positions.js";
+import { parsePosition, parseSource } from "../contracts/person.js";
+import { PositionLimit } from "./positions.js";
 import type { Report } from "./report.js";
 
 const MAX_BODY_BYTES = 16 * 1024;
@@ -32,6 +36,7 @@ export interface CallbacksOptions {
   gatewayUrl: string;
   /** Whose sandbox this is. Fixed when it was assigned. */
   person: Omit<ReadSession, "isLive">;
+  loadPosition(source: HostedSourceId): Promise<HostedSourcePosition | null>;
   savePosition(position: HostedSourcePosition): void | Promise<void>;
   report: Report;
 }
@@ -89,15 +94,23 @@ export function createCallbacks(options: CallbacksOptions): Callbacks {
           isLive: session.isLive,
           body: await signCutoverRead({ keys, gatewayUrl }, session),
         };
+      case "POST /v1/positions/load":
       case "PUT /v1/positions": {
-        const position = parsePosition(body);
-        if (!position) return { status: 400 };
+        const position = request.method === "PUT" ? parsePosition(body) : null;
+        const source = request.method === "PUT" ? position : parseSource(body);
+        if (!source) return { status: 400 };
         const { sources } = access;
         if (
           !session.isLive() ||
-          (sources !== "all" && !sources.has(position.connector))
+          (sources !== "all" && !sources.has(source.connector))
         )
           return { status: 403 };
+        if (!position)
+          return {
+            status: 200,
+            body: await options.loadPosition(source),
+            isLive: session.isLive,
+          };
         await options.savePosition(position);
         return { status: 204 };
       }
@@ -153,6 +166,7 @@ function statusOf(error: unknown): number {
     error instanceof CutoverReadRefused
   )
     return 403;
+  if (error instanceof PositionLimit) return 409;
   return error instanceof BadBody ? 400 : 503;
 }
 

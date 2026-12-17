@@ -41,6 +41,10 @@ export function describeTwoDoors(
         const host = createFakeHost({
           capacity: 1,
           person: personThat(async (call) => {
+            const loaded = await call.callback("POST", "/v1/positions/load", {
+              connector: position.connector,
+              namespace: "",
+            });
             const saved = await call.callback("PUT", "/v1/positions", position);
             call.response.setHeader(
               ACTIVITY_HEADER,
@@ -48,6 +52,7 @@ export function describeTwoDoors(
             );
             answerJson(call, {
               index,
+              position: JSON.parse(loaded.body),
               positions: call.secret.positions,
               saved: saved.status,
             });
@@ -83,10 +88,15 @@ export function describeTwoDoors(
     try {
       const client = await signIn(local, gateway, owner);
       const first = await (await client.call()).json();
-      expect(first).toMatchObject({ positions: [], saved: 204 });
+      expect(first).toMatchObject({
+        position: null,
+        positions: [],
+        saved: 204,
+      });
       expect(await (await client.call()).json()).toEqual({
         index: 1 - first.index,
-        positions: [position],
+        position,
+        positions: [],
         saved: 204,
       });
       const path = "/v1/mcp/activity";

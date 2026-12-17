@@ -149,8 +149,19 @@ it(`isolates 50 people in five places through churn (seed ${seed})`, async () =>
                 serverAddress: address,
                 serverPublicKey: publicKey,
               });
-              if (call.secret.positions.length) {
-                expect(call.secret.positions).toEqual([position]);
+              expect(call.secret.positions).toEqual([]);
+              const restoredPosition = await call.callback(
+                "POST",
+                "/v1/positions/load",
+                {
+                  connector: position.connector,
+                  namespace: position.namespace,
+                },
+              );
+              expect(restoredPosition.status).toBe(200);
+              const saved = JSON.parse(restoredPosition.body);
+              if (saved) {
+                expect(saved).toEqual(position);
                 restored++;
               }
               const signed = await call.callback(

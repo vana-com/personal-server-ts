@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
-import { createPositions, parsePosition } from "./positions.js";
+import { parsePosition } from "../contracts/person.js";
+import { createPositions } from "./positions.js";
 
 const at = (controlVersion: number, logPosition: number, more = {}) => ({
   connector: "github",
@@ -15,14 +16,14 @@ it("keeps the furthest position of each source, by person and epoch", () => {
   positions.save("a:1", at(2, 5));
   positions.save("a:1", at(1, 9));
   positions.save("a:1", at(2, 4));
-  expect(positions.of("a:1")).toEqual([at(2, 5)]);
+  expect(positions.load("a:1", at(1, 1))).toEqual(at(2, 5));
   positions.save("a:1", at(2, 5, { logHash }));
   positions.save("a:1", at(2, 5));
-  expect(positions.of("a:1")).toEqual([at(2, 5, { logHash })]);
+  expect(positions.load("a:1", at(1, 1))).toEqual(at(2, 5, { logHash }));
   positions.save("a:1", at(3, 0));
   positions.save("a:1", { ...at(1, 1), connector: "spotify" });
-  expect(positions.of("a:1")).toHaveLength(2);
-  expect(positions.of("a:2")).toEqual([]);
+  expect(positions.load("a:1", at(1, 1))).toEqual(at(3, 0));
+  expect(positions.load("a:2", at(1, 1))).toBeNull();
 });
 
 it("takes only a position as the reader writes one", () => {

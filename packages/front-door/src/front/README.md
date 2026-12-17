@@ -53,11 +53,8 @@ retry. Revoking a connection stops its active calls and refresh. The grant
 itself is managed separately. Storage may cache registration for up to
 60 seconds. In memory, restarting loses all sign-ins and source positions.
 
-The in-memory position store keeps up to 500 sources per identity and epoch,
-and 10,000 identity and epoch pairs. It ignores new sources beyond the first
-limit and evicts the least recently updated pair beyond the second. A source
-without a retained position loses its rollback protection on the next handoff.
-The store currently gives no warning when either limit is reached.
+The in-memory position store refuses new sources beyond 500 per identity and
+epoch and new pairs beyond 10,000. Existing positions can still advance.
 
 A tool call has 55 seconds including placement and at most one cold retry.
 The pool accepts 8 open calls per person and 200 total. The HTTPS body limit
@@ -80,15 +77,19 @@ raise its era offline above every previously issued era with `raiseSignInEra`
 and deploy that minimum on every front door. This ends all pending approvals,
 codes and token pairs. Revocation blocks subsequent requests across hosts.
 Cancellation of an already streaming response is local to the revoking host.
-Positions are loaded by identity and epoch at handoff. An already running
-sandbox learns another host's advances on its next handoff.
 
-Shared positions use 64 encrypted lists per identity and epoch. A keyed hash
-of the connector and namespace selects the list. Each list retains up to 8 KiB
-of serialized positions, leaving at least half of the keeper's 1 MiB limit
-for other handoff fields. When a list fills, its least recently advanced
-sources lose rollback protection on the next handoff. The list revision
-makes replacement and eviction atomic across hosts.
+The handoff carries an empty position list. On first use of a source, the
+sandbox loads its high-water mark through the callbacks socket using a live
+request granted that connector. A failed or timed-out lookup refuses the
+read and can be retried. Another host's subsequent advances become visible
+on a fresh sandbox's first read.
+
+Shared state keeps one encrypted item per identity, epoch, connector and
+namespace, without expiry or eviction. A position takes under 2 KiB of JSON.
+A conditional transaction creates each new item and increments the count up
+to 4,096 sources per identity and epoch. Existing marks can still advance.
+A full store refuses the answer. A failed save also withholds the answer and
+is retried on the next request granted that source.
 
 In shared mode the first verified call records trial start. Each owner has
 200 calls per UTC day. A retry uses the same charge. Refunds after a server

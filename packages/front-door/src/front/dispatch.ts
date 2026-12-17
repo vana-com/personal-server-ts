@@ -48,11 +48,7 @@ export function personPool(
     spare: settings.spare,
     prepare: envelopes.get,
     async assign(person, slot, sealed, signal) {
-      const secret = await envelopes.handoff(
-        person,
-        await positions.of(keyOf(person)),
-        sealed,
-      );
+      const secret = await envelopes.handoff(person, sealed);
       signal.throwIfAborted();
       const session = await keeper
         .assign({ slot, secret })
@@ -73,6 +69,7 @@ export function personPool(
         storageUrl: settings.storageUrl,
         gatewayUrl: settings.gatewayUrl,
         report,
+        loadPosition: async (source) => positions.load(keyOf(person), source),
         savePosition: (position) => positions.save(keyOf(person), position),
       });
       const link = connectPerson({

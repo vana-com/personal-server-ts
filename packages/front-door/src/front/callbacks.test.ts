@@ -34,6 +34,7 @@ const slowKeys = {
   },
 };
 const savePosition = vi.fn();
+const loadPosition = vi.fn(async () => position);
 const report = Object.assign(vi.fn(), { takeCounts: () => ({}) });
 let callbacks: ReturnType<typeof createCallbacks>;
 let client: http2.ClientHttp2Session;
@@ -49,6 +50,7 @@ beforeEach(async () => {
     gatewayUrl: "https://gateway.example",
     person,
     savePosition,
+    loadPosition,
     report,
   });
   const server = http2.createServer(callbacks.handle);
@@ -171,6 +173,21 @@ it("keeps a signature back when the request ends while it is made", async () => 
   const end = callbacks.begin(REQUEST, access("github.profile"));
   deriving = async () => end();
   expect(await signRead(CONTROL)).toEqual({ status: 403, text: "" });
+});
+
+it("loads a position only for a live grant, including at delivery", async () => {
+  const end = callbacks.begin(REQUEST, access("github.profile"));
+  const load = (connector: string) =>
+    call("POST", "/v1/positions/load", { connector, namespace: "" });
+  expect((await load("spotify")).status).toBe(403);
+  expect((await load("")).status).toBe(400);
+  expect(loadPosition).not.toHaveBeenCalled();
+  expect(JSON.parse((await load("github")).text)).toEqual(position);
+  loadPosition.mockImplementationOnce(async () => {
+    end();
+    return position;
+  });
+  expect(await load("github")).toEqual({ status: 403, text: "" });
 });
 
 it("remembers a position of a granted source only", async () => {

@@ -413,7 +413,7 @@ it("stops at the drain deadline even if the launcher never acknowledges stop", a
   expect(done).toBe(true);
 });
 
-it("refuses the read if positions cannot be loaded", async () => {
+it("refuses the callback if a position cannot be loaded", async () => {
   await service.drain(0);
   service = await createFrontDoor(settings, {
     host,
@@ -422,15 +422,22 @@ it("refuses the read if positions cannot be loaded", async () => {
     requestFetch: gateway.fetch,
     report: createReport((line) => logs.push(line)),
     positions: {
-      of() {
+      load() {
         throw new Error("position-marker");
       },
       save() {},
     },
   });
   const client = await signIn(local, gateway, owner);
-  expect((await client.call()).status).toBe(503);
-  expect(calls).toHaveLength(0);
+  answer = async (call) =>
+    answerJson(
+      call,
+      await call.callback("POST", "/v1/positions/load", {
+        connector: "github",
+        namespace: "",
+      }),
+    );
+  expect(await (await client.call()).json()).toEqual({ status: 503, body: "" });
   expect(logs.join("")).not.toContain("position-marker");
 });
 

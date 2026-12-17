@@ -1,6 +1,9 @@
 /** Front door <-> person sandbox: HTTP/2 inside the encrypted channel. */
 
-import type { HostedSourcePosition } from "@opendatalabs/personal-server-ts-core/hosted-stream-reader";
+import type {
+  HostedSourceId,
+  HostedSourcePosition,
+} from "@opendatalabs/personal-server-ts-core/hosted-stream-reader";
 import type { McpConnectionGrant } from "@opendatalabs/personal-server-ts-core/mcp";
 import type { Address, Hex } from "viem";
 
@@ -55,8 +58,60 @@ export interface PersonCallbacks {
     uri: string;
   }): Promise<{ authorization: string }>; // POST /v1/storage-reads/sign
   signCutoverRead(r: { requestId: string }): Promise<{ authorization: string }>; // POST /v1/cutover-reads/sign
+  loadPosition(r: {
+    requestId: string;
+    source: HostedSourceId;
+  }): Promise<HostedSourcePosition | null>; // POST /v1/positions/load
   savePosition(r: {
     requestId: string;
     position: HostedSourcePosition;
   }): Promise<void>; // PUT /v1/positions, the position as the body
+}
+
+/** As stream-sync writes them (names.ts), its length limit included. */
+const CONNECTOR = /^[^~]{1,256}$/;
+const NAMESPACE = /^([0-9a-f]{16})?$/;
+const HASH = /^0x[0-9a-f]{64}$/;
+
+export function parseSource(value: unknown): HostedSourceId | null {
+  if (!value || typeof value !== "object") return null;
+  const { connector, namespace, ...rest } = value as Record<string, unknown>;
+  return Object.keys(rest).length === 0 &&
+    typeof connector === "string" &&
+    CONNECTOR.test(connector) &&
+    typeof namespace === "string" &&
+    NAMESPACE.test(namespace)
+    ? { connector, namespace }
+    : null;
+}
+
+/** Exactly the fields of a position, or null. */
+export function parsePosition(value: unknown): HostedSourcePosition | null {
+  if (typeof value !== "object" || value === null) return null;
+  const {
+    connector,
+    namespace,
+    controlVersion,
+    logPosition,
+    logHash,
+    ...rest
+  } = value as Record<string, unknown>;
+  const source = parseSource({ connector, namespace });
+  const isCount = (n: unknown): n is number =>
+    Number.isSafeInteger(n) && (n as number) >= 0;
+  if (
+    Object.keys(rest).length > 0 ||
+    !source ||
+    !isCount(controlVersion) ||
+    !isCount(logPosition) ||
+    (logHash !== undefined &&
+      (typeof logHash !== "string" || !HASH.test(logHash)))
+  )
+    return null;
+  return {
+    ...source,
+    controlVersion,
+    logPosition,
+    ...(logHash === undefined ? {} : { logHash }),
+  };
 }

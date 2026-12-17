@@ -22,22 +22,19 @@ import { createGrantedSources, type SourceNames } from "./granted-sources.js";
 import {
   HostedReadError,
   type HostedGrantReader,
+  type HostedSourceId,
   type HostedSourcePosition,
   type HostedSourceStatus,
   type HostedStreamReader,
 } from "./hosted-reader.js";
 
 /**
- * Keeps the newest position seen of each source outside the server, so a new
- * server refuses a Gateway that shows less. A failed `load` refuses reads; a
- * failed `save` is logged. There is no store yet: the default keeps nothing,
- * and then only a rollback within one server's life is noticed. The planned
- * store, which lands with the shared state work: the attested front door keeps
- * each owner's highest released positions in the shared encrypted state
- * database, and hands them to each new sandbox with the key.
+ * A store may seed a whole reader or fetch each source when first needed.
+ * Both loads fail closed. A host that queues saves must flush them at release.
  */
 export interface HostedPositionStore {
   load(): Promise<readonly HostedSourcePosition[]>;
+  loadSource?(source: HostedSourceId): Promise<HostedSourcePosition | null>;
   save(position: HostedSourcePosition): Promise<void>;
 }
 
@@ -60,6 +57,7 @@ export interface HostedStreamReadsOptions extends SourceNames {
   readonly open: (
     knownPositions: readonly HostedSourcePosition[],
     onPosition: (position: HostedSourcePosition) => void,
+    loadPosition: HostedPositionStore["loadSource"],
   ) => Promise<HostedStreamReader>;
   readonly positions?: HostedPositionStore;
   readonly waitMs: number;
@@ -236,7 +234,11 @@ export function createHostedStreamReads(
         );
       });
       for (const position of saved) keepNewest(position);
-      lastOpened = await options.open([...newest.values()], onPosition);
+      lastOpened = await options.open(
+        [...newest.values()],
+        onPosition,
+        positions.loadSource,
+      );
       return lastOpened;
     })();
     const attempt = opening;

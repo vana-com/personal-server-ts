@@ -86,6 +86,8 @@ async function sandbox() {
   const { account, grants } = await hostedAccount();
   const state = {
     refusePosition: false,
+    refuseLoad: false,
+    holdLoad: false,
     holdPosition: false,
     down: false,
     remainingGrantLookups: Infinity,
@@ -249,6 +251,7 @@ async function sandbox() {
         if (!allowed) late.push(id);
         const storage = path === "/v1/storage-reads/sign";
         if (
+          (state.refuseLoad && path === "/v1/positions/load") ||
           (state.refusePosition && path === "/v1/positions") ||
           !allowed ||
           (storage && (state.refuse || !allowed.mayReadPath(body.uri)))
@@ -259,6 +262,7 @@ async function sandbox() {
         }
         if (
           (storage && state.holdSigning) ||
+          (state.holdLoad && path === "/v1/positions/load") ||
           (state.holdPosition && path === "/v1/positions")
         ) {
           held.push(stream);
@@ -266,9 +270,11 @@ async function sandbox() {
         }
         stream.respond({ ":status": 200 });
         stream.end(
-          path === "/v1/positions"
-            ? undefined
-            : JSON.stringify({ authorization: "Web3Signed " + TOKEN }),
+          path === "/v1/positions/load"
+            ? "null"
+            : path === "/v1/positions"
+              ? undefined
+              : JSON.stringify({ authorization: "Web3Signed " + TOKEN }),
         );
       });
     });
@@ -387,6 +393,7 @@ it("waits for its owner, serves a signed read and saves its position on the call
     expect.arrayContaining([
       "/v1/storage-reads/sign",
       "/v1/cutover-reads/sign",
+      "/v1/positions/load",
       "/v1/positions",
     ]),
   );
@@ -710,6 +717,14 @@ async function pendingPosition() {
   return { s, call, request, revoke, release };
 }
 
+it("withholds the answer and reports a full position store", async () => {
+  const { request, release } = await pendingPosition();
+  release(409);
+  const reply = await request.answer;
+  expect(reply.body).not.toContain(DATA);
+  expect(reply.body).toContain("Source position limit");
+});
+
 it("withholds the answer when a grant ends during a position save", async () => {
   const { request, revoke, release } = await pendingPosition();
   revoke();
@@ -754,6 +769,7 @@ it.each(["success", "failure"])(
       callbacks: {
         signCutoverRead: sign,
         signStorageRead: sign,
+        loadPosition: async () => null,
         async savePosition(_, signal) {
           events.push("save");
           await once(signal, "abort");
@@ -788,7 +804,9 @@ it.each(["success", "failure"])(
         timeout: 4000,
       });
       await vi.advanceTimersByTimeAsync(2000);
-      expect(JSON.stringify((await answer).body)).toContain(DATA);
+      const text = JSON.stringify((await answer).body);
+      if (result === "failure") expect(text).not.toContain(DATA);
+      else expect(text).toContain(DATA);
       expect(events.slice(events.indexOf("save"))).toEqual([
         "save",
         "cancel",
@@ -814,6 +832,33 @@ it("drops data deleted by another request during a position save", async () => {
   expect((await request.answer).body).not.toContain(DATA);
 });
 
+it.each(["refuseLoad", "holdLoad"] as const)(
+  "refuses a failed position lookup before storage and retries on a later request (%s)",
+  async (mode) => {
+    const s = await sandbox();
+    await s.account.collect("chatgpt", {
+      conversations: [{ id: "1", title: DATA }],
+    });
+    const { call } = await s.assign();
+    s.state[mode] = true;
+    const refused = await call().answer;
+    expect(refused.body).not.toContain(DATA);
+    expect(refused.activity).toMatchObject({
+      outcome: "failed",
+      reason: "gateway_down",
+    });
+    expect(s.account.remote.gets).toEqual([]);
+    s.state[mode] = false;
+    expect((await call().answer).body).toContain(DATA);
+    const count = () =>
+      s.callbacks.filter((c) => c.path === "/v1/positions/load").length;
+    const before = count();
+    expect((await call().answer).body).toContain(DATA);
+    expect(count()).toBe(before);
+  },
+  20_000,
+);
+
 it("retries an unsaved position only on a request granted that source", async () => {
   const s = await sandbox();
   await s.account.collect("chatgpt", {
@@ -824,7 +869,7 @@ it("retries an unsaved position only on a request granted that source", async ()
   });
   const { call } = await s.assign();
   s.state.refusePosition = true;
-  expect((await call().answer).body).toContain(DATA);
+  expect((await call().answer).body).not.toContain(DATA);
   s.state.refusePosition = false;
   const music = call(1);
   expect((await music.answer).body).toContain("Blue in Green");

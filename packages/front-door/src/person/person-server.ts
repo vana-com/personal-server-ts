@@ -48,7 +48,7 @@ import type {
   PersonMcpRequest,
 } from "../contracts/index.js";
 import { activityOf, toolOf } from "./activity.js";
-import type { CancellableCallbacks } from "./callbacks.js";
+import { CallbackFailed, type CancellableCallbacks } from "./callbacks.js";
 import type { LiveRequest, LiveRequests } from "./live-requests.js";
 import type { CountingLogger } from "./log.js";
 import { createFilesInMemory, createOldFileLoads } from "./old-files.js";
@@ -214,7 +214,7 @@ export function createPersonServer(options: {
     const signal = AbortSignal.any([request.signal, stop.signal]);
     const timeout = setTimeout(() => stop.abort(), SAVE_WAIT_MS).unref();
     try {
-      await Promise.allSettled(
+      const results = await Promise.allSettled(
         [...unsaved].map(async ([key, position]) => {
           if (sources !== "all" && !sources.has(position.connector)) return;
           await callbacks.savePosition(
@@ -224,10 +224,19 @@ export function createPersonServer(options: {
           if (unsaved.get(key) === position) unsaved.delete(key);
         }),
       );
+      request.signal.throwIfAborted();
+      for (const result of results) {
+        if (result.status !== "rejected") continue;
+        if (
+          result.reason instanceof CallbackFailed &&
+          result.reason.status === 409
+        )
+          return "full";
+        return "unavailable";
+      }
     } finally {
       clearTimeout(timeout);
     }
-    request.signal.throwIfAborted();
   }
 
   const limits = hostedReadLimits({});
@@ -238,6 +247,20 @@ export function createPersonServer(options: {
       ...PERSON_READ_CONCURRENCY,
       positions: {
         load: async () => secret.positions,
+        async loadSource(source) {
+          const request = requests.current();
+          const sources = request?.access?.sources;
+          if (
+            !request ||
+            !sources ||
+            (sources !== "all" && !sources.has(source.connector))
+          )
+            throw new Error("No active request for this source");
+          return callbacks.loadPosition(
+            { requestId: request.id, source },
+            request.signal,
+          );
+        },
         async save(position) {
           unsaved.set(
             controlScope(position.connector, position.namespace),
@@ -389,12 +412,35 @@ export function createPersonServer(options: {
       chainId,
       grants: opened.connection.grants,
     });
+    let saveFailure: Awaited<ReturnType<typeof savePositions>>;
     const response = await execute(
       toRequest(message, live.signal),
       opened.connection,
-      { ...opened.access, beforeReleaseChecks: () => savePositions(live) },
+      {
+        ...opened.access,
+        async beforeReleaseChecks() {
+          saveFailure = await savePositions(live);
+        },
+      },
     );
     const text = await response.text();
+    // Keep the final grant checks even if a save failed, but never release
+    // data without its high-water mark. A later granted request retries it.
+    if (saveFailure === "full")
+      return refusal(
+        message,
+        "position_limit",
+        "Source position limit reached. Open Vana on your computer to use this source.",
+        413,
+      );
+    if (saveFailure) {
+      live.loads.set("*", failedLoad("*", "gateway_unavailable"));
+      return refusal(
+        message,
+        "temporarily_unavailable",
+        "Source position unavailable. Try again shortly.",
+      );
+    }
     return text === "" ? null : (JSON.parse(text) as unknown);
   }
 
