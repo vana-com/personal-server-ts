@@ -79,6 +79,17 @@ export function unavailable(): Response {
   );
 }
 
+export function trustedKeeper(
+  status: Awaited<ReturnType<FrontKeeper["status"]>>,
+) {
+  return (
+    status.role === "front" &&
+    status.seed !== "refused" &&
+    status.refusal === undefined &&
+    Math.abs(status.clockDriftMs) <= 5000
+  );
+}
+
 export async function createFrontDoor(
   settings: FrontSettings,
   ports: FrontPorts,
@@ -106,6 +117,9 @@ export async function createFrontDoor(
     ].some((u) => new URL(u).protocol !== "https:")
   )
     throw new Error("Expected HTTPS settings");
+  const initial = await keeper.status();
+  if (!trustedKeeper(initial) || initial.seed !== "ready")
+    throw new Error("Keeper unavailable");
   const keys: KeyDeriver = keeper;
   const gateway = createGateway(gatewayUrl, ports.requestFetch);
   const signInKeys = await deriveSignInKeys(keeper);
@@ -258,8 +272,8 @@ export async function createFrontDoor(
   async function handle(request: Request, address?: string) {
     const url = new URL(request.url);
     const path = getPath(request);
-    if (path.startsWith(AGENT_PREFIX)) return agents.fetch(request);
     if (draining) return unavailable();
+    if (path.startsWith(AGENT_PREFIX)) return agents.fetch(request);
     if (path === "/mcp")
       return reads.run(request, async () => {
         await signIn.assertServable();
@@ -302,11 +316,7 @@ export async function createFrontDoor(
     const status = await keeper.status().catch(() => null);
     timeout();
     if (draining) return;
-    if (
-      status?.role !== "front" ||
-      status.seed !== "ready" ||
-      !(Math.abs(status.clockDriftMs) <= 5000)
-    ) {
+    if (!status || !trustedKeeper(status) || status.seed !== "ready") {
       report("fatal");
       return drain(0);
     }

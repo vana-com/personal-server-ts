@@ -3,6 +3,7 @@ import { getRequestListener } from "@hono/node-server";
 import { pause, systemClock } from "./clock.js";
 import { createReport, silenceConsole } from "./report.js";
 import {
+  trustedKeeper,
   approvalCors,
   createFrontDoor,
   unavailable,
@@ -35,11 +36,7 @@ export async function startFrontDoor(
   const hostname = new URL(settings.origin).hostname;
   for (;;) {
     const status = await keeper.status();
-    if (
-      status.role !== "front" ||
-      status.seed === "refused" ||
-      Math.abs(status.clockDriftMs) > 5000
-    ) {
+    if (!trustedKeeper(status)) {
       report("seed-refused");
       throw new Error("Keeper unavailable");
     }

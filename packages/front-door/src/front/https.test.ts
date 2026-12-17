@@ -162,3 +162,21 @@ it("waits for the keeper before requesting a key and never serves a refused seed
   await refused;
   expect(events).toEqual(["seed-waiting", "seed-refused"]);
 });
+
+it("rejects a keeper clock refusal before deriving TLS keys", async () => {
+  const host = createFakeHost();
+  const keeper = createFakeFrontKeeper({ host });
+  const status = await keeper.status();
+  keeper.status = async () => ({
+    ...status,
+    seed: "ready",
+    clockDriftMs: 0,
+    refusal: "clock",
+  });
+  keeper.deriveKey = async () => {
+    throw new Error("derived before checking clock");
+  };
+  await expect(startFrontDoor(settings, { host, keeper })).rejects.toThrow(
+    "Keeper unavailable",
+  );
+});

@@ -551,3 +551,18 @@ it("opens an envelope only once a slot is available", async () => {
   expect(await (await b.call()).text()).toContain(other.address);
   expect(opened()).toHaveLength(1);
 });
+
+it("stops on a keeper clock refusal even with stale zero drift and a ready seed", async () => {
+  const status = await keeper.status();
+  keeper.status = async () => ({
+    ...status,
+    seed: "ready",
+    clockDriftMs: 0,
+    refusal: "clock",
+  });
+  await clock.advance(10000);
+  expect((await request("/healthz")).status).toBe(503);
+  await expect(
+    createFrontDoor(settings, { keeper, host, clock }),
+  ).rejects.toThrow("Keeper unavailable");
+});
