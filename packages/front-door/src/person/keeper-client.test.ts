@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createPersonKeeper } from "./keeper-client.js";
 
 it.each([false, true])(
@@ -88,6 +88,36 @@ it("routes simultaneous front assignments and their end events by session", asyn
     expect(await one.closed).toEqual({ reason: "clock" });
     expect(await two.closed).toEqual({ reason: "released" });
   } finally {
+    keeper.close();
+    server.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("waits for an assignment past a day and rejects on disconnect", async () => {
+  const root = await mkdtemp(join(tmpdir(), "keeper-"));
+  const path = join(root, "api");
+  const server = createServer();
+  server.listen(path);
+  await once(server, "listening");
+  const keeper = createPersonKeeper(path);
+  const [peer] = await once(server, "connection");
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const assignment = keeper.assignment();
+    let ended = false;
+    void assignment.catch(() => {
+      ended = true;
+    });
+    await once(peer, "data");
+    vi.advanceTimersByTime(86_400_001);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(ended).toBe(false);
+    peer.destroy();
+    await expect(assignment).rejects.toMatchObject({ reason: "failed" });
+  } finally {
+    vi.useRealTimers();
+    peer.destroy();
     keeper.close();
     server.close();
     await rm(root, { recursive: true, force: true });

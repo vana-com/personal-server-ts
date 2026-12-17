@@ -79,11 +79,11 @@ function openKeeper(socketPath: string) {
     const text = JSON.stringify({ id, op, args });
     if (socket.destroyed || Buffer.byteLength(text) > MAX_LINE)
       return Promise.reject(new KeeperRefused("failed"));
-    // A spare can wait for hours. A lost reply may own a session, so retire
-    // the connection on timeout instead of accepting late assignments.
-    const ms =
-      op === "assignment" ? 86_400_000 : op === "assign" ? 15_000 : 5000;
-    const timer = setTimeout(gone, ms);
+    // A spare waits until the keeper assigns it or closes the socket.
+    const timer =
+      op === "assignment"
+        ? undefined
+        : setTimeout(gone, op === "assign" ? 15_000 : 5000);
     return new Promise((resolve, reject) => {
       calls.set(id, { op, resolve, reject });
       socket.write(text + "\n");
