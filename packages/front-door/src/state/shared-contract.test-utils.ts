@@ -99,6 +99,45 @@ export function describeSharedState(
       expect(await other.take(address)).toBeGreaterThan(0);
     });
 
+    it("hides client labels exactly 24 hours after creation without TTL cleanup", async () => {
+      const table = await open();
+      await setEra(table, 1);
+      let now = Date.now();
+      const door = openFrontDoor(table, { now: () => new Date(now) });
+      const clientId = "mcp-client-" + crypto.randomUUID();
+      const record = {
+        clientId,
+        clientName: "label",
+        createdAt: new Date(now).toISOString(),
+      };
+      await door.clients.create(record);
+      now += 86400000 - 1;
+      expect(await door.clients.getById(clientId)).toEqual(record);
+      now++;
+      expect(await door.clients.getById(clientId)).toBeNull();
+      expect(
+        await table.get({ pk: "N#" + clientId, sk: "client" }),
+      ).not.toBeNull();
+    });
+
+    it("hides retained connection and owner index rows when their lifetimes end", async () => {
+      const table = await open();
+      await setEra(table, 1);
+      let now = Date.now();
+      const door = openFrontDoor(table, { now: () => new Date(now) });
+      const pending = await startSignIn(door);
+      const { connectionId } = await signedIn(door);
+      await door.revoke(connectionId);
+      const revokedAt = now;
+      now = Date.parse(pending.expiresAt);
+      expect.soft(await door.getConnection(pending.connectionId)).toBeNull();
+      now = revokedAt + 30 * 86400000 - 1;
+      expect(await door.ownerConnections(OWNER)).toHaveLength(1);
+      now++;
+      expect.soft(await door.getConnection(connectionId)).toBeNull();
+      expect(await door.ownerConnections(OWNER)).toEqual([]);
+    });
+
     it("shares 200 calls per UTC day, records first use once and refunds the original day", async () => {
       const table = await open();
       let now = Date.now();

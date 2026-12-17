@@ -86,6 +86,8 @@ interface TokenState {
 }
 
 interface StoredConnection {
+  /** The pending connection ends with its authorization, before TTL cleanup. */
+  pendingUntil?: string;
   connection: McpConnectionRecord;
   binding: McpConnectionBinding | null;
   /** Null until the code is redeemed, and again once revoked. */
@@ -136,8 +138,24 @@ export function createHostedSignIn(options: HostedSignInOptions): HostedSignIn {
     const item = await table.get(key);
     return item && { value: codec.open(item) as T, rev: item.rev };
   }
-  const loadConnection = async (id: string) =>
-    UUID.test(id) ? load<StoredConnection>(connectionKey(id)) : null;
+  async function loadConnection(id: string) {
+    if (!UUID.test(id)) return null;
+    const stored = await load<StoredConnection>(connectionKey(id));
+    if (!stored) return null;
+    const { connection, pendingUntil } = stored.value;
+    if (
+      connection.status === "pending" &&
+      (!pendingUntil || !isFuture(pendingUntil, nowMs()))
+    )
+      return null;
+    if (
+      connection.status === "revoked" &&
+      (!connection.revokedAt ||
+        !(Date.parse(connection.revokedAt) + KEEP_REVOKED_MS > nowMs()))
+    )
+      return null;
+    return stored;
+  }
   const loadSignIn = async (id: string) =>
     UUID.test(id) ? load<StoredSignIn>(signInKey(id)) : null;
 
@@ -234,6 +252,7 @@ export function createHostedSignIn(options: HostedSignInOptions): HostedSignIn {
       // The tokens follow from `TokenState`; none is stored, not even hashed.
       delete connection.tokenExpiresAt;
       const pending: StoredConnection = {
+        pendingUntil: authorization.expiresAt,
         connection: { ...connection, tokenHash: "" },
         binding: null,
         tokens: null,
@@ -568,7 +587,10 @@ export function createHostedSignIn(options: HostedSignInOptions): HostedSignIn {
         await currentEra();
         if (!CLIENT_ID.test(clientId)) return null;
         const client = await load<McpOAuthClientRecord>(clientKey(clientId));
-        return client?.value ?? null;
+        return client &&
+          Date.parse(client.value.createdAt) + KEEP_CLIENT_MS > nowMs()
+          ? client.value
+          : null;
       },
     },
   };
