@@ -54,3 +54,42 @@ it.each([false, true])(
   },
   2000,
 );
+
+it("routes simultaneous front assignments and their end events by session", async () => {
+  const { createFrontKeeper } = await import("./keeper-client.js");
+  const root = await mkdtemp(join(tmpdir(), "keeper-"));
+  const path = join(root, "api");
+  const server = createServer((socket) => {
+    socket.once("data", () => {
+      for (const id of [2, 1]) {
+        const sessionId = String(id);
+        socket.write(
+          JSON.stringify({ id, ok: { sessionId } }) +
+            "\n" +
+            JSON.stringify({
+              event: "session-end",
+              sessionId,
+              reason: id === 1 ? "clock" : "released",
+            }) +
+            "\n",
+        );
+      }
+    });
+  });
+  server.listen(path);
+  await once(server, "listening");
+  const keeper = createFrontKeeper(path);
+  try {
+    const input = {} as Parameters<typeof keeper.assign>[0];
+    const [one, two] = await Promise.all([
+      keeper.assign(input),
+      keeper.assign(input),
+    ]);
+    expect(await one.closed).toEqual({ reason: "clock" });
+    expect(await two.closed).toEqual({ reason: "released" });
+  } finally {
+    keeper.close();
+    server.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

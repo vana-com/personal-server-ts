@@ -1,12 +1,10 @@
-/** `PersonKeeper` over the keeper's Unix socket: see contracts/keeper.ts. */
 import { connect } from "node:net";
-import { createInterface } from "node:readline";
 import {
   KeeperRefused,
+  type FrontKeeper,
   type KeeperEvent,
   type KeeperRequest,
   type KeeperResponse,
-  type OwnerHandoff,
   type PersonKeeper,
   type Session,
   type SessionEnd,
@@ -14,85 +12,131 @@ import {
 
 type Op = KeeperRequest["op"];
 type ArgsOf<O extends Op> = Extract<KeeperRequest, { op: O }>["args"];
+type End = (value: { reason: SessionEnd }) => void;
+const MAX_LINE = 1024 * 1024 + 4096;
 
-export interface PersonKeeperClient extends PersonKeeper {
-  close(): void;
-}
-
-/** A keeper that goes away ends every call and every session. */
-export function createPersonKeeper(socketPath: string): PersonKeeperClient {
+function openKeeper(socketPath: string) {
   const socket = connect(socketPath);
   const calls = new Map<
     number,
-    { resolve(value: unknown): void; reject(error: Error): void }
+    { op: Op; resolve(value: unknown): void; reject(error: Error): void }
   >();
-  // A session-end line can follow the assignment in the same socket read,
-  // before the assignment promise resumes. There is only one session.
-  let end!: (reason: { reason: SessionEnd }) => void;
-  const closed = new Promise<{ reason: SessionEnd }>((resolve) => {
-    end = resolve;
-  });
-  let sessionId: string | undefined;
-  let assignmentId: number | undefined;
+  const sessions = new Map<string, End>();
   let lastId = 0;
-  let isGone = false;
 
-  const gone = () => {
-    isGone = true;
+  function gone() {
+    socket.destroy();
     for (const { reject } of calls.values())
       reject(new KeeperRefused("failed"));
     calls.clear();
-    end({ reason: "peer-closed" });
-  };
+    for (const end of sessions.values()) end({ reason: "peer-closed" });
+    sessions.clear();
+  }
   socket.on("error", gone);
   socket.on("close", gone);
-  const lines = createInterface({ input: socket });
-  lines.on("error", gone);
-  lines.on("line", (line) => {
-    let message: KeeperResponse | KeeperEvent;
-    try {
-      message = JSON.parse(line) as KeeperResponse | KeeperEvent;
-    } catch {
-      socket.destroy();
-      return;
-    }
+
+  // Register synchronously. The next line in the same read can end the session.
+  function track(session: Session) {
+    session.closed = new Promise((resolve) =>
+      sessions.set(session.sessionId, resolve),
+    );
+  }
+  function receive(message: KeeperResponse | KeeperEvent) {
     if ("event" in message) {
-      if (message.sessionId === sessionId) end({ reason: message.reason });
+      sessions.get(message.sessionId)?.({ reason: message.reason });
+      sessions.delete(message.sessionId);
       return;
     }
     const call = calls.get(message.id);
     if (!call) return;
-    calls.delete(message.id);
     if ("error" in message) call.reject(new KeeperRefused(message.error));
     else {
-      if (message.id === assignmentId)
-        sessionId = (message.ok as { session: Session }).session.sessionId;
+      if (call.op === "assign") track(message.ok as Session);
+      if (call.op === "assignment")
+        track((message.ok as { session: Session }).session);
       call.resolve(message.ok);
+    }
+    calls.delete(message.id);
+  }
+  let line = "";
+  socket.setEncoding("utf8").on("data", (chunk: string) => {
+    try {
+      const parts = chunk.split("\n");
+      parts[0] = line + parts[0];
+      line = parts.pop()!;
+      if (Buffer.byteLength(line) > MAX_LINE) return gone();
+      for (const part of parts) {
+        if (Buffer.byteLength(part) > MAX_LINE) return gone();
+        receive(JSON.parse(part));
+      }
+    } catch {
+      gone();
     }
   });
 
   function call<O extends Op>(op: O, args: ArgsOf<O>): Promise<unknown> {
-    if (isGone) return Promise.reject(new KeeperRefused("failed"));
     const id = ++lastId;
-    if (op === "assignment") assignmentId = id;
+    const text = JSON.stringify({ id, op, args });
+    if (socket.destroyed || Buffer.byteLength(text) > MAX_LINE)
+      return Promise.reject(new KeeperRefused("failed"));
+    // A spare can wait for hours. A lost reply may own a session, so retire
+    // the connection on timeout instead of accepting late assignments.
+    const ms =
+      op === "assignment" ? 86_400_000 : op === "assign" ? 15_000 : 5000;
+    const timer = setTimeout(gone, ms);
     return new Promise((resolve, reject) => {
-      calls.set(id, { resolve, reject });
-      socket.write(`${JSON.stringify({ id, op, args })}\n`);
-    });
+      calls.set(id, { op, resolve, reject });
+      socket.write(text + "\n");
+    }).finally(() => clearTimeout(timer));
   }
-
   return {
+    call,
     status: () => call("status", {}) as ReturnType<PersonKeeper["status"]>,
-    async assignment() {
-      const { session, secret } = (await call("assignment", {})) as {
-        session: Omit<Session, "closed">;
-        secret: OwnerHandoff;
-      };
-      return { session: { ...session, closed }, secret };
-    },
+    close: gone,
+  };
+}
+
+export interface PersonKeeperClient extends PersonKeeper {
+  close(): void;
+}
+export function createPersonKeeper(path: string): PersonKeeperClient {
+  const { call, status, close } = openKeeper(path);
+  return {
+    status,
+    close,
+    assignment: () =>
+      call("assignment", {}) as ReturnType<PersonKeeper["assignment"]>,
     ready: async (sessionId) => void (await call("ready", { sessionId })),
     refuse: async (sessionId, reason) =>
       void (await call("refuse", { sessionId, reason })),
-    close: () => void socket.destroy(),
+  };
+}
+
+export function createFrontKeeper(
+  path: string,
+): FrontKeeper & { close(): void } {
+  const { call, status, close } = openKeeper(path);
+  return {
+    status,
+    close,
+    assign: (args) => call("assign", args) as Promise<Session>,
+    release: async (sessionId) => void (await call("release", { sessionId })),
+    info: (reportData) =>
+      call("info", {
+        reportData: Buffer.from(reportData).toString("hex"),
+      }) as ReturnType<FrontKeeper["info"]>,
+    async deriveKey(path) {
+      const {
+        key,
+        signatureChain: [first, second],
+      } = (await call("deriveKey", { path })) as {
+        key: string;
+        signatureChain: [string, string];
+      };
+      return {
+        key: Buffer.from(key, "hex"),
+        signatureChain: [Buffer.from(first, "hex"), Buffer.from(second, "hex")],
+      };
+    },
   };
 }
