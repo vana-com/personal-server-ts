@@ -198,7 +198,7 @@ export function createFakeGateway(): FakeGateway {
         const expired =
           data.expiresAt !== null && Date.parse(data.expiresAt) <= Date.now();
         return Response.json({
-          data: { expired, status: "confirmed", ...data },
+          data: Object.assign({ expired, status: "confirmed" }, data),
         });
       }
       return data ? Response.json({ data }) : refused(404);
