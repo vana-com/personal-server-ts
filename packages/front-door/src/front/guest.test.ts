@@ -88,23 +88,27 @@ it.runIf(guest && process.env.LAUNCHER_PID)(
           new URL("../../image/test/chain.pem", import.meta.url),
         ),
       },
-      getRequestListener(async (req) => {
-        const u = new URL(req.url);
-        if (/^\/v1\/(identity|grants|builders)(\/|$)/.test(u.pathname))
-          return gateway.fetch(req);
-        const storage = u.origin === settings.storageUrl;
-        const legacy =
-          u.href.toLowerCase().includes(oldId) || u.pathname.endsWith(oldPoint);
-        if (storage) {
-          if (!req.headers.get("authorization")?.startsWith("Web3Signed "))
-            return new Response(null, { status: 403 });
-          await (legacy ? revoke : block).wait();
-        }
-        return (legacy ? bob : alice).account.fetch(
-          new URL(u.pathname + u.search, storage ? STORAGE : GATEWAY),
-          { method: req.method, headers: req.headers },
-        );
-      }),
+      getRequestListener(
+        async (req) => {
+          const u = new URL(req.url);
+          if (/^\/v1\/(identity|grants|builders)(\/|$)/.test(u.pathname))
+            return gateway.fetch(req);
+          const storage = u.origin === settings.storageUrl;
+          const legacy =
+            u.href.toLowerCase().includes(oldId) ||
+            u.pathname.endsWith(oldPoint);
+          if (storage) {
+            if (!req.headers.get("authorization")?.startsWith("Web3Signed "))
+              return new Response(null, { status: 403 });
+            await (legacy ? revoke : block).wait();
+          }
+          return (legacy ? bob : alice).account.fetch(
+            new URL(u.pathname + u.search, storage ? STORAGE : GATEWAY),
+            { method: req.method, headers: req.headers },
+          );
+        },
+        { overrideGlobalObjects: false },
+      ),
     );
     const oldPoint = computeDataPointId(bob.owner.address, old);
     server.listen(443, "198.51.100.7");
@@ -165,12 +169,14 @@ it.runIf(guest && process.env.LAUNCHER_PID)(
       process.kill(Number(assigned!.match(/^user-(\d+)\.log$/)![1]), "SIGKILL");
       await during(reading, retry.started);
       process.kill(Number(process.env.LAUNCHER_PID), "SIGTERM");
-      await vi.waitFor(() =>
-        expect(
-          logs("front").some((name) =>
-            file(name).includes('"event":"draining"'),
-          ),
-        ).toBe(true),
+      // The listener closes first. The admitted call can still finish.
+      await vi.waitFor(
+        async () => {
+          await expect(
+            fetch(origin + "/mcp", { headers: { connection: "close" } }),
+          ).rejects.toThrow();
+        },
+        { timeout: 5000 },
       );
       retry.release();
       expect(await (await reading).text()).toContain("stream-marker");
