@@ -882,3 +882,42 @@ it.each(["missing", "outage", "approval"])(
     await reading.body!.cancel().catch(() => {});
   },
 );
+
+it.each(["timer", "wall clock"])(
+  "ends storage permission at the earliest signed expiry by %s",
+  async (mode) => {
+    const start = Math.floor(Date.now() / 1000) * 1000;
+    const now = vi.spyOn(Date, "now").mockReturnValue(start);
+    const client = await signIn(
+      local,
+      gateway,
+      owner,
+      ["github.profile", "spotify.profile"],
+      BigInt(start / 1000 + 30),
+    );
+    const builder = [...gateway.builders.values()][0]!;
+    const shorter = await signedGrant(
+      1,
+      owner,
+      builder,
+      ["github.profile"],
+      BigInt(start / 1000 + 2),
+      2n,
+    );
+    gateway.grants.set(shorter.id, shorter);
+    answer = ({ response }) => {
+      response.writeHead(200);
+      response.write("{");
+    };
+    const reading = await client.call();
+    const active = calls[0]!;
+    await clock.advance(1999);
+    expect((await sign(active)).status).toBe(200);
+    if (mode === "timer") await clock.advance(1);
+    else now.mockReturnValue(start + 2000);
+    expect((await sign(active)).status).toBe(403);
+    if (mode === "timer") expect(active.cancelled.aborted).toBe(true);
+    await reading.body!.cancel().catch(() => {});
+    expect((await client.refresh()).status).toBe(200);
+  },
+);

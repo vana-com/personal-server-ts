@@ -35,6 +35,7 @@ function reconnect(origin: string): Response {
 
 export interface Read {
   deadline: number;
+  limitTo(expiryMs: number): void;
   signal: AbortSignal;
   abort: AbortController;
   connectionId?: string;
@@ -138,6 +139,7 @@ export function createReads(options: {
       if (repeated) throw new GatewayUnavailable();
       return verify(read, connection, binding, true);
     }
+    if (grants.expiryMs !== undefined) read.limitTo(grants.expiryMs);
     read.checked = { person: identity, grants };
     return grants.live;
   }
@@ -153,10 +155,19 @@ export function createReads(options: {
     async run(request: Request, serve: () => Promise<Response>) {
       const abort = new AbortController();
       const signal = AbortSignal.any([request.signal, abort.signal]);
-      const cancel = clock.after(TIMEOUT_MS, () => abort.abort());
+      let cancel = clock.after(TIMEOUT_MS, () => abort.abort());
       const read: Read = {
         withdrawn: new Set(),
         deadline: clock.now() + TIMEOUT_MS,
+        limitTo(expiryMs) {
+          const left = expiryMs - Date.now();
+          if (left <= 0) throw new GatewayUnavailable();
+          const end = clock.now() + left;
+          if (end >= read.deadline) return;
+          read.deadline = end;
+          cancel();
+          cancel = clock.after(left, () => abort.abort());
+        },
         signal,
         abort,
         done() {

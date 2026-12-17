@@ -41,11 +41,16 @@ export interface Callbacks {
    * The request may read what `access` allows until the returned function is
    * called. A signature still being made is then not given out.
    */
-  begin(requestId: string, access: HostedReadAccess): () => void;
+  begin(
+    requestId: string,
+    access: HostedReadAccess,
+    expiryMs?: number,
+  ): () => void;
   handle(request: Http2ServerRequest, response: Http2ServerResponse): void;
 }
 
 interface Live {
+  expiryMs: number;
   access: HostedReadAccess;
 }
 
@@ -62,7 +67,7 @@ export function createCallbacks(options: CallbacksOptions): Callbacks {
     const { access } = asked;
     const session: ReadSession = {
       ...person,
-      isLive: () => live.get(id) === asked,
+      isLive: () => live.get(id) === asked && Date.now() < asked.expiryMs,
     };
     const body = await readJson(request);
     switch (`${request.method} ${request.url}`) {
@@ -102,8 +107,8 @@ export function createCallbacks(options: CallbacksOptions): Callbacks {
   }
 
   return {
-    begin(requestId, access) {
-      const entry: Live = { access };
+    begin(requestId, access, expiryMs = Infinity) {
+      const entry: Live = { access, expiryMs };
       live.set(requestId, entry);
       return () => {
         if (live.get(requestId) === entry) live.delete(requestId);

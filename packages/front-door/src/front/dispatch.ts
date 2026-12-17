@@ -105,7 +105,7 @@ export async function dispatch(options: {
   const { signal, deadline } = read;
   const {
     person,
-    grants: { live, dead },
+    grants: { live, dead, expiryMs },
   } = read.checked!;
   const revoked = revokedScopes(message, live, dead);
   if (revoked.length) return revokedScopesAnswer(message, revoked);
@@ -114,7 +114,7 @@ export async function dispatch(options: {
   const requestId = randomUUID();
   const lease = await pool.acquire(person, signal);
   const active = AbortSignal.any([signal, lease.ended]);
-  const finish = lease.link.callbacks.begin(requestId, access);
+  const finish = lease.link.callbacks.begin(requestId, access, expiryMs);
   const release = () => {
     active.removeEventListener("abort", release);
     finish();

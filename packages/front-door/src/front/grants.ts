@@ -23,6 +23,8 @@ const LOOKUPS_AT_ONCE = 8;
 
 export interface CheckedGrants {
   live: McpConnectionGrant[];
+  /** Earliest signed deadline among the permissions passed to the sandbox. */
+  expiryMs?: number;
   /** Revoked, expired, or removed from a newer signed registration. */
   dead: McpConnectionGrant[];
   /** Unknown to the Gateway, or not what was approved. Says nothing final. */
@@ -107,12 +109,16 @@ export async function checkGrants(options: {
     )
       return "refused";
     if (expired) return "dead";
-    return (
-      narrowGrants(
-        [asked],
-        [{ grantId: asked.grantId, scopes: grant.scopes }],
-      )[0] ?? "dead"
+    const [live] = narrowGrants(
+      [asked],
+      [{ grantId: asked.grantId, scopes: grant.scopes }],
     );
+    if (live && deadline)
+      checked.expiryMs = Math.min(
+        checked.expiryMs ?? Infinity,
+        deadline.expiryMs,
+      );
+    return live ?? "dead";
   };
   for (let from = 0; from < grants.length; from += LOOKUPS_AT_ONCE) {
     options.signal?.throwIfAborted();
