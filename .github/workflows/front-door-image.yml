@@ -9,12 +9,14 @@ on:
     paths:
       - packages/front-door/image/**
       - packages/front-door/src/host/**
+      - packages/front-door/src/contracts/**
       - .github/workflows/front-door-image.yml
   push:
     branches: [main]
     paths:
       - packages/front-door/image/**
       - packages/front-door/src/host/**
+      - packages/front-door/src/contracts/**
       - .github/workflows/front-door-image.yml
 
 permissions:

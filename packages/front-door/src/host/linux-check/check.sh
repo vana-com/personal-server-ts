@@ -12,13 +12,11 @@ here=$(cd "$(dirname "$0")" && pwd)
 
 if [ "${INSIDE:-}" != 1 ]; then
   bundles=$(cd "$1" && pwd)
-  cleanup() {
-    pkill -KILL -f linux-check/fake_firecracker.py || true
-    kill $(jobs -p) 2>/dev/null || true
-    ip netns delete fd-host 2>/dev/null || true
-    ip netns delete fd-world 2>/dev/null || true
-  }
-  trap cleanup EXIT
+  # PID 1 exiting ends only this run's helpers, including orphaned guests.
+  if [ "$$" != 1 ]; then
+    exec unshare --mount --pid --fork --mount-proc --kill-child "$0" "$@"
+  fi
+  mount -t tmpfs tmpfs /run
   modprobe -a tun nf_conntrack 2>/dev/null || true
   ip netns add fd-host
   ip netns add fd-world
@@ -41,7 +39,7 @@ fi
 
 bundles=$1 rounds=$2
 work=$(mktemp -d)
-trap 'cat "$work/log"; rm -rf "$work"; pkill -f "listen.py 443$" || true' EXIT
+trap 'cat "$work/log"; rm -rf "$work"' EXIT
 # Where the Nitro driver's files would be. This mount is ours alone.
 mount -t tmpfs tmpfs /sys/class/misc
 mkdir -p /sys/class/misc/nitro_enclaves/mem_pool
@@ -67,7 +65,7 @@ ip tuntap add dev tap99 mode tap
 node "$bundles/launcher.mjs" "$work/config.json" >"$work/log" 2>&1 &
 launcher=$!
 ready
-previous=$(pgrep -f "config-file /run/front-door/1/")
+previous=$(pgrep -P "$launcher" -f "config-file /run/front-door/1/")
 kill -KILL "$launcher"
 wait "$launcher" || test "$?" = 137
 nft list table inet front_door >/dev/null
@@ -76,7 +74,7 @@ node "$bundles/launcher.mjs" "$work/config.json" >"$work/log" 2>&1 &
 launcher=$!
 in_place() { # PLACE COMMAND...
   local pid
-  pid=$(pgrep -f "config-file /run/front-door/$1/")
+  pid=$(pgrep -P "$launcher" -f "config-file /run/front-door/$1/")
   shift
   nsenter --target "$pid" --net "$@"
 }

@@ -94,11 +94,15 @@ for pid in os.listdir("/proc"):
             continue
         with open("/proc/" + pid + "/cmdline", "rb") as stream:
             args = os.fsdecode(stream.read(8192)).split("\0")
-        if len(args) == 6 and binary.endswith(".py") and args[0].endswith("python3"):
+        executable = binary
+        if len(args) == 6 and binary.endswith("/linux-check/fake_firecracker.py") and args[0].endswith("python3"):
+            executable = sys.executable
             args = args[1:]
         if len(args) != 5 or args[:3] != [binary, "--no-api", "--config-file"] or args[4]:
             continue
         if not re.fullmatch(re.escape(directory) + r"/[1-9][0-9]{0,2}/config\.json", args[3]):
+            continue
+        if not os.path.samefile("/proc/" + pid + "/exe", executable):
             continue
         signal.pidfd_send_signal(fd, signal.SIGKILL)
         if not select.select([fd], [], [], 3)[0]:
