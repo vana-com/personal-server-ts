@@ -22,6 +22,12 @@ export interface SearchQuery {
   query: string;
   scopes?: readonly string[];
   limit?: number;
+  /**
+   * Drop hits below a fraction of the best one. Default true. Off where the
+   * documents are a page the server sized, not the caller: there the floor
+   * would compare blocks that a page of the caller's size keeps apart.
+   */
+  scoreFloor?: boolean;
 }
 
 export interface SearchIndex {
@@ -183,16 +189,21 @@ export class MiniSearchIndex implements SearchIndex {
     this.index.addAll(documents);
   }
 
-  search({ query, scopes, limit = 20 }: SearchQuery): SearchHit[] {
+  search({
+    query,
+    scopes,
+    limit = 20,
+    scoreFloor = true,
+  }: SearchQuery): SearchHit[] {
     const allowedScopes = scopes ? new Set(scopes) : null;
     const results = this.index.search(query, {
       filter: allowedScopes
         ? (result) => allowedScopes.has(String(result.scope))
         : undefined,
     });
-    const scoreFloor = (results[0]?.score ?? 0) * SCORE_FLOOR_RATIO;
+    const floor = scoreFloor ? (results[0]?.score ?? 0) * SCORE_FLOOR_RATIO : 0;
     return results
-      .filter((result) => result.score >= scoreFloor)
+      .filter((result) => result.score >= floor)
       .slice(0, limit)
       .map(toHit);
   }

@@ -30,6 +30,7 @@ import { decodeDataBlockCursor } from "../storage/blocks/index.js";
 import { buildDataBlocksAsync } from "../storage/blocks/build.js";
 import { readBuiltScopeBlocks } from "../storage/blocks/page.js";
 import { DataBlockStorageError } from "../storage/blocks/errors.js";
+import { incompleteNotice } from "../sync/scope-load.js";
 import {
   bytesToBase64,
   isBinaryEnvelope,
@@ -320,6 +321,8 @@ export interface McpScopeMetadata {
   sizeBytes?: number;
   /** Omitted when availability has not been established without a body read. */
   hasBlocks?: boolean;
+  /** As `McpDataReadBlocksResult.incomplete`. */
+  incomplete?: true;
 }
 
 export interface McpDataReadClient {
@@ -330,6 +333,23 @@ export interface McpDataReadClient {
    * auth port — MUST NOT be used when this is set.
    */
   enforcesPayment?: boolean;
+
+  /**
+   * The page a search should read, where it is not the caller's to choose. A
+   * server that holds sources in memory builds a scope's blocks again for
+   * every page, so small pages of a large scope cost its square. The page is
+   * searched in this process and not sent.
+   */
+  searchPageBytes?: number;
+
+  /**
+   * Set where every call loads its own scopes: the next page of a search may
+   * meet another list of them, so the search keeps its place by scope name.
+   */
+  scopesChangePerCall?: boolean;
+
+  /** When the wait of the request this client serves is over, as epoch ms. */
+  deadlineAt?: number;
 
   /**
    * On a server that loads scopes per request: the scopes it found under a
@@ -408,6 +428,8 @@ export interface McpDataReadClient {
     blockIds?: readonly string[];
     /** MCP tool the read came from, stamped onto the served access record. */
     tool?: string;
+    /** Aborted when the caller gave up, so the read does not hold others up. */
+    signal?: AbortSignal;
   }): Promise<McpDataReadBlocksResult>;
 
   /**
@@ -419,6 +441,7 @@ export interface McpDataReadClient {
   readBlockManifest?(params: {
     scope: string;
     grantId: string;
+    signal?: AbortSignal;
   }): Promise<DataBlockManifest | null>;
 
   /**
@@ -473,6 +496,13 @@ export interface McpDataListResult {
 
 export interface McpDataReadBlocksResult extends ReadScopeBlocksResponse {
   status: number;
+  /** The version of the stream view read. Only where scopes load on demand. */
+  version?: number;
+  /**
+   * The last import of the scope did not finish, so some of it may be missing.
+   * Only where scopes load on demand.
+   */
+  incomplete?: true;
 }
 
 export interface McpDataReadRawFileResult {
@@ -502,6 +532,13 @@ export class McpDataReadError extends Error {
     );
   }
 }
+
+const incompleteWarning = (scope: string) => ({
+  code: "incomplete_collection" as const,
+  message: incompleteNotice([scope]),
+});
+
+const LOADED_SEARCH_PAGE_BYTES = 4 * 1024 * 1024;
 
 export interface CreateMcpDataReadClientOptions {
   /**
@@ -581,6 +618,8 @@ interface WholeScopeRead {
   body: unknown;
   sizeBytes: number;
   fromStreamView: boolean;
+  /** The view says that the collection behind it did not finish. */
+  incomplete: boolean;
   /** The handler's served-read facts, present when the read was attributed to a grant. */
   served?: PersonalServerServedRead;
 }
@@ -601,8 +640,22 @@ function countUtf8Bytes(text: string): number {
 }
 
 export function createMcpDataReadClient(
-  options: CreateMcpDataReadClientOptions,
+  given: CreateMcpDataReadClientOptions,
 ): McpDataReadClient {
+  const { streamSyncRead } = given.dataApiDeps;
+  // One client serves one request. The host loaded the sources before it made
+  // this client, as a part of the same request, so one deadline covers both.
+  const onDemand = streamSyncRead?.onDemand?.forRequest();
+  const options: CreateMcpDataReadClientOptions =
+    streamSyncRead && onDemand
+      ? {
+          ...given,
+          dataApiDeps: {
+            ...given.dataApiDeps,
+            streamSyncRead: { ...streamSyncRead, onDemand },
+          },
+        }
+      : given;
   const basePath = options.basePath ?? "/v1/data";
 
   /**
@@ -616,6 +669,7 @@ export function createMcpDataReadClient(
     query?: URLSearchParams;
     payment?: string;
     inProcess: PersonalServerInProcessRead;
+    signal?: AbortSignal;
   }): Promise<Response> {
     const signingUri = `${basePath}/${encodeURIComponent(params.scope)}`;
     const authorization = await signMcpGranteeRequest({
@@ -636,6 +690,7 @@ export function createMcpDataReadClient(
         Authorization: authorization,
         ...(params.payment ? { "X-PAYMENT": params.payment } : {}),
       },
+      signal: params.signal,
     });
     return handlePersonalServerDataRequest(request, options.dataApiDeps, {
       basePath,
@@ -657,14 +712,16 @@ export function createMcpDataReadClient(
     payment?: string;
     read: Pick<
       PersonalServerInProcessRead,
-      "metadataOnly" | "logAccess" | "validateBody"
+      "metadataOnly" | "logAccess" | "validateBody" | "beforeBody"
     >;
+    signal?: AbortSignal;
   }): Promise<WholeScopeRead> {
     let served: PersonalServerServedRead | undefined;
     const response = await signedScopeRequest({
       scope: params.scope,
       grantId: params.grantId,
       payment: params.payment,
+      signal: params.signal,
       inProcess: {
         ...params.read,
         onServed: (read) => {
@@ -705,6 +762,7 @@ export function createMcpDataReadClient(
       body,
       sizeBytes,
       fromStreamView,
+      incomplete: response.headers.get("X-Stream-Sync-Complete") === "false",
       served,
     };
   }
@@ -822,8 +880,38 @@ export function createMcpDataReadClient(
     return { logId, timestamp, ipAddress, userAgent };
   }
 
+  /**
+   * A whole scope and its blocks are in memory until `work` ends. `work` passes
+   * `turn` to its read, which waits for a turn once the grant is checked.
+   */
+  async function holdingBody<T>(
+    given: AbortSignal | undefined,
+    work: (turn: {
+      signal?: AbortSignal;
+      beforeBody?: () => Promise<void>;
+    }) => Promise<T>,
+  ): Promise<T> {
+    if (!onDemand) return work({});
+    let giveBack: (() => void) | undefined;
+    try {
+      return await work({
+        signal: given,
+        beforeBody: async () => {
+          giveBack = await onDemand.takeTurn(given);
+        },
+      });
+    } finally {
+      giveBack?.();
+    }
+  }
+
   return {
     enforcesPayment: options.enforcesPayment ?? false,
+    ...(onDemand &&
+      options.dataApiDeps.accountStorageMode?.read() === "switched" && {
+        searchPageBytes: LOADED_SEARCH_PAGE_BYTES,
+        deadlineAt: onDemand.deadlineAt,
+      }),
     async listScopes({ scopePrefix, limit, offset, grantId } = {}) {
       const params = new URLSearchParams();
       if (scopePrefix) params.set("scopePrefix", scopePrefix);
@@ -895,11 +983,14 @@ export function createMcpDataReadClient(
         await authorizeScopeRead({ scope, grantId, metadataOnly: true });
         // Use the host's local listing selection, never resolve() or a legacy
         // index entry. A record count is not a byte size or block readiness.
-        const listed = await options.dataApiDeps.streamSyncRead.listScopes?.({
-          canRead: (candidate) => candidate === scope,
+        const listInput = {
+          canRead: (candidate: string) => candidate === scope,
           // As MCP reads do: a live installed incomplete head is readable.
           includeIncomplete: true,
-        });
+        };
+        const listed = onDemand
+          ? (await onDemand.forGrant([scope]).list(listInput)).scopes
+          : await options.dataApiDeps.streamSyncRead.listScopes?.(listInput);
         const entry = listed?.find((candidate) => candidate.scope === scope);
         return {
           scope,
@@ -936,6 +1027,7 @@ export function createMcpDataReadClient(
       payment,
       blockIds,
       tool,
+      signal: given,
     }) {
       if (options.dataApiDeps.streamSyncRead) {
         // The handler answers the read (decision, grant, charge, access log);
@@ -947,45 +1039,51 @@ export function createMcpDataReadClient(
         let checkedPage:
           Awaited<ReturnType<typeof readBuiltScopeBlocks>> | undefined;
         let cursorRefused = false;
+        let version: number | undefined;
         try {
-          const read = await readWholeScope({
-            scope,
-            grantId,
-            payment,
-            read: {
-              validateBody: async (body, served) => {
-                const built = await buildDataBlocksAsync({
-                  scope,
-                  collectedAt: readCollectedAt(scope, body),
-                  content: body,
-                });
-                try {
-                  checkedPage = await readBuiltScopeBlocks(built, {
-                    cursor,
-                    maxBytes: maxBytes ?? 16_384,
-                    ...(blockIds?.length ? { blockIds } : {}),
-                    cursorView: served.fromStreamView
-                      ? STREAM_VIEW_CURSOR_VIEW
-                      : undefined,
+          const read = await holdingBody(given, ({ signal, beforeBody }) =>
+            readWholeScope({
+              scope,
+              grantId,
+              payment,
+              signal,
+              read: {
+                beforeBody,
+                validateBody: async (body, served) => {
+                  version = served.version;
+                  const built = await buildDataBlocksAsync({
+                    scope,
+                    collectedAt: readCollectedAt(scope, body),
+                    content: body,
                   });
-                } catch (err) {
-                  if (
-                    err instanceof DataBlockStorageError &&
-                    err.code === "cursor_invalid"
-                  ) {
-                    cursorRefused = true;
-                    throw new ProtocolError(
-                      400,
-                      "INVALID_CURSOR",
-                      "The bounded read cursor is invalid for this scope.",
-                      { scope, reason: err.code },
-                    );
+                  try {
+                    checkedPage = await readBuiltScopeBlocks(built, {
+                      cursor,
+                      maxBytes: maxBytes ?? 16_384,
+                      ...(blockIds?.length ? { blockIds } : {}),
+                      cursorView: served.fromStreamView
+                        ? STREAM_VIEW_CURSOR_VIEW
+                        : undefined,
+                    });
+                  } catch (err) {
+                    if (
+                      err instanceof DataBlockStorageError &&
+                      err.code === "cursor_invalid"
+                    ) {
+                      cursorRefused = true;
+                      throw new ProtocolError(
+                        400,
+                        "INVALID_CURSOR",
+                        "The bounded read cursor is invalid for this scope.",
+                        { scope, reason: err.code },
+                      );
+                    }
+                    throw err;
                   }
-                  throw err;
-                }
+                },
               },
-            },
-          });
+            }),
+          );
           if (!checkedPage) {
             throw new Error(
               "the served page was not checked before settlement",
@@ -1016,7 +1114,16 @@ export function createMcpDataReadClient(
               userAgent: read.served.userAgent,
             });
           }
-          return { status: 200, ...result };
+          return {
+            status: 200,
+            ...result,
+            ...(onDemand && version !== undefined && { version }),
+            ...(onDemand &&
+              read.incomplete && {
+                incomplete: true as const,
+                warnings: [...result.warnings, incompleteWarning(scope)],
+              }),
+          };
         } catch (err) {
           if (
             cursorRefused ||
@@ -1143,22 +1250,43 @@ export function createMcpDataReadClient(
       }
     },
 
-    async readBlockManifest({ scope, grantId }) {
+    async readBlockManifest({ scope, grantId, signal: given }) {
       if (options.dataApiDeps.streamSyncRead) {
         try {
           // A table of contents carries no values: grant-gated and logged,
           // never charged, never reported as fulfilment.
-          const read = await readWholeScope({
-            scope,
-            grantId,
-            read: { metadataOnly: true },
+          return await holdingBody(given, async ({ signal, beforeBody }) => {
+            let manifest: DataBlockManifest | null = null;
+            const build = async (collectedAt: string, content: unknown) => {
+              ({ manifest } = await buildDataBlocksAsync({
+                scope,
+                collectedAt,
+                content,
+              }));
+            };
+            const read = await readWholeScope({
+              scope,
+              grantId,
+              signal,
+              read: {
+                metadataOnly: true,
+                beforeBody,
+                // Built here, so that the handler checks the grant after it.
+                ...(onDemand && {
+                  validateBody: (body: unknown) =>
+                    build(readCollectedAt(scope, body), body),
+                }),
+              },
+            });
+            if (!onDemand) await build(read.collectedAt, read.body);
+            const built = manifest as DataBlockManifest | null;
+            return built && onDemand && read.incomplete
+              ? {
+                  ...built,
+                  warnings: [...built.warnings, incompleteWarning(scope)],
+                }
+              : built;
           });
-          const built = await buildDataBlocksAsync({
-            scope,
-            collectedAt: read.collectedAt,
-            content: read.body,
-          });
-          return built.manifest;
         } catch (err) {
           if (err instanceof McpDataReadError && err.status === 404)
             return null;

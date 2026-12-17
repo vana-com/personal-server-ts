@@ -602,6 +602,26 @@ describe("runJob", () => {
     expect(fixture.runtime.specs[0]?.env.JOB_RESULT_MAX_BYTES).toBe("12345");
   });
 
+  it("passes the stream read settings to the sandbox", async () => {
+    const fixture = await createFixture();
+    fixture.deps.streamReads = {
+      maxSourceBytes: 1_000,
+      maxTotalBytes: 3_000,
+      waitMs: 5_000,
+    };
+
+    await runJob(fixture.job, fixture.identity, fixture.deps);
+
+    const env = fixture.runtime.specs[0]!.env;
+    expect(env).toMatchObject({
+      HOSTED_STREAM_READS: "true",
+      HOSTED_STREAM_MAX_SOURCE_BYTES: "1000",
+      HOSTED_STREAM_MAX_TOTAL_BYTES: "3000",
+      HOSTED_STREAM_WAIT_MS: "5000",
+    });
+    expect(() => assertSandboxEnv(env)).not.toThrow();
+  });
+
   it("awaits the configured work delay on the docker runtime path", async () => {
     const fixture = await createFixture();
     const sandboxPort = Number(new URL(sandboxOrigin).port);

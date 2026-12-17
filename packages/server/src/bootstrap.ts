@@ -32,6 +32,7 @@ import { accountStorageModeOf } from "@opendatalabs/personal-server-ts-core/sync
 import { createServerLocalSync } from "./localdb/sync.js";
 import { localDatabaseFile as localDatabaseFileAt } from "./localdb/database-file.js";
 import { createSwitchedSourceDeleteHold } from "./localdb/switched-source-delete.js";
+import { withGatewayDeadlines } from "./gateway-deadlines.js";
 import { withAccessLookups } from "./access-lookups.js";
 import { createKeepAliveFetch } from "./outbound-fetch.js";
 import {
@@ -47,6 +48,12 @@ import { createSeedStaging } from "./stream-sync/seed-staging.js";
 import { createFsStreamSyncFiles } from "./stream-sync/fs-files.js";
 import { openAliasSpool } from "./localdb/alias-spool.js";
 import { openBetterSqlite3 } from "./localdb/better-sqlite3-driver.js";
+import {
+  createServerHostedStreamReads,
+  hostedStreamSyncRead,
+  withRequestTimeout,
+  type HostedStreamReadsSettings,
+} from "./hosted-stream-reads.js";
 import type { DurableAdditionsOptions } from "@opendatalabs/personal-server-ts-core/additions";
 import {
   createDurableAdditions,
@@ -260,6 +267,7 @@ import {
 import { createSqliteQuestionStore } from "./storage/question-store.js";
 import {
   type RunIntake,
+  type BoundedStreamSyncBlobReader,
   type StreamSyncBlobs,
   type StreamSyncRegistry,
   type StampClock,
@@ -362,6 +370,15 @@ async function lookUpHostedServer(
     ): ReturnType<GatewayClient["getServer"]>;
   };
   return unlessAborted(client.getServer(address, { signal }), signal);
+}
+
+function requireBounded(
+  blobs: StreamSyncBlobs & Partial<BoundedStreamSyncBlobReader>,
+): BoundedStreamSyncBlobReader {
+  const { governor, getBounded } = blobs;
+  if (!getBounded)
+    throw new Error("hosted stream reads need a blob store with getBounded");
+  return { governor, getBounded: getBounded.bind(blobs) };
 }
 
 export interface CreateServerOptions {
@@ -481,9 +498,9 @@ export interface CreateServerOptions {
   /**
    * The stream-sync blob store. Default: the storage service at `gateway.url`.
    * A test with no storage service passes its own (for example
-   * `createMemoryStreamSyncBlobs()`).
+   * `createMemoryStreamSyncBlobs()`). Hosted stream reads need `getBounded`.
    */
-  streamSyncBlobs?: StreamSyncBlobs;
+  streamSyncBlobs?: StreamSyncBlobs & Partial<BoundedStreamSyncBlobReader>;
   /**
    * Target size, in bytes, of one published log segment. Default: 4 MiB. A test
    * lowers it to get a log of many segments from a small fixture.
@@ -531,6 +548,11 @@ export interface CreateServerOptions {
    * and before each read. Absent, the mode stays unknown until a host posts it.
    */
   cutoverReadAuthorizer?: CutoverReadAuthorizer;
+  /**
+   * Enclave profile only: read a switched account's stream data into memory
+   * when a request needs it. Absent, those reads are refused.
+   */
+  hostedStreamReads?: HostedStreamReadsSettings;
 }
 
 const DEFAULT_LOCAL_APPROVAL_PORT = 34127;
@@ -979,13 +1001,15 @@ async function bootstrapServer(
     options?.gatewayClient ?? createGatewayClient(config.gateway.url);
   const gatewayClient = isEnclave
     ? readOnlyGateway(
-        options?.gatewayClient
-          ? givenGateway
-          : withCancellableServerLookup(
-              givenGateway,
-              config.gateway.url,
-              outboundFetch,
-            ),
+        withGatewayDeadlines(
+          options?.gatewayClient
+            ? givenGateway
+            : withCancellableServerLookup(
+                givenGateway,
+                config.gateway.url,
+                outboundFetch,
+              ),
+        ),
       )
     : givenGateway;
 
@@ -1358,6 +1382,41 @@ async function bootstrapServer(
     requireStreamMode();
     return result;
   }
+  // The requests and the storage adapter are its own: they carry timeouts the
+  // legacy file path does not have.
+  const hostedFetch = withRequestTimeout((input, init) =>
+    (outboundFetch ?? fetch)(input, init),
+  );
+  const hostedStreamReads =
+    isEnclave &&
+    options?.hostedStreamReads &&
+    serverOwner &&
+    serverAccount &&
+    ownerKeyring
+      ? createServerHostedStreamReads({
+          settings: options.hostedStreamReads,
+          owner: serverOwner,
+          network: streamSyncNetwork(config.gateway),
+          keyring: ownerKeyring,
+          registry:
+            options.streamSyncRegistry ??
+            createGatewayStreamSyncRegistry({
+              gatewayUrl: config.gateway.url,
+              ownerAddress: serverOwner,
+              fetch: hostedFetch,
+            }),
+          storage: options.streamSyncBlobs
+            ? { blobs: requireBounded(options.streamSyncBlobs) }
+            : createSyncStorageAdapter({
+                config,
+                serverOwner,
+                serverAccount,
+                ...storageReads,
+                fetch: hostedFetch,
+              }),
+          logger,
+        })
+      : undefined;
   const localSyncSource =
     !isEnclave && serverOwner && ownerKeyring ? getLocalSync : undefined;
   const switchedSourceDelete = createSwitchedSourceDeleteHold({
@@ -2386,6 +2445,8 @@ async function bootstrapServer(
     loadedStorage,
     additions,
     localSync: localSyncSource,
+    streamSyncRead:
+      hostedStreamReads && hostedStreamSyncRead(hostedStreamReads),
     viewChanges,
     localFile: localSyncSource
       ? async (id) => {
@@ -2538,6 +2599,7 @@ async function bootstrapServer(
     await attempt(() => syncManager?.stop());
     // A request may have started an MCP state write it did not await.
     await attempt(() => mcpState?.close());
+    await attempt(() => hostedStreamReads?.close());
     await attempt(async () => {
       // Finish an outstanding open before releasing the database lock.
       await openingLocalSync?.catch(() => undefined);

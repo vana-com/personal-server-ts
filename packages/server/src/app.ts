@@ -51,6 +51,7 @@ import type {
 import {
   accountStorageModeFor,
   deleteCanonicalSource,
+  holdReadRecords,
   type CanonicalSourceDeleteDeps,
 } from "@opendatalabs/personal-server-ts-core/api";
 import type { StreamScopeResolver } from "@opendatalabs/personal-server-ts-core/stream-sync-read";
@@ -481,6 +482,17 @@ export function createApp(deps: AppDeps): Hono {
           lineage: async (input) => (await localSync()).history.lineage(input),
         }
       : undefined);
+  const onDemand = localSync ? undefined : deps.streamSyncRead?.onDemand;
+  /**
+   * `mcpHydrateScopes` loads files. For an account that reads streams it says
+   * so, having checked the mode: then `onDemand` is what loads.
+   */
+  const loadsStreams = (loads: readonly ScopeLoad[]) =>
+    onDemand !== undefined &&
+    loads.some(
+      (load) =>
+        load.state === "failed" && load.reason === "stream_sync_unavailable",
+    );
   // Absence is a missing host capability, not an unresolved connection.
   // Leave the query absent so switched routes use their typed refusal.
   const connectionLink = deps.pdpp?.connectionLink;
@@ -601,20 +613,41 @@ export function createApp(deps: AppDeps): Hono {
         }),
         accountStorageMode,
         refreshAccountMode: deps.refreshAccountMode ?? (async () => {}),
-        loadScopes,
-        serveData: async (c, loads) => {
+        deadlineOf: (startedAt) => onDemand?.since(startedAt).deadlineAt,
+        loadScopes: (scopes, { signal, startedAt }) =>
+          loadScopes(scopes, {
+            signal,
+            checkWithinMs:
+              onDemand && onDemand.since(startedAt).deadlineAt - Date.now(),
+          }),
+        serveData: async (c, loads, startedAt) => {
+          const onDemandReads = onDemand?.since(startedAt);
+          const { take, ...records } = holdReadRecords(dataRouteDeps);
           const reads = new Hono();
           reads.route(
             "/v1/data",
             dataRoutes({
               ...dataRouteDeps,
+              ...records,
               dataStorage: deps.loadedStorage?.(loads) ?? deps.dataStorage,
               legacyScopeView: undefined,
+              ...(streamSyncRead &&
+                onDemandReads && {
+                  streamSyncRead: {
+                    ...streamSyncRead,
+                    onDemand: onDemandReads,
+                  },
+                }),
               onDataRead: undefined,
             }),
           );
           reads.onError(onError);
-          return reads.fetch(c.req.raw, c.env);
+          return {
+            response: await reads.fetch(c.req.raw, c.env),
+            isNewest: () => onDemandReads?.isNewest() ?? true,
+            againUntil: onDemandReads?.deadlineAt,
+            takeRecords: take,
+          };
         },
       }),
     );
@@ -1123,6 +1156,7 @@ export function createApp(deps: AppDeps): Hono {
       localFile: deps.localFile,
       accountStorageMode,
       hosted: deps.profile === "enclave",
+      loadsOnDemand: onDemand !== undefined,
       mountPath: "/v1/sync",
     }),
   );
@@ -1201,8 +1235,16 @@ export function createApp(deps: AppDeps): Hono {
       "/enclave/v1/fleet",
       enclaveFleetRoutes({
         accessToken: deps.accessToken,
-        hydrate: (scopes, signal) => loadScopes(scopes, { signal }),
+        hydrate: async (scopes, signal) => {
+          const loads = await loadScopes(scopes, { signal });
+          // The read loads a switched account's sources, and it follows.
+          return loadsStreams(loads) ? [] : loads;
+        },
         observe: async (scope, loads) => {
+          // A switched read asks the Gateway for the newest data itself, so
+          // no version of a local copy stands for it.
+          if (accountStorageMode.read() === "switched" && onDemand)
+            return { dataVersion: null, ready: true, current: true };
           // The local legacy copy is not this account's data in any other mode.
           if (accountStorageMode.read() !== "unswitched")
             return { dataVersion: null, ready: false };
@@ -1235,28 +1277,59 @@ export function createApp(deps: AppDeps): Hono {
         accessToken: deps.accessToken,
         serverOwner: deps.serverOwner,
         execute: async (request, connection) => {
+          // One deadline for the load and for the reads that follow it.
+          const reads = onDemand?.forRequest();
           // `initialize` and `tools/list` need no data and must not fail.
           const message: unknown = await request.clone().json();
-          const loadFor = async (granted: typeof connection) =>
+          const scopesFor = (granted: typeof connection) =>
             isMcpHandshake(message)
               ? []
-              : loadScopes(requestedDataScopes(granted, message), {
-                  limit: searchScopeLimit(message),
-                  signal: request.signal,
-                });
-          const scopes = requestedDataScopes(connection, message);
-          const loads = await loadFor(connection);
+              : requestedDataScopes(granted, message);
+          const asked = {
+            limit: searchScopeLimit(message),
+            signal: request.signal,
+          };
+          const loadFor = async (some: string[]) => {
+            const files =
+              some.length > 0
+                ? await loadScopes(some, {
+                    ...asked,
+                    checkWithinMs: reads && reads.deadlineAt - Date.now(),
+                  })
+                : [];
+            // Another request may have learned of the switch during the load:
+            // then what the files say, also that there is none, is old.
+            if (
+              !loadsStreams(files) &&
+              accountStorageMode.read() !== "switched"
+            )
+              return files;
+            return reads
+              ? reads.load(some, asked)
+              : some.map((scope) =>
+                  failedLoad(scope, "stream_sync_unavailable"),
+                );
+          };
+          const scopes = scopesFor(connection);
+          const loads = await loadFor(scopes);
           return executeMcpConnectionRequest(
             request,
             connection,
-            mcpRouteDeps,
+            reads && streamSyncRead
+              ? {
+                  ...mcpRouteDeps,
+                  streamSyncRead: { ...streamSyncRead, onDemand: reads },
+                }
+              : mcpRouteDeps,
             loads,
-            // The places of a limited search go to the scopes granted now.
-            async (granted) =>
-              requestedDataScopes(granted, message).join("\n") ===
-              scopes.join("\n")
-                ? loads
-                : loadFor(granted),
+            // Made again, or for fewer grants: the places of a limited search
+            // go to the scopes granted now.
+            async (granted, again, afresh) => {
+              const now = scopesFor(granted);
+              const same = now.join("\n") === scopes.join("\n");
+              if (same && !(afresh && again)) return loads;
+              return again ? again.load(now, asked) : loadFor(now);
+            },
           );
         },
       }),

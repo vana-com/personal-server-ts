@@ -118,6 +118,44 @@ describe("agentConfigFromEnv", () => {
     });
   });
 
+  it("turns stream reads on only when asked, and checks their limits", () => {
+    const streamReads = (env: NodeJS.ProcessEnv) =>
+      agentConfigFromEnv({
+        DSTACK_FAKE: "1",
+        ENCLAVE_AGENT_SECRET: "agent-secret",
+        GATEWAY_URL: "https://gateway.example",
+        NODE_ID: "node-1",
+        NODE_SECRET: "node-secret",
+        PS_IMAGE: TAGGED_IMAGE,
+        SANDBOX_RUNTIME: "fake",
+        ...env,
+      }).jobs?.streamReads;
+    expect(streamReads({})).toBeUndefined();
+    // A compose file passes an unset variable as an empty string.
+    expect(
+      streamReads({ HOSTED_STREAM_READS: "", HOSTED_STREAM_WAIT_MS: "" }),
+    ).toBeUndefined();
+    expect(streamReads({ HOSTED_STREAM_READS: "true" })).toEqual({
+      maxSourceBytes: 10_000_000,
+      maxTotalBytes: 20_000_000,
+      waitMs: 20_000,
+    });
+    expect(
+      streamReads({
+        HOSTED_STREAM_READS: "true",
+        HOSTED_STREAM_MAX_SOURCE_BYTES: "1000",
+        HOSTED_STREAM_MAX_TOTAL_BYTES: "3000",
+        HOSTED_STREAM_WAIT_MS: "5000",
+      }),
+    ).toEqual({ maxSourceBytes: 1_000, maxTotalBytes: 3_000, waitMs: 5_000 });
+    expect(() => streamReads({ HOSTED_STREAM_READS: "yes" })).toThrow(
+      "HOSTED_STREAM_READS",
+    );
+    expect(() => streamReads({ HOSTED_STREAM_WAIT_MS: "30000" })).toThrow(
+      "HOSTED_STREAM_WAIT_MS",
+    );
+  });
+
   it("defaults Moksha jobs to the development storage API", () => {
     const config = agentConfigFromEnv({
       DSTACK_FAKE: "1",

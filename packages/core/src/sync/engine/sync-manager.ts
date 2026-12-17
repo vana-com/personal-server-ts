@@ -224,6 +224,8 @@ export interface HydrateScopesOptions {
   limit?: number;
   /** The caller's: once aborted, the work ends and stores nothing. */
   signal?: AbortSignal;
+  /** How long `canSync` may take, if less than the load itself may. */
+  checkWithinMs?: number;
 }
 
 /**
@@ -1939,13 +1941,21 @@ export function createSyncManager(
         },
       );
       const canRun = deadline
-        ? await unlessAborted(checked, deadline).catch(
-            (): SyncCanRunResult => ({
-              ok: false,
-              reason: "registration_check_failed",
-              message: "The server's registration could not be checked in time",
-            }),
-          )
+        ? await unlessAborted(
+            checked,
+            asked?.checkWithinMs === undefined
+              ? deadline
+              : AbortSignal.any([
+                  deadline,
+                  AbortSignal.timeout(
+                    Math.max(0, Math.ceil(asked.checkWithinMs)),
+                  ),
+                ]),
+          ).catch((): SyncCanRunResult => ({
+            ok: false,
+            reason: "registration_check_failed",
+            message: "The server's registration could not be checked in time",
+          }))
         : await checked;
       if (!canRun.ok) {
         // A caller that left says nothing about the registration.

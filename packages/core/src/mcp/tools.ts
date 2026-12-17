@@ -1,3 +1,4 @@
+import { compareNames, incompleteNotice } from "../sync/scope-load.js";
 import {
   decodeBase64UrlUtf8,
   encodeBase64UrlUtf8,
@@ -220,11 +221,41 @@ function textResult(value: unknown, isError = false): McpToolResult {
   };
 }
 
+/** The tools that expand a pattern, and so may miss what is newer. */
+const EXPANDING_TOOLS = new Set([
+  SEARCH_PERSONAL_CONTEXT_TOOL,
+  "list_granted_scopes",
+]);
+
+/**
+ * The same answer, saying that newer data is not in it. Undefined for an error,
+ * and for a tool that reads one scope: that one is simply read again.
+ */
+export function outdatedResult(
+  tool: string,
+  result: McpToolResult,
+): McpToolResult | undefined {
+  const [content] = result.content ?? [];
+  if (!EXPANDING_TOOLS.has(tool) || result.isError || content?.type !== "text")
+    return undefined;
+  const { notice, ...body } = JSON.parse(content.text) as {
+    notice?: string;
+  };
+  return textResult({
+    ...body,
+    notice: [NEWER_DATA_NOTICE, ...(notice ? [notice] : [])].join(" "),
+  });
+}
+
+const NEWER_DATA_NOTICE =
+  "New data arrived while this answer was made, so it may not include the newest. Ask again for the latest.";
+
 /** The answer for a scope this server could not load for this call. */
 function scopeUnavailableResult(err: McpScopeUnavailableError): McpToolResult {
   return textResult(
     {
       error: "scope_unavailable",
+      status: err.status,
       scope: err.scope,
       retryable: err.retryable,
       message: err.message,
@@ -720,6 +751,21 @@ function miniSearchMatchIndex(text: string, terms: readonly string[]): number {
   return 0;
 }
 
+/** `withTimeout` for work that stops when it is told its caller gave up. */
+async function withDeadline<T>(
+  work: (signal: AbortSignal) => Promise<T>,
+  timeoutMs: number,
+  operation: string,
+): Promise<T> {
+  const gaveUp = new AbortController();
+  try {
+    return await withTimeout(work(gaveUp.signal), timeoutMs, operation);
+  } catch (err) {
+    gaveUp.abort(err);
+    throw err;
+  }
+}
+
 export async function withTimeout<T>(
   promise: Promise<T>,
   timeoutMs: number,
@@ -1187,8 +1233,9 @@ const listGrantedScopes: McpToolDefinition = {
           scope,
           source: scope.split(".")[0],
           collectedAt: meta.collectedAt,
-          dataStatus:
-            meta.hasBlocks === undefined
+          dataStatus: meta.incomplete
+            ? ("incomplete" as const)
+            : meta.hasBlocks === undefined
               ? ("unknown" as const)
               : meta.hasBlocks
                 ? ("ready" as const)
@@ -1196,7 +1243,9 @@ const listGrantedScopes: McpToolDefinition = {
           sizeBytes: meta.sizeBytes,
           sizeClass,
           recommendedAccess,
-          reason,
+          reason: meta.incomplete
+            ? `${incompleteNotice([scope])} ${reason}`
+            : reason,
         };
       }),
     );
@@ -1505,16 +1554,18 @@ const readScope: McpToolDefinition = {
     const payment = typeof args.payment === "string" ? args.payment : undefined;
 
     try {
-      const result = await withTimeout(
-        readClient.readScopeBlocks({
-          scope,
-          grantId: grant.grantId,
-          cursor,
-          maxBytes,
-          payment,
-          tool: READ_SCOPE_TOOL,
-          ...(blockIds.length > 0 ? { blockIds } : {}),
-        }),
+      const result = await withDeadline(
+        (signal) =>
+          readClient.readScopeBlocks({
+            signal,
+            scope,
+            grantId: grant.grantId,
+            cursor,
+            maxBytes,
+            payment,
+            tool: READ_SCOPE_TOOL,
+            ...(blockIds.length > 0 ? { blockIds } : {}),
+          }),
         timeoutMs,
         `read blocks for ${scope}`,
       );
@@ -1668,8 +1719,13 @@ const listScopeBlocks: McpToolDefinition = {
     );
 
     try {
-      const manifest = await withTimeout(
-        readClient.readBlockManifest({ scope, grantId: grant.grantId }),
+      const manifest = await withDeadline(
+        (signal) =>
+          readClient.readBlockManifest!({
+            signal,
+            scope,
+            grantId: grant.grantId,
+          }),
         LIST_BLOCKS_TIMEOUT_MS,
         `read block manifest for ${scope}`,
       );
@@ -1751,7 +1807,48 @@ interface SearchCursorPayload {
   scopeIndex: number;
   /** Block cursor within that scope (if partial page was in progress). */
   blockCursor?: string;
+  /**
+   * Under `scopesChangePerCall`: what was searched for, in pages of what size.
+   * The place inside a page means nothing to another search.
+   */
+  search?: string;
+  /** With it: the version of the scope that was read, if the place is in it. */
+  version?: string;
+  /** With it: how many matches of the page at `blockCursor` were returned. */
+  skip?: number;
+  /**
+   * Under `scopesChangePerCall`: the scope at that index, and a digest of the
+   * names before it. Both must still hold, or the search starts again.
+   */
+  place?: { scope: string; before: string };
 }
+
+/** FNV-1a. It finds a difference; nothing is protected by it. */
+function digest(text: string): string {
+  let hash = 0x811c9dc5;
+  for (const char of text)
+    hash = Math.imul(hash ^ char.codePointAt(0)!, 0x01000193) >>> 0;
+  return hash.toString(16);
+}
+
+/** A place in a list of scopes sorted by name. */
+function searchPlace(
+  scopes: readonly string[],
+  scopeIndex: number,
+): SearchCursorPayload["place"] {
+  return {
+    scope: scopes[scopeIndex]!,
+    before: digest(scopes.slice(0, scopeIndex).join("\n")),
+  };
+}
+
+/** A search read one version of a scope and then met another. */
+class ScopeChangedError extends Error {}
+
+const scopeChanged = (err: unknown): boolean =>
+  err instanceof ScopeChangedError ||
+  (err instanceof McpDataReadError &&
+    (err.body as { error?: unknown } | null)?.error === "INVALID_CURSOR");
 
 function encodeSearchCursor(payload: SearchCursorPayload): string {
   return encodeBase64UrlUtf8(JSON.stringify(payload));
@@ -1771,6 +1868,15 @@ function decodeSearchCursor(raw: string): SearchCursorPayload | null {
           typeof payload.blockCursor === "string"
             ? payload.blockCursor
             : undefined,
+        ...(typeof payload.place?.scope === "string" && {
+          place: payload.place,
+        }),
+        ...(typeof payload.search === "string" && { search: payload.search }),
+        ...(typeof payload.version === "string" && {
+          version: payload.version,
+        }),
+        ...(Number.isSafeInteger(payload.skip) &&
+          payload.skip > 0 && { skip: payload.skip }),
       };
     }
     return null;
@@ -1836,15 +1942,20 @@ const searchPersonalContext: McpToolDefinition = {
       1000,
       MAX_SEARCH_TIMEOUT_MS,
     );
-    const maxBytes = clampInteger(
-      args.maxBytes,
-      DEFAULT_SEARCH_MAX_BYTES,
-      1,
-      MAX_SEARCH_MAX_BYTES,
-    );
+    const maxBytes =
+      readClient.searchPageBytes ??
+      clampInteger(
+        args.maxBytes,
+        DEFAULT_SEARCH_MAX_BYTES,
+        1,
+        MAX_SEARCH_MAX_BYTES,
+      );
     const totalTimeoutMs = Math.min(MAX_SEARCH_TOTAL_TIMEOUT_MS, timeoutMs);
     const startedAt = Date.now();
-    const deadline = startedAt + totalTimeoutMs;
+    const deadline = Math.min(
+      startedAt + totalTimeoutMs,
+      readClient.deadlineAt ?? Infinity,
+    );
     const discoveryTimeoutMs = Math.min(
       totalTimeoutMs,
       DEFAULT_SEARCH_DISCOVERY_TIMEOUT_MS,
@@ -1861,6 +1972,43 @@ const searchPersonalContext: McpToolDefinition = {
       readClient,
       requestedScopes,
     });
+    const scopes = readClient.scopesChangePerCall
+      ? [...resolved.scopes].sort(compareNames)
+      : resolved.scopes;
+    /** Set where each call reads afresh: a place there must name what it is in. */
+    const search = readClient.scopesChangePerCall
+      ? digest(`${maxBytes}\n${query}`)
+      : undefined;
+    const cursorAt = (
+      scopeIndex: number,
+      blockCursor?: string,
+      inPage: Pick<SearchCursorPayload, "version" | "skip"> = {},
+    ) =>
+      encodeSearchCursor({
+        scopeIndex,
+        blockCursor,
+        ...(search !== undefined && {
+          ...inPage,
+          search,
+          place: searchPlace(scopes, scopeIndex),
+        }),
+      });
+    const staleCursor = (message: string) =>
+      textResult({ error: "search_cursor_stale", message }, true);
+    // With nothing listed at all, the failure below says more.
+    const listFailed = scopes.length === 0 && resolved.unavailable.length > 0;
+    if (resumeCursor && readClient.scopesChangePerCall && !listFailed) {
+      const { scopeIndex, place } = resumeCursor;
+      const now = searchPlace(scopes, scopeIndex);
+      if (resumeCursor.search !== search)
+        return staleCursor(
+          "This cursor continues another search. Search again without the cursor.",
+        );
+      if (place?.scope !== now?.scope || place?.before !== now?.before)
+        return staleCursor(
+          "The available sources changed since this search began. Search again without the cursor.",
+        );
+    }
     const matches: Array<{
       scope: string;
       grantId: string;
@@ -1874,6 +2022,7 @@ const searchPersonalContext: McpToolDefinition = {
     }> = [];
     const searchedScopes: string[] = [];
     const truncatedScopes: string[] = [];
+    const incompleteScopes = new Set<string>();
     // Chargeable scopes hit on a paid (self-signing) session. Search is a free
     // discovery/preview surface and does not settle x402 payments — it surfaces
     // these explicitly so the client retrieves them via read_scope with a
@@ -1887,18 +2036,24 @@ const searchPersonalContext: McpToolDefinition = {
 
     // When resuming, start from the scope index encoded in the cursor
     const startScopeIndex = resumeCursor
-      ? Math.max(0, Math.min(resumeCursor.scopeIndex, resolved.scopes.length))
+      ? Math.max(0, Math.min(resumeCursor.scopeIndex, scopes.length))
       : 0;
     const initialBlockCursor = resumeCursor?.blockCursor ?? undefined;
 
     let nextSearchCursor: string | undefined;
     /** Where to go on from. A continued search that has not moved keeps its own. */
-    const goOnFrom = (scopeIndex: number, blockCursor?: string) =>
+    const goOnFrom = (
+      scopeIndex: number,
+      blockCursor?: string,
+      inPage: Pick<SearchCursorPayload, "version" | "skip"> = {},
+    ) =>
       resumeCursor &&
       scopeIndex === startScopeIndex &&
-      blockCursor === initialBlockCursor
+      blockCursor === initialBlockCursor &&
+      inPage.version === resumeCursor.version &&
+      (inPage.skip ?? 0) === (resumeCursor.skip ?? 0)
         ? (args.cursor as string)
-        : encodeSearchCursor({ scopeIndex, blockCursor });
+        : cursorAt(scopeIndex, blockCursor, inPage);
     /** Where a read may go unanswered, told as a source that timed out. */
     const timedOut: string[] = [];
     /**
@@ -1914,24 +2069,32 @@ const searchPersonalContext: McpToolDefinition = {
       scopeIndex: number,
       scope: string,
       blockCursor?: string,
+      inPage: Pick<SearchCursorPayload, "version" | "skip"> = {},
     ) => {
-      nextSearchCursor = goOnFrom(scopeIndex, blockCursor);
+      nextSearchCursor = goOnFrom(scopeIndex, blockCursor, inPage);
       errors.push({ scope, error: "search_total_timeout" });
       if (readClient.scopesUnder) timedOut.push(scope);
     };
 
     for (
       let scopeIndex = startScopeIndex;
-      scopeIndex < resolved.scopes.length;
+      scopeIndex < scopes.length;
       scopeIndex += 1
     ) {
-      const scope = resolved.scopes[scopeIndex];
+      const scope = scopes[scopeIndex];
       // Use block cursor from resume only for the first scope we process
       let cursor: string | undefined =
         scopeIndex === startScopeIndex ? initialBlockCursor : undefined;
+      const resumesHere =
+        search !== undefined && scopeIndex === startScopeIndex
+          ? resumeCursor
+          : null;
+      /** The version the place in this scope is of, once it was read. */
+      let version = resumesHere?.version;
+      let skip = resumesHere?.skip ?? 0;
       const remainingBeforeScope = deadline - Date.now();
       if (remainingBeforeScope <= 0) {
-        outOfTime(scopeIndex, scope, cursor);
+        outOfTime(scopeIndex, scope, cursor, { version, skip });
         break;
       }
       const grant = resolveGrantForScope(connection, scope);
@@ -1940,17 +2103,19 @@ const searchPersonalContext: McpToolDefinition = {
       // The index preview path bypasses the data API auth port (and thus
       // x402). Skip it when reads are payment-enforced so paid content is never
       // previewed for free — search falls back to the paid bounded block read.
+      // It returns only the best matches, with no way to ask for the rest.
       if (
         !resumeCursor &&
+        search === undefined &&
         !readClient.enforcesPayment &&
         typeof readClient.searchScopeIndex === "function"
       ) {
         const remainingMs = deadline - Date.now();
         if (remainingMs <= 0) {
-          outOfTime(scopeIndex, scope, cursor);
+          outOfTime(scopeIndex, scope, cursor, { version, skip });
           break;
         }
-        const remainingScopes = resolved.scopes.length - scopeIndex;
+        const remainingScopes = scopes.length - scopeIndex;
         const perScopeTimeoutMs = Math.min(
           Math.max(250, Math.floor(remainingMs / Math.max(1, remainingScopes))),
           remainingMs,
@@ -1983,10 +2148,8 @@ const searchPersonalContext: McpToolDefinition = {
             }
             if (matches.length >= limit) {
               const nextScopeIndex = scopeIndex + 1;
-              if (nextScopeIndex < resolved.scopes.length) {
-                nextSearchCursor = encodeSearchCursor({
-                  scopeIndex: nextScopeIndex,
-                });
+              if (nextScopeIndex < scopes.length) {
+                nextSearchCursor = cursorAt(nextScopeIndex);
               }
               break;
             }
@@ -2017,7 +2180,7 @@ const searchPersonalContext: McpToolDefinition = {
         scopeSearched = true;
       };
       const stopHere = () => {
-        outOfTime(scopeIndex, scope, cursor);
+        outOfTime(scopeIndex, scope, cursor, { version, skip });
         scopeTruncated = Boolean(cursor);
         outOfTimeHere = true;
       };
@@ -2031,7 +2194,7 @@ const searchPersonalContext: McpToolDefinition = {
           pageCount += 1;
           // Where a read may go unanswered, only a page that came back counts.
           if (!readClient.scopesUnder) countAsSearched();
-          const remainingScopes = resolved.scopes.length - scopeIndex;
+          const remainingScopes = scopes.length - scopeIndex;
           const perScopeTimeoutMs = Math.min(
             Math.max(
               250,
@@ -2041,14 +2204,16 @@ const searchPersonalContext: McpToolDefinition = {
           );
           let result: Awaited<ReturnType<typeof readClient.readScopeBlocks>>;
           try {
-            result = await withTimeout(
-              readClient.readScopeBlocks({
-                scope,
-                grantId: grant.grantId,
-                cursor,
-                maxBytes,
-                tool: SEARCH_PERSONAL_CONTEXT_TOOL,
-              }),
+            result = await withDeadline(
+              (signal) =>
+                readClient.readScopeBlocks({
+                  signal,
+                  scope,
+                  grantId: grant.grantId,
+                  cursor,
+                  maxBytes,
+                  tool: SEARCH_PERSONAL_CONTEXT_TOOL,
+                }),
               perScopeTimeoutMs,
               `read blocks for ${scope}`,
             );
@@ -2065,6 +2230,13 @@ const searchPersonalContext: McpToolDefinition = {
             break;
           }
           countAsSearched();
+          if (result.incomplete) incompleteScopes.add(scope);
+          if (search !== undefined) {
+            const read = String(result.version ?? result.collectedAt);
+            if (version !== undefined && version !== read)
+              throw new ScopeChangedError();
+            version = read;
+          }
           const pageText = blockPageSearchText(result.blocks);
           const { documents, textById } = blockPageSearchDocuments(
             scope,
@@ -2073,13 +2245,20 @@ const searchPersonalContext: McpToolDefinition = {
           // Every hit the page can still contribute, not one per page: the
           // index is thrown away with the page, so a discarded hit is a block
           // the caller can never reach again.
-          const pageHits =
+          const wanted = limit - matches.length;
+          const ranked =
             documents.length > 0
               ? MiniSearchIndex.build(documents).search({
                   query,
-                  limit: limit - matches.length,
+                  // One more than fits, to know whether the page has more.
+                  limit: search === undefined ? wanted : skip + wanted + 1,
+                  // A page of the server's size holds many blocks that a page
+                  // of the caller's size, as on Desktop, would search apart.
+                  scoreFloor: readClient.searchPageBytes === undefined,
                 })
               : [];
+          const pageHits = ranked.slice(skip, skip + wanted);
+          const moreInPage = ranked.length > skip + wanted;
           for (const pageHit of pageHits) {
             if (matches.length >= limit) break;
             const hitText = textById.get(pageHit.id) ?? pageText;
@@ -2092,7 +2271,7 @@ const searchPersonalContext: McpToolDefinition = {
                 miniSearchMatchIndex(hitText, pageHit.terms),
               ),
               searchedChars: pageText.length,
-              truncated: Boolean(result.nextCursor),
+              truncated: moreInPage || Boolean(result.nextCursor),
               // The id of the block that matched, so the caller can fetch it
               // with read_scope({ blockIds }) instead of walking cursors.
               ...(pageHit.blockRef ? { blockRef: pageHit.blockRef } : {}),
@@ -2100,6 +2279,16 @@ const searchPersonalContext: McpToolDefinition = {
               terms: pageHit.terms,
             });
           }
+          if (moreInPage) {
+            scopeTruncated = true;
+            // The same page again: its other matches follow these.
+            nextSearchCursor = cursorAt(scopeIndex, cursor, {
+              version,
+              skip: skip + wanted,
+            });
+            break;
+          }
+          skip = 0;
           if (result.nextCursor) {
             cursor = result.nextCursor;
             if (
@@ -2108,10 +2297,7 @@ const searchPersonalContext: McpToolDefinition = {
             ) {
               scopeTruncated = true;
               // More pages remain in this scope — cursor points here
-              nextSearchCursor = encodeSearchCursor({
-                scopeIndex,
-                blockCursor: cursor,
-              });
+              nextSearchCursor = cursorAt(scopeIndex, cursor, { version });
               break;
             }
             continue;
@@ -2135,6 +2321,18 @@ const searchPersonalContext: McpToolDefinition = {
           if (!paymentRequiredScopes.includes(scope)) {
             paymentRequiredScopes.push(scope);
           }
+        } else if (search !== undefined && scopeChanged(err)) {
+          // Where the search stopped is a place in data that is gone.
+          if (resumesHere?.version !== undefined && pageCount === 1)
+            return staleCursor(
+              `Scope "${scope}" changed since this search began. Search again without the cursor.`,
+            );
+          errors.push({
+            scope,
+            error: "scope_changed",
+            bodyPreview:
+              "The scope changed while it was searched, so some of its matches are missing. Search it again.",
+          });
         } else if (
           err instanceof OperationTimeoutError &&
           readClient.scopesUnder
@@ -2177,10 +2375,8 @@ const searchPersonalContext: McpToolDefinition = {
         // A cursor set inside the scope wins: it still has unread pages, and
         // pointing past it would silently drop them.
         const nextScopeIndex = scopeIndex + 1;
-        if (!nextSearchCursor && nextScopeIndex < resolved.scopes.length) {
-          nextSearchCursor = encodeSearchCursor({
-            scopeIndex: nextScopeIndex,
-          });
+        if (!nextSearchCursor && nextScopeIndex < scopes.length) {
+          nextSearchCursor = cursorAt(nextScopeIndex);
         }
         break;
       }
@@ -2227,6 +2423,9 @@ const searchPersonalContext: McpToolDefinition = {
         : []),
       ...(retryLater.length > 0
         ? [partlySearchedNotice(retryLater, true)]
+        : []),
+      ...(incompleteScopes.size > 0
+        ? [incompleteNotice([...incompleteScopes])]
         : []),
       ...(slow.length > 0 ? [slowSourcesNotice(slow, isSearched)] : []),
     ];

@@ -134,6 +134,11 @@ describe("MiniSearchIndex", () => {
     expect(index.search({ query: "kiln firing" }).map((hit) => hit.id)).toEqual(
       ["strong"],
     );
+    expect(
+      index
+        .search({ query: "kiln firing", scoreFloor: false })
+        .map((hit) => hit.id),
+    ).toEqual(["strong", "weak"]);
   });
 
   it("indexes plain text documents without JSON/schema inference", () => {

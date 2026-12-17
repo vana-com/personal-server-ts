@@ -23,6 +23,8 @@ const STREAM_SYNC = fileURLToPath(
   new URL("../../../stream-sync/src/index.ts", import.meta.url),
 );
 const ENTRY = resolve(SRC, "localdb/hosted-reader.ts");
+/** The reader, and the module that chooses what a server asks it. */
+const ENTRIES = [ENTRY, resolve(SRC, "localdb/hosted-reads.ts")];
 
 /** Files whose use is a write. None may load. */
 const WRITES = [
@@ -35,7 +37,8 @@ const WRITES = [
   /^localdb\/(sync-before-begin|part-layout|index)\.ts$/,
   /^stream-sync\/(publish-plan|intake|run-finish-plan|seed-staging)\.ts$/,
   /^stream-sync\/(registry|blobs|delete-metadata|memory-registry)\.ts$/,
-  /^(signing|gateway|sync)\//,
+  // `scope-load.ts` holds the names and messages of load outcomes.
+  /^(signing|gateway|sync(?!\/scope-load\.ts$))\//,
 ];
 /**
  * `personal-server-ts-stream-sync` has one entry, so its planning code loads
@@ -93,7 +96,7 @@ function graph(extra = "") {
   const files = new Set<string>();
   const packages = new Set<string>();
   const unnamed: string[] = [];
-  const queue = [ENTRY];
+  const queue = [...ENTRIES];
   for (let path = queue.pop(); path; path = queue.pop()) {
     if (files.has(path)) continue;
     files.add(path);
@@ -121,6 +124,7 @@ describe("what the hosted reader loads", () => {
   it("holds no module that writes, and no unexpected package", () => {
     const { modules, writes, packages, unnamed } = graph();
     expect(modules).toContain("localdb/log-apply.ts");
+    expect(modules).toContain("localdb/hosted-reads.ts");
     expect(writes).toEqual([]);
     expect(packages).toEqual([]);
     expect(unnamed).toEqual([]);
@@ -303,7 +307,8 @@ async function reachableCalls(contents: string): Promise<string[]> {
 }
 
 describe("what the hosted reader can reach", () => {
-  const READER = `export * from "./localdb/hosted-reader.ts";`;
+  const READER = `export * from "./localdb/hosted-reader.ts";
+export * from "./localdb/hosted-reads.ts";`;
 
   it("makes no write", async () => {
     expect((await reachableCalls(READER)).sort()).toEqual(

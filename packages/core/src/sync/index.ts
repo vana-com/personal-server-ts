@@ -44,6 +44,7 @@ export {
 export {
   failedLoad,
   isScopePattern,
+  scopeLoadMessage,
   scopePatternCovers,
   type FailedScopeLoad,
   type ScopeLoad,

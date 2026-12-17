@@ -92,6 +92,16 @@ export interface AgentJobsConfig {
   jobResultMaxBytes: number;
   sandboxDebug: boolean;
   gatewayBypassSecret?: string;
+  streamReads?: SandboxStreamReads;
+}
+
+/** Stream reads for accounts that use stream sync, held in sandbox memory. */
+export interface SandboxStreamReads {
+  /** The most one source may take in storage. */
+  maxSourceBytes: number;
+  maxTotalBytes: number;
+  /** How long one read waits for its sources. */
+  waitMs: number;
 }
 
 export interface AgentConfig {
@@ -205,6 +215,8 @@ function jobsConfig(env: NodeJS.ProcessEnv): AgentJobsConfig | undefined {
     MIN_POSITIVE_INTEGER,
   );
 
+  const streamReads = readStreamReads(env);
+
   let gatewayUrl: URL;
   try {
     gatewayUrl = new URL(env.GATEWAY_URL);
@@ -269,6 +281,7 @@ function jobsConfig(env: NodeJS.ProcessEnv): AgentJobsConfig | undefined {
     sync,
     workDelayMs,
     jobResultMaxBytes,
+    ...(streamReads && { streamReads }),
     sandboxDebug: env.SANDBOX_DEBUG === SANDBOX_DEBUG_ENABLED,
     ...(env.VERCEL_PROTECTION_BYPASS
       ? { gatewayBypassSecret: env.VERCEL_PROTECTION_BYPASS }
@@ -463,6 +476,38 @@ function readSync(value: string | undefined): SandboxSyncMode {
   }
 
   return sync;
+}
+
+function readStreamReads(
+  env: NodeJS.ProcessEnv,
+): SandboxStreamReads | undefined {
+  const flag = env.HOSTED_STREAM_READS || "false";
+  if (flag !== "true" && flag !== "false")
+    throw new Error("HOSTED_STREAM_READS must be true or false");
+  const maxSourceBytes = readInteger(
+    env.HOSTED_STREAM_MAX_SOURCE_BYTES || undefined,
+    "HOSTED_STREAM_MAX_SOURCE_BYTES",
+    // What a 512 MB sandbox loads with memory to spare.
+    10_000_000,
+    MIN_POSITIVE_INTEGER,
+  );
+  const maxTotalBytes = readInteger(
+    env.HOSTED_STREAM_MAX_TOTAL_BYTES || undefined,
+    "HOSTED_STREAM_MAX_TOTAL_BYTES",
+    Math.min(2 * maxSourceBytes, Number.MAX_SAFE_INTEGER),
+    MIN_POSITIVE_INTEGER,
+  );
+  // Under the 30 s an MCP tool call may take.
+  const waitMs = readInteger(
+    env.HOSTED_STREAM_WAIT_MS || undefined,
+    "HOSTED_STREAM_WAIT_MS",
+    20_000,
+    MIN_POSITIVE_INTEGER,
+    25_000,
+  );
+  return flag === "true"
+    ? { maxSourceBytes, maxTotalBytes, waitMs }
+    : undefined;
 }
 
 function readInteger(

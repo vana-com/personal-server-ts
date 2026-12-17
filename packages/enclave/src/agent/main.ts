@@ -137,6 +137,7 @@ async function startJobs(
     sync: config.sync,
     logger,
     jobResultMaxBytes: config.jobResultMaxBytes,
+    ...(config.streamReads && { streamReads: config.streamReads }),
   } satisfies PrewarmDeps;
   const mcp = await startMcpIngress(
     sandboxDeps,

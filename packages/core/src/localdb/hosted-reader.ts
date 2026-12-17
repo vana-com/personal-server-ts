@@ -7,6 +7,7 @@ import {
   isBodyPieceBlobName,
   isLogStream,
   logScope,
+  maxSegmentRefs,
   parseScope,
   segmentBlobName,
   snapshotPartBlobName,
@@ -195,7 +196,7 @@ export interface HostedStreamReaderOptions {
   readonly streamCrypto?: StreamCryptoPort;
   readonly logger: LocalReadDeps["logger"];
   readonly now?: () => number;
-  /** The most one source may take in storage, encrypted. Default 25 MiB. */
+  /** The most one source may take in storage, encrypted. Default 10 MB. */
   readonly maxSourceBytes?: number;
   /**
    * The most all loaded sources may take in storage together; the database
@@ -224,8 +225,11 @@ export interface HostedStreamReaderOptions {
 }
 
 export interface HostedGrant {
-  /** The connectors this read may see. Nothing of another one is fetched. */
-  readonly connectors: readonly string[];
+  /**
+   * The connectors this read may see. Nothing of another one is fetched. "all"
+   * is each one the listing of the read shows, and each one seen before.
+   */
+  readonly connectors: readonly string[] | "all";
   /**
    * The least each source must be at for this grant. Only the numbers are
    * compared; `knownPositions` holds every grant, and to the same history.
@@ -233,6 +237,8 @@ export interface HostedGrant {
   readonly floors?: readonly HostedSourcePosition[];
   /** Overrides the reader's `waitMs`. */
   readonly waitMs?: number;
+  /** Told, as a read ends, what each source was that its answer is made from. */
+  readonly onSources?: (sources: readonly HostedSourceStatus[]) => void;
 }
 
 type ListInput = Parameters<LocalListing["listScopes"]>[0];
@@ -265,16 +271,37 @@ export interface HostedGrantReader {
 export interface HostedStreamReader {
   forGrant(grant: HostedGrant): HostedGrantReader;
   /**
+   * Has this reader seen nothing newer of these sources since? With `within`,
+   * also no source of those connectors beside them.
+   */
+  isNewest(
+    sources: readonly HostedSourceStatus[],
+    within?: ReadonlySet<string> | "all",
+  ): boolean;
+  /**
+   * May an answer from these states still be shown, though newer data was seen?
+   * Only if the newest log was checked, continues them, and deletes nothing
+   * after them. A record edited since is shown as it was.
+   */
+  isStillHeld(sources: readonly HostedSourceStatus[]): boolean;
+  /**
    * Ends the loads and closes the database. A host that backed the database
    * with a file deletes the file, which still holds the rows.
    */
   close(): Promise<void>;
 }
 
-const DEFAULT_MAX_SOURCE_BYTES = 25 * 1024 * 1024;
+const DEFAULT_MAX_SOURCE_BYTES = 10_000_000;
 const DEFAULT_CONCURRENT_LOADS = 2;
 const DEFAULT_WAIT_MS = 20_000;
 const ATTEMPTS = 3;
+/**
+ * More than a log has between its snapshot and its newest segment. A position
+ * this far behind is covered by the snapshot, so its hash says nothing more.
+ */
+const MAX_LISTED_ROWS = maxSegmentRefs(false) + 2;
+/** Two histories were listed at one position. No log can be held to both. */
+const CONTRADICTED = "";
 
 type Found = Extract<ControlRead, { found: true }>;
 type Settled = Exclude<
@@ -297,8 +324,24 @@ interface Seen {
   control?: { readonly version: number; hash?: string };
   /** The furthest log position shown in the lifetime of `control`. */
   log: number;
-  /** The furthest segment that was checked: its hash vouches for all before. */
-  head?: { readonly position: number; readonly hash: string };
+  /**
+   * The furthest segment that was checked: its hash vouches for all before.
+   * `refs` are those after `base`; a position a host gave has none. `hash` is
+   * absent for the end of an earlier lifetime.
+   */
+  head?: {
+    readonly position: number;
+    readonly hash?: string;
+    readonly base?: number;
+    readonly refs?: readonly SegmentRef[];
+  };
+  /**
+   * The hashes of listed rows that no checked log has, by position. The next
+   * log that loads must have them.
+   */
+  listed: Map<number, string>;
+  /** The furthest position left out of `listed` to bound it. */
+  unlisted?: number;
   /**
    * The Gateway showed another history. Until it shows this one again, how long
    * a log is listed says nothing about it.
@@ -578,6 +621,7 @@ export async function createHostedStreamReader(
           hash: known.logHash.toLowerCase(),
         },
       }),
+      listed: new Map(),
       at: 0,
     });
   }
@@ -648,16 +692,58 @@ export async function createHostedStreamReader(
     return read?.found ? read : undefined;
   };
 
-  /** Remember what the Gateway showed of one source, if it is news. */
+  /** The hash the checked log has at a position, where it names one. */
+  const checkedHash = ({ head }: Seen, position: number): string | undefined =>
+    head?.position === position
+      ? head.hash
+      : head?.refs
+          ?.find((ref) => ref.position === position)
+          ?.dataHash.toLowerCase();
+
+  /**
+   * Keep the hash of a row that is not further than the rows seen before it,
+   * unless the checked log has it. `isLate`: the row may have been read before
+   * those, so it counts as much as they do. One asked for after them shows a
+   * Gateway that went back, and that says nothing about what they showed.
+   */
+  function seeEarlier(known: Seen, log: Found, isLate: boolean): void {
+    const { version: position } = log;
+    const hash = log.dataHash.toLowerCase();
+    const checkedTo = known.head?.position ?? 0;
+    if (!isLate && (known.forked || position <= checkedTo)) return;
+    // A snapshot took the place of that segment.
+    if (position <= (known.head?.base ?? 0)) return;
+    if (checkedHash(known, position) === hash) return;
+    const before = known.listed.get(position);
+    if (before === undefined) listRow(known, position, hash);
+    else if (before !== hash && isLate)
+      known.listed.set(position, CONTRADICTED);
+  }
+
+  function listRow(known: Seen, position: number, hash: string): void {
+    known.listed.set(position, hash);
+    if (known.listed.size <= MAX_LISTED_ROWS) return;
+    let first = position;
+    for (const listed of known.listed.keys()) first = Math.min(first, listed);
+    known.listed.delete(first);
+    known.unlisted = Math.max(known.unlisted ?? 0, first);
+  }
+
+  /**
+   * Remember what the Gateway showed of one source, if it is news. `order` is
+   * when it was asked.
+   */
   function see(
     id: string,
     control: Found | undefined,
     log: Found | undefined,
+    order: number,
   ): void {
     let known = seen.get(id);
+    const isLate = known !== undefined && order < known.at;
     if (!known) {
       if (!control && !log) return;
-      seen.set(id, (known = { log: 0, at: ++clock }));
+      seen.set(id, (known = { log: 0, listed: new Map(), at: ++clock }));
     }
     if (control) {
       const hash =
@@ -670,6 +756,8 @@ export async function createHostedStreamReader(
         if (known.control) {
           known.log = 0;
           known.head = undefined;
+          known.listed.clear();
+          known.unlisted = undefined;
           known.forked = false;
         }
         known.control = { version: control.version, hash };
@@ -678,10 +766,12 @@ export async function createHostedStreamReader(
       else if (known.control!.hash === undefined) known.control!.hash = hash;
       else if (known.control!.hash !== hash) return;
     } else if (known.control) return;
-    if (log && log.version > known.log && !known.forked) {
-      known.log = log.version;
-      known.at = ++clock;
-    }
+    if (!log) return;
+    if (log.version <= known.log) return seeEarlier(known, log, isLate);
+    if (known.forked) return;
+    known.log = log.version;
+    listRow(known, log.version, log.dataHash.toLowerCase());
+    known.at = ++clock;
   }
 
   /** Does the Gateway show less of this source than it did, or another one? */
@@ -703,18 +793,20 @@ export async function createHostedStreamReader(
       return false;
     const { connector, ns } = parseScope(id)!;
     const log = found(rows, logScope(connector, ns));
+    if (!log) return known.log > 0;
+    const shown =
+      known.listed.get(log.version) ??
+      (known.head?.position === log.version ? known.head.hash : undefined);
     return (
-      (log?.version ?? 0) < known.log ||
-      (log !== undefined &&
-        log.version === known.head?.position &&
-        log.dataHash.toLowerCase() !== known.head.hash)
+      log.version < known.log ||
+      (shown !== undefined && log.dataHash.toLowerCase() !== shown)
     );
   }
 
   /**
    * Note the newest segment of a log once it is checked. `refs` are the
-   * segments from `base` on, which its hash vouches for. One that was read
-   * before must be among them, unless a snapshot now covers its position.
+   * segments from `base` on, which its hash vouches for. One that was read or
+   * listed before must be among them, unless a snapshot now covers its position.
    */
   function checked(
     source: Source,
@@ -731,8 +823,15 @@ export async function createHostedStreamReader(
     // A newer lifetime was listed meanwhile; the next read loads that.
     if (known?.control?.version !== controlVersion) return;
     const hash = log.hash?.toLowerCase();
-    if (known.head) {
-      const { position, hash: before } = known.head;
+    const { head } = known;
+    // Further back than the log names its segments, and it may not have them.
+    if (known.unlisted !== undefined && known.unlisted > log.base)
+      throw new AnotherHistory();
+    const shown: [number, string][] = [...known.listed];
+    if (head?.hash) shown.push([head.position, head.hash]);
+    for (const [position, before] of shown.sort(([x], [y]) => x - y)) {
+      // Rows listed after this log was are for the read that loads them.
+      if (position > log.position && position !== head?.position) continue;
       const now =
         position === log.position
           ? hash
@@ -741,15 +840,21 @@ export async function createHostedStreamReader(
         position > log.position ||
         (position > log.base && now?.toLowerCase() !== before)
       ) {
+        // What was listed beyond it may be of this other history.
+        for (const later of known.listed.keys())
+          if (later > position) known.listed.delete(later);
         known.log = position;
         known.forked = true;
         throw new AnotherHistory();
       }
-      known.forked = false;
-      if (position === log.position) return;
     }
-    if (!hash) return;
-    known.head = { position: log.position, hash };
+    known.forked = false;
+    known.unlisted = undefined;
+    for (const position of known.listed.keys())
+      if (position <= log.position) known.listed.delete(position);
+    const { position, base, refs } = log;
+    if (hash || !head) known.head = { position, hash, base, refs };
+    if (!hash || head?.position === position) return;
     if (log.position > known.log) {
       known.log = log.position;
       known.at = ++clock;
@@ -773,18 +878,83 @@ export async function createHostedStreamReader(
     }
   }
 
-  /** Is the copy that `status` describes still the newest this reader knows? */
-  function isNewest({ id, status }: Source): boolean {
+  /** Is this answer about a source still the newest this reader knows? */
+  function isNewestState(id: string, state: HostedSourceState): boolean {
     const known = seen.get(id);
-    if (!known || !status) return true;
-    if (status.state === "absent") return false;
-    if (status.state !== "ready" && status.state !== "deleted") return true;
-    const { controlVersion, logPosition } = status.position;
+    if (!known) return true;
+    if (state.state === "absent") return false;
+    if (state.state !== "ready" && state.state !== "deleted") return true;
+    const { controlVersion, logPosition, logHash } = state.position;
+    if (controlVersion < (known.control?.version ?? 0)) return false;
+    if (state.state === "deleted") return true;
+    const { head } = known;
     return (
-      controlVersion >= (known.control?.version ?? 0) &&
-      (status.state === "deleted" || logPosition >= known.log)
+      logPosition >= known.log &&
+      // A row of that length or less came late, and this log does not have it.
+      [...known.listed.keys()].every((position) => position > logPosition) &&
+      // The log was found to be another history than the one that counts.
+      (!head?.hash ||
+        !logHash ||
+        logPosition < head.position ||
+        logHash === head.hash)
     );
   }
+  function isNewestOf(
+    of: readonly HostedSourceStatus[],
+    within: ReadonlySet<string> | "all" = new Set(),
+  ): boolean {
+    const answered = new Set(
+      of.map(({ connector, namespace }) => controlScope(connector, namespace)),
+    );
+    // An absent connector has one entry, whatever namespace shows up later.
+    const absent = new Set(
+      of.flatMap((source) =>
+        source.state === "absent" ? [source.connector] : [],
+      ),
+    );
+    return (
+      of.every((source) =>
+        isNewestState(controlScope(source.connector, source.namespace), source),
+      ) &&
+      [...seen.keys()].every((id) => {
+        if (answered.has(id)) return true;
+        const { connector } = parseScope(id)!;
+        return !(
+          within === "all" ||
+          within.has(connector) ||
+          absent.has(connector)
+        );
+      })
+    );
+  }
+  function isStillHeld(of: readonly HostedSourceStatus[]): boolean {
+    return of.every((source) => {
+      // Nothing of another state is in an answer.
+      if (source.state !== "ready") return true;
+      const id = controlScope(source.connector, source.namespace);
+      if (isNewestState(id, source)) return true;
+      const known = seen.get(id)!;
+      const { controlVersion, logPosition, logHash } = source.position;
+      const { head } = known;
+      if (
+        controlVersion !== known.control?.version ||
+        known.forked ||
+        known.listed.size > 0 ||
+        !head?.hash ||
+        head.position !== known.log ||
+        !logHash ||
+        checkedHash(known, logPosition) !== logHash
+      )
+        return false;
+      const since = head.refs?.filter((ref) => ref.position > logPosition);
+      return (
+        since?.length === head.position - logPosition &&
+        since.every((ref) => ref.removes === false)
+      );
+    });
+  }
+  const isNewest = ({ id, status }: Source): boolean =>
+    !status || isNewestState(id, status);
 
   async function list(): Promise<Listing> {
     const order = ++clock;
@@ -799,7 +969,7 @@ export async function createHostedStreamReader(
     }
     for (const [id, own] of rows) {
       const { connector, ns } = parseScope(id)!;
-      see(id, found(own, id), found(own, logScope(connector, ns)));
+      see(id, found(own, id), found(own, logScope(connector, ns)), order);
     }
     return { order, rows };
   }
@@ -847,6 +1017,9 @@ export async function createHostedStreamReader(
   // - The earliest call may take a source that later calls only wait in. Only
   //   a call that reads, a stream or a body keeps one from it, and those end
   //   without more room.
+  // - Room that comes free goes to the earliest call that waits for some. A
+  //   later one that took it first would be removed again before its own call
+  //   could read it, and so on without end.
   const reads = new Set<Read>();
   let tickets = 0;
   let uses = 0;
@@ -884,6 +1057,12 @@ export async function createHostedStreamReader(
       .sort((a, b) => a.used - b.used)[0];
   }
 
+  const roomWaiters = new Set<Source>();
+  const isBehindAWaiter = (source: Source): boolean =>
+    [...roomWaiters].some(
+      (other) => other !== source && ticketOf(other) < ticketOf(source),
+    );
+
   /** What every other source takes, with what is arriving for it. */
   function besides(source: Source): number {
     let bytes = 0;
@@ -896,6 +1075,7 @@ export async function createHostedStreamReader(
   async function claim(source: Source, need: () => number): Promise<boolean> {
     for (;;) {
       const bytes = need();
+      if (bytes > source.bytes && isBehindAWaiter(source)) return false;
       if (besides(source) + bytes <= maxTotalBytes) {
         source.bytes = bytes;
         return true;
@@ -1071,11 +1251,12 @@ export async function createHostedStreamReader(
         ...deps.registry,
         // The engine asks for a row that the listing did not have.
         read: async (scope, signal) => {
+          const order = ++clock;
           const read = await deps.registry.read(scope, signal);
           if (read.found)
-            if (scope === source.id) see(source.id, read, undefined);
+            if (scope === source.id) see(source.id, read, undefined, order);
             else if (`${scope}/` === log && source.control)
-              see(source.id, source.control, read);
+              see(source.id, source.control, read, order);
           return read;
         },
       },
@@ -1253,7 +1434,13 @@ export async function createHostedStreamReader(
         if (reserved > source.bytes) {
           endTurn?.();
           endTurn = undefined;
-          await awaitRoom(source, reserved);
+          roomWaiters.add(source);
+          try {
+            await awaitRoom(source, reserved);
+          } finally {
+            roomWaiters.delete(source);
+            roomChanged();
+          }
         }
         // A load that starts over keeps its turn: it is not one that waits.
         endTurn ??= await loadSlot(source);
@@ -1545,7 +1732,7 @@ export async function createHostedStreamReader(
    */
   async function readWith<T>(
     grant: HostedGrant,
-    connectors: readonly string[],
+    connectors: readonly string[] | "all",
     ask: (view: View) => Promise<T>,
     discard: (result: T) => unknown = () => undefined,
   ): Promise<T> {
@@ -1572,10 +1759,12 @@ export async function createHostedStreamReader(
       overBudget: new Map(),
       asking: false,
     };
+    let view: View | undefined;
     reads.add(read);
     try {
       for (let attempt = 1; ; attempt++) {
         if (stop.signal.aborted) throw closedError();
+        view = undefined;
         const listed = list();
         listed.catch(() => undefined);
         const listing = await Promise.race([listed, late]).catch(
@@ -1659,13 +1848,14 @@ export async function createHostedStreamReader(
           continue;
         read.asking = true;
         for (const source of wanted) source.used = ++uses;
-        const result = await ask({
+        view = {
           sources: wanted.map((source, i) => ({
             ...sourceOf(source),
             ...settled[i]!.state,
           })),
-        });
-        if (!wanted.some(moved)) return result;
+        };
+        const result = await ask(view);
+        if (!wanted.some(moved) && isNewestOf(view.sources)) return result;
         await discard(result);
         read.asking = false;
         roomChanged();
@@ -1681,6 +1871,7 @@ export async function createHostedStreamReader(
       throw readError(error);
     } finally {
       clearTimeout(timer);
+      if (view) grant.onSources?.(view.sources);
       reads.delete(read);
       read.wanted.clear();
       dropUnwantedLoads();
@@ -1742,11 +1933,17 @@ export async function createHostedStreamReader(
 
   /** The sources of the connectors, with one entry for a connector not listed. */
   function sourcesOf(
-    connectors: readonly string[],
+    connectors: readonly string[] | "all",
     listing: Listing,
     floors: readonly HostedSourcePosition[],
   ): readonly Source[] {
-    return [...new Set(connectors)].flatMap((connector) => {
+    const named =
+      connectors === "all"
+        ? [...listing.rows.keys(), ...seen.keys()].map(
+            (id) => parseScope(id)!.connector,
+          )
+        : connectors;
+    return [...new Set(named)].flatMap((connector) => {
       const own = new Set<Source>();
       for (const [id, rows] of listing.rows) {
         const parsed = parseScope(id)!;
@@ -1771,7 +1968,9 @@ export async function createHostedStreamReader(
   }
 
   function forGrant(grant: HostedGrant): HostedGrantReader {
-    const granted = new Set(grant.connectors);
+    const { connectors: given } = grant;
+    const named = given === "all" ? undefined : new Set(given);
+    const granted = { has: (name: string) => !named || named.has(name) };
     // Every local read below goes through these, so rows another grant loaded
     // are not candidates.
     const streamScopes: StreamScopeResolver = {
@@ -1883,7 +2082,7 @@ export async function createHostedStreamReader(
     }
 
     async function list(input: ListInput) {
-      return readWith(grant, [...granted], async (view) => {
+      return readWith(grant, given, async (view) => {
         const readable = new Set(
           view.sources
             .filter(({ state }) => state === "ready")
@@ -1958,11 +2157,14 @@ export async function createHostedStreamReader(
     }
 
     return {
-      async sources(connectors) {
-        const asked = [...new Set(connectors ?? granted)];
+      async sources(named) {
+        const connectors = named ?? given;
+        const asked = connectors === "all" ? [] : [...new Set(connectors)];
         const statuses = await readWith(
           grant,
-          asked.filter((name) => granted.has(name)),
+          connectors === "all"
+            ? connectors
+            : asked.filter((name) => granted.has(name)),
           async (view) => view.sources,
         );
         return [
@@ -2044,6 +2246,8 @@ export async function createHostedStreamReader(
   let closing: Promise<void> | undefined;
   return {
     forGrant,
+    isNewest: isNewestOf,
+    isStillHeld,
     close() {
       closing ??= (async () => {
         stop.abort();

@@ -34,11 +34,9 @@ async function call(
   {
     assertCurrent = () => {},
     read = async () => FILE as unknown,
-    confirmCurrent,
-  }: {
-    assertCurrent?: () => void;
-    read?: () => Promise<unknown>;
-    confirmCurrent?: () => Promise<void>;
+    isNewest = () => true,
+    onLog = () => {},
+    confirmCurrent = undefined as (() => Promise<void>) | undefined,
   } = {},
 ) {
   const left = [...live];
@@ -68,8 +66,10 @@ async function call(
           const id = String((made += 1));
           const records = holdReadRecords({
             accessLogWriter: {
-              write: async ({ logId }: { logId: string }) =>
-                void logged.push(logId),
+              write: async ({ logId }: { logId: string }) => {
+                logged.push(logId);
+                onLog();
+              },
             },
             readFulfillmentReporter: {
               report: async ({ logId }: { logId: string }) =>
@@ -89,6 +89,7 @@ async function call(
               getScopeMetadata: async () => null,
             } as unknown as McpDataReadClient,
             assertCurrent,
+            isNewest,
             confirmCurrent,
             takeRecords: records.take,
           };
@@ -124,6 +125,30 @@ describe.each([
     expect(answer.text).toContain("couldn't confirm that this data is still");
     expect(answer.text).not.toContain("too large");
   });
+
+  it.each<[string, (changed: () => boolean) => object]>([
+    ["newer data", (changed) => ({ isNewest: () => !changed() })],
+    [
+      "another account mode",
+      (changed) => ({
+        assertCurrent: () => {
+          if (changed()) throw new Error("switched");
+        },
+      }),
+    ],
+  ])(
+    "drops a file when %s is seen while it is reported",
+    async (_what, check) => {
+      let changed = false;
+      const answer = await call(request, [BOTH, BOTH], {
+        onLog: () => void (changed = true),
+        ...check(() => changed),
+      });
+      expect(changed).toBe(true);
+      expect(answer.text).toContain("Vana can't reach your data right now");
+      expect(answer.text).not.toMatch(/sizeBytes|c2VjcmV0/);
+    },
+  );
 
   it("drops a file when the account mode changed during the last check", async () => {
     const assertCurrent = vi

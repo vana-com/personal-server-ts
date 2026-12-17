@@ -970,6 +970,213 @@ describe("hosted reader: a gateway that went back", () => {
     },
   );
 
+  it("holds a longer log to the row a listing showed and nothing loaded", async () => {
+    const { w, a } = await published(["secret"]);
+    const b = await w.device("b");
+    await b.cycle();
+    await a.run("d", [{ stream: s, id: "secret", remove: true }], {
+      full: false,
+    });
+    await a.cycle();
+    const { reader } = await hosted(w);
+    // Lists position 2, the delete, for a grant that loads none of it.
+    await stateOf(reader, grant(OTHER));
+    const real = [...w.gateway.versions.get(LOG)!];
+
+    w.gateway.versions.get(LOG)!.splice(-1);
+    await b.run("q", [{ stream: s, id: "q" }], { full: false });
+    await b.cycle();
+    const another = await stateOf(reader);
+    expect(another).toMatchObject({ state: "failed", reason: "rolled_back" });
+    // Longer than the one listed, and still not a continuation of it.
+    await b.run("r", [{ stream: s, id: "r" }], { full: false });
+    await b.cycle();
+    expect(await stateOf(reader)).toMatchObject({
+      state: "failed",
+      reason: "rolled_back",
+    });
+
+    w.gateway.versions.set(LOG, real);
+    expect(await keysOf(reader)).toEqual([]);
+  });
+
+  /**
+   * The owner deletes "secret" at position 2, and the Gateway also shows
+   * another history of three positions that has it. `rows` has both.
+   */
+  async function twoHistories(partTargetBytes?: number) {
+    const w = await world({
+      streams: 1,
+      ...(partTargetBytes && { partTargetBytes }),
+    });
+    const a = await w.device("a");
+    await a.run("secret", [{ stream: s, id: "secret" }], { full: false });
+    await a.cycle();
+    const b = await w.device("b");
+    await b.cycle();
+    await a.run("d", [{ stream: s, id: "secret", remove: true }], {
+      full: false,
+    });
+    await a.cycle();
+    const real = [...w.gateway.versions.get(LOG)!];
+    w.gateway.versions.get(LOG)!.splice(-1);
+    for (const id of ["q", "r"]) {
+      await b.run(id, [{ stream: s, id }], { full: false });
+      await b.cycle();
+    }
+    const another = [...w.gateway.versions.get(LOG)!];
+    expect(another).toHaveLength(3);
+    const show = (log: typeof real) => w.gateway.versions.set(LOG, [...log]);
+    return { w, b, real, another, show };
+  }
+
+  it.each([
+    ["before the longer history loaded", 3, false],
+    ["after the longer history loaded", 3, true],
+    ["before one of the same length loaded", 2, false],
+    ["after one of the same length loaded", 2, true],
+  ])(
+    "holds a log to a listing that came late, %s",
+    async (_name, position, loaded) => {
+      const { w, real, another, show } = await twoHistories();
+      const { open, wait } = gate();
+      let lists = 0;
+      const { reader } = await hosted(w, {
+        wrapList: (list) => async () => {
+          const call = ++lists;
+          const rows = await list();
+          if (call === 1) await wait();
+          return rows;
+        },
+      });
+      show(real);
+      const late = stateOf(reader, grant(OTHER));
+      await soon();
+      show(another.slice(0, position));
+      if (loaded) expect(await keysOf(reader)).toContain("secret");
+      else await stateOf(reader, grant(OTHER));
+      const held: HostedSourceStatus[] = [];
+      if (loaded) held.push(await stateOf(reader));
+      expect(reader.isNewest(held)).toBe(true);
+      open();
+      await late;
+      expect(reader.isNewest(held)).toBe(!loaded);
+      for (let i = 0; i < 2; i++)
+        expect(await refused(keysOf(reader))).toMatchObject(rolledBack);
+    },
+  );
+
+  it("is not troubled by a late listing of the same history", async () => {
+    const { w, log } = await withDelete();
+    const { open, wait } = gate();
+    let lists = 0;
+    const { reader, gets } = await hosted(w, {
+      wrapList: (list) => async () => {
+        const call = ++lists;
+        const rows = await list();
+        if (call === 1) await wait();
+        return rows;
+      },
+    });
+    const newest = log.splice(-1);
+    const late = stateOf(reader, grant(OTHER));
+    await soon();
+    log.push(...newest);
+    const held = await stateOf(reader);
+    const fetched = () => gets.filter((key) => key.startsWith(`${LOG}/`));
+    const before = fetched();
+    open();
+    await late;
+    expect(reader.isNewest([held])).toBe(true);
+    expect(await keysOf(reader)).toEqual(["kept"]);
+    expect(fetched()).toEqual(before);
+  });
+
+  it("forgets none of many saves that it listed and did not load", async () => {
+    // Such small parts that no snapshot takes the place of the segments.
+    const { w, b, real, another, show } = await twoHistories(1_000);
+    const { reader } = await hosted(w);
+    show(real);
+    await stateOf(reader, grant(OTHER));
+    show(another);
+    for (let i = 0; i < 110; i++) {
+      await b.run(`n${i}`, [{ stream: s, id: `n${i}` }], { full: false });
+      await b.cycle();
+      await stateOf(reader, grant(OTHER));
+    }
+    expect(w.gateway.versions.get(LOG)!).toHaveLength(113);
+    expect(await refused(keysOf(reader))).toMatchObject(rolledBack);
+  });
+
+  it("does not answer with rows older than a listing that came meanwhile", async () => {
+    const { w, a } = await published(["secret"]);
+    const { reader } = await hosted(w);
+    let once = true;
+    const listed = await reader.forGrant(grant(CONNECTOR)).list({
+      canRead: async () => {
+        if (once) {
+          once = false;
+          await a.run("d", [{ stream: s, id: "secret", remove: true }], {
+            full: false,
+          });
+          await a.cycle();
+          await stateOf(reader, grant(OTHER));
+        }
+        return true;
+      },
+    } as unknown as Parameters<
+      ReturnType<HostedStreamReader["forGrant"]>["list"]
+    >[0]);
+    expect(listed.sources).toMatchObject([
+      { state: "ready", position: { logPosition: 2 } },
+    ]);
+    expect(listed.scopes).toEqual(
+      (await reader.forGrant(grant(CONNECTOR)).list({ canRead })).scopes,
+    );
+  });
+
+  it("reads every source of one listing, and every one it has seen", async () => {
+    const { w, a } = await published(["secret"]);
+    await a.run("o", [{ stream: s, id: "y" }], { connector: OTHER });
+    await a.cycle();
+    const { reader, requests } = await hosted(w);
+    const all: HostedGrant = { connectors: "all" };
+    const states = async () =>
+      Object.fromEntries(
+        (await reader.forGrant(all).sources()).map((source) => [
+          source.connector,
+          source.state === "failed" ? source.reason : source.state,
+        ]),
+      );
+    expect(await states()).toEqual({ [CONNECTOR]: "ready", [OTHER]: "ready" });
+    expect(requests).toHaveLength(1);
+    for (const scope of [...w.gateway.versions.keys()])
+      if (scope.includes(OTHER)) w.gateway.versions.delete(scope);
+    expect(await states()).toEqual({
+      [CONNECTOR]: "ready",
+      [OTHER]: "rolled_back",
+    });
+  });
+
+  it("says when an answer is older than what it has seen since", async () => {
+    const { w, a } = await published(["secret"]);
+    const { reader } = await hosted(w);
+    const read: HostedSourceStatus[] = [];
+    const onSources = (sources: readonly HostedSourceStatus[]) =>
+      void read.push(...sources);
+    await reader
+      .forGrant({ connectors: [CONNECTOR, "nothing"], onSources })
+      .sources();
+    expect(read.map(({ state }) => state)).toEqual(["ready", "absent"]);
+    expect(reader.isNewest(read)).toBe(true);
+    await a.run("d", [{ stream: s, id: "secret", remove: true }], {
+      full: false,
+    });
+    await a.cycle();
+    await stateOf(reader, grant(OTHER));
+    expect(reader.isNewest(read)).toBe(false);
+  });
+
   it("does not take a late answer for one when another read saw the save", async () => {
     const { w, a, log } = await withDelete();
     const { open, wait } = gate();
@@ -1417,6 +1624,35 @@ describe("hosted reader: the size of a source", () => {
     await a.run("run-other", [{ stream: s, id: "o" }], { connector: OTHER });
     await a.cycle();
     expect(await keysOf(reader, s, OTHER)).toEqual(["o"]);
+  });
+
+  it("loads at most so many sources at once", async () => {
+    const { w, a } = await published(["x"]);
+    const connectors = [CONNECTOR, OTHER, "third"];
+    for (const connector of connectors.slice(1))
+      await a.run(`run-${connector}`, [{ stream: s, id: "o" }], { connector });
+    await a.cycle();
+    const positions: string[] = [];
+    let now = 0;
+    let most = 0;
+    const { reader } = await hosted(w, {
+      maxConcurrentLoads: 2,
+      onPosition: ({ connector }) => positions.push(connector),
+      onGet: async () => {
+        most = Math.max(most, ++now);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        now--;
+        return undefined;
+      },
+    });
+    const statuses = await reader.forGrant(grant(...connectors)).sources();
+    expect(statuses.map(({ state }) => state)).toEqual([
+      "ready",
+      "ready",
+      "ready",
+    ]);
+    expect(most).toBe(2);
+    expect(positions.sort()).toEqual([...connectors].sort());
   });
 
   it("counts bodies stored beside the log as they load, and removes the rows", async () => {

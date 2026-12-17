@@ -1,6 +1,7 @@
 import { gatewayPaymentReasonCode } from "../payment/x402.js";
 import { decodeBase64UrlUtf8 } from "../encoding/base64url.js";
 import type { LocalListing } from "../localdb/listing.js";
+import type { OnDemandStreamReads } from "./on-demand-reads.js";
 import { isOwnAppRead } from "../payment/own-app.js";
 import type { DurableAdditionsService } from "../additions/durable.js";
 import { HISTORY_PAGE_LIMIT, type LocalHistory } from "../localdb/history.js";
@@ -380,6 +381,11 @@ export interface StreamSyncReadPort {
   /** Per-stream counts and open import problems, for owner diagnostics. */
   status?(): StreamSyncReadStatus;
   listScopes?: LocalListing["listScopes"];
+  /**
+   * Set by a server that loads sources when a request needs them. Reads then
+   * go through it, with the scopes the caller's grant covers.
+   */
+  onDemand?: OnDemandStreamReads;
 }
 
 export interface PersonalServerDataApiDeps {
@@ -638,12 +644,18 @@ export interface PersonalServerInProcessRead {
   /**
    * Checks the body the handler is about to serve, before the read is charged
    * or logged. Throwing refuses the read: nothing is charged, logged or served.
-   * `fromStreamView` says whether the body came from a stream view.
+   * `fromStreamView` says whether the body came from a stream view, and
+   * `version` which one, when it is registered.
    */
   validateBody?: (
     body: unknown,
-    served: { fromStreamView: boolean },
+    served: { fromStreamView: boolean; version?: number },
   ) => Promise<void>;
+  /**
+   * Runs once the grant is checked and before the stream view is read into
+   * memory. Throwing refuses the read.
+   */
+  beforeBody?: () => Promise<void>;
   /**
    * Receives the legacy file a raw read selected, before the read is charged.
    * The bytes served are that file's, so its identity is the one to report.
@@ -924,8 +936,29 @@ async function validateStreamBody<
       "The stream view has no JSON body to read as blocks.",
     );
   }
-  await inProcess.validateBody(body, { fromStreamView: true });
+  await inProcess.validateBody(body, {
+    fromStreamView: true,
+    version: decision.served?.version,
+  });
   return { ...decision, body: new Response(text).body as D["body"] };
+}
+
+/** `work`, or a rejection as soon as `signal` is aborted. */
+async function untilAborted<T>(
+  work: Promise<T>,
+  signal: AbortSignal,
+): Promise<T> {
+  let stop = () => {};
+  const aborted = new Promise<never>((_, reject) => {
+    stop = () => reject(signal.reason);
+  });
+  if (signal.aborted) stop();
+  else signal.addEventListener("abort", stop, { once: true });
+  try {
+    return await Promise.race([work, aborted]);
+  } finally {
+    signal.removeEventListener("abort", stop);
+  }
 }
 
 /**
@@ -1253,6 +1286,21 @@ function listAuthCovers(
     !isSystemScope(scope) &&
     scopeCoveredByGrant(scope, [...listAuth.grantedScopes])
   );
+}
+
+/** The part of some grant entries (`null`: the owner's all) under a prefix. */
+function scopesWithin(
+  entries: readonly string[] | null,
+  prefix: string,
+): readonly string[] | null {
+  if (!prefix.endsWith(".")) return entries;
+  return (entries ?? ["*"]).flatMap((entry) => {
+    const own = entry === "*" ? "" : entry.replace(/\.\*$/, ".");
+    if (entry.startsWith(prefix)) return [entry];
+    return (entry === "*" || own !== entry) && prefix.startsWith(own)
+      ? [`${prefix}*`]
+      : [];
+  });
 }
 
 /**
@@ -2871,15 +2919,23 @@ export async function handlePersonalServerDataRequest(
           );
         const ownerInspection =
           !listAuth && url.searchParams.get("publicScopes") !== "true";
-        const scopes = await deps.streamSyncRead.listScopes({
+        const { listScopes, onDemand } = deps.streamSyncRead;
+        const prefix = url.searchParams.get("scopePrefix") ?? "";
+        const input: Parameters<typeof listScopes>[0] = {
           canRead: (scope) =>
             !isSystemScope(scope) &&
             (!listAuth || listAuthCovers(listAuth, scope)),
           includeLoading: ownerInspection,
           includeIncomplete:
             ownerInspection || options.includeIncomplete === true,
-        });
-        const prefix = url.searchParams.get("scopePrefix") ?? "";
+        };
+        const { scopes, sources } = onDemand
+          ? await onDemand
+              .forGrant(
+                scopesWithin(listAuth ? listAuth.grantedScopes : null, prefix),
+              )
+              .list(input)
+          : { scopes: await listScopes(input), sources: undefined };
         const filtered = scopes.filter((row) => row.scope.startsWith(prefix));
         const offset = normalizeLimit(url.searchParams.get("offset"), 0);
         const limit = normalizeLimit(url.searchParams.get("limit"), 20);
@@ -2889,6 +2945,7 @@ export async function handlePersonalServerDataRequest(
           total: filtered.length,
           limit,
           offset,
+          ...(sources && { sources }),
         });
       }
       // One budget for every stored and canonical-only scope, not per row.
@@ -3130,14 +3187,17 @@ export async function handlePersonalServerDataRequest(
       }
       if (mode === "switched") {
         if (!scopeResult.ok) return contractErrorResponse(scopeResult);
-        if (!deps.history) {
+        const history =
+          deps.streamSyncRead?.onDemand?.forGrant([scopeResult.scope])
+            .history ?? deps.history;
+        if (!history) {
           return errorResponse(
             503,
             "STREAM_SYNC_UNAVAILABLE",
             "Local history is not available on this server.",
           );
         }
-        const result = await deps.history.versions({
+        const result = await history.versions({
           scope: scopeResult.scope,
           limit,
           offset,
@@ -3213,6 +3273,9 @@ export async function handlePersonalServerDataRequest(
         request,
         scope: scopeResult.scope,
         grantId: selectedGrantId(request, url),
+        // A hosted server refuses to look up a file of a switched account.
+        ...(mode === "switched" &&
+          deps.streamSyncRead?.onDemand && { metadataOnly: true }),
       });
       if (mode !== "switched" && mode !== "unswitched") {
         return accountModeUnknownResponse();
@@ -3231,14 +3294,17 @@ export async function handlePersonalServerDataRequest(
             "version must be a safe positive decimal integer",
           );
         }
-        if (!deps.history) {
+        const history =
+          deps.streamSyncRead?.onDemand?.forGrant([scopeResult.scope])
+            .history ?? deps.history;
+        if (!history) {
           return errorResponse(
             503,
             "STREAM_SYNC_UNAVAILABLE",
             "Local history is not available on this server.",
           );
         }
-        const result = await deps.history.lineage({
+        const result = await history.lineage({
           scope: scopeResult.scope,
           version: historyVersion,
         });
@@ -3405,9 +3471,11 @@ export async function handlePersonalServerDataRequest(
         served?: { scope: string; version: number } | null,
       ): Promise<void> => {
         if (!settleLast) return;
-        await deps.auth.authorizeBuilderRead(
+        const settled = deps.auth.authorizeBuilderRead(
           served ? { ...authInput, servedEntry: served } : authInput,
         );
+        // The body is in memory here: a caller that gave up must not keep it.
+        await (inProcess ? untilAborted(settled, request.signal) : settled);
       };
 
       // Select the body after auth and before deletion or payment. A file's
@@ -3465,10 +3533,34 @@ export async function handlePersonalServerDataRequest(
         // it: it takes the body in memory, and a large alias is refused as it
         // was before alias paging. Only a read answered to a client streams a
         // body that waits in a file.
+        const onDemand = deps.streamSyncRead.onDemand?.forGrant([
+          scopeResult.scope,
+        ]);
+        const streamReads = onDemand ?? deps.streamSyncRead;
+        // A view has no raw bytes. Refused before any charge, log or
+        // fulfilment, so a caller never pays for a read it cannot use.
+        const notRaw = () =>
+          jsonResponse(
+            {
+              error: "STREAM_VIEW_NOT_RAW",
+              message: `Scope "${scopeResult.scope}" is served from its stream view, which has no raw binary content.`,
+              scope: scopeResult.scope,
+            },
+            { status: 409 },
+          );
+        if (inProcess && wantsRawContent && onDemand) {
+          // Its body would fill a server that has little memory for nothing.
+          const { scopes } = await onDemand.list({
+            canRead: (scope) => scope === scopeResult.scope,
+            includeIncomplete: options.includeIncomplete === true,
+          });
+          if (scopes.length > 0) return notRaw();
+        }
+        await inProcess?.beforeBody?.();
         const decision: StreamedReadDecision =
-          !inProcess && deps.streamSyncRead.resolveStreaming
-            ? await deps.streamSyncRead.resolveStreaming(readInput)
-            : await deps.streamSyncRead.resolve(readInput);
+          !inProcess && streamReads.resolveStreaming
+            ? await streamReads.resolveStreaming(readInput)
+            : await streamReads.resolve(readInput);
         if (decision.kind === "local_pending") {
           await decision.body.cancel();
           return errorResponse(
@@ -3491,17 +3583,8 @@ export async function handlePersonalServerDataRequest(
         const refusal = streamSyncRefusal(decision);
         if (refusal) return refusal;
         if (inProcess && wantsRawContent && decision.kind === "view") {
-          // A view has no raw bytes. Refused before any charge, log or
-          // fulfilment, so a caller never pays for a read it cannot use.
           await decision.body.cancel();
-          return jsonResponse(
-            {
-              error: "STREAM_VIEW_NOT_RAW",
-              message: `Scope "${scopeResult.scope}" is served from its stream view, which has no raw binary content.`,
-              scope: scopeResult.scope,
-            },
-            { status: 409 },
-          );
+          return notRaw();
         }
         if (decision.kind === "view") {
           if (ownApp instanceof Response) {
@@ -4471,5 +4554,10 @@ export {
   type PreparedScopeUploadBatch,
 } from "./scope-upload-batches.js";
 export * from "./pdpp-records-list.js";
+export type {
+  OnDemandGrantReads,
+  OnDemandStreamReads,
+  StreamSourceNotice,
+} from "./on-demand-reads.js";
 export { parseRecordQuery } from "./pdpp-record-query.js";
 export * from "./pdpp-cursor-seal.js";

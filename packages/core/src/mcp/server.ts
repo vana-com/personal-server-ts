@@ -23,6 +23,7 @@ import {
   GRANT_LIVENESS_TIMEOUT_MS,
   MAX_MCP_TOOL_TIMEOUT_MS,
   MCP_TOOLS,
+  outdatedResult,
   resolveGrantForScope,
   SCOPE_REQUEST_GUIDANCE_TEXT,
   liveGrants,
@@ -76,9 +77,11 @@ export interface HandleMcpRequestOptions {
      * Called each time an answer is made; its reads replace `readClient`.
      * `connection` holds the grants it is made for, as checked just now: what
      * was loaded for the stored grants may be the wrong scopes for these.
+     * `afresh`: what the last one was made from may be old.
      */
     openAnswer(
       connection: McpConnectionRecord,
+      afresh: boolean,
     ): HostedAnswer | Promise<HostedAnswer>;
   };
   /** Host option; see `McpToolContext.scopeRequestGuidance`. Default off. */
@@ -96,6 +99,13 @@ export interface HostedAnswer {
   readonly readClient: McpDataReadClient;
   /** Throws when the account no longer reads what this answer read. */
   assertCurrent(): void;
+  /** Has nothing newer been seen of the sources it read? Absent: always. */
+  isNewest?(): boolean;
+  /** For an answer that cannot be made again; see `OnDemandRequestReads`. */
+  readonly outdated?: {
+    catchUp(): Promise<void>;
+    isStillHeld(): boolean;
+  };
   /**
    * Asks again, outside this process, whether the account still reads what
    * this answer read, and throws if not or if that cannot be told in time.
@@ -254,8 +264,8 @@ const DATA_TOOLS = new Set([
   "search_personal_context",
 ]);
 
-/** How often an answer is made while its grants keep changing. */
-const ANSWER_ATTEMPTS = 2;
+/** How often an answer is made while its grants or sources keep changing. */
+const ANSWER_ATTEMPTS = 3;
 
 function sameGrants(
   x: McpConnectionRecord["grants"],
@@ -268,6 +278,17 @@ function sameGrants(
   return named(x) === named(y);
 }
 
+const SCOPE_DELETED_CODE = "scope_deleted";
+
+/** A tool's answer that is an error, such as a refused search continuation. */
+function isToolError(value: unknown): boolean {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    (value as { isError?: unknown }).isError === true
+  );
+}
+
 /**
  * Tool error codes that mean "the read was refused", as opposed to a failure
  * (timeout, storage error). Only these are worth an access record: they are
@@ -275,7 +296,7 @@ function sameGrants(
  */
 const DENY_CODES = new Set([
   "payment_required",
-  "scope_deleted",
+  SCOPE_DELETED_CODE,
   "scope_not_granted",
   "unauthorized",
 ]);
@@ -302,6 +323,10 @@ function denyCode(result: {
   } catch {
     return undefined;
   }
+
+  // Most unavailable scopes are incidents. A deleted source is a decision.
+  if (body.error === "scope_unavailable" && body.status === 410)
+    return SCOPE_DELETED_CODE;
 
   if (typeof body.error === "string" && DENY_CODES.has(body.error)) {
     return body.error;
@@ -330,7 +355,11 @@ function reportToolDenial(
   // The denied scope, if the call named one; a multi-scope search records the
   // first, since the owner's decision is one record per tool call.
   const scope =
-    buildActivityStartParams(tool, args).scopes?.[0] ?? READ_FULFILLMENT_NONE;
+    buildActivityStartParams(tool, args).scopes?.[0] ??
+    // Not in the activity of every tool that can meet a deleted source.
+    (reason === SCOPE_DELETED_CODE && typeof args.scope === "string"
+      ? args.scope
+      : READ_FULFILLMENT_NONE);
 
   // A refusal is filed under the grant the call arrived on. A scope no grant
   // covers has no grant of its own, but the connection's grant is the access
@@ -601,19 +630,40 @@ export function createMcpServerForConnection(
   /**
    * The one way out for every tool and resource. An always-on server loads
    * while it answers, so the answer can leave long after the check above. Just
-   * before it does, an answer or error is held against the account mode and
-   * the grants as they are now. If the grants changed, it is dropped and made
-   * again for those there are, within the same time limit; what cannot be
-   * confirmed leaves as a retryable error.
+   * before it does, an answer or error is held against the account mode, the
+   * grants and the newest known data of its sources. If the grants or the data
+   * changed, it is dropped and made again, within the same time limit; what
+   * cannot be confirmed leaves as a retryable error. A tool error leaves no
+   * access record.
+   *
+   * The records of an answer are written before it leaves, and the data may
+   * change while they are. So it is held to the account mode and its sources
+   * once more after that, and refused, to be tried again, if they changed.
+   * Known limit: the records of an answer refused at that last check stay
+   * written; a record of a read that did not leave is safer than data that is
+   * no longer true.
+   *
+   * An import that does not end would refuse every search. `asOutdated` says in
+   * an answer that newer data is not in it; undefined when the answer cannot be
+   * given so. Such an answer leaves only if nothing in it was deleted since.
    */
   async function release<T>(
     name: string,
     timeoutMs: number,
     make: (callCtx: McpToolContext) => Promise<T>,
+    asOutdated?: (value: T) => T | undefined,
   ): Promise<T> {
     let callCtx = await liveContext();
     if (!options.hosted) return make(callCtx);
     const endsAt = Date.now() + timeoutMs;
+    const lookupMs = () =>
+      Math.min(
+        GRANT_LIVENESS_TIMEOUT_MS,
+        Math.max(1, endsAt + GRANT_LIVENESS_TIMEOUT_MS - Date.now()),
+      );
+    const grantsNow = () => liveContext(lookupMs());
+    /** Leaves with the last answer that only lacks newer data. */
+    let giveOutdated: (() => Promise<T>) | undefined;
     for (let attempt = 1; ; attempt += 1) {
       const { hosted } = options;
       const madeFor = callCtx;
@@ -629,6 +679,7 @@ export function createMcpServerForConnection(
         (async () => {
           const answer = (opened.answer = await hosted.openAnswer(
             madeFor.connection,
+            attempt > 1,
           ));
           return make({ ...madeFor, readClient: answer.readClient });
         })(),
@@ -640,35 +691,70 @@ export function createMcpServerForConnection(
       );
       const { answer } = opened;
       const record = answer?.takeRecords();
+      const isNewest = () => answer?.isNewest?.() ?? true;
+      /** Writes the records of what leaves, and checks it once more after. */
+      const leave = async (value: T, isTrue: () => boolean) => {
+        if (isToolError(value)) return value;
+        await record?.();
+        assertCurrent();
+        if (!isTrue()) throw new McpNotReleasedError("temporarily_unavailable");
+        return value;
+      };
       assertCurrent();
-      const waitMs = Math.min(
-        GRANT_LIVENESS_TIMEOUT_MS,
-        Math.max(1, endsAt + GRANT_LIVENESS_TIMEOUT_MS - Date.now()),
-      );
       const [now] = await Promise.all([
-        liveContext(waitMs),
+        grantsNow(),
         answer?.confirmCurrent &&
           withTimeout(
             answer.confirmCurrent(),
-            waitMs,
+            lookupMs(),
             "account mode check",
           ).catch(() => {
             throw new McpNotReleasedError("temporarily_unavailable");
           }),
       ]);
       assertCurrent();
-      if (sameGrants(callCtx.connection.grants, now.connection.grants)) {
-        if ("error" in made) throw made.error;
-        await record?.();
-        assertCurrent();
-        return made.value;
+      const granted = sameGrants(
+        callCtx.connection.grants,
+        now.connection.grants,
+      );
+      if (granted && isNewest()) {
+        if ("error" in made) {
+          if (giveOutdated && made.error instanceof McpToolTimeoutError)
+            return giveOutdated();
+          throw made.error;
+        }
+        return leave(made.value, isNewest);
+      }
+      const outdated = answer?.outdated;
+      const value = "value" in made ? asOutdated?.(made.value) : undefined;
+      if (!granted) giveOutdated = undefined;
+      else if (outdated && value !== undefined) {
+        const { grants } = callCtx.connection;
+        giveOutdated = async () => {
+          for (let look = 1; look <= ANSWER_ATTEMPTS; look += 1) {
+            const [latest] = await Promise.all([
+              grantsNow(),
+              outdated.catchUp(),
+            ]);
+            assertCurrent();
+            if (!sameGrants(grants, latest.connection.grants))
+              throw new McpNotReleasedError("access_not_confirmed");
+            if (!outdated.isStillHeld()) continue;
+            return leave(value, outdated.isStillHeld);
+          }
+          throw new McpNotReleasedError("temporarily_unavailable");
+        };
       }
       if (
         now.connection.grants.length === 0 ||
         attempt === ANSWER_ATTEMPTS ||
         Date.now() >= endsAt
-      )
-        throw new McpNotReleasedError("access_not_confirmed");
+      ) {
+        if (giveOutdated) return giveOutdated();
+        throw new McpNotReleasedError(
+          granted ? "temporarily_unavailable" : "access_not_confirmed",
+        );
+      }
       callCtx = now;
     }
   }
@@ -689,8 +775,16 @@ export function createMcpServerForConnection(
         const handlerStartedAt = performance.now();
         try {
           const timeoutMs = toolTimeoutMs(tool.name, args);
-          const result = await release(tool.name, timeoutMs, (callCtx) =>
-            withToolTimeout(tool.handler(args, callCtx), tool.name, timeoutMs),
+          const result = await release(
+            tool.name,
+            timeoutMs,
+            (callCtx) =>
+              withToolTimeout(
+                tool.handler(args, callCtx),
+                tool.name,
+                timeoutMs,
+              ),
+            (answer) => outdatedResult(tool.name, answer),
           );
           reportToolDenial(options, tool.name, args, result);
           if (activityId && recorder) {

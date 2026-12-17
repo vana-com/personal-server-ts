@@ -2,7 +2,10 @@ import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { findUndeclaredRuntimeImports } from "./bundle-verification.js";
+import {
+  findUndeclaredRuntimeImports,
+  startPackagedWorkers,
+} from "./bundle-verification.js";
 
 interface PackageManifest {
   dependencies?: Record<string, string>;
@@ -74,8 +77,16 @@ for (const [name, expectedVersion] of Object.entries(runtimeDependencies)) {
   }
 }
 
+const workers = await startPackagedWorkers(
+  resolve(packageRoot, "dist/bundle"),
+  bundle,
+  Object.keys(runtimeDependencies),
+);
+if (workers.length === 0)
+  throw new Error("Bundle starts no database worker; update this check");
+
 console.log(
-  `Verified bundle imports, native loaders, and ${Object.keys(runtimeDependencies).length} runtime dependency pins`,
+  `Verified bundle imports, native loaders, ${Object.keys(runtimeDependencies).length} runtime dependency pins, and that ${workers.join(", ")} runs`,
 );
 
 async function readJson<T>(path: string): Promise<T> {

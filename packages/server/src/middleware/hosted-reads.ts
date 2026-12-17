@@ -22,14 +22,38 @@ export interface HostedReadsDeps {
   accountStorageMode: OwnedAccountStorageMode;
   /** Establish the account mode as of now. Never rejects. */
   refreshAccountMode: () => Promise<void>;
+  /** When a data read that began at `startedAt` must end. Absent: no limit. */
+  deadlineOf?: (startedAt: number) => number | undefined;
   /** Load scopes as they are now. Establishes the mode as well. */
   loadScopes: (
     scopes: string[],
-    options: { signal: AbortSignal },
+    options: { signal: AbortSignal; startedAt: number },
   ) => Promise<ScopeLoad[]>;
-  /** Answer a data read from what `loads` verified, and nothing else. */
-  serveData: (c: Context, loads: readonly ScopeLoad[]) => Promise<Response>;
+  /**
+   * Answer a data read from what `loads` verified, and nothing else. A read
+   * that loads by itself has what is left of the time since `startedAt`.
+   */
+  serveData: (
+    c: Context,
+    loads: readonly ScopeLoad[],
+    startedAt: number,
+  ) => Promise<HostedDataAnswer>;
 }
+
+export interface HostedDataAnswer {
+  readonly response: Response;
+  /** Has nothing newer been seen of the sources it was made from? */
+  isNewest(): boolean;
+  /** Take its access records, for a write once the answer is released. */
+  takeRecords(): () => Promise<void>;
+  /** When the time is over in which a stream read may be made again. */
+  readonly againUntil?: number;
+}
+
+/** How often an answer is made while its grant or sources keep changing. */
+const ANSWER_ATTEMPTS = 3;
+/** The time a remade answer must have left, so that it ends no later. */
+const AGAIN_MIN_MS = 5_000;
 
 /**
  * Paths that serve no account data, or that authenticate and load by
@@ -53,6 +77,25 @@ export function hostedReads(deps: HostedReadsDeps): MiddlewareHandler {
   const { auth, accountStorageMode, refreshAccountMode, loadScopes } = deps;
   const isUnswitched = () => accountStorageMode.read() === "unswitched";
   const nothing = [failedLoad("*", "gateway_unavailable")];
+
+  /** The mode as of now, or a retryable refusal at the read's deadline. */
+  async function checkMode(startedAt: number): Promise<void> {
+    const until = deps.deadlineOf?.(startedAt);
+    if (until === undefined) return refreshAccountMode();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const isChecked = await Promise.race([
+        refreshAccountMode().then(() => true),
+        new Promise<false>((resolve) => {
+          timer = setTimeout(resolve, Math.max(0, until - Date.now()), false);
+        }),
+      ]);
+      // An older check does not say how the account is read now.
+      if (!isChecked) assertReadsFiles({ read: () => "unknown" });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
 
   /**
    * Nothing tells this server of a switch, so what was made from old files
@@ -80,8 +123,9 @@ export function hostedReads(deps: HostedReadsDeps): MiddlewareHandler {
   async function loadOrRefuse(
     { signal }: Request,
     scopes: string[],
+    startedAt: number,
   ): Promise<ScopeLoad[]> {
-    const loads = await loadScopes(scopes, { signal });
+    const loads = await loadScopes(scopes, { signal, startedAt });
     const failed = loads.find((load) => load.state === "failed");
     // In the other modes the route's own refusal says more.
     if (failed?.state === "failed" && isUnswitched())
@@ -100,39 +144,67 @@ export function hostedReads(deps: HostedReadsDeps): MiddlewareHandler {
 
   /**
    * The one way out for every data read, with an answer or an error: loading
-   * takes time, and another request may learn of a switch meanwhile. `confirm`
-   * authorizes the caller again, and its refusal replaces what was made.
+   * takes time, and meanwhile the grant can change, and another request can
+   * learn of a switch or of newer data. Just before an answer leaves, the
+   * caller is authorized again, and a refusal replaces what was made. A stream
+   * read that is no longer true is made again, within the time it has, and is
+   * refused if it stops being true while its records are written.
    */
-  async function release(
+  async function release<A>(
     c: Context,
-    load: () => Promise<ScopeLoad[]>,
-    confirm: () => Promise<unknown>,
+    startedAt: number,
+    authorize: () => Promise<A>,
+    load: (access: A) => Promise<ScopeLoad[]>,
+    isSame: (before: A, now: A) => boolean,
   ): Promise<Response> {
-    let readsFiles = false;
-    const made = await (async () => {
-      const loads = await load();
-      // An answer that touched no file holds in either mode.
-      readsFiles =
-        isUnswitched() && loads.some((load) => load.state !== "failed");
-      return deps.serveData(c, loads);
-    })().then(
-      (response) => ({ response }),
-      (error: unknown) => ({ error }),
-    );
-    try {
-      await Promise.all([
-        lookUpAccess(confirm),
-        readsFiles && confirmReadsFiles(),
-      ]);
-    } catch (refusal) {
-      if ("response" in made) await made.response.body?.cancel();
-      throw refusal;
+    let access = await lookUpAccess(authorize);
+    let loads: ScopeLoad[] | undefined;
+    for (let attempt = 1; ; attempt += 1) {
+      let readsFiles = false;
+      let answer: HostedDataAnswer | undefined;
+      let failure: unknown;
+      try {
+        loads ??= await load(access);
+        // An answer that touched no file holds in either mode.
+        readsFiles =
+          isUnswitched() && loads.some((load) => load.state !== "failed");
+        answer = await deps.serveData(c, loads, startedAt);
+      } catch (error) {
+        failure = error;
+      }
+      const record = answer?.takeRecords();
+      try {
+        const [now] = await Promise.all([
+          lookUpAccess(authorize),
+          readsFiles && confirmReadsFiles(),
+        ]);
+        const isNewest = () => answer?.isNewest() ?? true;
+        if (isSame(access, now) && isNewest()) {
+          if (!answer) throw failure;
+          // The data may change while its records are written: what leaves
+          // must still be true after. Known limit: a refusal here keeps them.
+          await record!();
+          if (readsFiles) assertReadsFiles(accountStorageMode);
+          if (!isNewest()) throw changedMeanwhile();
+          return answer.response;
+        }
+        const until = readsFiles ? undefined : answer?.againUntil;
+        if (
+          attempt === ANSWER_ATTEMPTS ||
+          !(until && Date.now() < until - AGAIN_MIN_MS)
+        )
+          throw isSame(access, now) ? changedMeanwhile() : accessNotConfirmed();
+        access = now;
+        await answer!.response.body?.cancel();
+      } catch (refusal) {
+        await answer?.response.body?.cancel();
+        throw refusal;
+      }
     }
-    if ("error" in made) throw made.error;
-    return made.response;
   }
 
   return async (c, next) => {
+    const startedAt = Date.now();
     const { path, method } = c.req;
     const request = c.req.raw;
     const isRead = method === "GET" || method === "HEAD";
@@ -161,46 +233,57 @@ export function hostedReads(deps: HostedReadsDeps): MiddlewareHandler {
     }
 
     const grantId = selectedGrantId(request, new URL(request.url));
-    if (dataRead[1] === undefined) {
-      const authorize = () => auth.authorizeBuilderList(request, { grantId });
-      const builder = await lookUpAccess(authorize);
-      const load = async () => {
-        if (builder)
-          return builder.grantedScopes.length > 0
-            ? loadOrRefuse(request, [...builder.grantedScopes])
-            : [];
-        await refreshAccountMode();
-        if (isUnswitched())
-          throw new ProtocolError(
-            503,
-            "DATA_LIST_UNAVAILABLE",
-            "This server loads scopes when they are read and cannot list them all.",
-          );
-        return nothing;
-      };
-      return release(c, load, async () => {
-        const now = await authorize();
-        if (!sameScopes(builder?.grantedScopes, now?.grantedScopes))
-          throw accessNotConfirmed();
-      });
-    }
+    if (dataRead[1] === undefined)
+      return release(
+        c,
+        startedAt,
+        () => auth.authorizeBuilderList(request, { grantId }),
+        async (builder) => {
+          if (builder)
+            return builder.grantedScopes.length > 0
+              ? loadOrRefuse(request, [...builder.grantedScopes], startedAt)
+              : [];
+          await checkMode(startedAt);
+          if (isUnswitched())
+            throw new ProtocolError(
+              503,
+              "DATA_LIST_UNAVAILABLE",
+              "This server loads scopes when they are read and cannot list them all.",
+            );
+          return nothing;
+        },
+        (before, now) => sameScopes(before?.grantedScopes, now?.grantedScopes),
+      );
 
     const parsed = parseDataScopeContract(decodeScope(dataRead[1]));
-    const authorize = () =>
-      auth.authorizeBuilderRead({
-        request,
-        scope: parsed.ok ? parsed.scope : decodeScope(dataRead[1]!),
-        grantId,
-        metadataOnly: true,
-      });
-    await lookUpAccess(authorize);
-    const load = async () => {
-      if (parsed.ok) return loadOrRefuse(request, [parsed.scope]);
-      await refreshAccountMode();
-      return nothing;
-    };
-    return release(c, load, authorize);
+    return release(
+      c,
+      startedAt,
+      () =>
+        auth.authorizeBuilderRead({
+          request,
+          scope: parsed.ok ? parsed.scope : decodeScope(dataRead[1]!),
+          grantId,
+          metadataOnly: true,
+        }),
+      async () => {
+        if (parsed.ok) return loadOrRefuse(request, [parsed.scope], startedAt);
+        await checkMode(startedAt);
+        return nothing;
+      },
+      // Its grant still covers the scope, or it would have been refused.
+      () => true,
+    );
   };
+}
+
+function changedMeanwhile(): ProtocolError {
+  return new ProtocolError(
+    503,
+    "READ_CHANGED",
+    "The data changed while it was read. Try again.",
+    { retryable: true },
+  );
 }
 
 function sameScopes(
