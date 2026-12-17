@@ -295,9 +295,24 @@ cmd_up() {
   if [ -s "$STATE_DIR/gateway.pid" ] && kill -0 "$(cat "$STATE_DIR/gateway.pid")" 2>/dev/null; then
     log "Gateway fake already running (pid $(cat "$STATE_DIR/gateway.pid"))"
   else
-    setsid node "$HERE/vana-gateway-fake.mjs" "$GATEWAY_PORT" "http://127.0.0.1:$PS_PORT" "$STATE_DIR/gateway-origins" \
-      >"$STATE_DIR/gateway.log" 2>&1 </dev/null &
-    echo $! >"$STATE_DIR/gateway.pid"
+    # The fake must be listening before Account starts: Account is given this port, and with no answer every owner
+    # page says "Approval unavailable". A port another process took (EADDRINUSE) is replaced by a fresh one.
+    local try gw_ready=""
+    for try in 1 2 3; do
+      setsid node "$HERE/vana-gateway-fake.mjs" "$GATEWAY_PORT" "http://127.0.0.1:$PS_PORT" "$STATE_DIR/gateway-origins" \
+        >"$STATE_DIR/gateway.log" 2>&1 </dev/null &
+      echo $! >"$STATE_DIR/gateway.pid"
+      for _ in $(seq 1 50); do
+        if curl -fsS -o /dev/null "http://127.0.0.1:$GATEWAY_PORT/v1/servers?owner=0x0000000000000000000000000000000000000000" 2>/dev/null; then gw_ready=1; break; fi
+        kill -0 "$(cat "$STATE_DIR/gateway.pid")" 2>/dev/null || break
+        sleep 0.2
+      done
+      [ -n "$gw_ready" ] && break
+      kill "$(cat "$STATE_DIR/gateway.pid")" 2>/dev/null || true
+      log "Gateway fake did not answer on $GATEWAY_PORT (try $try): $(tail -n 1 "$STATE_DIR/gateway.log" 2>/dev/null)"
+      GATEWAY_PORT="$(node -e 'const s=require("node:net").createServer();s.listen(0,"127.0.0.1",()=>{process.stdout.write(String(s.address().port));s.close()})')"
+    done
+    [ -n "$gw_ready" ] || die "the Gateway fake never answered; see $STATE_DIR/gateway.log"
   fi
 
   if [ -s "$STATE_DIR/next.pid" ] && kill -0 "$(cat "$STATE_DIR/next.pid")" 2>/dev/null; then
