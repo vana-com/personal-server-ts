@@ -799,3 +799,29 @@ it("requires a fresh list after a slow orphan stop before refilling", async () =
   await clock.advance(200);
   expect(history.slice(-3)).toEqual(["removed", "list", "start"]);
 });
+
+it("counts a lost launch with a hanging orphan stop as one occupied place", async () => {
+  const launcher = createFakeHost({ capacity: 2 });
+  let orphan: string | undefined;
+  const { pool, clock } = await setUp({
+    spare: 1,
+    host: {
+      ...launcher,
+      async start() {
+        const slot = await launcher.start();
+        if (orphan) return slot;
+        orphan = slot.slotId;
+        throw Error("lost reply");
+      },
+      async stop(id) {
+        if (id === orphan) return new Promise<void>(() => {});
+        await launcher.stop(id);
+      },
+    },
+  });
+  await clock.advance(1200);
+  expect((await launcher.list()).slots).toHaveLength(2);
+  const next = await pool.acquire(person("next"), never);
+  expect(next.slotId).not.toBe(orphan);
+  next.release();
+});

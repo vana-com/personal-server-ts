@@ -147,6 +147,7 @@ export function createPool<P extends Person, Secret, L extends Link>(
   // Unanswered starts reserve capacity until a subsequent list is clean.
   const held = new Map<string, (() => void) | null>();
   let uncertain = 0;
+  const orphans = new Set<string>();
   /** Dead before we heard that they had started. */
   const deadEarly = new Set<string>();
   const deaths = new Map<string, number[]>();
@@ -199,7 +200,7 @@ export function createPool<P extends Person, Secret, L extends Link>(
       acceptingStarts &&
       now >= mayStartAt &&
       starting < POOL_LIMITS.startsAtOnce &&
-      held.size + starting + uncertain < capacity &&
+      held.size + starting + Math.max(0, uncertain - orphans.size) < capacity &&
       waiting.length + starting < wanted
     )
       void start();
@@ -229,7 +230,7 @@ export function createPool<P extends Person, Secret, L extends Link>(
     try {
       const slot = await bounded(clock, host.start(launch.signal), {
         signal: closing.signal,
-        late: (slot) => void stop(slot.slotId),
+        late: (slot) => stopOrphan(slot.slotId),
       });
       if (deadEarly.delete(slot.slotId)) holdStarts();
       else if (draining) void stop(slot.slotId);
@@ -263,6 +264,13 @@ export function createPool<P extends Person, Secret, L extends Link>(
   function drop(slotId: string) {
     held.get(slotId)?.();
     held.delete(slotId);
+    orphans.delete(slotId);
+  }
+
+  function stopOrphan(slotId: string) {
+    if (held.has(slotId)) return;
+    orphans.add(slotId);
+    void stop(slotId);
   }
 
   async function stop(slotId: string) {
@@ -476,7 +484,7 @@ export function createPool<P extends Person, Secret, L extends Link>(
       if (before === launchNumber) {
         const unknown = [...alive].filter((id) => held.get(id) !== null);
         if (!unknown.length) uncertain = 0;
-        for (const id of unknown) if (!held.has(id)) void stop(id);
+        for (const id of unknown) stopOrphan(id);
         if (draining && !alive.size && !people.size) {
           if (acknowledge)
             await bounded(clock, acknowledge(), { signal, ms: 1000 });
