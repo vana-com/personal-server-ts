@@ -75,6 +75,7 @@ export function createFakeDstackClient(
   const appRootKey = fakeAppRootKey(options.appId);
 
   return {
+    maxEpoch: Infinity,
     info: async () => ({ ...info }),
     deriveKey: (path, purpose) =>
       fakeDerivedKey(options.appId, appRootKey, path, purpose),

@@ -451,3 +451,22 @@ it("reads unsigned after 5 s when the agent accepts the request and never answer
     ["HEAD", undefined],
   ]);
 }, 15_000);
+
+it("keeps its refusal messages", async () => {
+  const message = async (body: unknown) => {
+    const response = await fetch(`${agent}/agent/v1/storage/reads/sign`, {
+      method: "POST",
+      headers: { Authorization: "Bearer sandbox" },
+      body: JSON.stringify(body),
+    });
+    return (await response.json()).error;
+  };
+  for (const body of [[], null, "text"])
+    expect(await message(body)).toBe("Storage reads unavailable");
+  expect(await message({})).toBe("Read refused");
+  lookups = 0;
+  onLookup = (count) => {
+    if (count === 2) lookup = { kind: "stale" };
+  };
+  expect((await (await call({})).json()).error).toBe("Placement changed");
+});
