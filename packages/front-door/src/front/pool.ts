@@ -109,11 +109,8 @@ export interface Pool<P extends Person, L extends Link> {
   acquire(person: P, signal: AbortSignal): Promise<Lease<L>>;
   /** Ends every sandbox of this identity, in use or not. */
   forget(id: string): void;
-  /**
-   * Takes nobody new, lets open requests finish until `deadlineMs`, ends the
-   * rest, and resolves on the last stop or the deadline, whichever is first.
-   */
   stopStarting(): void;
+  /** True only after an empty list and, if requested, a successful acknowledgement. */
   drain(
     deadlineMs: number,
     acknowledge?: () => Promise<void>,

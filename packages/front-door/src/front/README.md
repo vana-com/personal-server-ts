@@ -29,9 +29,13 @@ connection. The person verifies its own grants again.
 ## Operation
 
 On launcher drain, stop accepting new work, finish admitted reads and stop
-the person sandboxes. Call `HostControl.drained()` (`POST /v1/drained`) while
-the launcher deadline still allows it, then exit. A local shutdown does not
-acknowledge a launcher event.
+the person sandboxes. The launcher client must close a pending start on
+abort and expose definite refusals as error codes (`full`, `launch-failed`,
+`draining`). After a lost reply the pool stops unidentified slots and lists
+again before releasing the reservation. Drain requires an empty list before
+`POST /v1/drained`. A refusal restarts that check. The listener's `drained`
+promise resolves to false at timeout and the guest exits unsuccessfully.
+Local shutdown skips the launcher acknowledgement.
 
 The only free-form output at startup is the public certificate signing
 request. Configure DNS-only issuance, CAA tied to the issuer account, no
