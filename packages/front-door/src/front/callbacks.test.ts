@@ -1,0 +1,194 @@
+import http2 from "node:http2";
+import { createConnection, createServer, type AddressInfo } from "node:net";
+import { parseWeb3SignedHeader } from "@opendatalabs/vana-sdk/node";
+import { createHostedReadAccess } from "@opendatalabs/personal-server-ts-core/hosted-read-access";
+import { recoverMessageAddress } from "viem";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { deriveEnclaveIdentity, userPsId } from "../keys/index.js";
+import { createFakeKeyDeriver, FAKE_CHAIN_ID } from "../testing/fake-keys.js";
+import { createCallbacks } from "./callbacks.js";
+
+const OWNER = `0x${"a1".repeat(20)}` as const;
+const OTHER = `0x${"b2".repeat(20)}` as const;
+const REQUEST = "11111111-1111-4111-8111-111111111111";
+const OTHERS_REQUEST = "22222222-2222-4222-8222-222222222222";
+const person = { owner: OWNER, chainId: FAKE_CHAIN_ID, epoch: 3 };
+const SEGMENT = `s-${"1".repeat(64)}`;
+const position = {
+  connector: "github",
+  namespace: "",
+  controlVersion: 1,
+  logPosition: 2,
+};
+const path = (owner: string, scope: string, name: string) =>
+  `/v1/chains/${FAKE_CHAIN_ID}/blobs/${owner}/${encodeURIComponent(scope)}/${name}`;
+const CONTROL = path(OWNER, "pdpp.github~", `h-${"1".repeat(64)}`);
+
+const keys = createFakeKeyDeriver();
+let deriving: (() => Promise<void>) | undefined;
+const slowKeys = {
+  ...keys,
+  deriveKey: async (...args: Parameters<typeof keys.deriveKey>) => {
+    await deriving?.();
+    return keys.deriveKey(...args);
+  },
+};
+const savePosition = vi.fn();
+const report = Object.assign(vi.fn(), { takeCounts: () => ({}) });
+let callbacks: ReturnType<typeof createCallbacks>;
+let client: http2.ClientHttp2Session;
+let close: () => void;
+
+beforeEach(async () => {
+  deriving = undefined;
+  savePosition.mockClear();
+  report.mockClear();
+  callbacks = createCallbacks({
+    keys: slowKeys,
+    storageUrl: "https://storage.example",
+    gatewayUrl: "https://gateway.example",
+    person,
+    savePosition,
+    report,
+  });
+  const server = http2.createServer(callbacks.handle);
+  const tcp = createServer((socket) => server.emit("connection", socket));
+  await new Promise<void>((resolve) => tcp.listen(0, "127.0.0.1", resolve));
+  const { port } = tcp.address() as AddressInfo;
+  client = http2.connect("http://front", {
+    createConnection: () => createConnection(port, "127.0.0.1"),
+  });
+  close = () => {
+    client.destroy();
+    tcp.close();
+  };
+});
+afterEach(() => close());
+
+const access = (...scopes: string[]) =>
+  createHostedReadAccess({
+    owner: OWNER,
+    chainId: FAKE_CHAIN_ID,
+    grants: [{ scopes }],
+  });
+
+async function call(
+  method: string,
+  uri: string,
+  body?: unknown,
+  requestId: string | undefined = REQUEST,
+) {
+  const stream = client.request({
+    ":method": method,
+    ":path": uri,
+    "x-vana-request-id": requestId,
+  });
+  let status = 0;
+  stream.on("response", (headers) => (status = headers[":status"]!));
+  stream.end(typeof body === "string" ? body : JSON.stringify(body));
+  let text = "";
+  for await (const chunk of stream.setEncoding("utf8")) text += chunk;
+  return { status, text };
+}
+const signRead = (uri: string, requestId = REQUEST, method = "GET") =>
+  call("POST", "/v1/storage-reads/sign", { method, uri }, requestId);
+
+it("signs a read of a granted source with this person's server key", async () => {
+  callbacks.begin(REQUEST, access("github.profile"));
+  const { status, text } = await signRead(CONTROL);
+  expect(status).toBe(200);
+  const { authorization } = JSON.parse(text);
+  const { payloadBase64, payload, signature } =
+    await parseWeb3SignedHeader(authorization);
+  const server = await deriveEnclaveIdentity(
+    keys,
+    userPsId(FAKE_CHAIN_ID, OWNER),
+    person.epoch,
+  );
+  const signer = await recoverMessageAddress({
+    message: payloadBase64,
+    signature,
+  });
+  expect(signer).toBe(server.address);
+  expect(payload).toMatchObject({
+    aud: "https://storage.example",
+    method: "GET",
+    uri: CONTROL,
+  });
+  expect(report).not.toHaveBeenCalled();
+});
+
+it("signs the switch status, which names only this owner", async () => {
+  callbacks.begin(REQUEST, access("github.profile"));
+  const { text } = await call("POST", "/v1/cutover-reads/sign", {
+    uri: "/v1/anything",
+  });
+  const { payload } = await parseWeb3SignedHeader(
+    JSON.parse(text).authorization,
+  );
+  expect(payload).toMatchObject({
+    aud: "https://gateway.example",
+    uri: `/v1/data/stream-cutover/status?ownerAddress=${OWNER}`,
+  });
+});
+
+// Attack row 19.
+it.each([
+  ["another owner's path", path(OTHER, "pdpp.github~", SEGMENT)],
+  ["a source without a grant", path(OWNER, "pdpp.spotify~", SEGMENT)],
+  ["an old file without a grant", path(OWNER, "spotify.profile", "1")],
+  ["this server's own records", path(OWNER, "vana-system-x", "1")],
+  ["an encoded way up", `${CONTROL}/..%2f..`],
+  ["a query", `${CONTROL}?x=1`],
+  ["another origin", `https://other.example${CONTROL}`],
+])("refuses %s, with no signature and no text", async (_, uri) => {
+  callbacks.begin(REQUEST, access("github.profile"));
+  deriving = vi.fn(async () => undefined);
+  expect(await signRead(uri)).toEqual({ status: 403, text: "" });
+  expect(deriving).not.toHaveBeenCalled();
+  expect(report).toHaveBeenCalledExactlyOnceWith("callback-refused", {
+    status: 403,
+  });
+});
+
+it("refuses a write, and a request that is not under way here", async () => {
+  callbacks.begin(REQUEST, access("github.profile"));
+  expect((await signRead(CONTROL, REQUEST, "PUT")).status).toBe(403);
+  expect((await signRead(CONTROL, OTHERS_REQUEST)).status).toBe(403);
+  expect((await signRead(CONTROL, "")).status).toBe(403);
+  const cutover = "/v1/cutover-reads/sign";
+  expect((await call("POST", cutover, {}, OTHERS_REQUEST)).status).toBe(403);
+});
+
+it("gives each request only its own grants", async () => {
+  callbacks.begin(REQUEST, access("spotify.profile"));
+  callbacks.begin(OTHERS_REQUEST, access("github.profile"));
+  expect((await signRead(CONTROL, REQUEST)).status).toBe(403);
+  expect((await signRead(CONTROL, OTHERS_REQUEST)).status).toBe(200);
+});
+
+it("keeps a signature back when the request ends while it is made", async () => {
+  const end = callbacks.begin(REQUEST, access("github.profile"));
+  deriving = async () => end();
+  expect(await signRead(CONTROL)).toEqual({ status: 403, text: "" });
+});
+
+it("remembers a position of a granted source only", async () => {
+  callbacks.begin(REQUEST, access("github.profile"));
+  const save = (value: unknown, id = REQUEST) =>
+    call("PUT", "/v1/positions", value, id);
+  expect((await save(position)).status).toBe(204);
+  expect(savePosition).toHaveBeenCalledExactlyOnceWith(position);
+  expect((await save({ ...position, connector: "spotify" })).status).toBe(403);
+  expect((await save({ ...position, extra: 1 })).status).toBe(400);
+  expect((await save(position, OTHERS_REQUEST)).status).toBe(403);
+  expect(savePosition).toHaveBeenCalledOnce();
+});
+
+it("refuses a large body, a broken one and an unknown route", async () => {
+  callbacks.begin(REQUEST, access("github.profile"));
+  const sign = "/v1/storage-reads/sign";
+  expect((await call("POST", sign, "x".repeat(17 * 1024))).status).toBe(400);
+  expect((await call("POST", sign, "{")).status).toBe(400);
+  expect((await call("GET", sign)).status).toBe(404);
+});

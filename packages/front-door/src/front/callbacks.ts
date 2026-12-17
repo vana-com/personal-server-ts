@@ -1,0 +1,164 @@
+/**
+ * What one person sandbox may ask of the front door: a signature for one read,
+ * and to remember how far it read. Every call names a request that is under way
+ * in this sandbox. The front door decides from the grants it checked for that
+ * request, and never from what the sandbox says about itself.
+ */
+
+import type {
+  Http2ServerRequest,
+  Http2ServerResponse,
+  IncomingHttpHeaders,
+} from "node:http2";
+import type { HostedReadAccess } from "@opendatalabs/personal-server-ts-core/hosted-read-access";
+import type { HostedSourcePosition } from "@opendatalabs/personal-server-ts-core/hosted-stream-reader";
+import { REQUEST_ID_HEADER } from "../contracts/index.js";
+import {
+  CutoverReadRefused,
+  signCutoverRead,
+  signStorageRead,
+  StorageReadRefused,
+  type KeyDeriver,
+  type ReadSession,
+} from "../keys/index.js";
+import { parsePosition } from "./positions.js";
+import type { Report } from "./report.js";
+
+const MAX_BODY_BYTES = 16 * 1024;
+
+export interface CallbacksOptions {
+  keys: KeyDeriver;
+  storageUrl: string;
+  gatewayUrl: string;
+  /** Whose sandbox this is. Fixed when it was assigned. */
+  person: Omit<ReadSession, "isLive">;
+  savePosition(position: HostedSourcePosition): void;
+  report: Report;
+}
+
+export interface Callbacks {
+  /**
+   * The request may read what `access` allows until the returned function is
+   * called. A signature still being made is then not given out.
+   */
+  begin(requestId: string, access: HostedReadAccess): () => void;
+  handle(request: Http2ServerRequest, response: Http2ServerResponse): void;
+}
+
+interface Live {
+  access: HostedReadAccess;
+}
+
+export function createCallbacks(options: CallbacksOptions): Callbacks {
+  const { keys, storageUrl, gatewayUrl, person, report } = options;
+  const live = new Map<string, Live>();
+
+  async function answer(
+    request: Http2ServerRequest,
+  ): Promise<{ status: number; body?: unknown }> {
+    const id = singleHeader(request.headers, REQUEST_ID_HEADER);
+    const asked = live.get(id);
+    if (!asked) return { status: 403 };
+    const { access } = asked;
+    const session: ReadSession = {
+      ...person,
+      isLive: () => live.get(id) === asked,
+    };
+    const body = await readJson(request);
+    switch (`${request.method} ${request.url}`) {
+      case "POST /v1/storage-reads/sign": {
+        const uri = (body as { uri?: unknown } | null)?.uri;
+        // The signer checks the shape of the path, `access` what it names.
+        const allowsScope = () =>
+          typeof uri === "string" && access.mayReadPath(uri);
+        const signer = { keys, storageUrl, allowsScope };
+        return {
+          status: 200,
+          body: await signStorageRead(signer, session, body),
+        };
+      }
+      case "POST /v1/cutover-reads/sign":
+        return {
+          status: 200,
+          body: await signCutoverRead({ keys, gatewayUrl }, session),
+        };
+      case "PUT /v1/positions": {
+        const position = parsePosition(body);
+        if (!position) return { status: 400 };
+        const { sources } = access;
+        if (
+          !session.isLive() ||
+          (sources !== "all" && !sources.has(position.connector))
+        )
+          return { status: 403 };
+        options.savePosition(position);
+        return { status: 204 };
+      }
+      default:
+        return { status: 404 };
+    }
+  }
+
+  return {
+    begin(requestId, access) {
+      const entry: Live = { access };
+      live.set(requestId, entry);
+      return () => {
+        if (live.get(requestId) === entry) live.delete(requestId);
+      };
+    },
+
+    handle(request, response) {
+      response.on("error", () => undefined);
+      void answer(request)
+        .catch((error: unknown) => ({ status: statusOf(error) }))
+        .then((result: { status: number; body?: unknown }) => {
+          if (result.status >= 400)
+            report("callback-refused", { status: result.status });
+          if (response.stream.destroyed) return;
+          response.writeHead(result.status, {
+            ...(result.body === undefined
+              ? {}
+              : { "content-type": "application/json" }),
+            "cache-control": "no-store",
+          });
+          response.end(
+            result.body === undefined ? "" : JSON.stringify(result.body),
+          );
+        })
+        .catch(() => undefined);
+    },
+  };
+}
+
+class BadBody extends Error {}
+
+function statusOf(error: unknown): number {
+  if (
+    error instanceof StorageReadRefused ||
+    error instanceof CutoverReadRefused
+  )
+    return 403;
+  return error instanceof BadBody ? 400 : 503;
+}
+
+function singleHeader(headers: IncomingHttpHeaders, name: string): string {
+  const value = headers[name];
+  return typeof value === "string" ? value : "";
+}
+
+async function readJson(request: Http2ServerRequest): Promise<unknown> {
+  const chunks: Buffer[] = [];
+  let bytes = 0;
+  for await (const chunk of request as AsyncIterable<Buffer>) {
+    bytes += chunk.length;
+    if (bytes > MAX_BODY_BYTES) throw new BadBody();
+    chunks.push(chunk);
+  }
+  if (bytes === 0) return null;
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } catch {
+    throw new BadBody();
+  }
+}

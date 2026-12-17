@@ -1,0 +1,199 @@
+/**
+ * One person sandbox as the front door sees it: HTTP/2 over the two local
+ * sockets of a keeper session. The front door is the client on one and the
+ * server on the other. Nothing is dialled twice: when either ends, all ends.
+ */
+
+import http2 from "node:http2";
+import { connect } from "node:net";
+import {
+  DEADLINE_HEADER,
+  PERSON_MCP_PATH,
+  REQUEST_ID_HEADER,
+  type PersonMcpRequest,
+  type Session,
+} from "../contracts/index.js";
+import type { Clock } from "./clock.js";
+import { SandboxLost, type Link } from "./pool.js";
+
+const PING_MS = 5_000;
+const MISSED_PINGS = 2;
+/** Far above what a source may hold; an answer beyond it is a fault. */
+const MAX_ANSWER_BYTES = 64 * 1024 * 1024;
+
+/**
+ * Node refuses new streams while a session holds more than `maxSessionMemory`,
+ * 10 MB by default: one large answer that its reader takes slowly would then
+ * stop every other request of the person. The sandbox's side queues what it
+ * sends, so it needs the same options.
+ */
+export const PERSON_HTTP2_OPTIONS = {
+  maxSessionMemory: 128,
+} as const satisfies http2.SessionOptions;
+
+export interface PersonRequest {
+  requestId: string;
+  /** What is left of the request's time. */
+  deadlineMs: number;
+  body: PersonMcpRequest;
+  /** Aborted when the request ends for any reason but its answer. */
+  signal: AbortSignal;
+}
+
+export interface PersonAnswer {
+  status: number;
+  contentType: string;
+  /** Null for an answer without a body. */
+  body: ReadableStream<Uint8Array> | null;
+}
+
+export interface PersonLink extends Link {
+  /**
+   * Resolves at the first byte of the answer, or at its end if it has none.
+   * Rejects with `SandboxLost`, or with the reason of `signal`; then no byte
+   * of an answer was seen. Once resolved, a lost sandbox breaks `body`.
+   */
+  send(request: PersonRequest): Promise<PersonAnswer>;
+}
+
+export function connectPerson(options: {
+  session: Session;
+  clock: Clock;
+  onCallback: (
+    request: http2.Http2ServerRequest,
+    response: http2.Http2ServerResponse,
+  ) => void;
+}): PersonLink {
+  const { session, clock } = options;
+  let end!: () => void;
+  let ended = false;
+  const closed = new Promise<void>((resolve) => (end = resolve));
+  const stops: (() => void)[] = [];
+  const close = () => {
+    if (ended) return;
+    ended = true;
+    for (const stop of stops) stop();
+    end();
+  };
+
+  const client = http2.connect("http://person", {
+    ...PERSON_HTTP2_OPTIONS,
+    createConnection: () => connect(session.requestsSocket),
+  });
+  client.on("error", close);
+  client.on("close", close);
+  client.on("goaway", close);
+  stops.push(() => client.destroy());
+
+  const server = http2.createServer(PERSON_HTTP2_OPTIONS, options.onCallback);
+  const callbacks = connect(session.callbacksSocket);
+  callbacks.on("error", close);
+  callbacks.on("close", close);
+  server.on("sessionError", close);
+  server.on("session", (incoming) => {
+    stops.push(keepPinging(incoming, clock, close));
+    stops.push(() => incoming.destroy());
+  });
+  server.emit("connection", callbacks);
+  stops.push(() => callbacks.destroy());
+
+  stops.push(keepPinging(client, clock, close));
+  void session.closed.then(close);
+
+  return {
+    closed,
+    close,
+    async send({ requestId, deadlineMs, body, signal }) {
+      signal.throwIfAborted();
+      if (ended) throw new SandboxLost();
+      const stream = client.request({
+        ":method": "POST",
+        ":path": PERSON_MCP_PATH,
+        "content-type": "application/json",
+        [REQUEST_ID_HEADER]: requestId,
+        [DEADLINE_HEADER]: String(Math.max(0, Math.floor(deadlineMs))),
+      });
+      const cancel = () => stream.close(http2.constants.NGHTTP2_CANCEL);
+      signal.addEventListener("abort", cancel, { once: true });
+      const over = () => signal.removeEventListener("abort", cancel);
+      stream.on("error", () => undefined);
+      stream.on("close", over);
+      let headers: http2.IncomingHttpHeaders & { ":status"?: number } = {};
+      stream.on("response", (received) => (headers = received));
+      stream.end(JSON.stringify(body));
+
+      const chunks = wholeStream(stream);
+      let first: IteratorResult<Uint8Array>;
+      try {
+        first = await chunks.next();
+        if (headers[":status"] === undefined) throw new SandboxLost();
+      } catch {
+        cancel();
+        signal.throwIfAborted();
+        throw new SandboxLost();
+      }
+      const type = headers["content-type"];
+      return {
+        status: headers[":status"],
+        // The only two types an MCP answer has.
+        contentType: type?.startsWith("text/event-stream")
+          ? "text/event-stream"
+          : "application/json",
+        body: first.done ? null : streamOf(first.value, chunks),
+      };
+    },
+  };
+}
+
+/** Ends without an error only if the sender said that this was all. */
+async function* wholeStream(
+  stream: http2.ClientHttp2Stream,
+): AsyncGenerator<Uint8Array, void> {
+  let bytes = 0;
+  for await (const chunk of stream as AsyncIterable<Buffer>) {
+    bytes += chunk.length;
+    if (bytes > MAX_ANSWER_BYTES) throw new SandboxLost("Too much");
+    yield chunk;
+  }
+  // A reset also ends the readable side, and would pass for a short answer.
+  if (stream.rstCode !== http2.constants.NGHTTP2_NO_ERROR)
+    throw new SandboxLost("Cut short");
+}
+
+function streamOf(
+  first: Uint8Array,
+  rest: AsyncGenerator<Uint8Array, void>,
+): ReadableStream<Uint8Array> {
+  return new ReadableStream({
+    start: (controller) => controller.enqueue(first),
+    async pull(controller) {
+      const { value, done } = await rest.next();
+      if (done) controller.close();
+      else controller.enqueue(value);
+    },
+    async cancel() {
+      await rest.return();
+    },
+  });
+}
+
+/** A frozen peer keeps its connection open, so silence has to count. */
+function keepPinging(
+  session: http2.Http2Session,
+  clock: Clock,
+  onSilence: () => void,
+): () => void {
+  let unanswered = 0;
+  let cancel: () => void = () => undefined;
+  const ping = () => {
+    if (session.destroyed) return;
+    if (unanswered >= MISSED_PINGS) return onSilence();
+    unanswered++;
+    session.ping((error) => {
+      if (!error) unanswered = 0;
+    });
+    cancel = clock.after(PING_MS, ping);
+  };
+  cancel = clock.after(PING_MS, ping);
+  return () => cancel();
+}
