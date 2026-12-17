@@ -1,6 +1,6 @@
 name: Conformance kit tests
 
-# The kit's own unit tests and type check (conformance/test.sh). They need no secret, no browser, no docker and no Vana
+# The kit's own unit tests and type check (the suite's scripts/kit-test.sh). They need no secret, no browser, no docker and no Vana
 # Account: only the public PDPP suite, fetched at the commit conformance/suite.env pins. This is not a conformance run.
 on:
   pull_request:
@@ -47,8 +47,8 @@ jobs:
           key: pdpp-suite-${{ steps.suite.outputs.commit }}
       - name: Fetch the pinned suite
         id: fetch
-        run: echo "dir=$(conformance/fetch-suite.sh)" >> "$GITHUB_OUTPUT"
+        run: suite=$(. conformance/suite.env && curl -fsSL "https://raw.githubusercontent.com/PDP-Connect/pdpp/$PDPP_SUITE_COMMIT/packages/conformance-suite/scripts/fetch.sh" | bash -s -- conformance/suite.env) && echo "dir=$suite" >> "$GITHUB_OUTPUT"
       - name: Type check
-        run: conformance/test.sh "${{ steps.fetch.outputs.dir }}" --tsc
+        run: bash "${{ steps.fetch.outputs.dir }}/scripts/kit-test.sh" conformance --tsc
       - name: Tests
-        run: conformance/test.sh "${{ steps.fetch.outputs.dir }}"
+        run: bash "${{ steps.fetch.outputs.dir }}/scripts/kit-test.sh" conformance

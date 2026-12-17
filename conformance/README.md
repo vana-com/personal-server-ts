@@ -22,7 +22,8 @@ From a clean checkout of this repository:
 
 ```sh
 conformance/scripts/vana-account.sh fetch                  # Account at ACCOUNT_COMMIT, once; prints its folder
-kit=$PWD suite=$(conformance/fetch-suite.sh)               # the suite at PDPP_SUITE_COMMIT, once; prints its folder
+kit=$PWD
+suite=$(. conformance/suite.env && curl -fsSL "https://raw.githubusercontent.com/PDP-Connect/pdpp/$PDPP_SUITE_COMMIT/packages/conformance-suite/scripts/fetch.sh" | bash -s -- conformance/suite.env)   # the suite at PDPP_SUITE_COMMIT, once; prints its folder
 (cd "$suite" && node --import tsx src/cli.ts run --product "$kit/conformance/v3" --executor suite --out /absolute/path/to/empty/out)
 ```
 
@@ -44,15 +45,21 @@ flock, curl and python3. It needs no Doppler and no secret: Account runs on its 
 Run this directory's own tests, or typecheck it, on that suite checkout:
 
 ```sh
-conformance/test.sh "$suite"            # all of test/*.test.ts
-conformance/test.sh "$suite" --tsc
+"$suite/scripts/kit-test.sh" conformance          # all of test/*.test.ts
+"$suite/scripts/kit-test.sh" conformance --tsc
 ```
 
 ## Cloud runner
 
-`conformance/measure.sh` is what the offload machines call: the suite's `run` on a scratch copy of this checkout at
-`--kit-ref`, with the product pin in `v3/parameters.base.json` set to that commit and a check that the source holds no
-suite control header name. See the header of the file for its arguments and environment.
+The offload machines call the suite's `scripts/measure-kit.sh` at the suite pin: the suite's `run` on a scratch copy of
+this checkout at `--kit-ref`, with the product pin in `v3/parameters.base.json` set to that commit and a check that the
+source holds no suite control header name. Vana's values:
+
+```sh
+measure-kit.sh --kit-repo PS_CLONE --kit-ref SHA --suite-ref SHA --out DIR (--full | --group FILE) \
+  --pass-env VANA_ACCOUNT_CHECKOUT --pass-env VANA_PS_COMMIT \
+  --set-env 'VANA_ACCOUNT_CHECKOUT=${PDPP_SUITE_CACHE}/unity-surfaces-${ACCOUNT_COMMIT}' --set-env 'VANA_PS_COMMIT=${KIT_REF}'
+```
 
 ## How it fits together
 
@@ -64,8 +71,8 @@ suite control header name. See the header of the file for its arguments and envi
 - `v3/launch` is the launcher the suite runs (`up`, `down`, `release`). `up` runs `scripts/vana-target.sh up` and
   `scripts/vana-account.sh up` and writes the credentials the suite reads; `up --config` applies the configuration a
   case needs (a confidential client, or a stored-state fault made by `v3/hooks/life/state-fault.mjs` between two boots).
-- `fetch-suite.sh` fetches the suite once (`git fetch --depth 1`) into `~/.cache/pdpp-conformance/<commit>` (override with
-  `PDPP_SUITE_CACHE`) and installs its dependencies with pnpm.
+- The suite's `scripts/fetch.sh` fetches the suite once (`git fetch --depth 1`) into `~/.cache/pdpp-conformance/<commit>`
+  (override with `PDPP_SUITE_CACHE`) and installs its dependencies with pnpm.
 - `scripts/vana-target.sh` builds `PERSONAL_SERVER_COMMIT` from this clone's objects in a private detached worktree
   under its state directory (it never writes to this checkout), generates the boot file with the fixture sources in
   `v3/server-declarations/`, boots the server, and on `stop` ends only the PID it recorded. The suite seeds its own

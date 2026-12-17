@@ -133,7 +133,7 @@ evidence, and have the accountable person sign it.
 | Need | Command |
 |---|---|
 | Does the published result still describe this code? | `node conformance/scripts/published-result.mjs` (add `--strict` to exit non-zero, `--json` for data) |
-| Run the kit's tests | `conformance/test.sh SUITE_DIR` (add `--tsc` for the type check) |
+| Run the kit's tests | `SUITE_DIR/scripts/kit-test.sh conformance` (add `--tsc` for the type check) |
 | Measure | the suite's `run` (README) |
 | Sign the statements | `conformance/sign-statements.sh --run RUNDIR` |
 | Page data from a run | `conformance/page-data.sh ...` |

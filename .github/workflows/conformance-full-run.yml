@@ -90,7 +90,7 @@ jobs:
           set +e
           {
             conformance/scripts/vana-account.sh fetch > /dev/null &&
-            suite=$(conformance/fetch-suite.sh) &&
+            suite=$(. conformance/suite.env && curl -fsSL "https://raw.githubusercontent.com/PDP-Connect/pdpp/$PDPP_SUITE_COMMIT/packages/conformance-suite/scripts/fetch.sh" | bash -s -- conformance/suite.env) &&
             (cd "$suite" && node --import tsx src/cli.ts run --product "$GITHUB_WORKSPACE/conformance/v3" --executor suite --out "$out")
           } > "$RUNNER_TEMP/run.log" 2>&1
           rc=$?
