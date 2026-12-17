@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { createFileSearchCheck } from "./file-search-check.js";
 import { createMcpDataReadClient, McpDataReadError } from "./read-client.js";
 import { encodeDataBlockCursor } from "../storage/blocks/index.js";
 import { buildBinaryEnvelopeData } from "../contracts/binary.js";
@@ -7,6 +8,7 @@ import { ProtocolError } from "../errors/catalog.js";
 import type { OnDemandRequestReads } from "../api/on-demand-reads.js";
 
 const SERVER_ORIGIN = "https://personal-server.test";
+const LIVE = new AbortController().signal;
 
 function createAccount() {
   return {
@@ -765,6 +767,72 @@ describe("mcp/read-client", () => {
       }),
     );
   });
+
+  it.each([
+    ["ordinary", {}, 2],
+    ["hosted", { fileSearch: createFileSearchCheck(LIVE) }, 1],
+    [
+      "paid",
+      { fileSearch: createFileSearchCheck(LIVE), enforcesPayment: true },
+      2,
+    ],
+  ] as const)(
+    "authorizes consecutive %s search pages",
+    async (_kind, options, count) => {
+      const scope = "instagram.profile";
+      const collectedAt = "2026-06-05T00:00:00Z";
+      const cursor = encodeDataBlockCursor({
+        scope,
+        collectedAt,
+        blockIndex: 1,
+      });
+      const authorizeBuilderRead = vi.fn(async () => ({
+        grantId: "grant-1",
+        builder: "0x2222",
+      }));
+      const write = vi.fn();
+      const client = createMcpDataReadClient({
+        ...options,
+        serverOrigin: SERVER_ORIGIN,
+        granteeAccount: createAccount(),
+        dataApiDeps: {
+          accountStorageMode: { owner: "fixture", read: () => "unswitched" },
+          storage: {
+            findEntry: () => ({ scope, collectedAt, fileId: "file-1" }),
+            readScopeBlocks: async () => ({
+              scope,
+              collectedAt,
+              blocks: [],
+              nextCursor: cursor,
+            }),
+          } as never,
+          auth: {
+            authorizeOwner: vi.fn(),
+            authorizeBuilderList: vi.fn(),
+            authorizeBuilderRead,
+          },
+          accessLogWriter: { write },
+        },
+      });
+      const page = {
+        scope,
+        grantId: "grant-1",
+        tool: "search_personal_context",
+      };
+      await client.readScopeBlocks(page);
+      await client.readScopeBlocks({ ...page, cursor });
+      expect(authorizeBuilderRead).toHaveBeenCalledTimes(count);
+      expect(write).toHaveBeenCalledTimes(2);
+      await client.readScopeBlocks({ ...page, cursor, grantId: "grant-2" });
+      await client.readScopeBlocks({
+        ...page,
+        cursor,
+        grantId: "grant-2",
+        payment: "proof",
+      });
+      expect(authorizeBuilderRead).toHaveBeenCalledTimes(count + 2);
+    },
+  );
 
   it("does not report fulfillment for partial bounded block pages", async () => {
     const accessLogWrite = vi.fn();

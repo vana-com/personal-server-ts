@@ -1,6 +1,7 @@
 import type { Context, MiddlewareHandler } from "hono";
 import {
   selectedGrantId,
+  type HeldReadRecords,
   type OwnedAccountStorageMode,
 } from "@opendatalabs/personal-server-ts-core/api";
 import { parseDataScopeContract } from "@opendatalabs/personal-server-ts-core/contracts";
@@ -49,7 +50,7 @@ export interface HostedDataAnswer {
   /** Has nothing newer been seen of the sources it was made from? */
   isNewest(): boolean;
   /** Take its access records, for a write once the answer is released. */
-  takeRecords(): () => Promise<void>;
+  takeRecords(): HeldReadRecords;
   /** When the time is over in which a stream read may be made again. */
   readonly againUntil?: number;
 }
@@ -179,7 +180,7 @@ export function hostedReads(deps: HostedReadsDeps): MiddlewareHandler {
       } catch (error) {
         failure = error;
       }
-      const record = answer?.takeRecords();
+      const records = answer?.takeRecords();
       try {
         const [now] = await Promise.all([
           lookUpAccess(authorize),
@@ -190,9 +191,10 @@ export function hostedReads(deps: HostedReadsDeps): MiddlewareHandler {
           if (!answer) throw failure;
           // The data may change while its records are written: what leaves
           // must still be true after. Known limit: a refusal here keeps them.
-          await record!();
+          await records!.write();
           if (readsFiles) assertReadsFiles(accountStorageMode);
           if (!isNewest()) throw changedMeanwhile();
+          records!.report();
           return answer.response;
         }
         const until = readsFiles ? undefined : answer?.againUntil;

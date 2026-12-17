@@ -6,9 +6,13 @@ import { hostedReads, type HostedReadsDeps } from "./hosted-reads.js";
 
 /** A server whose route learns of the switch right before it answers. */
 function setup({
-  switchAt = "answer" as "answer" | "report",
+  switchAt = "answer" as "answer" | "log",
+  onReport = () => {},
   ...deps
-}: Partial<HostedReadsDeps> & { switchAt?: "answer" | "report" } = {}) {
+}: Partial<HostedReadsDeps> & {
+  switchAt?: "answer" | "log";
+  onReport?: () => void;
+} = {}) {
   let mode: AccountStorageModeValue = "unswitched";
   const reach = (point: typeof switchAt) => {
     if (point === switchAt) mode = "switched";
@@ -33,7 +37,10 @@ function setup({
       serveData: async () => ({
         response: answer(),
         isNewest: () => mode === "unswitched",
-        takeRecords: () => async () => reach("report"),
+        takeRecords: () => ({
+          write: async () => reach("log"),
+          report: () => onReport(),
+        }),
       }),
       ...deps,
     }),
@@ -63,12 +70,15 @@ describe("hosted reads", () => {
     },
   );
 
-  it("throws away the answer when the account switched while it was reported", async () => {
-    const response = await setup({ switchAt: "report" }).request(
+  it("throws away the answer when the account switched while it was logged", async () => {
+    let reported = false;
+    const onReport = () => void (reported = true);
+    const response = await setup({ switchAt: "log", onReport }).request(
       "/v1/data/a.b",
     );
     expect(response.status).toBe(503);
     expect(response.headers.get("x-old")).toBeNull();
+    expect(reported).toBe(false);
     expect(await response.text()).not.toContain("old-secret");
   });
 
