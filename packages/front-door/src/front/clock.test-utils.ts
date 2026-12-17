@@ -7,12 +7,14 @@ export interface FakeClock extends Clock {
 }
 
 /** Real sockets go on meanwhile, so a step waits for them as well. */
-export async function settle(): Promise<void> {
+export async function settle(realMs = 0): Promise<void> {
+  if (realMs) await new Promise((resolve) => setTimeout(resolve, realMs));
   for (let turn = 0; turn < 5; turn++)
     await new Promise((resolve) => setImmediate(resolve));
 }
 
-export function createFakeClock(): FakeClock {
+/** `realMs`: given to real sockets at each step. A busy machine needs more. */
+export function createFakeClock(realMs = 0): FakeClock {
   let now = 1_000;
   const timers = new Set<{ at: number; task: () => void }>();
   return {
@@ -24,7 +26,7 @@ export function createFakeClock(): FakeClock {
       return () => void timers.delete(timer);
     },
     async advance(ms) {
-      await settle();
+      await settle(realMs);
       const end = now + ms;
       for (;;) {
         const [next] = [...timers]
@@ -34,10 +36,10 @@ export function createFakeClock(): FakeClock {
         timers.delete(next);
         now = Math.max(now, next.at);
         next.task();
-        await settle();
+        await settle(realMs);
       }
       now = end;
-      await settle();
+      await settle(realMs);
     },
   };
 }

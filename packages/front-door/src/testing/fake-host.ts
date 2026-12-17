@@ -33,6 +33,8 @@ const HANDOFF_TIMEOUT_MS = 10_000;
 
 export interface FakeHostOptions {
   capacity?: number;
+  /** Measures a drain. Default: real time. */
+  now?(): number;
   /** A dead slot occupies its place until cleanup finishes. */
   cleanup?(slot: Slot): Promise<void>;
   /** From `assign` to the person's answer. */
@@ -108,6 +110,7 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
   const sessions = new Map<string, Sandbox>();
   const events = new EventEmitter().setMaxListeners(0);
   let drainEnds: number | undefined;
+  const now = options.now ?? (() => performance.now());
   const free = Array.from({ length: capacity }, (_, i) => `10.9.${i + 2}.2`);
   const emit = (event: HostEvent) => events.emit("event", event);
 
@@ -164,7 +167,7 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
     reported: [],
     drainAcknowledgements: [],
     async drained() {
-      if (drainEnds === undefined || Date.now() >= drainEnds || sandboxes.size)
+      if (drainEnds === undefined || now() >= drainEnds || sandboxes.size)
         throw Object.assign(new Error("cannot acknowledge"), {
           code: "bad-request",
         });
@@ -199,7 +202,7 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
           throw error;
         }
       }
-      if (slot.state === "dead")
+      if (sandbox.gone)
         throw Object.assign(new Error("sandbox is gone"), {
           code: "launch-failed",
         });
@@ -225,7 +228,7 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
           if (late !== undefined)
             yield {
               type: "drain" as const,
-              deadlineMs: Math.max(0, late - Date.now()),
+              deadlineMs: Math.max(0, late - now()),
             };
           for await (const [event] of source) yield event as HostEvent;
         } catch (error) {
@@ -245,7 +248,7 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
     },
     drain(deadlineMs) {
       if (drainEnds !== undefined) return;
-      drainEnds = Date.now() + deadlineMs;
+      drainEnds = now() + deadlineMs;
       emit({ type: "drain", deadlineMs });
       setTimeout(() => {
         for (const id of sandboxes.keys()) void remove(id);

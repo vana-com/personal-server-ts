@@ -46,11 +46,12 @@ beforeEach(async () => {
       id: 1,
       result: { content: [{ type: "text", text: call.secret.owner }] },
     });
-  clock = createFakeClock();
+  clock = createFakeClock(3);
   gateway = createFakeGateway();
   upstream = gateway.fetch;
   id = await gateway.enrol(keys, owner);
   host = createFakeHost({
+    now: clock.now,
     capacity: 1,
     person: personThat((call) => {
       calls.push(call);
@@ -1410,8 +1411,10 @@ it("retires an older read on readiness and ignores a delayed lower epoch", async
     ),
   ).not.toBe(200);
   expect(old.cancelled.aborted).toBe(true);
-  expect((await host.list()).slots.some((s) => s.slotId === old.slotId)).toBe(
-    false,
+  await vi.waitFor(async () =>
+    expect((await host.list()).slots.map((s) => s.slotId)).not.toContain(
+      old.slotId,
+    ),
   );
   const second = await client.call();
   release.resolve();
