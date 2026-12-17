@@ -1,0 +1,20 @@
+[Unit]
+Description=Front door launcher
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+# The launcher empties the kernel's file cache before each start. From /run,
+# which is memory, the image does not have to be read from disk again.
+ExecStartPre=/usr/bin/install -D -m 0444 /opt/front-door/front-door.eif /run/front-door-image/front-door.eif
+ExecStart=/usr/bin/node-22 /opt/front-door/launcher.mjs /etc/front-door/launcher.json
+Restart=always
+RestartSec=2
+# Only the launcher is told to stop, and it lets open requests finish. Whatever
+# is left after it has ended is killed.
+KillMode=mixed
+TimeoutStopSec=90
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target
