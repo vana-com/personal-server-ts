@@ -33,7 +33,9 @@ if [ "${INSIDE:-}" != 1 ]; then
   ip -n fd-world -6 address add 2001:db8::1/64 dev host0 nodad
   ip -n fd-world route add 10.9.1.1/32 via 203.0.113.2
   ip -n fd-host route add default via 203.0.113.1
-  ip netns exec fd-world python3 "$here/listen.py" 22 53 80 443 7000 &
+  if [ "${2:-}" != guest ]; then
+    ip netns exec fd-world python3 "$here/listen.py" 22 53 80 443 7000 &
+  fi
   ip netns exec fd-host python3 "$here/listen.py" 22 &
   INSIDE=1 ip netns exec fd-host "$0" "$bundles" "${2:-50}"
   exit
@@ -54,6 +56,11 @@ cat >"$work/config.json" <<J
   "front": { "memoryMib": 1024, "vcpus": 2 },
   "person": { "memoryMib": 512, "vcpus": 1 } }
 J
+
+if [ "$rounds" = guest ]; then
+  source "$here/guest.sh"
+  exit
+fi
 
 echo "== recovery after a hard stop"
 ready() {

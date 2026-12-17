@@ -84,8 +84,16 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - run: npm run build -w packages/front-door
+      - name: Build the software keeper and test KMS
+        working-directory: packages/front-door/keeper
+        run: |
+          rustup toolchain install
+          cargo build --locked --features fake-nsm --bin keeper --example fake-kms
       - run: sudo apt-get install -y -q conntrack nftables
       - run: packages/front-door/src/host/bundle.sh "$RUNNER_TEMP/bundles"
+      - name: Serve reads through the launcher, both keepers and both Node programs
+        run: sudo env "PATH=$PATH" packages/front-door/src/host/linux-check/check.sh "$RUNNER_TEMP/bundles" guest
       - run: sudo env "PATH=$PATH" packages/front-door/src/host/linux-check/check.sh "$RUNNER_TEMP/bundles" 50
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

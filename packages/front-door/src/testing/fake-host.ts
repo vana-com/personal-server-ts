@@ -165,11 +165,7 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
     reported: [],
     drainAcknowledgements: [],
     async drained() {
-      if (
-        drainEnds === undefined ||
-        Date.now() >= drainEnds ||
-        sandboxes.size
-      )
+      if (drainEnds === undefined || Date.now() >= drainEnds || sandboxes.size)
         throw Object.assign(new Error("cannot acknowledge"), {
           code: "bad-request",
         });

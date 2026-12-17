@@ -1,3 +1,4 @@
+import { serveOldFile } from "./old-file.test-utils.js";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
@@ -10,13 +11,7 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
 import { privateKeyToAccount } from "viem/accounts";
-import { encryptWithPassword } from "@opendatalabs/vana-sdk/node";
-import { computeDataPointId } from "@opendatalabs/personal-server-ts-core/sync";
-import {
-  createOwnerKeyring,
-  openpgpWriteKey,
-  signOwnerMasterKey,
-} from "@opendatalabs/personal-server-ts-core/keys";
+import { signOwnerMasterKey } from "@opendatalabs/personal-server-ts-core/keys";
 import { createHostedReadAccess } from "@opendatalabs/personal-server-ts-core/hosted-read-access";
 import {
   createHostedAccount,
@@ -549,44 +544,10 @@ it("reports a source that is still loading as retryable and closes its unfinishe
 it("opens a signed old file, then switches to the encrypted log and seals the file", async () => {
   const s = await sandbox();
   const old = "chatgpt.conversations";
-  const id = computeDataPointId(owner.address, old);
   const receipt = s.account.remote.receipt;
   s.account.remote.receipt = null;
   s.grants[0] = await signedGrant(1, owner, builder, [old, CHAT]);
-  const key = openpgpWriteKey(
-    createOwnerKeyring({ legacySignature: secret.secret }),
-    old,
-    false,
-  );
-  const bytes = key.store(
-    await encryptWithPassword(
-      new TextEncoder().encode(
-        JSON.stringify({
-          version: "1.0",
-          scope: old,
-          collectedAt: "2026-01-21T10:00:00Z",
-          data: { text: "oldgarden" },
-        }),
-      ),
-      key.password,
-    ),
-  );
-  s.account.remote.intercept = async (url, object) => {
-    if (object === old + "/1") return new Response(bytes.slice());
-    if (url.pathname.endsWith(id))
-      return Response.json({
-        data: {
-          id,
-          ownerAddress: owner.address,
-          scope: old,
-          dataHash: `0x${"11".repeat(32)}`,
-          metadataHash: `0x${"22".repeat(32)}`,
-          expectedVersion: "1",
-          addedAt: "2026-01-21T10:00:00.000Z",
-          deletedAt: null,
-        },
-      });
-  };
+  await serveOldFile(s.account, owner, secret.secret, old);
   const { call } = await s.assign();
   const before = await call().answer;
   expect(

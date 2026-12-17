@@ -55,6 +55,27 @@ def boot():
     ip("address", "add", address, "dev", "eth0")
     ip("link", "set", "eth0", "address", interface["guest_mac"], "up")
     ip("route", "add", "default", "via", gateway)
+    if "GUEST" in os.environ:
+        root = os.environ["GUEST"]
+        with open("/proc/sys/net/ipv4/ip_unprivileged_port_start", "w") as limit:
+            limit.write("443")
+        # A private PID namespace takes Node down even on a hard kill.
+        with open(f"{root}/{role}-{os.getpid()}.log", "wb") as log:
+            child = subprocess.Popen([
+                "unshare", "--pid", "--fork", "--kill-child", "--mount-proc",
+                "sh", "-ec", 'mount -t tmpfs tmpfs /tmp; exec "$@"', "guest",
+                root + "/keeper", root + "/etc/keeper.json",
+                "net", address, gateway, role
+            ], stdout=log, stderr=log, preexec_fn=die_with_parent)
+            with open(log.name, "rb") as output:
+                import time
+                while child.poll() is None:
+                    if output.readline() == b"ok\n":
+                        host.sendall(b"ok\n")
+                        host.close()
+                        break
+                    time.sleep(0.01)
+            os._exit(0 if child.wait() == 0 else 1)
     if role == "user":
         threading.Thread(target=serve, daemon=True).start()
     env = {**os.environ, "HOST_CONTROL_URL": f"http://{gateway}:8080"}
