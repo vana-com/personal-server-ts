@@ -825,3 +825,42 @@ it("counts a lost launch with a hanging orphan stop as one occupied place", asyn
   expect(next.slotId).not.toBe(orphan);
   next.release();
 });
+
+it("retires listed dead slots without assigning them or holding their person", async () => {
+  const launcher = createFakeHost({ capacity: 2 });
+  const dead = new Set<string>();
+  const cleanup = deferred<void>();
+  const { pool, clock, events } = await setUp({
+    spare: 2,
+    host: {
+      ...launcher,
+      async list() {
+        const result = await launcher.list();
+        for (const slot of result.slots)
+          if (dead.has(slot.slotId)) slot.state = "dead";
+        return result;
+      },
+      async stop(id) {
+        if (dead.has(id)) await cleanup.promise;
+        await launcher.stop(id);
+      },
+    },
+  });
+  const first = await pool.acquire(person("a"), never);
+  for (const slot of (await launcher.list()).slots) dead.add(slot.slotId);
+  await clock.advance(30000);
+  expect(first.ended.aborted).toBe(true);
+  first.release();
+  const next = pool.acquire(person("a"), never);
+  expect(await stateOf(next)).toBe("pending");
+  expect((await launcher.list()).slots).toHaveLength(2);
+  cleanup.resolve();
+  const second = await next;
+  expect(dead.has(second.slotId)).toBe(false);
+  dead.add(second.slotId);
+  await clock.advance(30000);
+  expect(second.ended.aborted).toBe(true);
+  second.release();
+  (await pool.acquire(person("a"), never)).release();
+  expect(events()).not.toContain("person-held");
+});

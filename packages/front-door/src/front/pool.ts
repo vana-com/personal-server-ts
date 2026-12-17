@@ -233,8 +233,10 @@ export function createPool<P extends Person, Secret, L extends Link>(
         late: (slot) => stopOrphan(slot.slotId),
       });
       if (deadEarly.delete(slot.slotId)) holdStarts();
-      else if (draining) void stop(slot.slotId);
-      else {
+      else if (draining || slot.state !== "ready") {
+        if (!draining) holdStarts();
+        void stop(slot.slotId);
+      } else {
         held.set(slot.slotId, null);
         report("sandbox-started", {
           slotId: slot.slotId,
@@ -291,16 +293,18 @@ export function createPool<P extends Person, Secret, L extends Link>(
   }
 
   /** The host, or a lost connection, says that this sandbox is gone. */
-  function died(slotId: string) {
+  function died(slotId: string, listed = false) {
     const index = waiting.findIndex((slot) => slot.slotId === slotId);
     if (index >= 0) {
       waiting.splice(index, 1);
+      if (listed) return void stop(slotId);
       drop(slotId);
       // One that dies while it waits would be replaced in a tight loop.
       holdStarts(slotId);
       return balance();
     }
     const place = placed().find(({ slot }) => slot?.slotId === slotId);
+    if (place && listed) return end(place, new SandboxLost("No longer ready"));
     if (place) return lose(place);
     if (held.has(slotId)) {
       drop(slotId);
@@ -479,19 +483,30 @@ export function createPool<P extends Person, Secret, L extends Link>(
       });
       if (signal.aborted) return;
       capacity = Number.isSafeInteger(places) && places > 0 ? places : 0;
-      const alive = new Set(slots.map((s) => s.slotId));
+      const listed = new Map(slots.map((s) => [s.slotId, s.state]));
+      // Quarantine every non-ready slot before rebalancing. A listed slot
+      // still occupies its place and is not a failure of its person.
+      for (const id of known)
+        if (
+          held.get(id) === null &&
+          listed.has(id) &&
+          listed.get(id) !== "ready"
+        )
+          died(id, true);
       // A list overlapping a start cannot distinguish it from an orphan.
       if (before === launchNumber) {
-        const unknown = [...alive].filter((id) => held.get(id) !== null);
+        const unknown = [...listed.keys()].filter(
+          (id) => held.get(id) !== null,
+        );
         if (!unknown.length) uncertain = 0;
         for (const id of unknown) stopOrphan(id);
-        if (draining && !alive.size && !people.size) {
+        if (draining && !listed.size && !people.size) {
           if (acknowledge)
             await bounded(clock, acknowledge(), { signal, ms: 1000 });
           return finishDrain(true);
         }
       }
-      for (const id of known) if (held.has(id) && !alive.has(id)) died(id);
+      for (const id of known) if (held.has(id) && !listed.has(id)) died(id);
       balance();
     } catch {
       if (!signal.aborted) report("host-unreachable");
