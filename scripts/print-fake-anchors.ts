@@ -1,19 +1,12 @@
-import { secp256k1 } from "@noble/curves/secp256k1";
 import { pathToFileURL } from "node:url";
-import { toHex } from "viem";
-import { fakeKmsRootPublicKey } from "../packages/enclave/src/dstack/fake.js";
+import {
+  createFakeKeyDeriver,
+  FAKE_APP_ID,
+} from "@opendatalabs/personal-server-ts-front-door/testing";
 
-export const DEFAULT_FAKE_APP_ID = "0xe2e0000000000000000000000000000000000001";
-
-export function fakeGatewayAnchors(): {
-  kmsRootPubkey: `0x${string}`;
-  appId: `0x${string}`;
-} {
-  const kmsRootPubkey = toHex(
-    secp256k1.ProjectivePoint.fromHex(fakeKmsRootPublicKey()).toRawBytes(false),
-  );
-
-  return { kmsRootPubkey, appId: DEFAULT_FAKE_APP_ID };
+export function fakeGatewayAnchors() {
+  const { anchors } = createFakeKeyDeriver();
+  return { kmsRootPubkey: anchors.kmsRootPubkey, appId: FAKE_APP_ID };
 }
 
 if (

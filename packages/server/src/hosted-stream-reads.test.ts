@@ -11,16 +11,11 @@ import { join } from "node:path";
 import { hexToBytes, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { canonicalJobRequestBytes } from "@opendatalabs/vana-sdk/crypto/envelope/job";
 import {
-  BUILDER_REGISTRATION_TYPES,
-  GRANT_REGISTRATION_TYPES,
   MASTER_KEY_MESSAGE,
-  builderRegistrationDomain,
   buildWeb3SignedHeader,
   drkId,
   encryptWithPassword,
-  grantRegistrationDomain,
   wrapCapsule,
   type GatewayClient,
 } from "@opendatalabs/vana-sdk/node";
@@ -34,7 +29,6 @@ import {
   type HostedReadAccess,
 } from "@opendatalabs/personal-server-ts-core/hosted-read-access";
 import { generateMcpGrantee } from "@opendatalabs/personal-server-ts-core/mcp";
-import { deriveBuilderId } from "@opendatalabs/personal-server-ts-core/policy";
 import { ServerConfigSchema } from "@opendatalabs/personal-server-ts-core/schemas";
 import { createMemoryModeRecordStore } from "@opendatalabs/personal-server-ts-core/sync/account-mode";
 import { computeDataPointId } from "@opendatalabs/personal-server-ts-core/sync";
@@ -49,8 +43,6 @@ import {
   type ServerContext,
 } from "./bootstrap.js";
 import { endRequest } from "@opendatalabs/personal-server-ts-core/test-utils";
-import { acquireInContainer } from "./hosted-sandbox.test-utils.js";
-import { readHostedStreamReadsEnv } from "./hosted-stream-reads.js";
 import * as hierarchy from "./storage/hierarchy.js";
 import * as accessLog from "./logging/access-log.js";
 import {
@@ -60,7 +52,6 @@ import {
 } from "./localdb/hosted-account.test-utils.js";
 
 const TOKEN = "sandbox-token";
-const networkFetch = globalThis.fetch;
 const chainId = 14800;
 const owner = privateKeyToAccount(`0x${"31".repeat(32)}`);
 const server = privateKeyToAccount(`0x${"32".repeat(32)}`);
@@ -256,25 +247,27 @@ async function boot(scopes: string[], options: CreateServerOptions = {}) {
   async function rpc(method: string, params: Record<string, unknown> = {}) {
     const grants = [{ grantId: "grant-1", scopes }];
     const call = async () =>
-      context.app.request("/enclave/v1/mcp", {
-        method: "POST",
-        headers: bearer,
-        body: JSON.stringify({
-          owner: owner.address,
-          connection: {
-            id: "connection",
-            displayName: "Claude",
-            granteeAddress: grantee.key.address,
-            granteePublicKey: grantee.key.publicKey,
-            encryptedGranteePrivateKey: grantee.key.encryptedPrivateKey,
-            tokenHash: "00",
-            status: "approved",
-            grants,
-            createdAt: "2026-01-21T10:00:00.000Z",
+      context.app.executeHostedMcp!(
+        new Request("http://localhost/mcp", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            accept: "application/json, text/event-stream",
           },
-          request: { jsonrpc: "2.0", id: ++id, method, params },
+          body: JSON.stringify({ jsonrpc: "2.0", id: ++id, method, params }),
         }),
-      });
+        {
+          id: "connection",
+          displayName: "Claude",
+          granteeAddress: grantee.key.address,
+          granteePublicKey: grantee.key.publicKey,
+          encryptedGranteePrivateKey: grantee.key.encryptedPrivateKey,
+          tokenHash: "00",
+          status: "approved",
+          grants,
+          createdAt: "2026-01-21T10:00:00.000Z",
+        },
+      );
     const response = await access.run(
       createHostedReadAccess({ owner: owner.address, chainId, grants }),
       call,
@@ -326,17 +319,6 @@ async function boot(scopes: string[], options: CreateServerOptions = {}) {
       (
         await context.app.request("/v1/sync/status", { headers: bearer })
       ).json() as Promise<Record<string, unknown>>,
-    ready: async (...wanted: string[]) =>
-      (
-        await context.app.request("/enclave/v1/fleet/readiness", {
-          method: "POST",
-          headers: bearer,
-          body: JSON.stringify({
-            hydrate: true,
-            scopes: wanted.map((scope) => ({ scope, minimumVersion: 7 })),
-          }),
-        })
-      ).json() as Promise<unknown>,
   };
 }
 type Hosted = Awaited<ReturnType<typeof boot>>;
@@ -1209,15 +1191,13 @@ describe("a switched account with reads on", () => {
           method: verb,
           body,
           headers: {
-            Authorization: url.startsWith("/enclave/")
-              ? `Bearer ${TOKEN}`
-              : await buildWeb3SignedHeader({
-                  signMessage: (message) => owner.signMessage({ message }),
-                  aud: hosted.context.config.server.origin!,
-                  method: verb,
-                  uri: url,
-                  ...(body && { body: new TextEncoder().encode(body) }),
-                }),
+            Authorization: await buildWeb3SignedHeader({
+              signMessage: (message) => owner.signMessage({ message }),
+              aud: hosted.context.config.server.origin!,
+              method: verb,
+              uri: url,
+              ...(body && { body: new TextEncoder().encode(body) }),
+            }),
           },
         }),
         new Promise<null>((resolve) => setTimeout(resolve, 5_000, null)),
@@ -1840,9 +1820,6 @@ describe("a switched account with reads on", () => {
       pendingFiles: 0,
       blocked: null,
     });
-    expect(await hosted.ready("chatgpt.conversations")).toMatchObject([
-      { state: "ready", dataVersion: 7 },
-    ]);
     expect(await wholeScope(hosted, CHAT)).toContain("garden plans");
     contexts.splice(contexts.indexOf(hosted.context), 1);
     await hosted.context.cleanup();
@@ -1850,151 +1827,6 @@ describe("a switched account with reads on", () => {
     expect(after.isError).toBe(true);
     expect(JSON.stringify(after.body)).not.toContain("garden plans");
   });
-});
-
-/** The host's own start path, with only the Docker commands faked. */
-describe("a host that starts the server of a switched account", () => {
-  it.each([
-    ["on", {}],
-    ["off", undefined],
-  ])("gets it with reads %s", async (reads, hostedStreamReads) => {
-    const a = await account();
-    await a.collect("chatgpt", chats("garden plans"));
-    vi.stubGlobal("fetch", (async (input, init) =>
-      new URL(String(input instanceof Request ? input.url : input)).hostname ===
-      "127.0.0.1"
-        ? networkFetch(input, init)
-        : a.fetch(input, init)) as typeof fetch);
-    const hosted = await boot([CHAT], {
-      hostedStreamReads,
-      hydrateScopes: [CHAT],
-    });
-    const { removed } = await acquireInContainer(hosted.context.app, {
-      VANA_MASTER_KEY_SIGNATURE: SIGNATURE,
-      PS_ACCESS_TOKEN: TOKEN,
-      PS_SERVER_ADDRESS: server.address,
-      PS_SERVER_PUBLIC_KEY: server.publicKey,
-      PS_HYDRATE_SCOPES: CHAT,
-    });
-    expect(removed).toBe(false);
-    // Nothing is loaded ahead of a read.
-    expect(a.remote.gets).toEqual([]);
-    if (reads === "on")
-      expect(await wholeScope(hosted, CHAT)).toContain("garden plans");
-    else
-      expect(await hosted.tool("read_scope", { scope: CHAT })).toMatchObject({
-        isError: true,
-        body: {
-          message: "Always-on needs an update before it can read this source.",
-        },
-      });
-  });
-});
-
-it("refuses the jobs of a switched account, and loads nothing for them", async () => {
-  const a = await account();
-  await a.collect("chatgpt", chats("garden plans"));
-  const gatewayConfig = { chainId, contracts: config().gateway.contracts };
-  const builder = {
-    ownerAddress: owner.address,
-    granteeAddress: grantee.key.address as Hex,
-    publicKey: grantee.key.publicKey as Hex,
-    appUrl: "https://assistant.test",
-  };
-  const granteeId = deriveBuilderId(builder, gatewayConfig);
-  const grantId = `0x${"55".repeat(32)}` as Hex;
-  const gateway = gatewayClient({ scopes: [CHAT], revoked: false });
-  const grant = {
-    ...(await gateway.getGrant(grantId))!,
-    id: grantId,
-    granteeId,
-    expiresAt: "0",
-    signature: await owner.signTypedData({
-      domain: grantRegistrationDomain(gatewayConfig),
-      types: GRANT_REGISTRATION_TYPES,
-      primaryType: "GrantRegistration",
-      message: {
-        grantorAddress: owner.address,
-        granteeId,
-        scopes: [CHAT],
-        grantVersion: 1n,
-        expiresAt: 0n,
-      },
-    }),
-  };
-  const hosted = await boot([CHAT], {
-    gatewayClient: {
-      ...gateway,
-      getGrant: async () => grant,
-      getBuilder: async () => ({
-        ...builder,
-        id: granteeId,
-        addedAt: "2026-01-21T10:00:00.000Z",
-        signature: await owner.signTypedData({
-          domain: builderRegistrationDomain(gatewayConfig),
-          types: BUILDER_REGISTRATION_TYPES,
-          primaryType: "BuilderRegistration",
-          message: builder,
-        }),
-      }),
-      getServer: async () => ({
-        id: "server",
-        ownerAddress: owner.address,
-        publicKey: server.publicKey,
-        revokedAt: null,
-      }),
-    } as unknown as GatewayClient,
-    jobResultUpload: {
-      storageEndpoint: STORAGE,
-      agentEndpoint: "http://agent.test",
-      accessToken: TOKEN,
-      chainId,
-    },
-  });
-  const request = {
-    v: 1 as const,
-    jobId: randomUUID(),
-    owner: owner.address,
-    builder: builder.granteeAddress,
-    builderPublicKey: builder.publicKey,
-    grantId,
-    scope: CHAT,
-    operation: "raw_read" as const,
-    pinnedVersion: null,
-    deadline: new Date(Date.now() + 60_000).toISOString(),
-  };
-  const response = await hosted.context.app.request(
-    "/enclave/v1/jobs/execute",
-    {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${TOKEN}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        request,
-        auth: await buildWeb3SignedHeader({
-          signMessage: (message) => grantee.account.signMessage(message),
-          aud: GATEWAY,
-          method: "POST",
-          uri: "/v1/jobs/execute",
-          body: canonicalJobRequestBytes(request),
-        }),
-      }),
-    },
-  );
-  expect(await response.json()).toEqual({
-    error: {
-      code: "INTERNAL",
-      message: "stream data is not available from this server",
-      retryable: true,
-    },
-  });
-  expect(response.status).toBe(500);
-  expect(a.remote.gets).toEqual([]);
-  expect(a.remote.writes).toEqual([]);
-  // The same server serves the same scope to a read.
-  expect(await wholeScope(hosted, CHAT)).toContain("garden plans");
 });
 
 describe("the release of an answer", () => {
@@ -2132,7 +1964,6 @@ describe("the release of an answer", () => {
             changing = false;
             changes++;
             await a.collect("chatgpt", chats(`title ${changes}`));
-            await hosted.ready("*");
             await hosted.get("/v1/data");
             changing = true;
           }
@@ -3503,28 +3334,5 @@ describe("the list of recent calls", () => {
       events: { queryPreview?: string }[];
     };
     expect(events.map(({ queryPreview }) => queryPreview)).toEqual(texts);
-  });
-});
-
-describe("the settings", () => {
-  it("are off unless turned on, and refuse a value they cannot use", () => {
-    expect(readHostedStreamReadsEnv({})).toBeUndefined();
-    expect(
-      readHostedStreamReadsEnv({ HOSTED_STREAM_WAIT_MS: "5" }),
-    ).toBeUndefined();
-    expect(
-      readHostedStreamReadsEnv({
-        HOSTED_STREAM_READS: "true",
-        HOSTED_STREAM_MAX_SOURCE_BYTES: "1000",
-        HOSTED_STREAM_MAX_TOTAL_BYTES: "3000",
-        HOSTED_STREAM_WAIT_MS: "5000",
-      }),
-    ).toEqual({ maxSourceBytes: 1_000, maxTotalBytes: 3_000, waitMs: 5_000 });
-    for (const bad of [
-      { HOSTED_STREAM_READS: "yes" },
-      { HOSTED_STREAM_WAIT_MS: "30000" },
-      { HOSTED_STREAM_MAX_SOURCE_BYTES: "-1" },
-    ])
-      expect(() => readHostedStreamReadsEnv(bad)).toThrow(/HOSTED_STREAM/);
   });
 });

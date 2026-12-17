@@ -34,13 +34,15 @@ import {
   additionsLedgerScope,
 } from "../packages/core/src/additions/durable.ts";
 import { createVersionInventoryClient } from "../packages/core/src/additions/version-inventory.ts";
-import { createFakeDstackClient } from "../packages/enclave/src/dstack/fake.ts";
+// Desktop fixtures splice the identity block below by its exact source text.
+import { createFakeKeyDeriver as createFakeDstackClient } from "../packages/front-door/src/testing/fake-keys.ts";
 import {
   deriveEnclaveIdentity,
   deriveEnclaveAccount,
-} from "../packages/enclave/src/identity/wallet.ts";
-import { userPsId } from "../packages/enclave/src/identity/paths.ts";
-import { createAgentServer } from "../packages/enclave/src/agent/http.ts";
+} from "../packages/front-door/src/keys/identity/wallet.ts";
+import { userPsId } from "../packages/front-door/src/keys/identity/paths.ts";
+import { signStorageRead } from "../packages/front-door/src/keys/signers/storage-reads.ts";
+import { signAdditions } from "./additions-fixture.ts";
 import { createEnclaveAdditionsPorts } from "../packages/server/src/enclave-main.ts";
 import { ServerConfigSchema } from "../packages/core/src/schemas/server-config.ts";
 
@@ -84,7 +86,7 @@ let revoked = false,
   uploadCount = 0;
 let db, schema, pg, versionsHandler, dataHandler;
 const dstack = createFakeDstackClient({
-  appId: "0000000000000000000000000000000000000003",
+  chainId,
 });
 const epoch = 2;
 const identity = await deriveEnclaveIdentity(
@@ -431,33 +433,43 @@ try {
       });
   }
   chainVersions.set(source, versions.length);
-  let lookup = {
-    kind: "active",
-    key: "disposable-placement",
-    generation: 1,
-    identity: { userPsId: userPsId(chainId, owner.address), epoch },
+  let lookup = { kind: "active" };
+  const session = {
+    owner: owner.address,
+    chainId,
+    epoch,
+    isLive: () => lookup.kind === "active",
   };
   const agent = await listen(
-    createAgentServer({
-      client: dstack,
-      secret: "disposable-host-secret",
-      jobs: {
-        nodeId: "local",
-        chainId,
-        storageApiUrl: origin,
-        additions: { gatewayUrl: origin, dataRegistry: contract },
-        activeCount: () => 1,
-        draining: () => false,
-        drain: async () => {},
-        sandboxDebug: false,
-        listSandboxes: async () => [],
-        sandboxLogs: async () => undefined,
-        lookupSandboxJob: () => ({ kind: "unauthorized" }),
-        lookupSandbox: (token) =>
-          token === "disposable-sandbox" ? lookup : { kind: "unauthorized" },
-        postAccessRecords: async () => {},
-        prewarm: () => {},
-      },
+    createServer(async (request, response) => {
+      try {
+        assert.equal(request.method, "POST");
+        assert.equal(
+          request.headers.authorization,
+          "Bearer disposable-sandbox",
+        );
+        assert.ok(session.isLive());
+        const body = JSON.parse((await bytesOf(request)).toString());
+        assert.equal(body.owner.toLowerCase(), owner.address.toLowerCase());
+        assert.equal(body.chainId, chainId);
+        let result;
+        if (request.url === "/agent/v1/additions/sign") {
+          result = await signAdditions(
+            { keys: dstack, session, origin, contract },
+            body,
+          );
+        } else {
+          assert.equal(request.url, "/agent/v1/storage/reads/sign");
+          result = await signStorageRead(
+            { keys: dstack, storageUrl: origin, allowsScope: () => true },
+            session,
+            { method: body.method, uri: body.uri },
+          );
+        }
+        response.end(JSON.stringify(result));
+      } catch {
+        response.writeHead(403).end();
+      }
     }),
   );
   const config = ServerConfigSchema.parse({});
@@ -628,7 +640,7 @@ try {
       revokedRegistrationRejected: true,
       stalePlacementRejected: true,
       limitations:
-        "Disposable PostgreSQL and HTTP storage; real Gateway handlers/AddData authentication/SQL, fake local JSON-RPC registry and simulated settlement, fake dstack key derivation; no production or hardware attestation",
+        "Disposable PostgreSQL and HTTP storage; real Gateway handlers/AddData authentication/SQL, fake local JSON-RPC registry and simulated settlement, fake front-door key derivation; no production or hardware attestation",
     }),
   );
 } finally {

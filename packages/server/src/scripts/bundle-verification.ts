@@ -16,7 +16,7 @@ export function findUndeclaredRuntimeImports(
   runtimeDependencies: ReadonlySet<string>,
 ): string[] {
   const sourceFile = ts.createSourceFile(
-    "enclave-main.mjs",
+    "server.mjs",
     bundle,
     ts.ScriptTarget.Latest,
     false,

@@ -1,22 +1,22 @@
 # Deploying the DRK owner keys
 
-This server can hold the owner's data root key (DRK, DRK Minimum spec 4.9) beside or instead of the owner's v1 master signature. Blobs written under the DRK start with a 24-byte frame (`56 44 4B 01 || flags || drkId16 || 00 00 00`); blobs written under the signature stay unframed, byte for byte as before. This page is for whoever deploys a server, an enclave image or an app that reads an owner's data.
+This server can hold the owner's data root key (DRK, DRK Minimum spec 4.9) beside or instead of the owner's v1 master signature. Blobs written under the DRK start with a 24-byte frame (`56 44 4B 01 || flags || drkId16 || 00 00 00`); blobs written under the signature stay unframed, byte for byte as before. This page is for whoever deploys a server, an front-door image or an app that reads an owner's data.
 
 ## Readers first
 
-Every server, enclave image and app that reads an owner's data must run a build that understands the frame **before anything writes that owner's data framed**. A reader that predates the frame sees a framed blob as an OpenPGP parse failure. That failure is deterministic, so the blob is quarantined, not retried.
+Every server, front-door image and app that reads an owner's data must run a build that understands the frame **before anything writes that owner's data framed**. A reader that predates the frame sees a framed blob as an OpenPGP parse failure. That failure is deterministic, so the blob is quarantined, not retried.
 
-A writer goes framed when its writer flag is on: `active: true` in the stanza, `VANA_DRK_ACTIVE=1`, a DRK-only server (see below), or an enclave that received a v2 delivery (the enclave sets `VANA_DRK_ACTIVE=1` for its sandbox server). Do not turn the flag on for an owner until every reader of that owner's data is deployed.
+A writer goes framed when its writer flag is on: `active: true` in the stanza, `VANA_DRK_ACTIVE=1`, or a DRK-only server (see below). Do not turn the flag on for an owner until every reader of that owner's data is deployed.
 
 ## Rolling back
 
-Once any writer is active for an owner, rolling back any reader of that owner (server, enclave image, PS-Lite) to a build without the frame quarantines that owner's framed blobs on the rolled-back reader. Roll writers back to inactive first, and only roll a reader back if no framed blob exists for the owners it serves.
+Once any writer is active for an owner, rolling back any reader of that owner (server, front-door image, PS-Lite) to a build without the frame quarantines that owner's framed blobs on the rolled-back reader. Roll writers back to inactive first, and only roll a reader back if no framed blob exists for the owners it serves.
 
 ## Boot order
 
 The server resolves the owner and the owner's keys once at boot, in this order:
 
-1. `VANA_DRK` with `OWNER_ADDRESS` (and optionally `VANA_DRK_CAPSULE`, `VANA_STREAM_ROOT`, `VANA_DRK_ACTIVE`). Development and enclave injection.
+1. `VANA_DRK` with `OWNER_ADDRESS` (and optionally `VANA_DRK_CAPSULE`, `VANA_STREAM_ROOT`, `VANA_DRK_ACTIVE`). Development injection.
 2. `<root>/drk-stanza.json`, the stanza a device delivered earlier. Its wrap opens with `key.json`'s key.
 3. `VANA_MASTER_KEY_SIGNATURE`, exactly as before the DRK.
 4. `OWNER_ADDRESS` alone: the owner is known but the server holds no key. Owner routes work, so it can take its first stanza.
@@ -67,6 +67,6 @@ An accepted stanza is written to `<root>/drk-stanza.json` (never with the plaint
 
 `true` when the server booted with no owner key (`OWNER_ADDRESS` alone). Sync, additions, replication, stream-sync and MCP state are built at boot only when a key exists, so on such a server the stanza is stored and the keys are held, but nothing reads or writes with them until the server restarts. After the restart it boots from the stored stanza (step 2 above). The server logs one warning the first time this happens.
 
-## Enclave
+## Hosted front door
 
-The enclave seals a v2 `DrkDelivery` only when the gateway's request carries `boundSigner` equal to the delivery's owner (otherwise 422 `OWNER_MISMATCH`), since a v2 delivery proves no owner in-band. A delivered capsule must open under the delivered DRK and hold the owner's master-key signature (otherwise 400 `CAPSULE_INVALID`). When the request also carries `drkId` (32 lowercase hex characters; the gateway sends the drkId of the owner's signed key_state record, which it has already checked), it must equal the delivery's drkId (otherwise 400 `DELIVERY_INVALID`, nothing sealed); a malformed `drkId` is refused as 400 `BAD_REQUEST`. A request without `drkId` (older gateways) skips that check, and v1 seals ignore it. The sandbox server then boots from `VANA_DRK` with `VANA_DRK_ACTIVE=1`, so a v2 delivery makes the enclave a framed writer at once: deliver v2 to an enclave only after every reader of that owner is deployed.
+The front door seals a v2 `DrkDelivery` only when the gateway's request carries `boundSigner` equal to the delivery's owner (otherwise 422 `OWNER_MISMATCH`), since a v2 delivery proves no owner in-band. A delivered capsule must open under the delivered DRK and hold the owner's master-key signature (otherwise 400 `CAPSULE_INVALID`). When the request also carries `drkId` (32 lowercase hex characters; the gateway sends the drkId of the owner's signed key_state record, which it has already checked), it must equal the delivery's drkId (otherwise 400 `DELIVERY_INVALID`, nothing sealed); a malformed `drkId` is refused as 400 `BAD_REQUEST`. A request without `drkId` (older gateways) skips that check, and v1 seals ignore it.

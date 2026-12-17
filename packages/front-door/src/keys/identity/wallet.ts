@@ -105,7 +105,7 @@ export async function deriveEnclaveKey(
   epoch: number,
 ): Promise<EnclaveKey> {
   const { key, signatureChain } = await keys.deriveKey(
-    walletPath(id, epoch, keys.maxEpoch),
+    walletPath(id, epoch),
     WALLET_PURPOSE,
   );
   const publicKey = toHex(secp256k1.getPublicKey(key, false));

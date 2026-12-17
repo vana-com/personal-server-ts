@@ -101,11 +101,9 @@ export interface TeeMcpIngressHooks {
   /** What `dispatch` offers: the handshake is answered here. Default: all. */
   profile?: McpProfile;
   ownerReady?(binding: McpOwnerBinding): Promise<boolean>;
-  /** Runs only after signed grants are verified, before durable approval. */
-  beforeOwnerApproval?(binding: McpOwnerBinding): Promise<void>;
 }
 
-/** Public ingress: HTTPS terminates in the same CVM as this process. */
+/** Public MCP ingress for the hosted front door. */
 export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
   const app = new Hono();
   const store: IngressStore =
@@ -165,10 +163,8 @@ export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
       await next();
     }),
   );
-  // An owner manages its own MCP connections. The PS routes compare the
-  // signer against one configured `serverOwner`; this CVM holds many owners
-  // in one sealed store, so here the signer IS the identity and the durable
-  // owner binding is what scopes the answer.
+  // The front door serves many owners. Scope each answer to the signer
+  // and the connection's durable owner binding.
   app.get("/v1/mcp/connections", async (c) => {
     const owner = await authorizeOwner(c, deps.origin);
     if (owner instanceof Response) return owner;
@@ -328,11 +324,6 @@ export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
           503,
         );
       try {
-        await deps.beforeOwnerApproval?.(binding);
-      } catch {
-        return c.json({ error: "Owner scheduling unavailable" }, 503);
-      }
-      try {
         const approved = await store.approve({
           authorizationId: authorization.id,
           binding,
@@ -359,16 +350,15 @@ export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
     }
     const { connection, binding } = resolved;
     if (c.req.method !== "POST") return c.body(null, 405, { Allow: "POST" });
-    // The handshake reads the static tool table, nothing of the owner's, so it
-    // is answered here rather than through grant verification, placement and
-    // two attested peer hops per message — the three messages a fresh client
-    // sends cost ~18 s each on that path.
     let body: unknown;
     try {
       body = await c.req.raw.clone().json();
     } catch {
       body = undefined;
     }
+    // Authorization can change between calls while a batch buffers earlier reads.
+    if (Array.isArray(body))
+      return c.json({ error: "JSON-RPC batches are unsupported" }, 400);
     if (isMcpHandshake(body))
       return handleMcpHandshake(c.req.raw.clone(), deps.profile);
     let checked: McpCheckedGrants | undefined;

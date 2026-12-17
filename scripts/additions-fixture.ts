@@ -3,16 +3,14 @@ import {
   buildWeb3SignedHeader,
   ADD_DATA_TYPES,
 } from "@opendatalabs/vana-sdk/node";
+import { encodeAbiParameters, keccak256, stringToHex } from "viem";
+import type { Address } from "viem";
+import type { KeyDeriver } from "@opendatalabs/personal-server-ts-front-door/keys/key-deriver";
+import type { ReadSession } from "@opendatalabs/personal-server-ts-front-door/keys/signers/session";
 import {
-  encodeAbiParameters,
-  getAddress,
-  isAddress,
-  keccak256,
-  stringToHex,
-} from "viem";
-import type { AgentServerOptions } from "./http.js";
-import { userPsId } from "../identity/paths.js";
-import { deriveEnclaveAccount } from "../identity/wallet.js";
+  userPsId,
+  deriveEnclaveAccount,
+} from "@opendatalabs/personal-server-ts-front-door/keys";
 
 export class AdditionsRefused extends Error {}
 const uint = (value: unknown): value is string =>
@@ -40,63 +38,27 @@ const tombstones = new Set<string>([
   keccak256(stringToHex("vana.data-point.tombstone.metadata.v1")),
 ]);
 
-function origin(value: string): string {
-  const url = new URL(value);
-  if (
-    (url.protocol !== "https:" &&
-      !(
-        url.protocol === "http:" &&
-        ["127.0.0.1", "localhost"].includes(url.hostname)
-      )) ||
-    url.username ||
-    url.password ||
-    url.search ||
-    url.hash ||
-    url.pathname !== "/"
-  )
-    throw new AdditionsRefused("Invalid configured origin");
-  return url.origin;
-}
-
-/** A closed signing vocabulary: no caller-selected origins, domains or methods. */
+/** Loopback signer for the desktop additions fixture. */
 export async function signAdditions(
-  options: AgentServerOptions,
-  token: string,
-  value: unknown,
+  options: {
+    keys: KeyDeriver;
+    session: ReadSession;
+    origin: string;
+    contract: Address;
+  },
+  body: Record<string, unknown>,
 ): Promise<{ authorization: string } | { signature: `0x${string}` }> {
-  const jobs = options.jobs;
-  if (!jobs?.additions || typeof value !== "object" || value === null)
-    throw new AdditionsRefused("Additions unavailable");
-  const body = value as Record<string, unknown>;
-  const lookup = jobs.lookupSandbox(token);
-  if (
-    lookup.kind !== "active" ||
-    typeof body.owner !== "string" ||
-    !isAddress(body.owner) ||
-    !scopeValid(body.scope) ||
-    body.chainId !== jobs.chainId ||
-    userPsId(jobs.chainId, body.owner) !== lookup.identity.userPsId
-  )
-    throw new AdditionsRefused("Identity or selector refused");
-  const owner = getAddress(body.owner);
+  const { session, origin: gatewayOrigin, origin: storageOrigin } = options;
+  const { owner, chainId, epoch } = session;
   const scope = body.scope;
-  const gatewayOrigin = origin(jobs.additions.gatewayUrl);
-  const storageOrigin = origin(jobs.storageApiUrl);
+  if (!scopeValid(scope)) throw new AdditionsRefused("Invalid scope");
   const account = await deriveEnclaveAccount(
-    options.client,
-    lookup.identity.userPsId,
-    lookup.identity.epoch,
+    options.keys,
+    userPsId(chainId, owner),
+    epoch,
   );
   const current = () => {
-    const fresh = jobs.lookupSandbox(token);
-    if (
-      fresh.kind !== "active" ||
-      fresh.key !== lookup.key ||
-      fresh.generation !== lookup.generation ||
-      fresh.identity.userPsId !== lookup.identity.userPsId ||
-      fresh.identity.epoch !== lookup.identity.epoch
-    )
-      throw new AdditionsRefused("Placement changed");
+    if (!session.isLive()) throw new AdditionsRefused("Session ended");
   };
   current();
   const id = keccak256(
@@ -227,7 +189,7 @@ export async function signAdditions(
       authorization: await sign(
         storageOrigin,
         "PUT",
-        `/v1/chains/${jobs.chainId}/blobs/${owner.toLowerCase()}/${key}`,
+        `/v1/chains/${chainId}/blobs/${owner.toLowerCase()}/${key}`,
         body.bodyHash,
       ),
     };
@@ -256,8 +218,8 @@ export async function signAdditions(
       domain: {
         name: "Vana Data Portability",
         version: "1",
-        chainId: jobs.chainId,
-        verifyingContract: jobs.additions.dataRegistry,
+        chainId: chainId,
+        verifyingContract: options.contract,
       },
       types: { AddData: [...ADD_DATA_TYPES.AddData] },
       primaryType: "AddData",

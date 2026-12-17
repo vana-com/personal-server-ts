@@ -7,8 +7,7 @@
  *   users/{userPsId}/secrets/master-signature/v{epoch}    -> sealing key (v1)
  *   users/{userPsId}/secrets/drk/v{epoch}                 -> sealing key (v2)
  *
- * dstack scopes derivation to the CVM app_id, then the path, so the same
- * app_id on any node recovers the same keys. Wallet and sealing paths differ,
+ * The keeper derives wallet and sealing keys on distinct paths,
  * so compromise of one derived key says nothing about the other. Epoch is the
  * identity generation after revoke + re-enable, so it rotates both keys.
  */
@@ -35,7 +34,7 @@ export type SealedSecretVersion = 1 | 2;
 export const MASTER_SIGNATURE_SECRET_VERSION = 1;
 export const DRK_SECRET_VERSION = 2;
 
-// `purpose` labels the key in dstack's signature chain; distinct per use.
+// `purpose` labels the key in the signature chain; distinct per use.
 export const WALLET_PURPOSE = "vana.ps-enclave.wallet.v1";
 export const SEALING_PURPOSE = "vana.ps-enclave.sealing.v1";
 
@@ -58,33 +57,28 @@ export function userPsId(
   return keccak256(packed);
 }
 
-export function walletPath(
-  id: UserPsId,
-  epoch: number,
-  maxEpoch = MAX_EPOCH,
-): string {
-  return `${USERS_PREFIX}/${id}/${WALLET_PATH_PREFIX}/${epochSegment(epoch, maxEpoch)}`;
+export function walletPath(id: UserPsId, epoch: number): string {
+  return `${USERS_PREFIX}/${id}/${WALLET_PATH_PREFIX}/${epochSegment(epoch)}`;
 }
 
 export function sealingPath(
   id: UserPsId,
   epoch: number,
   version: SealedSecretVersion = MASTER_SIGNATURE_SECRET_VERSION,
-  maxEpoch = MAX_EPOCH,
 ): string {
   const prefix =
     version === DRK_SECRET_VERSION
       ? DRK_SEALING_PATH_PREFIX
       : SEALING_PATH_PREFIX;
 
-  return `${USERS_PREFIX}/${id}/${prefix}/${epochSegment(epoch, maxEpoch)}`;
+  return `${USERS_PREFIX}/${id}/${prefix}/${epochSegment(epoch)}`;
 }
 
-function epochSegment(epoch: number, maxEpoch: number): string {
+function epochSegment(epoch: number): string {
   if (!Number.isInteger(epoch) || epoch < FIRST_EPOCH) {
     throw new Error(`epoch must be an integer >= ${FIRST_EPOCH}`);
   }
-  if (epoch > maxEpoch) throw new Error(`epoch must be at most ${maxEpoch}`);
+  if (epoch > MAX_EPOCH) throw new Error(`epoch must be at most ${MAX_EPOCH}`);
 
   return `${EPOCH_PREFIX}${epoch}`;
 }

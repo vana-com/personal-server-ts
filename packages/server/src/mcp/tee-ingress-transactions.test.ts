@@ -75,6 +75,20 @@ const outage = async () => {
 };
 
 describe("TEE MCP ingress with shared sign-in state", () => {
+  it("rejects JSON-RPC batches before dispatching any owner reads", async () => {
+    const { app, dispatch } = ingress({
+      resolve: vi.fn().mockResolvedValue({ connection, binding }),
+    });
+    const response = await app.request("/mcp", {
+      ...call,
+      body: JSON.stringify(
+        [1, 2].map((id) => ({ jsonrpc: "2.0", id, method: "tools/call" })),
+      ),
+    });
+    expect(response.status).toBe(400);
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
   it("sends authorize, token and bearer requests to the transactions", async () => {
     const pair = { accessToken: "a", refreshToken: "r", expiresIn: 42 };
     const createPending = vi.fn().mockResolvedValue({ authorizationId: "id" });

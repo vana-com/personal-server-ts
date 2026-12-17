@@ -148,10 +148,7 @@ import {
   manifestSourceStreams,
 } from "@opendatalabs/personal-server-ts-core/stream-sync-read";
 import { withLegacyProjection } from "@opendatalabs/personal-server-ts-core/storage/legacy-projection";
-import {
-  createGatewayClient,
-  NodeECIESProvider,
-} from "@opendatalabs/vana-sdk/node";
+import { createGatewayClient } from "@opendatalabs/vana-sdk/node";
 import type { GatewayClient } from "@opendatalabs/vana-sdk/node";
 import {
   createAccessLogWriter,
@@ -214,8 +211,7 @@ import {
 } from "@opendatalabs/personal-server-ts-core/storage/adapters";
 import { createFilePendingBlobDeletionStore } from "./pending-blob-deletions.js";
 import { createFileUploadAttemptStore } from "./upload-attempts.js";
-import type { Hono } from "hono";
-import { createApp, type IdentityInfo } from "./app.js";
+import { createApp, type IdentityInfo, type ServerApp } from "./app.js";
 import {
   cleanupExpiredScopeImports,
   eraseScopeImportSessions,
@@ -296,13 +292,10 @@ import {
   type InferenceProvider,
   type RecomputeScheduler,
 } from "@opendatalabs/personal-server-ts-core/derivatives";
-import { executeJob, type JobWorkerDeps } from "./jobs/worker.js";
 import { openLocalMcpState } from "./mcp/local-state.js";
 
-const TRAILING_SLASHES = /\/+$/;
-
 export interface ServerContext {
-  app: Hono;
+  app: ServerApp;
   logger: Logger;
   config: ServerConfig;
   startedAt: Date;
@@ -419,12 +412,10 @@ export interface CreateServerOptions {
   dataDir?: string;
   ownerSignature?: `0x${string}`;
   /**
-   * The owner's DRK handed over by the host (the enclave entry point reads it
-   * from `VANA_DRK` and deletes it from the environment). Wins over the
+   * The owner's DRK handed over by the host. Wins over the
    * `VANA_DRK` environment variable (DRK Minimum spec 4.9 boot order).
    */
   ownerDrk?: OwnerDrkInput;
-  jobResultUpload?: JobWorkerDeps["resultUpload"];
   gatewayClient?: GatewayClient;
   /**
    * Deletion-aware gateway feed (`includeDeleted=true` listings + tombstone
@@ -1932,34 +1923,7 @@ async function bootstrapServer(
     }
   };
 
-  const ecies = new NodeECIESProvider();
-  const resultUpload = options?.jobResultUpload;
-  const jobSyncManager = syncManager;
-  const jobWorker =
-    isEnclave && serverOwner && serverAccount && resultUpload
-      ? (envelope: Parameters<typeof executeJob>[0]) =>
-          executeJob(envelope, {
-            serverOwner,
-            serverAddress: serverAccount.address,
-            serverPublicKey: serverAccount.publicKey,
-            authAudience: config.gateway.url.replace(TRAILING_SLASHES, ""),
-            gateway: gatewayClient,
-            gatewayConfig: config.gateway,
-            storage: dataStorage,
-            loadedStorage,
-            ecies,
-            logger,
-            accessLogWriter,
-            scopeDeletions,
-            accountStorageMode,
-            refreshAccountMode: async () => hostedMode?.refresh(),
-            hydrateScope: jobSyncManager
-              ? async (scope) =>
-                  (await jobSyncManager.hydrateScopes([scope]))[0]
-              : undefined,
-            resultUpload,
-          })
-      : undefined;
+  const hostedSyncManager = syncManager;
 
   // PDPP Authorization Server. Opt-in, and returns undefined unless the
   // deployment has an owner, retained declarations, and readable auth state —
@@ -2435,8 +2399,8 @@ async function bootstrapServer(
     // one store, and this one is already late-bound to `pdppImporterImpl`.
     pdppImporter,
     mcpHydrateScopes:
-      isEnclave && jobSyncManager
-        ? (scopes, request) => jobSyncManager.hydrateScopes(scopes, request)
+      isEnclave && hostedSyncManager
+        ? (scopes, request) => hostedSyncManager.hydrateScopes(scopes, request)
         : undefined,
     logger,
     version: pkg.version,
@@ -2583,7 +2547,6 @@ async function bootstrapServer(
     mcpOAuthClientStore: mcpState?.clients,
     onServerRegistered: (serverId) => notifyServerRegistered(serverId),
     profile: options?.profile,
-    jobWorker,
   });
 
   const cleanup = async () => {
