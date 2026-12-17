@@ -15,3 +15,4 @@ export * from "./activity.js";
 export * from "./approval-url.js";
 export * from "./oauth-redirect.js";
 export * from "./grant-registration.js";
+export * from "./oauth-transactions.js";
