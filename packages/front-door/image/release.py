@@ -1,4 +1,5 @@
 """Release inputs and the complete staged tree must be approved separately."""
+import hmac
 import json
 from pathlib import Path
 import re
@@ -13,8 +14,14 @@ for field, size in (("appId", 40), ("seedCommitment", 64)):
     value = settings.get(field, "")
     if not re.fullmatch("[a-fA-F0-9]{%d}" % size, value) or not int(value, 16):
         sys.exit(f"release requires a nonzero {field}")
-test = json.loads((Path(__file__).parent / "test/keeper.json").read_text())
-if settings["seedCommitment"].lower() == test["seedCommitment"]:
+chain = settings.get("chainId")
+if type(chain) is not int or not 1 <= chain < 2**64:
+    sys.exit("release requires a chain ID")
+# The keeper commits to a seed with HKDF-SHA256 on this network.
+parts = (b"vana-fd/v1", str(chain).encode(), b"commit")
+info = b"".join(len(part).to_bytes(4, "big") + part for part in parts)
+prk = hmac.digest(b"", bytes([0x42]) * 32, "sha256")
+if settings["seedCommitment"].lower() == hmac.digest(prk, info + b"\x01", "sha256").hex():
     sys.exit("release refuses the public test seed")
 if tree:
     root, approved = map(Path, tree)

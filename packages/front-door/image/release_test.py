@@ -7,7 +7,7 @@ from pathlib import Path
 with tempfile.TemporaryDirectory() as work:
     root = Path(work)
     settings = root / "settings"
-    settings.write_text(json.dumps(dict(appId="1"*40, seedCommitment="2"*64)))
+    settings.write_text(json.dumps(dict(chainId=1, appId="1"*40, seedCommitment="2"*64)))
     tree = root / "guest"
     tree.mkdir()
     manifest = root / "approved"
@@ -26,6 +26,11 @@ with tempfile.TemporaryDirectory() as work:
         assert gate()
         settings.write_text(json.dumps(original))
     settings.write_text(Path("test/keeper.json").read_text())
+    assert gate()
+    settings.write_text(json.dumps(original))
+    # createFakeKeyDeriver({ chainId: 1 }).seedCommitment
+    other = "545d05bccbd4f16f4d9c537c08c555cd9c0b89550c6ecc25157caf04cde36879"
+    settings.write_text(json.dumps({**original, "seedCommitment": other}))
     assert gate()
     settings.write_text(json.dumps(original))
     (tree / "unexpected").touch()
