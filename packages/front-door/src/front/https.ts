@@ -1,7 +1,13 @@
 import type { Socket } from "node:net";
 import { createServer, type Server } from "node:https";
 import { getRequestListener } from "@hono/node-server";
-import { bounded, pause, systemClock, untilAborted } from "./clock.js";
+import {
+  bounded,
+  pause,
+  systemClock,
+  untilAborted,
+  type Clock,
+} from "./clock.js";
 import { createReport } from "./report.js";
 import {
   trustedKeeper,
@@ -39,12 +45,14 @@ export async function startFrontDoor(
   const { host, clock = systemClock, report = createReport() } = ports;
   const watch = new AbortController();
   const startup = new AbortController();
+  let ends = 0;
   const follow = async () => {
     while (!watch.signal.aborted) {
       try {
         for await (const event of host.events(watch.signal)) {
           if (watch.signal.aborted) return;
           if (event.type === "drain") {
+            ends = clock.now() + event.deadlineMs;
             startup.abort(new StartupDrained());
             return;
           }
@@ -65,12 +73,29 @@ export async function startFrontDoor(
     );
   } catch (error) {
     if (startup.signal.aborted) {
-      await bounded(clock, host.drained(), { ms: 1000 });
+      await acknowledge(host, clock, ends);
       report("drained");
     }
     throw error;
   } finally {
     watch.abort();
+  }
+}
+
+/** Repeats a lost acknowledgement for as long as the launcher waits for it. */
+async function acknowledge(
+  host: FrontPorts["host"],
+  clock: Clock,
+  ends: number,
+): Promise<void> {
+  for (;;) {
+    const ms = Math.min(1000, Math.max(0, ends - clock.now()));
+    try {
+      return await bounded(clock, host.drained(), { ms });
+    } catch (error) {
+      if (clock.now() + 100 >= ends) throw error;
+      await pause(clock, 100);
+    }
   }
 }
 

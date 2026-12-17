@@ -231,7 +231,7 @@ it("closes unfinished TLS handshakes at the drain deadline", async () => {
 });
 
 it.each(["seed", "chain"])(
-  "acknowledges and exits cleanly while waiting for the %s",
+  "repeats a lost acknowledgement and exits cleanly while waiting for the %s",
   (stage) => {
     const child = spawnSync(
       process.execPath,
@@ -249,6 +249,13 @@ it.each(["seed", "chain"])(
       const keeper = createFakeFrontKeeper({ host });
       const status = await keeper.status();
       const drain = () => host.drain(3000);
+      const drained = host.drained;
+      let lost = false;
+      host.drained = () => {
+        if (lost) return drained();
+        lost = true;
+        return Promise.reject(new Error("lost"));
+      };
       if (process.argv[1] === "seed") keeper.status = async () => {
         drain();
         return { ...status, seed: "waiting" };

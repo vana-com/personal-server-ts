@@ -28,12 +28,23 @@ if tree:
     app_settings = root / "app/settings.json"
     if app_settings.exists() and "testRoot" in json.loads(app_settings.read_text()):
         sys.exit("release refuses a test authority")
+    here = Path(__file__).resolve().parent
+    known = {
+        source.read_bytes()
+        for inputs in ("stand-ins", "test")
+        for source in (here / inputs).rglob("*")
+        if source.is_file()
+    }
     files = set()
     for path in root.rglob("*"):
         if path.name == "experimental-only":
             sys.exit("release refuses test settings")
         if path.name == "bash" or (path.is_symlink() and path.readlink().name == "bash"):
             sys.exit("release refuses Bash")
+        if path.is_file() and not path.is_symlink():
+            content = path.read_bytes()
+            if content in known or b"experimental-sample-v1" in content:
+                sys.exit("release refuses test content")
         files.add(str(path.relative_to(root)))
     if files != set(approved.read_text().splitlines()):
         sys.exit("release tree differs from approved files")

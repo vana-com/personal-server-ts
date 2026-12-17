@@ -38,3 +38,14 @@ with tempfile.TemporaryDirectory() as work:
     (tree / "unexpected").rename(tree / "bash")
     manifest.write_text("bash\n")
     assert gate()
+    (tree / "bash").unlink()
+    manifest.write_text("init\n")
+    (tree / "init").write_bytes(b"program")
+    assert gate() == 0
+    for content in (
+        b"\x7fELF experimental-sample-v1 ",
+        Path("stand-ins/app/main.mjs").read_bytes(),
+        Path("test/root.pem").read_bytes(),
+    ):
+        (tree / "init").write_bytes(content)
+        assert gate()
