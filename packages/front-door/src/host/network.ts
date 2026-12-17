@@ -1,0 +1,169 @@
+/**
+ * The host's network: one tap device per place, and the firewall of the plan's
+ * section 5.1. The rules protect against a broken sandbox. They do not protect
+ * against the host, which sets them.
+ */
+
+import type { HostSystem } from "./system.js";
+
+/** Place 1 is the front door; people get 2 and up. */
+export const FRONT_PLACE = 1;
+/** The front door reaches the launcher here, on its own gateway address. */
+export const CONTROL_PORT = 8080;
+/** The person sandbox's keeper listens here. */
+export const HANDOFF_PORT = 7000;
+
+/** Amazon's resolver. The same address in every VPC, so it can be in the image. */
+const VPC_DNS = "169.254.169.253";
+const METADATA = "169.254.169.254";
+const TABLE = "inet front_door";
+
+export const tapName = (place: number) => `tap${place}`;
+export const guestAddress = (place: number) => `10.9.${place}.2`;
+export const gatewayAddress = (place: number) => `10.9.${place}.1`;
+
+/** `places` counts the front door. `uplink` is the host's own network device. */
+export function firewallRules(uplink: string, places: number): string {
+  const front = tapName(FRONT_PLACE);
+  const guests = Array.from(
+    { length: places },
+    (_, i) => `"${tapName(i + 1)}" . ${guestAddress(i + 1)}`,
+  );
+  return `add table ${TABLE}
+delete table ${TABLE}
+table ${TABLE} {
+  # Each sandbox may only use its own address.
+  set guests {
+    type ifname . ipv4_addr
+    elements = { ${guests.join(", ")} }
+  }
+  # The person sandboxes that run now.
+  set live {
+    type ipv4_addr
+  }
+  chain forward {
+    type filter hook forward priority filter; policy drop;
+    iifname "tap*" jump from_sandbox
+    iifname "${uplink}" oifname "tap*" ct state established,related accept
+    iifname "${uplink}" oifname "${front}" ip daddr ${guestAddress(FRONT_PLACE)} tcp dport 443 accept
+  }
+  chain from_sandbox {
+    meta nfproto ipv6 drop
+    iifname . ip saddr != @guests drop
+    # A dead sandbox says nothing, so the front door would wait on it. The host
+    # answers in its place. This stands before the rule for open connections.
+    iifname "${front}" ip daddr 10.9.0.0/16 ip daddr != @live meta l4proto tcp reject with tcp reset
+    ct state established,related accept
+    iifname "${front}" ip daddr @live tcp dport ${HANDOFF_PORT} accept
+    ip daddr ${METADATA} reject
+    ip daddr ${VPC_DNS} meta l4proto { tcp, udp } th dport 53 accept
+    ip daddr { 10.0.0.0/8, 100.64.0.0/10, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16 } reject
+    oifname "${uplink}" tcp dport 443 accept
+    reject
+  }
+  chain input {
+    type filter hook input priority filter; policy accept;
+    iifname "tap*" jump to_host
+  }
+  chain to_host {
+    meta nfproto ipv6 drop
+    iifname . ip saddr != @guests drop
+    ct state established,related accept
+    iifname "${front}" ip daddr ${gatewayAddress(FRONT_PLACE)} tcp dport ${CONTROL_PORT} accept
+    reject
+  }
+  chain prerouting {
+    type nat hook prerouting priority dstnat; policy accept;
+    iifname "${uplink}" tcp dport 443 dnat ip to ${guestAddress(FRONT_PLACE)}:443
+  }
+  chain postrouting {
+    type nat hook postrouting priority srcnat; policy accept;
+    iifname "tap*" oifname "${uplink}" masquerade
+  }
+}
+`;
+}
+
+export interface Network {
+  open(): Promise<void>;
+  /** Before a sandbox starts on this place. */
+  admit(place: number): Promise<void>;
+  /** Resets its open connections from now on. Before its process is killed. */
+  expel(place: number): Promise<void>;
+  /** Forgets what it left in the kernel. After its process is gone. */
+  clear(place: number): Promise<void>;
+  /** Leaves no device, rule or connection behind. Also clears an old run. */
+  close(): Promise<void>;
+}
+
+export function createNetwork(system: HostSystem, places: number): Network {
+  const nft = (rules: string) => system.run("nft", ["-f", "-"], rules);
+
+  async function close() {
+    await nft(`add table ${TABLE}\ndelete table ${TABLE}\n`);
+    const links = JSON.parse(
+      await system.run("ip", ["-json", "link", "show"]),
+    ) as { ifname: string }[];
+    for (const { ifname } of links) {
+      if (/^tap\d+$/.test(ifname))
+        await system.run("ip", ["link", "delete", ifname]);
+    }
+  }
+
+  async function expel(place: number) {
+    if (place === FRONT_PLACE) return;
+    const element = `element ${TABLE} live { ${guestAddress(place)} }`;
+    // Adding first makes this safe when the address is not there.
+    await nft(`add ${element}\ndelete ${element}\n`);
+  }
+
+  return {
+    async open() {
+      await close();
+      const [route] = JSON.parse(
+        await system.run("ip", ["-json", "route", "show", "default"]),
+      ) as { dev: string }[];
+      if (!route) throw new Error("the host has no default route");
+      await system.write("/proc/sys/net/ipv4/ip_forward", "1");
+      // The rules come first, so no device is ever open without them.
+      await nft(firewallRules(route.dev, places));
+      for (let place = 1; place <= places; place++) {
+        const tap = tapName(place);
+        await system.run("ip", ["tuntap", "add", "dev", tap, "mode", "tap"]);
+        await system.run("ip", [
+          "address",
+          "add",
+          `${gatewayAddress(place)}/30`,
+          "dev",
+          tap,
+        ]);
+        await system.run("ip", ["link", "set", tap, "up"]);
+      }
+    },
+
+    async admit(place) {
+      // The last sandbox here had another hardware address. Until the old entry
+      // expired, the first connection to the next one took 0.8 s.
+      await system.run("ip", ["neigh", "flush", "dev", tapName(place)]);
+      if (place === FRONT_PLACE) return;
+      await nft(`add element ${TABLE} live { ${guestAddress(place)} }\n`);
+    },
+
+    expel,
+
+    async clear(place) {
+      // Again, for a launch that let the address in meanwhile.
+      await expel(place);
+      const address = guestAddress(place);
+      // Otherwise an open connection stays in the table for five days. The
+      // command fails when there is nothing to delete.
+      for (const side of ["--orig-src", "--orig-dst", "--reply-src"]) {
+        await system
+          .run("conntrack", ["--delete", side, address])
+          .catch(() => undefined);
+      }
+    },
+
+    close,
+  };
+}

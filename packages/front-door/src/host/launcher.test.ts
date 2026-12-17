@@ -1,0 +1,273 @@
+import { existsSync } from "node:fs";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { HostEvent } from "../contracts/index.js";
+import type { LauncherConfig, LauncherDeps } from "./launcher.js";
+import {
+  createTestHost,
+  isRunning,
+  type TestHost,
+} from "./launcher.test-utils.js";
+
+let host: TestHost;
+afterEach(() => host.cleanup());
+
+const frontReady = () =>
+  vi.waitFor(() =>
+    expect(host.logs).toContainEqual(
+      expect.objectContaining({ event: "ready", role: "front" }),
+    ),
+  );
+async function open(
+  config: Partial<LauncherConfig> = {},
+  deps: Partial<LauncherDeps> = {},
+) {
+  host = await createTestHost(config, deps);
+  await host.launcher.open(async () => undefined);
+  await frontReady();
+  return host.launcher;
+}
+function collect() {
+  const events: HostEvent[] = [];
+  const stop = new AbortController();
+  const source = host.launcher.events(stop.signal);
+  void (async () => {
+    for await (const event of source) events.push(event);
+  })();
+  return { events, stop };
+}
+const addresses = async () =>
+  (await host.launcher.list()).slots.map((slot) => slot.address);
+
+describe("launch", () => {
+  it("gives the front door and a person their role and address", async () => {
+    const launcher = await open();
+    const { events } = collect();
+    const slot = await launcher.start();
+    expect(slot).toMatchObject({ address: "10.9.2.2", state: "ready" });
+    expect(await launcher.list()).toEqual({ capacity: 2, slots: [slot] });
+    expect(host.journal().flatMap(({ line }) => line ?? [])).toEqual([
+      "net 10.9.1.2/30 10.9.1.1 front",
+      "net 10.9.2.2/30 10.9.2.1 user",
+    ]);
+    await vi.waitFor(() =>
+      expect(events).toEqual([{ type: "ready", slotId: slot.slotId }]),
+    );
+  });
+
+  it("takes memory back and forgets the old address before each start", async () => {
+    const launcher = await open();
+    host.commands.length = 0;
+    await launcher.start();
+    expect(host.commands).toEqual([
+      "write /proc/sys/vm/drop_caches 3",
+      "write /proc/sys/vm/compact_memory 1",
+      "ip neigh flush dev tap2",
+      "nft -f - <<< add element inet front_door live { 10.9.2.2 }",
+    ]);
+  });
+
+  it("starts at most two sandboxes at once", async () => {
+    let waiting = 0;
+    let most = 0;
+    const launcher = await open(
+      { capacity: 6 },
+      {
+        async waitForPort() {
+          most = Math.max(most, ++waiting);
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          waiting--;
+        },
+      },
+    );
+    await Promise.all(Array.from({ length: 6 }, () => launcher.start()));
+    expect(most).toBe(2);
+  });
+
+  it.each([
+    ["exit", "exited"],
+    ["refuse", "refused"],
+    ["silent", "timeout"],
+  ] as const)(
+    "gives the place back when the guest does %s",
+    async (mode, why) => {
+      const launcher = await open({ capacity: 1, startTimeoutMs: 1_000 });
+      await host.behave({ tap2: mode });
+      await expect(launcher.start()).rejects.toMatchObject({
+        code: "launch-failed",
+      });
+      expect(host.logs).toContainEqual(
+        expect.objectContaining({ event: "launch-failed", reason: why }),
+      );
+      expect(isRunning(host.pid("tap2"))).toBe(false);
+      expect(host.live).toEqual(new Set());
+      expect(existsSync(`${host.runDir}/2`)).toBe(false);
+      await host.behave({});
+      await expect(launcher.start()).resolves.toMatchObject({ state: "ready" });
+    },
+  );
+
+  it("fails when the sandbox never accepts a handoff", async () => {
+    const launcher = await open(
+      { startTimeoutMs: 1_000 },
+      { waitForPort: () => new Promise(() => undefined) },
+    );
+    await expect(launcher.start()).rejects.toMatchObject({
+      code: "launch-failed",
+    });
+    expect(isRunning(host.pid("tap2"))).toBe(false);
+  });
+
+  it("stops a sandbox whose caller has gone", async () => {
+    const launcher = await open(
+      {},
+      { waitForPort: () => new Promise(() => undefined) },
+    );
+    const caller = new AbortController();
+    const started = launcher.start(caller.signal);
+    await vi.waitFor(() => expect(host.pid("tap2")).toBeGreaterThan(0));
+    caller.abort();
+    await expect(started).rejects.toMatchObject({ code: "launch-failed" });
+    expect(await addresses()).toEqual([]);
+    expect(isRunning(host.pid("tap2"))).toBe(false);
+  });
+});
+
+describe("stop and crash", () => {
+  it("resolves when the sandbox is gone, and may be repeated", async () => {
+    const launcher = await open();
+    const { events } = collect();
+    const { slotId } = await launcher.start();
+    const pid = host.pid("tap2");
+    await Promise.all([launcher.stop(slotId), launcher.stop(slotId)]);
+    expect(isRunning(pid)).toBe(false);
+    expect(await addresses()).toEqual([]);
+    expect(existsSync(`${host.runDir}/2`)).toBe(false);
+    await launcher.stop(slotId);
+    await launcher.stop("never-existed");
+    await vi.waitFor(() =>
+      expect(events.map((event) => event.type)).toEqual(["ready", "dead"]),
+    );
+  });
+
+  it("refuses open connections to a sandbox that died by itself", async () => {
+    const launcher = await open();
+    const { events } = collect();
+    const { slotId } = await launcher.start();
+    expect(host.live).toEqual(new Set(["10.9.2.2"]));
+    host.commands.length = 0;
+    process.kill(host.pid("tap2"), "SIGKILL");
+    await vi.waitFor(() =>
+      expect(events).toContainEqual({ type: "dead", slotId }),
+    );
+    expect(host.live).toEqual(new Set());
+    expect(host.commands.filter((c) => c.startsWith("conntrack"))).toEqual([
+      "conntrack --delete --orig-src 10.9.2.2",
+      "conntrack --delete --orig-dst 10.9.2.2",
+      "conntrack --delete --reply-src 10.9.2.2",
+    ]);
+    expect(await addresses()).toEqual([]);
+  });
+
+  it("refuses when full, and refills after a crash", async () => {
+    const launcher = await open();
+    const { events } = collect();
+    await launcher.start();
+    const second = await launcher.start();
+    await expect(launcher.start()).rejects.toMatchObject({ code: "full" });
+    process.kill(host.pid("tap2"), "SIGKILL");
+    await vi.waitFor(() =>
+      expect(events.some((event) => event.type === "dead")).toBe(true),
+    );
+    const third = await launcher.start();
+    expect(third.address).toBe("10.9.2.2");
+    expect(await addresses()).toEqual([second.address, third.address]);
+  });
+
+  it("never uses a slot again, and rests an address as long as it can", async () => {
+    const launcher = await open({ capacity: 3 });
+    const slots = [];
+    for (let i = 0; i < 6; i++) {
+      const slot = await launcher.start();
+      slots.push(slot);
+      await launcher.stop(slot.slotId);
+    }
+    expect(new Set(slots.map((slot) => slot.slotId)).size).toBe(6);
+    expect(slots.map((slot) => slot.address)).toEqual(
+      [2, 3, 4, 2, 3, 4].map((place) => `10.9.${place}.2`),
+    );
+  });
+});
+
+describe("front door", () => {
+  it("is replaced when it dies, and takes its people with it", async () => {
+    const launcher = await open();
+    const gone = vi.fn();
+    launcher.onFrontGone(gone);
+    await launcher.start();
+    const person = host.pid("tap2");
+    const front = host.pid("tap1");
+    process.kill(front, "SIGKILL");
+    await vi.waitFor(() => expect(host.pid("tap1")).not.toBe(front));
+    expect(gone).toHaveBeenCalledOnce();
+    expect(isRunning(person)).toBe(false);
+    expect(await addresses()).toEqual([]);
+    await expect(launcher.start()).resolves.toMatchObject({ state: "ready" });
+  });
+
+  it("is tried again when it does not start", async () => {
+    host = await createTestHost();
+    await host.behave({ tap1: "refuse" });
+    await host.launcher.open(async () => undefined);
+    await vi.waitFor(() =>
+      expect(host.logs.some((l) => l.event === "launch-failed")).toBe(true),
+    );
+    await host.behave({});
+    await frontReady();
+  });
+});
+
+describe("leaving", () => {
+  it("tells the front door, starts nothing, and waits for it to end", async () => {
+    const launcher = await open();
+    const { events } = collect();
+    await launcher.start();
+    const drained = launcher.drain(30_000);
+    await expect(launcher.start()).rejects.toMatchObject({ code: "draining" });
+    await vi.waitFor(() =>
+      expect(events).toContainEqual({ type: "drain", deadlineMs: 30_000 }),
+    );
+    const late = collect();
+    await vi.waitFor(() =>
+      expect(late.events).toEqual([
+        { type: "drain", deadlineMs: expect.any(Number) },
+      ]),
+    );
+    expect(isRunning(host.pid("tap2"))).toBe(true);
+    process.kill(host.pid("tap1"), "SIGKILL");
+    await drained;
+    expect(isRunning(host.pid("tap2"))).toBe(false);
+  });
+
+  it("does not wait beyond the deadline", async () => {
+    const launcher = await open();
+    await launcher.start();
+    await launcher.drain(50);
+    expect(isRunning(host.pid("tap1"))).toBe(false);
+    expect(isRunning(host.pid("tap2"))).toBe(false);
+  });
+
+  it("leaves no process, device, rule or file behind", async () => {
+    const launcher = await open();
+    const started = Promise.allSettled([launcher.start(), launcher.start()]);
+    await launcher.close();
+    await started;
+    const pids = new Set(host.journal().map(({ pid }) => pid));
+    expect([...pids].filter(isRunning)).toEqual([]);
+    expect(host.taps).toEqual(new Set());
+    expect(host.live).toEqual(new Set());
+    expect(existsSync(host.runDir)).toBe(false);
+    expect(host.commands.filter((c) => c.startsWith("nft")).at(-1)).toBe(
+      "nft -f - <<< add table inet front_door\ndelete table inet front_door",
+    );
+  });
+});

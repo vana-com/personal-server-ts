@@ -1,0 +1,165 @@
+import { randomBytes, randomUUID } from "node:crypto";
+import { rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, expect, it, vi } from "vitest";
+import type { HostEvent, Slot } from "../contracts/index.js";
+import { createControlServer, type ControlServer } from "./control.js";
+import type { LauncherConfig, LauncherDeps } from "./launcher.js";
+import {
+  createTestHost,
+  isRunning,
+  type TestHost,
+} from "./launcher.test-utils.js";
+
+let host: TestHost;
+let control: ControlServer;
+let url: string;
+
+async function open(
+  config: Partial<LauncherConfig> = {},
+  deps: Partial<LauncherDeps> = {},
+) {
+  host = await createTestHost(config, deps);
+  control = createControlServer(host.launcher, (e) => void host.logs.push(e));
+  host.launcher.onFrontGone(() => control.dropConnections());
+  await host.launcher.open(async () => {
+    url = `http://127.0.0.1:${await control.listen(0, "127.0.0.1")}`;
+  });
+}
+afterEach(async () => {
+  await control.close();
+  await host.cleanup();
+});
+const post = (path: string, body?: unknown) =>
+  fetch(url + path, {
+    method: "POST",
+    body: body === undefined ? null : JSON.stringify(body),
+  });
+async function nextEvents(response: Response, count: number) {
+  const reader = response.body!.getReader();
+  let text = "";
+  while (text.split("\n").length <= count)
+    text += new TextDecoder().decode((await reader.read()).value);
+  await reader.cancel();
+  return text
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line) as HostEvent);
+}
+
+it("starts, lists and stops a sandbox, and reports each step", async () => {
+  await open();
+  const events = await fetch(`${url}/v1/events`);
+  const started = await post("/v1/sandboxes");
+  expect(started.status).toBe(201);
+  const slot = (await started.json()) as Slot;
+  const list = async () => (await fetch(`${url}/v1/sandboxes`)).json();
+  expect(await list()).toEqual({ capacity: 2, slots: [slot] });
+  for (let i = 0; i < 2; i++) {
+    const stopped = await fetch(`${url}/v1/sandboxes/${slot.slotId}`, {
+      method: "DELETE",
+    });
+    expect(stopped.status).toBe(204);
+  }
+  expect(await list()).toEqual({ capacity: 2, slots: [] });
+  expect(await nextEvents(events, 2)).toEqual([
+    { type: "ready", slotId: slot.slotId },
+    { type: "dead", slotId: slot.slotId },
+  ]);
+});
+
+it("answers with a fixed word when it cannot start one", async () => {
+  await open({ capacity: 1 });
+  await post("/v1/sandboxes");
+  const refused = await post("/v1/sandboxes");
+  expect(refused.status).toBe(503);
+  expect(await refused.json()).toEqual({ error: "full" });
+});
+
+it("stops a sandbox when the caller hangs up", async () => {
+  await open({}, { waitForPort: () => new Promise(() => undefined) });
+  const caller = new AbortController();
+  const started = fetch(`${url}/v1/sandboxes`, {
+    method: "POST",
+    signal: caller.signal,
+  }).catch(() => undefined);
+  await vi.waitFor(() => expect(host.pid("tap2")).toBeGreaterThan(0));
+  caller.abort();
+  await started;
+  await vi.waitFor(() => expect(isRunning(host.pid("tap2"))).toBe(false));
+});
+
+it("drops the connections of a dead front door", async () => {
+  await open();
+  await vi.waitFor(() => expect(host.pid("tap1")).toBeGreaterThan(0));
+  const events = await fetch(`${url}/v1/events`);
+  process.kill(host.pid("tap1"), "SIGKILL");
+  await expect(events.text()).rejects.toThrow();
+});
+
+it("relays to KMS without changing a byte", async () => {
+  const sealed = randomBytes(700).toString("base64");
+  const kms = vi.fn(async () => sealed);
+  await open({}, { kms });
+  const attestationDocument = randomBytes(5000).toString("base64");
+  const body = { blob: "seed", attestationDocument };
+  const answer = await post("/v1/kms/decrypt", body);
+  expect(await answer.json()).toEqual({ ciphertextForRecipient: sealed });
+  expect(kms).toHaveBeenCalledExactlyOnceWith(attestationDocument);
+  for (const bad of [
+    { ...body, blob: "state-credentials" },
+    { ...body, attestationDocument: "not base64!" },
+    { ...body, attestationDocument: "A".repeat(70_000) },
+    [],
+  ])
+    expect((await post("/v1/kms/decrypt", bad)).status).toBe(400);
+  expect(kms).toHaveBeenCalledOnce();
+});
+
+it("serves the newest certificate chain", async () => {
+  await open();
+  expect((await fetch(`${url}/v1/tls-chain`)).status).toBe(404);
+  await control.close();
+  await host.cleanup();
+
+  const pem = (n: number) =>
+    `-----BEGIN CERTIFICATE-----\n${n}\n-----END CERTIFICATE-----\n`;
+  const tlsChainFile = join(tmpdir(), `chain-${randomUUID()}`);
+  await open({ tlsChainFile });
+  for (const n of [1, 2]) {
+    writeFileSync(tlsChainFile, pem(n));
+    expect(await (await fetch(`${url}/v1/tls-chain`)).text()).toBe(pem(n));
+  }
+  rmSync(tlsChainFile);
+});
+
+it("logs nothing that a caller wrote", async () => {
+  const marker = "MARKER0x52908400098527886E0F7030069857D2E4169EE7";
+  await open(
+    {},
+    {
+      kms: async () => {
+        throw new Error(marker);
+      },
+    },
+  );
+  await post("/v1/metrics", { requests: 3, "refusals:nonce": 1 });
+  const refused = await Promise.all([
+    post("/v1/metrics", { [marker]: 1 }),
+    post("/v1/metrics", { requests: marker }),
+    post(`/v1/${marker}`, {}),
+    post("/v1/kms/decrypt", { blob: "seed", attestationDocument: marker }),
+    fetch(`${url}/v1/sandboxes/${marker}`, { method: "DELETE" }),
+    fetch(`${url}/v1/metrics`, { method: "POST", body: `{"${marker}` }),
+  ]);
+  expect(refused.map((r) => r.status)).toEqual([400, 400, 404, 500, 204, 400]);
+  for (const response of refused)
+    expect(await response.text()).not.toContain(marker);
+  const person = (await (await post("/v1/sandboxes")).json()) as Slot;
+  expect(person.state).toBe("ready");
+  const log = JSON.stringify(host.logs);
+  expect(log).toContain('"values":{"requests":3,"refusals:nonce":1}');
+  expect(log).not.toContain(marker);
+  expect(log).not.toContain("guest console text");
+});

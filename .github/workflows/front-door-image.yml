@@ -1,0 +1,90 @@
+name: Front door image
+
+# Builds the front-door image twice, on different machines, and fails if the
+# two differ. Also runs the launcher with real Linux networking and a fake
+# Firecracker. Runs only when the files it tests change; not a required check.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - packages/front-door/image/**
+      - packages/front-door/src/host/**
+      - .github/workflows/front-door-image.yml
+  push:
+    branches: [main]
+    paths:
+      - packages/front-door/image/**
+      - packages/front-door/src/host/**
+      - .github/workflows/front-door-image.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: front-door-image-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # Another system, another Docker, another folder.
+        include:
+          - { name: a, os: ubuntu-24.04, path: . }
+          - { name: b, os: ubuntu-22.04, path: some/other/folder }
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: ${{ matrix.path }}
+          persist-credentials: false
+      - run: ${{ matrix.path }}/packages/front-door/image/build.sh out
+      - uses: actions/upload-artifact@v7
+        with:
+          name: front-door-image-${{ matrix.name }}
+          path: out
+          retention-days: 14
+          if-no-files-found: error
+
+  compare:
+    name: The two builds are the same
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: front-door-image-*
+      - run: |
+          cat front-door-image-a/{sha256.txt,pcr.json}
+          diff front-door-image-a/manifest.txt front-door-image-b/manifest.txt
+          diff front-door-image-a/pcr.json front-door-image-b/pcr.json
+          cmp front-door-image-a/front-door.eif front-door-image-b/front-door.eif
+          {
+            echo "PCR0 \`$(jq -r .PCR0 front-door-image-a/pcr.json)\`"
+            echo "Both builds are byte-for-byte the same."
+          } >>"$GITHUB_STEP_SUMMARY"
+
+  host:
+    name: Launcher on Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: sudo apt-get install -y -q conntrack nftables
+      - run: packages/front-door/src/host/bundle.sh "$RUNNER_TEMP/bundles"
+      - run: sudo env "PATH=$PATH" packages/front-door/src/host/linux-check/check.sh "$RUNNER_TEMP/bundles" 50
+      - uses: actions/upload-artifact@v7
+        with:
+          name: front-door-host
+          path: ${{ runner.temp }}/bundles
+          retention-days: 14

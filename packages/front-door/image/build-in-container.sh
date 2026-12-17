@@ -1,0 +1,127 @@
+#!/bin/bash
+# Runs as root in the container of inputs.env; see build.sh.
+#
+# What made two builds differ, and where it is removed:
+#   versions of packages, kernel, compiler, tools   inputs.env and lock files
+#   the build machine's own kernel and initrd tool  no dracut; a listed set of files
+#   file times, owners, order, inode numbers        pack()
+#   number of compressor threads                    pack()
+#   build paths in compiled programs                fixed mount points
+#   the build time that eif_build records           --build-time (PCR6 and file only)
+set -euo pipefail
+export LC_ALL=C TZ=UTC HOME=/root
+umask 022
+. /image/inputs.env
+W=/work R=/work/root
+mkdir -p $W $R
+cd $W
+
+step() { echo "== $*" >&2; }
+
+step "packages of $AL2023_RELEASE"
+dnf -y -q --releasever="$AL2023_RELEASE" install \
+  bash binutils cargo cpio 'dnf-command(download)' findutils gcc git iproute \
+  jq kmod openssl-devel perl rust tar util-linux-core xz zstd >/dev/null
+
+step "kernel $KERNEL"
+dnf -y -q --releasever="$AL2023_RELEASE" download "kernel6.18-$KERNEL" >/dev/null
+# `download` does not check the signature.
+rpmkeys --import /etc/pki/rpm-gpg/RPM-GPG-KEY-amazon-linux-2023
+rpmkeys --checksig --verbose ./kernel*.rpm | tee /dev/stderr |
+  grep -q 'Signature, key ID [0-9a-f]*: OK'
+mkdir kernel
+rpm2cpio ./kernel*.rpm | (cd kernel && cpio -idm --quiet)
+depmod -b $W/kernel "$KERNEL"
+
+step "eif_build $EIF_BUILD_REV"
+git init -q eif
+git -C eif fetch -q --depth 1 \
+  https://github.com/aws/aws-nitro-enclaves-image-format "$EIF_BUILD_REV"
+git -C eif checkout -q FETCH_HEAD
+# Without the part that signs with AWS KMS, which brings the whole AWS SDK.
+sed -i 's/version = "0.9", path = ".."/&, default-features = false/' \
+  eif/eif_build/Cargo.toml
+if [ -f /image/eif_build.Cargo.lock ]; then
+  cp /image/eif_build.Cargo.lock eif/Cargo.lock
+else
+  (cd eif && cargo generate-lockfile -q)
+  cp eif/Cargo.lock /out/eif_build.Cargo.lock
+fi
+(cd eif && cargo build -q --release --locked -p eif_build)
+
+step "keeper from $KEEPER"
+cp -r "/image/$KEEPER" keeper
+(cd keeper && cargo build -q --release --locked)
+install -m755 keeper/target/release/keeper /usr/bin/keeper
+
+step "node $NODE_VERSION"
+node=node-v$NODE_VERSION-linux-x64
+curl -sSfLO "https://nodejs.org/dist/v$NODE_VERSION/$node.tar.xz"
+echo "$NODE_SHA256  $node.tar.xz" | sha256sum --check --quiet
+tar -xJf $node.tar.xz $node/bin/node
+# The image lives in the guest's memory, so symbols cost every person space.
+strip -o /usr/bin/node $node/bin/node
+
+# program PATH...: copies it and every library it loads.
+program() {
+  local file library
+  for file in "$@"; do
+    install -Dm755 "$file" "$R$file"
+    for library in $(ldd "$file" | grep -o '/[^ ]*'); do
+      [ -e "$R$library" ] || install -Dm755 "$library" "$R$library"
+    done
+  done
+}
+
+# pack DIR FILE: the same bytes for the same files, whoever packs them.
+pack() {
+  find "$1" -exec touch --no-dereference --date=@0 {} +
+  (cd "$1" && find . -mindepth 1 -print0 | sort --zero-terminated |
+    cpio --null --create --format=newc --reproducible --owner=0:0 --quiet) |
+    zstd -q -19 --single-thread >"$2"
+}
+
+step "files"
+mkdir -p $R/{app,dev,etc,proc,sys,tmp,usr/{bin,sbin,lib,lib64}}
+for dir in bin sbin lib lib64; do ln -s usr/$dir $R/$dir; done
+program /usr/bin/{bash,false,keeper,mount,node} /usr/sbin/{ip,modprobe}
+install -m755 /image/init $R/init
+cp -r "/image/$APP/." $R/app/
+modules=$(for module in virtio_pci virtio_net vmw_vsock_virtio_transport nsm; do
+  modprobe --dirname $W/kernel --set-version "$KERNEL" --show-depends $module
+done | awk '$1 == "insmod" { print $2 }' | sort -u)
+for module in $modules; do install -Dm644 "$module" "$R/usr${module#"$W/kernel"}"; done
+for list in order builtin builtin.modinfo; do
+  install -m644 "kernel/lib/modules/$KERNEL/modules.$list" "$R/usr/lib/modules/$KERNEL/"
+done
+depmod -b $R "$KERNEL"
+echo 'nameserver 169.254.169.253' >$R/etc/resolv.conf
+echo '127.0.0.1 localhost' >$R/etc/hosts
+printf '%s\n' root:x:0:0::/:/bin/false node:x:1000:1000::/app:/bin/false >$R/etc/passwd
+printf '%s\n' root:x:0: node:x:1000: >$R/etc/group
+chmod -R u=rwX,go=rX $R
+
+step "image"
+pack $R initrd
+eif/target/release/eif_build \
+  --kernel "kernel/lib/modules/$KERNEL/vmlinuz" --cmdline "$CMDLINE" \
+  --ramdisk initrd --pcie --pcie-virtio --cpu-overcommit \
+  --name front-door --version 1 --build-time 1970-01-01T00:00:00+00:00 \
+  --img-os al2023 --img-kernel "$KERNEL" --output /out/front-door.eif |
+  sed -n '/^{/,$p' >/out/pcr.json
+
+(cd $R && find . -mindepth 1 | sort | while read -r file; do
+  if [ -L "$file" ]; then sum="-> $(readlink "$file")"
+  elif [ -f "$file" ]; then sum=$(sha256sum <"$file" | cut -d' ' -f1)
+  else sum=-; fi
+  echo "$(stat -c '%a %s' "$file") $file $sum"
+done) >/out/manifest.txt
+rpm -qa | sort >/out/packages.txt
+{
+  echo "vmlinuz $(sha256sum <"kernel/lib/modules/$KERNEL/vmlinuz")"
+  echo "initrd $(sha256sum <initrd)"
+  echo "front-door.eif $(sha256sum </out/front-door.eif)"
+} | tee /out/sha256.txt
+du -sh --apparent-size $R initrd /out/front-door.eif
+cat /out/pcr.json
+chown -R "$OWNER" /out
