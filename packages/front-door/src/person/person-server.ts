@@ -344,6 +344,21 @@ export function createPersonServer(options: {
       signal,
     });
 
+  function rejected(error: unknown, message: unknown, live: LiveRequest) {
+    live.signal.throwIfAborted();
+    if (error instanceof McpGrantRejectedError) {
+      live.refused = true;
+      return refusal(message, "scope_not_granted", NOT_GRANTED);
+    }
+    const unavailable = failedLoad("*", "gateway_unavailable");
+    live.loads.set("*", unavailable);
+    return refusal(
+      message,
+      "temporarily_unavailable",
+      scopeLoadMessage(unavailable),
+    );
+  }
+
   async function run(
     { message, connection }: PersonMcpRequest,
     live: LiveRequest,
@@ -352,17 +367,7 @@ export function createPersonServer(options: {
     try {
       opened = await open(connection);
     } catch (error) {
-      live.signal.throwIfAborted();
-      if (error instanceof McpGrantRejectedError) {
-        live.refused = true;
-        return refusal(message, "scope_not_granted", NOT_GRANTED);
-      }
-      live.loads.set("*", failedLoad("*", "gateway_unavailable"));
-      return refusal(
-        message,
-        "temporarily_unavailable",
-        scopeLoadMessage(failedLoad("*", "gateway_unavailable")),
-      );
+      return rejected(error, message, live);
     }
     const access = createHostedReadAccess({
       owner,
@@ -378,6 +383,20 @@ export function createPersonServer(options: {
       opened.access,
     );
     const text = await response.text();
+    // The executor has already checked the grants before returning its answer.
+    // Waiting for outstanding saves opens another revocation window.
+    if (live.saves.size > 0) {
+      await Promise.race([
+        Promise.all(live.saves),
+        new Promise((resolve) => setTimeout(resolve, SAVE_WAIT_MS).unref()),
+      ]);
+      live.signal.throwIfAborted();
+      try {
+        await open(connection);
+      } catch (error) {
+        return rejected(error, message, live);
+      }
+    }
     return text === "" ? null : (JSON.parse(text) as unknown);
   }
 
@@ -385,11 +404,6 @@ export function createPersonServer(options: {
     async answer(request, live) {
       const { message, connection } = request;
       const answer = await run(request, live);
-      if (live.saves.size > 0)
-        await Promise.race([
-          Promise.all(live.saves),
-          new Promise((resolve) => setTimeout(resolve, SAVE_WAIT_MS).unref()),
-        ]);
       const activity = activityOf({
         message,
         answer,
