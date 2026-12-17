@@ -47,7 +47,7 @@ async function main([configPath, rounds = "50", pcr0]: string[]) {
   const check = (ok: boolean, what: string) => void (ok || problems.push(what));
 
   const sandboxes = () =>
-    lines("pgrep", ["-f", `--config-file ${config.runDir}/`]);
+    lines("pgrep", ["-f", "--", `--config-file ${config.runDir}/`]);
   const guestLines = async (command: string, args: string[]) =>
     (await lines(command, args)).filter((line) => /\b10\.9\./.test(line));
   const look = async () => ({
@@ -212,6 +212,7 @@ async function crash(slot: Slot, runDir: string) {
   const place = slot.address.split(".")[2];
   const [pid] = await lines("pgrep", [
     "-f",
+    "--",
     `--config-file ${runDir}/${place}/`,
   ]);
   process.kill(Number(pid), "SIGKILL");

@@ -1,6 +1,6 @@
-"""listen.py PORT...: accepts on every address and says one line."""
+"""listen.py PORT...: accepts on every address, IPv4 and IPv6, and says one line."""
 
-import socketserver, sys, threading
+import socket, socketserver, sys, threading
 
 
 class Hello(socketserver.BaseRequestHandler):
@@ -8,9 +8,11 @@ class Hello(socketserver.BaseRequestHandler):
         self.request.sendall(b"hello\n")
 
 
-socketserver.ThreadingTCPServer.allow_reuse_address = True
-servers = [
-    socketserver.ThreadingTCPServer(("0.0.0.0", int(port)), Hello) for port in sys.argv[1:]
-]
+class Server(socketserver.ThreadingTCPServer):
+    address_family = socket.AF_INET6
+    allow_reuse_address = True
+
+
+servers = [Server(("::", int(port)), Hello) for port in sys.argv[1:]]
 for server in servers:
     threading.Thread(target=server.serve_forever).start()

@@ -40,7 +40,7 @@ fi
 
 bundles=$1 rounds=$2
 work=$(mktemp -d)
-trap 'cat "$work/log"; rm -rf "$work"' EXIT
+trap 'cat "$work/log"; rm -rf "$work"; pkill -f "listen.py 443$" || true' EXIT
 # Where the Nitro driver's files would be. This mount is ours alone.
 mount -t tmpfs tmpfs /sys/class/misc
 mkdir -p /sys/class/misc/nitro_enclaves/mem_pool
@@ -104,11 +104,20 @@ in_place $bob ip route replace default via 10.9.3.1 src 10.9.1.2
 try refused $bob 10.9.1.1 8080
 try refused $bob 198.51.100.7 443
 host6=$(ip -6 -oneline address show dev tap2 scope link | grep -o 'fe80[^/]*')
+nc -6 -z -w 2 "$host6%tap2" 22 # the host does answer there
 in_place $alice timeout 2 python3 -c "
 import socket, sys
 try: socket.create_connection(('$host6%eth0', 22), 1.5)
 except OSError: sys.exit(0)
 sys.exit(1)" && echo "place 2 -> host over IPv6: refused" || { echo "IPv6 is open"; failed=1; }
+# From outside, port 443 of the machine is the front door and nothing else is open.
+in_place $front python3 "$here/listen.py" 443 &
+sleep 1
+for port in 443 7000 8080; do
+  hello=$(nsenter --net=/run/netns/fd-world timeout 2 bash -c "cat </dev/tcp/203.0.113.2/$port" 2>/dev/null || true)
+  echo "world -> host port $port: ${hello:-refused}"
+  [ "$port:$hello" = 443:hello ] || [ "$port:$hello" = "$port:" -a $port != 443 ] || { echo "  WRONG"; failed=1; }
+done
 
 kill -TERM $launcher
 wait $launcher || { echo "the launcher failed"; failed=1; }
