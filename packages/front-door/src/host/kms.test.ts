@@ -46,7 +46,7 @@ it("passes the document and the answer through unchanged", async () => {
 it.each([
   [
     "An error occurred (AccessDeniedException) when calling the Decrypt operation",
-    "AccessDeniedException",
+    "denied",
   ],
   ["Could not connect to the endpoint URL", "unavailable"],
 ])("names the refusal of: %s", async (stderr, outcome) => {
@@ -54,7 +54,7 @@ it.each([
     throw new CommandFailed("aws", stderr);
   });
   await expect(relay("AAAA")).rejects.toMatchObject({
-    code: "kms-refused",
+    code: outcome === "unavailable" ? "kms-unavailable" : "kms-refused",
     outcome,
   });
   expect(readdirSync(dir)).toEqual([]);

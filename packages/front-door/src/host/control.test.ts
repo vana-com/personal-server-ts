@@ -166,3 +166,71 @@ it("logs nothing that a caller wrote", async () => {
   expect(log).not.toContain(marker);
   expect(log).not.toContain("guest console text");
 });
+
+it.each([
+  ["AccessDeniedException", 403],
+  ["InvalidCiphertextException", 403],
+  ["KMSInvalidStateException", 403],
+  ["DisabledException", 403],
+  ["ThrottlingException", 503],
+  ["privateMarker", 503],
+] as const)(
+  "maps KMS %s without exposing command output",
+  async (name, status) => {
+    const { createRecordingSystem } = await import("./launcher.test-utils.js");
+    const { CommandFailed } = await import("./system.js");
+    const { system } = createRecordingSystem();
+    const run = system.run;
+    system.run = async (cmd, args) => {
+      if (cmd === "aws")
+        throw new CommandFailed(
+          cmd,
+          `An error occurred (${name}) when calling the Decrypt operation`,
+        );
+      return run(cmd, args);
+    };
+    await open(
+      {
+        seed: {
+          ciphertext: "AAAA",
+          keyId: "key",
+          region: "region",
+          encryptionContext: {},
+        },
+      },
+      { system },
+    );
+    const response = await post("/v1/kms/decrypt", {
+      blob: "seed",
+      attestationDocument: "AAAA",
+    });
+    expect(response.status).toBe(status);
+    expect(JSON.stringify(host.logs)).not.toContain("privateMarker");
+  },
+);
+
+it("rejects excess KMS work until a request finishes", async () => {
+  let release!: () => void;
+  const wait = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const kms = vi.fn(async () => {
+    await wait;
+    return "AAAA";
+  });
+  await open({}, { kms });
+  const send = () =>
+    post("/v1/kms/decrypt", { blob: "seed", attestationDocument: "AAAA" });
+  const first = [send(), send()];
+  await vi.waitFor(() => expect(kms).toHaveBeenCalledTimes(2));
+  const third = send();
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(kms).toHaveBeenCalledTimes(2);
+  } finally {
+    release();
+    await Promise.all(first);
+  }
+  expect((await third).status).toBe(503);
+  expect((await send()).status).toBe(200);
+});

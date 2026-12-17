@@ -27,12 +27,14 @@ export interface JournalEntry {
 export function createRecordingSystem() {
   const commands: string[] = [];
   const taps = new Set<string>();
+  const owned = new Set<string>();
   const live = new Set<string>();
   const system: HostSystem = {
     async run(command, args) {
       const text = [command, ...args].join(" ");
       commands.push(text);
       if (text.startsWith("ip tuntap add")) taps.add(args[3]!);
+      if (args[3] === "alias") owned.add(args[2]!);
       if (text.startsWith("ip link delete")) taps.delete(args[2]!);
       for (const [, verb, address] of text.matchAll(
         /(add|delete) element inet front_door live \{ (\S+) \}/g,
@@ -46,13 +48,15 @@ export function createRecordingSystem() {
       return "";
     },
     async read(path) {
+      if (path.endsWith("/ifalias"))
+        return owned.has(path.split("/")[4]!) ? "front-door-launcher" : "";
       return path.endsWith("mem_pool/free") ? String(4096 * 2 ** 20) : "0";
     },
     async write(path, text) {
       commands.push(`write ${path} ${text}`);
     },
   };
-  return { system, commands, taps, live };
+  return { system, commands, taps, live, owned };
 }
 
 export interface TestHost {

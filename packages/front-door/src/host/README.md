@@ -34,6 +34,22 @@ fixed event names, numbers and words from fixed lists (`log.ts`).
 - Port 7000 gets an empty connection from the launcher, which closes it at
   once. That must not use up the sandbox's one assignment.
 
+KMS responds with 403 for permanent refusals and 503 for temporary failures
+or saturation (two requests in flight). Host utilities have an eight-second
+deadline and a 256 KiB limit on each output stream. Firecracker runs for the
+sandbox lifetime with output discarded.
+
+## Recovery
+
+Only `/run/front-door` is accepted. A kernel-held abstract socket excludes a
+second launcher. Recovery requires a private directory owned by the service
+with its marker and the prior executable path. Linux PID handles bind cleanup
+to that executable and the exact per-place config arguments. The launcher
+only deletes taps marked with its interface alias, replaces filtering in one
+transaction and clears old connections before reuse. A failed cleanup keeps
+the place reserved. Retry stop with its slot ID or restart under supervision.
+An unmarked directory or a conflicting interface requires manual inspection.
+
 ## Setting up a host
 
 These instructions require a future approved release. The CI experimental
@@ -48,7 +64,7 @@ share its memory.
    VPC must not use 10.9.0.0/16.
 2. **System.** Amazon Linux 2023 with kernel 6.18.51-120.162 or newer
    (`kernel6.18`). The guest's kernel comes with the image and may differ.
-3. **Packages.** `dnf install nodejs22 nftables conntrack-tools iproute awscli-2`
+3. **Packages.** `dnf install nodejs22 nftables conntrack-tools iproute awscli-2 python3 openssl`
 4. **Firecracker 1.18.0**, the release file with SHA-256
    `1ac8eec866dd5eea14efecf6323e22b23eea24054545338a5b34bc5bca6623cd`, as
    `/usr/local/bin/firecracker`. Its jailer is not used: it was never tried
@@ -78,6 +94,6 @@ share its memory.
 The number of sandbox slots (`pcie_slots`) is set by the launcher and only a
 reboot lowers it. A new image means a new host, not a restart.
 
-Before a host is used, run `node rounds.mjs /etc/front-door/launcher.json 50
-PCR0` as root with the stand-in image of the same build tools. It prints one
+On an isolated experimental machine, run `node rounds.mjs /etc/front-door/launcher.json 50
+PCR0` as root with the matching experimental build. The check verifies the signed nonce, the Nitro chain and the measured PCR0. CI exercises networking without requesting a hardware proof. It prints one
 JSON object and exits with 1 if anything was left behind or PCR0 differs.

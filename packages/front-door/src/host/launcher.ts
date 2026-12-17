@@ -5,7 +5,7 @@
 
 import { randomUUID } from "node:crypto";
 import { on, EventEmitter } from "node:events";
-import { mkdir, readFile, rm } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { connect } from "node:net";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -18,6 +18,7 @@ import {
   type SeedBlob,
 } from "./kms.js";
 import type { Log, Role } from "./log.js";
+import { prepareRuntime, removeRuntime, lockRuntime } from "./runtime.js";
 import { isMetrics } from "./metrics.js";
 import {
   createNetwork,
@@ -36,6 +37,7 @@ import { createSandboxMemory, type HostSystem } from "./system.js";
 
 /** Five at once took 4 s at p95, two did not slow each other down. */
 const STARTS_AT_ONCE = 2;
+const MAX_KMS_REQUESTS = 2;
 const FRONT_RESTART_MS = { first: 250, most: 15_000 };
 /** A front door that lived this long did not fail to start. */
 const FRONT_SETTLED_MS = 60_000;
@@ -104,6 +106,7 @@ export function createLauncher(
     (config.seed && createKmsRelay(system, config.seed, config.runDir));
   const portOpen = deps.waitForPort ?? waitForPort;
 
+  let activeKms = 0;
   const people = new Map<string, Guest>();
   // Used in turn, so an address rests as long as possible before its next use.
   const freePlaces = Array.from(
@@ -114,6 +117,9 @@ export function createLauncher(
   const bus = new EventEmitter().setMaxListeners(0);
   const closing = new AbortController();
   let drainEnds: number | undefined;
+  let unlock: (() => Promise<void>) | undefined;
+  let owned = false;
+  let opening: Promise<void> | undefined;
   let closed: Promise<void> | undefined;
   let front: Promise<void> = Promise.resolve();
 
@@ -185,7 +191,7 @@ export function createLauncher(
       event: "launch-failed",
       ...tell(g),
       reason: known ? error.reason : "host",
-      detail: known ? error.detail : undefined,
+
       poolFreeMib: await memory.freeMib().catch(() => -1),
     });
   }
@@ -200,8 +206,16 @@ export function createLauncher(
       await network.expel(g.place).catch(() => undefined);
       await g.launched.catch(() => undefined);
       await g.sandbox?.kill();
-      await network.clear(g.place).catch(() => undefined);
       if (ran) log({ event: "dead", ...tell(g), ms: age(g) });
+      // clear repeats expel after any in-flight admission and must succeed
+      // before either a replacement front or a person can use this address.
+      try {
+        await network.clear(g.place);
+      } catch {
+        delete g.gone;
+        log({ event: "cleanup-failed", ...tell(g) });
+        throw new HostError("cleanup-failed");
+      }
       if (g.role === "front") return;
       people.delete(g.slot.slotId);
       freePlaces.push(g.place);
@@ -216,7 +230,7 @@ export function createLauncher(
     if (place === undefined) throw new HostError("full");
     const g = newGuest("user", place);
     people.set(g.slot.slotId, g);
-    const giveUp = () => void remove(g);
+    const giveUp = () => void remove(g).catch(() => undefined);
     signal?.addEventListener("abort", giveUp, { once: true });
     if (signal?.aborted) giveUp();
     g.launched = launch(g);
@@ -230,7 +244,7 @@ export function createLauncher(
       // From here on the caller's connection closing means nothing.
       signal?.removeEventListener("abort", giveUp);
     }
-    void g.sandbox!.exited.then(() => remove(g));
+    void g.sandbox!.exited.then(giveUp);
     emit({ type: "ready", slotId: g.slot.slotId });
     return { ...g.slot };
   }
@@ -240,7 +254,7 @@ export function createLauncher(
     let wait = FRONT_RESTART_MS.first;
     while (!closing.signal.aborted && drainEnds === undefined) {
       const g = newGuest("front", FRONT_PLACE);
-      const stop = () => void remove(g);
+      const stop = () => void remove(g).catch(() => undefined);
       closing.signal.addEventListener("abort", stop, { once: true });
       g.launched = launch(g);
       try {
@@ -253,7 +267,11 @@ export function createLauncher(
       await remove(g);
       onGone();
       await Promise.all([...people.values()].map((p) => remove(p)));
-      if (drainEnds !== undefined) return;
+      if (drainEnds !== undefined) {
+        if (!closing.signal.aborted && g.sandbox && remaining() > 0)
+          log({ event: "drained" });
+        return;
+      }
       if (age(g) > FRONT_SETTLED_MS) wait = FRONT_RESTART_MS.first;
       await sleep(wait, undefined, { signal: closing.signal }).catch(
         () => undefined,
@@ -266,18 +284,27 @@ export function createLauncher(
   const remaining = () => Math.max(0, (drainEnds ?? 0) - Date.now());
 
   const launcher: Launcher = {
-    async open(listen) {
-      await rm(config.runDir, { recursive: true, force: true });
-      await mkdir(config.runDir, { recursive: true, mode: 0o700 });
-      await memory.reserveSlots(places);
-      await network.open();
-      await listen();
-      log({
-        event: "opened",
-        capacity: config.capacity,
-        poolFreeMib: await memory.freeMib(),
-      });
-      front = runFront(() => frontGone.forEach((callback) => callback()));
+    open(listen) {
+      if (opening || closed)
+        return Promise.reject(new Error("already opened or closed"));
+      return (opening = (async () => {
+        unlock = await lockRuntime(config.runDir);
+        await prepareRuntime(config.runDir, config.firecracker, system);
+        owned = true;
+        await memory.reserveSlots(places);
+        closing.signal.throwIfAborted();
+        await network.open(closing.signal);
+        closing.signal.throwIfAborted();
+        await listen();
+        closing.signal.throwIfAborted();
+        log({
+          event: "opened",
+          capacity: config.capacity,
+          poolFreeMib: await memory.freeMib(),
+        });
+        closing.signal.throwIfAborted();
+        front = runFront(() => frontGone.forEach((callback) => callback()));
+      })());
     },
     onFrontGone: (callback) => void frontGone.push(callback),
     start,
@@ -304,14 +331,17 @@ export function createLauncher(
     },
     async kmsDecrypt({ attestationDocument }) {
       if (!kms) throw new HostError("not-configured");
+      if (activeKms >= MAX_KMS_REQUESTS) throw new HostError("kms-unavailable");
+      activeKms++;
       const startedAt = performance.now();
-      let outcome = "ok";
+      let outcome: "ok" | "failed" | KmsRefused["outcome"] = "ok";
       try {
         return { ciphertextForRecipient: await kms(attestationDocument) };
       } catch (error) {
         outcome = error instanceof KmsRefused ? error.outcome : "failed";
         throw error;
       } finally {
+        activeKms--;
         const ms = Math.round(performance.now() - startedAt);
         log({ event: "kms", outcome, ms });
       }
@@ -343,11 +373,17 @@ export function createLauncher(
     close: () =>
       (closed ??= (async () => {
         closing.abort(new LaunchError("stopped"));
-        await front;
-        await Promise.all([...people.values()].map((p) => remove(p)));
-        await network.close();
-        await rm(config.runDir, { recursive: true, force: true });
-        log({ event: "closed" });
+        await opening?.catch(() => undefined);
+        try {
+          if (!owned) return;
+          await front;
+          await Promise.all([...people.values()].map((p) => remove(p)));
+          await network.close();
+          await removeRuntime(config.runDir);
+          log({ event: "closed" });
+        } finally {
+          await unlock?.();
+        }
       })()),
   };
   return launcher;

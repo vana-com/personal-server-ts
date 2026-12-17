@@ -49,21 +49,39 @@ echo $((4096 * 1024 * 1024)) >/sys/class/misc/nitro_enclaves/mem_pool/free
 echo "not an image" >"$work/image"
 cat >"$work/config.json" <<J
 { "image": "$work/image", "firecracker": "$here/fake_firecracker.py",
-  "runDir": "/run/front-door-check", "capacity": 3,
+  "runDir": "/run/front-door", "capacity": 3,
   "front": { "memoryMib": 1024, "vcpus": 2 },
   "person": { "memoryMib": 512, "vcpus": 1 } }
 J
 
+echo "== recovery after a hard stop"
+ready() {
+  for _ in $(seq 100); do
+    if grep -q '"event":"ready","role":"front"' "$work/log"; then return; fi
+    sleep 0.1
+  done
+  return 1
+}
+ip tuntap add dev tap99 mode tap
+node "$bundles/launcher.mjs" "$work/config.json" >"$work/log" 2>&1 &
+launcher=$!
+ready
+previous=$(pgrep -f "config-file /run/front-door/1/")
+kill -KILL "$launcher"
+wait "$launcher" || test "$?" = 137
+nft list table inet front_door >/dev/null
 echo "== who can reach whom"
 node "$bundles/launcher.mjs" "$work/config.json" >"$work/log" 2>&1 &
 launcher=$!
 in_place() { # PLACE COMMAND...
   local pid
-  pid=$(pgrep -f "config-file /run/front-door-check/$1/")
+  pid=$(pgrep -f "config-file /run/front-door/$1/")
   shift
   nsenter --target "$pid" --net "$@"
 }
-for _ in $(seq 100); do grep -q '"role":"front"' "$work/log" && break; sleep 0.1; done
+ready
+ip link show tap99 >/dev/null
+if [ -e "/proc/$previous/cmdline" ] && grep -q -- --config-file "/proc/$previous/cmdline"; then exit 1; fi
 for _ in 1 2; do
   in_place 1 curl -sSf -X POST http://10.9.1.1:8080/v1/sandboxes
   echo
@@ -123,6 +141,8 @@ kill -TERM $launcher
 wait $launcher || { echo "the launcher failed"; failed=1; }
 [ $failed = 0 ]
 
-echo "== $rounds rounds"
-node "$bundles/rounds.mjs" "$work/config.json" "$rounds" \
-  "$(sha384sum <"$work/image" | cut -d' ' -f1)"
+grep -q '"event":"drained"' "$work/log"
+grep -q '"event":"closed"' "$work/log"
+ip link delete tap99
+echo "== $rounds rounds (network only, no Nitro proof)"
+node "$bundles/rounds.mjs" "$work/config.json" "$rounds"

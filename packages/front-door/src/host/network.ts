@@ -4,7 +4,7 @@
  * against the host, which sets them.
  */
 
-import type { HostSystem } from "./system.js";
+import { CommandFailed, type HostSystem } from "./system.js";
 
 /** Place 1 is the front door; people get 2 and up. */
 export const FRONT_PLACE = 1;
@@ -19,6 +19,7 @@ export const HANDOFF_PORT = 7000;
 /** Amazon's resolver. The same address in every VPC, so it can be in the image. */
 const VPC_DNS = "169.254.169.253";
 const METADATA = "169.254.169.254";
+const OWNER = "front-door-launcher";
 const TABLE = "inet front_door";
 
 export const tapName = (place: number) => `tap${place}`;
@@ -88,7 +89,7 @@ table ${TABLE} {
 }
 
 export interface Network {
-  open(): Promise<void>;
+  open(signal?: AbortSignal): Promise<void>;
   /** Before a sandbox starts on this place. */
   admit(place: number): Promise<void>;
   /** Resets its open connections from now on. Before its process is killed. */
@@ -103,14 +104,19 @@ export function createNetwork(system: HostSystem, places: number): Network {
   // As an argument: nft cannot read the kind of pipe that Node gives a child.
   const nft = (rules: string) => system.run("nft", [rules]);
 
-  async function close() {
-    await nft(`add table ${TABLE}\ndelete table ${TABLE}`);
+  let installed = false;
+
+  async function removeDevices(recovery: boolean) {
     const links = JSON.parse(
       await system.run("ip", ["-json", "link", "show"]),
     ) as { ifname: string }[];
     for (const { ifname } of links) {
-      if (/^tap\d+$/.test(ifname))
-        await system.run("ip", ["link", "delete", ifname]);
+      const match = /^tap([1-9]\d{0,2})$/.exec(ifname);
+      if (!match) continue;
+      const owner = await system.read(`/sys/class/net/${ifname}/ifalias`);
+      if (owner.trim() !== OWNER) continue;
+      if (recovery) await clear(Number(match[1]));
+      await system.run("ip", ["link", "delete", ifname]);
     }
   }
 
@@ -121,19 +127,45 @@ export function createNetwork(system: HostSystem, places: number): Network {
     await nft(`add ${element}\ndelete ${element}`);
   }
 
+  async function clear(place: number) {
+    // Again, for a launch that let the address in meanwhile.
+    await expel(place);
+    const address = guestAddress(place);
+    // Otherwise an open connection stays in the table for five days. The
+    // command fails when there is nothing to delete.
+    for (const side of ["--orig-src", "--orig-dst", "--reply-src"]) {
+      try {
+        await system.run("conntrack", ["--delete", side, address]);
+      } catch (error) {
+        if (!(
+          error instanceof CommandFailed &&
+          error.status === 1 &&
+          /^conntrack v[^\n]*?: 0 flow entries have been deleted\.?$/.test(
+            error.stderr.trim(),
+          )
+        ))
+          throw error;
+      }
+    }
+  }
+
   return {
-    async open() {
-      await close();
+    async open(signal) {
       const [route] = JSON.parse(
         await system.run("ip", ["-json", "route", "show", "default"]),
       ) as { dev: string }[];
       if (!route) throw new Error("the host has no default route");
-      await system.write("/proc/sys/net/ipv4/ip_forward", "1");
+
       // The rules come first, so no device is ever open without them.
       await nft(firewallRules(route.dev, places));
+      await removeDevices(true);
+      installed = true;
+      await system.write("/proc/sys/net/ipv4/ip_forward", "1");
       for (let place = 1; place <= places; place++) {
+        signal?.throwIfAborted();
         const tap = tapName(place);
         await system.run("ip", ["tuntap", "add", "dev", tap, "mode", "tap"]);
+        await system.run("ip", ["link", "set", tap, "alias", OWNER]);
         await system.run("ip", [
           "address",
           "add",
@@ -155,19 +187,12 @@ export function createNetwork(system: HostSystem, places: number): Network {
 
     expel,
 
-    async clear(place) {
-      // Again, for a launch that let the address in meanwhile.
-      await expel(place);
-      const address = guestAddress(place);
-      // Otherwise an open connection stays in the table for five days. The
-      // command fails when there is nothing to delete.
-      for (const side of ["--orig-src", "--orig-dst", "--reply-src"]) {
-        await system
-          .run("conntrack", ["--delete", side, address])
-          .catch(() => undefined);
-      }
-    },
+    clear,
 
-    close,
+    async close() {
+      if (!installed) return;
+      await removeDevices(false);
+      await nft(`add table ${TABLE}\ndelete table ${TABLE}`);
+    },
   };
 }

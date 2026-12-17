@@ -25,9 +25,10 @@ export interface SeedBlob {
 export type KmsRelay = (attestationDocument: string) => Promise<string>;
 
 export class KmsRefused extends HostError {
-  /** `outcome` is AWS's error name, such as AccessDeniedException. */
-  constructor(readonly outcome: string) {
-    super("kms-refused");
+  constructor(
+    readonly outcome: "denied" | "no-recipient-answer" | "unavailable",
+  ) {
+    super(outcome === "unavailable" ? "kms-unavailable" : "kms-refused");
   }
 }
 
@@ -73,7 +74,19 @@ export function createKmsRelay(
         error instanceof CommandFailed
           ? /\((\w{1,64})\) when calling/.exec(error.stderr)?.[1]
           : undefined;
-      throw new KmsRefused(name ?? "unavailable");
+      const permanent = [
+        "AccessDenied",
+        "AccessDeniedException",
+        "KMSInvalidStateException",
+        "DisabledException",
+        "IncorrectKeyException",
+        "InvalidKeyUsageException",
+        "NotFoundException",
+        "InvalidCiphertextException",
+      ];
+      throw new KmsRefused(
+        name && permanent.includes(name) ? "denied" : "unavailable",
+      );
     } finally {
       await rm(path, { force: true });
     }

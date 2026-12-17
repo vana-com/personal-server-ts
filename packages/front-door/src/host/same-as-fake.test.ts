@@ -14,7 +14,7 @@ afterEach(async () => {
 });
 
 interface Host {
-  control: HostControl;
+  control: HostControl & { drain(deadlineMs: number): void | Promise<void> };
   /** The sandbox with this address dies by itself. */
   crash(slotId: string, address: string): Promise<void>;
 }
@@ -37,6 +37,39 @@ const hosts: Record<string, (capacity: number) => Promise<Host>> = {
 };
 
 describe.each(Object.keys(hosts))("%s", (name) => {
+  it("keeps the front address reserved and reuses only the stopped place", async () => {
+    const { control } = await hosts[name]!(3);
+    const [a, b, c] = [
+      await control.start(),
+      await control.start(),
+      await control.start(),
+    ];
+    await control.stop(b.slotId);
+    const d = await control.start();
+    expect([a.address, d.address, c.address]).toEqual([
+      "10.9.2.2",
+      "10.9.3.2",
+      "10.9.4.2",
+    ]);
+    expect(d.slotId).not.toBe(b.slotId);
+  });
+
+  it("refuses starts after drain and tells late subscribers", async () => {
+    const { control } = await hosts[name]!(1);
+    await control.drain(0);
+    await expect(control.start()).rejects.toThrow();
+    const stop = new AbortController();
+    const source = control.events(stop.signal)[Symbol.asyncIterator]();
+    try {
+      expect((await source.next()).value).toEqual({
+        type: "drain",
+        deadlineMs: 0,
+      });
+    } finally {
+      stop.abort();
+    }
+  });
+
   it("starts until full, and has room again after a stop", async () => {
     const { control } = await hosts[name]!(2);
     const slots = [await control.start(), await control.start()];

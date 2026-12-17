@@ -1,11 +1,15 @@
 /** What the launcher asks of Linux. Tests replace it. */
 
-import { spawn } from "node:child_process";
+import { execFile } from "node:child_process";
 import { readFile, writeFile } from "node:fs/promises";
 
 export interface HostSystem {
   /** Resolves with standard output. Rejects when the command fails. */
-  run(command: string, args: string[]): Promise<string>;
+  run(
+    command: string,
+    args: string[],
+    options?: { timeout?: number; signal?: AbortSignal },
+  ): Promise<string>;
   read(path: string): Promise<string>;
   write(path: string, text: string): Promise<void>;
 }
@@ -14,28 +18,40 @@ export class CommandFailed extends Error {
   constructor(
     command: string,
     readonly stderr: string,
+    readonly status: number | null = null,
   ) {
-    super(`${command} failed: ${stderr.trim().slice(0, 500)}`);
+    super(`${command} failed`);
     this.name = "CommandFailed";
   }
 }
 
 export const linux: HostSystem = {
-  run: (command, args) =>
+  run: (command, args, options) =>
     new Promise((resolve, reject) => {
-      const child = spawn(command, args, {
-        stdio: ["ignore", "pipe", "pipe"],
-      });
-      let stdout = "";
-      let stderr = "";
-      child.stdout.setEncoding("utf8").on("data", (d: string) => (stdout += d));
-      child.stderr.setEncoding("utf8").on("data", (d: string) => (stderr += d));
-      child.on("error", reject);
-      child.on("close", (code) =>
-        code === 0
-          ? resolve(stdout)
-          : reject(new CommandFailed(command, stderr)),
+      const child = execFile(
+        command,
+        args,
+        {
+          timeout: options?.timeout ?? 8000,
+          killSignal: "SIGKILL",
+          maxBuffer: 256 * 1024,
+          signal: options?.signal,
+          encoding: "utf8",
+          env: { ...process.env, LC_ALL: "C" },
+        },
+        (error, stdout, stderr) => {
+          if (error)
+            reject(
+              new CommandFailed(
+                command,
+                stderr,
+                typeof error.code === "number" ? error.code : null,
+              ),
+            );
+          else resolve(stdout);
+        },
       );
+      child.stdin?.end();
     }),
   read: (path) => readFile(path, "utf8"),
   write: (path, text) => writeFile(path, text),

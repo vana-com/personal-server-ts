@@ -17,6 +17,9 @@ it("reads the example file", () => {
 });
 
 it.each([
+  [{ runDir: "/" }, /runDir/],
+  [{ runDir: "run/front-door" }, /runDir/],
+  [{ runDir: "/run/other" }, /runDir/],
   [{ capacity: 254 }, /capacity/],
   [{ person: { memoryMib: "512", vcpus: 1 } }, /person\.memoryMib/],
   [{ seed: { ciphertext: "" } }, /seed/],

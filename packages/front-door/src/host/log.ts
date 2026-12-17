@@ -16,16 +16,26 @@ export type LogEvent =
       place: number;
       reason: LaunchFailure;
       poolFreeMib: number;
-      /** Firecracker's own words. Only from before the guest was running. */
-      detail?: string;
     }
-  | { event: "dead"; role: Role; slotId: string; place: number; ms: number }
-  | { event: "kms"; outcome: string; ms: number }
+  | {
+      event: "dead" | "cleanup-failed";
+      role: Role;
+      slotId: string;
+      place: number;
+      ms?: number;
+    }
+  | {
+      event: "kms";
+      outcome:
+        "ok" | "failed" | "denied" | "unavailable" | "no-recipient-answer";
+      ms: number;
+    }
   | { event: "metrics"; values: Partial<Record<MetricName, number>> }
   | { event: "control-error"; status: number }
   | { event: "drain"; deadlineMs: number; people: number }
+  | { event: "drained" }
   | { event: "closed" }
-  | { event: "fatal"; detail: string };
+  | { event: "fatal"; detail: "startup" | "runtime" };
 
 export type Role = "front" | "user";
 /** `exited`: Firecracker ended. `refused`: the guest did not answer `ok`. */

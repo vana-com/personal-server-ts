@@ -34,26 +34,20 @@ async function main(configPath: string | undefined) {
       await control.listen(CONTROL_PORT, gatewayAddress(FRONT_PLACE));
     });
   } catch (error) {
+    if (stopping) return;
     await launcher.close().catch(() => undefined);
     throw error;
   }
 }
 
 /** systemd then kills what is left and starts the launcher again. */
-function exit(detail: string) {
+function exit(detail: "startup" | "runtime") {
   log({ event: "fatal", detail });
   process.exit(1);
 }
-function fatal(error: unknown) {
-  // Where, not what: a message could quote something it was given.
-  const [name, ...frames] = (
-    error instanceof Error && error.stack ? error.stack : "unknown"
-  ).split("\n    at ");
-  exit([name!.split(":")[0], ...frames.slice(0, 3)].join(" at "));
+function fatal() {
+  exit("runtime");
 }
 process.on("uncaughtException", fatal);
 process.on("unhandledRejection", fatal);
-// Before the front door runs there is nobody to name, and the text helps.
-main(process.argv[2]).catch((error: unknown) =>
-  exit(error instanceof Error ? error.message : "unknown"),
-);
+main(process.argv[2]).catch(() => exit("startup"));

@@ -102,7 +102,8 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
   const sandboxes = new Map<string, Sandbox>();
   const sessions = new Map<string, Sandbox>();
   const events = new EventEmitter().setMaxListeners(0);
-  let launches = 0;
+  let drainEnds: number | undefined;
+  const free = Array.from({ length: capacity }, (_, i) => `10.9.${i + 2}.2`);
   const emit = (event: HostEvent) => events.emit("event", event);
 
   async function remove(slotId: string) {
@@ -111,6 +112,7 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
     sandboxes.delete(slotId);
     sandbox.slot.state = "dead";
     await sandbox.end("peer-closed");
+    free.push(sandbox.slot.address);
     emit({ type: "dead", slotId });
   }
   function running(slotId: string): Sandbox {
@@ -152,10 +154,12 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
     startDelayMs: 0,
     reported: [],
     async start() {
-      if (sandboxes.size >= capacity) throw new Error("no free place");
+      if (drainEnds !== undefined) throw new Error("draining");
+      const address = free.shift();
+      if (address === undefined) throw new Error("no free place");
       const slot: Slot = {
         slotId: randomUUID(),
-        address: `10.9.${(launches++ % capacity) + 1}.2`,
+        address,
         state: "starting",
       };
       const sandbox: Sandbox = {
@@ -184,9 +188,15 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
     },
     events(signal) {
       // Subscribed here, not at the first read, so no event is missed.
+      const late = drainEnds;
       const source = on(events, "event", { signal });
       return (async function* () {
         try {
+          if (late !== undefined)
+            yield {
+              type: "drain" as const,
+              deadlineMs: Math.max(0, late - Date.now()),
+            };
           for await (const [event] of source) yield event as HostEvent;
         } catch (error) {
           if (!signal.aborted) throw error;
@@ -203,7 +213,11 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
     freeze(slotId) {
       for (const link of running(slotId).links) link.freeze();
     },
-    drain: (deadlineMs) => void emit({ type: "drain", deadlineMs }),
+    drain(deadlineMs) {
+      if (drainEnds !== undefined) return;
+      drainEnds = Date.now() + deadlineMs;
+      emit({ type: "drain", deadlineMs });
+    },
     async assign({ slot, secret }) {
       const sandbox = running(slot.slotId);
       if (sandbox.assigned) throw new KeeperRefused("already-assigned");

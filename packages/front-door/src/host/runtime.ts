@@ -1,0 +1,85 @@
+import type { HostSystem } from "./system.js";
+import { once } from "node:events";
+import { createServer } from "node:net";
+import { lstat, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { isAbsolute, join } from "node:path";
+
+const marker = ".front-door-launcher";
+
+async function check(dir: string) {
+  const stat = await lstat(dir);
+  if (
+    !isAbsolute(dir) ||
+    !stat.isDirectory() ||
+    stat.uid !== process.getuid!() ||
+    (stat.mode & 0o777) !== 0o700
+  )
+    throw new Error("unsafe runtime directory");
+  const id = join(dir, marker);
+  if (!(await lstat(id)).isFile()) throw new Error("missing ownership marker");
+  const owner = await readFile(id, "utf8");
+  if (!isAbsolute(owner)) throw new Error("invalid ownership marker");
+  return owner;
+}
+
+export async function removeRuntime(dir: string) {
+  await check(dir);
+  await rm(dir, { recursive: true });
+}
+
+export async function prepareRuntime(
+  dir: string,
+  firecracker: string,
+  system: HostSystem,
+) {
+  try {
+    await mkdir(dir, { mode: 0o700 });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    const previous = await check(dir);
+    await system.run("python3", ["-c", reap, dir, previous]);
+    await removeRuntime(dir);
+    await mkdir(dir, { mode: 0o700 });
+  }
+  await writeFile(join(dir, marker), firecracker, { flag: "wx", mode: 0o600 });
+}
+
+// Linux abstract sockets disappear on process death, even after SIGKILL.
+export async function lockRuntime(dir: string) {
+  const server = createServer((socket) => socket.destroy());
+  server.listen(process.platform === "linux" ? "\0" + dir : dir + ".lock");
+  await once(server, "listening");
+  return () => new Promise<void>((resolve) => server.close(() => resolve()));
+}
+
+// Pin the process before inspecting argv so a recycled PID cannot be signalled.
+// Match the executable recorded by the previous launcher and its exact config
+// path. Linux uses the interpreter as argv[0] for the integration-test script.
+const reap = String.raw`
+import os, re, select, signal, sys
+directory, binary = sys.argv[1:]
+for pid in os.listdir("/proc"):
+    if not pid.isdecimal():
+        continue
+    fd = None
+    try:
+        fd = os.pidfd_open(int(pid))
+        if os.stat("/proc/" + pid).st_uid != os.getuid():
+            continue
+        with open("/proc/" + pid + "/cmdline", "rb") as stream:
+            args = os.fsdecode(stream.read(8192)).split("\0")
+        if len(args) == 6 and binary.endswith(".py") and args[0].endswith("python3"):
+            args = args[1:]
+        if len(args) != 5 or args[:3] != [binary, "--no-api", "--config-file"] or args[4]:
+            continue
+        if not re.fullmatch(re.escape(directory) + r"/[1-9][0-9]{0,2}/config\.json", args[3]):
+            continue
+        signal.pidfd_send_signal(fd, signal.SIGKILL)
+        if not select.select([fd], [], [], 3)[0]:
+            sys.exit(1)
+    except (FileNotFoundError, ProcessLookupError):
+        pass
+    finally:
+        if fd is not None:
+            os.close(fd)
+`;

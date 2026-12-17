@@ -61,20 +61,38 @@ it("writes the firewall of the plan", () => {
 });
 
 it("opens the firewall before any device, and removes both", async () => {
-  const { system, commands, taps } = createRecordingSystem();
+  const { system, commands, taps, owned } = createRecordingSystem();
+  owned.add("tap9");
   taps.add("tap9"); // left by a launcher that was killed
   const network = createNetwork(system, 2);
   await network.open();
   expect(commands).toContain("ip link delete tap9");
   const rules = commands.findIndex((c) => c.includes("chain forward"));
-  expect(commands.slice(rules + 1)).toEqual([
+  expect(rules).toBeLessThan(commands.indexOf("ip link delete tap9"));
+  expect(
+    commands.slice(commands.indexOf("ip tuntap add dev tap1 mode tap")),
+  ).toEqual([
     "ip tuntap add dev tap1 mode tap",
+    "ip link set tap1 alias front-door-launcher",
     "ip address add 10.9.1.1/30 dev tap1",
     "ip link set tap1 up",
     "ip tuntap add dev tap2 mode tap",
+    "ip link set tap2 alias front-door-launcher",
     "ip address add 10.9.2.1/30 dev tap2",
     "ip link set tap2 up",
   ]);
   await network.close();
   expect(taps).toEqual(new Set());
+});
+
+it("never drops the firewall during recovery or deletes foreign taps", async () => {
+  const { system, taps, commands } = createRecordingSystem();
+  taps.add("tap99");
+  const network = createNetwork(system, 2);
+  await network.open();
+  expect(commands.some((c) => c.endsWith("delete table inet front_door"))).toBe(
+    false,
+  );
+  await network.close();
+  expect(taps).toEqual(new Set(["tap99"]));
 });

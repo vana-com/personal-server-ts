@@ -11,7 +11,6 @@ import { gatewayAddress, guestAddress, tapName } from "./network.js";
 /** The guest dials this vsock port; Firecracker turns it into `<path>_5000`. */
 const BOOT_PORT = 5000;
 const MAX_LINE = 1024;
-const MAX_DETAIL = 400;
 
 export interface SandboxSize {
   memoryMib: number;
@@ -38,10 +37,7 @@ export interface Sandbox {
 }
 
 export class LaunchError extends Error {
-  constructor(
-    readonly reason: LaunchFailure,
-    readonly detail?: string,
-  ) {
+  constructor(readonly reason: LaunchFailure) {
     super(`launch failed: ${reason}`);
     this.name = "LaunchError";
   }
@@ -92,21 +88,10 @@ export async function launchSandbox(o: SandboxOptions): Promise<Sandbox> {
   const child = spawn(
     o.firecracker,
     ["--no-api", "--config-file", configPath],
-    { stdio: ["ignore", "pipe", "pipe"] },
+    { stdio: "ignore" },
   );
-  let guestRuns = false;
-  let detail = "";
-  for (const stream of [child.stdout, child.stderr]) {
-    // Always read, or the guest blocks. Kept only until the guest runs: after
-    // that the text could be the guest's.
-    stream.setEncoding("utf8").on("data", (text: string) => {
-      if (!guestRuns) detail = (detail + text).slice(-MAX_DETAIL);
-    });
-  }
-
   const exited = new Promise<void>((resolve) => {
-    child.on("error", (error) => {
-      detail = error.message;
+    child.on("error", () => {
       if (child.pid === undefined) resolve();
     });
     child.on("close", () => resolve());
@@ -122,7 +107,7 @@ export async function launchSandbox(o: SandboxOptions): Promise<Sandbox> {
 
   try {
     await Promise.race([
-      bootGuest(boot, o, () => (guestRuns = true)),
+      bootGuest(boot, o),
       exited.then(() => {
         throw new LaunchError("exited");
       }),
@@ -131,18 +116,14 @@ export async function launchSandbox(o: SandboxOptions): Promise<Sandbox> {
   } catch (error) {
     await kill();
     const reason = error instanceof LaunchError ? error.reason : "refused";
-    throw new LaunchError(reason, detail.trim() || undefined);
+    throw new LaunchError(reason);
   }
   return { exited, kill };
 }
 
-async function bootGuest(
-  server: Server,
-  o: SandboxOptions,
-  onGuest: () => void,
-): Promise<void> {
+async function bootGuest(server: Server, o: SandboxOptions): Promise<void> {
   const [socket] = (await once(server, "connection")) as [Socket];
-  onGuest();
+
   const lines = readLines(socket);
   await expectLine(lines, "init");
   // The role is measured and locked by the guest. Nothing else is told to it:

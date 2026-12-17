@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HostEvent } from "../contracts/index.js";
 import type { LauncherConfig, LauncherDeps } from "./launcher.js";
 import {
+  createRecordingSystem,
   createTestHost,
   isRunning,
   type TestHost,
@@ -97,6 +98,9 @@ describe("launch", () => {
       });
       expect(host.logs).toContainEqual(
         expect.objectContaining({ event: "launch-failed", reason: why }),
+      );
+      expect(JSON.stringify(host.logs)).not.toContain(
+        "Cannot allocate sandbox memory",
       );
       expect(isRunning(host.pid("tap2"))).toBe(false);
       expect(host.live).toEqual(new Set());
@@ -270,4 +274,87 @@ describe("leaving", () => {
       "nft add table inet front_door\ndelete table inet front_door",
     );
   });
+});
+
+it.each(["nft", "conntrack"])(
+  "quarantines a place until %s cleanup succeeds",
+  async (failure) => {
+    const { system, live } = createRecordingSystem();
+    const launcher = await open({ capacity: 1 }, { system });
+    const slot = await launcher.start();
+    const run = system.run;
+    system.run = async (cmd, args) => {
+      if (cmd === failure) throw new Error("failed");
+      return run(cmd, args);
+    };
+    try {
+      await expect(launcher.stop(slot.slotId)).rejects.toThrow();
+      expect(isRunning(host.pid("tap2"))).toBe(false);
+      await expect(launcher.start()).rejects.toMatchObject({ code: "full" });
+    } finally {
+      system.run = run;
+    }
+    await launcher.stop(slot.slotId);
+    expect(live.size).toBe(0);
+    expect((await launcher.start()).address).toBe(slot.address);
+  },
+);
+
+it("waits for open to settle before cleaning up once on stop", async () => {
+  const { system, taps } = createRecordingSystem();
+  let resume!: () => void;
+  const blocked = new Promise<void>((resolve) => {
+    resume = resolve;
+  });
+  const run = system.run;
+  system.run = async (cmd, args) => {
+    const result = await run(cmd, args);
+    if (args.includes("tuntap") && args.includes("tap1")) await blocked;
+    return result;
+  };
+  host = await createTestHost({}, { system });
+  const listen = vi.fn(async () => undefined);
+  const opened = host.launcher.open(listen).catch(() => undefined);
+  await vi.waitFor(() => expect(taps.has("tap1")).toBe(true));
+  const drained = host.launcher.drain(0);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const early = host.logs.some((e) => e.event === "closed");
+  resume();
+  await Promise.all([opened, drained, host.launcher.close()]);
+  expect(early).toBe(false);
+  expect(listen).not.toHaveBeenCalled();
+  expect(taps.size).toBe(0);
+  expect(host.logs.filter((e) => e.event === "closed")).toHaveLength(1);
+});
+
+it("preserves a directory that the launcher does not own", async () => {
+  const { mkdir, writeFile } = await import("node:fs/promises");
+  host = await createTestHost();
+  await mkdir(host.runDir, { mode: 0o700 });
+  const file = host.runDir + "/other";
+  await writeFile(file, "other");
+  await expect(host.launcher.open(async () => undefined)).rejects.toThrow();
+  await host.launcher.close();
+  expect(existsSync(file)).toBe(true);
+});
+
+it("refuses a competing launcher without touching the first", async () => {
+  await open();
+  const other = await createTestHost({ runDir: host.runDir });
+  try {
+    await expect(other.launcher.open(async () => undefined)).rejects.toThrow();
+    expect(other.commands).toEqual([]);
+  } finally {
+    await other.cleanup();
+  }
+  expect(existsSync(host.runDir + "/1/config.json")).toBe(true);
+});
+
+it("reaps stale guests before replacing their config", async () => {
+  const { mkdir, writeFile } = await import("node:fs/promises");
+  host = await createTestHost();
+  await mkdir(host.runDir, { mode: 0o700 });
+  await writeFile(host.runDir + "/.front-door-launcher", "/old/firecracker");
+  await host.launcher.open(async () => undefined);
+  expect(host.commands[0]).toContain("/old/firecracker");
 });

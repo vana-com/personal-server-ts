@@ -18,7 +18,7 @@ export function parseConfig(text: string): LauncherConfig {
   return {
     image: string(root.image, "image"),
     firecracker: string(root.firecracker, "firecracker"),
-    runDir: string(root.runDir, "runDir"),
+    runDir: runtimePath(root.runDir),
     // The place is one byte of the address, and place 1 is the front door.
     capacity: integer(root.capacity, "capacity", 1, 253),
     front: size("front"),
@@ -68,4 +68,9 @@ function integer(value: unknown, name: string, min: number, max: number) {
   if (!Number.isInteger(value) || Number(value) < min || Number(value) > max)
     throw new Error(`${name} must be a whole number from ${min} to ${max}`);
   return Number(value);
+}
+
+function runtimePath(value: unknown) {
+  if (value !== "/run/front-door") throw new Error("invalid runDir");
+  return value;
 }

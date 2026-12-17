@@ -15,6 +15,7 @@ import type { Slot } from "../contracts/host.js";
 import { readConfig } from "./config.js";
 import { createControlServer } from "./control.js";
 import { createLauncher } from "./launcher.js";
+import { findPcr0 } from "./proof.js";
 import type { LogEvent } from "./log.js";
 import {
   CONTROL_PORT,
@@ -22,7 +23,7 @@ import {
   gatewayAddress,
   HANDOFF_PORT,
 } from "./network.js";
-import { createSandboxMemory, linux } from "./system.js";
+import { CommandFailed, createSandboxMemory, linux } from "./system.js";
 
 /** Frame types of keeper/PROTOCOL.md: the offer, and the answer with a proof. */
 const A2 = 11;
@@ -33,14 +34,52 @@ const RESET_MS = 5_000;
 /** The pool is counted in pages of 2 MiB. */
 const POOL_SLACK_MIB = 4;
 
-async function lines(command: string, args: string[]): Promise<string[]> {
-  // pgrep and conntrack fail when there is nothing to show.
-  const text = await linux.run(command, args).catch(() => "");
+export async function lines(
+  command: string,
+  args: string[],
+): Promise<string[]> {
+  const text = await linux.run(command, args).catch((error: unknown) => {
+    if (
+      command === "pgrep" &&
+      error instanceof CommandFailed &&
+      error.status === 1 &&
+      !error.stderr.trim()
+    )
+      return "";
+    throw error;
+  });
   return text.split("\n").filter((line) => line.trim() !== "");
 }
 
-async function main([configPath, rounds = "50", pcr0]: string[]) {
+export function completed(
+  requested: number,
+  ran: number,
+  logs: readonly { event: string; role?: string }[],
+) {
+  const events = logs
+    .filter((e) => e.event !== "ready" || e.role === "front")
+    .map((e) => e.event);
+  const ready = events.indexOf("ready"),
+    drain = events.indexOf("drain"),
+    end = events.indexOf("drained");
+  return (
+    requested > 0 &&
+    Number.isSafeInteger(requested) &&
+    requested === ran &&
+    ready >= 0 &&
+    ready < drain &&
+    drain < end &&
+    end < events.indexOf("closed")
+  );
+}
+
+export async function main([configPath, rounds = "50", pcr0]: string[]) {
   if (!configPath) throw new Error("usage: rounds.mjs CONFIG [ROUNDS] [PCR0]");
+  if (
+    !/^[1-9][0-9]{0,4}$/.test(rounds) ||
+    (pcr0 !== undefined && !/^[0-9a-f]{96}$/.test(pcr0))
+  )
+    throw new Error("invalid arguments");
   const config = await readConfig(configPath);
   const memory = createSandboxMemory(linux);
   const problems: string[] = [];
@@ -116,9 +155,7 @@ async function main([configPath, rounds = "50", pcr0]: string[]) {
         `${at}the front door did not reach both`,
         () => reported("requests") === 2 * round,
       );
-      measured ??= await readPcr0(slots[0]!).catch(
-        (error: unknown) => `no proof: ${String(error)}`,
-      );
+      if (pcr0) measured ??= await readPcr0(slots[0]!);
 
       await Promise.all([
         launcher.stop(slots[0]!.slotId),
@@ -183,6 +220,8 @@ async function main([configPath, rounds = "50", pcr0]: string[]) {
     "left behind: sandbox memory",
   );
 
+  const lifecycle = completed(Number(rounds), poolAfterRound.length, logs);
+  check(lifecycle, "incomplete rounds or missing front readiness and drain");
   const starts = logs
     .flatMap((e) => (e.event === "ready" && e.role === "user" ? [e.ms] : []))
     .sort((a, b) => a - b);
@@ -190,6 +229,7 @@ async function main([configPath, rounds = "50", pcr0]: string[]) {
     ok: problems.length === 0,
     problems,
     rounds: poolAfterRound.length,
+    lifecycle,
     startMs: {
       median: starts[Math.floor(starts.length / 2)],
       p95: starts[Math.ceil(starts.length * 0.95) - 1],
@@ -210,28 +250,22 @@ async function main([configPath, rounds = "50", pcr0]: string[]) {
 /** Ends the process from outside, as a crash does. */
 async function crash(slot: Slot, runDir: string) {
   const place = slot.address.split(".")[2];
-  const [pid] = await lines("pgrep", [
+  const pids = await lines("pgrep", [
     "-f",
     "--",
     `--config-file ${runDir}/${place}/`,
   ]);
-  process.kill(Number(pid), "SIGKILL");
+  if (pids.length !== 1 || !/^\d+$/.test(pids[0]!))
+    throw new Error("ambiguous sandbox process");
+  process.kill(Number(pids[0]), "SIGKILL");
 }
 
-/**
- * Begins a handoff and reads PCR0 from the attestation document of the answer.
- * The document's signature is not checked: this compares two of our own
- * builds on our own machine. A front door checks it in full.
- */
+/** Ask the experimental keeper to attest a fresh challenge. */
 async function readPcr0(slot: Slot): Promise<string> {
   const socket = connect({ host: slot.address, port: HANDOFF_PORT });
   socket.setTimeout(10_000, () => socket.destroy(new Error("timeout")));
   await once(socket, "connect");
-  const hello = JSON.stringify({
-    v: 1,
-    assignment: randomBytes(32).toString("hex"),
-    nonceF: randomBytes(32).toString("hex"),
-  });
+  const hello = randomBytes(32);
   const head = Buffer.alloc(5);
   head.writeUInt32BE(hello.length + 1);
   head.writeUInt8(A2, 4);
@@ -240,19 +274,11 @@ async function readPcr0(slot: Slot): Promise<string> {
   let frame = Buffer.alloc(0);
   for await (const chunk of socket) {
     frame = Buffer.concat([frame, chunk as Buffer]);
+    if (frame.length > 16388) throw new Error("oversized proof");
     if (frame.length >= 4 && frame.length >= 4 + frame.readUInt32BE(0)) break;
   }
   if (frame[4] !== D2) throw new Error(`answer type ${frame[4]}`);
-  return findPcr0(frame);
+  if (frame.length !== 4 + frame.readUInt32BE(0))
+    throw new Error("truncated proof");
+  return findPcr0(frame.subarray(37), hello);
 }
-
-/** CBOR: "pcrs", a map head, key 0, then 48 bytes. */
-export function findPcr0(document: Buffer): string {
-  const at = document.indexOf("pcrs") + 4;
-  const value = document.subarray(at).indexOf(Buffer.from([0x00, 0x58, 0x30]));
-  // The map head takes one or two bytes.
-  if (at < 4 || value < 1 || value > 2) throw new Error("no PCR0 in document");
-  return document.subarray(at + value + 3, at + value + 51).toString("hex");
-}
-
-await main(process.argv.slice(2));

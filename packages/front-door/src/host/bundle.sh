@@ -4,6 +4,6 @@
 set -euo pipefail
 out=$(mkdir -p "$1" && cd "$1" && pwd)
 cd "$(dirname "$0")"
-npx esbuild launcher="$PWD/main.ts" rounds="$PWD/rounds.ts" --bundle --platform=node \
+npx esbuild launcher="$PWD/main.ts" rounds="$PWD/rounds-cli.ts" --bundle --platform=node \
   --format=esm --target=node22 --out-extension:.js=.mjs --outdir="$out" \
   --log-level=warning

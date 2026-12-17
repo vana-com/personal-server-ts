@@ -7,13 +7,13 @@ image. Everything in it ends with the process, as with a real sandbox. Needs
 Linux, root and Python 3.12.
 """
 
-import ctypes, fcntl, hashlib, json, os, select, signal, socket, struct, subprocess, sys, threading
+import ctypes, fcntl, json, os, select, signal, socket, struct, subprocess, sys, threading
 
 APP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../../image/stand-ins/app/main.mjs")
 
 config = json.load(open(sys.argv[sys.argv.index("--config-file") + 1]))
 interface = config["network-interfaces"][0]
-image = open(config["boot-source"]["kernel_image_path"], "rb").read()
+
 
 
 def open_tap(name):
@@ -33,15 +33,10 @@ def die_with_parent():
 
 
 def answer(connection):
-    """The first frame of a handoff gets a document with this image's hash."""
-    pcr0 = hashlib.sha384(image).digest()
-    document = b"\x64pcrs\xb0\x00\x58\x30" + pcr0
-    try:
-        while head := connection.recv(5, socket.MSG_WAITALL):
-            connection.recv(struct.unpack(">I", head[:4])[0] - 1, socket.MSG_WAITALL)
-            connection.sendall(struct.pack(">IB", 33 + len(document), 12) + bytes(32) + document)
-    except OSError:
-        pass
+    # Networking only. There is no attestation device in CI.
+    with connection:
+        while connection.recv(4096):
+            pass
 
 
 def serve():
