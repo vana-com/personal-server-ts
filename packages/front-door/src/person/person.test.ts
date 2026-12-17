@@ -88,6 +88,7 @@ async function sandbox() {
     refusePosition: false,
     holdPosition: false,
     grantLookups: 0,
+    afterGrantLookup: () => {},
     down: false,
     remainingGrantLookups: Infinity,
     refuse: false,
@@ -110,9 +111,11 @@ async function sandbox() {
           state.grantLookups++;
           if (state.remainingGrantLookups-- <= 0)
             return new Response(null, { status: 503 });
-          return Response.json({
+          const response = Response.json({
             data: grants.find((g) => url.pathname.endsWith(g.id)),
           });
+          state.afterGrantLookup();
+          return response;
         }
         if (origin === STORAGE) {
           tokens.push(req.headers.authorization ?? "");
@@ -714,30 +717,35 @@ it("resets outstanding callbacks and ignores a signature after cancellation", as
   expect(s.late).toEqual([]);
 });
 
-it("withholds the answer when a grant ends during a position save", async () => {
-  const s = await sandbox();
-  await s.account.collect("chatgpt", {
-    conversations: [{ id: "1", title: DATA }],
-  });
-  s.state.holdPosition = true;
-  const { call } = await s.assign();
-  const request = call();
-  await vi.waitFor(
-    () => {
-      expect(s.held.length).toBeGreaterThan(0);
-      expect(s.state.grantLookups).toBeGreaterThanOrEqual(4);
-    },
-    { timeout: 4000 },
-  );
-  s.grants[0] = { ...s.grants[0]!, revokedAt: "2026-01-01T00:00:00.000Z" };
-  for (const stream of s.held) {
-    stream.respond({ ":status": 204 });
-    stream.end();
-  }
-  const reply = await request.answer;
-  expect(reply.body).not.toContain(DATA);
-  expect(reply.activity?.outcome).toBe("refused");
-});
+it.each([4, 5])(
+  "withholds the answer when a grant ends during a position save (lookup %i)",
+  async (lookup) => {
+    const s = await sandbox();
+    await s.account.collect("chatgpt", {
+      conversations: [{ id: "1", title: DATA }],
+    });
+    s.state.holdPosition = true;
+    const { call } = await s.assign();
+    // Revoke just before and just after the executor's last grant snapshot.
+    // The save can finish before the sandbox processes the Gateway reply.
+    const checked = new Promise<void>((resolve) => {
+      s.state.afterGrantLookup = () => {
+        if (s.state.grantLookups === lookup) resolve();
+      };
+    });
+    const request = call();
+    await checked;
+    expect(s.held.length).toBeGreaterThan(0);
+    s.grants[0] = { ...s.grants[0]!, revokedAt: "2026-01-01T00:00:00.000Z" };
+    for (const stream of s.held) {
+      stream.respond({ ":status": 204 });
+      stream.end();
+    }
+    const reply = await request.answer;
+    expect(reply.body).not.toContain(DATA);
+    expect(reply.activity?.outcome).toBe("refused");
+  },
+);
 
 it("retries an unsaved position only on a request granted that source", async () => {
   const s = await sandbox();

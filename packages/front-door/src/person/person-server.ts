@@ -217,10 +217,7 @@ export function createPersonServer(options: {
       .then(() => {
         if (unsaved.get(key) === position) unsaved.delete(key);
       });
-    const settled = saving
-      .catch(() => undefined)
-      .finally(() => request.saves.delete(settled));
-    request.saves.add(settled);
+    request.saves.push(saving.catch(() => undefined));
     return saving;
   }
 
@@ -375,9 +372,9 @@ export function createPersonServer(options: {
       opened.access,
     );
     const text = await response.text();
-    // The executor has already checked the grants before returning its answer.
-    // Waiting for outstanding saves opens another revocation window.
-    if (live.saves.size > 0) {
+    // A save can complete while the executor's last Gateway reply is in
+    // flight. Include settled saves so we always check after their completion.
+    if (live.saves.length > 0) {
       await Promise.race([
         Promise.all(live.saves),
         new Promise((resolve) => setTimeout(resolve, SAVE_WAIT_MS).unref()),
