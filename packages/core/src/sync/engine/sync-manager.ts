@@ -14,12 +14,12 @@ import {
   type UploadAttemptStore,
 } from "../upload-attempts.js";
 import { requeueLostDataPoints } from "../workers/lost-data-points.js";
+import { downloadAll, unlessAborted } from "../workers/download.js";
+import type { FileLimits } from "../workers/file-room.js";
 import {
-  downloadAll,
-  downloadScopes,
-  unlessAborted,
-} from "../workers/download.js";
-import { createFileRoom, type FileLimits } from "../workers/file-room.js";
+  createRequestedRetryMemory,
+  createRequestedScopeLoads,
+} from "../workers/requested-scopes.js";
 import {
   deleteScope,
   DeleteCleanupFailedError,
@@ -587,15 +587,9 @@ export function createSyncManager(
   // attempted once per session, not once per cycle; transient storage errors
   // back off exponentially instead of re-firing on every cycle.
   // With only requested scopes, people ask again: never give up on an outage.
-  const downloadRetryMemory = createDownloadRetryMemory(
-    requestedScopesOnly
-      ? {
-          maxTransientAttempts: Infinity,
-          backoffBaseMs: 5_000,
-          backoffMaxMs: 60_000,
-        }
-      : {},
-  );
+  const downloadRetryMemory = requestedScopesOnly
+    ? createRequestedRetryMemory()
+    : createDownloadRetryMemory({});
   // Re-submissions of deletes whose tombstone failed (bounded per boot).
   const tombstoneResubmits = createTombstoneResubmitTracker();
   // The pending blob deletions as the last drain left them (see SyncStatus).
@@ -652,41 +646,13 @@ export function createSyncManager(
     return run;
   }
 
-  // With only requested scopes there is nothing to upload or delete, so loads
-  // wait only for another load of the same scope, and each has a deadline.
-  const newestSeen = new Map<string, number>();
-  const scopeTurns = new Map<string, Promise<unknown>>();
-  const fileRoom =
-    options?.requestedFileLimits &&
-    createFileRoom(options.requestedFileLimits, downloadDeps.storage);
-  let stopLoads = new AbortController();
-  async function inScopeTurn<T>(
-    scope: string,
-    signal: AbortSignal,
-    work: () => Promise<T>,
-  ): Promise<T> {
-    const before = scopeTurns.get(scope);
-    const turn = (async () => {
-      await before;
-      signal.throwIfAborted();
-      return work();
-    })();
-    const ended = turn.then(
-      () => undefined,
-      () => undefined,
-    );
-    scopeTurns.set(scope, ended);
-    void ended.then(() => {
-      if (scopeTurns.get(scope) === ended) scopeTurns.delete(scope);
-    });
-    return unlessAborted(turn, signal);
-  }
-  const loadDeadline = (caller?: AbortSignal) =>
-    AbortSignal.any([
-      stopLoads.signal,
-      AbortSignal.timeout(options?.requestedScopesLimitMs ?? 20_000),
-      ...(caller ? [caller] : []),
-    ]);
+  // Only on-demand loads need per-scope turns and file limits.
+  const requestedLoads = createRequestedScopeLoads({
+    storage: downloadDeps.storage,
+    retryMemory: downloadRetryMemory,
+    limitMs: options?.requestedScopesLimitMs,
+    files: options?.requestedFileLimits,
+  });
 
   function rememberHydrated(scope: string): void {
     if (requestedScopesOnly) {
@@ -703,22 +669,13 @@ export function createSyncManager(
 
   function hydrateScopesNow(
     scopes: string[],
-    signal = requestedScopesOnly ? loadDeadline() : undefined,
+    signal = requestedScopesOnly ? requestedLoads.deadline() : undefined,
     { limit, heldUntil, signal: caller }: HydrateScopesOptions = {},
   ): Promise<ScopeLoad[]> {
-    const done =
-      heldUntil && caller ? AbortSignal.any([heldUntil, caller]) : heldUntil;
-    return downloadScopes(workerDownloadDeps, scopes, {
-      retryMemory: downloadRetryMemory,
+    return requestedLoads.load(workerDownloadDeps, scopes, signal, {
+      heldUntil,
+      signal: caller,
       limit,
-      ...(signal && {
-        current: {
-          newestSeen,
-          inTurn: inScopeTurn,
-          signal,
-          files: fileRoom?.forCall(signal, done),
-        },
-      }),
       onLoad(load) {
         if (load.state === "failed") {
           hydratedScopes.delete(load.scope);
@@ -1002,7 +959,7 @@ export function createSyncManager(
           continue;
         }
         const canRun = await ((requestedScopesOnly
-          ? options?.canSync?.(stopLoads.signal)
+          ? options?.canSync?.(requestedLoads.stopped)
           : options?.canSync?.()) ?? { ok: true });
         if (!canRun.ok) {
           blocked = { reason: canRun.reason, message: canRun.message };
@@ -1795,7 +1752,7 @@ export function createSyncManager(
     start() {
       if (isRunning) return; // Idempotent
       isRunning = true;
-      if (stopLoads.signal.aborted) stopLoads = new AbortController();
+      requestedLoads.reopen();
       paused = false;
       owedWhilePaused = false;
       nextLifecycle("started");
@@ -1836,7 +1793,7 @@ export function createSyncManager(
       isRunning = false;
       paused = false;
       owedWhilePaused = false;
-      stopLoads.abort(new Error("Sync stopped"));
+      requestedLoads.stop();
       // Cancel pulls: a probe that answers later finds a new lifecycle value.
       nextLifecycle("stopped");
       statusMayHaveChanged(); // running: false
@@ -1847,7 +1804,7 @@ export function createSyncManager(
       }
       // Aborted above. A turn may outlive its call: it is past its last check
       // and stores a file, which must end before the storage closes.
-      await Promise.all(scopeTurns.values());
+      await requestedLoads.settled();
       // Hand the upload markers to the next manager over this store, once no
       // attempt is still running (a running one keeps its entry excluded).
       // Without a stable store namespace a rebuilt manager gets a fresh,
@@ -1957,7 +1914,7 @@ export function createSyncManager(
       // Asked before the queue: an outage answers at once instead of once per
       // waiting caller, and the mode check is no older than this call.
       const deadline = requestedScopesOnly
-        ? loadDeadline(asked?.signal)
+        ? requestedLoads.deadline(asked?.signal)
         : undefined;
       const checked = Promise.resolve<SyncCanRunResult>(
         (deadline ? options?.canSync?.(deadline) : options?.canSync?.()) ?? {
@@ -1999,7 +1956,7 @@ export function createSyncManager(
           (mode === "switched" && options?.localSync)
         )
           return null;
-        if (mode === "switched") fileRoom?.forgetRefusals();
+        if (mode === "switched") requestedLoads.forgetRefusals();
         const reason =
           mode === "switched"
             ? "stream_sync_unavailable"

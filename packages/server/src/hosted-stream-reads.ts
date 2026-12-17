@@ -8,7 +8,7 @@ import { HOSTED_SOURCE_NAMES } from "@opendatalabs/personal-server-ts-core/hoste
 import { createHostedStreamReader } from "@opendatalabs/personal-server-ts-core/hosted-stream-reader";
 import type { BoundedStorageAdapter } from "@opendatalabs/personal-server-ts-core/storage/adapters";
 import {
-  createStorageStreamSyncBlobs,
+  createStorageStreamSyncReader,
   createStreamSyncKeyPorts,
   type BoundedStreamSyncBlobReader,
   type StreamSyncRegistryReader,
@@ -29,6 +29,8 @@ export interface HostedStreamReadsSettings {
   readonly maxTotalBytes?: number;
   /** How long one request waits for its sources in all. Default 20 s. */
   readonly waitMs?: number;
+  readonly maxConcurrentLoads?: number;
+  readonly maxConcurrentBodies?: number;
   /** Where the newest position of each source is kept. Default: nowhere. */
   readonly positions?: HostedPositionStore;
 }
@@ -97,6 +99,7 @@ export function withRequestTimeout(base: typeof fetch): typeof fetch {
 /** The stream reads of one owner, held in memory for the life of the process. */
 export function createServerHostedStreamReads(options: {
   readonly settings: HostedStreamReadsSettings;
+  readonly requestSignal?: () => AbortSignal;
   readonly owner: `0x${string}`;
   readonly network: string;
   readonly keyring: Keyring;
@@ -112,13 +115,14 @@ export function createServerHostedStreamReads(options: {
   const blobs =
     "blobs" in options.storage
       ? options.storage.blobs
-      : createStorageStreamSyncBlobs(options.storage, {
+      : createStorageStreamSyncReader(options.storage, {
           retryBudgetMs: OBJECT_DEADLINE_MS,
           initialWindow: FIRST_REQUESTS,
         });
   return createHostedStreamReads({
     ...HOSTED_SOURCE_NAMES,
     waitMs,
+    maxConcurrentBodies: settings.maxConcurrentBodies,
     logger,
     ...(settings.positions && { positions: settings.positions }),
     open: async (knownPositions, onPosition) => {
@@ -135,6 +139,8 @@ export function createServerHostedStreamReads(options: {
           keys,
           streamCrypto: nodeStreamCrypto,
           logger,
+          requestSignal: options.requestSignal,
+          maxConcurrentLoads: settings.maxConcurrentLoads,
           maxSourceBytes,
           maxTotalBytes,
           waitMs,

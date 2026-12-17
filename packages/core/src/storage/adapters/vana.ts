@@ -10,7 +10,7 @@ import {
   vanaBlobRequests,
   type StorageReadAuthorizer,
 } from "./vana-audience.js";
-import { createSdkStorageAdapter, type SdkStorageProvider } from "./sdk.js";
+import { createSdkStorageAdapter } from "./sdk.js";
 import {
   settleFailure,
   throttleAwareFetch,
@@ -90,6 +90,11 @@ export function createVanaSyncStorageAdapter(
     fetch?: typeof fetch;
   } & StorageReadSigning,
 ): BoundedStorageAdapter {
+  if (params.readOnly)
+    return createVanaReadOnlyStorageAdapter({
+      ...params,
+      readOnly: params.readOnly,
+    });
   const endpoint = resolveVanaStorageEndpoint(params.config);
   // The SDK's vana-storage provider lowercases the owner before building the
   // blob path (and its URL validator compares against the lowercased form),
@@ -113,8 +118,7 @@ export function createVanaSyncStorageAdapter(
   // endpoint does not share: the explicit audience wins over the endpoint.
   const claim = readClaims({
     authorize:
-      params.readOnly?.authorizeRead ??
-      (params.serverAccountKind === "server-key"
+      params.serverAccountKind === "server-key"
         ? vanaBlobRequests({
             endpoint,
             audience: params.audience ?? endpoint,
@@ -122,27 +126,12 @@ export function createVanaSyncStorageAdapter(
             owner,
             signer: params.serverAccount,
           }).authorizeRead
-        : undefined),
-    failClosed: params.readOnly?.onSigningFailure === "refuse",
+        : undefined,
+    failClosed: false,
     ...(params.logger ? { logger: params.logger } : {}),
   });
   const downloadBounded = boundedBlobDownload(blobPrefix, feed.fetch, claim);
   const exists = headProbe(blobPrefix, feed.fetch, claim);
-  if (params.readOnly) {
-    return {
-      ...createReadOnlyAdapter({
-        endpoint,
-        chainId,
-        owner,
-        feed,
-        claim,
-      }),
-      exists,
-      downloadBounded,
-      onRateLimitPolicy: feed.subscribe,
-    };
-  }
-
   const sdkProvider = (signal?: AbortSignal) =>
     createVanaStorageProvider({
       endpoint: params.config.storage.config.vana?.apiUrl,
@@ -189,6 +178,31 @@ export function createVanaSyncStorageAdapter(
     ...adapter,
     exists,
     downloadBounded,
+    onRateLimitPolicy: feed.subscribe,
+  };
+}
+
+/** Hosted entry. No SDK provider, signer or write transport. */
+export function createVanaReadOnlyStorageAdapter(params: {
+  config: ServerConfig;
+  serverOwner: `0x${string}`;
+  readOnly: NonNullable<StorageReadSigning["readOnly"]>;
+  fetch?: typeof fetch;
+  logger?: Pick<Logger, "warn">;
+}): BoundedStorageAdapter {
+  const endpoint = resolveVanaStorageEndpoint(params.config);
+  const owner = params.serverOwner.toLowerCase() as `0x${string}`;
+  const chainId = params.config.gateway.chainId;
+  const prefix = `${endpoint}/v1/chains/${chainId}/blobs/${owner}/`;
+  const feed = createRateLimitPolicyFeed(params.fetch);
+  const claim = readClaims({
+    authorize: params.readOnly.authorizeRead,
+    failClosed: params.readOnly.onSigningFailure === "refuse",
+    ...(params.logger ? { logger: params.logger } : {}),
+  });
+  return {
+    ...createReadOnlyAdapter({ endpoint, chainId, owner, feed, claim }),
+    downloadBounded: boundedBlobDownload(prefix, feed.fetch, claim),
     onRateLimitPolicy: feed.subscribe,
   };
 }
@@ -304,12 +318,9 @@ function createReadOnlyAdapter(options: {
     );
   }
 
-  const provider = (signal?: AbortSignal): SdkStorageProvider => ({
-    async upload() {
-      throw new ServerSigningUnavailableError();
-    },
-
-    async download(storageUrl) {
+  return {
+    async download(storageUrl, signal) {
+      signal?.throwIfAborted();
       let requestUrl: string;
       try {
         const parsed = new URL(storageUrl);
@@ -358,16 +369,17 @@ function createReadOnlyAdapter(options: {
         );
       }
 
-      return response.blob();
+      const blob = await response.blob();
+      return new Uint8Array(await blob.arrayBuffer());
     },
-
+    async upload(_key, _data, signal) {
+      signal?.throwIfAborted();
+      throw new ServerSigningUnavailableError();
+    },
     async delete() {
       throw new ServerSigningUnavailableError();
     },
-  });
-
-  return createSdkStorageAdapter(provider(), {
-    providerFor: (signal) => provider(signal),
+    exists: headProbe(blobPrefix, options.feed.fetch, options.claim),
     urlForKey(key) {
       const subpath = key
         .split("/")
@@ -375,5 +387,5 @@ function createReadOnlyAdapter(options: {
         .join("/");
       return `${blobPrefix}${subpath}`;
     },
-  });
+  };
 }

@@ -4,7 +4,7 @@ import {
   handleMcpStreamableHttpRequest,
   type HandleMcpRequestOptions,
 } from "./server.js";
-import { MCP_TOOLS } from "./tools.js";
+import { MCP_TOOLS } from "./memory-tools.js";
 import { liveMcpGrants, requestMcpScopeAccess } from "./connection-api.js";
 import { rawScopeResourceUri } from "./resources.js";
 import { createMcpDataReadClient } from "./read-client.js";
