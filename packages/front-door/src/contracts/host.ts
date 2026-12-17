@@ -13,6 +13,8 @@ export interface HostControl {
   list(): Promise<{ capacity: number; slots: Slot[] }>; // GET /v1/sandboxes
   /** Newline-delimited JSON, one event per line; reconnect then call list(). */
   events(signal: AbortSignal): AsyncIterable<HostEvent>; // GET /v1/events
+  /** Acknowledge a launcher drain after stopping the person sandboxes. */
+  drained(): Promise<void>; // POST /v1/drained
   /** Relay to KMS with the host's role. The host adds the stored blob. */
   kmsDecrypt(r: KmsRelayRequest): Promise<{ ciphertextForRecipient: string }>; // POST /v1/kms/decrypt
   /** Public certificate chain, PEM. The front door checks it before use. */

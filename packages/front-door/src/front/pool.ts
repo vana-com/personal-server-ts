@@ -180,6 +180,8 @@ export function createPool<P extends Person, Secret, L extends Link>(
     if (draining) {
       if (taken() === 0 || deadlineReached) {
         cancelDrain?.();
+        for (const cancel of retries.values()) cancel();
+        retries.clear();
         stopped.abort();
         for (const done of emptied.splice(0)) done();
       }
@@ -268,8 +270,8 @@ export function createPool<P extends Person, Secret, L extends Link>(
       try {
         await bounded(clock, host.stop(slotId), { signal: stopped.signal });
       } catch {
-        // While leaving, the host ends what is left by itself.
-        if (!draining && stopping.has(slotId)) {
+        // A failed stop must not count as a successful drain.
+        if (!stopped.signal.aborted && stopping.has(slotId)) {
           retries.set(
             slotId,
             clock.after(RECONNECT_MS, () => void attempt()),
@@ -588,8 +590,6 @@ export function createPool<P extends Person, Secret, L extends Link>(
         draining = true;
         report("draining", { count: open });
         closing.abort();
-        for (const cancel of retries.values()) cancel();
-        retries.clear();
         cancelCompare?.();
         cancelFollow?.();
         for (const slot of waiting.splice(0)) stop(slot.slotId);

@@ -318,7 +318,7 @@ export async function createFrontDoor(
   // verification and owner routes, until the handler has produced its response.
   let admitted = 0;
   let handlersDone: (() => void) | undefined;
-  async function drain(deadlineMs: number) {
+  async function drain(deadlineMs: number, fromLauncher = false) {
     if (draining) return drained;
     draining = true;
     cancelSample();
@@ -341,6 +341,18 @@ export async function createFrontDoor(
     await pool.drain(left);
     reads.abortAll();
     closing.abort();
+    // The launcher accepts this only during its own drain window. A lost
+    // acknowledgement cannot keep the front door alive past the deadline.
+    const remaining = until - clock.now();
+    if (fromLauncher && remaining > 0) {
+      try {
+        await bounded(clock, ports.host.drained(), {
+          ms: Math.min(remaining, 1000),
+        });
+      } catch {
+        report("host-unreachable");
+      }
+    }
     report("drained");
     finish();
   }
@@ -378,7 +390,7 @@ export async function createFrontDoor(
       reporting = false;
     }
   }
-  pool.open((ms) => void drain(ms));
+  pool.open((ms) => void drain(ms, true));
   return {
     drained,
     drain,

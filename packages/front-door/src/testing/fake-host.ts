@@ -48,6 +48,8 @@ export interface FakeHostOptions {
 export interface FakeHost extends HostControl {
   /** Added to every start. */
   startDelayMs: number;
+  /** Number of sandboxes left at each drain acknowledgement. */
+  readonly drainAcknowledgements: number[];
   /** Every metrics() call, in order. */
   readonly reported: Partial<Record<MetricName, number>>[];
   /** The sandbox dies by itself. */
@@ -151,6 +153,10 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
   const host: FakeHost = {
     startDelayMs: 0,
     reported: [],
+    drainAcknowledgements: [],
+    async drained() {
+      host.drainAcknowledgements.push(sandboxes.size);
+    },
     async start() {
       if (sandboxes.size >= capacity) throw new Error("no free place");
       const slot: Slot = {

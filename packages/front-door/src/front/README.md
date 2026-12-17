@@ -28,6 +28,11 @@ connection. The person verifies its own grants again.
 
 ## Operation
 
+On launcher drain, stop accepting new work, finish admitted reads and stop
+the person sandboxes. Call `HostControl.drained()` (`POST /v1/drained`) while
+the launcher deadline still allows it, then exit. A local shutdown does not
+acknowledge a launcher event.
+
 The only free-form output at startup is the public certificate signing
 request. Configure DNS-only issuance, CAA tied to the issuer account, no
 wildcards, and certificate monitoring before using a public name. Return the

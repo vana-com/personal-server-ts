@@ -954,3 +954,48 @@ it("rejects oversized activity headers before any answer data", async () => {
   expect(calls).toHaveLength(1);
   await pending;
 });
+
+it("acknowledges launcher drain once after stopping all person sandboxes", async () => {
+  const client = await signIn(local, gateway, owner);
+  await (await client.call()).text();
+  const pending = deferred<void>();
+  const stop = host.stop;
+  host.stop = async (id) => {
+    await pending.promise;
+    await stop(id);
+  };
+  host.drain(3000);
+  await clock.advance(10);
+  expect(host.drainAcknowledgements).toEqual([]);
+  pending.resolve();
+  await clock.advance(10);
+  await service.drained;
+  expect(host.drainAcknowledgements).toEqual([0]);
+  expect(clock.pending()).toBe(0);
+});
+
+it("retries failed stops before acknowledging and bounds a silent drain acknowledgement", async () => {
+  await clock.advance(0);
+  const stop = host.stop;
+  let attempts = 0;
+  host.stop = async (id) => {
+    if (!attempts++) throw new Error("busy");
+    await stop(id);
+  };
+  const acknowledge = host.drained;
+  host.drained = async () => {
+    await acknowledge();
+    return new Promise(() => {});
+  };
+  host.drain(1500);
+  let done = false;
+  void service.drained.then(() => (done = true));
+  await clock.advance(999);
+  expect(host.drainAcknowledgements).toEqual([]);
+  await clock.advance(1);
+  expect(host.drainAcknowledgements).toEqual([0]);
+  expect(done).toBe(false);
+  await clock.advance(500);
+  expect(done).toBe(true);
+  expect(clock.pending()).toBe(0);
+});
