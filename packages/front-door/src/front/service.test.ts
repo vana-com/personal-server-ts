@@ -1070,3 +1070,28 @@ it("checks a running read's own scopes when a wildcard narrows twice", async () 
   expect(active.cancelled.aborted).toBe(true);
   await reading.body!.cancel().catch(() => {});
 });
+
+it("stops forwarding buffered bytes when wall time jumps past expiry", async () => {
+  const start = Math.floor(Date.now() / 1000) * 1000;
+  const now = vi.spyOn(Date, "now").mockReturnValue(start);
+  const client = await signIn(
+    local,
+    gateway,
+    owner,
+    undefined,
+    BigInt(start / 1000 + 30),
+  );
+  answer = ({ response }) => {
+    response.writeHead(200);
+    response.write("{");
+  };
+  const reader = (await client.call()).body!.getReader();
+  expect((await reader.read()).done).toBe(false);
+  const pending = reader.read();
+  now.mockReturnValue(start + 31000);
+  calls[0]!.response.write('"private":true}');
+  await expect(pending).rejects.toThrow();
+  await clock.advance(1);
+  expect(calls[0]!.cancelled.aborted).toBe(true);
+  expect((await sign(calls[0]!)).status).toBe(403);
+});

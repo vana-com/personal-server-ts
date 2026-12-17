@@ -167,7 +167,7 @@ export async function dispatch(options: {
         async pull(c) {
           try {
             const chunk = await reader.read();
-            if (active.aborted) return;
+            if (active.aborted || !read.mayContinue()) return;
             if (chunk.done) {
               done();
               c.close();

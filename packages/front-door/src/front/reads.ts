@@ -38,7 +38,7 @@ function reconnect(origin: string): Response {
 
 export interface Read {
   deadline: number;
-  limitTo(expiryMs: number): void;
+  schedule(): void;
   mayContinue(stream?: { closed: boolean }): boolean;
   signal: AbortSignal;
   abort: AbortController;
@@ -110,7 +110,7 @@ export function createReads(options: {
                 })
               : grant,
           );
-          if (other.checked && !other.mayContinue()) other.abort.abort();
+          if (other.checked) other.mayContinue();
         }
       },
     });
@@ -153,8 +153,9 @@ export function createReads(options: {
       if (repeated) throw new GatewayUnavailable();
       return verify(read, connection, binding, true);
     }
-    if (grants.expiryMs !== undefined) read.limitTo(grants.expiryMs);
     read.checked = { person: identity, grants };
+    read.schedule();
+    read.signal.throwIfAborted();
     return grants.live;
   }
 
@@ -169,27 +170,30 @@ export function createReads(options: {
     async run(request: Request, serve: () => Promise<Response>) {
       const abort = new AbortController();
       const signal = AbortSignal.any([request.signal, abort.signal]);
-      let cancel = clock.after(TIMEOUT_MS, () => abort.abort());
+      let cancel = () => {};
       const read: Read = {
         observed: new Map(),
         deadline: clock.now() + TIMEOUT_MS,
         mayContinue(stream) {
-          return (
-            !signal.aborted &&
-            !stream?.closed &&
-            (!read.checked || covered(read, read.checked.grants.live)) &&
-            clock.now() < read.deadline &&
-            Date.now() < (read.checked?.grants.expiryMs ?? Infinity)
-          );
+          const grants = read.checked?.grants;
+          if (
+            clock.now() >= read.deadline ||
+            (grants &&
+              (Date.now() >= (grants.expiryMs ?? Infinity) ||
+                !covered(read, grants.live)))
+          )
+            abort.abort();
+          // A closed sandbox cannot sign. Its buffered answer can still be read.
+          return !signal.aborted && !stream?.closed;
         },
-        limitTo(expiryMs) {
-          const left = expiryMs - Date.now();
-          if (left <= 0) throw new GatewayUnavailable();
-          const end = clock.now() + left;
-          if (end >= read.deadline) return;
-          read.deadline = end;
+        schedule() {
           cancel();
-          cancel = clock.after(left, () => abort.abort());
+          const now = clock.now();
+          const expiry = read.checked?.grants.expiryMs;
+          if (expiry !== undefined)
+            read.deadline = Math.min(read.deadline, now + expiry - Date.now());
+          if (read.mayContinue())
+            cancel = clock.after(read.deadline - now, read.schedule);
         },
         signal,
         abort,
@@ -199,6 +203,7 @@ export function createReads(options: {
         },
       };
       active.add(read);
+      read.schedule();
       try {
         const response = await untilAborted(context.run(read, serve), signal);
         if (response.status === 401) {
