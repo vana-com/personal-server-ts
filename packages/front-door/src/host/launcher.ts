@@ -66,7 +66,7 @@ export interface LauncherDeps {
   waitForPort?: typeof waitForPort;
 }
 
-export interface Launcher extends HostControl {
+export interface Launcher extends Omit<HostControl, "drained"> {
   /** The caller may give up on a start; the sandbox is then stopped. */
   start(signal?: AbortSignal): Promise<Slot>;
   /** Local crash check. No HTTP endpoint. */

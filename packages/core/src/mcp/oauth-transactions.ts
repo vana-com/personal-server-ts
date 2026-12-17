@@ -23,6 +23,12 @@ import type {
   McpOAuthClientStore,
 } from "./types.js";
 
+/** Trusted verification result for one exact connection revision. */
+export interface McpCheckedGrants {
+  revision: number;
+  live: McpConnectionGrant[];
+}
+
 /** Whose data a connection reads. Set once, at approval. */
 export interface McpConnectionBinding {
   owner: `0x${string}`;
@@ -79,12 +85,16 @@ export interface McpOAuthTransactions {
    * Final: no other call brings a revoked connection back.
    * Outcome unknown: repeat it until it succeeds; that is always safe.
    */
-  revoke(connectionId: string): Promise<McpConnectionRecord>;
+  revoke(
+    connectionId: string,
+    expectedRevision?: number,
+  ): Promise<McpConnectionRecord>;
   /**
    * Refuses when `grants` lacks access the connection has at that moment.
    * Outcome unknown: repeat it with the same grants; that is safe.
    */
   widen(input: {
+    checked?: McpCheckedGrants;
     connectionId: string;
     grants: McpConnectionGrant[];
   }): Promise<McpConnectionRecord>;
@@ -95,6 +105,7 @@ export interface McpOAuthTransactions {
 
   /** Records what the client asks for; grants nothing. Safe to repeat. */
   requestAccess(input: {
+    checked?: McpCheckedGrants;
     connectionId: string;
     scopes: string[];
     reason?: string;

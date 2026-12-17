@@ -10,7 +10,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setImmediate, setTimeout as sleep } from "node:timers/promises";
+import { setTimeout as sleep } from "node:timers/promises";
 import { hexToBytes, toHex, type Hex } from "viem";
 import {
   KeeperRefused,
@@ -33,6 +33,10 @@ const HANDOFF_TIMEOUT_MS = 10_000;
 
 export interface FakeHostOptions {
   capacity?: number;
+  /** Measures a drain. Default: real time. */
+  now?(): number;
+  /** A dead slot occupies its place until cleanup finishes. */
+  cleanup?(slot: Slot): Promise<void>;
   /** From `assign` to the person's answer. */
   handoffTimeoutMs?: number;
   /**
@@ -48,6 +52,8 @@ export interface FakeHostOptions {
 export interface FakeHost extends HostControl {
   /** Added to every start. */
   startDelayMs: number;
+  /** Number of sandboxes left at each drain acknowledgement. */
+  readonly drainAcknowledgements: number[];
   /** Every metrics() call, in order. */
   readonly reported: Partial<Record<MetricName, number>>[];
   /** The sandbox dies by itself. */
@@ -104,6 +110,7 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
   const sessions = new Map<string, Sandbox>();
   const events = new EventEmitter().setMaxListeners(0);
   let drainEnds: number | undefined;
+  const now = options.now ?? (() => performance.now());
   const free = Array.from({ length: capacity }, (_, i) => `10.9.${i + 2}.2`);
   const emit = (event: HostEvent) => events.emit("event", event);
 
@@ -115,7 +122,7 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
     return (sandbox.gone = (async () => {
       await sandbox.end("peer-closed");
       emit({ type: "dead", slotId });
-      await setImmediate();
+      if (options.cleanup) await options.cleanup({ ...sandbox.slot });
       sandboxes.delete(slotId);
       free.push(sandbox.slot.address);
     })());
@@ -158,8 +165,18 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
   const host: FakeHost = {
     startDelayMs: 0,
     reported: [],
-    async start() {
-      if (drainEnds !== undefined) throw new Error("draining");
+    drainAcknowledgements: [],
+    async drained() {
+      if (drainEnds === undefined || now() >= drainEnds || sandboxes.size)
+        throw Object.assign(new Error("cannot acknowledge"), {
+          code: "bad-request",
+        });
+      host.drainAcknowledgements.push(0);
+    },
+    async start(signal) {
+      signal?.throwIfAborted();
+      if (drainEnds !== undefined)
+        throw Object.assign(new Error("draining"), { code: "draining" });
       const address = free.shift();
       if (address === undefined)
         throw Object.assign(new Error("no free place"), { code: "full" });
@@ -177,8 +194,18 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
         end: async () => undefined,
       };
       sandboxes.set(slot.slotId, sandbox);
-      if (host.startDelayMs > 0) await sleep(host.startDelayMs);
-      if (sandbox.gone) throw new Error("sandbox is gone");
+      if (host.startDelayMs > 0) {
+        try {
+          await sleep(host.startDelayMs, undefined, { signal });
+        } catch (error) {
+          await remove(slot.slotId);
+          throw error;
+        }
+      }
+      if (sandbox.gone)
+        throw Object.assign(new Error("sandbox is gone"), {
+          code: "launch-failed",
+        });
       slot.state = "ready";
       void run(sandbox);
       emit({ type: "ready", slotId: slot.slotId });
@@ -201,7 +228,7 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
           if (late !== undefined)
             yield {
               type: "drain" as const,
-              deadlineMs: Math.max(0, late - Date.now()),
+              deadlineMs: Math.max(0, late - now()),
             };
           for await (const [event] of source) yield event as HostEvent;
         } catch (error) {
@@ -221,7 +248,7 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
     },
     drain(deadlineMs) {
       if (drainEnds !== undefined) return;
-      drainEnds = Date.now() + deadlineMs;
+      drainEnds = now() + deadlineMs;
       emit({ type: "drain", deadlineMs });
       setTimeout(() => {
         for (const id of sandboxes.keys()) void remove(id);

@@ -1,0 +1,81 @@
+# Hosted front door
+
+This is the single-host service. The guest calls `runFrontDoor(settings, ports)`
+in `https.ts` once. It takes over console output, serves HTTPS on port 443 and
+exits after drain. `startFrontDoor` exposes the same listener without the
+process hooks. `createFrontDoor` serves Fetch requests for route tests.
+
+## Inputs
+
+Keep these settings in the measured image. No caller or launcher chooses a
+network, trusted root or upstream URL.
+
+| Setting                                     | Value                                                                                                           |
+| ------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `origin`                                    | Public HTTPS origin, without a trailing slash. Its DNS name selects the keeper's TLS key.                       |
+| `approvalUrl`, `allowedRedirectUris`        | HTTPS approval page and exact HTTPS client callbacks.                                                           |
+| `gatewayUrl`, `gatewayConfig`, `storageUrl` | HTTPS upstream origins and the matching chain ID and contracts.                                                 |
+| `tokenSha256`                               | Lowercase SHA-256 hex digest of the Gateway's agent bearer.                                                     |
+| `minimumEra`                                | Positive integer for the in-memory sign-in table. Refresh grace is off.                                         |
+| `spare`                                     | Waiting sandboxes to keep while space permits. Use 2 for 10 places or 3 for 22. The launcher supplies capacity. |
+
+The required ports are `FrontKeeper` and `HostControl`. Tests use
+`createFakeFrontKeeper` and `createFakeHost`. The image still needs clients
+for the keeper socket and launcher HTTP API. Only the keeper handles the NSM,
+seed and attested channel. Front Node can request keys for any identity and
+for tokens, state and TLS. It is trusted for all of them and for selecting the
+connection. The person verifies its own grants again.
+
+## Operation
+
+On launcher drain, stop accepting new work, finish admitted reads and stop
+the person sandboxes. The launcher client must close a pending start on
+abort and expose definite refusals as error codes (`full`, `launch-failed`,
+`draining`). After a lost reply the pool stops unidentified slots and lists
+again before releasing the reservation. Drain requires an empty list before
+`POST /v1/drained`. A refusal restarts that check. The listener's `drained`
+promise resolves to false at timeout and the guest exits unsuccessfully.
+Local shutdown skips the launcher acknowledgement.
+
+The only free-form output at startup is the public certificate signing
+request. Configure DNS-only issuance, CAA tied to the issuer account, no
+wildcards, and certificate monitoring before using a public name. Return the
+leaf followed by its intermediates through `tlsChain()`. The listener waits
+for a verified chain, then checks hourly for renewal. A bad replacement leaves
+the previous chain in place. Renew before expiry.
+
+Only a successful envelope lookup for the current identity and epoch counts
+as ready. Only version 1 is accepted. Ciphertext is cached for ten minutes.
+Identity and grants are checked on each data request and again on a cold
+retry. Revoking a connection stops its active calls and refresh. The grant
+itself is managed separately. Storage may cache registration for up to
+60 seconds. Restarting loses all sign-ins and source positions.
+
+The in-memory position store keeps up to 500 sources per identity and epoch,
+and 10,000 identity and epoch pairs. It ignores new sources beyond the first
+limit and evicts the least recently updated pair beyond the second. A source
+without a retained position loses its rollback protection on the next handoff.
+The store currently gives no warning when either limit is reached.
+
+A tool call has 55 seconds including placement and at most one cold retry.
+The pool accepts 8 open calls per person and 200 total. The HTTPS body limit
+is 256 KiB for MCP and 64 KiB for agent requests. The person link allows
+512 KiB including grants and 64 MiB of streamed answer. Both ends should
+use the HTTP/2 session memory setting in `person-link.ts`. Keep core dumps
+disabled in the guest.
+
+## Local verification
+
+From the repository root with dependencies installed and OpenSSL on PATH,
+run the following commands.
+
+```sh
+npx tsc --build packages/front-door
+npx vitest run --maxWorkers=1 --no-file-parallelism packages/front-door/src/front/
+```
+
+The TLS test uses the OAuth and MCP SDKs with a temporary test authority and
+a person stand-in. The encrypted stream test also runs when the built person
+entry exists. To use a separate built person checkout, set `PERSON_TEST_ROOT`
+to its repository root. That checkout needs its native SQLite dependency.
+The test exercises both sides of the keeper sockets with fake keepers.

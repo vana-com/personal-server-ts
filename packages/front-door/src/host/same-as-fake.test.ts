@@ -5,6 +5,7 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HostControl, HostEvent } from "../contracts/index.js";
+import { setImmediate } from "node:timers/promises";
 import { createFakeHost } from "../testing/index.js";
 import { createTestHost } from "./launcher.test-utils.js";
 
@@ -14,13 +15,19 @@ afterEach(async () => {
 });
 
 interface Host {
-  control: HostControl & { drain(deadlineMs: number): void | Promise<void> };
+  control: Omit<HostControl, "drained"> & {
+    drain(deadlineMs: number): void | Promise<void>;
+  };
   /** The sandbox with this address dies by itself. */
   crash(slotId: string): Promise<void>;
 }
 const hosts: Record<string, (capacity: number) => Promise<Host>> = {
   async fake(capacity) {
-    const control = createFakeHost({ capacity, tlsChain: "PEM" });
+    const control = createFakeHost({
+      capacity,
+      tlsChain: "PEM",
+      cleanup: () => setImmediate(),
+    });
     return { control, crash: (slotId) => control.kill(slotId) };
   },
   async launcher(capacity) {

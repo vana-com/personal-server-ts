@@ -1,0 +1,225 @@
+import { connect } from "node:net";
+import { once } from "node:events";
+import { createFakeClock, deferred } from "./clock.test-utils.js";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { Agent, buildConnector } from "undici";
+import { privateKeyToAccount } from "viem/accounts";
+import { expect, it } from "vitest";
+import { createFakeFrontKeeper, createFakeHost } from "../testing/fake-host.js";
+import { createFakeKeyDeriver } from "../testing/fake-keys.js";
+import { createTestAuthority } from "./certificates.test-utils.js";
+import { createFakeGateway } from "./gateway.test-utils.js";
+import { origin, settings, signIn } from "./oauth.test-utils.js";
+import { answerJson, personThat } from "./person.test-utils.js";
+import { createReport } from "./report.js";
+import { startFrontDoor } from "./https.js";
+
+it("runs OAuth and two MCP clients over verified TLS without crossing answers or logging markers", async () => {
+  const ca = createTestAuthority();
+  const gateway = createFakeGateway();
+  const keys = createFakeKeyDeriver();
+  const owners = [
+    privateKeyToAccount(`0x${"11".repeat(32)}`),
+    privateKeyToAccount(`0x${"22".repeat(32)}`),
+  ];
+  const logs: string[] = [];
+  let chain = "";
+  let count = 0;
+  const both = deferred<void>();
+  const host = createFakeHost({
+    person: personThat(async (call) => {
+      if (++count === 2) both.resolve();
+      await both.promise;
+      const { id, params } = call.body.message as {
+        id: number;
+        params: { arguments: { query: string } };
+      };
+      answerJson(call, {
+        jsonrpc: "2.0",
+        id,
+        result: {
+          content: [
+            {
+              type: "text",
+              text: `answer-marker ${call.secret.owner} ${params.arguments.query}`,
+            },
+          ],
+        },
+      });
+    }),
+  });
+  host.tlsChain = async () => chain;
+  const keeper = createFakeFrontKeeper({ host, keys });
+  for (const owner of owners) await gateway.enrol(keys, owner);
+  const server = await startFrontDoor(
+    settings,
+    {
+      host,
+      keeper,
+      requestFetch: gateway.fetch,
+      report: createReport((line) => logs.push(line)),
+    },
+    {
+      port: 0,
+      bind: "127.0.0.1",
+      roots: [ca.root],
+      printRequest(csr) {
+        chain = ca.issue(csr, [new URL(origin).hostname]) + ca.intermediate;
+      },
+    },
+  );
+  const connect = buildConnector({ ca: ca.root });
+  const agent = new Agent({
+    connect: (opts, cb) =>
+      connect(
+        {
+          ...opts,
+          hostname: "127.0.0.1",
+          port: String(server.port),
+          servername: new URL(origin).hostname,
+        },
+        cb,
+      ),
+  });
+  const local: typeof fetch = (input, init) =>
+    fetch(input, { ...init, dispatcher: agent } as RequestInit);
+  const clients: Client[] = [];
+  try {
+    const sessions = await Promise.all(
+      owners.map((owner) => signIn(local, gateway, owner)),
+    );
+    await Promise.all(
+      sessions.map(async (session, i) => {
+        const client = new Client({ name: "client-marker", version: "1" });
+        clients.push(client);
+        await client.connect(
+          new StreamableHTTPClientTransport(new URL(origin + "/mcp"), {
+            authProvider: session.provider,
+            fetch: local,
+          }),
+        );
+        const names = (await client.listTools()).tools.map((t) => t.name);
+        expect(names).not.toContain("remember");
+        expect(names).not.toContain("forget");
+        expect(names.length).toBeGreaterThan(0);
+        const result = await client.callTool({
+          name: "search",
+          arguments: { query: "search-marker-" + i },
+        });
+        expect(result.content).toEqual([
+          {
+            type: "text",
+            text: `answer-marker ${owners[i]!.address} search-marker-${i}`,
+          },
+        ]);
+      }),
+    );
+    await local(origin + "/mcp?query-marker", {
+      method: "POST",
+      headers: { authorization: "Bearer token-marker" },
+    });
+    const output = logs.join("") + JSON.stringify(host.reported);
+    expect(output).toContain("mcp-answer");
+    for (const marker of [
+      "-marker",
+      "github.profile",
+      ...owners.map((o) => o.address),
+      ...sessions.flatMap((s) => [s.connectionId, s.token]),
+    ])
+      expect(output.toLowerCase()).not.toContain(marker.toLowerCase());
+  } finally {
+    await Promise.all(clients.map((c) => c.close()));
+    await agent.destroy();
+    await server.drain(0);
+    ca.close();
+  }
+});
+
+it("waits for the keeper before requesting a key and never serves a refused seed", async () => {
+  const clock = createFakeClock();
+  const host = createFakeHost();
+  const keeper = createFakeFrontKeeper({ host });
+  const status = await keeper.status();
+  const events: string[] = [];
+  let tries = 0;
+  keeper.status = async () => ({
+    ...status,
+    seed: ++tries === 1 ? "waiting" : "refused",
+  });
+  const starting = startFrontDoor(
+    settings,
+    {
+      host,
+      keeper,
+      clock,
+      report: createReport((line) => events.push(JSON.parse(line).event)),
+    },
+    { printRequest: () => events.push("csr") },
+  );
+  const refused = expect(starting).rejects.toThrow("Keeper unavailable");
+  await clock.advance(999);
+  expect(events).toEqual(["seed-waiting"]);
+  await clock.advance(1);
+  await refused;
+  expect(events).toEqual(["seed-waiting", "seed-refused"]);
+});
+
+it("rejects a keeper clock refusal before deriving TLS keys", async () => {
+  const host = createFakeHost();
+  const keeper = createFakeFrontKeeper({ host });
+  const status = await keeper.status();
+  keeper.status = async () => ({
+    ...status,
+    seed: "ready",
+    clockDriftMs: 0,
+    refusal: "clock",
+  });
+  keeper.deriveKey = async () => {
+    throw new Error("derived before checking clock");
+  };
+  await expect(startFrontDoor(settings, { host, keeper })).rejects.toThrow(
+    "Keeper unavailable",
+  );
+});
+
+it("closes unfinished TLS handshakes at the drain deadline", async () => {
+  const clock = createFakeClock();
+  const ca = createTestAuthority();
+  const host = createFakeHost();
+  let chain = "";
+  host.tlsChain = async () => chain;
+  const server = await startFrontDoor(
+    settings,
+    {
+      host,
+      clock,
+      keeper: createFakeFrontKeeper({ host }),
+      report: createReport(() => {}),
+    },
+    {
+      port: 0,
+      bind: "127.0.0.1",
+      roots: [ca.root],
+      printRequest(csr) {
+        chain = ca.issue(csr, [new URL(origin).hostname]) + ca.intermediate;
+      },
+    },
+  );
+  const tcp = connect(server.port, "127.0.0.1");
+  try {
+    await once(tcp, "connect");
+    await clock.advance(0);
+    let done = false;
+    void server.drain(50).then(() => (done = true));
+    await clock.advance(49);
+    expect(done).toBe(false);
+    await clock.advance(1);
+    expect(done).toBe(true);
+    expect(tcp.destroyed).toBe(true);
+  } finally {
+    tcp.destroy();
+    await server.drained;
+    ca.close();
+  }
+});

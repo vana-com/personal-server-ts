@@ -49,18 +49,19 @@ export async function signedGrant(
   scopes: string[],
   /** The end of the grant, in seconds, as the owner signs it. 0: none. */
   expiresAt = 0n,
+  grantVersion = 1n,
 ): Promise<SignedGrant> {
   const message = {
     grantorAddress: owner.address,
     granteeId: builder.id as `0x${string}`,
     scopes,
-    grantVersion: 1n,
+    grantVersion,
     expiresAt,
   };
   return {
     ...message,
     id: `0x${String(number).padStart(64, "0")}`,
-    grantVersion: "1",
+    grantVersion: String(grantVersion),
     expiresAt: expiresAt
       ? new Date(Number(expiresAt) * 1000).toISOString()
       : null,

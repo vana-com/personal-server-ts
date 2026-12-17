@@ -1,0 +1,277 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import {
+  includesMcpGrants,
+  narrowGrants,
+  type McpConnectionGrant,
+  type McpConnectionRecord,
+  type RequestMcpScopeAccessOutput,
+} from "@opendatalabs/personal-server-ts-core/mcp";
+import {
+  McpOwnerAccessRevokedError,
+  McpGrantRejectedError,
+  type McpOwnerBinding,
+} from "@opendatalabs/personal-server-ts-server/mcp/tee";
+import type { HostedSignIn } from "../state/index.js";
+import { createSignInTokens } from "../state/sign-in-tokens.js";
+import { untilAborted, type Clock } from "./clock.js";
+import type { CheckedRequest } from "./dispatch.js";
+import { GatewayUnavailable, type Gateway } from "./gateway.js";
+import { checkGrants, type GrantFact } from "./grants.js";
+import type { Identities } from "./identity.js";
+import type { FrontSettings } from "./service.js";
+
+const TIMEOUT_MS = 55_000;
+class Revoked extends Error {}
+
+function reconnect(origin: string): Response {
+  return Response.json(
+    { error: "invalid_token" },
+    {
+      status: 401,
+      headers: {
+        "cache-control": "no-store",
+        "www-authenticate": `Bearer error="invalid_token", error_description="Access was revoked. Reconnect to continue.", resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp", scope="vana:read"`,
+        "access-control-expose-headers": "WWW-Authenticate",
+      },
+    },
+  );
+}
+
+export interface Read {
+  deadline: number;
+  schedule(): void;
+  mayContinue(stream?: { closed: boolean }): boolean;
+  signal: AbortSignal;
+  abort: AbortController;
+  connectionId?: string;
+  checked?: CheckedRequest;
+  scopeAccess?: RequestMcpScopeAccessOutput;
+  streaming?: boolean;
+  done(): void;
+}
+
+// The shared ingress separates resolution, verification and dispatch. Keep
+// their result on this request even for simultaneous uses of the same token.
+export function createReads(options: {
+  settings: FrontSettings;
+  signIn: HostedSignIn;
+  tokenKey: Uint8Array;
+  gateway: Gateway;
+  identities: Identities;
+  clock: Clock;
+}) {
+  const { settings, signIn, tokenKey, gateway, identities, clock } = options;
+  const { origin, gatewayConfig, minimumEra } = settings;
+  const context = new AsyncLocalStorage<Read>();
+  const active = new Set<Read>();
+  const tokens = createSignInTokens(tokenKey);
+
+  async function revoke(id: string, revision?: number) {
+    const result = await signIn.revoke(id, revision);
+    references.delete(id);
+    for (const read of active)
+      if (read.connectionId === id) read.abort.abort(new Revoked());
+    return result;
+  }
+
+  // Only verified Gateway facts are shared. Each lookup still authenticates
+  // the owner and builder, and each request keeps its own selected scopes.
+  const facts = new Map<string, GrantFact & { until: number }>();
+  const key = (g: McpConnectionGrant) => g.grantId.toLowerCase();
+  // Pin lookup IDs through the entire owner transaction or streaming read.
+  // Committed connections keep only IDs, never another copy of the facts.
+  const owner = new AsyncLocalStorage<{ connectionId?: string }>();
+  const references = new Map<string | object, string[]>();
+  const latest = (g: McpConnectionGrant) => facts.get(key(g))!;
+  async function check(
+    connection: McpConnectionRecord,
+    binding: McpOwnerBinding,
+    grants: McpConnectionGrant[],
+    read?: Read,
+  ) {
+    const holder = read ?? owner.getStore()!;
+    holder.connectionId = connection.id;
+    references.set(holder, grants.map(key));
+    const seen: GrantFact[] = [];
+    const result = await checkGrants({
+      gateway: read ? { client: gateway.clientFor(read.signal) } : gateway,
+      signal: read?.signal,
+      gatewayConfig,
+      connection,
+      binding,
+      grants,
+      onChecked(grant) {
+        seen.push(grant);
+        const id = key(grant);
+        const prev = facts.get(id);
+        if (prev && prev.version > grant.version) return;
+        if (prev?.version === grant.version && (prev.ended || !grant.ended))
+          return;
+        const until = clock.now() + (grant.expiryMs - Date.now());
+        facts.set(id, { ...grant, until });
+        for (const other of active)
+          if (other.checked?.grants.live.some((g) => key(g) === id))
+            other.schedule();
+      },
+    });
+    const stale = () =>
+      seen.some((g) => {
+        const current = latest(g);
+        return current.version !== g.version || current.ended !== g.ended;
+      });
+    return { ...result, stale };
+  }
+
+  async function verify(
+    read: Read | undefined,
+    connection: McpConnectionRecord,
+    binding: McpOwnerBinding,
+    repeated = false,
+  ): Promise<McpConnectionGrant[]> {
+    read?.signal.throwIfAborted();
+    const [identity, grants] = await Promise.all([
+      read &&
+        identities.current(binding, read.signal).catch((error: unknown) => {
+          if (error instanceof McpOwnerAccessRevokedError) return null;
+          throw error;
+        }),
+      check(connection, binding, connection.grants, read),
+    ]);
+    read?.signal.throwIfAborted();
+    const current = await signIn.getConnection(connection.id);
+    read?.signal.throwIfAborted();
+    if (!current) throw new GatewayUnavailable();
+    if (current.connection.status === "revoked") throw new Revoked();
+    // An approval may have added a live grant while the old set was checked.
+    if (
+      grants.refused.length ||
+      current.connection.revision !== connection.revision
+    )
+      throw new GatewayUnavailable();
+    // An overlapping check may have finished while this reply was in flight.
+    // Never install older permission, even if the second lookup disagrees.
+    if (grants.stale()) {
+      if (repeated) throw new GatewayUnavailable();
+      return verify(read, connection, binding, true);
+    }
+    if (identity === null || (grants.dead.length > 0 && !grants.live.length)) {
+      await revoke(connection.id, connection.revision ?? 0);
+      return [];
+    }
+    if (!grants.live.length) throw new GatewayUnavailable();
+    if (!read || !identity) return grants.live;
+    read.checked = { person: identity, grants };
+    read.schedule();
+    read.signal.throwIfAborted();
+    return grants.live;
+  }
+
+  return {
+    current: () => context.getStore(),
+    async ownerRequest(serve: () => Promise<Response>) {
+      const holder = {};
+      try {
+        return await owner.run(holder, serve);
+      } finally {
+        references.delete(holder);
+      }
+    },
+    async commitApproval(input: Parameters<HostedSignIn["approve"]>[0]) {
+      const result = await signIn.approve(input);
+      references.set(owner.getStore()!.connectionId!, input.grants.map(key));
+      return result;
+    },
+    async widen(input: Parameters<HostedSignIn["widen"]>[0]) {
+      const result = await signIn.widen(input);
+      references.set(result.id, result.grants.map(key));
+      return result;
+    },
+    sweep() {
+      const used = new Set([...references.values()].flat());
+      for (const id of facts.keys()) if (!used.has(id)) facts.delete(id);
+    },
+    abortAll() {
+      for (const read of active) read.abort.abort();
+    },
+    revoke,
+    verify,
+    async approve(
+      connection: McpConnectionRecord,
+      binding: McpOwnerBinding,
+      grants: McpConnectionGrant[],
+    ) {
+      const checked = await check(connection, binding, grants);
+      if (checked.refused.length || checked.stale())
+        throw new GatewayUnavailable();
+      if (
+        checked.dead.length ||
+        grants.some((g) => g.scopes.some((s) => !latest(g).scopes.includes(s)))
+      )
+        throw new McpGrantRejectedError("Grant rejected");
+    },
+    async run(request: Request, serve: () => Promise<Response>) {
+      const abort = new AbortController();
+      const signal = AbortSignal.any([request.signal, abort.signal]);
+      let cancel = () => {};
+      let until = Infinity,
+        expiry = Infinity;
+      const read: Read = {
+        deadline: clock.now() + TIMEOUT_MS,
+        mayContinue(stream) {
+          if (clock.now() >= until || Date.now() >= expiry) abort.abort();
+          return !signal.aborted && !stream?.closed;
+        },
+        schedule() {
+          cancel();
+          until = read.deadline;
+          expiry = Infinity;
+          // Recompute coverage only on a record change, never per chunk.
+          const live = read.checked?.grants.live ?? [];
+          const allowed = live.map((g) => {
+            const fact = latest(g);
+            until = Math.min(until, fact.until);
+            expiry = Math.min(expiry, fact.expiryMs);
+            const scopes = fact.ended ? [] : fact.scopes;
+            return { grantId: g.grantId, scopes };
+          });
+          if (!includesMcpGrants(narrowGrants(live, allowed), live))
+            return abort.abort();
+          if (read.mayContinue())
+            cancel = clock.after(until - clock.now(), read.schedule);
+        },
+        signal,
+        abort,
+        done() {
+          cancel();
+          active.delete(read);
+          references.delete(read);
+        },
+      };
+      active.add(read);
+      read.schedule();
+      try {
+        const response = await untilAborted(context.run(read, serve), signal);
+        if (response.status === 401) {
+          // Only an authentic token from this memory table's era may name a
+          // revoked connection. Malformed and expired tokens keep the normal 401.
+          const header = request.headers.get("authorization");
+          const token = header?.startsWith("Bearer ")
+            ? tokens.readToken("access", header.slice(7).trim(), minimumEra)
+            : null;
+          if (
+            token &&
+            (await signIn.getConnection(token.connectionId))?.connection
+              .status === "revoked"
+          )
+            return reconnect(origin);
+        }
+        return response;
+      } catch (error) {
+        if (error instanceof Revoked) return reconnect(origin);
+        throw error;
+      } finally {
+        if (!read.streaming) read.done();
+      }
+    },
+  };
+}
