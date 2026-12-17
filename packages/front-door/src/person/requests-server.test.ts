@@ -1,6 +1,7 @@
 import { once } from "node:events";
 import http2 from "node:http2";
 import net from "node:net";
+import { Duplex } from "node:stream";
 import { expect, it, vi } from "vitest";
 import {
   DEADLINE_HEADER,
@@ -27,12 +28,34 @@ const body = JSON.stringify({
   },
 });
 
-async function peer(answer: () => PersonAnswer, initialWindowSize = 65535) {
+/** Each write takes a while, as on a busy machine. */
+function slowWrites(socket: net.Socket): Duplex {
+  const slow = new Duplex({
+    read() {},
+    write(chunk, _encoding, done) {
+      socket.write(chunk);
+      setTimeout(done, 10);
+    },
+    destroy(_error, done) {
+      socket.destroy();
+      done(null);
+    },
+  });
+  socket.on("data", (chunk) => slow.push(chunk));
+  socket.on("close", () => slow.destroy());
+  return slow;
+}
+
+async function peer(
+  answer: () => PersonAnswer,
+  initialWindowSize = 65535,
+  wrap: (socket: net.Socket) => Duplex = (socket) => socket,
+) {
   const requests = createLiveRequests();
   let serving: ReturnType<typeof serveRequests> | undefined;
   const listener = net.createServer((socket) => {
     serving = serveRequests({
-      socket,
+      socket: wrap(socket),
       requests,
       answer: async () => answer(),
       log: () => {},
@@ -103,23 +126,33 @@ it("sends 504 and closes an unfinished request body at the deadline", async () =
   }
 });
 
-it("answers 413 before closing an oversized request stream", async () => {
-  const p = await peer(() => {
-    throw new Error("Unexpected call");
-  });
-  try {
-    const { stream, headers } = p.send();
-    stream.resume();
-    stream.end(Buffer.alloc(512 * 1024 + 1));
-    const status = await Promise.race([
-      headers.then((h) => h[":status"]),
-      once(stream, "close").then(() => 0),
-    ]);
-    expect(status).toBe(413);
-  } finally {
-    p.close();
-  }
-});
+it.each([
+  ["a quick", undefined],
+  ["a slow", slowWrites],
+])(
+  "answers 413 before closing an oversized request stream on %s socket",
+  async (_name, wrap) => {
+    const p = await peer(
+      () => {
+        throw new Error("Unexpected call");
+      },
+      undefined,
+      wrap,
+    );
+    try {
+      const { stream, headers } = p.send();
+      stream.resume();
+      stream.end(Buffer.alloc(512 * 1024 + 1));
+      const status = await Promise.race([
+        headers.then((h) => h[":status"]),
+        once(stream, "close").then(() => 0),
+      ]);
+      expect(status).toBe(413);
+    } finally {
+      p.close();
+    }
+  },
+);
 
 it("caps encoded activity at 8 KiB and reports the UTF-8 response length", async () => {
   const result = { text: "café 🎼" };
