@@ -12,6 +12,13 @@ set -euo pipefail
 export LC_ALL=C TZ=UTC HOME=/root
 umask 022
 . /src/image/inputs.env
+case "$MODE" in
+  experimental) image=experimental-not-deployable.eif ;;
+  release)
+    python3 /src/image/release.py "$KEEPER" "$APP" "/src/image/$KEEPER_SETTINGS"
+    image=front-door.eif ;;
+  *) exit 2 ;;
+esac
 W=/work R=/work/root
 mkdir -p $W $R
 cd $W
@@ -124,13 +131,17 @@ printf '%s\n' root:x:0:0::/:/bin/false node:x:1000:1000::/app:/bin/false >$R/etc
 printf '%s\n' root:x:0: node:x:1000: >$R/etc/group
 chmod -R u=rwX,go=rX $R
 
+if [ "$MODE" = release ]; then
+  # No release file list is approved yet. The current init requires Bash.
+  python3 /src/image/release.py "$KEEPER" "$APP" "$R/etc/keeper.json" "$R" /src/image/release.files
+fi
 step "image"
 pack $R initrd
 eif/target/release/eif_build \
   --kernel "kernel/lib/modules/$KERNEL/vmlinuz" --cmdline "$CMDLINE" \
   --ramdisk initrd --pcie --pcie-virtio --cpu-overcommit \
   --name front-door --version 1 --build-time 1970-01-01T00:00:00+00:00 \
-  --img-os al2023 --img-kernel "$KERNEL" --output /out/front-door.eif |
+  --img-os al2023 --img-kernel "$KERNEL" --output /out/$image |
   sed -n '/^{/,$p' >/out/pcr.json
 
 (cd $R && find . -mindepth 1 | sort | while read -r file; do
@@ -143,8 +154,8 @@ rpm -qa | sort >/out/packages.txt
 {
   echo "vmlinuz $(sha256sum <"kernel/lib/modules/$KERNEL/vmlinuz")"
   echo "initrd $(sha256sum <initrd)"
-  echo "front-door.eif $(sha256sum </out/front-door.eif)"
+  echo "$image $(sha256sum </out/$image)"
 } | tee /out/sha256.txt
-du -sh --apparent-size $R initrd /out/front-door.eif
+du -sh --apparent-size $R initrd /out/$image
 cat /out/pcr.json
 chown -R "$OWNER" /out

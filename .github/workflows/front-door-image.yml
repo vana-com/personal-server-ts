@@ -37,11 +37,15 @@ jobs:
         with:
           path: ${{ matrix.path }}
           persist-credentials: false
+      - working-directory: ${{ matrix.path }}/packages/front-door/image
+        run: |
+          python3 release_test.py
+          if ./build.sh "$RUNNER_TEMP/release" release; then exit 1; fi
       - run: bash ${{ matrix.path }}/packages/front-door/image/check-inputs.test.sh
       - run: ${{ matrix.path }}/packages/front-door/image/build.sh out
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: front-door-image-${{ matrix.name }}
+          name: front-door-experimental-${{ matrix.name }}
           path: out
           retention-days: 14
           if-no-files-found: error
@@ -53,14 +57,14 @@ jobs:
     steps:
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
         with:
-          pattern: front-door-image-*
+          pattern: front-door-experimental-*
       - run: |
-          cat front-door-image-a/{sha256.txt,pcr.json}
-          diff front-door-image-a/manifest.txt front-door-image-b/manifest.txt
-          diff front-door-image-a/pcr.json front-door-image-b/pcr.json
-          cmp front-door-image-a/front-door.eif front-door-image-b/front-door.eif
+          cat front-door-experimental-a/{sha256.txt,pcr.json}
+          diff front-door-experimental-a/manifest.txt front-door-experimental-b/manifest.txt
+          diff front-door-experimental-a/pcr.json front-door-experimental-b/pcr.json
+          cmp front-door-experimental-a/experimental-not-deployable.eif front-door-experimental-b/experimental-not-deployable.eif
           {
-            echo "PCR0 \`$(jq -r .PCR0 front-door-image-a/pcr.json)\`"
+            echo "PCR0 \`$(jq -r .PCR0 front-door-experimental-a/pcr.json)\`"
             echo "Both builds are byte-for-byte the same."
           } >>"$GITHUB_STEP_SUMMARY"
 

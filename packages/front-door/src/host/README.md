@@ -36,6 +36,9 @@ fixed event names, numbers and words from fixed lists (`log.ts`).
 
 ## Setting up a host
 
+These instructions require a future approved release. The CI experimental
+image has stand-ins and must never be deployed or granted access to a seed.
+
 Nothing but the launcher may run on the host: sandboxes and everything else
 share its memory.
 
@@ -63,7 +66,7 @@ share its memory.
    the host itself run out.
 
 6. **Files.** `launcher.mjs` (from `bundle.sh`, or the CI artifact
-   `front-door-host`) and `front-door.eif` (artifact `front-door-image-a`) in
+   `front-door-host`) and `front-door.eif` from an approved release in
    `/opt/front-door`; `launcher.example.json`, filled in, as
    `/etc/front-door/launcher.json`; the public certificate chain as
    `/etc/front-door/chain.pem`.

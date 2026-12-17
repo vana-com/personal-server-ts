@@ -1,5 +1,12 @@
 # Front-door image
 
+**Experimental only. Do not deploy.** CI produces
+`experimental-not-deployable.eif` for isolated testing. The release command
+`build.sh out release` rejects the current stand-ins and zero identifiers.
+A release also requires a shell-free init and an exact reviewed path list
+(`release.files`, deliberately absent). The build checks the whole guest tree,
+including symlinks, and forbids Bash even if listed.
+
 One image for both roles. Kernel, keeper, Node and our code are all in the
 initial file system, so PCR0 covers them. There is no disk, and the kernel's
 disk drivers are never started: the content of a disk is not measured.
@@ -29,6 +36,7 @@ fails if the files differ. `manifest.txt` lists every file with its hash, so a
 difference is easy to find. `build-in-container.sh` says what made builds
 differ and where each cause is removed.
 
-To raise a version, change its line in `inputs.env`. After a change of
-`EIF_BUILD_REV`, delete `eif_build.Cargo.lock`, build once, and commit the one
-that the build writes.
+The container digest pins the base system. `rpms.lock` records SHA-256
+and versioned names for the base, installation transaction and guest kernel.
+Review the complete diff when updating the repository snapshot. Regenerate
+Cargo locks separately for source changes. Builds never generate missing locks.
