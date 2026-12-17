@@ -677,3 +677,21 @@ it("reserves a timed-out launch until its late slot is stopped outside drain", a
   await settle();
   expect((await pool.acquire(person("next"), never)).slotId).toBe("fresh");
 });
+
+it("stops an abandoned handoff in time for drain acknowledgement", async () => {
+  const { pool, clock, slots } = await setUp({
+    capacity: 1,
+    assign: () => new Promise(() => {}),
+  });
+  const abort = new AbortController();
+  const waiting = pool.acquire(person("a"), abort.signal).catch(() => {});
+  await settle();
+  abort.abort();
+  await waiting;
+  const done = pool.drain(1000);
+  await clock.advance(1);
+  const remaining = await slots();
+  await clock.advance(999);
+  await done;
+  expect(remaining).toHaveLength(0);
+});

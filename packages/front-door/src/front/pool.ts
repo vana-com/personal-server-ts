@@ -8,7 +8,7 @@
  * a person's secret is or how a request travels: `prepare` and `assign` do.
  */
 
-import type { HostControl, HostEvent, Slot } from "../contracts/index.js";
+import type { HostControl, Slot } from "../contracts/index.js";
 import { bounded, untilAborted, type Clock } from "./clock.js";
 import type { Report } from "./report.js";
 
@@ -162,7 +162,6 @@ export function createPool<P extends Person, Secret, L extends Link>(
   let cancelLook: (() => void) | undefined;
   let acceptingStarts = true;
   let draining = false;
-  let deadlineReached = false;
   let cancelDrain: (() => void) | undefined;
   const closing = new AbortController();
   const emptied: (() => void)[] = [];
@@ -177,7 +176,7 @@ export function createPool<P extends Person, Secret, L extends Link>(
     while (queue.length > 0 && waiting.length > 0)
       queue.shift()!.give(waiting.shift()!);
     if (draining) {
-      if (held.size === 0 || deadlineReached) {
+      if (held.size === 0 || stopped.signal.aborted) {
         cancelDrain?.();
         for (const cancel of held.values()) cancel?.();
         stopped.abort();
@@ -225,7 +224,6 @@ export function createPool<P extends Person, Secret, L extends Link>(
     const cancel = clock.after(10000, () => {
       late = true;
       starting--;
-      report("sandbox-not-started");
       holdStarts();
       balance();
     });
@@ -235,10 +233,7 @@ export function createPool<P extends Person, Secret, L extends Link>(
     held.delete(ticket);
     if (!late) starting--;
     if (!slot || deadEarly.delete(slot.slotId)) {
-      if (!late) {
-        report("sandbox-not-started");
-        holdStarts();
-      }
+      if (!late) holdStarts();
     } else if (draining || late) {
       void stop(slot.slotId);
     } else {
@@ -252,7 +247,9 @@ export function createPool<P extends Person, Secret, L extends Link>(
     balance();
   }
 
-  function holdStarts() {
+  function holdStarts(deadSlot?: string) {
+    if (deadSlot) report("sandbox-dead", { slotId: deadSlot });
+    else report("sandbox-not-started");
     const wait = START_RETRY_MS.first * 2 ** Math.min(failedStarts++, 10);
     mayStartAt = clock.now() + Math.min(wait, START_RETRY_MS.most);
   }
@@ -263,7 +260,7 @@ export function createPool<P extends Person, Secret, L extends Link>(
   }
 
   async function stop(slotId: string) {
-    held.set(slotId, () => {});
+    held.set(slotId, null);
     try {
       await bounded(clock, host.stop(slotId), { signal: stopped.signal });
     } catch {
@@ -285,9 +282,8 @@ export function createPool<P extends Person, Secret, L extends Link>(
     if (index >= 0) {
       waiting.splice(index, 1);
       drop(slotId);
-      report("sandbox-dead", { slotId });
       // One that dies while it waits would be replaced in a tight loop.
-      holdStarts();
+      holdStarts(slotId);
       return balance();
     }
     const place = placed().find(({ slot }) => slot?.slotId === slotId);
@@ -442,12 +438,8 @@ export function createPool<P extends Person, Secret, L extends Link>(
   /** The last request left: keep it warm for a while, or not while leaving. */
   function rest(place: Place<P, L>) {
     place.idleSince = clock.now();
-    if (!place.link) {
-      // Nobody waits for it any more. One that is being assigned goes on.
-      if (!place.slot) end(place, new SandboxLost("Not needed"));
-    } else if (draining) {
-      end(place, new SandboxLost("Drained"));
-    } else {
+    if (draining || !place.slot) end(place, new SandboxLost("Not needed"));
+    else if (place.link) {
       place.cancelIdle = clock.after(POOL_LIMITS.idleReleaseMs, () => {
         report("sandbox-released", { slotId: place.slot!.slotId });
         end(place, new SandboxLost("Idle"));
@@ -458,11 +450,6 @@ export function createPool<P extends Person, Secret, L extends Link>(
   }
 
   // --- The host
-
-  function onEvent(event: HostEvent) {
-    if (event.type === "dead") died(event.slotId);
-    if (event.type === "ready") balance();
-  }
 
   async function compareWithHost() {
     // Only what we had before asking: a later one is missing from the answer.
@@ -504,7 +491,8 @@ export function createPool<P extends Person, Secret, L extends Link>(
     try {
       for await (const event of host.events(closing.signal)) {
         if (event.type === "drain") onDrain(event.deadlineMs);
-        else onEvent(event);
+        else if (event.type === "dead") died(event.slotId);
+        else if (event.type === "ready") balance();
       }
     } catch {
       // Below: whatever ended the stream, open it again.
@@ -526,8 +514,8 @@ export function createPool<P extends Person, Secret, L extends Link>(
     async acquire(person, signal) {
       signal.throwIfAborted();
       const key = keyOf(person);
-      const held = (holds.get(person.id) ?? 0) - clock.now();
-      if (held > 0) throw new PersonHeld(held);
+      const delay = (holds.get(person.id) ?? 0) - clock.now();
+      if (delay > 0) throw new PersonHeld(delay);
       // A later epoch ends every earlier one, also for a request that was let
       // in just before the change.
       for (const other of [...people.values()]) {
@@ -588,7 +576,7 @@ export function createPool<P extends Person, Secret, L extends Link>(
         for (const slot of waiting.splice(0)) void stop(slot.slotId);
         for (const place of [...people.values()])
           if (!place.slot) end(place, new PoolBusy("Leaving"));
-          else if (isIdle(place)) end(place, new SandboxLost("Drained"));
+          else if (!place.open) end(place, new SandboxLost("Drained"));
         cancelLook?.();
         cancelDrain = clock.after(
           Math.min(deadlineMs, POOL_LIMITS.drainMs),
@@ -597,7 +585,6 @@ export function createPool<P extends Person, Secret, L extends Link>(
               end(place, new PoolBusy("Leaving"));
             // A lost acknowledgement from the launcher cannot prolong drain.
             stopped.abort();
-            deadlineReached = true;
             balance();
           },
         );
