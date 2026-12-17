@@ -52,6 +52,25 @@ describe.each(Object.keys(hosts))("%s", (name) => {
     expect(d.slotId).not.toBe(b.slotId);
   });
 
+  it("can still be full immediately after dead until stop completes", async () => {
+    const { control } = await hosts[name]!(1);
+    const slot = await control.start();
+    const controller = new AbortController();
+    const events = control.events(controller.signal)[Symbol.asyncIterator]();
+    const stopped = control.stop(slot.slotId);
+    try {
+      expect((await events.next()).value).toEqual({
+        type: "dead",
+        slotId: slot.slotId,
+      });
+      await expect(control.start()).rejects.toMatchObject({ code: "full" });
+    } finally {
+      controller.abort();
+      await stopped;
+    }
+    expect((await control.start()).address).toBe(slot.address);
+  });
+
   it("expires occupied slots at the drain deadline", async () => {
     const { control } = await hosts[name]!(1);
     await control.start();

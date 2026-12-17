@@ -10,7 +10,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
+import { setImmediate, setTimeout as sleep } from "node:timers/promises";
 import { hexToBytes, toHex, type Hex } from "viem";
 import {
   KeeperRefused,
@@ -114,9 +114,10 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
     sandbox.slot.state = "dead";
     return (sandbox.gone = (async () => {
       await sandbox.end("peer-closed");
+      emit({ type: "dead", slotId });
+      await setImmediate();
       sandboxes.delete(slotId);
       free.push(sandbox.slot.address);
-      emit({ type: "dead", slotId });
     })());
   }
   function running(slotId: string): Sandbox {
@@ -160,7 +161,8 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
     async start() {
       if (drainEnds !== undefined) throw new Error("draining");
       const address = free.shift();
-      if (address === undefined) throw new Error("no free place");
+      if (address === undefined)
+        throw Object.assign(new Error("no free place"), { code: "full" });
       const slot: Slot = {
         slotId: randomUUID(),
         address,
