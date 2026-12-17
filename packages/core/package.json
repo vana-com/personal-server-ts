@@ -129,8 +129,8 @@
       "import": "./dist/storage/blocks/index.js"
     },
     "./storage/memory": {
-      "types": "./dist/storage/memory-data-storage.d.ts",
-      "import": "./dist/storage/memory-data-storage.js"
+      "types": "./dist/test-utils/memory-storage.d.ts",
+      "import": "./dist/test-utils/memory-storage.js"
     },
     "./storage/preview": {
       "types": "./dist/storage/preview.d.ts",

@@ -14,16 +14,11 @@ import {
   type UploadAttemptStore,
 } from "../upload-attempts.js";
 import { requeueLostDataPoints } from "../workers/lost-data-points.js";
-import {
-  downloadAll,
-  downloadScopes,
-  unlessAborted,
-} from "../workers/download.js";
+import { downloadAll, unlessAborted } from "../workers/download.js";
 import type { FileLimits } from "../workers/file-room.js";
 import {
   createRequestedRetryMemory,
   createRequestedScopeLoads,
-  type HydrateScopesOptions,
 } from "../workers/requested-scopes.js";
 import {
   deleteScope,
@@ -229,7 +224,21 @@ export interface SyncManagerOptions {
   } | null;
 }
 
-export type { HydrateScopesOptions };
+/** Both apply only with `requestedScopesOnly`. */
+export interface HydrateScopesOptions {
+  /** Download at most this many scopes (see `DownloadScopesOptions.limit`). */
+  limit?: number;
+  /** The caller's: once aborted, the work ends and stores nothing. */
+  signal?: AbortSignal;
+  /** How long `canSync` may take, if less than the load itself may. */
+  checkWithinMs?: number;
+  /**
+   * Aborts when the caller has read what it loaded. Until then, or until
+   * `signal` aborts, its files make no room for others. See
+   * `SyncManagerOptions.requestedFileLimits`.
+   */
+  heldUntil?: AbortSignal;
+}
 
 /**
  * How many loaded names a server without a full copy reports. Anyone with a
@@ -637,7 +646,7 @@ export function createSyncManager(
     return run;
   }
 
-  // Only `requestedScopesOnly` goes through these.
+  // Only on-demand loads need per-scope turns and file limits.
   const requestedLoads = createRequestedScopeLoads({
     storage: downloadDeps.storage,
     retryMemory: downloadRetryMemory,
@@ -661,33 +670,31 @@ export function createSyncManager(
   function hydrateScopesNow(
     scopes: string[],
     signal = requestedScopesOnly ? requestedLoads.deadline() : undefined,
-    asked: HydrateScopesOptions = {},
+    { limit, heldUntil, signal: caller }: HydrateScopesOptions = {},
   ): Promise<ScopeLoad[]> {
-    const onLoad = (load: ScopeLoad) => {
-      if (load.state === "failed") {
-        hydratedScopes.delete(load.scope);
-        downloadDeps.logger.warn(load, "A requested scope could not be loaded");
-      } else {
-        // "Hydrated" means the remote scope was resolved, including an absent
-        // data point or tombstone; it does not guarantee local bytes exist.
-        rememberHydrated(load.scope);
-        downloadDeps.logger.info(
-          { scope: load.scope },
-          "Hydrated requested scope",
-        );
-      }
-      statusMayHaveChanged();
-    };
-    return signal
-      ? requestedLoads.load(workerDownloadDeps, scopes, signal, {
-          ...asked,
-          onLoad,
-        })
-      : downloadScopes(workerDownloadDeps, scopes, {
-          retryMemory: downloadRetryMemory,
-          limit: asked.limit,
-          onLoad,
-        });
+    return requestedLoads.load(workerDownloadDeps, scopes, signal, {
+      heldUntil,
+      signal: caller,
+      limit,
+      onLoad(load) {
+        if (load.state === "failed") {
+          hydratedScopes.delete(load.scope);
+          downloadDeps.logger.warn(
+            load,
+            "A requested scope could not be loaded",
+          );
+        } else {
+          // "Hydrated" means the remote scope was resolved, including an absent
+          // data point or tombstone; it does not guarantee local bytes exist.
+          rememberHydrated(load.scope);
+          downloadDeps.logger.info(
+            { scope: load.scope },
+            "Hydrated requested scope",
+          );
+        }
+        statusMayHaveChanged();
+      },
+    });
   }
 
   /**

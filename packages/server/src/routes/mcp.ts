@@ -94,6 +94,7 @@ import {
   type RedeemMcpOAuthAuthorizationCodeInput,
   type RefreshMcpOAuthTokenInput,
   type McpActivityRecorder,
+  type McpProfile,
   type McpScopeRequestApprovalUrlHook,
 } from "@opendatalabs/personal-server-ts-core/mcp";
 import {
@@ -102,6 +103,7 @@ import {
   type PersonalServerApiAuthPort,
   type PersonalServerReadFulfillmentReporter,
   type StreamSyncReadPort,
+  type OnDemandStreamReads,
 } from "@opendatalabs/personal-server-ts-core/api";
 import { ProtocolError } from "@opendatalabs/personal-server-ts-core/errors";
 import { createServerApiAuth } from "../api-auth.js";
@@ -130,7 +132,6 @@ import {
   executeMcpRequest,
   resolveOrigin,
   type McpHostParts,
-  type McpExecutionDeps,
 } from "../mcp/execute.js";
 import { createNodeDataStorage } from "../storage/node-data-storage.js";
 import { unwiredLegacyWriteSeal } from "../storage/unwired-legacy-write-seal.js";
@@ -450,6 +451,22 @@ function streamSyncMemoryWriteRefusal(
   };
 }
 
+/**
+ * The key and the grant checks one request reads with, in place of the
+ * connection's stored key and this server's own checks.
+ */
+export interface McpRequestAccess {
+  readonly granteeAccount: ServerAccount;
+  readonly auth: PersonalServerApiAuthPort;
+}
+
+/** What one request is executed with, behind a route or without one. */
+export interface McpExecutionDeps extends Omit<McpRouteDeps, "profile"> {
+  /** The tools and instructions offered. Default: all. */
+  profile?: McpProfile;
+  readonly access?: McpRequestAccess;
+}
+
 /** Writes as the connection grantee, when the host wired MCP writes. */
 function buildWriteClient(
   deps: McpExecutionDeps,
@@ -538,8 +555,20 @@ export function executeMcpConnectionRequest(
   connection: McpConnectionRecord,
   deps: McpExecutionDeps,
   loads?: readonly ScopeLoad[],
+  loadsFor?: (
+    granted: McpConnectionRecord,
+    reads: OnDemandStreamReads | undefined,
+    afresh: boolean,
+  ) => Promise<readonly ScopeLoad[]>,
 ): Promise<Response> {
-  return executeMcpRequest(request, connection, deps, MCP_SERVER_PARTS, loads);
+  return executeMcpRequest(
+    request,
+    connection,
+    deps,
+    MCP_SERVER_PARTS,
+    loads,
+    loadsFor,
+  );
 }
 
 /** Activity-log tool names for owner answers to a client's scope request. */

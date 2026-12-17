@@ -580,7 +580,7 @@ export interface CreateMcpDataReadClientOptions {
   >;
   /**
    * Base path the data API was mounted under externally — required so the
-   * Web3Signed signature URI matches what `handlePersonalServerDataRead`
+   * Web3Signed signature URI matches what `handlePersonalServerDataRequest`
    * expects after strip-base-path. Defaults to `/v1/data`.
    */
   basePath?: string;

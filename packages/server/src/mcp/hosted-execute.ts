@@ -11,13 +11,12 @@ import {
   type HydrateScopesOptions,
   type ScopeLoad,
 } from "@opendatalabs/personal-server-ts-core/sync";
-import { MCP_SERVER_PARTS } from "../routes/mcp.js";
 import {
-  executeMcpRequest,
+  MCP_SERVER_PARTS,
   type McpExecutionDeps,
-  type McpHostParts,
   type McpRequestAccess,
-} from "./execute.js";
+} from "../routes/mcp.js";
+import { executeMcpRequest, type McpHostParts } from "./execute.js";
 
 /** Loads the old files of scopes, for an account without stream sync. */
 export type LoadScopes = (
@@ -74,8 +73,7 @@ export function createPersonMcpExecutor(
 /**
  * Answers one MCP request on a server that holds nothing in advance: loads
  * what the request names, from streams or from old files, and then answers.
- * `access` replaces the key and the grant checks of the connection; without
- * `host`, a request must have one.
+ * `access` replaces the key and the grant checks of the connection.
  */
 function buildHostedExecutor(
   deps: HostedMcpExecutorDeps,

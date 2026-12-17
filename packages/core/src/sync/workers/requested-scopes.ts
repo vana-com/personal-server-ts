@@ -3,6 +3,7 @@
  * for. Nothing is uploaded or deleted there, so a load waits only for another
  * load of the same scope, and each has a deadline.
  */
+import type { HydrateScopesOptions } from "../engine/sync-manager.js";
 import type { ScopeLoad } from "../scope-load.js";
 import {
   createDownloadRetryMemory,
@@ -18,22 +19,6 @@ import { createFileRoom, type FileLimits } from "./file-room.js";
 
 const DEFAULT_LIMIT_MS = 20_000;
 
-/** What one call asks of a load. */
-export interface HydrateScopesOptions {
-  /** Download at most this many scopes (see `DownloadScopesOptions.limit`). */
-  limit?: number;
-  /** The caller's: once aborted, the work ends and stores nothing. */
-  signal?: AbortSignal;
-  /** How long `canSync` may take, if less than the load itself may. */
-  checkWithinMs?: number;
-  /**
-   * Aborts when the caller has read what it loaded. Until then, or until
-   * `signal` aborts, its files make no room for others. See
-   * `SyncManagerOptions.requestedFileLimits`.
-   */
-  heldUntil?: AbortSignal;
-}
-
 export interface RequestedScopeLoads {
   /** Aborts with `stop`. */
   readonly stopped: AbortSignal;
@@ -43,7 +28,7 @@ export interface RequestedScopeLoads {
   load(
     deps: DownloadWorkerDeps,
     scopes: string[],
-    signal: AbortSignal,
+    signal: AbortSignal | undefined,
     options?: Pick<HydrateScopesOptions, "limit" | "heldUntil" | "signal"> &
       Pick<DownloadScopesOptions, "onLoad">,
   ): Promise<ScopeLoad[]>;
@@ -122,12 +107,14 @@ export function createRequestedScopeLoads(options: {
         retryMemory,
         limit,
         onLoad,
-        current: {
-          newestSeen,
-          inTurn,
-          signal,
-          files: room?.forCall(signal, done),
-        },
+        ...(signal && {
+          current: {
+            newestSeen,
+            inTurn,
+            signal,
+            files: room?.forCall(signal, done),
+          },
+        }),
       });
     },
     forgetRefusals: () => room?.forgetRefusals(),

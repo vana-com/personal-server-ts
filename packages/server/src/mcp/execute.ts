@@ -21,7 +21,7 @@ import {
   assertReadsFiles,
   type ScopeLoad,
 } from "@opendatalabs/personal-server-ts-core/sync";
-import type { McpRouteDeps } from "../routes/mcp.js";
+import type { McpExecutionDeps } from "../routes/mcp.js";
 
 export function resolveOrigin(origin: string | (() => string)): string {
   return typeof origin === "function" ? origin() : origin;
@@ -50,21 +50,6 @@ function sealedMcpLegacyStorage(mode: "switched" | "unknown"): DataStoragePort {
       };
     },
   });
-}
-
-/**
- * The key and the grant checks one request reads with, in place of the
- * connection's stored key and this server's own checks.
- */
-export interface McpRequestAccess {
-  readonly granteeAccount: ServerAccount;
-  readonly auth: PersonalServerApiAuthPort;
-}
-
-/** What the engine takes of the options of the MCP routes. */
-export interface McpExecutionDeps extends Omit<McpRouteDeps, "profile"> {
-  profile?: HandleMcpRequestOptions["profile"];
-  readonly access?: McpRequestAccess;
 }
 
 /**

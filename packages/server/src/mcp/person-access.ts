@@ -22,7 +22,7 @@ import {
   verifyDataReadPolicy,
 } from "@opendatalabs/personal-server-ts-core/policy";
 import type { RuntimeAvailabilityPort } from "@opendatalabs/personal-server-ts-core/ports";
-import type { McpRequestAccess } from "./execute.js";
+import type { McpRequestAccess } from "../routes/mcp.js";
 import {
   isGrantList,
   McpGrantRejectedError,

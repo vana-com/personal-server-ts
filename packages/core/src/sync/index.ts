@@ -15,6 +15,7 @@ export {
   createSyncManager,
   type ChangeProbe,
   type ChangePush,
+  type HydrateScopesOptions,
   type SyncManager,
   type SyncManagerOptions,
 } from "./engine/sync-manager.js";
@@ -43,7 +44,6 @@ export {
 export {
   createRequestedRetryMemory,
   createRequestedScopeLoads,
-  type HydrateScopesOptions,
   type RequestedScopeLoads,
 } from "./workers/requested-scopes.js";
 export {

@@ -369,9 +369,11 @@ function createReadOnlyAdapter(options: {
         );
       }
 
-      return new Uint8Array(await response.arrayBuffer());
+      const blob = await response.blob();
+      return new Uint8Array(await blob.arrayBuffer());
     },
-    async upload() {
+    async upload(_key, _data, signal) {
+      signal?.throwIfAborted();
       throw new ServerSigningUnavailableError();
     },
     async delete() {
