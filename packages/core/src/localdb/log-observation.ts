@@ -19,7 +19,7 @@ import {
   sameRegistryHead,
   registryObservation,
 } from "../stream-sync/registry-observation.js";
-import type { ConnectionQueue, LocalSyncDeps } from "./deps.js";
+import type { ConnectionQueue, LocalReadDeps } from "./deps.js";
 import { rootConnectionQueue } from "./slot.js";
 
 // Hints and turns live in one process. The queue is owned by the open database,
@@ -34,7 +34,7 @@ const observations = new WeakMap<
 >();
 
 function connectionObservation(
-  deps: LocalSyncDeps,
+  deps: LocalReadDeps,
   connectionId: string,
 ): ConnectionObservation {
   const queue = rootConnectionQueue(deps.queue);
@@ -52,7 +52,7 @@ function connectionObservation(
 }
 
 export function invalidateLogHints(
-  deps: LocalSyncDeps,
+  deps: LocalReadDeps,
   connectionId: string,
 ): void {
   connectionObservation(deps, connectionId).invalidatedBefore =
@@ -60,14 +60,14 @@ export function invalidateLogHints(
 }
 
 export function knownLogGeneration(
-  deps: LocalSyncDeps,
+  deps: LocalReadDeps,
   connectionId: string,
 ): number | undefined {
   return connectionObservation(deps, connectionId).generation;
 }
 
 export function observeLogGeneration(
-  deps: LocalSyncDeps,
+  deps: LocalReadDeps,
   connectionId: string,
   generation: number,
   previous?: number,
@@ -79,7 +79,7 @@ export function observeLogGeneration(
 }
 
 function logHintIsStale(
-  deps: LocalSyncDeps,
+  deps: LocalReadDeps,
   connectionId: string,
   hint: ControlRead,
 ): boolean {
@@ -95,7 +95,7 @@ function logHintIsStale(
 
 /** Called under the connection turn, including for ordinary non-admitted reads. */
 export async function readCurrentLog(
-  deps: LocalSyncDeps,
+  deps: LocalReadDeps,
   connectionId: string,
   scope: string,
   hint?: ControlRead,
@@ -125,7 +125,7 @@ export class LogObservationChanged extends Error {
 
 /** A point response can arrive last even when it sampled the older head. */
 function checkObservation(
-  deps: LocalSyncDeps,
+  deps: LocalReadDeps,
   scope: string,
   read: ControlRead,
 ): void {
@@ -144,7 +144,7 @@ function checkObservation(
 /** Recover the original observation of a copied reply only when the adapter
  * can attest to the same received head. Unknown hints are read again. */
 export function observedRegistryHint(
-  deps: LocalSyncDeps,
+  deps: LocalReadDeps,
   scope: string,
   hint: ControlRead,
 ): ControlRead {
@@ -213,7 +213,7 @@ export class ConnectionEvidence {
   #controlAt?: () => void;
 
   constructor(
-    private readonly deps: LocalSyncDeps,
+    private readonly deps: LocalReadDeps,
     private readonly id: string,
     private readonly controlAddress: string,
   ) {

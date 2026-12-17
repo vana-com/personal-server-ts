@@ -1,4 +1,4 @@
-import type { LocalSyncDeps } from "./deps.js";
+import type { LocalReadDeps } from "./deps.js";
 import {
   forwardBatchChecks,
   submitBatch,
@@ -154,11 +154,11 @@ export function scratchDriver(db: SqlDriver): SqlDriver {
 }
 
 /** The check runs inside each landing batch; a failure rolls the whole batch back. */
-export function fenceApply(
-  deps: LocalSyncDeps,
+export function fenceApply<Deps extends LocalReadDeps>(
+  deps: Deps,
   connector: string,
   epoch: number,
-): LocalSyncDeps {
+): Deps {
   const db = deps.db;
   const batch: CheckedBatch = async (statements, check) => {
     try {

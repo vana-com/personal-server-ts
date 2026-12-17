@@ -491,6 +491,15 @@ export interface StreamSyncRegistry {
   ): Promise<RegistryChangeAnswer>;
 }
 
+/**
+ * The registry as a reader sees it. A host that only reads takes this type, so
+ * it has no write to call.
+ */
+export type StreamSyncRegistryReader = Pick<
+  StreamSyncRegistry,
+  "observedHead" | "read" | "listOwnerRows" | "waitForChange"
+>;
+
 /** Encrypted blob storage, keyed `<physical scope>/<blob name>`. */
 export interface StreamSyncBlobs {
   /**
@@ -521,6 +530,9 @@ export interface StreamSyncBlobs {
    */
   exists(key: string): Promise<boolean>;
 }
+
+/** Blob storage as a reader sees it: the GET and the memory budget. */
+export type StreamSyncBlobReader = Pick<StreamSyncBlobs, "governor" | "get">;
 
 /**
  * Durable files for the spool, the outbox and local state. Paths are
@@ -566,6 +578,12 @@ export interface StreamSyncKeyPorts {
   /** Opens a head, a format-1 part (OpenPGP) or a format-2 part (STREAM). */
   decrypt(scope: string, cipher: Uint8Array): Promise<Uint8Array>;
 }
+
+/** The owner's key as a reader sees it: nothing here encrypts or signs. */
+export type StreamSyncKeyReader = Pick<
+  StreamSyncKeyPorts,
+  "namespaceHmac" | "decrypt"
+>;
 
 export interface StreamSyncSigner {
   signAddData(message: {
