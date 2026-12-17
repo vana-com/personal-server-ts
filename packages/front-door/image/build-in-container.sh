@@ -43,6 +43,21 @@ for name in $(sed 's/.*initcall_blacklist=\([^ ]*\).*/\1/; s/,/ /g' <<<"$CMDLINE
     { echo "the kernel has no $name" >&2; exit 1; }
 done
 
+install_rust_component() {
+  local dist="$1-$RUST_VERSION-x86_64-unknown-linux-gnu"
+  curl -fsSLO "$RUST_DIST/$dist.tar.xz"
+  echo "$2  $dist.tar.xz" | sha256sum --check
+  tar -xJf "$dist.tar.xz"
+  "$dist/install.sh" --prefix=/opt/rust --disable-ldconfig
+}
+install_rust_component rustc "$RUSTC_SHA256"
+install_rust_component rust-std "$STD_SHA256"
+install_rust_component cargo "$CARGO_SHA256"
+export PATH=/opt/rust/bin:$PATH
+for tool in rustc cargo; do
+  test "$("$tool" --version | cut -d' ' -f2)" = "$RUST_VERSION"
+done
+
 build_tool() {
   step "eif_build $EIF_BUILD_REV"
   git init -q eif

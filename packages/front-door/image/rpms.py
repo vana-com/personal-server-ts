@@ -13,8 +13,8 @@ base = dnf.Base()
 base.conf.substitutions["releasever"] = release
 base.read_all_repos()
 base.fill_sack()
-for name in ("bash binutils cargo cpio findutils gcc git iproute jq kmod "
-             "openssl-devel perl rust tar util-linux-core xz zstd").split():
+for name in ("bash binutils cpio findutils gcc git iproute jq kmod "
+             "openssl-devel perl tar util-linux-core xz zstd").split():
     base.install(name)
 base.resolve()
 query = base.sack.query()

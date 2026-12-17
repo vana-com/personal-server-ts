@@ -78,11 +78,12 @@ fn answer(mut stream: TcpStream) -> io::Result<()> {
         let mut head = [0; 5];
         stream.read_exact(&mut head)?;
         let length = u32::from_be_bytes([head[0], head[1], head[2], head[3]]);
-        if head[4] != 11 || !(1..=65536).contains(&length) {
+        if head[4] != 11 || length != 33 {
             return Ok(());
         }
-        stream.read_exact(&mut vec![0; length as usize - 1])?;
-        let document = attest()?;
+        let mut challenge = [0; 32];
+        stream.read_exact(&mut challenge)?;
+        let document = attest(&challenge)?;
         stream.write_all(&(33 + document.len() as u32).to_be_bytes())?;
         stream.write_all(&[12])?;
         stream.write_all(&[0; 32])?;
@@ -101,9 +102,11 @@ fn lock_role(role: &str) -> io::Result<()> {
     Ok(())
 }
 
-fn attest() -> io::Result<Vec<u8>> {
-    let request = b"\xa1\x6bAttestation\xa3\x69user_data\xf6\x65nonce\xf6\x6apublic_key\xf6";
-    let answer = nsm(request)?;
+fn attest(nonce: &[u8; 32]) -> io::Result<Vec<u8>> {
+    let mut request = b"\xa1\x6bAttestation\xa3\x69user_data\xf6\x65nonce\x58\x20".to_vec();
+    request.extend_from_slice(nonce);
+    request.extend_from_slice(b"\x6apublic_key\xf6");
+    let answer = nsm(&request)?;
     // {"Attestation": {"document": bytes}}, with a two-byte length.
     let head = b"\x68document\x59";
     let at = answer.windows(head.len()).position(|w| w == head);
