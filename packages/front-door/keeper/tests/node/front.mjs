@@ -32,7 +32,9 @@ async function main() {
     response.end(`signed ${request.url}`);
   });
   callbacks.emit("connection", net.connect(session.callbacksSocket));
+  // Node refuses new streams while one session buffers over 10 MB, its default.
   const client = http2.connect("http://person", {
+    maxSessionMemory: 64,
     createConnection: () => net.connect(session.requestsSocket),
   });
 
