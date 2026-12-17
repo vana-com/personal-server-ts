@@ -650,7 +650,7 @@ export function createSyncManager(
   // wait only for another load of the same scope, and each has a deadline.
   const newestSeen = new Map<string, number>();
   const scopeTurns = new Map<string, Promise<unknown>>();
-  const filesOfCall =
+  const fileRoom =
     options?.requestedFileLimits && createFileRoom(options.requestedFileLimits);
   let stopLoads = new AbortController();
   async function inScopeTurn<T>(
@@ -707,7 +707,7 @@ export function createSyncManager(
           newestSeen,
           inTurn: inScopeTurn,
           signal,
-          files: filesOfCall?.(),
+          files: fileRoom?.forCall(),
         },
       }),
       onLoad(load) {
@@ -1990,6 +1990,7 @@ export function createSyncManager(
           (mode === "switched" && options?.localSync)
         )
           return null;
+        if (mode === "switched") fileRoom?.forgetRefusals();
         const reason =
           mode === "switched"
             ? "stream_sync_unavailable"

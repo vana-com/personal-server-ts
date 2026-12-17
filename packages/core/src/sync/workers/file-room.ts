@@ -2,6 +2,7 @@
  * The room downloaded files have on a server that holds them in memory. Sizes
  * count the bytes storage holds, as the limits of the hosted stream reader do.
  */
+import { CompressedDataPacket, decrypt, readMessage } from "openpgp";
 import type { StorageAdapter } from "../../storage/adapters/interface.js";
 import { downloadBudget } from "../../stream-sync/blobs.js";
 import { BlobOverLimitError } from "../../stream-sync/ports.js";
@@ -13,24 +14,35 @@ export interface FileLimits {
   readonly maxTotalBytes: number;
 }
 
-/** Why a file was not downloaded. Says nothing about what it holds. */
-export class NoFileRoomError extends Error {
+/** Why a file was not loaded, beside what can go wrong without limits. */
+export class FileRefusedError extends Error {
   constructor(
     /**
-     * `too_large`: the file never fits. `over_budget`: not beside the other
-     * files of its call. `loading`: not while other calls load theirs.
+     * `too_large`: the file never fits. `invalid_data`: it is compressed, so
+     * its size does not say what it takes. `over_budget`: it does not fit
+     * beside the other files of its call. `loading`: not while other calls
+     * load theirs.
      */
-    readonly reason: "too_large" | "over_budget" | "loading",
+    readonly reason: "too_large" | "invalid_data" | "over_budget" | "loading",
   ) {
-    super(`no room for the file (${reason})`);
-    this.name = "NoFileRoomError";
+    super(`the file was refused (${reason})`);
+    this.name = "FileRefusedError";
   }
+}
+
+type VersionRefusal = "too_large" | "invalid_data";
+
+interface FileVersion {
+  readonly id: string;
+  readonly expectedVersion: string;
 }
 
 interface RoomFile {
   bytes: number;
-  /** A load works on it, or it is being removed: it cannot make room. */
-  isBusy: boolean;
+  /** A load works on it, so it cannot make room. */
+  isLoading: boolean;
+  /** Set while it is being removed. Never rejects. */
+  removal?: Promise<void>;
   /** Removes the local copy. Absent until there is one. */
   remove?: () => Promise<unknown>;
 }
@@ -49,14 +61,32 @@ export interface FileInRoom {
 
 /** The files of one call, which do not make room for one another. */
 export interface CallFiles {
-  begin(key: string): FileInRoom;
+  /** Waits while another call removes the same file. */
+  begin(file: FileVersion): Promise<FileInRoom>;
+  /** Why this version can never be loaded, if that is known. */
+  refusalOf(file: FileVersion): VersionRefusal | undefined;
+  /** Keeps the newest refused version of each file, and no other. */
+  refuse(file: FileVersion, reason: VersionRefusal): void;
+  /** For a file that was deleted. */
+  forget(id: string): void;
 }
 
-export function createFileRoom(limits: FileLimits): () => CallFiles {
+export interface FileRoom {
+  forCall(): CallFiles;
+  /** For an account that reads no files any more. */
+  forgetRefusals(): void;
+}
+
+export function createFileRoom(limits: FileLimits): FileRoom {
   const { maxTotalBytes } = limits;
   const maxFileBytes = Math.min(limits.maxFileBytes, maxTotalBytes);
-  /** By key, the one used longest ago first. */
+  /** By id and version, the one used longest ago first. */
   const files = new Map<string, RoomFile>();
+  /** By id. */
+  const refusals = new Map<
+    string,
+    { readonly version: string; readonly reason: VersionRefusal }
+  >();
 
   const besides = (file: RoomFile): number => {
     let bytes = 0;
@@ -65,38 +95,61 @@ export function createFileRoom(limits: FileLimits): () => CallFiles {
     return bytes;
   };
 
-  return () => {
+  /** Remove the local copy. A file that stays keeps its place and its bytes. */
+  function evict(key: string, file: RoomFile): Promise<void> {
+    const removing = (async () => {
+      await file.remove?.();
+      files.delete(key);
+    })().finally(() => (file.removal = undefined));
+    file.removal = removing.catch(() => {});
+    return removing;
+  }
+
+  function forCall(): CallFiles {
     const own = new Set<RoomFile>();
 
     /** Remove files of earlier calls until `need` bytes of `file` fit. */
     async function makeRoom(file: RoomFile, need: number): Promise<void> {
-      if (need > maxFileBytes) throw new NoFileRoomError("too_large");
+      if (need > maxFileBytes) throw new FileRefusedError("too_large");
+      /** Those that could not be removed, and why. */
+      const stuck = new Map<RoomFile, unknown>();
       while (besides(file) + need > maxTotalBytes) {
         const oldest = [...files].find(
-          ([, other]) => !other.isBusy && !own.has(other),
+          ([, other]) =>
+            !other.isLoading &&
+            !other.removal &&
+            !own.has(other) &&
+            !stuck.has(other),
         );
         if (!oldest) {
           let together = need;
           for (const other of own) if (other !== file) together += other.bytes;
-          throw new NoFileRoomError(
-            together > maxTotalBytes ? "over_budget" : "loading",
-          );
+          if (together > maxTotalBytes)
+            throw new FileRefusedError("over_budget");
+          for (const error of stuck.values()) throw error;
+          throw new FileRefusedError("loading");
         }
-        const [key, other] = oldest;
-        other.isBusy = true;
-        try {
-          await other.remove?.();
-          files.delete(key);
-        } finally {
-          other.isBusy = false;
-        }
+        await evict(...oldest).catch((error: unknown) =>
+          stuck.set(oldest[1], error),
+        );
       }
     }
 
     return {
-      begin(key) {
-        const file: RoomFile = files.get(key) ?? { bytes: 0, isBusy: true };
-        file.isBusy = true;
+      refusalOf({ id, expectedVersion }) {
+        const refusal = refusals.get(id);
+        return refusal?.version === expectedVersion
+          ? refusal.reason
+          : undefined;
+      },
+      refuse: ({ id, expectedVersion }, reason) =>
+        void refusals.set(id, { version: expectedVersion, reason }),
+      forget: (id) => void refusals.delete(id),
+      async begin({ id, expectedVersion }) {
+        const key = `${id}@${expectedVersion}`;
+        for (let removal; (removal = files.get(key)?.removal);) await removal;
+        const file: RoomFile = files.get(key) ?? { bytes: 0, isLoading: true };
+        file.isLoading = true;
         files.delete(key);
         files.set(key, file);
         own.add(file);
@@ -127,7 +180,7 @@ export function createFileRoom(limits: FileLimits): () => CallFiles {
           },
           keep: (remove) => void (file.remove = remove),
           end() {
-            file.isBusy = false;
+            file.isLoading = false;
             if (file.remove) return;
             files.delete(key);
             own.delete(file);
@@ -135,5 +188,38 @@ export function createFileRoom(limits: FileLimits): () => CallFiles {
         };
       },
     };
-  };
+  }
+  return { forCall, forgetRefusals: () => refusals.clear() };
+}
+
+/**
+ * Decrypt a file, and refuse a compressed one before any of it is expanded: a
+ * few hundred bytes can hold any amount. The writers of old files compress
+ * nothing, so this refuses none of theirs.
+ */
+export async function decryptUncompressed(
+  encrypted: Uint8Array,
+  password: string,
+): Promise<Uint8Array> {
+  let isCompressed = false;
+  // OpenPGP.js reads a compressed packet with this class instead of its own.
+  class RefusedPacket extends CompressedDataPacket {
+    override async read(): Promise<void> {
+      isCompressed = true;
+      throw new Error("compressed OpenPGP packet");
+    }
+  }
+  const config = { additionalAllowedPackets: [RefusedPacket] };
+  try {
+    const message = await readMessage({ binaryMessage: encrypted, config });
+    const { data } = await decrypt({
+      message,
+      passwords: [password],
+      format: "binary",
+      config,
+    });
+    return data as Uint8Array;
+  } catch (error) {
+    throw isCompressed ? new FileRefusedError("invalid_data") : error;
+  }
 }

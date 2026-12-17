@@ -57,7 +57,8 @@ import { isPermanentRejection, type PdppImporter } from "../pdpp-import.js";
 import { recordStoredVersion } from "../../additions/ledger-store.js";
 import type { IndexEntry } from "../../storage/index/types.js";
 import {
-  NoFileRoomError,
+  decryptUncompressed,
+  FileRefusedError,
   type CallFiles,
   type FileInRoom,
 } from "./file-room.js";
@@ -304,8 +305,7 @@ async function loadCurrentVersion(
           return failedLoad(scope, "gateway_unavailable");
         }
       }
-      const inRoom =
-        dataPoint && current.files?.begin(downloadRetryKey(dataPoint));
+      const inRoom = dataPoint && (await current.files?.begin(dataPoint));
       try {
         const load = await loadDataPoint(
           deps,
@@ -320,6 +320,9 @@ async function loadCurrentVersion(
           file.dataPointId === dataPoint?.id;
         if (isCurrent) inRoom?.keep(() => dropLocalFile(deps.storage, file));
         if (load.state !== "loaded") return load;
+        // The room removes local files, and the next load has it again.
+        if (inRoom && !isCurrent)
+          return failedLoad(scope, "storage_unavailable");
         // A file that names another scope is stored under that one.
         return isCurrent && file.scope === scope
           ? { ...load, file }
@@ -446,11 +449,12 @@ async function loadDataPoint(
   if (!dataPoint) return { scope, state: "absent" };
 
   const retryKey = downloadRetryKey(dataPoint);
-  const signal = options.current?.signal;
+  const { signal, files } = options.current ?? {};
   try {
     signal?.throwIfAborted();
     const deletedAt = deletionTimestamp(dataPoint);
     if (deletedAt !== null) {
+      files?.forget(dataPoint.id);
       deps.scopeDeletions?.markDeleted(scope, {
         deletedAt,
         version: tombstoneVersion(dataPoint),
@@ -462,6 +466,8 @@ async function loadDataPoint(
     deps.scopeDeletions?.markLive(scope);
     const failure = options.retryMemory?.blockedBy(retryKey);
     if (failure) return failedLoad(scope, loadFailureOf(failure));
+    const refusal = files?.refusalOf(dataPoint);
+    if (refusal) return failedLoad(scope, refusal);
     assertLegacyStorageOpen(deps.storage);
     await downloadOne(deps, dataPoint, options.current, inRoom);
     options.retryMemory?.recordSuccess(retryKey);
@@ -474,11 +480,12 @@ async function loadDataPoint(
     // The caller left or the server stops: that says nothing about the file.
     if (signal?.aborted && (signal.reason as Error)?.name !== "TimeoutError")
       return failedLoad(scope, "storage_unavailable");
-    if (err instanceof NoFileRoomError) {
-      // This version never fits, so it is not asked for again.
-      if (err.reason === "too_large")
-        options.retryMemory?.recordFailure(retryKey, false, err.reason);
-      return failedLoad(scope, err.reason);
+    if (err instanceof FileRefusedError) {
+      const { reason } = err;
+      // No later try of this version can go better.
+      if (reason === "too_large" || reason === "invalid_data")
+        files?.refuse(dataPoint, reason);
+      return failedLoad(scope, reason);
     }
     // The keyring lacks the object's key: retry once it holds it, without
     // spending the record's retry budget.
@@ -539,7 +546,6 @@ function loadFailureOf(failure: {
   retryable: boolean;
 }): ScopeLoadFailure {
   if (failure.retryable) return "storage_unavailable";
-  if (failure.stage === "too_large") return "too_large";
   return failure.stage === "download" ? "object_missing" : "unreadable";
 }
 
@@ -673,7 +679,7 @@ export async function downloadOne(
   } catch (err) {
     const detail = (err as Error).message;
     diagnostics?.onDownloadError(record.id, detail);
-    if (err instanceof NoFileRoomError) throw err;
+    if (err instanceof FileRefusedError) throw err;
     throw withSyncFailureMetadata(err, {
       stage: "download",
       scope: record.scope,
@@ -688,8 +694,14 @@ export async function downloadOne(
   let plaintext: Uint8Array;
   try {
     const read = openpgpReadKey(keyring, record.scope, encrypted);
-    plaintext = await decryptWithPassword(read.inner, read.password);
+    plaintext = inRoom
+      ? await decryptUncompressed(read.inner, read.password)
+      : await decryptWithPassword(read.inner, read.password);
   } catch (err) {
+    if (err instanceof FileRefusedError) {
+      diagnostics?.onDecryptError(record.id, record.scope, err.message);
+      throw err;
+    }
     const payloadKind = inferPayloadKind(encrypted);
     const encryptedSizeBytes = encrypted.byteLength;
     const detail = [

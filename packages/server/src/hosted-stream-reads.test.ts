@@ -2887,6 +2887,22 @@ describe("the size limits and old files", () => {
     });
   });
 
+  it("tells an HTTP reader that a file is missing for good, and why", async () => {
+    const a = await bigAndSmall();
+    const answer = a.remote.intercept!;
+    a.remote.intercept = async (url, object) =>
+      object ? new Response(null, { status: 404 }) : answer(url, object);
+    const hosted = await boot([SMALL], LIMIT);
+    const read = await hosted.get(`/v1/data/${SMALL}`, "grantee");
+    expect(read.status).toBe(503);
+    expect(await read.json()).toMatchObject({
+      error: {
+        message: "Part of this source is missing from Vana's storage.",
+        details: { reason: "object_missing", retryable: false },
+      },
+    });
+  });
+
   it("names what a wildcard search left out for room, and reads it alone", async () => {
     const names = ["chatgpt", "github", "linkedin", "spotify", "youtube"];
     const scopes = names.map((name) => `${name}.items`);

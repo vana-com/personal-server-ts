@@ -1,5 +1,6 @@
 /** The size limits of a server that holds the files a request asks for. */
 import { encryptWithPassword } from "@opendatalabs/vana-sdk/node";
+import { createMessage, encrypt, enums } from "openpgp";
 import { afterEach, expect, it } from "vitest";
 import {
   createOwnerKeyring,
@@ -9,7 +10,7 @@ import type { ByteBudget } from "../../additions/budget.js";
 import { readBoundedResponse } from "../../additions/budget.js";
 import type { DataStoragePort } from "../../ports/index.js";
 import type { DownloadWorkerDeps } from "../workers/download.js";
-import type { FileLimits } from "../workers/file-room.js";
+import { createFileRoom, type FileLimits } from "../workers/file-room.js";
 import type { UploadWorkerDeps } from "../workers/upload.js";
 import { createSyncManager, type SyncManager } from "./sync-manager.js";
 
@@ -17,15 +18,33 @@ const OWNER = "0x1111111111111111111111111111111111111111";
 const CHUNK = 500;
 const keyring = createOwnerKeyring({ legacySignature: `0x${"aa".repeat(65)}` });
 
+interface RemoteFile {
+  version: number;
+  pad: number;
+  compressed?: boolean;
+  deleted?: boolean;
+}
+
 /** A file as storage holds it, with some `pad` bytes of data. */
-async function encrypted(scope: string, version: number, pad: number) {
+async function encrypted(
+  scope: string,
+  version: number,
+  { pad, compressed }: RemoteFile,
+) {
   const key = openpgpWriteKey(keyring, scope, false);
   const collectedAt = `2026-01-21T10:00:0${version}Z`;
   const data = { text: "x".repeat(pad) };
   const text = JSON.stringify({ version: "1.0", scope, collectedAt, data });
-  return key.store(
-    await encryptWithPassword(new TextEncoder().encode(text), key.password),
-  );
+  const clear = new TextEncoder().encode(text);
+  if (!compressed)
+    return key.store(await encryptWithPassword(clear, key.password));
+  const packed = await encrypt({
+    message: await createMessage({ binary: clear }),
+    passwords: [key.password],
+    format: "binary",
+    config: { preferredCompressionAlgorithm: enums.compression.zlib },
+  });
+  return key.store(packed as Uint8Array);
 }
 
 const managers: SyncManager[] = [];
@@ -35,13 +54,19 @@ afterEach(async () => {
 
 function build(requestedFileLimits: FileLimits | undefined) {
   /** What the Gateway and storage hold, by scope. */
-  const remote = new Map<string, { version: number; pad: number }>();
+  const remote = new Map<string, RemoteFile>();
+  const account = { mode: "unswitched" as "unswitched" | "switched" };
   const traffic = {
     gets: [] as string[],
     arrived: 0,
     declared: undefined as ((length: number) => number | undefined) | undefined,
     /** Waited for before a file is stored. */
     commit: undefined as (() => Promise<void>) | undefined,
+    /** Called before and after a file leaves the index. */
+    removal: undefined as
+      ((when: "before" | "after", scope: string) => Promise<void>) | undefined,
+    /** Called as a load looks for its local file. */
+    lookup: undefined as ((id: string) => void) | undefined,
   };
   type Row = { id: number; scope: string; version: number } & Record<
     "dataPointId" | "collectedAt" | "path",
@@ -52,11 +77,7 @@ function build(requestedFileLimits: FileLimits | undefined) {
   async function respond(url: string): Promise<Response> {
     const [scope, version] = url.split("/") as [string, string];
     traffic.gets.push(url);
-    const bytes = await encrypted(
-      scope,
-      Number(version),
-      remote.get(scope)!.pad,
-    );
+    const bytes = await encrypted(scope, Number(version), remote.get(scope)!);
     const declared = traffic.declared
       ? traffic.declared(bytes.length)
       : bytes.length;
@@ -80,14 +101,17 @@ function build(requestedFileLimits: FileLimits | undefined) {
   }
   const deps = {
     storage: {
-      findByDataPointId: (id: string) =>
-        stored.findLast((row) => row.dataPointId === id),
+      findByDataPointId: (id: string) => {
+        traffic.lookup?.(id);
+        return stored.findLast((row) => row.dataPointId === id);
+      },
       findEntry: ({ scope, at }: { scope: string; at?: string }) =>
         stored.findLast(
           (row) =>
             row.scope === scope && (at === undefined || row.collectedAt === at),
         ),
       findUnsynced: () => [],
+      listVersions: () => [],
       commitVersion: async ({ envelope, metadata }: Record<string, any>) => {
         await traffic.commit?.();
         const { scope, collectedAt } = envelope;
@@ -95,12 +119,12 @@ function build(requestedFileLimits: FileLimits | undefined) {
         stored.push({ id: ++rows, scope, collectedAt, path, ...metadata });
         return { kind: "stored", writeResult: { relativePath: path } };
       },
-      deleteVersion: async (_scope: string, _at: string, row: Row) => {
-        stored.splice(
-          stored.findIndex(({ id }) => id === row.id),
-          1,
-        );
-        return true;
+      deleteVersion: async (scope: string, _at: string, row: Row) => {
+        await traffic.removal?.("before", scope);
+        const index = stored.findIndex(({ id }) => id === row.id);
+        if (index >= 0) stored.splice(index, 1);
+        await traffic.removal?.("after", scope);
+        return index >= 0;
       },
     } as unknown as DataStoragePort,
     storageAdapter: {
@@ -123,7 +147,7 @@ function build(requestedFileLimits: FileLimits | undefined) {
               metadataHash: `0x${"22".repeat(32)}`,
               expectedVersion: String(file.version),
               addedAt: "2026-01-21T10:00:00.000Z",
-              deletedAt: null,
+              deletedAt: file.deleted ? "2026-01-22T10:00:00.000Z" : null,
             }
           : null;
       },
@@ -139,7 +163,7 @@ function build(requestedFileLimits: FileLimits | undefined) {
     {
       transferMode: "download-only",
       requestedScopesOnly: true,
-      accountStorageMode: { owner: OWNER, read: () => "unswitched" },
+      accountStorageMode: { owner: OWNER, read: () => account.mode },
       requestedFileLimits,
     },
   );
@@ -153,7 +177,7 @@ function build(requestedFileLimits: FileLimits | undefined) {
       ]),
     );
   const held = () => stored.map(({ scope, version }) => `${scope}@${version}`);
-  return { remote, traffic, load, held };
+  return { remote, account, traffic, stored, load, held };
 }
 
 const LIMITS = { maxFileBytes: 10_000, maxTotalBytes: 20_000 };
@@ -240,4 +264,111 @@ it("has no limit unless the host sets one", async () => {
     remote.set(scope, { version: 1, pad: 40_000 });
   await load("a.file", "b.file", "c.file");
   expect(held()).toHaveLength(3);
+});
+
+it("expands no compressed file, and does not ask for it again", async () => {
+  const { remote, traffic, load, held } = build(LIMITS);
+  remote.set("a.zip", { version: 1, pad: 100_000, compressed: true });
+  expect(await load("a.zip")).toEqual({ "a.zip": "invalid_data false" });
+  expect(await load("a.zip")).toEqual({ "a.zip": "invalid_data false" });
+  expect(traffic.arrived).toBeLessThan(1_000);
+  expect(traffic.gets).toHaveLength(1);
+  expect(held()).toEqual([]);
+});
+
+it("still reads a compressed file on a server without limits", async () => {
+  const { remote, load } = build(undefined);
+  remote.set("a.zip", { version: 1, pad: 100_000, compressed: true });
+  expect(await load("a.zip")).toEqual({ "a.zip": "loaded" });
+});
+
+it.each(["before", "after"] as const)(
+  "counts a file that is loaded again while it is removed (%s its row goes)",
+  async (paused) => {
+    const { remote, traffic, load, held } = build({
+      maxFileBytes: 10_000,
+      maxTotalBytes: 10_000,
+    });
+    for (const scope of ["a.file", "b.file", "c.file"])
+      remote.set(scope, { version: 1, pad: 8_000 });
+    expect(await load("a.file")).toEqual({ "a.file": "loaded" });
+    const reached = Promise.withResolvers<void>();
+    const resumed = Promise.withResolvers<void>();
+    traffic.removal = async (when, scope) => {
+      if (scope !== "a.file" || when !== paused) return;
+      reached.resolve();
+      await resumed.promise;
+    };
+    const other = load("b.file");
+    await reached.promise;
+    const again = load("a.file");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    resumed.resolve();
+    traffic.removal = undefined;
+    const outcomes = { ...(await other), ...(await again) };
+    // One may have to wait for the other, and neither is told as broken.
+    for (const outcome of Object.values(outcomes))
+      expect(["loaded", "loading true"]).toContain(outcome);
+    expect(held()).toHaveLength(1);
+    for (const scope of ["c.file", "a.file", "b.file"]) {
+      expect(await load(scope)).toEqual({ [scope]: "loaded" });
+      expect(held()).toEqual([`${scope}@1`]);
+    }
+  },
+);
+
+it("says to try again when a local file goes while it is looked up", async () => {
+  const { remote, traffic, stored, load } = build(LIMITS);
+  remote.set("a.file", { version: 1, pad: 10 });
+  expect(await load("a.file")).toEqual({ "a.file": "loaded" });
+  let lookups = 0;
+  // Found twice, before and in the load; gone when the load names it.
+  traffic.lookup = () => {
+    if (++lookups === 3) stored.length = 0;
+  };
+  expect(await load("a.file")).toEqual({
+    "a.file": "storage_unavailable true",
+  });
+  expect(await load("a.file")).toEqual({ "a.file": "loaded" });
+});
+
+it("removes another file when one cannot be removed, and still counts that one", async () => {
+  const { remote, traffic, load, held } = build(LIMITS);
+  for (const scope of ["a.file", "b.file", "c.file", "d.file"])
+    remote.set(scope, { version: 1, pad: 8_000 });
+  await load("a.file");
+  await load("b.file");
+  traffic.removal = async (_when, scope) => {
+    if (scope === "a.file") throw new Error("the disk failed");
+  };
+  for (const scope of ["c.file", "d.file"]) {
+    expect(await load(scope)).toEqual({ [scope]: "loaded" });
+    expect(held()).toEqual(["a.file@1", `${scope}@1`]);
+  }
+});
+
+it.each(["its deletion", "a switch"])(
+  "forgets a refusal with %s",
+  async (what) => {
+    const { remote, account, traffic, load } = build(LIMITS);
+    const big = { version: 1, pad: 40_000 };
+    remote.set("a.big", big);
+    expect(await load("a.big")).toEqual({ "a.big": "too_large false" });
+    if (what === "a switch") account.mode = "switched";
+    else remote.set("a.big", { ...big, deleted: true });
+    await load("a.big");
+    account.mode = "unswitched";
+    remote.set("a.big", big);
+    expect(await load("a.big")).toEqual({ "a.big": "too_large false" });
+    expect(traffic.gets).toHaveLength(2);
+  },
+);
+
+it("keeps the refusal of the newest version of a file only", () => {
+  const files = createFileRoom(LIMITS).forCall();
+  const version = (expectedVersion: string) => ({ id: "a", expectedVersion });
+  files.refuse(version("1"), "too_large");
+  files.refuse(version("2"), "invalid_data");
+  expect(files.refusalOf(version("1"))).toBeUndefined();
+  expect(files.refusalOf(version("2"))).toBe("invalid_data");
 });
