@@ -1043,3 +1043,30 @@ it("waits for an outstanding launch and stops it before acknowledging drain", as
   expect(early).toEqual([]);
   expect(host.drainAcknowledgements).toEqual([0]);
 });
+
+it("checks a running read's own scopes when a wildcard narrows twice", async () => {
+  const client = await signIn(local, gateway, owner, ["github.*"]);
+  const builder = [...gateway.builders.values()][0]!;
+  const narrow = async (version: bigint, scopes: string[]) => {
+    const grant = await signedGrant(1, owner, builder, scopes, 0n, version);
+    gateway.grants.set(grant.id, grant);
+  };
+  await narrow(2n, ["github.profile", "github.events"]);
+  const normal = answer;
+  answer = ({ response }) => {
+    response.writeHead(200);
+    response.write("{");
+  };
+  const reading = await client.call();
+  const active = calls[0]!;
+  answer = normal;
+  await (await client.call("github.events")).text();
+  expect((await sign(active)).status).toBe(200);
+  await narrow(3n, ["github.events"]);
+  expect(await (await client.call("github.events")).text()).toContain(
+    owner.address,
+  );
+  expect((await sign(active)).status).toBe(403);
+  expect(active.cancelled.aborted).toBe(true);
+  await reading.body!.cancel().catch(() => {});
+});

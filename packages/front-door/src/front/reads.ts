@@ -1,7 +1,10 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import type {
-  McpConnectionRecord,
-  RequestMcpScopeAccessOutput,
+import {
+  includesMcpGrants,
+  narrowGrants,
+  type McpConnectionGrant,
+  type McpConnectionRecord,
+  type RequestMcpScopeAccessOutput,
 } from "@opendatalabs/personal-server-ts-core/mcp";
 import {
   McpOwnerAccessRevokedError,
@@ -41,7 +44,7 @@ export interface Read {
   abort: AbortController;
   connectionId?: string;
   checked?: CheckedRequest;
-  withdrawn: Set<string>;
+  observed: Map<string, McpConnectionGrant>;
   scopeAccess?: RequestMcpScopeAccessOutput;
   streaming?: boolean;
   done(): void;
@@ -70,10 +73,13 @@ export function createReads(options: {
     return result;
   }
 
-  function permissions(grants: CheckedRequest["grants"]["live"]) {
-    return grants.flatMap((g) =>
-      g.scopes.map((scope) => JSON.stringify([g.grantId, scope])),
-    );
+  function covered(read: Read, grants: McpConnectionGrant[]) {
+    return grants.every((grant) => {
+      const latest = read.observed.get(grant.grantId);
+      return (
+        !latest || includesMcpGrants(narrowGrants([grant], [latest]), [grant])
+      );
+    });
   }
 
   function check(
@@ -88,16 +94,23 @@ export function createReads(options: {
       connection,
       binding,
       grants: connection.grants,
-      onEnded(grant) {
-        const ended = new Set(permissions([grant]));
+      onChecked(grant) {
         for (const other of active) {
           if (other === read || other.connectionId !== connection.id) continue;
-          for (const key of ended) other.withdrawn.add(key);
-          if (
-            other.checked &&
-            permissions(other.checked.grants.live).some((key) => ended.has(key))
-          )
-            other.abort.abort();
+          // Overlapping replies may arrive out of order. They can only
+          // restrict what an existing read may use.
+          const id = grant.grantId;
+          const prior = other.observed.get(id);
+          other.observed.set(
+            id,
+            prior
+              ? (narrowGrants([prior], [grant])[0] ?? {
+                  grantId: id,
+                  scopes: [],
+                })
+              : grant,
+          );
+          if (other.checked && !other.mayContinue()) other.abort.abort();
         }
       },
     });
@@ -136,7 +149,7 @@ export function createReads(options: {
     if (!grants.live.length) throw new GatewayUnavailable();
     // An overlapping check may have finished while this reply was in flight.
     // Never install older permission, even if the second lookup disagrees.
-    if (permissions(grants.live).some((key) => read.withdrawn.has(key))) {
+    if (!covered(read, grants.live)) {
       if (repeated) throw new GatewayUnavailable();
       return verify(read, connection, binding, true);
     }
@@ -158,12 +171,13 @@ export function createReads(options: {
       const signal = AbortSignal.any([request.signal, abort.signal]);
       let cancel = clock.after(TIMEOUT_MS, () => abort.abort());
       const read: Read = {
-        withdrawn: new Set(),
+        observed: new Map(),
         deadline: clock.now() + TIMEOUT_MS,
         mayContinue(stream) {
           return (
             !signal.aborted &&
             !stream?.closed &&
+            (!read.checked || covered(read, read.checked.grants.live)) &&
             clock.now() < read.deadline &&
             Date.now() < (read.checked?.grants.expiryMs ?? Infinity)
           );
