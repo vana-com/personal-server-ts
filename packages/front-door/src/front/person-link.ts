@@ -7,6 +7,8 @@
 import http2 from "node:http2";
 import { connect } from "node:net";
 import {
+  ACTIVITY_HEADER,
+  type ActivityResult,
   DEADLINE_HEADER,
   PERSON_MCP_PATH,
   REQUEST_ID_HEADER,
@@ -46,6 +48,8 @@ export interface PersonRequest {
 export interface PersonAnswer {
   status: number;
   contentType: string;
+  /** Private, never copied to a public response or log. */
+  activity?: ActivityResult;
   /** Null for an answer without a body. */
   body: ReadableStream<Uint8Array> | null;
 }
@@ -128,23 +132,26 @@ export function connectPerson(options: {
       stream.on("response", (received) => (headers = received));
       stream.end(encoded);
 
-      const chunks = wholeStream(stream);
+      const chunks = wholeStream(stream, () => headers["content-length"]);
+      let activity: ActivityResult | undefined;
       let first: IteratorResult<Uint8Array>;
       try {
         first = await chunks.next();
-        if (headers[":status"] === undefined) throw new SandboxLost();
+        if (headers[":status"] === undefined)
+          throw new Error("Missing response");
+        activity = readActivity(headers[ACTIVITY_HEADER]);
       } catch {
         cancel();
         signal.throwIfAborted();
-        throw new SandboxLost();
+        // A reset belongs to this stream. Only a closed session warrants
+        // replacing the sandbox and retrying a read.
+        if (ended || client.destroyed || client.closed) throw new SandboxLost();
+        throw new Error("Invalid person response");
       }
-      const type = headers["content-type"];
       return {
         status: headers[":status"],
-        // The only two types an MCP answer has.
-        contentType: type?.startsWith("text/event-stream")
-          ? "text/event-stream"
-          : "application/json",
+        activity,
+        contentType: "application/json",
         body: first.done ? null : streamOf(first.value, chunks, cancel),
       };
     },
@@ -154,16 +161,61 @@ export function connectPerson(options: {
 /** Ends without an error only if the sender said that this was all. */
 async function* wholeStream(
   stream: http2.ClientHttp2Stream,
+  length: () => string | undefined,
 ): AsyncGenerator<Uint8Array, void> {
   let bytes = 0;
+  const unframed: Buffer[] = [];
   for await (const chunk of stream as AsyncIterable<Buffer>) {
     bytes += chunk.length;
-    if (bytes > MAX_ANSWER_BYTES) throw new SandboxLost("Too much");
+    if (bytes > MAX_ANSWER_BYTES || Number(length()) > MAX_ANSWER_BYTES)
+      throw new Error("Too much");
+    if (length() === undefined) unframed.push(chunk);
     yield chunk;
   }
   // A reset also ends the readable side, and would pass for a short answer.
-  if (stream.rstCode !== http2.constants.NGHTTP2_NO_ERROR)
-    throw new SandboxLost("Cut short");
+  if (
+    stream.rstCode !== http2.constants.NGHTTP2_NO_ERROR ||
+    (length() !== undefined && String(bytes) !== length())
+  )
+    throw new Error("Cut short");
+  // A NO_ERROR reset looks exactly like EOF to Node. Older senders without
+  // a length must at least have delivered one complete JSON value.
+  if (unframed.length)
+    JSON.parse(
+      new TextDecoder("utf8", { fatal: true }).decode(Buffer.concat(unframed)),
+    );
+}
+
+function readActivity(
+  header: string | string[] | undefined,
+): ActivityResult | undefined {
+  if (header === undefined) return;
+  if (typeof header !== "string" || header.length > 8192)
+    throw new Error("Invalid activity");
+  const bytes = Buffer.from(header, "base64url");
+  if (bytes.toString("base64url") !== header)
+    throw new Error("Invalid activity");
+  const value = JSON.parse(
+    new TextDecoder("utf8", { fatal: true }).decode(bytes),
+  );
+  const { tool, sources, outcome, count, reason, ...rest } = value;
+  if (
+    Object.keys(rest).length ||
+    (tool !== null && typeof tool !== "string") ||
+    !Array.isArray(sources) ||
+    !sources.every((s: unknown) => typeof s === "string") ||
+    !["ok", "refused", "failed"].includes(outcome) ||
+    (count !== null && (!Number.isSafeInteger(count) || count < 0)) ||
+    (reason !== undefined &&
+      ![
+        "source_too_large",
+        "source_loading",
+        "not_granted",
+        "gateway_down",
+      ].includes(reason))
+  )
+    throw new Error("Invalid activity");
+  return value;
 }
 
 function streamOf(

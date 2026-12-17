@@ -32,8 +32,12 @@ export interface PersonCall {
 }
 
 export function answerJson(call: PersonCall, value: unknown): void {
-  call.response.writeHead(200, { "content-type": "application/json" });
-  call.response.end(JSON.stringify(value));
+  const body = JSON.stringify(value);
+  call.response.writeHead(200, {
+    "content-type": "application/json",
+    "content-length": Buffer.byteLength(body),
+  });
+  call.response.end(body);
 }
 
 /** The `person` of a fake host. */

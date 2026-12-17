@@ -148,7 +148,10 @@ it("answers others while one large answer is not being read", async () => {
   let calls = 0;
   const { send } = await open((call) => {
     if (calls++ > 0) return answerJson(call, "small");
-    call.response.writeHead(200, { "content-type": "application/json" });
+    call.response.writeHead(200, {
+      "content-type": "application/json",
+      "content-length": large.length,
+    });
     // Written at once, as a server that answers from memory does.
     call.response.end(large);
   });
@@ -181,4 +184,69 @@ it("refuses a request over the person body limit without closing the other strea
     signal: new AbortController().signal,
   });
   expect(await textOf(await small)).toBe('"done"');
+});
+
+it("decodes bounded activity privately and rejects malformed activity per stream", async () => {
+  const activity = {
+    tool: "read_scope",
+    sources: ["github"],
+    outcome: "ok",
+    count: 2,
+  };
+  const encode = (value: unknown) =>
+    Buffer.from(JSON.stringify(value)).toString("base64url");
+  const invalid = [
+    "*",
+    "e30=",
+    encode({ ...activity, count: -1 }),
+    encode({ ...activity, unknown: true }),
+    encode({ ...activity, outcome: "other" }),
+    encode({ ...activity, sources: ["x".repeat(8192)] }),
+  ];
+  const values = [encode(activity), ...invalid, encode(activity)];
+  const { send } = await open((call) => {
+    call.response.setHeader("x-vana-activity", values.shift()!);
+    answerJson(call, "ok");
+  });
+  const valid = await send();
+  expect(valid.activity).toEqual(activity);
+  await textOf(valid);
+  for (const value of invalid)
+    await expect(send(), value.slice(0, 20)).rejects.toThrow();
+  expect(await textOf(await send())).toBe('"ok"');
+});
+
+it("refuses a truncated response even on RST_STREAM NO_ERROR", async () => {
+  const { send } = await open(({ response }) => {
+    response.writeHead(200, { "content-type": "application/json" });
+    response.write("half");
+    setTimeout(
+      () => response.stream.close(http2.constants.NGHTTP2_NO_ERROR),
+      10,
+    );
+  });
+  const answer = await send();
+  await expect(textOf(answer)).rejects.toThrow();
+});
+it("accepts exactly 64 MiB and refuses one extra byte on that stream", async () => {
+  const chunk = Buffer.alloc(1024 * 1024, 32);
+  let calls = 0;
+  const { send } = await open(async ({ response }) => {
+    const extra = calls++;
+    response.writeHead(200, { "content-length": 64 * 1024 * 1024 + extra });
+    for (let i = 0; i < 64; i++)
+      if (!response.write(chunk)) await once(response, "drain");
+    response.end(extra ? "x" : "");
+  });
+  async function count() {
+    const reader = (await send()).body!.getReader();
+    let bytes = 0;
+    for (;;) {
+      const next = await reader.read();
+      if (next.done) return bytes;
+      bytes += next.value.length;
+    }
+  }
+  expect(await count()).toBe(64 * 1024 * 1024);
+  await expect(count()).rejects.toThrow();
 });

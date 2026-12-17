@@ -303,6 +303,9 @@ it("returns a clear tool error and holds after a second death", async () => {
   answer = (call) => host.kill(call.slotId);
   for (let i = 0; i < 2; i++) {
     const result = await client.call();
+    expect(
+      gateway.calls.filter((path) => path.includes("/grants/")),
+    ).toHaveLength(3 + i);
     expect(result.status).toBe(200);
     expect(await result.json()).toMatchObject({
       result: {
@@ -685,4 +688,53 @@ it("bounds a silent startup status and resumes metrics after a lost acknowledgem
   await clock.advance(31000);
   expect(stopped).toBe(true);
   expect(reports).toBeGreaterThan(1);
+});
+
+it("keeps a concurrent stream alive without retrying a reset", async () => {
+  const client = await signIn(local, gateway, owner);
+  const first = deferred<PersonCall>();
+  answer = (call) => {
+    if (calls.length === 1) first.resolve(call);
+    else call.response.stream.close(8);
+  };
+  const waiting = client.call();
+  const call = await first.promise;
+  const failed = await client.call();
+  expect(failed.status).toBe(503);
+  expect(call.cancelled.aborted).toBe(false);
+  answerJson(call, { result: "intact" });
+  expect(await (await waiting).json()).toEqual({ result: "intact" });
+  expect(calls).toHaveLength(2);
+});
+it("keeps tool errors and 504 deadlines on the original session and activity private", async () => {
+  const client = await signIn(local, gateway, owner);
+  answer = (call) => {
+    if (calls.length === 1) {
+      call.response.writeHead(504);
+      call.response.end();
+      return;
+    }
+    call.response.setHeader(
+      "x-vana-activity",
+      Buffer.from(
+        JSON.stringify({
+          tool: "read_scope",
+          sources: ["marker-private"],
+          count: null,
+          outcome: "failed",
+        }),
+      ).toString("base64url"),
+    );
+    answerJson(call, { jsonrpc: "2.0", id: 1, result: { isError: true } });
+  };
+  expect((await client.call()).status).toBe(504);
+  const response = await client.call();
+  expect(response.status).toBe(200);
+  expect(response.headers.has("x-vana-activity")).toBe(false);
+  expect((await response.json()).result.isError).toBe(true);
+  expect(logs.join("")).not.toContain("marker-private");
+  expect(calls.map((c) => c.slotId)).toEqual([
+    calls[0]!.slotId,
+    calls[0]!.slotId,
+  ]);
 });
