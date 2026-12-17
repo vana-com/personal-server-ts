@@ -33,6 +33,7 @@ export interface CheckedGrants {
 export async function checkGrants(options: {
   gateway: Pick<Gateway, "client">;
   signal?: AbortSignal;
+  onEnded?(grant: McpConnectionGrant): void;
   gatewayConfig: DataPortabilityGatewayConfig;
   connection: Pick<McpConnectionRecord, "granteeAddress" | "granteePublicKey">;
   binding: McpOwnerBinding;
@@ -116,16 +117,31 @@ export async function checkGrants(options: {
   for (let from = 0; from < grants.length; from += LOOKUPS_AT_ONCE) {
     options.signal?.throwIfAborted();
     const some = grants.slice(from, from + LOOKUPS_AT_ONCE);
-    const results = await Promise.all(some.map(check));
-    results.forEach((result, i) => {
-      const asked = some[i]!;
-      if (typeof result === "string") return checked[result].push(asked);
-      checked.live.push(result);
-      const removed = asked.scopes.filter(
-        (scope) => !result.scopes.includes(scope),
-      );
-      if (removed.length) checked.dead.push({ ...asked, scopes: removed });
-    });
+    const results = await Promise.all(
+      some.map(async (asked) => {
+        const result = await check(asked);
+        const live = typeof result === "string" ? undefined : result;
+        const removed = asked.scopes.filter(
+          (scope) => !live?.scopes.includes(scope),
+        );
+        const dead =
+          result !== "refused" && removed.length
+            ? { ...asked, scopes: removed }
+            : undefined;
+        // Do not wait for a sibling lookup that might stall or reject.
+        if (dead) options.onEnded?.(dead);
+        return {
+          live,
+          dead,
+          refused: result === "refused" ? asked : undefined,
+        };
+      }),
+    );
+    for (const { live, dead, refused } of results) {
+      if (live) checked.live.push(live);
+      if (dead) checked.dead.push(dead);
+      if (refused) checked.refused.push(refused);
+    }
   }
   return checked;
 }

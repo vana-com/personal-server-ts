@@ -74,6 +74,33 @@ export function createReads(options: {
     );
   }
 
+  function check(
+    connection: McpConnectionRecord,
+    binding: McpOwnerBinding,
+    read?: Read,
+  ) {
+    return checkGrants({
+      gateway: read ? { client: gateway.clientFor(read.signal) } : gateway,
+      signal: read?.signal,
+      gatewayConfig,
+      connection,
+      binding,
+      grants: connection.grants,
+      onEnded(grant) {
+        const ended = new Set(permissions([grant]));
+        for (const other of active) {
+          if (other === read || other.connectionId !== connection.id) continue;
+          for (const key of ended) other.withdrawn.add(key);
+          if (
+            other.checked &&
+            permissions(other.checked.grants.live).some((key) => ended.has(key))
+          )
+            other.abort.abort();
+        }
+      },
+    });
+  }
+
   async function verify(
     read: Read,
     connection: McpConnectionRecord,
@@ -87,14 +114,7 @@ export function createReads(options: {
         if (error instanceof McpOwnerAccessRevokedError) return null;
         throw error;
       }),
-      checkGrants({
-        gateway: { client: gateway.clientFor(read.signal) },
-        signal: read.signal,
-        gatewayConfig,
-        connection,
-        binding,
-        grants: connection.grants,
-      }),
+      check(connection, binding, read),
     ]);
     read.signal.throwIfAborted();
     const current = await signIn.getConnection(connection.id);
@@ -118,18 +138,6 @@ export function createReads(options: {
       if (repeated) throw new GatewayUnavailable();
       return verify(read, connection, binding, true);
     }
-    // If a second check observes a withdrawal, end reads that were still
-    // permitted to sign under it. Unaffected grants remain usable.
-    const ended = new Set(permissions(grants.dead));
-    for (const other of active) {
-      if (other === read || other.connectionId !== connection.id) continue;
-      for (const id of ended) other.withdrawn.add(id);
-      if (
-        other.checked &&
-        permissions(other.checked.grants.live).some((key) => ended.has(key))
-      )
-        other.abort.abort();
-    }
     read.checked = { person: identity, grants };
     return grants.live;
   }
@@ -140,6 +148,7 @@ export function createReads(options: {
       for (const read of active) read.abort.abort();
     },
     revoke,
+    check,
     verify,
     async run(request: Request, serve: () => Promise<Response>) {
       const abort = new AbortController();

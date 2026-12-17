@@ -843,3 +843,42 @@ it("keeps the signed subset, stops a narrowed read and permits reapproval under 
   ).toBe(200);
   expect(await (await client.call()).text()).toContain(owner.address);
 });
+
+it.each(["missing", "outage", "approval"])(
+  "withdraws known permissions during %s even when other checks cannot finish",
+  async (mode) => {
+    const client = await signIn(local, gateway, owner, [
+      "github.profile",
+      "spotify.profile",
+    ]);
+    answer = ({ response }) => {
+      response.writeHead(200);
+      response.write("{");
+    };
+    const reading = await client.call();
+    const active = calls[0]!;
+    expect((await sign(active)).status).toBe(200);
+    await gateway.revoke(client.grants[0]!.grantId, owner);
+    const other = client.grants[1]!.grantId;
+    if (mode === "approval") {
+      expect(
+        (
+          await ownerConnections(
+            "/v1/mcp/connections/" + client.connectionId + "/approve",
+            client.grants.slice(1),
+          )
+        ).status,
+      ).toBe(200);
+    } else {
+      if (mode === "missing") gateway.grants.delete(other);
+      else
+        gateway.instead = (_, path) =>
+          path.endsWith(other) ? refused(503) : undefined;
+      expect((await client.call()).status).toBe(503);
+    }
+    expect((await sign(active)).status).toBe(403);
+    expect(active.cancelled.aborted).toBe(true);
+    expect((await client.refresh()).status).toBe(200);
+    await reading.body!.cancel().catch(() => {});
+  },
+);
