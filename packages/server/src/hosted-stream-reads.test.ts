@@ -51,6 +51,7 @@ import {
 import { endRequest } from "@opendatalabs/personal-server-ts-core/test-utils";
 import { acquireInContainer } from "./hosted-sandbox.test-utils.js";
 import { readHostedStreamReadsEnv } from "./hosted-stream-reads.js";
+import * as hierarchy from "./storage/hierarchy.js";
 import * as accessLog from "./logging/access-log.js";
 import {
   createHostedAccount,
@@ -3001,6 +3002,224 @@ describe("the size limits and old files", () => {
   }
   const BIG = "chatgpt.conversations";
   const SMALL = "spotify.savedTracks";
+  describe.each(["start", "between pages", "last page"])(
+    "access changes at %s",
+    (when) => {
+      it.each(["revoke", "expire", "remove builder"])(
+        "withholds the entire search on %s",
+        async (what) => {
+          await withOldFiles({
+            [BIG]: "quasarword private-match " + "plain text ".repeat(18_000),
+          });
+          const grant = { scopes: [BIG], revoked: false };
+          const gateway = gatewayClient(grant);
+          let changed = when === "start";
+          const hosted = await boot([BIG], {
+            gatewayClient: {
+              ...gateway,
+              async getBuilder(address) {
+                const app = await gateway.getBuilder(address);
+                if (changed && what === "remove builder") return null;
+                return app;
+              },
+              async getGrant(id) {
+                const current = await gateway.getGrant(id);
+                if (changed && what === "expire")
+                  return { ...current!, expiresAt: "1" };
+                if (changed && what === "revoke")
+                  return { ...current!, revokedAt: new Date().toISOString() };
+                return current;
+              },
+            },
+          });
+          const read = hierarchy.readScopeBlocks;
+          const pages = vi
+            .spyOn(hierarchy, "readScopeBlocks")
+            .mockImplementation(async (...args) => {
+              const page = await read(...args);
+              if (when === (page.nextCursor ? "between pages" : "last page"))
+                changed = true;
+              return page;
+            });
+          try {
+            const result = await hosted.tool("search_personal_context", {
+              query: "quasarword",
+            });
+            expect(changed).toBe(true);
+            if (when === "start") expect(pages).not.toHaveBeenCalled();
+            else expect(pages.mock.calls.length).toBeGreaterThan(1);
+            expect(JSON.stringify(result.body)).not.toContain("private-match");
+            expect(result.body.results ?? []).toEqual([]);
+          } finally {
+            pages.mockRestore();
+          }
+        },
+      );
+    },
+  );
+
+  it("answers a search again from what is left once its grant narrows", async () => {
+    await withOldFiles({ [BIG]: "garden plans", [SMALL]: "garden song" });
+    const grant = { scopes: [BIG, SMALL], revoked: false };
+    const hosted = await boot(grant.scopes, {
+      gatewayClient: gatewayClient(grant),
+    });
+    const read = hierarchy.readScopeBlocks;
+    const pages = vi
+      .spyOn(hierarchy, "readScopeBlocks")
+      .mockImplementation(async (...args) => {
+        const page = await read(...args);
+        grant.scopes = [BIG];
+        return page;
+      });
+    try {
+      const result = await hosted.tool("search_personal_context", {
+        query: "garden",
+      });
+      expect(JSON.stringify(result.body)).toContain("garden plans");
+      expect(JSON.stringify(result.body)).not.toContain("garden song");
+    } finally {
+      pages.mockRestore();
+    }
+  });
+
+  it("withholds a search revoked while its file reads are being logged", async () => {
+    await withOldFiles({ [BIG]: "garden plans" });
+    const grant = { scopes: [BIG], revoked: false };
+    const report = vi.fn();
+    const writer = vi
+      .spyOn(accessLog, "createAccessLogWriter")
+      .mockReturnValue({
+        write: async () => {
+          grant.revoked = true;
+        },
+      });
+    try {
+      const hosted = await boot([BIG], {
+        gatewayClient: gatewayClient(grant),
+        readFulfillmentReporter: { report },
+      });
+      const answer = await hosted.tool("search_personal_context", {
+        query: "garden",
+      });
+      expect(grant.revoked).toBe(true);
+      expect(JSON.stringify(answer.body)).not.toContain("garden plans");
+      expect(answer.isError).toBe(true);
+      expect(report).not.toHaveBeenCalled();
+    } finally {
+      writer.mockRestore();
+    }
+  });
+
+  it("withholds a grant that expires while the last mode lookup finishes", async () => {
+    const a = await withOldFiles({ [BIG]: "garden plans" });
+    const gateway = gatewayClient({ scopes: [BIG], revoked: false });
+    const end = Date.now() + 60_000;
+    const hosted = await boot([BIG], {
+      gatewayClient: {
+        ...gateway,
+        async getGrant(id) {
+          return {
+            ...(await gateway.getGrant(id))!,
+            expiresAt: new Date(end).toISOString(),
+          };
+        },
+      },
+    });
+    const intercept = a.remote.intercept;
+    let modes = 0;
+    a.remote.intercept = async (url, key) => {
+      if (url.pathname.endsWith("cutover/status") && ++modes === 2) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        vi.setSystemTime(end);
+      }
+      return intercept?.(url, key);
+    };
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const answer = await hosted.tool("search_personal_context", {
+        query: "garden",
+      });
+      expect(modes).toBe(2);
+      expect(JSON.stringify(answer.body)).not.toContain("garden plans");
+      expect(answer.isError).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([1, 3])(
+    "checks access twice per source, not per page, searching %i old files",
+    async (sources) => {
+      const text = "a line of text about ordinary things and nothing else. "
+        .repeat(175_000)
+        .slice(0, 9_400_000);
+      await withOldFiles({
+        [BIG]: text + " quasarword",
+        [SMALL]: text.slice(0, 250_000),
+        "github.repos": text.slice(0, 250_000),
+      });
+      const scopes = ["*"];
+      const gateway = gatewayClient({ scopes, revoked: false });
+      const calls: string[] = [];
+      const wait = async (name: string) => {
+        calls.push(name);
+        await new Promise((resolve) => setTimeout(resolve, 80));
+      };
+      const inner = globalThis.fetch;
+      vi.stubGlobal(
+        "fetch",
+        async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = new URL(
+            input instanceof Request ? input.url : input.toString(),
+          );
+          if (url.origin === GATEWAY)
+            await wait(
+              url.pathname.endsWith("cutover/status") ? "mode" : "files",
+            );
+          return inner(input, init);
+        },
+      );
+      const hosted = await boot(scopes, {
+        gatewayClient: {
+          ...gateway,
+          async getBuilder(address) {
+            await wait("builder");
+            return gateway.getBuilder(address);
+          },
+          async getGrant(id) {
+            await wait("grant");
+            return gateway.getGrant(id);
+          },
+          async getServer(address) {
+            await wait("server");
+            return gateway.getServer(address);
+          },
+        },
+      });
+      calls.length = 0;
+      const { body } = await hosted.tool("search_personal_context", {
+        query: "quasarword",
+        timeoutMs: 30_000,
+        ...(sources === 1 && { scopes: [BIG] }),
+      });
+      // Before reuse these files took 388 and 408 Gateway calls without
+      // latency, and timed out before the match with 80 ms per request.
+      // Count requests instead of asserting wall time on a shared runner.
+      expect(calls.filter((name) => name === "mode")).toHaveLength(2);
+      expect(calls.filter((name) => name === "files")).toHaveLength(1);
+      expect(calls.filter((name) => name === "builder")).toHaveLength(
+        2 * sources,
+      );
+      expect(calls.filter((name) => name === "grant")).toHaveLength(
+        2 * sources + 2,
+      );
+      expect(calls).toHaveLength(6 + 4 * sources);
+      expect(body.searchedScopes).toHaveLength(sources);
+      expect(body.results[0].preview).toContain("quasarword");
+    },
+    60_000,
+  );
   const LIMIT = { hostedStreamReads: { maxSourceBytes: 10_000 } };
   const bigAndSmall = () =>
     withOldFiles({

@@ -37,6 +37,7 @@ import {
   parseMetadataHeader,
 } from "../contracts/binary.js";
 import { LINEAGE_KEY } from "../lineage/lineage.js";
+import type { FileSearchCheck } from "./file-search-check.js";
 import { signMcpGranteeRequest } from "./grantee.js";
 import {
   assertScopeNotDeleted,
@@ -589,6 +590,8 @@ export interface CreateMcpDataReadClientOptions {
    * session). Surfaced as `McpDataReadClient.enforcesPayment`.
    */
   enforcesPayment?: boolean;
+  /** One answer of an always-on server, which makes this check before it leaves. */
+  fileSearch?: FileSearchCheck;
 }
 
 type BuilderReadAuthorization = Awaited<
@@ -886,16 +889,20 @@ function buildReadClient(
       request.headers.get("x-real-ip") ??
       "unknown";
     const userAgent = request.headers.get("user-agent") ?? "unknown";
-    await options.dataApiDeps.accessLogWriter.write({
-      logId,
-      grantId: params.authResult?.grantId ?? params.grantId,
-      builder: params.authResult?.builder ?? options.granteeAccount.address,
-      action: "read",
-      scope: params.scope,
-      timestamp,
-      ipAddress,
-      userAgent,
-    });
+    const write = async () =>
+      options.dataApiDeps.accessLogWriter.write({
+        logId,
+        grantId: params.authResult?.grantId ?? params.grantId,
+        builder: params.authResult?.builder ?? options.granteeAccount.address,
+        action: "read",
+        scope: params.scope,
+        timestamp,
+        ipAddress,
+        userAgent,
+      });
+    const written = write();
+    options.fileSearch?.logging(written);
+    await written;
     return { logId, timestamp, ipAddress, userAgent };
   }
 
@@ -923,6 +930,19 @@ function buildReadClient(
       giveBack?.();
     }
   }
+
+  // Only the immediate continuation of this exact file can use its first
+  // page's authorization. Deletion, redaction and logging still run per page.
+  let continuation:
+    | {
+        scope: string;
+        grantId: string;
+        fileId?: string;
+        at: string;
+        cursor: string;
+        authorization: Awaited<ReturnType<typeof authorizeScopeRead>>;
+      }
+    | undefined;
 
   return {
     enforcesPayment: options.enforcesPayment ?? false,
@@ -1199,15 +1219,34 @@ function buildReadClient(
       // x402 there, and deleted data must never be charged for.
       await assertScopeReadable(scope, selectedEntry);
 
-      const { request, authResult } = await authorizeScopeRead({
-        scope,
-        grantId,
-        fileId: selectedEntry.fileId ?? undefined,
-        // The exact version this read serves (cursor-pinned or latest) —
-        // a payment-enforcing auth port binds the x402 settlement to it.
-        at: selectedEntry.collectedAt,
-        payment,
-      });
+      const fileId = selectedEntry.fileId ?? undefined;
+      const at = selectedEntry.collectedAt;
+      const search =
+        !options.enforcesPayment &&
+        !options.dataApiDeps.paymentEnabled &&
+        payment === undefined &&
+        !blockIds?.length &&
+        tool === "search_personal_context"
+          ? options.fileSearch
+          : undefined;
+      search?.signal.throwIfAborted();
+      const authorize = () =>
+        authorizeScopeRead({ scope, grantId, fileId, at, payment });
+      const previous = continuation;
+      continuation = undefined;
+      const reused =
+        search &&
+        previous &&
+        previous.cursor === cursor &&
+        previous.scope === scope &&
+        previous.grantId === grantId &&
+        previous.fileId === fileId &&
+        previous.at === at
+          ? previous.authorization
+          : undefined;
+      const authorization = reused ?? (await authorize());
+      if (!reused) search?.passed(authorize);
+      const { request, authResult } = authorization;
 
       try {
         const result = await storage.readScopeBlocks(
@@ -1219,8 +1258,36 @@ function buildReadClient(
             ...(blockIds?.length ? { blockIds } : {}),
           },
         );
+        // A search that ran out of time goes on without this page. Then it is
+        // neither logged nor reported: the answer may have left already.
+        if (search) given?.throwIfAborted();
+        if (search && result.nextCursor)
+          continuation = {
+            scope,
+            grantId,
+            fileId,
+            at,
+            cursor: result.nextCursor,
+            authorization,
+          };
         const { logId, timestamp, ipAddress, userAgent } =
           await writeReadAccessLog(request, { scope, grantId, authResult });
+        const answer = isOwnerView(authResult)
+          ? { status: 200, ...result }
+          : {
+              status: 200,
+              ...result,
+              blocks: redactBlockPayloadsForGrantee(
+                result.blocks,
+                await resolveBlockRedactionContext(
+                  storage,
+                  scope,
+                  selectedEntry.collectedAt,
+                  result.blocks,
+                ),
+              ),
+            };
+        if (search) given?.throwIfAborted();
         // A block-addressed read serves a hand-picked subset, so it never
         // completes the scope the way an uncursored full read does; reporting
         // fulfillment for it would settle the read on partial data.
@@ -1245,21 +1312,7 @@ function buildReadClient(
             userAgent,
           });
         }
-        return isOwnerView(authResult)
-          ? { status: 200, ...result }
-          : {
-              status: 200,
-              ...result,
-              blocks: redactBlockPayloadsForGrantee(
-                result.blocks,
-                await resolveBlockRedactionContext(
-                  storage,
-                  scope,
-                  selectedEntry.collectedAt,
-                  result.blocks,
-                ),
-              ),
-            };
+        return answer;
       } catch (err) {
         if (err instanceof ProtocolError) {
           throw new McpDataReadError(err.code, err.toJSON());

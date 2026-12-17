@@ -107,6 +107,7 @@ const ALLOWED = new Set([
   "core/localdb/uploaded-blobs.js",
   "core/mcp/approval-url.js",
   "core/mcp/connection-api.js",
+  "core/mcp/file-search-check.js",
   "core/mcp/grantee.js",
   "core/mcp/read-client.js",
   "core/mcp/resources.js",

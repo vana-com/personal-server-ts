@@ -465,6 +465,8 @@ export interface McpExecutionDeps extends Omit<McpRouteDeps, "profile"> {
   /** The tools and instructions offered. Default: all. */
   profile?: McpProfile;
   readonly access?: McpRequestAccess;
+  /** The request is a search, which may read a file in many pages. */
+  readonly isSearch?: boolean;
 }
 
 /** Writes as the connection grantee, when the host wired MCP writes. */

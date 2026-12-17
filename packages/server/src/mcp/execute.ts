@@ -1,4 +1,8 @@
 import {
+  gatewayGrantLiveness,
+  type GatewayGrantResponse,
+} from "@opendatalabs/personal-server-ts-core/grants";
+import {
   holdReadRecords,
   type OnDemandStreamReads,
   type PersonalServerApiAuthPort,
@@ -7,6 +11,8 @@ import {
 import { ProtocolError } from "@opendatalabs/personal-server-ts-core/errors";
 import type { ServerAccount } from "@opendatalabs/personal-server-ts-core/keys";
 import {
+  createFileSearchCheck,
+  type FileSearchCheck,
   type createMcpDataReadClient,
   liveMcpGrants,
   loadMcpGranteeAccount,
@@ -151,8 +157,16 @@ export function executeMcpRequest(
     });
   const dataApiDeps = buildDataApiDeps(deps, host, loads);
   let chosen = { loads, dataApiDeps };
-  const readClientOver = (over: Partial<PersonalServerDataApiDeps> = {}) =>
+  /** The last grants the Gateway showed, to see them expire without asking. */
+  const shown = new Map<string, GatewayGrantResponse>();
+  const isLive = (grant: GatewayGrantResponse) =>
+    gatewayGrantLiveness(grant, Date.now()).status === "live";
+  const readClientOver = (
+    over: Partial<PersonalServerDataApiDeps> = {},
+    fileSearch?: FileSearchCheck,
+  ) =>
     host.readClient({
+      fileSearch,
       serverOrigin: resolveOrigin(deps.serverOrigin),
       granteeAccount,
       dataApiDeps: { ...chosen.dataApiDeps, ...over },
@@ -168,7 +182,14 @@ export function executeMcpRequest(
     activityRecorder: deps.activityRecorder,
     verifyGrantsLive: () =>
       loads
-        ? lookUpLiveMcpGrants(connection, deps.gateway)
+        ? lookUpLiveMcpGrants(connection, {
+            async getGrant(id) {
+              const grant = await deps.gateway.getGrant(id);
+              if (grant && isLive(grant)) shown.set(id, grant);
+              else shown.delete(id);
+              return grant;
+            },
+          })
         : liveMcpGrants(connection, deps.gateway),
     hosted: loads && {
       async openAnswer(granted, afresh) {
@@ -188,15 +209,27 @@ export function executeMcpRequest(
         const touchedFiles =
           readsFiles && now.some((load) => load.state !== "failed");
         const { refreshAccountMode } = deps;
+        const fileSearch =
+          deps.isSearch && touchedFiles && refreshAccountMode
+            ? createFileSearchCheck(request.signal)
+            : undefined;
+        // Its many log entries are written as it reads, so that nothing slow
+        // is left to do after the last check. Reports wait for the release.
+        if (fileSearch)
+          records.accessLogWriter = chosen.dataApiDeps.accessLogWriter;
         return {
+          fileSearch,
           readClient: withScopeLoads(
-            readClientOver({
-              ...records,
-              ...(streamSyncRead &&
-                reads && {
-                  streamSyncRead: { ...streamSyncRead, onDemand: reads },
-                }),
-            }),
+            readClientOver(
+              {
+                ...records,
+                ...(streamSyncRead &&
+                  reads && {
+                    streamSyncRead: { ...streamSyncRead, onDemand: reads },
+                  }),
+              },
+              fileSearch,
+            ),
             now,
             reads &&
               ((scope) => reads.load([scope], { signal: request.signal })),
@@ -209,7 +242,10 @@ export function executeMcpRequest(
             },
           }),
           assertCurrent() {
+            request.signal.throwIfAborted();
             if (mode && readsFiles) assertReadsFiles(mode);
+            if (fileSearch && ![...shown.values()].every(isLive))
+              throw new Error("A grant of this search has expired");
           },
           // Nothing tells this server of a switch, so an answer from old files
           // waits for the Gateway to say the account still reads them.
