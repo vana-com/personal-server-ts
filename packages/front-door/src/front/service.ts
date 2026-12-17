@@ -11,10 +11,7 @@ import {
   ensureMcpGranteeRegistered,
   READ_ONLY_MCP_PROFILE,
 } from "@opendatalabs/personal-server-ts-core/mcp";
-import {
-  createTeeMcpIngress,
-  verifyTeeMcpGrants,
-} from "@opendatalabs/personal-server-ts-server/mcp/tee";
+import { createTeeMcpIngress } from "@opendatalabs/personal-server-ts-server/mcp/tee";
 import type { FrontKeeper, HostControl } from "../contracts/index.js";
 import type { KeyDeriver } from "../keys/index.js";
 import { deriveSignInKeys, openMemorySignIn } from "../state/index.js";
@@ -227,16 +224,7 @@ export async function createFrontDoor(
         return false;
       }
     },
-    async verifyGrants(connection, binding, grants) {
-      return verifyTeeMcpGrants({
-        connection,
-        binding,
-        grants,
-        chainId,
-        gatewayConfig,
-        gateway: gateway.client,
-      });
-    },
+    verifyGrants: reads.approve,
     verifyCurrentGrants: (connection, binding) =>
       reads.verify(reads.current(), connection, binding),
     async dispatch(request, connection, binding) {

@@ -21,10 +21,14 @@ import type { Gateway } from "./gateway.js";
 
 const LOOKUPS_AT_ONCE = 8;
 
+export interface GrantFact extends McpConnectionGrant {
+  version: bigint;
+  expiryMs: number;
+  ended: boolean;
+}
+
 export interface CheckedGrants {
   live: McpConnectionGrant[];
-  /** Earliest signed deadline among the permissions passed to the sandbox. */
-  expiryMs?: number;
   /** Revoked, expired, or removed from a newer signed registration. */
   dead: McpConnectionGrant[];
   /** Unknown to the Gateway, or not what was approved. Says nothing final. */
@@ -35,7 +39,7 @@ export interface CheckedGrants {
 export async function checkGrants(options: {
   gateway: Pick<Gateway, "client">;
   signal?: AbortSignal;
-  onChecked?(grant: McpConnectionGrant): void;
+  onChecked?(grant: GrantFact): void;
   gatewayConfig: DataPortabilityGatewayConfig;
   connection: Pick<McpConnectionRecord, "granteeAddress" | "granteePublicKey">;
   binding: McpOwnerBinding;
@@ -48,7 +52,7 @@ export async function checkGrants(options: {
 
   const check = async (
     asked: McpConnectionGrant,
-  ): Promise<McpConnectionGrant | "dead" | "refused"> => {
+  ): Promise<GrantFact | "refused"> => {
     const grant = await client.getGrant(asked.grantId);
     if (
       !builder ||
@@ -56,9 +60,12 @@ export async function checkGrants(options: {
       binding.chainId !== gatewayConfig.chainId ||
       !isSameId(builder.granteeAddress, connection.granteeAddress) ||
       !isSameId(builder.publicKey, connection.granteePublicKey) ||
-      !isSameId(grant.id, asked.grantId)
+      !isSameId(grant.id, asked.grantId) ||
+      !/^(0|[1-9]\d{0,77})$/.test(grant.grantVersion)
     )
       return "refused";
+    const grantId = asked.grantId;
+    const version = BigInt(grant.grantVersion);
     if (grant.revokedAt !== null) {
       // DELETE increments grantVersion but retains the original signature.
       // A Gateway withdrawal may remove access only for this exact binding.
@@ -75,7 +82,7 @@ export async function checkGrants(options: {
         return "refused";
       const time = parseGatewayGrantDeadline(at);
       return time && time.expiryMs > 0 && time.expiryMs <= Date.now()
-        ? "dead"
+        ? { grantId, version, scopes: [], ended: true, expiryMs: 0 }
         : "refused";
     }
     try {
@@ -108,17 +115,13 @@ export async function checkGrants(options: {
         !(status === "expired" && expired))
     )
       return "refused";
-    if (expired) return "dead";
-    const [live] = narrowGrants(
-      [asked],
-      [{ grantId: asked.grantId, scopes: grant.scopes }],
-    );
-    if (live && deadline)
-      checked.expiryMs = Math.min(
-        checked.expiryMs ?? Infinity,
-        deadline.expiryMs,
-      );
-    return live ?? "dead";
+    return {
+      grantId,
+      version,
+      scopes: grant.scopes,
+      ended: expired,
+      expiryMs: deadline?.expiryMs ?? Infinity,
+    };
   };
   for (let from = 0; from < grants.length; from += LOOKUPS_AT_ONCE) {
     options.signal?.throwIfAborted();
@@ -126,11 +129,11 @@ export async function checkGrants(options: {
     const results = await Promise.all(
       some.map(async (asked) => {
         const result = await check(asked);
-        if (result !== "refused")
-          options.onChecked?.(
-            result === "dead" ? { ...asked, scopes: [] } : result,
-          );
-        return result;
+        if (result === "refused") return result;
+        options.onChecked?.(result);
+        return result.ended
+          ? "dead"
+          : (narrowGrants([asked], [result])[0] ?? "dead");
       }),
     );
     results.forEach((result, i) => {

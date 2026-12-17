@@ -1178,3 +1178,85 @@ it.each([true, false])(
     expect(clock.pending()).toBe(0);
   },
 );
+
+it.each(["shorten", "renew"])(
+  "follows a new signed expiry during a read (%s)",
+  async (mode) => {
+    const start = Math.floor(Date.now() / 1000);
+    vi.spyOn(Date, "now").mockReturnValue(start * 1000);
+    const client = await signIn(
+      local,
+      gateway,
+      owner,
+      undefined,
+      BigInt(start + (mode === "renew" ? 2 : 30)),
+    );
+    const normal = answer;
+    answer = ({ response }) => {
+      response.writeHead(200);
+      response.write("{");
+    };
+    const reading = await client.call();
+    answer = normal;
+    const row = await signedGrant(
+      1,
+      owner,
+      [...gateway.builders.values()][0]!,
+      ["github.profile"],
+      BigInt(start + (mode === "renew" ? 90 : 2)),
+      2n,
+    );
+    gateway.grants.set(row.id, row);
+    await (await client.call()).text();
+    await clock.advance(2000);
+    expect((await sign(calls[0]!)).status).toBe(mode === "renew" ? 200 : 403);
+    expect(calls[0]!.cancelled.aborted).toBe(mode === "shorten");
+    await clock.advance(53000);
+    expect((await sign(calls[0]!)).status).toBe(403);
+    await reading.body!.cancel().catch(() => {});
+  },
+);
+
+it.each(["same version", "older version"])(
+  "does not publish a delayed request's selection over a widened read (%s)",
+  async (mode) => {
+    const client = await signIn(local, gateway, owner);
+    const scopes = ["github.profile", "spotify.profile"];
+    const wide = await signedGrant(
+      1,
+      owner,
+      [...gateway.builders.values()][0]!,
+      scopes,
+      0n,
+      2n,
+    );
+    if (mode === "same version") gateway.grants.set(wide.id, wide);
+    const started = deferred<void>(),
+      resume = deferred<void>();
+    upstream = async (input, init) => {
+      const result = await gateway.fetch(input, init);
+      if (String(input).endsWith(wide.id)) {
+        upstream = gateway.fetch;
+        started.resolve();
+        await resume.promise;
+      }
+      return result;
+    };
+    const old = client.call();
+    await started.promise;
+    gateway.grants.set(wide.id, wide);
+    const path = "/v1/mcp/connections/" + client.connectionId + "/approve";
+    expect(
+      (await ownerConnections(path, [{ grantId: wide.id, scopes }])).status,
+    ).toBe(200);
+    answer = ({ response }) => {
+      response.writeHead(200);
+      response.write("{");
+    };
+    const reading = await client.call("spotify.profile");
+    resume.resolve();
+    expect((await old).status).toBe(503);
+    expect((await sign(calls[0]!)).status).toBe(200);
+    await reading.body!.cancel();
+  },
+);

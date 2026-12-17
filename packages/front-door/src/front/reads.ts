@@ -8,6 +8,7 @@ import {
 } from "@opendatalabs/personal-server-ts-core/mcp";
 import {
   McpOwnerAccessRevokedError,
+  McpGrantRejectedError,
   type McpOwnerBinding,
 } from "@opendatalabs/personal-server-ts-server/mcp/tee";
 import type { HostedSignIn } from "../state/index.js";
@@ -15,7 +16,7 @@ import { createSignInTokens } from "../state/sign-in-tokens.js";
 import { untilAborted, type Clock } from "./clock.js";
 import type { CheckedRequest } from "./dispatch.js";
 import { GatewayUnavailable, type Gateway } from "./gateway.js";
-import { checkGrants } from "./grants.js";
+import { checkGrants, type GrantFact } from "./grants.js";
 import type { Identities } from "./identity.js";
 import type { FrontSettings } from "./service.js";
 
@@ -44,7 +45,6 @@ export interface Read {
   abort: AbortController;
   connectionId?: string;
   checked?: CheckedRequest;
-  observed: Map<string, McpConnectionGrant[]>;
   scopeAccess?: RequestMcpScopeAccessOutput;
   streaming?: boolean;
   done(): void;
@@ -73,42 +73,53 @@ export function createReads(options: {
     return result;
   }
 
-  function covered(read: Read, grants: McpConnectionGrant[]) {
-    return grants.every((grant) => {
-      const latest = read.observed.get(grant.grantId);
-      return (
-        !latest || includesMcpGrants(narrowGrants([grant], latest), [grant])
-      );
-    });
-  }
-
-  function check(
+  // Only verified Gateway facts are shared. Each lookup still authenticates
+  // the owner and builder, and each request keeps its own selected scopes.
+  const facts = new Map<string, GrantFact & { until: number }>();
+  const latest = (g: McpConnectionGrant) => facts.get(g.grantId.toLowerCase())!;
+  async function check(
     connection: McpConnectionRecord,
     binding: McpOwnerBinding,
+    grants: McpConnectionGrant[],
     read?: Read,
   ) {
-    return checkGrants({
+    const seen: GrantFact[] = [];
+    const result = await checkGrants({
       gateway: read ? { client: gateway.clientFor(read.signal) } : gateway,
       signal: read?.signal,
       gatewayConfig,
       connection,
       binding,
-      grants: connection.grants,
+      grants,
       onChecked(grant) {
-        for (const other of active) {
-          if (other === read || other.connectionId !== connection.id) continue;
-          // Overlapping replies may arrive out of order. They can only
-          // restrict what an existing read may use.
-          const id = grant.grantId;
-          const prior = other.observed.get(id);
-          other.observed.set(
-            id,
-            prior ? narrowGrants(prior, [grant]) : [grant],
-          );
-          if (other.checked) other.mayContinue();
+        const previous = latest(grant);
+        if (
+          !previous ||
+          previous.version < grant.version ||
+          (previous.version === grant.version && grant.ended && !previous.ended)
+        ) {
+          const id = grant.grantId.toLowerCase();
+          facts.set(id, {
+            ...grant,
+            until: clock.now() + (grant.expiryMs - Date.now()),
+          });
+          for (const other of active)
+            if (
+              other.checked?.grants.live.some(
+                (g) => g.grantId.toLowerCase() === id,
+              )
+            )
+              other.schedule();
         }
+        seen.push(grant);
       },
     });
+    const stale = () =>
+      seen.some((g) => {
+        const current = latest(g);
+        return current.version !== g.version || current.ended !== g.ended;
+      });
+    return { ...result, stale };
   }
 
   async function verify(
@@ -125,7 +136,7 @@ export function createReads(options: {
           if (error instanceof McpOwnerAccessRevokedError) return null;
           throw error;
         }),
-      check(connection, binding, read),
+      check(connection, binding, connection.grants, read),
     ]);
     read?.signal.throwIfAborted();
     const current = await signIn.getConnection(connection.id);
@@ -138,18 +149,18 @@ export function createReads(options: {
       current.connection.revision !== connection.revision
     )
       throw new GatewayUnavailable();
+    // An overlapping check may have finished while this reply was in flight.
+    // Never install older permission, even if the second lookup disagrees.
+    if (grants.stale()) {
+      if (repeated) throw new GatewayUnavailable();
+      return verify(read, connection, binding, true);
+    }
     if (identity === null || (grants.dead.length > 0 && !grants.live.length)) {
       await revoke(connection.id, connection.revision ?? 0);
       return [];
     }
     if (!grants.live.length) throw new GatewayUnavailable();
     if (!read || !identity) return grants.live;
-    // An overlapping check may have finished while this reply was in flight.
-    // Never install older permission, even if the second lookup disagrees.
-    if (!covered(read, grants.live)) {
-      if (repeated) throw new GatewayUnavailable();
-      return verify(read, connection, binding, true);
-    }
     read.checked = { person: identity, grants };
     read.schedule();
     read.signal.throwIfAborted();
@@ -163,33 +174,52 @@ export function createReads(options: {
     },
     revoke,
     verify,
+    async approve(
+      connection: McpConnectionRecord,
+      binding: McpOwnerBinding,
+      grants: McpConnectionGrant[],
+    ) {
+      const checked = await check(connection, binding, grants);
+      if (checked.refused.length || checked.stale())
+        throw new GatewayUnavailable();
+      if (
+        checked.dead.length ||
+        grants.some((g) => g.scopes.some((s) => !latest(g).scopes.includes(s)))
+      )
+        throw new McpGrantRejectedError("Grant rejected");
+    },
     async run(request: Request, serve: () => Promise<Response>) {
       const abort = new AbortController();
       const signal = AbortSignal.any([request.signal, abort.signal]);
       let cancel = () => {};
+      let until = Infinity,
+        expiry = Infinity;
       const read: Read = {
-        observed: new Map(),
         deadline: clock.now() + TIMEOUT_MS,
         mayContinue(stream) {
-          const grants = read.checked?.grants;
-          if (
-            clock.now() >= read.deadline ||
-            (grants &&
-              (Date.now() >= (grants.expiryMs ?? Infinity) ||
-                !covered(read, grants.live)))
-          )
-            abort.abort();
-          // A closed sandbox cannot sign. Its buffered answer can still be read.
+          if (clock.now() >= until || Date.now() >= expiry) abort.abort();
           return !signal.aborted && !stream?.closed;
         },
         schedule() {
           cancel();
-          const now = clock.now();
-          const expiry = read.checked?.grants.expiryMs;
-          if (expiry !== undefined)
-            read.deadline = Math.min(read.deadline, now + expiry - Date.now());
+          until = read.deadline;
+          expiry = Infinity;
+          // Recompute coverage only on a record change, never per chunk.
+          for (const grant of read.checked?.grants.live ?? []) {
+            const fact = latest(grant);
+            if (
+              fact.ended ||
+              !includesMcpGrants(
+                narrowGrants([grant], [{ ...fact, grantId: grant.grantId }]),
+                [grant],
+              )
+            )
+              return abort.abort();
+            until = Math.min(until, fact.until);
+            expiry = Math.min(expiry, fact.expiryMs);
+          }
           if (read.mayContinue())
-            cancel = clock.after(read.deadline - now, read.schedule);
+            cancel = clock.after(until - clock.now(), read.schedule);
         },
         signal,
         abort,
