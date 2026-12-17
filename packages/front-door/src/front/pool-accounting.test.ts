@@ -19,6 +19,8 @@ it.each(Array.from({ length: 100 }, (_, i) => i + 1))(
       seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
       return Math.floor((seed * limit) / 2 ** 32);
     };
+    const probe = seed % 2 === 0;
+    let faults = true;
     const capacity = 1 + random(5);
     const clock = createFakeClock();
     const fake = createFakeHost({ capacity });
@@ -34,15 +36,20 @@ it.each(Array.from({ length: 100 }, (_, i) => i + 1))(
     const pool = createPool<Person, Person, Link>({
       host: {
         ...fake,
-        async start() {
+        async start(signal) {
+          if (!faults) return fake.start(signal);
           const outcome = random(12);
           if (
             !outcome ||
             cleaning.size + (await fake.list()).slots.length >= capacity
           )
-            throw Error("full");
-          if (outcome === 1) throw Error("failed");
-          const slot = await fake.start();
+            throw Object.assign(Error(), { code: "full" });
+          if (outcome === 1)
+            throw Object.assign(Error(), { code: "launch-failed" });
+          const slot = await fake.start(signal);
+          if (outcome === 2) throw Error("broken connection");
+          if (outcome === 3) return new Promise<typeof slot>(() => {});
+
           if (!random(4)) await delay(1 + random(12000));
           return slot;
         },
@@ -76,9 +83,11 @@ it.each(Array.from({ length: 100 }, (_, i) => i + 1))(
     let remaining: number | undefined;
     pool.open((ms) => {
       pool.stopStarting();
-      void pool.drain(ms).then(async () => {
-        remaining = (await fake.list()).slots.length;
-      });
+      void pool
+        .drain(ms, () => fake.drained())
+        .then(async () => {
+          remaining = (await fake.list()).slots.length;
+        });
     });
 
     async function advance(ms: number) {
@@ -159,10 +168,35 @@ it.each(Array.from({ length: 100 }, (_, i) => i + 1))(
             : [0, 0, 1, 250, 1001, 3100][random(6)]!,
       );
     }
+    // On alternate seeds, turn off faults and prove every place can be
+    // assigned again. The other seeds drain in the middle of the workload.
+    if (probe) {
+      faults = false;
+      for (const v of visits) v.abort.abort();
+      await advance(630000);
+      const leases = Promise.allSettled(
+        Array.from({ length: capacity }, (_, i) =>
+          pool.acquire(
+            { id: "fresh" + i, epoch: 1 },
+            new AbortController().signal,
+          ),
+        ),
+      );
+      await advance(20000);
+      const recovered = await leases;
+      expect(recovered.filter((r) => r.status === "fulfilled")).toHaveLength(
+        capacity,
+      );
+      for (const r of recovered)
+        if (r.status === "fulfilled") r.value.release();
+    }
     fake.drain(20000);
     await advance(150);
     for (const v of visits) if (v.lease && random(2)) v.lease.release();
-    await advance(20000 - 150);
+    await advance(19000 - 150);
+    for (const v of visits) v.abort.abort();
+    await advance(1000);
+    expect(fake.drainAcknowledgements).toEqual([0]);
     expect(remaining).toBe(0);
     expect(errors).toEqual([]);
     expect(pool.numbers()).toMatchObject({ used: 0, open: 0, queued: 0 });
