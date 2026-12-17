@@ -226,8 +226,10 @@ export function createPool<P extends Person, Secret, L extends Link>(
     const startedAt = clock.now();
     let slot: Slot | undefined;
     try {
+      // A launch in flight may already occupy a place. During drain, wait
+      // for its ID so we can stop it before acknowledging the launcher.
       slot = await bounded(clock, host.start(), {
-        signal: closing.signal,
+        signal: stopped.signal,
         late: (slot) => stop(slot.slotId),
       });
       if (deadEarly.delete(slot.slotId)) slot = undefined;

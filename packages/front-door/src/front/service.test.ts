@@ -1009,3 +1009,32 @@ it("ends signing when the sandbox finishes even if the caller has not read its a
   expect((await sign(finished)).status).toBe(403);
   expect(await response.text()).toContain(owner.address);
 });
+
+it("waits for an outstanding launch and stops it before acknowledging drain", async () => {
+  await service.drain(0);
+  const launched = deferred<void>();
+  const release = deferred<void>();
+  const start = host.start;
+  host.start = async () => {
+    const slot = await start();
+    launched.resolve();
+    await release.promise;
+    return slot;
+  };
+  service = await createFrontDoor(settings, {
+    host,
+    keeper,
+    clock,
+    requestFetch: gateway.fetch,
+    report: createReport(() => {}),
+  });
+  await launched.promise;
+  host.drain(3000);
+  await clock.advance(10);
+  const early = host.drainAcknowledgements.slice();
+  release.resolve();
+  await clock.advance(10);
+  await service.drained;
+  expect(early).toEqual([]);
+  expect(host.drainAcknowledgements).toEqual([0]);
+});
