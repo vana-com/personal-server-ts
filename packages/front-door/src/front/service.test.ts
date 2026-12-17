@@ -1324,3 +1324,27 @@ it("lists again after a refused acknowledgement and retries until accepted", asy
   expect(host.drainAcknowledgements).toEqual([0]);
   expect(clock.pending()).toBe(0);
 });
+
+it("keeps an ended version final when a matching signed row reappears", async () => {
+  const client = await signIn(local, gateway, owner, [
+    "github.profile",
+    "spotify.profile",
+  ]);
+  const id = client.grants[1]!.grantId;
+  await gateway.revoke(id, owner);
+  await (await client.call()).text();
+  const builder = [...gateway.builders.values()][0]!;
+  gateway.grants.set(
+    id,
+    await signedGrant(2, owner, builder, ["spotify.profile"], 0n, 2n),
+  );
+  expect((await client.call("spotify.profile")).status).toBe(503);
+  expect(calls).toHaveLength(1);
+  gateway.grants.set(
+    id,
+    await signedGrant(2, owner, builder, ["spotify.profile"], 0n, 3n),
+  );
+  expect(await (await client.call("spotify.profile")).text()).toContain(
+    owner.address,
+  );
+});

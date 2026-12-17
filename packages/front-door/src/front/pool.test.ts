@@ -736,3 +736,33 @@ it("closes a lost start and reclaims its place after stopping and relisting the 
   expect(history).toEqual(["list", "start", "list", "stop", "list", "start"]);
   (await pool.acquire(person("next"), never)).release();
 });
+
+it("retries definite launcher refusals without waiting for a list", async () => {
+  const launcher = createFakeHost({ capacity: 1 });
+  let starts = 0,
+    lists = 0;
+  const { clock, pool } = await setUp({
+    spare: 1,
+    host: {
+      ...launcher,
+      async start() {
+        starts++;
+        if (starts <= 2)
+          throw Object.assign(Error(), {
+            code: starts === 1 ? "launch-failed" : "full",
+          });
+        return launcher.start();
+      },
+      async list() {
+        lists++;
+        return launcher.list();
+      },
+    },
+  });
+  await clock.advance(2999);
+  expect(starts).toBe(2);
+  await clock.advance(1);
+  expect(starts).toBe(3);
+  expect(lists).toBe(1);
+  (await pool.acquire(person("a"), never)).release();
+});
