@@ -186,7 +186,14 @@ export function serveRequests(options: {
     const left = new AbortController();
     stream.on("error", () => undefined);
     stream.on("aborted", () => left.abort(new Error("The front door left")));
-    stream.on("close", () => left.abort(new Error("The front door left")));
+    stream.on("close", () => {
+      // HTTP/2 can close normally before emitting finish on a small write.
+      if (
+        !stream.writableEnded ||
+        stream.rstCode !== http2.constants.NGHTTP2_NO_ERROR
+      )
+        left.abort(new Error("The front door left"));
+    });
     const line = (status: number) => ({
       status,
       ms: Math.round(performance.now() - startedAt),
