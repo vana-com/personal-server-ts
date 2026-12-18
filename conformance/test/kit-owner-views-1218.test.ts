@@ -82,3 +82,67 @@ test("the grant list decoder finds every fact it declares, so none is reported m
   // A grant with no instruction has none of the erasure facts: absent, as the cases that check "no receipt yet" read it.
   assert.deepEqual(Object.keys(live ?? {}).sort(), ["grantId", "readState"]);
 });
+
+// The affected set and decommission view the owner's offer reads (AffectedGrant and decommissionView, lifecycle.ts).
+const affected = {
+  action: "revoke",
+  grants: [
+    {
+      grant_id: "grt_1",
+      client_id: "music_recommendations",
+      source_id: "src",
+      purpose_code: "https://pdpp.dev/purpose/personalization",
+      issued_at: "2026-12-18T10:00:00.000Z",
+      access_mode: "continuous",
+      read_state: "revoked",
+      effect: "record",
+      disposition_required: true,
+      preselected: null,
+      options: { keep: { surviving_use: "personalization", retention_limit: "30 days" }, delete: { statements: ["The app must delete."] } },
+    },
+  ],
+  will_end: [],
+  will_record: ["grt_1"],
+};
+const decommission = {
+  grants: [
+    {
+      grant_id: "grt_1",
+      client_id: "music_recommendations",
+      read_state: "active",
+      stage: "offered",
+      warning: "No app has received this deletion request yet.",
+      options: affected.grants[0]?.options,
+      preselected: null,
+    },
+  ],
+};
+
+test("the offer decoder reads the two choices, none preselected, and what the action does to the grant", () => {
+  const decoded = decoder.decodeOwnerView(part.ownerLifecycleView.find(({ url }) => url === "{as}/owner/grants/affected") as never, affected);
+  assert.equal(decoded.invalidBinding, undefined);
+  assert.deepEqual(decoded.missing, []);
+  const [row] = decoded.json.grants as Record<string, unknown>[];
+  assert.deepEqual(row?.choices, ["keep", "delete"]);
+  assert.equal(row?.selected, null);
+  assert.equal(row?.effect, "record-disposition");
+  assert.equal(row?.readState, "revoked");
+});
+
+test("the decommission decoder reads each grant's stage and choices, and its warning when it has one", () => {
+  const view = part.ownerLifecycleView.find(({ url }) => url === "{as}/owner/decommission") as never;
+  const decoded = decoder.decodeOwnerView(view, decommission);
+  assert.equal(decoded.invalidBinding, undefined);
+  assert.deepEqual(decoded.missing, []);
+  const [row] = decoded.json.grants as Record<string, unknown>[];
+  assert.deepEqual([row?.stage, row?.choices, row?.deliveryWarning], ["offered", ["keep", "delete"], "No app has received this deletion request yet."]);
+  const quiet = decoder.decodeOwnerView(view, { grants: [{ ...decommission.grants[0], warning: undefined }] });
+  assert.deepEqual(quiet.missing, []);
+});
+
+test("the kit's two owner review routes are the owner's own reads on the authorization server base", () => {
+  const { ownerOffer, ownerDecommission } = (part as unknown as { routes: Record<string, { method: string; url: string; as: string }> }).routes;
+  assert.deepEqual([ownerOffer?.as, ownerOffer?.method, ownerDecommission?.as, ownerDecommission?.method], ["owner", "GET", "owner", "GET"]);
+  assert.match(ownerOffer?.url ?? "", /^\{as\}\/owner\/grants\/affected\?.*grant_id=\{grantId\}/u);
+  assert.equal(ownerDecommission?.url, "{as}/owner/decommission");
+});

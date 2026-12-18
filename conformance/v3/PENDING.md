@@ -48,3 +48,11 @@ The items below are written as the contract says but do not work yet. Each names
     and the `content` capture mode from branch `conf/r1-evidence-1218` (commits 7a2f98d57e and 640be80ed2) or later; the
     suite pin (`parameters.base.json`, `suite.env`) must move to a commit that holds them, or intake refuses the kit. Closes
     when the pin moves.
+
+12. **Owner review routes and decoders (`parts/owner-views.json`).** The part declares `ownerOffer` and `ownerDecommission`
+    (the owner's reads of one grant's disposition offer and of the decommission review) and the decoders for the grant
+    list, the offer and the decommission view. The suite reads both routes from commit d5828abc74 of `conf/r3-lifecycle2-1218`
+    or later; the suite pin (`parameters.base.json`, `suite.env`) must move to a commit that holds them, or intake refuses
+    the kit. The grant list carries no stored instruction ledger: no Personal Server route returns the report ledger
+    (`GET /pdpp/v1/owner/lifecycle/history` is history currency), so `ownerHistory.instruction` stays unserved and the cases
+    that need the ledger itself (retained-report corrections) stay `not-run`.
