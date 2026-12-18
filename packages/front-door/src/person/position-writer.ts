@@ -4,6 +4,7 @@ import type { LiveRequest } from "./live-requests.js";
 
 const SAVE_WAIT_MS = 2_000;
 const CONCURRENCY = 8;
+const BACKGROUND_CONCURRENCY = 2;
 
 type Failure = "full" | "unavailable";
 interface Saving {
@@ -39,7 +40,8 @@ export function createPositionWriter(
   // door keeps the furthest position, regardless of completion order.
   const saving = new Map<HostedSourcePosition, Saving>();
 
-  // One queue per sandbox. Transfer a released slot directly to the next
+  let background = 0;
+  // One foreground queue per sandbox. Transfer a released slot directly to the next
   // waiter, dropping requests that left before their turn.
   let active = 0;
   const waiting = new Set<() => void>();
@@ -73,7 +75,12 @@ export function createPositionWriter(
     }
   }
 
-  async function save(key: string, requestId: string, signal: AbortSignal) {
+  async function save(
+    key: string,
+    requestId: string,
+    signal: AbortSignal,
+    retry = false,
+  ) {
     for (;;) {
       signal.throwIfAborted();
       const position = unsaved.get(key);
@@ -88,9 +95,9 @@ export function createPositionWriter(
         }
         continue;
       }
-      const done = run(signal, () =>
-        callbacks.savePosition({ requestId, position }, signal),
-      )
+      const write = () =>
+        callbacks.savePosition({ requestId, position }, signal);
+      const done = (retry ? write() : run(signal, write))
         .then(() => {
           if (unsaved.get(key) === position) unsaved.delete(key);
         })
@@ -156,13 +163,24 @@ export function createPositionWriter(
     // Only a live, granted request can retry an unrelated checkpoint.
     // Never make the answer wait for these retries.
     async function retry() {
-      // Leave at least one slot for a new answer even if retries stall.
-      if (active >= CONCURRENCY - 1) await needed;
+      // Opportunistic retries have their own slots. Never queue them ahead
+      // of foreground work or occupy any of its eight slots.
+      if (active >= CONCURRENCY) await needed;
       for (const key of pending) {
-        if (signal.aborted || active >= CONCURRENCY - 1) return;
+        if (
+          signal.aborted ||
+          active >= CONCURRENCY ||
+          background >= BACKGROUND_CONCURRENCY
+        )
+          return;
         const position = unsaved.get(key);
         if (!position || saving.has(position)) continue;
-        await save(key, request.id, signal).catch(() => undefined);
+        background++;
+        try {
+          await save(key, request.id, signal, true).catch(() => undefined);
+        } finally {
+          background--;
+        }
       }
     }
     void Promise.allSettled([needed, retry()]).then(() =>

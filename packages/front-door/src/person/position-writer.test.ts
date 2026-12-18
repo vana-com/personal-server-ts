@@ -21,13 +21,16 @@ function request(id: string, ...keys: string[]): LiveRequest {
   };
 }
 
-function writer(savePosition: CancellableCallbacks["savePosition"]) {
+function writer(
+  savePosition: CancellableCallbacks["savePosition"],
+  loadPosition?: CancellableCallbacks["loadPosition"],
+) {
   const unexpected = async (): Promise<never> => {
     throw new Error("Unexpected callback");
   };
   const result = createPositionWriter({
     savePosition,
-    loadPosition: unexpected,
+    loadPosition: loadPosition ?? unexpected,
     listPositions: unexpected,
     signStorageRead: unexpected,
     signCutoverRead: unexpected,
@@ -104,6 +107,54 @@ it("keeps room for an answer when background retries stall", async () => {
       savePositions(request("answer", "music")),
     ).resolves.toBeUndefined();
     expect(unsaved.has("music")).toBe(false);
+  } finally {
+    held.resolve();
+  }
+});
+
+it("runs eight foreground loads together while background saves stall", async () => {
+  const held = deferred<void>();
+  let retries = 0,
+    active = 0,
+    peak = 0;
+  const { savePositions, loadPosition, unsaved } = writer(
+    async () => {
+      retries++;
+      await held.promise;
+    },
+    async () => {
+      peak = Math.max(peak, ++active);
+      await new Promise((resolve) => setImmediate(resolve));
+      active--;
+      return null;
+    },
+  );
+  const chat = unsaved.get("chat")!;
+  unsaved.clear();
+  try {
+    for (let i = 0; i < 8; i++) {
+      const namespace = i.toString().padStart(16, "0");
+      unsaved.set(namespace, { ...chat, namespace });
+      await savePositions(request(String(i)));
+    }
+    const foreground = request("foreground");
+    await Promise.all(
+      Array.from({ length: 8 }, (_, i) =>
+        loadPosition(
+          {
+            requestId: foreground.id,
+            source: {
+              connector: "music",
+              namespace: String(i).padStart(16, "0"),
+            },
+          },
+          foreground.signal,
+        ),
+      ),
+    );
+    expect(peak).toBe(8);
+    expect(retries).toBeGreaterThan(0);
+    expect(retries).toBeLessThanOrEqual(2);
   } finally {
     held.resolve();
   }
