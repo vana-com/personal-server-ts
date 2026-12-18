@@ -107,6 +107,10 @@
     "scope": "owner",
     "source": "The Personal Server's declaration registry is per-owner state, and the server checks declaration acceptance in authenticated review, not on the authorization endpoint"
   },
+  "privacyStatusChannels": {
+    "source": "Route registry of the Personal Server authorization server (packages/core/src/pdpp-http/pdpp-auth.ts): POST /authorize, GET /authorize/:session_id/review, POST /authorize/:session_id/approve and /deny (owner credential only), and the code- or token-keyed token, introspect and revoke routes are the whole authorization surface. No route lets a client read a transaction's status or poll it.",
+    "channels": []
+  },
   "identityClients": [
     {
       "clientId": "identity_named",
