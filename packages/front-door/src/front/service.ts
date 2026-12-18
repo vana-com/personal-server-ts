@@ -22,7 +22,7 @@ import { openDynamo } from "../state/dynamo.js";
 import { createDailyLimit } from "../state/limits.js";
 import { createActivity } from "../state/activity.js";
 import { createStoredPositions } from "../state/positions.js";
-import { failure } from "./mcp-answers.js";
+import { failure, parseError } from "./mcp-answers.js";
 import { PersonRequestTooLarge } from "./person-link.js";
 import { createSharedLimiter } from "./shared-limits.js";
 import {
@@ -246,7 +246,7 @@ export async function createFrontDoor(
         );
       read.refund = async () => {
         read.refund = undefined;
-        if (read.caller.aborted) return;
+        if (read.cancelledByCaller) return;
         await refund().catch(() => report("refund-failed"));
       };
       if (read.signal.aborted) {
@@ -303,14 +303,7 @@ export async function createFrontDoor(
       try {
         message = JSON.parse(text);
       } catch {
-        return Response.json(
-          {
-            jsonrpc: "2.0",
-            id: null,
-            error: { code: -32700, message: "Parse error" },
-          },
-          { status: 400 },
-        );
+        return parseError();
       }
       const record = async (result: ActivityResult) => {
         await activity

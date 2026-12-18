@@ -209,3 +209,14 @@ it("refuses a large body, a broken one and an unknown route", async () => {
   expect((await call("POST", sign, "{")).status).toBe(400);
   expect((await call("GET", sign)).status).toBe(404);
 });
+
+it("excludes reserved sources from wildcard position callbacks", async () => {
+  callbacks.begin(REQUEST, access("*"));
+  const source = { connector: "vana-system-x", namespace: "" };
+  expect
+    .soft((await call("POST", "/v1/positions/load", source)).status)
+    .toBe(403);
+  expect(
+    (await call("PUT", "/v1/positions", { ...position, ...source })).status,
+  ).toBe(403);
+});

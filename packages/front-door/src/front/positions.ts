@@ -55,5 +55,7 @@ export function isFurther(
     return next.controlVersion > known.controlVersion;
   if (next.logPosition !== known.logPosition)
     return next.logPosition > known.logPosition;
+  if (known.logHash && next.logHash && known.logHash !== next.logHash)
+    throw new Error("Conflicting source histories");
   return known.logHash === undefined && next.logHash !== undefined;
 }

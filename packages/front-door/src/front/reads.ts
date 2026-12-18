@@ -42,7 +42,7 @@ export interface Read {
   schedule(): void;
   mayContinue(stream?: { closed: boolean }): boolean;
   signal: AbortSignal;
-  caller: AbortSignal;
+  readonly cancelledByCaller: boolean;
   abort: AbortController;
   connectionId?: string;
   checked?: CheckedRequest;
@@ -212,6 +212,16 @@ export function createReads(options: {
     async run(request: Request, serve: () => Promise<Response>) {
       const abort = new AbortController();
       const signal = AbortSignal.any([request.signal, abort.signal]);
+      // A charge can finish after both signals fire. Only the first
+      // termination decides whether that charge belongs to the caller.
+      let cancelledByCaller = request.signal.aborted;
+      signal.addEventListener(
+        "abort",
+        () => {
+          cancelledByCaller = request.signal.aborted;
+        },
+        { once: true },
+      );
       let cancel = () => {};
       let until = Infinity,
         expiry = Infinity;
@@ -241,7 +251,9 @@ export function createReads(options: {
             cancel = clock.after(until - clock.now(), read.schedule);
         },
         signal,
-        caller: request.signal,
+        get cancelledByCaller() {
+          return cancelledByCaller;
+        },
         abort,
         done() {
           cancel();

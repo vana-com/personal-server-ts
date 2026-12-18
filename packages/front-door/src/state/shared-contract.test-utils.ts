@@ -64,6 +64,23 @@ export function describeSharedState(
       expect(await a.load("id:2", at(1, 1))).toBeNull();
     });
 
+    it("refuses a conflicting checkpoint and accepts an identical retry", async () => {
+      const table = await open();
+      const a = createStoredPositions(table, CODEC, KEYS.lookup);
+      const b = createStoredPositions(table, CODEC, KEYS.lookup);
+      const at = (digit: string) => ({
+        connector: "github",
+        namespace: "",
+        controlVersion: 1,
+        logPosition: 2,
+        logHash: "0x" + digit.repeat(64),
+      });
+      await a.save("id:1", at("1"));
+      await b.save("id:1", at("1"));
+      await expect(b.save("id:1", at("2"))).rejects.toThrow("Conflicting");
+      expect(await a.load("id:1", at("1"))).toEqual(at("1"));
+    });
+
     it("cannot spend a stale registration bucket after TTL deletion and recreation", async () => {
       const table = await open();
       let now = Date.now();

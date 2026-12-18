@@ -99,11 +99,7 @@ export function createCallbacks(options: CallbacksOptions): Callbacks {
         const position = request.method === "PUT" ? parsePosition(body) : null;
         const source = request.method === "PUT" ? position : parseSource(body);
         if (!source) return { status: 400 };
-        const { sources } = access;
-        if (
-          !session.isLive() ||
-          (sources !== "all" && !sources.has(source.connector))
-        )
+        if (!session.isLive() || !access.mayReadSource(source.connector))
           return { status: 403 };
         if (!position)
           return {

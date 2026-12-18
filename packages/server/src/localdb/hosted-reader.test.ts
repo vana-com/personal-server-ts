@@ -1254,6 +1254,39 @@ describe("hosted reader: a gateway that went back", () => {
     expect(seen).toEqual([CONNECTOR]);
   });
 
+  it("keeps a checked hash authoritative after a late conflicting listing", async () => {
+    const { w, log } = await withDelete();
+    const original = log[2]!;
+    const held = gate(),
+      listed = gate();
+    let first = true;
+    const { reader } = await hosted(w, {
+      wrapList: (list) => async () => {
+        const rows = await list();
+        if (first) {
+          first = false;
+          listed.open();
+          await held.wait();
+        }
+        return rows;
+      },
+      loadPosition: async (source) => ({
+        ...source,
+        controlVersion: 1,
+        logPosition: 3,
+        logHash: original.dataHash,
+      }),
+    });
+    log[2] = { ...original, dataHash: "0x" + "0".repeat(64) };
+    const late = keysOf(reader).catch(() => null);
+    await listed.wait();
+    log[2] = original;
+    expect(await keysOf(reader)).toEqual(["kept"]);
+    held.open();
+    await late;
+    for (let i = 0; i < 3; i++) expect(await keysOf(reader)).toEqual(["kept"]);
+  });
+
   it("holds a new process to the positions it is given", async () => {
     const { w, a, log } = await withDelete();
     const seen: HostedSourcePosition[] = [];

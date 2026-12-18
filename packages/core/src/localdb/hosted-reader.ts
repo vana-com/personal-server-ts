@@ -734,6 +734,9 @@ export async function createHostedStreamReader(
     if (!isLate && (known.forked || position <= checkedTo)) return;
     // A snapshot took the place of that segment.
     if (position <= (known.head?.base ?? 0)) return;
+    // A late listing at the checked head must not displace its hash.
+    // behind() still refuses that listing when answering the late caller.
+    if (position === checkedTo && known.head?.hash) return;
     if (checkedHash(known, position) === hash) return;
     const before = known.listed.get(position);
     if (before === undefined) listRow(known, position, hash);

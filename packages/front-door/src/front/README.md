@@ -78,6 +78,9 @@ and deploy that minimum on every front door. This ends all pending approvals,
 codes and token pairs. Revocation blocks subsequent requests across hosts.
 Cancellation of an already streaming response is local to the revoking host.
 
+Roll out front and person images as matched pairs. The keeper requires
+identical PCR0 measurements and refuses mixed-image callback exchange.
+
 The handoff carries an empty position list. On first use of a source, the
 sandbox loads its high-water mark through the callbacks socket using a live
 request granted that connector. A failed or timed-out lookup refuses the

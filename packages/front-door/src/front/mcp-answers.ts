@@ -24,7 +24,19 @@ export function callsIn(message: unknown): Call[] {
   );
 }
 
+export function parseError(): Response {
+  return Response.json(
+    {
+      jsonrpc: "2.0",
+      id: null,
+      error: { code: -32700, message: "Parse error" },
+    },
+    { status: 400 },
+  );
+}
+
 export function failure(message: unknown, text: string): Response {
+  if (message === undefined) return parseError();
   const answers = callsIn(message).map(({ id, method }) => ({
     jsonrpc: "2.0",
     id,
@@ -32,9 +44,18 @@ export function failure(message: unknown, text: string): Response {
       ? { result: { content: [{ type: "text", text }], isError: true } }
       : { error: { code: -32000, message: text } }),
   }));
-  return Response.json(Array.isArray(message) ? answers : answers[0], {
-    headers: { "cache-control": "no-store" },
-  });
+  return Response.json(
+    Array.isArray(message)
+      ? answers
+      : (answers[0] ?? {
+          jsonrpc: "2.0",
+          id: null,
+          error: { code: -32000, message: text },
+        }),
+    {
+      headers: { "cache-control": "no-store" },
+    },
+  );
 }
 
 /**

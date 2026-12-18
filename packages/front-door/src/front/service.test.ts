@@ -1516,6 +1516,7 @@ async function meteredClient() {
   const history = createActivity(table, CODEC, KEYS.lookup);
   return {
     client: await signIn(local, gateway, owner),
+    counter,
     charges: () => counter.mock.calls.map(([, by]) => by),
     activity: () => history.list(owner.address),
   };
@@ -1610,25 +1611,62 @@ it("refunds a gateway failure reported in a completed tool response", async () =
   expect(await activity()).toMatchObject([{ outcome: "failed" }]);
 });
 
-it("charges malformed JSON and returns a parse error without a sandbox", async () => {
-  const { client, charges } = await meteredClient();
-  const response = await request("/mcp", {
+it.each([false, true])(
+  "charges malformed JSON and returns a parse error without a sandbox (exhausted=%s)",
+  async (exhausted) => {
+    const { client, charges, counter } = await meteredClient();
+    if (exhausted) counter.mockResolvedValueOnce(null);
+    const response = await request("/mcp", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer " + client.token,
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+      },
+      body: "{",
+    });
+    expect.soft(response.status).toBe(400);
+    expect.soft(charges()).toEqual([1]);
+    expect(await response.json()).toMatchObject({
+      jsonrpc: "2.0",
+      id: null,
+      error: { code: -32700 },
+    });
+    expect(calls).toHaveLength(0);
+  },
+);
+
+it("refunds a delayed charge when the deadline precedes a disconnect", async () => {
+  const { client, counter, charges } = await meteredClient();
+  const caller = new AbortController();
+  const started = deferred<void>();
+  const release = deferred<number>();
+  counter.mockImplementationOnce(() => {
+    started.resolve();
+    return release.promise;
+  });
+  const response = request("/mcp", {
     method: "POST",
+    signal: caller.signal,
     headers: {
       authorization: "Bearer " + client.token,
       "content-type": "application/json",
       accept: "application/json, text/event-stream",
     },
-    body: "{",
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "read_scope", arguments: { scope: "github.profile" } },
+    }),
   });
-  expect.soft(response.status).toBe(400);
-  expect.soft(charges()).toEqual([1]);
-  expect(await response.json()).toMatchObject({
-    jsonrpc: "2.0",
-    id: null,
-    error: { code: -32700 },
-  });
-  expect(calls).toHaveLength(0);
+  await started.promise;
+  await clock.advance(55_000);
+  expect((await response).status).toBe(503);
+  caller.abort();
+  release.resolve(1);
+  await clock.advance(0);
+  expect(charges()).toEqual([1, -1]);
 });
 
 it("keeps the charge when the client cancels before the first byte", async () => {
