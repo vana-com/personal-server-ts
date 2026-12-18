@@ -44,7 +44,8 @@
     "HTTP",
     "APP",
     "ACCOUNT_DB",
-    "GATEWAY"
+    "GATEWAY",
+    "CALLBACK"
   ],
   "addresses": {
     "authorizationServer": "{listener.HTTP}/pdpp/v1",
