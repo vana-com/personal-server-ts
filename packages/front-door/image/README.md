@@ -138,10 +138,11 @@ gh release download "$tag" -R vana-com/personal-server-ts -D "$download" &&
   (cd "$download" && python3 "$verifier" "$tag" "${REVIEWED_SHA:?}")
 ```
 
-The command verifies the EIF, PCR file and manifest against the signed bundle,
-repository, workflow, hosted runner, tag and commit. It recomputes PCR0–PCR2 and PCR6
-for the pinned single-ramdisk layout, including the PCIe flags in PCR0. Only a
-successful check prints the lowercase PCR0 to stdout.
+The command checks the repository, workflow, hosted runner, tag and commit.
+It requires one verified statement listing exactly the EIF, PCR file and
+manifest, each with its expected filename and SHA-256 digest. It recomputes
+PCR0–PCR2 and PCR6 for the pinned single-ramdisk layout, including the PCIe
+flags in PCR0. Only a successful check prints the lowercase PCR0 to stdout.
 
 In the separate infrastructure repository, submit that PCR0 for the network's
 reader list in `infra-draft/keys/approved-images.json` with the commit, CI run

@@ -55,21 +55,29 @@ assert sys.argv[1:] == [
     "--bundle", "provenance.json",
     "--signer-workflow", repo + "/.github/workflows/front-door-release.yml",
     "--source-ref", "refs/tags/front-door-v1.2.3", "--source-digest", "a" * 40,
-    "--deny-self-hosted-runners",
+    "--deny-self-hosted-runners", "--format", "json",
 ]
-subjects = json.loads(Path("provenance.json").read_text())
-assert subjects[asset] == hashlib.sha256(Path(asset).read_bytes()).hexdigest()
+# Like gh, accept a matching digest under any subject name in the statement.
+digest = hashlib.sha256(Path(asset).read_bytes()).hexdigest()
+verified = [
+    {"verificationResult": {"statement": {"subject": subjects}}}
+    for subjects in json.loads(Path("provenance.json").read_text())
+    if any(subject["digest"].get("sha256") == digest for subject in subjects)
+]
+if not verified:
+    sys.exit(1)
+print(json.dumps(verified))
 with Path("calls").open("a") as log:
     print(asset, file=log)
 """)
         gh.chmod(0o755)
 
     def record_digests(self):
-        # Model subject binding only. The first release must exercise real signatures.
-        self.bundle.write_text(json.dumps({
-            name: hashlib.sha256((self.root / name).read_bytes()).hexdigest()
-            for name in ASSETS
-        }))
+        subjects = []
+        for name in ASSETS:
+            digest = hashlib.sha256((self.root / name).read_bytes()).hexdigest()
+            subjects.append({"name": name, "digest": {"sha256": digest}})
+        self.bundle.write_text(json.dumps([subjects]))
 
     def verify(self, tag=TAG, commit=COMMIT):
         return subprocess.run(["python3", SCRIPT, tag, commit], cwd=self.root,
@@ -77,11 +85,13 @@ with Path("calls").open("a") as log:
                               text=True, capture_output=True)
 
     def test_verified(self):
+        subjects, = json.loads(self.bundle.read_text())
+        self.bundle.write_text(json.dumps([subjects[::-1]]))
         result = self.verify()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.strip(), json.loads(self.pcr.read_text())["PCR0"])
         calls = (self.root / "calls").read_text().splitlines()
-        self.assertCountEqual(calls, ASSETS)
+        self.assertEqual(calls, ["front-door.eif"])
 
     def test_requires_release_tag_and_reviewed_commit(self):
         for args in [("front-door-check-1", COMMIT), (TAG, ""), (TAG, "main")]:
@@ -93,12 +103,38 @@ with Path("calls").open("a") as log:
         self.assertEqual(result.stdout, "")
 
     def test_rejected_attestation(self):
-        subjects = json.loads(self.bundle.read_text())
-        self.bundle.write_text("{}")
+        self.bundle.write_text("[]")
         self.refused()
-        for asset in ASSETS:
-            self.bundle.write_text(json.dumps({**subjects, asset: "0" * 64}))
+        for i in range(len(ASSETS)):
+            self.record_digests()
+            subjects, = json.loads(self.bundle.read_text())
+            subjects[i]["digest"]["sha256"] = "0" * 64
+            self.bundle.write_text(json.dumps([subjects]))
             self.refused()
+
+    def test_substituted_manifest(self):
+        (self.root / "manifest.txt").write_bytes(self.pcr.read_bytes())
+        self.refused()
+
+    def test_gh_accepts_the_eif_digest_under_another_name(self):
+        subjects, = json.loads(self.bundle.read_text())
+        subjects[0]["name"] = "other.eif"
+        self.bundle.write_text(json.dumps([subjects]))
+        self.refused()
+        self.assertEqual((self.root / "calls").read_text().strip(), "front-door.eif")
+
+    def test_requires_one_complete_statement(self):
+        subjects, = json.loads(self.bundle.read_text())
+        image, pcr, manifest = subjects
+        for statements in (
+            [[image, pcr], [image, manifest]],
+            [[image, pcr, pcr]],
+            [[*subjects, manifest]],
+            [[image, pcr, {**manifest, "name": "different.txt"}]],
+        ):
+            with self.subTest(statements=statements):
+                self.bundle.write_text(json.dumps(statements))
+                self.refused()
 
     def test_wrong_or_missing_measurement(self):
         values = json.loads(self.pcr.read_text())

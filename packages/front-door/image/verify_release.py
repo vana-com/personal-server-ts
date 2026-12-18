@@ -12,9 +12,13 @@ WORKFLOW = f"{REPO}/.github/workflows/front-door-release.yml"
 
 
 def check_measurements(image, published):
+    return measure(Path(image).read_bytes(), Path(published).read_bytes())
+
+
+def measure(image, published):
     # Only the v4 layout emitted by our pinned eif_build. See EifBuilder::measure
     # and pcr0_flag_fold_bytes in aws-nitro-enclaves-image-format at EIF_BUILD_REV.
-    data = memoryview(Path(image).read_bytes())
+    data = memoryview(image)
     magic, version, flags, count = struct.unpack_from(">4sHH18xH", data)
     # x86_64 with PCIe, virtio and CPU overcommit enabled.
     if (magic, version, flags, count) != (b".eif", 4, 0x0a40, 4):
@@ -37,7 +41,7 @@ def check_measurements(image, published):
     # The only ramdisk goes into PCR1. PCR2 has no additional ramdisks.
     full = bootstrap.copy()
     full.update(flags.to_bytes(2, "big"))
-    values = json.loads(Path(published).read_text())
+    values = json.loads(published)
     if not isinstance(values, dict):
         sys.exit("invalid PCR document")
     for name, digest in (("PCR0", full), ("PCR1", bootstrap), ("PCR2", hashlib.sha384()),
@@ -49,14 +53,30 @@ def check_measurements(image, published):
 
 
 def verify(tag, commit):
-    for asset in ("front-door.eif", "pcr.json", "manifest.txt"):
-        subprocess.run([
-            "gh", "attestation", "verify", asset, "--repo", REPO,
-            "--bundle", "provenance.json", "--signer-workflow", WORKFLOW,
-            "--source-ref", f"refs/tags/{tag}", "--source-digest", commit,
-            "--deny-self-hosted-runners",
-        ], check=True, stdout=sys.stderr)
-    return check_measurements("front-door.eif", "pcr.json")
+    # gh matches the requested file's digest against ANY subject. Bind all three
+    # names to the bytes we use below, in the same verified statement.
+    output = subprocess.check_output([
+        "gh", "attestation", "verify", "front-door.eif", "--repo", REPO,
+        "--bundle", "provenance.json", "--signer-workflow", WORKFLOW,
+        "--source-ref", f"refs/tags/{tag}", "--source-digest", commit,
+        "--deny-self-hosted-runners", "--format", "json",
+    ])
+    results = json.loads(output)
+    if not isinstance(results, list) or len(results) != 1:
+        sys.exit("expected one verified release statement")
+    try:
+        subjects = results[0]["verificationResult"]["statement"]["subject"]
+    except (KeyError, TypeError):
+        sys.exit("missing verified release subjects")
+    names = ("front-door.eif", "pcr.json", "manifest.txt")
+    assets = {name: Path(name).read_bytes() for name in names}
+    if not isinstance(subjects, list) or len(subjects) != len(assets):
+        sys.exit("expected exactly three release subjects")
+    for name, data in assets.items():
+        expected = {"name": name, "digest": {"sha256": hashlib.sha256(data).hexdigest()}}
+        if expected not in subjects:
+            sys.exit(f"no matching signed name and SHA-256 for {name}")
+    return measure(assets["front-door.eif"], assets["pcr.json"])
 
 
 if __name__ == "__main__":

@@ -7,14 +7,13 @@ fn parse(bytes: &[u8]) -> Result<Settings, String> {
     if settings.node_user != 1000 {
         return Err("expected the image's Node user".into());
     }
-    for (command, script) in
-        [(&settings.front_command, "/app/front.mjs"), (&settings.user_command, "/app/person.mjs")]
+    if settings.front_command != ["/usr/bin/node", "/app/front.mjs", "/app/settings.json"] {
+        return Err("unexpected frontCommand".into());
+    }
+    if settings.user_command
+        != ["/usr/bin/node", "--max-old-space-size=160", "/app/person.mjs", "/app/settings.json"]
     {
-        if command.first().map(String::as_str) != Some("/usr/bin/node")
-            || !command.ends_with(&[script.to_owned(), "/app/settings.json".to_owned()])
-        {
-            return Err(format!("expected a Node command for {script}"));
-        }
+        return Err("unexpected userCommand".into());
     }
     Ok(settings)
 }
@@ -49,11 +48,30 @@ mod tests {
     }
 
     #[test]
+    fn rejects_extra_node_arguments() {
+        for field in ["frontCommand", "userCommand"] {
+            let mut settings = staged();
+            settings[field].as_array_mut().unwrap().insert(1, json!("--version"));
+            assert!(parse(&serde_json::to_vec(&settings).unwrap()).is_err(), "{field}");
+        }
+    }
+
+    #[test]
     fn requires_the_image_user_and_both_node_commands() {
         for (field, value) in [
             ("frontCommand", json!([])),
             ("userCommand", json!([])),
             ("nodeUser", json!(0)),
+            ("userCommand", json!(["/usr/bin/node", "/app/person.mjs", "/app/settings.json"])),
+            (
+                "userCommand",
+                json!([
+                    "/usr/bin/node",
+                    "--max-old-space-size=320",
+                    "/app/person.mjs",
+                    "/app/settings.json"
+                ]),
+            ),
             ("userCommand", json!(["/usr/bin/node", "/app/front.mjs", "/app/settings.json"])),
         ] {
             let mut settings = staged();
