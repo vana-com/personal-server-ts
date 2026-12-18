@@ -564,6 +564,7 @@ interface Locator {
   evaluate<T>(fn: (element: HTMLElement) => T): Promise<T>;
   fill(value: string, options?: { timeout?: number }): Promise<void>;
   first(): Locator;
+  locator(selector: string): Locator;
   isChecked(): Promise<boolean>;
   isDisabled(): Promise<boolean>;
   isVisible(): Promise<boolean>;
@@ -973,7 +974,14 @@ function screenOf(page: Page, url: string): ScreenPage {
     const grantAction = /^pdpp-grant-(?:end|choose|narrow|advance|erase)-(?<grantId>.+)$/u.exec(testId);
     if (!grantAction?.groups) return;
     const control = page.locator(selector(testId)).first();
-    if ((await control.count()) === 0 || (await control.isVisible())) return;
+    if ((await control.count()) === 0) return;
+    // Account keeps ended access under a closed "Ended access" disclosure: a person opens it before pressing a row's button.
+    for (let guard = 0; guard < 4 && !(await control.isVisible()); guard++) {
+      const closed = control.locator("xpath=ancestor::details[not(@open)]/summary").first();
+      if ((await closed.count()) === 0) break;
+      await closed.click({ timeout: 30_000 });
+    }
+    if (await control.isVisible()) return;
     const trigger = page.locator(selector(`pdpp-grant-actions-${grantAction.groups.grantId}`)).first();
     if ((await trigger.count()) === 0) return;
     await trigger.click({ timeout: 30_000 });
