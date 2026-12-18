@@ -65,21 +65,26 @@ export async function openTlsKey(
   }
 }
 
-/** PKCS#10, PEM. Public: it proves who holds the key and asks for one name. */
-export function signingRequest(key: KeyObject, hostname: string): string {
+/** The exact signed fields, including one DNS SAN and no subject. */
+export function requestInfo(publicKey: KeyObject, hostname: string): Buffer {
   const alternativeName = der(0x30, der(0x82, Buffer.from(hostname, "ascii")));
   const extensions = der(
     0x30,
     der(0x30, OID.subjectAltName, der(0x04, alternativeName)),
   );
-  const info = der(
+  return der(
     0x30,
     der(0x02, Buffer.of(0)),
     // No subject: the name is in the extension, where it is looked for.
     der(0x30),
-    createPublicKey(key).export({ type: "spki", format: "der" }),
+    publicKey.export({ type: "spki", format: "der" }),
     der(0xa0, der(0x30, OID.extensionRequest, der(0x31, extensions))),
   );
+}
+
+/** PKCS#10, PEM. Public: it proves who holds the key and asks for one name. */
+export function signingRequest(key: KeyObject, hostname: string): string {
+  const info = requestInfo(createPublicKey(key), hostname);
   const request = der(
     0x30,
     info,
@@ -121,6 +126,8 @@ export function checkChain(options: {
   key: KeyObject;
   hostname: string;
   now: Date;
+  /** The installer requires the exact, sole DNS SAN from the CSR. */
+  singleName?: boolean;
   /** PEM. Default: the public roots that Node knows. */
   roots?: readonly string[];
 }): string {
@@ -136,6 +143,7 @@ export function checkChain(options: {
   // A list of purposes that leaves out this one, or a name of somebody else.
   const purposes = own.keyUsage as string[] | undefined;
   if (
+    (options.singleName && own.subjectAltName !== `DNS:${hostname}`) ||
     !own.checkHost(hostname, { subject: "never" }) ||
     (purposes && !purposes.includes(SERVER_AUTH))
   )

@@ -1,5 +1,5 @@
 import { Readable } from "node:stream";
-import { generateKeyPairSync } from "node:crypto";
+import { generateKeyPairSync, X509Certificate } from "node:crypto";
 import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -145,3 +145,82 @@ it("does not upload a malformed request", async () => {
   );
   expect(putObject).not.toHaveBeenCalled();
 });
+
+it("refuses a same-key certificate when the CLI name differs from the CSR", async () => {
+  const key = generateKeyPairSync("ec", {
+    namedCurve: "prime256v1",
+  }).privateKey;
+  const csr = signingRequest(key, "one.example.org");
+  const other = "two.example.org";
+  const pem = authority.issue(csr, [other]) + authority.intermediate;
+  await host.launcher.publishCsr({ ...bundle, csr });
+  await expect(
+    installChain(config, chainUri, other, download(pem), [authority.root]),
+  ).rejects.toThrow("CSR");
+  expect(await readdir(dir)).toEqual([]);
+});
+
+it.each([[hostname, "extra.example.org"], ["*.example.org"]])(
+  "refuses extra or wildcard leaf SANs starting with %s",
+  async (...names) => {
+    await host.launcher.publishCsr(bundle);
+    const pem = authority.issue(bundle.csr, names) + authority.intermediate;
+    await expect(
+      installChain(config, chainUri, hostname, download(pem), [authority.root]),
+    ).rejects.toThrow("chain-wrong-name");
+    expect(await readdir(dir)).toEqual([]);
+  },
+);
+
+it.each(["expired", "not yet valid"])(
+  "rejects a leaf that is %s",
+  async (state) => {
+    await host.launcher.publishCsr(bundle);
+    const pem = chain(bundle.csr);
+    const leaf = new X509Certificate(pem);
+    const when =
+      state === "expired"
+        ? Date.parse(leaf.validTo)
+        : Date.parse(leaf.validFrom) - 1;
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(when);
+      await expect(
+        installChain(config, chainUri, hostname, download(pem), [
+          authority.root,
+        ]),
+      ).rejects.toThrow("chain-wrong-dates");
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(await readdir(dir)).toEqual([]);
+  },
+);
+
+it.each(["interrupted", "partial"])(
+  "preserves the previous chain when the download is %s",
+  async (failure) => {
+    await host.launcher.publishCsr(bundle);
+    const previous = chain(bundle.csr);
+    await writeFile(config.tlsChainFile, previous);
+    // Even the bytes before the interruption form a valid chain.
+    const pem = Buffer.from(chain(bundle.csr));
+    async function* chunks() {
+      yield pem;
+      if (failure === "interrupted") throw new Error("Download interrupted");
+    }
+    const s3 = {
+      getObject: vi.fn().mockResolvedValue({
+        Body: Readable.from(chunks()),
+        ContentLength: pem.length + 10,
+      }),
+    };
+    await expect(
+      installChain(config, chainUri, hostname, s3, [authority.root]),
+    ).rejects.toThrow(
+      failure === "interrupted" ? "Download interrupted" : "Incomplete chain",
+    );
+    expect(await host.launcher.tlsChain()).toBe(previous);
+    expect(await readdir(dir)).toEqual(["chain.pem"]);
+  },
+);

@@ -7,7 +7,7 @@ import { isAbsolute, join } from "node:path";
 import { Readable } from "node:stream";
 import type { S3 } from "@aws-sdk/client-s3";
 import type { TlsCsr } from "../contracts/index.js";
-import { checkChain, MAX_CHAIN_BYTES } from "../front/tls.js";
+import { checkChain, MAX_CHAIN_BYTES, requestInfo } from "../front/tls.js";
 import { readCsr } from "./control.js";
 import type { LauncherConfig } from "./launcher.js";
 
@@ -55,18 +55,36 @@ export async function publishRequest(
 }
 
 // Some OpenSSL versions exit zero on a bad signature. Require the success message too.
-function requestKey(csr: string) {
-  const result = spawnSync("openssl", ["req", "-verify", "-noout", "-pubkey"], {
-    input: csr,
-    encoding: "utf8",
-    timeout: 5000,
-  });
+function requestKey(csr: string, hostname?: string) {
+  const result = spawnSync(
+    "openssl",
+    ["req", "-verify", "-noout", "-pubkey", "-text"],
+    {
+      input: csr,
+      encoding: "utf8",
+      timeout: 5000,
+    },
+  );
   if (
     result.status !== 0 ||
     !/\bverify OK$/m.test(result.stderr + "\n" + result.stdout)
   )
     throw new Error("Invalid CSR");
-  return createPublicKey(result.stdout);
+  const key = createPublicKey(result.stdout);
+  const name = /X509v3 Subject Alternative Name:\s+DNS:([a-zA-Z0-9.-]+)$/m.exec(
+    result.stdout,
+  )?.[1];
+  if (!name || (hostname !== undefined && name !== hostname))
+    throw new Error("Unexpected CSR name");
+
+  // Check the signed CertificationRequestInfo byte for byte against the guest
+  // encoder. This also rejects duplicate extensions or extra, wrapped SANs.
+  const bytes = Buffer.from(csr.split("\n").slice(1, -2).join(""), "base64");
+  const start = bytes[1] === 0x81 ? 3 : bytes[1] === 0x82 ? 4 : 2;
+  const info = requestInfo(key, name);
+  if (!bytes.subarray(start, start + info.length).equals(info))
+    throw new Error("Unexpected CSR fields");
+  return key;
 }
 
 export async function installChain(
@@ -93,7 +111,8 @@ export async function installChain(
   const { csr } = await current(config);
   const cert = checkChain({
     pem,
-    key: requestKey(csr),
+    key: requestKey(csr, hostname),
+    singleName: true,
     hostname,
     roots,
     now: new Date(),
