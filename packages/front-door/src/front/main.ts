@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { createFrontKeeper } from "../person/keeper-client.js";
-import { parsePersonSettings } from "../person/settings.js";
+import { parseFrontSettings } from "./settings.js";
 import { createHostClient } from "./host-client.js";
 import { createReport, silenceConsole } from "./report.js";
 import { runFrontDoor } from "./https.js";
@@ -13,12 +13,8 @@ try {
   const path = process.argv[2];
   if (!path || !socket || !control) throw new Error("Missing guest settings");
   const settings = JSON.parse(readFileSync(path, "utf8"));
-  const {
-    gateway: { url: gatewayUrl, ...gatewayConfig },
-    storageUrl,
-  } = parsePersonSettings(settings);
   await runFrontDoor(
-    { ...settings, gatewayUrl, gatewayConfig, storageUrl },
+    parseFrontSettings(settings),
     {
       report,
       keeper: createFrontKeeper(socket),

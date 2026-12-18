@@ -1,2 +1,4 @@
 /maker/
-/release/
+/release/*
+!/release/keeper.json
+!/release/settings.json

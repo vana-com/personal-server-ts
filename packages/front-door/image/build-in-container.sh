@@ -11,9 +11,10 @@
 set -euo pipefail
 export LC_ALL=C TZ=UTC HOME=/root
 umask 022
+# shellcheck source=inputs.env
 . /src/image/inputs.env
 case "$MODE" in
-  experimental) image=experimental-not-deployable.eif; inputs=image/test ;;
+  experimental|review) image=experimental-not-deployable.eif; inputs=image/test ;;
   maker) image=seed-maker.eif ;;
   release)
     python3 /src/image/release.py "$KEEPER" "$APP" "/src/image/$KEEPER_SETTINGS"
@@ -32,14 +33,16 @@ KEEPER="$KEEPER" python3 /src/image/rpms.py "$AL2023_RELEASE" "$KERNEL"
 cp resolved.txt /out/rpms.lock
 step "kernel $KERNEL"
 rpmkeys --checksig --verbose ./kernel*.rpm | tee /dev/stderr |
-  grep -q 'Signature, key ID [0-9a-f]*: OK'
+  grep 'Signature, key ID [0-9a-f]*: OK' >/dev/null
 mkdir kernel
 rpm2cpio ./kernel*.rpm | (cd kernel && cpio -idm --quiet)
 echo "$KERNEL_SHA256  kernel/lib/modules/$KERNEL/vmlinuz" | sha256sum --check
 depmod -b $W/kernel "$KERNEL"
 
 # The kernel ignores a name it does not know, so a renamed driver would start.
-for name in $(sed 's/.*initcall_blacklist=\([^ ]*\).*/\1/; s/,/ /g' <<<"$CMDLINE"); do
+blacklist_names=${CMDLINE#*initcall_blacklist=}
+IFS=, read -ra blacklist <<<"${blacklist_names%% *}"
+for name in "${blacklist[@]}"; do
   grep -q " $name\$" "kernel/lib/modules/$KERNEL/System.map" ||
     { echo "the kernel has no $name" >&2; exit 1; }
 done
@@ -75,7 +78,7 @@ build_tool() {
 
 build_keeper() {
   step "keeper from $KEEPER"
-  cp -r "/src/image/$KEEPER" keeper
+  cp -R "/src/image/$KEEPER" keeper
   rm -rf keeper/target
   if [ "$MODE" = maker ]; then
     (cd keeper && cargo build -q --release --locked --features seed-maker --bin seed-maker)
@@ -84,11 +87,18 @@ build_keeper() {
     flags=()
     if [ "$MODE" = experimental ]; then flags+=(--features measure); fi
     (cd keeper && cargo build -q --release --locked --bin keeper "${flags[@]}")
-    install -m755 keeper/target/release/keeper /init
     case "$MODE" in
-      experimental) grep -aq 'experimental-sample-v1' /init ;;
-      release) ! grep -aq 'experimental-sample-v1' /init || exit 1 ;;
+      experimental) grep -aq 'experimental-sample-v1' keeper/target/release/keeper ;;
+      release|review)
+        if grep -aq 'experimental-sample-v1' keeper/target/release/keeper; then exit 1; fi
+        # Positive controls stay outside the guest. Check the exact binary staged below.
+        (cd keeper
+          cargo build -q --locked --release --features seed-maker --bin seed-maker
+          cargo build -q --locked --features fake-nsm --bin keeper
+          scripts/check-release-binary.sh target/release/keeper target/debug/keeper
+        ) ;;
     esac
+    install -m755 keeper/target/release/keeper /init
   fi
 }
 
@@ -97,9 +107,9 @@ fetch_node() {
   node=node-v$NODE_VERSION-linux-x64
   curl -sSfLO "https://nodejs.org/dist/v$NODE_VERSION/$node.tar.xz"
   echo "$NODE_SHA256  $node.tar.xz" | sha256sum --check --quiet
-  tar -xJf $node.tar.xz
+  tar -xJf "$node.tar.xz"
   # The image lives in the guest's memory, so symbols cost every person space.
-  strip -o /usr/bin/node $node/bin/node
+  strip -o /usr/bin/node "$node/bin/node"
 }
 
 # Side by side, because the tool takes minutes. A failure of one ends the build.
@@ -117,9 +127,9 @@ program() {
     install -Dm755 "$file" "$R$file"
     # Fails for a script, whose interpreter would be missing.
     libraries=$(ldd "$file")
-    for library in $(grep -o '/[^ ]*' <<<"$libraries"); do
+    while read -r library; do
       [ -e "$R$library" ] || install -Dm755 "$library" "$R$library"
-    done
+    done < <(grep -o '/[^ ]*' <<<"$libraries")
   done
 }
 
@@ -140,7 +150,7 @@ if [ "$MODE" = maker ]; then
 else
   program /usr/bin/node
   bash /src/image/build-app.sh "$R" "$inputs" "$W/node-v$NODE_VERSION-linux-x64"
-  if [ "$MODE" = experimental ]; then
+  if [ "$MODE" != release ]; then
     cp /src/image/test/{chain,root}.pem /out/
     touch "$R/etc/experimental-only"
   fi
@@ -159,9 +169,22 @@ printf '%s\n' root:x:0:0::/:/bin/false node:x:1000:1000::/app:/bin/false >$R/etc
 printf '%s\n' root:x:0: node:x:1000: >$R/etc/group
 chmod -R u=rwX,go=rX $R
 
+if [ "$MODE" = release ] || [ "$MODE" = review ]; then
+  step "validate staged settings with the guest parsers"
+  (cd keeper && cargo run -q --locked --example check-settings -- "$R/etc/keeper.json")
+  (cd "$W/repo/packages/front-door" && node --input-type=module - "$R/app/settings.json" <<'JS'
+import { readFileSync } from "node:fs";
+import { parseFrontSettings } from "./dist/front/settings.js";
+parseFrontSettings(JSON.parse(readFileSync(process.argv[2], "utf8")));
+JS
+  )
+fi
+
 if [ "$MODE" = release ]; then
-  # No release file list is approved yet.
   python3 /src/image/release.py "$KEEPER" "$APP" "$R/etc/keeper.json" "$R" /src/image/release.files
+elif [ "$MODE" = review ]; then
+  # Suggest paths only. A release must get its list from the reviewed checkout.
+  (cd "$R" && find . -mindepth 1 ! -path ./etc/experimental-only -printf '%P\n' | sort) >/out/candidate.files
 fi
 step "image"
 pack $R initrd
@@ -171,6 +194,13 @@ eif/target/release/eif_build \
   --name front-door --version 1 --build-time 1970-01-01T00:00:00+00:00 \
   --img-os al2023 --img-kernel "$KERNEL" --output /out/$image |
   sed -n '/^{/,$p' >/out/pcr.json
+
+# Check our independent measurement code against the pinned tool on every image.
+PYTHONPATH=/src/image python3 -B - "/out/$image" <<'PYTHON'
+import sys
+from verify_release import check_measurements
+check_measurements(sys.argv[1], "/out/pcr.json")
+PYTHON
 
 (cd $R && find . -mindepth 1 | sort | while read -r file; do
   if [ -L "$file" ]; then sum="-> $(readlink "$file")"

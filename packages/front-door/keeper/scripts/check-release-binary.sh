@@ -18,7 +18,14 @@ fail() {
   exit 1
 }
 
-found=$(openssl x509 -in "$root" -noout -fingerprint -sha256 | sed 's/.*=//; s/://g')
+# The pinned image builder has Python and libssl, but no openssl CLI.
+found=$(python3 - "$root" <<'PYTHON'
+import hashlib, ssl, sys
+from pathlib import Path
+der = ssl.PEM_cert_to_DER_cert(Path(sys.argv[1]).read_text())
+print(hashlib.sha256(der).hexdigest().upper())
+PYTHON
+)
 [ "$found" = "$published" ] || fail "src/aws-nitro-root.pem is not AWS's published root"
 
 line=$(sed -n 2p "$root")

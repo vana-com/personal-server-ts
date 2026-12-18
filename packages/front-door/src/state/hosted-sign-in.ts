@@ -1,3 +1,4 @@
+import { checkMinimumEra } from "./settings.js";
 import { ownerPk } from "./lookup.js";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
@@ -123,8 +124,7 @@ export function createHostedSignIn(options: HostedSignInOptions): HostedSignIn {
   const graceMs = (options.refreshGraceSeconds ?? 0) * 1000;
   if (!(graceMs >= 0 && graceMs <= MAX_REFRESH_GRACE_SECONDS * 1000))
     throw new Error(`Refresh grace is 0 to ${MAX_REFRESH_GRACE_SECONDS} s`);
-  if (!Number.isSafeInteger(minimumEra) || minimumEra < 1)
-    throw new Error("minimumEra is a whole number from 1");
+  checkMinimumEra(minimumEra);
   const codec = createRecordCodec({
     key: options.keys.state,
     table: options.tableName,

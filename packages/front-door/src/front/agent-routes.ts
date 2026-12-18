@@ -20,6 +20,7 @@ import {
   type KeyDeriver,
   type SealRequestBody,
 } from "../keys/index.js";
+import { checkTokenSha256 } from "./settings.js";
 import type { Report } from "./report.js";
 
 export const AGENT_PREFIX = "/agent/";
@@ -45,8 +46,7 @@ class BadRequest extends AgentError {
 
 export function createAgentRoutes(options: AgentRoutesOptions): Hono {
   const { chainId, keys, keeper, report } = options;
-  if (!/^[0-9a-f]{64}$/.test(options.tokenSha256))
-    throw new Error("The agent token is given as 64 hex characters of SHA-256");
+  checkTokenSha256(options.tokenSha256);
   const expected = Buffer.from(options.tokenSha256, "hex");
   const app = new Hono();
 

@@ -1,5 +1,6 @@
 import { getPath } from "hono/utils/url";
 import { SandboxLost, POOL_LIMITS } from "./pool.js";
+import { checkHttpsSettings } from "./settings.js";
 import { createReads } from "./reads.js";
 import {
   createActivitySlots,
@@ -144,18 +145,7 @@ export async function createFrontDoor(
     tokenSha256,
   } = settings;
   const { chainId } = gatewayConfig;
-  if (
-    new URL(origin).origin !== origin ||
-    !allowedRedirectUris.length ||
-    [
-      origin,
-      approvalUrl,
-      ...allowedRedirectUris,
-      gatewayUrl,
-      settings.storageUrl,
-    ].some((u) => new URL(u).protocol !== "https:")
-  )
-    throw new Error("Expected HTTPS settings");
+  checkHttpsSettings(settings);
   const initial = await keeper.status();
   if (!trustedKeeper(initial) || initial.seed !== "ready")
     throw new Error("Keeper unavailable");
