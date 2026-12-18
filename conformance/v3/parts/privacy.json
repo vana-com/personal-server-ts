@@ -1,0 +1,16 @@
+{
+  "privacyRecord": {
+    "supportedEntryPoints": [
+      "pushed"
+    ],
+    "published": [
+      {
+        "entryPoint": "pushed",
+        "timingMethod": "Read from packages/server/src/routes/pdpp-auth-privacy.md in the product tree at the measured commit (the record is not served at a URL). - In-process, around `app.request(...)` with `performance.now()`. No network, no TLS, no broker. - 30 warm-up rounds, then 150 rounds; each round sends one request per variant in fixed order (round-robin), so drift hits every variant alike. - Statistic: median per variant. Spread: median absolute deviation (MAD), pooled as the median of the per-variant MADs. - Pass: every variant's median is within `max(0.02 ms, 0.15 × S0 median, 3 × pooled MAD)` of S0's. - UNVERIFIED: when the pooled MAD exceeds `max(0.02 ms, 0.15 × S0 median)` the run cannot resolve the bound, and the test is skipped with an `UNVERIFIED` note instead of passing. - Paths timed: authenticated `/authorize`, unauthenticated `/authorize`, and `/authorize` + `/deny` (the client-visible eligibility denial). Sample run (2026-11-26, developer laptop, two runs agreed): S1 (no declaration) ran about 3 µs faster than S0 in both runs, inside the bound. The test inventory is an in-memory stub; with the production SQLite inventory the S1 gap is expected to be larger, because a source with no declaration makes no `eligibleFor` lookups. That gap is not measured here. The route runs every owner-dependent check on every request, so no check is skipped because an earlier one failed.",
+        "observationLimits": "Read from packages/server/src/routes/pdpp-auth-privacy.md in the product tree at the measured commit (the record is not served at a URL). The record has no row for Account's pushed-request route and says the consent broker is not observed. - **The consent broker is not observed.** This AS is reached through an owner-authenticated broker (Account/Web). The client's own pre-authentication observables live at the broker, outside this repository: UNVERIFIED. The broker must relay `/authorize` 400 `invalid_authorization_details` (public invalidity only) and the `/deny` callback, and must not relay the owner-only review explanation or the `/owner/token` 404. - **Timing is in-process only.** It bounds the AS's own processing; it says nothing about broker, network or database-cache effects in deployment. A difference below the bound (tens of microseconds) is not claimed to be zero. - **Review is owner-only by design.** Its status and body differ across variants (L1228 permits explaining the failure to the authenticated owner). - **The v0.2 type** uses the same entry point and the same deferral, but its bound grammar is the pre-lock one; it is not part of this differential case.",
+        "variants": [],
+        "status": "unverified"
+      }
+    ]
+  }
+}
