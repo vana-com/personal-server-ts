@@ -46,6 +46,9 @@ import type {
   PersonMcpRequest,
 } from "../contracts/index.js";
 import { activityOf, toolOf } from "./activity.js";
+import { controlScope } from "@opendatalabs/personal-server-ts-stream-sync";
+import type { HostedSourceId } from "@opendatalabs/personal-server-ts-core/hosted-stream-reader";
+import { createPositionWriter } from "./position-writer.js";
 import type { CancellableCallbacks } from "./callbacks.js";
 import type { LiveRequest, LiveRequests } from "./live-requests.js";
 import type { CountingLogger } from "./log.js";
@@ -66,6 +69,7 @@ export interface PersonAnswer {
 
 export interface PersonServer {
   answer(request: PersonMcpRequest, live: LiveRequest): Promise<PersonAnswer>;
+  drainPositions(ms: number): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -199,13 +203,79 @@ export function createPersonServer(options: {
       logger,
     });
 
-  // The hosted reader tracks source positions in memory until the sandbox exits.
+  const writer = createPositionWriter(
+    callbacks.savePosition,
+    (position, reason) => reads.invalidatePosition(position, reason),
+  );
+  const permits = new Map<string, string>();
+  const keyOf = ({ connector, namespace }: HostedSourceId) =>
+    controlScope(connector, namespace);
+
+  async function savedSources(request: LiveRequest) {
+    const result: HostedSourceId[] = [];
+    let cursor: string | null = null;
+    const seen = new Set<string>();
+    do {
+      const page = await callbacks.listPositions(
+        { requestId: request.id, cursor },
+        request.signal,
+      );
+      for (const source of page.sources) {
+        if (!request.access?.mayReadSource(source.connector))
+          throw new Error("Unexpected position");
+        result.push(source);
+      }
+      cursor = page.next;
+      if (cursor !== null) {
+        if (seen.has(cursor) || seen.size >= 128)
+          throw new Error("Invalid position page");
+        seen.add(cursor);
+      }
+    } while (cursor !== null);
+    return result;
+  }
+
   const limits = hostedReadLimits({});
   const reads = createServerHostedStreamReads({
     requestSignal: () => requests.current()?.signal ?? AbortSignal.abort(),
     settings: {
       ...limits,
       ...PERSON_READ_CONCURRENCY,
+      positions: {
+        load: async () => secret.positions,
+        async listSources() {
+          const request = requests.current();
+          if (!request?.access) throw new Error("No active request");
+          return (request.savedSources ??= savedSources(request));
+        },
+        onFailure() {
+          const request = requests.current();
+          if (request) request.positionFailed = true;
+        },
+        async loadSource(source) {
+          const request = requests.current();
+          if (!request?.access?.mayReadSource(source.connector))
+            throw new Error("No active request for this source");
+          const { position, permit } = await callbacks.loadPosition(
+            { requestId: request.id, source },
+            request.signal,
+          );
+          permits.set(keyOf(source), permit);
+          return position;
+        },
+        onForget(source) {
+          permits.delete(keyOf(source));
+        },
+        async save(position) {
+          const key = keyOf(position);
+          const permit = permits.get(key);
+          if (!permit) return;
+          const release = writer.stage(position, permit);
+          const request = requests.current();
+          if (request) request.releasePositions.set(key, release);
+          else release();
+        },
+      },
     },
     owner,
     network: streamSyncNetwork(gateway),
@@ -356,6 +426,16 @@ export function createPersonServer(options: {
       opened.access,
     );
     const text = await response.text();
+    // Some tools can return partial results. A failed checkpoint lookup
+    // refuses the whole request, even if another source loaded successfully.
+    if (live.positionFailed) {
+      live.loads.set("*", failedLoad("*", "gateway_unavailable"));
+      return refusal(
+        message,
+        "temporarily_unavailable",
+        "Source position unavailable. Try again shortly.",
+      );
+    }
     return text === "" ? null : (JSON.parse(text) as unknown);
   }
 
@@ -394,7 +474,10 @@ export function createPersonServer(options: {
       }
       return { activity, body: answer };
     },
+    drainPositions: writer.close,
     async close() {
+      await writer.close();
+      permits.clear();
       await Promise.allSettled([mode.close(), reads.close(), oldFiles.close()]);
     },
   };

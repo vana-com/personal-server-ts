@@ -42,11 +42,27 @@ Keep the request live for signing callbacks until completion or cancellation.
 Check the request's current access again before returning a signature.
 Storage may cache the server registration for up to 60 seconds.
 
-The reader keeps files, stream history, deletions and source positions in
-memory. It checks for rollback against what this sandbox has seen. Durable
-positions are deferred to a follow-up, so a Gateway rollback across a
-sandbox restart goes undetected. As with the two hosts in PLAN §6.4,
-each sandbox has its own view of the latest data.
+The reader checks the Gateway against [source checkpoints](../front/README.md#source-checkpoints).
+The reader keeps the highest position and its hash for each source. It
+budgets 24 MiB for history, charging 384 bytes per entry including estimated
+overhead, and keeps at most 256 unverified hashes per source. When space
+runs out, it evicts older entries from unread sources first, then from the
+least recently read sources. Eviction gives up direct fork detection below
+the retained entries. A verified head still authenticates its earlier
+segments. If an unverified hash was lost, the reader refuses that source
+until a snapshot covers the gap or the control version advances.
+
+After releasing an answer, the sandbox runs up to four saves concurrently.
+The queue holds the newest position for each of at most 4,096 sources.
+Transient failures back off and retry at the end of the queue. At capacity,
+a new source can go unsaved. On shutdown the front door sends a final POST
+to `/v1/positions/drain` and keeps the callback socket open while the sandbox
+flushes queued saves under the same limit of four. The front door reserves
+half the remaining time, up to one second, for stopping sandboxes and
+acknowledging shutdown. A crash, a lost session or expiry of the flush
+deadline can lose any saves that have not landed. Two hosts may briefly
+differ in freshness (PLAN §6.4), and snapshots can hide forks inside
+compacted history. No save result changes a released answer.
 
 The build checks contributing workspace modules and dependency packages
 against a reviewed list, and rejects known mutation calls in the output.

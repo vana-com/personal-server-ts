@@ -6,6 +6,7 @@ import {
   GetItemCommand,
   QueryCommand,
   TransactionCanceledException,
+  TransactionConflictException,
   TransactWriteItemsCommand,
   UpdateItemCommand,
   type AttributeValue,
@@ -35,6 +36,7 @@ function decode(row: Row): Item {
     sk: sk.S,
     rev: Number(rev?.N),
     body: body.B,
+    ...(row.rank?.S && { rank: row.rank.S }),
     ...(ttl && { ttl: Number(ttl.N) }),
   };
 }
@@ -70,6 +72,7 @@ function transactionItem(TableName: string, op: WriteOp): TransactWriteItem {
           Item: {
             ...keyOf(op.item),
             rev: number(rev),
+            ...(op.item.rank && { rank: { S: op.item.rank } }),
             body: { B: body },
             ...(ttl !== undefined && { ttl: number(ttl) }),
           },
@@ -110,10 +113,47 @@ export function createDynamoStateTable(
 ): StateTable {
   return {
     ...records(client, TableName),
-    async query(pk, prefix, last, beforeSk) {
+    async advance(item, signal) {
+      for (let attempt = 0; ; attempt++) {
+        signal?.throwIfAborted();
+        try {
+          await client.send(
+            new UpdateItemCommand({
+              TableName,
+              Key: keyOf(item),
+              UpdateExpression: "SET #rank = :rank, #body = :body, #rev = :rev",
+              ConditionExpression: "#rank < :rank",
+              ReturnValuesOnConditionCheckFailure: "ALL_OLD",
+              ExpressionAttributeNames: {
+                "#rank": "rank",
+                "#body": "body",
+                "#rev": "rev",
+              },
+              ExpressionAttributeValues: {
+                ":rank": { S: item.rank },
+                ":body": { B: item.body },
+                ":rev": number(item.rev),
+              },
+            }),
+            { abortSignal: signal },
+          );
+          return;
+        } catch (error) {
+          if (error instanceof ConditionalCheckFailedException)
+            return error.Item ? decode(error.Item) : null;
+          if (!(error instanceof TransactionConflictException) || attempt >= 10)
+            throw error;
+          await backoff(attempt, signal);
+        }
+      }
+    },
+    async query(pk, prefix, last, before, signal) {
       const items: Item[] = [];
-      let cursor = beforeSk ? keyOf({ pk, sk: beforeSk }) : undefined;
+      let cursor: Row | undefined = before
+        ? keyOf({ pk, sk: before })
+        : undefined;
       do {
+        signal?.throwIfAborted();
         const page = await client.send(
           new QueryCommand({
             TableName,
@@ -129,6 +169,7 @@ export function createDynamoStateTable(
               ":prefix": { S: prefix },
             },
           }),
+          { abortSignal: signal },
         );
         for (const row of page.Items ?? []) items.push(decode(row));
         cursor = page.LastEvaluatedKey;
@@ -175,17 +216,19 @@ function records(
   TableName: string,
 ): Pick<StateTable, "get" | "write"> {
   return {
-    async get(key) {
+    async get(key, signal) {
+      signal?.throwIfAborted();
       const { Item } = await client.send(
         new GetItemCommand({
           TableName,
           Key: keyOf(key),
           ConsistentRead: true,
         }),
+        { abortSignal: signal },
       );
       return Item ? decode(Item) : null;
     },
-    async write(ops) {
+    async write(ops, signal) {
       validateWrite(ops);
       const input = {
         ClientRequestToken: randomUUID(),
@@ -193,7 +236,10 @@ function records(
       };
       for (let attempt = 0; ; attempt++) {
         try {
-          await client.send(new TransactWriteItemsCommand(input));
+          signal?.throwIfAborted();
+          await client.send(new TransactWriteItemsCommand(input), {
+            abortSignal: signal,
+          });
           return;
         } catch (error) {
           if (!(error instanceof TransactionCanceledException)) throw error;
@@ -218,9 +264,15 @@ function records(
             !reasons.some((r) => r.Code === "TransactionConflict")
           )
             throw error;
-          await sleep(Math.random() * Math.min(200, 5 * 2 ** attempt));
+          await backoff(attempt, signal);
         }
       }
     },
   };
+}
+
+function backoff(attempt: number, signal?: AbortSignal) {
+  return sleep(Math.random() * Math.min(200, 5 * 2 ** attempt), undefined, {
+    signal,
+  });
 }

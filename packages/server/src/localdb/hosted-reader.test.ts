@@ -964,9 +964,12 @@ describe("hosted reader: a gateway that went back", () => {
         // A read of another source lists that history too.
         expect(await keysOf(reader, s, OTHER)).toContain("o");
       }
-      // The longer history was not the owner's, so its length does not count.
+      // Restoring the original history must also reach the highest listing.
       log.splice(1, log.length, ...lost);
-      expect(await keysOf(reader)).toEqual(["x", "y"]);
+      expect(await refused(keysOf(reader))).toMatchObject(rolledBack);
+      await a.run("z", [{ stream: s, id: "z" }], { full: false });
+      await a.cycle();
+      expect(await keysOf(reader)).toEqual(["x", "y", "z"]);
     },
   );
 
@@ -997,7 +1000,10 @@ describe("hosted reader: a gateway that went back", () => {
     });
 
     w.gateway.versions.set(LOG, real);
-    expect(await keysOf(reader)).toEqual([]);
+    expect(await refused(keysOf(reader))).toMatchObject(rolledBack);
+    await a.run("fresh", [{ stream: s, id: "fresh" }], { full: false });
+    await a.cycle();
+    expect(await keysOf(reader)).toEqual(["fresh"]);
   });
 
   /**
@@ -1035,13 +1041,24 @@ describe("hosted reader: a gateway that went back", () => {
     ["after the longer history loaded", 3, true],
     ["before one of the same length loaded", 2, false],
     ["after one of the same length loaded", 2, true],
+    ["after loading with a hashless checkpoint", 3, true, true],
   ])(
     "holds a log to a listing that came late, %s",
-    async (_name, position, loaded) => {
+    async (_name, position, loaded, hashless) => {
       const { w, real, another, show } = await twoHistories();
       const { open, wait } = gate();
       let lists = 0;
       const { reader } = await hosted(w, {
+        knownPositions: hashless
+          ? [
+              {
+                connector: CONNECTOR,
+                namespace: "",
+                controlVersion: 1,
+                logPosition: 2,
+              },
+            ]
+          : [],
         wrapList: (list) => async () => {
           const call = ++lists;
           const rows = await list();
@@ -1090,6 +1107,38 @@ describe("hosted reader: a gateway that went back", () => {
     expect(reader.isNewest([held])).toBe(true);
     expect(await keysOf(reader)).toEqual(["kept"]);
     expect(fetched()).toEqual(before);
+  });
+
+  it("advances a verified log through snapshots when 4096 sources fill the history budget", async () => {
+    const { w, a } = await published(["first"]);
+    const others = Array.from({ length: 4095 }, (_, i) =>
+      logScope("other-" + i, ""),
+    );
+    const { reader } = await hosted(w, {
+      wrapList: (list) => async () => {
+        const rows = await list();
+        const log = rows.find((row) => row.scope === LOG)!;
+        return [...rows, ...others.map((scope) => ({ scope, read: log.read }))];
+      },
+      loadPosition: async () => null,
+    });
+    const snapshots: number[] = [];
+    for (let height = 1; height <= 56; height++) {
+      if (height > 1) {
+        await a.run("grow-" + height, [{ stream: s, id: "more", v: height }], {
+          full: false,
+        });
+        await a.cycle();
+      }
+      if ([1, 16, 17, 28, 56].includes(height)) {
+        expect(await stateOf(reader), "height " + height).toMatchObject({
+          state: "ready",
+          position: { logPosition: height },
+        });
+        if (height > 17) snapshots.push((await w.segments()).get(height)!.base);
+      } else await stateOf(reader, grant(OTHER));
+    }
+    expect(snapshots).toEqual([27, 54]);
   });
 
   it("forgets none of many saves that it listed and did not load", async () => {
@@ -1231,6 +1280,386 @@ describe("hosted reader: a gateway that went back", () => {
     expect(await late).toEqual(["kept", "more"]);
   });
 
+  it("never lowers a hashless checkpoint after finding a fork below it", async () => {
+    const { w, real, another, show } = await twoHistories();
+    const { reader } = await hosted(w, {
+      knownPositions: [
+        {
+          connector: CONNECTOR,
+          namespace: "",
+          controlVersion: 1,
+          logPosition: 3,
+        },
+      ],
+    });
+    show(real);
+    await stateOf(reader, grant(OTHER));
+    show(another);
+    expect(await refused(keysOf(reader))).toMatchObject(rolledBack);
+    show(real);
+    expect(await refused(keysOf(reader))).toMatchObject(rolledBack);
+  });
+
+  it("does not publish an in-flight fork after a late behind reply", async () => {
+    const { w, real, another, show } = await twoHistories();
+    const fetching = gate(),
+      resume = gate();
+    let hold = false;
+    const reports: HostedSourcePosition[] = [];
+    let saved: HostedSourcePosition | null = null;
+    const { reader } = await hosted(w, {
+      loadPosition: async () => saved,
+      onPosition: (p) => {
+        reports.push(p);
+      },
+      async onGet() {
+        if (hold) {
+          fetching.open();
+          await resume.wait();
+        }
+        return undefined;
+      },
+    });
+    show(real.slice(0, 1));
+    expect(await keysOf(reader)).toEqual(["secret"]);
+    const first = reports[0]!;
+    saved = { ...first, logPosition: 2, logHash: real[1]!.dataHash };
+    show(another);
+    hold = true;
+    const reading = keysOf(reader);
+    await fetching.wait();
+    reader.invalidatePosition(first, "behind");
+    resume.open();
+    expect(await reading).toContain("secret");
+    expect(reports).toEqual([first]);
+    expect(await refused(keysOf(reader))).toMatchObject(rolledBack);
+    expect(reports).toEqual([first]);
+  });
+
+  it.each([2, 3])(
+    "refuses a reloaded checkpoint that contradicts the warm log at %i",
+    async (logPosition) => {
+      const { w, a } = await published(["first"]);
+      let saved: HostedSourcePosition | null = null;
+      const reported: HostedSourcePosition[] = [];
+      const { reader } = await hosted(w, {
+        loadPosition: async () => saved,
+        onPosition: (position) => void reported.push(position),
+      });
+      expect(await keysOf(reader)).toEqual(["first"]);
+      for (const id of ["second", "third"]) {
+        await a.run(id, [{ stream: s, id }], { full: false });
+        await a.cycle();
+      }
+      expect(await keysOf(reader)).toEqual(["first", "second", "third"]);
+      const first = reported[0]!;
+      saved = { ...first, logPosition, logHash: "0x" + "a".repeat(64) };
+      reader.invalidatePosition(first, "behind");
+      expect(await refused(keysOf(reader))).toMatchObject(rolledBack);
+      expect(await refused(keysOf(reader))).toMatchObject(rolledBack);
+      expect(reported.map((p) => p.logPosition)).toEqual([1, 3]);
+    },
+  );
+
+  it("reports the checked warm head again after a matching reload", async () => {
+    const { w } = await published(["first", "second", "third"]);
+    let saved: HostedSourcePosition | null = null;
+    const reported: HostedSourcePosition[] = [];
+    const { reader } = await hosted(w, {
+      loadPosition: async () => saved,
+      onPosition: (position) => void reported.push(position),
+    });
+    expect(await keysOf(reader)).toHaveLength(3);
+    const head = reported[0]!;
+    saved = {
+      ...head,
+      logPosition: 2,
+      logHash: w.gateway.versions.get(LOG)![1]!.dataHash,
+    };
+    reader.invalidatePosition(head, "behind");
+    expect(await keysOf(reader)).toHaveLength(3);
+    expect(reported).toEqual([head, head]);
+  });
+
+  it("releases idle permits and bounds rollback evidence after 42 failed batches of listed sources", async () => {
+    const { w } = await published(["first"]);
+    const permits = new Set<string>();
+    let names: string[] = [];
+    const { reader } = await hosted(w, {
+      wrapList: (list) => async () => {
+        const control = (await list()).find(
+          (row) => row.scope === CONNECTION_ID,
+        )!;
+        return names.map((name) => ({
+          ...control,
+          scope: controlScope(name, ""),
+        }));
+      },
+      async loadPosition({ connector }) {
+        permits.add(connector);
+        if (connector.endsWith("-99")) throw new Error("lookup failed");
+        return null;
+      },
+      onPositionForgotten({ connector }) {
+        permits.delete(connector);
+      },
+    });
+    const errors = [];
+    for (let i = 0; i < 42; i++) {
+      names = Array.from({ length: 100 }, (_, j) => `listed-${i}-${j}`);
+      const error = await refused(reader.forGrant(grant(...names)).sources());
+      errors.push(error.errorCode);
+    }
+    names = [];
+    await reader.forGrant(grant("absent")).sources();
+    expect(permits.size).toBe(0);
+    expect(errors.slice(0, 40)).toEqual(Array(40).fill("GATEWAY_UNAVAILABLE"));
+    expect(errors.slice(40)).toEqual([
+      "REQUEST_TOO_LARGE",
+      "REQUEST_TOO_LARGE",
+    ]);
+  });
+
+  it("releases lookup state for 4200 distinct absent sources", async () => {
+    const w = await world({ streams: 1 });
+    const held = new Set<string>();
+    const { reader } = await hosted(w, {
+      async loadPosition({ connector }) {
+        held.add(connector);
+        return null;
+      },
+      onPositionForgotten({ connector }) {
+        held.delete(connector);
+      },
+    });
+    for (let i = 0; i < 42; i++) {
+      const names = Array.from({ length: 100 }, (_, j) => `missing-${i}-${j}`);
+      const result = await reader.forGrant(grant(...names)).sources();
+      expect(result).toHaveLength(100);
+      expect(result.every((source) => source.state === "absent")).toBe(true);
+      expect(held.size).toBe(0);
+    }
+  });
+
+  it("shares a cold checkpoint lookup and ignores its stale rejection after invalidation", async () => {
+    const { w } = await published(["first"]);
+    const started = gate(),
+      held = gate(),
+      joined = gate();
+    let loads = 0,
+      lists = 0;
+    const { reader } = await hosted(w, {
+      async listPositionSources() {
+        if (++lists === 2) joined.open();
+        return [];
+      },
+      async loadPosition() {
+        if (++loads === 1) {
+          started.open();
+          await held.wait();
+          throw new Error("obsolete lookup");
+        }
+        return null;
+      },
+    });
+    const first = keysOf(reader);
+    await started.wait();
+    const other = keysOf(reader);
+    await joined.wait();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(loads).toBe(1);
+    reader.invalidatePosition(
+      { connector: CONNECTOR, namespace: "" },
+      "behind",
+    );
+    const replacement = keysOf(reader);
+    held.open();
+    expect(await replacement).toEqual(["first"]);
+    expect(await Promise.all([first, other])).toEqual([["first"], ["first"]]);
+    expect(loads).toBe(2);
+  });
+
+  it.each(["behind", "conflict"] as const)(
+    "serializes a replacement lookup after a second %s invalidation",
+    async (reason) => {
+      const { w } = await published(["first"]);
+      const started = gate(),
+        held = gate(),
+        listed = gate();
+      let active = 0,
+        peak = 0,
+        loads = 0,
+        lists = 0;
+      const { reader } = await hosted(w, {
+        async listPositionSources() {
+          if (++lists === 3) listed.open();
+          return [];
+        },
+        async loadPosition() {
+          peak = Math.max(peak, ++active);
+          try {
+            if (++loads === 2) {
+              started.open();
+              await held.wait();
+              throw new Error("stale");
+            }
+            return null;
+          } finally {
+            active--;
+          }
+        },
+      });
+      expect(await keysOf(reader)).toEqual(["first"]);
+      const source = { connector: CONNECTOR, namespace: "" };
+      reader.invalidatePosition(source, "behind");
+      const initial = keysOf(reader).catch(() => null);
+      await started.wait();
+      reader.invalidatePosition(source, reason);
+      const next = keysOf(reader);
+      await listed.wait();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      held.open();
+      await initial;
+      expect(await next).toEqual(["first"]);
+      expect(loads).toBe(3);
+      expect(peak).toBe(1);
+    },
+  );
+
+  it("advances warm and fresh checkpoints across a published snapshot", async () => {
+    const { w, a } = await published(["first"]);
+    const saved: HostedSourcePosition[] = [];
+    const options: Partial<HostedStreamReaderOptions> = {
+      loadPosition: async () => saved[0] ?? null,
+      onPosition(position) {
+        saved.push(position);
+      },
+    };
+    const warm = await hosted(w, options);
+    expect(await keysOf(warm.reader)).toEqual(["first"]);
+    expect(saved[0]?.logPosition).toBe(1);
+
+    let height = 1;
+    do {
+      height++;
+      expect(height).toBeLessThan(100);
+      await a.run(`grow-${height}`, [{ stream: s, id: "more", v: height }], {
+        full: false,
+      });
+      await a.cycle();
+    } while (!(await w.segments()).get(height)!.snapshot);
+    const base = (await w.segments()).get(height)!.base;
+    expect(base).toBeGreaterThan(1);
+
+    const fresh = await hosted(w, options);
+    for (const { reader } of [warm, fresh]) {
+      expect(await keysOf(reader)).toEqual(["first", "more"]);
+      expect(saved.at(-1)?.logPosition).toBe(height);
+    }
+    expect(saved).toHaveLength(3);
+    expect(saved[1]).toEqual(saved[2]);
+    // Even a warm reload has no proof for a position before the snapshot.
+    saved[0] = { ...saved[0]!, logHash: "0x" + "a".repeat(64) };
+    warm.reader.invalidatePosition(saved[0], "behind");
+    expect(await keysOf(warm.reader)).toEqual(["first", "more"]);
+    expect(saved.at(-1)).toEqual(saved[1]);
+    await a.run("tail", [{ stream: s, id: "tail" }], { full: false });
+    await a.cycle();
+    expect(await keysOf(warm.reader)).toEqual(["first", "more", "tail"]);
+    expect(saved.at(-1)?.logPosition).toBe(height + 1);
+  });
+
+  it("checks the first listing against a lazily fetched hash at the same height", async () => {
+    const { w, log } = await withDelete();
+    const original = log[2]!;
+    log[2] = { ...original, dataHash: "0x" + "0".repeat(64) };
+    const seen: string[] = [];
+    const { reader, gets } = await hosted(w, {
+      loadPosition: async (source) => {
+        seen.push(source.connector);
+        return {
+          ...source,
+          controlVersion: 1,
+          logPosition: 3,
+          logHash: original.dataHash,
+        };
+      },
+    });
+    expect(await refused(keysOf(reader))).toMatchObject(rolledBack);
+    expect(gets).toEqual([]);
+    log[2] = original;
+    expect(await keysOf(reader)).toEqual(["kept"]);
+    expect(seen).toEqual([CONNECTOR]);
+  });
+
+  it.each([false, true])(
+    "keeps a checked hash authoritative after a late conflicting listing (advance=%s)",
+    async (advance) => {
+      const { w, a, log } = await withDelete();
+      const original = log[2]!;
+      const held = gate(),
+        listed = gate();
+      let first = true;
+      const { reader } = await hosted(w, {
+        wrapList: (list) => async () => {
+          const rows = await list();
+          if (first) {
+            first = false;
+            listed.open();
+            await held.wait();
+          }
+          return rows;
+        },
+        loadPosition: async (source) => ({
+          ...source,
+          controlVersion: 1,
+          logPosition: 3,
+          logHash: original.dataHash,
+        }),
+      });
+      log[2] = { ...original, dataHash: "0x" + "0".repeat(64) };
+      const late = keysOf(reader).catch(() => null);
+      await listed.wait();
+      log[2] = original;
+      expect(await keysOf(reader)).toEqual(["kept"]);
+      const expected = ["kept"];
+      if (advance) {
+        await a.run("run-more", [{ stream: s, id: "more" }], { full: false });
+        await a.cycle();
+        expected.push("more");
+        expect(await keysOf(reader)).toEqual(expected);
+      }
+      held.open();
+      await late;
+      for (let i = 0; i < 3; i++)
+        expect(await keysOf(reader)).toEqual(expected);
+    },
+  );
+
+  it.each([false, true])(
+    "refuses a saved source omitted from a cold listing (wildcard=%s)",
+    async (wildcard) => {
+      const { w } = await withDelete();
+      const missing = wildcard
+        ? { connector: "missing", namespace: "" }
+        : { connector: CONNECTOR, namespace: "0123456789abcdef" };
+      const { reader, gets } = await hosted(w, {
+        listPositionSources: async () => [missing],
+        loadPosition: async (source) =>
+          source.connector === missing.connector &&
+          source.namespace === missing.namespace
+            ? { ...source, controlVersion: 1, logPosition: 3 }
+            : null,
+      });
+      const access = reader.forGrant(
+        wildcard ? { connectors: "all" } : grant(CONNECTOR),
+      );
+      expect(await refused(access.list({ canRead }))).toMatchObject(rolledBack);
+      expect(gets).toEqual([]);
+      expect(await keysOf(reader, s, OTHER)).toEqual(["o"]);
+    },
+  );
+
   it("holds a new process to the positions it is given", async () => {
     const { w, a, log } = await withDelete();
     const seen: HostedSourcePosition[] = [];
@@ -1291,6 +1720,41 @@ describe("hosted reader: a gateway that went back", () => {
       expect(await keysOf(reader)).toEqual(["x"]);
     }
   });
+
+  it.each([false, true])(
+    "refuses a tombstone below a saved log in the same control lifetime (cached=%s)",
+    async (cached) => {
+      const { w, a } = await published(["one", "two"]);
+      const saved = {
+        connector: CONNECTOR,
+        namespace: "",
+        controlVersion: 1,
+        logPosition: 2,
+        logHash: w.gateway.versions.get(LOG)![1]!.dataHash,
+      };
+      await deleteSource(a);
+      const controls = w.gateway.versions.get(CONNECTION_ID)!;
+      const active = controls.shift()!;
+      let checkpoint = cached ? null : saved;
+      const { reader } = await hosted(w, {
+        loadPosition: async () => checkpoint,
+      });
+      if (cached) {
+        expect(await stateOf(reader)).toMatchObject({
+          state: "deleted",
+          position: { controlVersion: 1, logPosition: 0 },
+        });
+        checkpoint = saved;
+        reader.invalidatePosition(saved, "behind");
+      }
+      expect(await refused(stateOf(reader))).toMatchObject(rolledBack);
+      controls.unshift(active);
+      expect(await stateOf(reader)).toMatchObject({
+        state: "deleted",
+        position: { controlVersion: 2, logPosition: 0 },
+      });
+    },
+  );
 
   it("does not bring back a deleted source", async () => {
     const { w, a } = await published(["x"]);

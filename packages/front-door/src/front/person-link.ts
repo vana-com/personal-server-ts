@@ -10,6 +10,7 @@ import {
   ACTIVITY_HEADER,
   type ActivityResult,
   DEADLINE_HEADER,
+  PERSON_DRAIN_PATH,
   PERSON_MCP_PATH,
   REQUEST_ID_HEADER,
   type PersonMcpRequest,
@@ -62,6 +63,7 @@ export interface PersonLink extends Link {
    * Rejects with `SandboxLost`, or with the reason of `signal`; then no byte
    * of an answer was seen. Once resolved, a lost sandbox breaks `body`.
    */
+  flushPositions(ms: number): Promise<void>;
   send(request: PersonRequest): Promise<PersonAnswer>;
 }
 
@@ -112,6 +114,19 @@ export function connectPerson(options: {
   return {
     closed,
     close,
+    async flushPositions(ms) {
+      const stream = client.request({
+        ":method": "POST",
+        ":path": PERSON_DRAIN_PATH,
+        [DEADLINE_HEADER]: String(Math.floor(ms)),
+      });
+      await new Promise<void>((resolve) => {
+        stream.on("error", () => resolve());
+        stream.once("close", resolve);
+        stream.resume();
+        stream.end();
+      });
+    },
     async send({ requestId, deadlineMs, body, signal, onStream }) {
       signal.throwIfAborted();
       if (ended) throw new SandboxLost();

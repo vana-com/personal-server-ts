@@ -153,6 +153,7 @@ export async function runPerson(options: {
           socket: await dial(session.requestsSocket),
           requests,
           answer: server.answer,
+          drainPositions: server.drainPositions,
           log,
           warnings: logger.taken,
         }),

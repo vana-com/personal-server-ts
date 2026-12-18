@@ -451,6 +451,63 @@ it("drains: lets open requests finish, takes nobody new, and leaves no sandbox",
   expect(await slots()).toEqual([]);
 });
 
+it("includes synchronous flush setup in the hard drain deadline", async () => {
+  const { pool, clock, visit } = await setUp({
+    capacity: 1,
+    host: { stop: () => new Promise(() => {}) },
+    async assign({ id }) {
+      const closed = deferred<void>();
+      return {
+        person: id,
+        closed: closed.promise,
+        close: () => closed.resolve(),
+        flush() {
+          clock.elapse(100);
+          return Promise.resolve();
+        },
+      };
+    },
+  });
+  await visit("idle");
+  const start = clock.now();
+  let elapsed: number | undefined;
+  const done = pool.drain(5000).then(() => {
+    elapsed = clock.now() - start;
+  });
+  await clock.advance(5000);
+  await done;
+  expect(elapsed).toBe(5000);
+});
+
+it("bounds a stalled flush by the budget left when the last request ends", async () => {
+  const budgets: number[] = [];
+  const { pool, clock } = await setUp({
+    async assign({ id }) {
+      const closed = deferred<void>();
+      return {
+        person: id,
+        closed: closed.promise,
+        close: () => closed.resolve(),
+        flush(ms: number) {
+          budgets.push(ms);
+          return new Promise<void>(() => {});
+        },
+      };
+    },
+  });
+  const lease = await pool.acquire(person("a"), never);
+  const done = pool.drain(5000);
+  await clock.advance(1500);
+  expect(budgets).toEqual([]);
+  lease.release();
+  expect(budgets).toEqual([2500]);
+  await clock.advance(2499);
+  expect(lease.ended.aborted).toBe(false);
+  await clock.advance(1);
+  expect(lease.ended.aborted).toBe(true);
+  expect(await done).toBe(true);
+});
+
 it("drains: ends what is still open at the deadline, 60 s at most", async () => {
   const { pool, clock, slots } = await setUp({ capacity: 1 });
   const lease = await pool.acquire(person("a"), never);

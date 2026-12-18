@@ -22,22 +22,22 @@ import { createGrantedSources, type SourceNames } from "./granted-sources.js";
 import {
   HostedReadError,
   type HostedGrantReader,
+  type HostedSourceId,
   type HostedSourcePosition,
   type HostedSourceStatus,
   type HostedStreamReader,
 } from "./hosted-reader.js";
 
 /**
- * Keeps the newest position seen of each source outside the server, so a new
- * server refuses a Gateway that shows less. A failed `load` refuses reads; a
- * failed `save` is logged. There is no store yet: the default keeps nothing,
- * and then only a rollback within one server's life is noticed. The planned
- * store, which lands with the shared state work: the attested front door keeps
- * each owner's highest released positions in the shared encrypted state
- * database, and hands them to each new sandbox with the key.
+ * A store may seed a whole reader or fetch each source when first needed.
+ * Both loads fail closed. Saves are advisory and never delay an answer.
  */
 export interface HostedPositionStore {
   load(): Promise<readonly HostedSourcePosition[]>;
+  listSources?(): Promise<readonly HostedSourceId[]>;
+  onFailure?(): void;
+  onForget?(source: HostedSourceId): void;
+  loadSource?(source: HostedSourceId): Promise<HostedSourcePosition | null>;
   save(position: HostedSourcePosition): Promise<void>;
 }
 
@@ -60,6 +60,7 @@ export interface HostedStreamReadsOptions extends SourceNames {
   readonly open: (
     knownPositions: readonly HostedSourcePosition[],
     onPosition: (position: HostedSourcePosition) => void,
+    positions: HostedPositionStore,
   ) => Promise<HostedStreamReader>;
   readonly positions?: HostedPositionStore;
   readonly waitMs: number;
@@ -71,6 +72,10 @@ export interface HostedStreamReadsOptions extends SourceNames {
 }
 
 export interface HostedStreamReads extends OnDemandStreamReads {
+  invalidatePosition(
+    source: HostedSourceId,
+    reason: "behind" | "conflict",
+  ): void;
   /** Drops all loaded data. Every later read is refused. */
   close(): Promise<void>;
 }
@@ -103,6 +108,7 @@ function unavailable(
         case "object_missing":
         case "unreadable":
         case "key_mismatch":
+        case "history_unavailable":
         case "over_budget":
           return { scope, state: "failed", reason, retryable };
         default:
@@ -171,8 +177,19 @@ export function createHostedStreamReads(
 
   function refusal(error: unknown, entries: readonly string[]): unknown {
     const read = error instanceof HostedReadError ? error : undefined;
-    const sources = (read?.sources ?? []).map((s) => notice(s, entries));
-    const first = sources.find(({ message }) => message !== undefined);
+    const statuses = read?.sources ?? [];
+    const sources = statuses.map((s) => notice(s, entries));
+    // Advice to ask about less cannot help a source that failed otherwise.
+    const lackOfRoom = (i: number) => {
+      const status = statuses[i]!;
+      return Number(
+        status.state === "failed" && status.reason === "over_budget",
+      );
+    };
+    const first = sources
+      .map((source, i) => ({ source, rank: lackOfRoom(i) }))
+      .filter(({ source }) => source.message !== undefined)
+      .sort((a, b) => a.rank - b.rank)[0]?.source;
     const reason = failureOf(error);
     const load = reason && failedLoad(entries[0] ?? "*", reason);
     if (!first && !load) return error;
@@ -236,7 +253,11 @@ export function createHostedStreamReads(
         );
       });
       for (const position of saved) keepNewest(position);
-      lastOpened = await options.open([...newest.values()], onPosition);
+      lastOpened = await options.open(
+        [...newest.values()],
+        onPosition,
+        positions,
+      );
       return lastOpened;
     })();
     const attempt = opening;
@@ -471,15 +492,6 @@ export function createHostedStreamReads(
           ...(dataStatus === "incomplete" && { incomplete: true }),
           ...inTurn,
         });
-      // Left out only for the sources beside it: its own read can load it.
-      if (
-        !isScopePattern(entry) &&
-        own.length < listed.sources.length &&
-        overBudget({ ...listed, sources: own }).length > 0
-      ) {
-        loads.set(entry, { scope: entry, state: "loaded", inTurn: true });
-        continue;
-      }
       const missing = own.flatMap((status) => {
         const why = unavailable(
           connectors === "all" ? patternOf(status.connector) : entry,
@@ -492,10 +504,30 @@ export function createHostedStreamReads(
           ? []
           : [why];
       });
-      // A failure says more than a delete of another source of the same scope.
-      missing.sort(
-        (a, b) => Number(a.state === "failed") - Number(b.state === "failed"),
-      );
+      // Loading an exact scope on its own can resolve contention for room,
+      // but cannot repair a verification failure on another input.
+      if (
+        !isScopePattern(entry) &&
+        own.length < listed.sources.length &&
+        missing.some(
+          (load) => load.state === "failed" && load.reason === "over_budget",
+        )
+      ) {
+        const failure = missing.find(
+          (load) => load.state === "failed" && load.reason !== "over_budget",
+        );
+        loads.set(
+          entry,
+          failure ?? { scope: entry, state: "loaded", inTurn: true },
+        );
+        continue;
+      }
+      // The last reason for a scope stands: a failure says more than a delete
+      // of another source of the same scope, and a failure other than a lack
+      // of room says more than that lack, which a narrower read can resolve.
+      const weight = (load: (typeof missing)[number]) =>
+        load.state !== "failed" ? 0 : load.reason === "over_budget" ? 1 : 2;
+      missing.sort((a, b) => weight(a) - weight(b));
       for (const why of missing) loads.set(why.scope, why);
       if (rows.length === 0 && missing.length === 0)
         loads.set(entry, { scope: entry, state: "absent" });
@@ -653,6 +685,10 @@ export function createHostedStreamReads(
     takeTurn,
     forRequest: () => forRequest(fromNow(), true),
     since: (startedAt) => forRequest(startedAt + options.waitMs, false),
+    invalidatePosition(source, reason) {
+      newest.delete(controlScope(source.connector, source.namespace));
+      lastOpened?.invalidatePosition(source, reason);
+    },
     async close() {
       closed = true;
       const open = await opening?.catch(() => undefined);

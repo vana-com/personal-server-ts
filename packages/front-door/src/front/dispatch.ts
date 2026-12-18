@@ -3,6 +3,7 @@ import { createHostedReadAccess } from "@opendatalabs/personal-server-ts-core/ho
 import type { McpConnectionRecord } from "@opendatalabs/personal-server-ts-core/mcp";
 import type { SealedEnvelope } from "../keys/index.js";
 import { KeeperRefused, type ActivityResult } from "../contracts/index.js";
+import type { Positions } from "../state/positions.js";
 import { createCallbacks, type Callbacks } from "./callbacks.js";
 import type { Envelopes } from "./envelope.js";
 import type { Clock } from "./clock.js";
@@ -32,7 +33,7 @@ type Sandboxes = Pool<Identity, Assigned>;
 
 export function personPool(
   settings: FrontSettings,
-  ports: FrontPorts,
+  ports: FrontPorts & { positions: Positions },
   envelopes: Envelopes,
   clock: Clock,
   report: Report,
@@ -60,7 +61,17 @@ export function personPool(
         await keeper.release(session.sessionId);
         throw signal.reason;
       }
+      const key = `${person.id}:${person.epoch}`;
+      let usedPositions = false;
       const callbacks = createCallbacks({
+        listPositions: (cursor, signal) =>
+          ports.positions.list(key, cursor, signal),
+        loadPosition(source, signal) {
+          usedPositions = true;
+          return ports.positions.load(key, source, signal);
+        },
+        savePosition: (position, signal) =>
+          ports.positions.save(key, position, signal),
         person,
         keys: keeper,
         storageUrl: settings.storageUrl,
@@ -75,7 +86,11 @@ export function personPool(
       void link.closed
         .then(() => keeper.release(session.sessionId))
         .catch(() => report("handoff-refused"));
-      return { ...link, callbacks };
+      return {
+        ...link,
+        callbacks,
+        flush: (ms) => (usedPositions ? link.flushPositions(ms) : undefined),
+      };
     },
   });
 }

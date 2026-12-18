@@ -2,6 +2,7 @@
  * The requests the front door waits for now. Signatures and reads
  * require a live request with access to the path.
  */
+import type { HostedSourceId } from "@opendatalabs/personal-server-ts-core/hosted-stream-reader";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { HostedReadAccess } from "@opendatalabs/personal-server-ts-core/hosted-read-access";
 import type { ScopeLoad } from "@opendatalabs/personal-server-ts-core/sync";
@@ -12,6 +13,9 @@ export interface LiveRequest {
   readonly signal: AbortSignal;
   /** Set once the grants of the request were checked here. */
   refused?: boolean;
+  positionFailed?: boolean;
+  savedSources?: Promise<readonly HostedSourceId[]>;
+  readonly releasePositions: Map<string, () => void>;
   access?: HostedReadAccess;
   /** The last load of each scope it asked for. */
   readonly loads: Map<string, ScopeLoad>;
@@ -49,6 +53,7 @@ export function createLiveRequests(): LiveRequests {
       const request: LiveRequest = {
         id,
         signal: AbortSignal.any([signal, done.signal]),
+        releasePositions: new Map(),
         loads: new Map(),
         read: new Set(),
       };
@@ -70,6 +75,10 @@ export function createLiveRequests(): LiveRequests {
         signal.removeEventListener("abort", leave);
         live.delete(id);
         done.abort();
+        // send() has handed the answer to the stream, or the caller left.
+        // Neither outcome waits for checkpoint I/O.
+        for (const release of request.releasePositions.values()) release();
+        request.releasePositions.clear();
       }
     },
   };

@@ -1,4 +1,4 @@
-/** The person's side of the requests socket: one path, over HTTP/2. */
+/** The person's side of the requests socket: MCP and shutdown over HTTP/2. */
 import http2, {
   type IncomingHttpHeaders,
   type ServerHttp2Stream,
@@ -7,6 +7,7 @@ import type { Duplex } from "node:stream";
 import {
   ACTIVITY_HEADER,
   DEADLINE_HEADER,
+  PERSON_DRAIN_PATH,
   PERSON_MCP_PATH,
   REQUEST_ID_HEADER,
   type PersonMcpRequest,
@@ -101,6 +102,7 @@ async function bodyOf(stream: ServerHttp2Stream): Promise<PersonMcpRequest> {
 export function serveRequests(options: {
   readonly socket: Duplex;
   readonly requests: LiveRequests;
+  readonly drainPositions?: (ms: number) => Promise<void>;
   readonly answer: (
     request: PersonMcpRequest,
     live: LiveRequest,
@@ -152,6 +154,13 @@ export function serveRequests(options: {
     headers: IncomingHttpHeaders,
     signal: AbortSignal,
   ): Promise<void> {
+    if (headers[":path"] === PERSON_DRAIN_PATH && options.drainPositions) {
+      if (headers[":method"] !== "POST") throw new Refused(405);
+      await options.drainPositions(deadlineOf(headers));
+      stream.respond({ ":status": 204 });
+      stream.end();
+      return;
+    }
     if (headers[":path"] !== PERSON_MCP_PATH) throw new Refused(404);
     if (headers[":method"] !== "POST") throw new Refused(405);
     const id = idOf(headers);

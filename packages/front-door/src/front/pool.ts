@@ -65,6 +65,8 @@ export interface Person {
 export interface Link {
   /** Resolves when nothing can be sent any more, whoever ended it. */
   closed: Promise<void>;
+  /** Best-effort background work after the last request, before closing. */
+  flush?(ms: number): Promise<void> | undefined;
   /** Ends it, and everything open in it. Safe to repeat. */
   close(): void;
 }
@@ -164,6 +166,7 @@ export function createPool<P extends Person, Secret, L extends Link>(
   let cancelLook: (() => void) | undefined;
   let acceptingStarts = true;
   let draining = false;
+  let flushUntil = 0;
   let cancelDrain: (() => void) | undefined;
   const closing = new AbortController();
   let acknowledge: (() => Promise<void>) | undefined;
@@ -452,10 +455,26 @@ export function createPool<P extends Person, Secret, L extends Link>(
     return place;
   }
 
+  function drainPlace(place: Place<P, L>) {
+    place.cancelIdle?.();
+    const ms = flushUntil - clock.now();
+    const flush = ms > 0 && place.link?.flush?.(ms);
+    const close = () => {
+      end(place, new SandboxLost("Drained"));
+      balance();
+    };
+    if (!flush) return close();
+    void bounded(clock, flush, {
+      ms: Math.max(0, flushUntil - clock.now()),
+      signal: place.ended.signal,
+    }).then(close, close);
+  }
+
   /** The last request left: keep it warm for a while, or not while leaving. */
   function rest(place: Place<P, L>) {
     place.idleSince = clock.now();
-    if (draining || !place.slot) end(place, new SandboxLost("Not needed"));
+    if (draining) return drainPlace(place);
+    if (!place.slot) end(place, new SandboxLost("Not needed"));
     else if (place.link) {
       place.cancelIdle = clock.after(POOL_LIMITS.idleReleaseMs, () => {
         report("sandbox-released", { slotId: place.slot!.slotId });
@@ -613,6 +632,10 @@ export function createPool<P extends Person, Secret, L extends Link>(
     drain(deadlineMs, ack) {
       if (draining) return done;
       draining = true;
+      // Preserve time for stopping sandboxes and acknowledging the launcher.
+      const remaining = Math.min(deadlineMs, POOL_LIMITS.drainMs);
+      const deadline = clock.now() + remaining;
+      flushUntil = deadline - Math.min(1000, remaining / 2);
       acknowledge = ack;
       report("draining", { count: open });
       closing.abort();
@@ -628,13 +651,12 @@ export function createPool<P extends Person, Secret, L extends Link>(
       for (const slot of waiting.splice(0)) void stop(slot.slotId);
       for (const place of [...people.values()])
         if (!place.slot) end(place, new PoolBusy("Leaving"));
-        else if (!place.open) end(place, new SandboxLost("Drained"));
-      if (!deadlineMs) timeout();
+        else if (!place.open) drainPlace(place);
+      // Synchronous teardown and flush setup share the original deadline.
+      const left = deadline - clock.now();
+      if (left <= 0) timeout();
       else {
-        cancelDrain = clock.after(
-          Math.min(deadlineMs, POOL_LIMITS.drainMs),
-          timeout,
-        );
+        cancelDrain = clock.after(left, timeout);
         balance();
       }
       return done;

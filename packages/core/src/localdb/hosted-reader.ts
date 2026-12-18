@@ -7,7 +7,6 @@ import {
   isBodyPieceBlobName,
   isLogStream,
   logScope,
-  maxSegmentRefs,
   parseScope,
   segmentBlobName,
   snapshotPartBlobName,
@@ -127,6 +126,8 @@ export type HostedFailureReason =
   | "database_failed"
   /** The sources of this one request are together above `maxTotalBytes`. */
   | "over_budget"
+  /** A listed hash was evicted and the current snapshot does not cover it. */
+  | "history_unavailable"
   | "closed";
 
 export type HostedSourceState =
@@ -216,6 +217,15 @@ export interface HostedStreamReaderOptions {
    * held to them, as if this reader had read that far itself.
    */
   readonly knownPositions?: readonly HostedSourcePosition[];
+  /** Refuse even a partial answer if a checkpoint cannot be verified. */
+  readonly onPositionFailure?: () => void;
+  /** Release idle lookup resources. Reacquire them before further reports. */
+  readonly onPositionForgotten?: (source: HostedSourceId) => void;
+  readonly listPositionSources?: () => Promise<readonly HostedSourceId[]>;
+  /** Fetched once per granted source, before even an absent result can be served. */
+  readonly loadPosition?: (
+    source: HostedSourceId,
+  ) => Promise<HostedSourcePosition | null>;
   /**
    * Called when a source was read further than before: at once when its newest
    * segment is checked, also if the rest then does not load, and on a delete.
@@ -273,6 +283,11 @@ export interface HostedGrantReader {
 }
 
 export interface HostedStreamReader {
+  /** Reload on next use. Only a fork invalidates the current answer. */
+  invalidatePosition(
+    source: HostedSourceId & { readonly controlVersion?: number },
+    reason: "behind" | "conflict",
+  ): void;
   forGrant(grant: HostedGrant): HostedGrantReader;
   /**
    * Has this reader seen nothing newer of these sources since? With `within`,
@@ -299,11 +314,12 @@ const DEFAULT_MAX_SOURCE_BYTES = 10_000_000;
 const DEFAULT_CONCURRENT_LOADS = 2;
 const DEFAULT_WAIT_MS = 20_000;
 const ATTEMPTS = 3;
-/**
- * More than a log has between its snapshot and its newest segment. A position
- * this far behind is covered by the snapshot, so its hash says nothing more.
- */
-const MAX_LISTED_ROWS = maxSegmentRefs(false) + 2;
+// A hash, position and Map slot or SegmentRef, including object overhead.
+// Charge conservatively for both kinds of history in the 160 MiB sandbox.
+// Fixed control, checkpoint and head fields are bounded by the source limit.
+const HISTORY_ENTRY_BYTES = 384;
+const MAX_HISTORY_BYTES = 24 * 1024 * 1024;
+const MAX_LISTED_ROWS = 256;
 /** Two histories were listed at one position. No log can be held to both. */
 const CONTRADICTED = "";
 
@@ -326,10 +342,12 @@ interface Answer {
 interface Seen {
   /** `hash` is absent for a row of another key, and for a host's position. */
   control?: { readonly version: number; hash?: string };
+  /** Authoritative throughout this control lifetime, even after head advances. */
+  saved?: { readonly position: number; readonly hash?: string };
   /** The furthest log position shown in the lifetime of `control`. */
   log: number;
   /**
-   * The furthest segment that was checked: its hash vouches for all before.
+   * The furthest segment that was checked: its references cover the tail after the snapshot.
    * `refs` are those after `base`; a position a host gave has none. `hash` is
    * absent for the end of an earlier lifetime.
    */
@@ -362,6 +380,12 @@ interface Listing {
 }
 
 interface Source extends HostedSourceId {
+  lookup?: { done: Promise<void>; stale: boolean };
+  /** False blocks even current answers after a conflict. Undefined needs a lookup. */
+  positionLoaded?: boolean;
+  /** A rejected save bars further reports in that lifetime until reload. */
+  reloadThrough?: number;
+  invalidatedAt?: number;
   readonly id: string;
   /** The newest listing whose rows `status` answers for. */
   order: number;
@@ -431,6 +455,7 @@ class NobodyWaits extends Error {}
 
 /** The log is of another history than the one this reader checked. */
 class AnotherHistory extends Error {}
+class HistoryUnavailable extends Error {}
 
 // A device puts back history the log lost. This host has no history of its
 // own: it drops the copy and reads the log the Gateway shows.
@@ -609,26 +634,113 @@ export async function createHostedStreamReader(
   const { registry, blobs, keys } = options;
   let clock = 0;
   const seen = new Map<string, Seen>();
-  for (const known of options.knownPositions ?? []) {
+  let historyBytes = 0;
+  // Listing an owner's other sources isn't a read of them. Evict from those
+  // first, then from verified sources in order of last use. A checked head
+  // and the highest pending listing are never eviction candidates.
+  const cold = new Set<Seen>();
+  const recent = new Set<Seen>();
+  function touch(known: Seen) {
+    if (known.head) {
+      cold.delete(known);
+      recent.delete(known);
+      recent.add(known);
+    }
+  }
+  function evictListing(known: Seen) {
+    let oldest = Infinity;
+    for (const p of known.listed.keys()) oldest = Math.min(oldest, p);
+    known.unlisted = Math.max(known.unlisted ?? 0, oldest);
+    forgetListed(known, oldest);
+  }
+  function trimHistory(known: Seen) {
+    if (known.listed.size > 1 || known.head?.refs?.length)
+      (known.head ? recent : cold).add(known);
+    while (historyBytes > MAX_HISTORY_BYTES) {
+      const queue = cold.size ? cold : recent;
+      const victim = queue.values().next().value;
+      if (!victim) break;
+      const head = victim.head;
+      if (head?.refs?.length) {
+        // The checked head still commits to the entire tail. Re-fetch it
+        // if a later checkpoint needs a comparison we can no longer make.
+        const count = Math.min(
+          head.refs.length,
+          (historyBytes - MAX_HISTORY_BYTES) / HISTORY_ENTRY_BYTES,
+        );
+        victim.head = { ...head, refs: head.refs.slice(count) };
+        historyBytes -= count * HISTORY_ENTRY_BYTES;
+      } else if (victim.listed.size > 1) evictListing(victim);
+      else queue.delete(victim);
+    }
+  }
+  function releaseHistory(known: Seen) {
+    cold.delete(known);
+    recent.delete(known);
+    historyBytes -=
+      HISTORY_ENTRY_BYTES *
+      (known.listed.size + (known.head?.refs?.length ?? 0));
+  }
+  function forgetListed(known: Seen, position: number) {
+    if (known.listed.delete(position)) historyBytes -= HISTORY_ENTRY_BYTES;
+  }
+  // Match the durable store's per-identity, per-epoch limit. Evicting real
+  // observations could make an omitted source appear never to have existed.
+  function checkCapacity(size: number) {
+    if (!options.loadPosition || size < 4096) return;
+    options.onPositionFailure?.();
+    throw new HostedReadError(
+      413,
+      "REQUEST_TOO_LARGE",
+      "Too many hosted sources",
+      false,
+    );
+  }
+  function remember(known: HostedSourcePosition) {
     const id = controlScope(known.connector, known.namespace);
     const held = seen.get(id);
-    const ahead =
-      known.controlVersion - (held?.control?.version ?? 0) ||
-      known.logPosition - (held?.log ?? -1);
-    if (ahead <= 0) continue;
-    seen.set(id, {
-      control: { version: known.controlVersion },
-      log: known.logPosition,
-      ...(known.logHash && {
-        head: {
-          position: known.logPosition,
-          hash: known.logHash.toLowerCase(),
-        },
-      }),
-      listed: new Map(),
-      at: 0,
-    });
+    if (!held) checkCapacity(seen.size);
+    const version = held?.control?.version ?? 0;
+    if (version > known.controlVersion) return;
+    // A listing can already have arrived. Preserve its observations and
+    // check even a longer log against the saved hash from this lifetime.
+    const current: Seen =
+      held && version === known.controlVersion
+        ? held
+        : {
+            control: { version: known.controlVersion },
+            log: 0,
+            listed: new Map(),
+            at: 0,
+          };
+    if (held && held !== current) releaseHistory(held);
+    current.log = Math.max(current.log, known.logPosition);
+    const saved = {
+      position: known.logPosition,
+      hash: known.logHash?.toLowerCase(),
+    };
+    if (
+      !current.saved ||
+      current.saved.position < saved.position ||
+      (current.saved.position === saved.position && saved.hash)
+    )
+      current.saved = saved;
+    if (
+      known.logHash &&
+      (!current.head || current.head.position < known.logPosition)
+    ) {
+      // At this height the previously checked hash is authoritative. Do
+      // not pin a conflicting first listing after the Gateway corrects it.
+      if (current.head?.hash)
+        listRow(current, current.head.position, current.head.hash);
+      forgetListed(current, known.logPosition);
+      historyBytes -= HISTORY_ENTRY_BYTES * (current.head?.refs?.length ?? 0);
+      current.head = saved;
+      touch(current);
+    }
+    seen.set(id, current);
   }
+  for (const known of options.knownPositions ?? []) remember(known);
   let operation = 0;
   // Only the read methods are carried, whatever object the host passed.
   const deps: LocalReadDeps = {
@@ -670,6 +782,7 @@ export async function createHostedStreamReader(
     const id = controlScope(connector, namespace);
     let source = sources.get(id);
     if (!source) {
+      checkCapacity(sources.size);
       source = {
         id,
         connector,
@@ -717,6 +830,9 @@ export async function createHostedStreamReader(
     if (!isLate && (known.forked || position <= checkedTo)) return;
     // A snapshot took the place of that segment.
     if (position <= (known.head?.base ?? 0)) return;
+    // A saved hash settles a disagreement between concurrent listings.
+    // Without it, both listings still count, even after one has loaded.
+    if (known.saved?.hash && position === known.saved.position) return;
     if (checkedHash(known, position) === hash) return;
     const before = known.listed.get(position);
     if (before === undefined) listRow(known, position, hash);
@@ -725,12 +841,10 @@ export async function createHostedStreamReader(
   }
 
   function listRow(known: Seen, position: number, hash: string): void {
+    if (!known.listed.has(position)) historyBytes += HISTORY_ENTRY_BYTES;
     known.listed.set(position, hash);
-    if (known.listed.size <= MAX_LISTED_ROWS) return;
-    let first = position;
-    for (const listed of known.listed.keys()) first = Math.min(first, listed);
-    known.listed.delete(first);
-    known.unlisted = Math.max(known.unlisted ?? 0, first);
+    if (known.listed.size > MAX_LISTED_ROWS) evictListing(known);
+    trimHistory(known);
   }
 
   /**
@@ -744,9 +858,11 @@ export async function createHostedStreamReader(
     order: number,
   ): void {
     let known = seen.get(id);
+    if (order <= (sources.get(id)?.invalidatedAt ?? 0)) return;
     const isLate = known !== undefined && order < known.at;
     if (!known) {
       if (!control && !log) return;
+      checkCapacity(seen.size);
       seen.set(id, (known = { log: 0, listed: new Map(), at: ++clock }));
     }
     if (control) {
@@ -758,8 +874,10 @@ export async function createHostedStreamReader(
       if (control.version > version) {
         // Another lifetime, or the end of one: its log is counted anew.
         if (known.control) {
+          releaseHistory(known);
           known.log = 0;
           known.head = undefined;
+          known.saved = undefined;
           known.listed.clear();
           known.unlisted = undefined;
           known.forked = false;
@@ -772,10 +890,9 @@ export async function createHostedStreamReader(
     } else if (known.control) return;
     if (!log) return;
     if (log.version <= known.log) return seeEarlier(known, log, isLate);
-    if (known.forked) return;
     known.log = log.version;
-    listRow(known, log.version, log.dataHash.toLowerCase());
     known.at = ++clock;
+    if (!known.forked) listRow(known, log.version, log.dataHash.toLowerCase());
   }
 
   /** Does the Gateway show less of this source than it did, or another one? */
@@ -792,9 +909,13 @@ export async function createHostedStreamReader(
           control.dataHash.toLowerCase() !== known.control.hash))
     )
       return true;
-    // Nothing of a deleted source's log is read.
+    // A tombstone has position zero. The listing can still include rows
+    // from the old log, but only a higher control version resets the floor.
     if (control && classifyControl(control, hashes).kind === "deleted")
-      return false;
+      return (
+        control.version === known.control?.version &&
+        (known.saved?.position ?? 0) > 0
+      );
     const { connector, ns } = parseScope(id)!;
     const log = found(rows, logScope(connector, ns));
     if (!log) return known.log > 0;
@@ -823,6 +944,7 @@ export async function createHostedStreamReader(
       readonly hash?: string;
     },
   ): void {
+    if (source.positionLoaded === false) throw new AnotherHistory();
     const known = seen.get(source.id);
     // A newer lifetime was listed meanwhile; the next read loads that.
     if (known?.control?.version !== controlVersion) return;
@@ -830,8 +952,10 @@ export async function createHostedStreamReader(
     const { head } = known;
     // Further back than the log names its segments, and it may not have them.
     if (known.unlisted !== undefined && known.unlisted > log.base)
-      throw new AnotherHistory();
+      throw new HistoryUnavailable();
     const shown: [number, string][] = [...known.listed];
+    // Saved and in-memory positions both trust the snapshot through base.
+    // A fork within that compacted range is no longer detectable.
     if (head?.hash) shown.push([head.position, head.hash]);
     for (const [position, before] of shown.sort(([x], [y]) => x - y)) {
       // Rows listed after this log was are for the read that loads them.
@@ -846,32 +970,53 @@ export async function createHostedStreamReader(
       ) {
         // What was listed beyond it may be of this other history.
         for (const later of known.listed.keys())
-          if (later > position) known.listed.delete(later);
-        known.log = position;
+          if (later > position) forgetListed(known, later);
+        // A fork disqualifies hashes on that branch, never the height we
+        // must reach. This also preserves floors supplied without a hash.
         known.forked = true;
         throw new AnotherHistory();
       }
     }
+    const { position, base, refs } = log;
+    // A reload needing an evicted reference deferred its report until
+    // this comparison, even if the verified head itself has not moved.
+    const reconciled =
+      known.saved?.hash &&
+      known.saved.position < position &&
+      known.listed.has(known.saved.position);
+    for (const p of known.listed.keys())
+      if (p <= position) forgetListed(known, p);
+    if (hash || !head) {
+      historyBytes +=
+        HISTORY_ENTRY_BYTES * (refs.length - (head?.refs?.length ?? 0));
+      known.head = { position, hash, base, refs };
+      touch(known);
+      trimHistory(known);
+    }
     known.forked = false;
     known.unlisted = undefined;
-    for (const position of known.listed.keys())
-      if (position <= log.position) known.listed.delete(position);
-    const { position, base, refs } = log;
-    if (hash || !head) known.head = { position, hash, base, refs };
-    if (!hash || head?.position === position) return;
+    if (head?.position === position && !reconciled) return;
     if (log.position > known.log) {
       known.log = log.position;
       known.at = ++clock;
     }
-    report({
+    report(source, {
       ...sourceOf(source),
       controlVersion,
       logPosition: log.position,
-      logHash: hash,
+      ...(hash && { logHash: hash }),
     });
   }
 
-  function report(position: HostedSourcePosition): void {
+  function report(source: Source, position: HostedSourcePosition): void {
+    // An in-flight read can finish after a behind reply. Its head cannot
+    // overwrite a possibly different history until we compare the saved hash.
+    // A higher control version (delete or reconnect) starts a new lifetime.
+    if (
+      source.positionLoaded === false ||
+      position.controlVersion <= (source.reloadThrough ?? -1)
+    )
+      return;
     try {
       options.onPosition?.(position);
     } catch (error) {
@@ -885,14 +1030,18 @@ export async function createHostedStreamReader(
   /** Is this answer about a source still the newest this reader knows? */
   function isNewestState(id: string, state: HostedSourceState): boolean {
     const known = seen.get(id);
+    if (sources.get(id)?.positionLoaded === false) return false;
     if (!known) return true;
     if (state.state === "absent") return false;
     if (state.state !== "ready" && state.state !== "deleted") return true;
     const { controlVersion, logPosition, logHash } = state.position;
     if (controlVersion < (known.control?.version ?? 0)) return false;
-    if (state.state === "deleted") return true;
+    // A reload can raise the floor beneath an already cached tombstone.
+    if (state.state === "deleted")
+      return logPosition >= (known.saved?.position ?? 0);
     const { head } = known;
     return (
+      known.unlisted === undefined &&
       logPosition >= known.log &&
       // A row of that length or less came late, and this log does not have it.
       [...known.listed.keys()].every((position) => position > logPosition) &&
@@ -937,11 +1086,13 @@ export async function createHostedStreamReader(
       if (source.state !== "ready") return true;
       const id = controlScope(source.connector, source.namespace);
       if (isNewestState(id, source)) return true;
-      const known = seen.get(id)!;
+      const known = seen.get(id);
+      if (!known || sources.get(id)?.positionLoaded === false) return false;
       const { controlVersion, logPosition, logHash } = source.position;
       const { head } = known;
       if (
         controlVersion !== known.control?.version ||
+        known.unlisted !== undefined ||
         known.forked ||
         known.listed.size > 0 ||
         !head?.hash ||
@@ -1407,7 +1558,7 @@ export async function createHostedStreamReader(
       source.control = control;
       // The engine removed the rows with the install of this control row.
       forget(source);
-      if (isNews) report(position(0));
+      if (isNews) report(source, position(0));
       return { state: "deleted", position: position(0) };
     }
     if (
@@ -1528,6 +1679,8 @@ export async function createHostedStreamReader(
   ): Promise<Settled | undefined> {
     if (stop.signal.aborted) return failed("closed", false);
     if (error instanceof NobodyWaits) return undefined;
+    if (error instanceof HistoryUnavailable)
+      return failed("history_unavailable");
     if (error instanceof SourceTooLarge)
       return { state: "too_large", bytes: error.bytes, maxBytes };
     options.logger.warn(
@@ -1609,6 +1762,7 @@ export async function createHostedStreamReader(
       } finally {
         source.changes++;
         source.flight = undefined;
+        prune(source);
         roomChanged();
       }
       return answer(source);
@@ -1627,6 +1781,7 @@ export async function createHostedStreamReader(
     const caller = options.requestSignal?.();
     for (;;) {
       if (stop.signal.aborted) throw closedError();
+      if (listing.order <= (source.invalidatedAt ?? 0)) throw changedError();
       // The call ended, or has another answer for this source.
       if (caller?.aborted || !read.wanted.has(source))
         return { state: { state: "loading" }, changes: 0 };
@@ -1795,8 +1950,53 @@ export async function createHostedStreamReader(
         );
         if (listing === "late") throw unreachable();
 
-        const wanted = sourcesOf(connectors, listing, grant.floors ?? []);
+        let wanted: readonly Source[];
+        try {
+          wanted = sourcesOf(connectors, listing, grant.floors ?? []);
+        } catch (error) {
+          // Admission may have stopped partway through a large grant.
+          for (const source of sources.values()) prune(source);
+          throw error;
+        }
+        for (const source of wanted) {
+          const known = seen.get(source.id);
+          if (known) touch(known);
+        }
+        const previous = read.wanted;
         read.wanted = new Set(wanted);
+        for (const source of previous)
+          if (!read.wanted.has(source)) prune(source);
+        if (options.loadPosition || options.listPositionSources) {
+          try {
+            const saved = await Promise.race([
+              options.listPositionSources?.() ?? [],
+              late,
+            ]);
+            if (saved === "late") throw changedError();
+            for (const source of saved) {
+              if (
+                connectors === "all"
+                  ? isReservedSystemConnector(source.connector)
+                  : !connectors.includes(source.connector)
+              )
+                continue;
+              const id = controlScope(source.connector, source.namespace);
+              if (!found(listing.rows.get(id) ?? [], id))
+                throw refusal([
+                  {
+                    ...source,
+                    state: "failed",
+                    reason: "rolled_back",
+                    retryable: true,
+                  },
+                ]);
+            }
+            await checkPositions(wanted, late);
+          } catch (error) {
+            options.onPositionFailure?.();
+            throw error instanceof HostedReadError ? error : unreachable(error);
+          }
+        }
         read.overBudget.clear();
         const settledBy = async (source: Source): Promise<Answer> => {
           const floors = (grant.floors ?? []).filter(
@@ -1805,6 +2005,7 @@ export async function createHostedStreamReader(
           const rows = listing.rows.get(source.id) ?? [];
           if (floors.some((floor) => belowFloor(floor, rows))) {
             read.wanted.delete(source);
+            prune(source);
             return { state: failed("behind_floor"), changes: 0 };
           }
           const answered = await Promise.race([
@@ -1825,7 +2026,7 @@ export async function createHostedStreamReader(
                 changes: answered.changes,
               };
         };
-        const ended = [...sources.values()].filter((s) => !wanted.includes(s));
+        const ended = [...sources.values()].filter((s) => !read.wanted.has(s));
         const [settled] = await Promise.all([
           Promise.all(wanted.map(settledBy)),
           Promise.race([
@@ -1865,6 +2066,15 @@ export async function createHostedStreamReader(
             ...settled[i]!.state,
           })),
         };
+        if (options.loadPosition) {
+          const rolledBack = view.sources.filter(
+            (s) => s.state === "failed" && s.reason === "rolled_back",
+          );
+          if (rolledBack.length) {
+            options.onPositionFailure?.();
+            throw refusal(rolledBack);
+          }
+        }
         const result = await ask(view);
         if (!wanted.some(moved) && isNewestOf(view.sources)) return result;
         await discard(result);
@@ -1884,6 +2094,7 @@ export async function createHostedStreamReader(
       clearTimeout(timer);
       if (view) grant.onSources?.(view.sources);
       reads.delete(read);
+      for (const source of read.wanted) prune(source);
       read.wanted.clear();
       dropUnwantedLoads();
       roomChanged();
@@ -1940,6 +2151,164 @@ export async function createHostedStreamReader(
       },
       { highWaterMark: 0 },
     );
+  }
+
+  // Rollback evidence lives in seen. A listing alone must never pin a
+  // lookup permit or the working state of a failed or absent source.
+  function prune(source: Source) {
+    if (
+      source.flight ||
+      source.lookup ||
+      source.held ||
+      source.stale ||
+      source.open.size ||
+      sources.get(source.id) !== source
+    )
+      return;
+    for (const read of reads) if (read.wanted.has(source)) return;
+    if (options.onPositionForgotten) {
+      options.onPositionForgotten(sourceOf(source));
+      if (source.positionLoaded) source.positionLoaded = undefined;
+    }
+    // Keep usable cached answers (including size refusals), and a completed
+    // lookup if the host did not have to relinquish its permit.
+    if (
+      seen.has(source.id) &&
+      (source.key !== undefined || source.positionLoaded)
+    )
+      return;
+    sources.delete(source.id);
+  }
+
+  function resetPosition(source: Source) {
+    if (source.lookup) source.lookup.stale = true;
+    source.invalidatedAt = ++clock;
+    source.positionLoaded = false;
+    const known = seen.get(source.id);
+    if (known) releaseHistory(known);
+    seen.delete(source.id);
+    source.changes++;
+    // An in-flight apply may still finish. Purge its rows before reuse.
+    const invalidate = () => {
+      source.key = undefined;
+      source.status = undefined;
+      source.control = undefined;
+      source.stale = true;
+    };
+    if (source.flight) void source.flight.done.then(invalidate, invalidate);
+    else invalidate();
+  }
+
+  function acceptPosition(source: Source, saved: HostedSourcePosition | null) {
+    const known = seen.get(source.id);
+    const head = known?.head;
+    if (saved) {
+      if (
+        saved.connector !== source.connector ||
+        saved.namespace !== source.namespace
+      )
+        throw new Error("Wrong source position");
+      // A higher checkpoint becomes the new floor in remember(). A lower
+      // one must agree with the checked tail, up to the snapshot boundary.
+      if (
+        saved.logHash &&
+        known?.control?.version === saved.controlVersion &&
+        head &&
+        saved.logPosition <= head.position &&
+        saved.logPosition > (head.base ?? 0)
+      ) {
+        const hash = checkedHash(known, saved.logPosition);
+        if (!hash) {
+          // An evicted reference is unknown, not a mismatch. Force the
+          // next load to compare the saved hash against the wire segment.
+          listRow(known, saved.logPosition, saved.logHash.toLowerCase());
+        } else if (hash !== saved.logHash.toLowerCase()) {
+          resetPosition(source);
+          throw refusal([{ ...sourceOf(source), ...failed("rolled_back") }]);
+        }
+      }
+      remember(saved);
+    }
+    source.positionLoaded = true;
+    source.reloadThrough = undefined;
+    // Requeue a reconciled head even if the warm copy needs no more work.
+    if (
+      saved &&
+      known?.control?.version === saved.controlVersion &&
+      known.unlisted === undefined &&
+      !known.listed.size &&
+      head?.refs &&
+      head.hash &&
+      head.position > saved.logPosition
+    )
+      report(source, {
+        ...sourceOf(source),
+        controlVersion: saved.controlVersion,
+        logPosition: head.position,
+        logHash: head.hash,
+      });
+  }
+
+  /** Check all positions before any source can contribute to a partial answer.
+   * Start only a small number of lookups, even on a wildcard grant. */
+  async function checkPositions(
+    wanted: readonly Source[],
+    late: Promise<"late">,
+  ) {
+    const load = options.loadPosition;
+    if (!load) return;
+    const queue = wanted.values();
+    let stopped = false;
+    const caller = options.requestSignal?.();
+    async function worker() {
+      for (const source of queue) {
+        while (!source.positionLoaded) {
+          if (stopped) return;
+          caller?.throwIfAborted();
+          if (source.positionLoaded === false && source.flight) {
+            await source.flight.done;
+            continue;
+          }
+          // Invalidation makes the result obsolete, but the callback still
+          // owns this source until it settles. All joiners then share one retry.
+          if (!source.lookup) {
+            const lookup: NonNullable<Source["lookup"]> = {
+              stale: false,
+              done: load!(sourceOf(source))
+                .then(
+                  (saved) => {
+                    if (!lookup.stale) acceptPosition(source, saved);
+                  },
+                  (error: unknown) => {
+                    // A joiner can retry under its own live grant if the
+                    // initiating request lost its authority.
+                    if (!lookup.stale && !caller?.aborted) throw error;
+                  },
+                )
+                .finally(() => {
+                  source.lookup = undefined;
+                  prune(source);
+                }),
+            };
+            source.lookup = lookup;
+          }
+          await source.lookup.done;
+        }
+      }
+    }
+    try {
+      if (
+        (await Promise.race([
+          Promise.all(
+            Array.from({ length: Math.min(wanted.length, 4) }, worker),
+          ),
+          late,
+        ])) === "late"
+      )
+        throw changedError();
+    } finally {
+      stopped = true;
+    }
   }
 
   /** The sources of the connectors, with one entry for a connector not listed. */
@@ -2263,6 +2632,19 @@ export async function createHostedStreamReader(
   let closing: Promise<void> | undefined;
   return {
     forGrant,
+    invalidatePosition({ connector, namespace, controlVersion }, reason) {
+      const source = sources.get(controlScope(connector, namespace));
+      if (!source) return;
+      if (reason === "conflict") resetPosition(source);
+      else {
+        source.reloadThrough = Math.max(
+          source.reloadThrough ?? 0,
+          controlVersion ?? seen.get(source.id)?.control?.version ?? 0,
+        );
+        if (source.lookup) source.lookup.stale = true;
+        if (source.positionLoaded) source.positionLoaded = undefined;
+      }
+    },
     isNewest: isNewestOf,
     isStillHeld,
     close() {
