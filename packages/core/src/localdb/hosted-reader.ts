@@ -378,7 +378,7 @@ interface Listing {
 }
 
 interface Source extends HostedSourceId {
-  lookup?: Promise<void>;
+  lookup?: { done: Promise<void>; stale: boolean };
   /** False blocks even current answers after a conflict. Undefined needs a lookup. */
   positionLoaded?: boolean;
   /** A rejected save bars further reports in that lifetime until reload. */
@@ -2079,7 +2079,7 @@ export async function createHostedStreamReader(
   }
 
   function resetPosition(source: Source) {
-    source.lookup = undefined;
+    if (source.lookup) source.lookup.stale = true;
     source.invalidatedAt = ++clock;
     source.positionLoaded = false;
     seen.delete(source.id);
@@ -2157,27 +2157,30 @@ export async function createHostedStreamReader(
             await source.flight.done;
             continue;
           }
-          // The promise itself identifies this attempt. Invalidation detaches
-          // it, so neither a late result nor a late rejection can win.
+          // Invalidation makes the result obsolete, but the callback still
+          // owns this source until it settles. All joiners then share one retry.
           if (!source.lookup) {
-            const flight = load!(sourceOf(source))
-              .then(
-                (saved) => {
-                  if (source.lookup === flight) acceptPosition(source, saved);
-                },
-                (error: unknown) => {
-                  // A joiner whose grant is still live can retry under its own
-                  // request if the initiating callback lost its authority.
-                  if (source.lookup === flight && !caller?.aborted) throw error;
-                },
-              )
-              .finally(() => {
-                if (source.lookup === flight) source.lookup = undefined;
-                prune(source);
-              });
-            source.lookup = flight;
+            const lookup: NonNullable<Source["lookup"]> = {
+              stale: false,
+              done: load!(sourceOf(source))
+                .then(
+                  (saved) => {
+                    if (!lookup.stale) acceptPosition(source, saved);
+                  },
+                  (error: unknown) => {
+                    // A joiner can retry under its own live grant if the
+                    // initiating request lost its authority.
+                    if (!lookup.stale && !caller?.aborted) throw error;
+                  },
+                )
+                .finally(() => {
+                  source.lookup = undefined;
+                  prune(source);
+                }),
+            };
+            source.lookup = lookup;
           }
-          await source.lookup;
+          await source.lookup.done;
         }
       }
     }
@@ -2526,7 +2529,7 @@ export async function createHostedStreamReader(
           source.reloadThrough ?? 0,
           controlVersion ?? seen.get(source.id)?.control?.version ?? 0,
         );
-        source.lookup = undefined;
+        if (source.lookup) source.lookup.stale = true;
         if (source.positionLoaded) source.positionLoaded = undefined;
       }
     },

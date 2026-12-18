@@ -1375,11 +1375,59 @@ describe("hosted reader: a gateway that went back", () => {
       { connector: CONNECTOR, namespace: "" },
       "behind",
     );
-    expect(await keysOf(reader)).toEqual(["first"]);
+    const replacement = keysOf(reader);
     held.open();
+    expect(await replacement).toEqual(["first"]);
     expect(await Promise.all([first, other])).toEqual([["first"], ["first"]]);
     expect(loads).toBe(2);
   });
+
+  it.each(["behind", "conflict"] as const)(
+    "serializes a replacement lookup after a second %s invalidation",
+    async (reason) => {
+      const { w } = await published(["first"]);
+      const started = gate(),
+        held = gate(),
+        listed = gate();
+      let active = 0,
+        peak = 0,
+        loads = 0,
+        lists = 0;
+      const { reader } = await hosted(w, {
+        async listPositionSources() {
+          if (++lists === 3) listed.open();
+          return [];
+        },
+        async loadPosition() {
+          peak = Math.max(peak, ++active);
+          try {
+            if (++loads === 2) {
+              started.open();
+              await held.wait();
+              throw new Error("stale");
+            }
+            return null;
+          } finally {
+            active--;
+          }
+        },
+      });
+      expect(await keysOf(reader)).toEqual(["first"]);
+      const source = { connector: CONNECTOR, namespace: "" };
+      reader.invalidatePosition(source, "behind");
+      const initial = keysOf(reader).catch(() => null);
+      await started.wait();
+      reader.invalidatePosition(source, reason);
+      const next = keysOf(reader);
+      await listed.wait();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      held.open();
+      await initial;
+      expect(await next).toEqual(["first"]);
+      expect(loads).toBe(3);
+      expect(peak).toBe(1);
+    },
+  );
 
   it("advances warm and fresh checkpoints across a published snapshot", async () => {
     const { w, a } = await published(["first"]);
