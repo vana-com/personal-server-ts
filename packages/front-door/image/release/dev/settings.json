@@ -1,9 +1,7 @@
 {
   "origin": "https://mcp-dev.vana.org",
   "approvalUrl": "https://app-dev.vana.org/mcp",
-  "allowedRedirectUris": [
-    "https://claude.ai/api/mcp/auth_callback"
-  ],
+  "allowedRedirectUris": ["https://claude.ai/api/mcp/auth_callback"],
   "gateway": {
     "url": "https://dp-rpc.moksha.vana.org",
     "chainId": 14800,
