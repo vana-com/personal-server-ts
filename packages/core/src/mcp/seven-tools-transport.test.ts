@@ -30,8 +30,8 @@ function fixture() {
   // Synthetic approved grants and data: this tests the MCP transport contract,
   // not ordinary OAuth, live source support, or physical TEE routing.
   const connection: McpConnectionRecord = {
-    id: "fleet-transport-fixture",
-    displayName: "Fleet transport fixture",
+    id: "transport-fixture",
+    displayName: "Transport fixture",
     granteeAddress: "0x1111111111111111111111111111111111111111",
     granteePublicKey: "0x04deadbeef",
     encryptedGranteePrivateKey: {
@@ -140,7 +140,7 @@ function textPayload(result: { content: { type: string; text?: string }[] }) {
   return JSON.parse(text!.text!);
 }
 
-describe("fleet regression: all seven tools through MCP Streamable HTTP", () => {
+describe("all seven tools through MCP Streamable HTTP", () => {
   it("discovers granted data, searches, reads selected blocks, and follows file resources", async () => {
     const { rpc, tool, connection, readScopeBlocks, readRawScopeFile } =
       fixture();

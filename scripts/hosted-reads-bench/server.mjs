@@ -119,7 +119,7 @@ const context = await createServer(
   },
 );
 
-/** The connection the enclave agent would send with each request. */
+/** The authenticated connection for the benchmark. */
 const connection = {
   id: "connection",
   displayName: "Claude",
@@ -141,18 +141,18 @@ const http = serve(
       const { pathname } = new URL(request.url);
       if (pathname === "/bench/memory") return Response.json(memory());
       if (pathname !== "/bench/mcp") return context.app.fetch(request);
-      return context.app.request("/enclave/v1/mcp", {
-        method: "POST",
-        headers: {
-          Authorization: "Bearer bench",
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          owner: owner.address,
-          connection,
-          request: await request.json(),
+      return context.app.executeHostedMcp(
+        new Request(new URL("/mcp", request.url), {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            accept: "application/json, text/event-stream",
+          },
+          body: JSON.stringify(await request.json()),
+          signal: request.signal,
         }),
-      });
+        connection,
+      );
     },
     hostname: "127.0.0.1",
     port: 0,

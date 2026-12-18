@@ -1,6 +1,6 @@
 /**
  * How the Node host tells its storage adapters to sign reads: the enclave
- * profile hands the sync manager's adapter the agent's read authorizer, and a
+ * profile hands the sync manager's adapter the host's read authorizer, and a
  * read the sandbox cannot get signed goes unsigned with a warning; elsewhere
  * the server account is a key the host holds.
  */
@@ -110,7 +110,7 @@ function storageFetch() {
 }
 
 describe("storage read signing at boot", () => {
-  it("hands the enclave sync manager's adapter the agent's read authorizer", async () => {
+  it("hands the enclave sync manager's adapter the host's read authorizer", async () => {
     const authorize = vi.fn<StorageReadAuthorizer>(
       async ({ method }) => `Web3Signed agent-${method}`,
     );

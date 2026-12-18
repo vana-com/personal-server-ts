@@ -35,7 +35,6 @@ import {
 } from "@opendatalabs/personal-server-ts-core/sync/account-mode";
 import { computeDataPointId } from "@opendatalabs/personal-server-ts-core/sync";
 import { wrapCapsule } from "@opendatalabs/vana-sdk/node";
-import { acquireInContainer } from "./hosted-sandbox.test-utils.js";
 import {
   createServer,
   type CreateServerOptions,
@@ -457,43 +456,29 @@ async function boot(
     ...options,
   });
   contexts.push(context);
-  const post = (path: string, body: unknown, signal?: AbortSignal) =>
-    context.app.request(path, {
-      method: "POST",
-      signal,
-      headers: {
-        Authorization: `Bearer ${TOKEN}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(body),
-    });
   const rpc = async (
     method: string,
     params: unknown,
     granted = scopes,
     signal?: AbortSignal,
   ) => {
-    const response = await post(
-      "/enclave/v1/mcp",
-      {
-        owner: owner.address,
-        connection: connection(granted),
-        request: { jsonrpc: "2.0", id: 1, method, params },
-      },
-      signal,
+    const response = await context.app.executeHostedMcp!(
+      new Request("http://localhost/mcp", {
+        method: "POST",
+        signal,
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+      }),
+      connection(granted),
     );
     return { status: response.status, text: await response.text() };
   };
   return {
     context,
-    /** What the host does before it routes a read here. */
-    load: async (...wanted: string[]) =>
-      (
-        await post("/enclave/v1/fleet/readiness", {
-          hydrate: true,
-          scopes: wanted.map((scope) => ({ scope })),
-        })
-      ).json(),
+    load: (...wanted: string[]) => context.syncManager!.hydrateScopes(wanted),
     granteeRequest: async (path: string) =>
       context.app.request(path, {
         headers: {
@@ -659,7 +644,9 @@ describe("an account that has not switched", () => {
     const tool = await hosted.tool("read_scope", { scope: OLD });
     expect(tool.isError).toBe(true);
     expect(tool.text).not.toContain("old-secret");
-    await expect(hosted.load(OLD)).resolves.toMatchObject([{ state: "error" }]);
+    await expect(hosted.load(OLD)).resolves.toMatchObject([
+      { state: "failed" },
+    ]);
     // The receipt is permanent: no more checks, and an outage changes nothing.
     const reads = remote.statusReads;
     remote.receipt = null;
@@ -1008,93 +995,7 @@ describe("the owner's HTTP reads of a hosted server", () => {
         expect((await other.json()).scopes ?? []).toEqual([]);
       else expect([401, 403]).toContain(other.status);
     }
-    expect(
-      (
-        await hosted.context.app.request("/enclave/v1/mcp", {
-          method: "POST",
-          body: "{}",
-        })
-      ).status,
-    ).toBe(401);
     expect(remote.statusReads).toBe(before);
-  });
-});
-
-/** The host's own start path, with only the Docker commands faked. */
-describe("a host that starts the server in a container", () => {
-  beforeEach(async () => {
-    await putFile(OLD, "old-secret");
-    await putFile(UNDER_DRK, "spotify-secret");
-  });
-
-  async function acquire() {
-    const hosted = await boot({ hydrateScopes: [OLD, UNDER_DRK] });
-    const { removed } = await acquireInContainer(hosted.context.app, {
-      VANA_MASTER_KEY_SIGNATURE: SIGNATURE,
-      PS_ACCESS_TOKEN: TOKEN,
-      PS_SERVER_ADDRESS: server.address,
-      PS_SERVER_PUBLIC_KEY: server.publicKey,
-      PS_HYDRATE_SCOPES: `${OLD},${UNDER_DRK}`,
-    });
-    return { hosted, removed };
-  }
-
-  it("gets it once every scope is loaded", async () => {
-    const { hosted, removed } = await acquire();
-    expect(removed).toBe(false);
-    expect(new Set(remote.blobReads)).toEqual(new Set([OLD, UNDER_DRK]));
-    expect(hosted.context.syncManager!.getStatus().hydratedScopes).toEqual(
-      expect.arrayContaining([OLD, UNDER_DRK]),
-    );
-  });
-
-  it.each([
-    [
-      "the account has switched",
-      async () => {
-        remote.receipt = await receiptSignedBy(owner);
-      },
-      "Always-on needs an update before it can read this source.",
-    ],
-    [
-      "the mode is not known",
-      () => {
-        remote.statusFailure = 500;
-      },
-      "Vana is still checking your account. Try again shortly.",
-    ],
-    [
-      "the Gateway is down",
-      () => {
-        remote.statusFailure = 500;
-        remote.registrationDown = true;
-      },
-      UNREACHABLE,
-    ],
-    [
-      "one scope cannot be loaded",
-      () => remote.blobFailures.set(OLD, 503),
-      UNREACHABLE,
-    ],
-  ])(
-    "gets it, and the read refuses, when %s",
-    async (_why, arrange, message) => {
-      await arrange();
-      const { hosted, removed } = await acquire();
-      expect(removed).toBe(false);
-      const answer = await hosted.tool("read_scope", { scope: OLD });
-      expect(answer).toMatchObject({ isError: true, body: { message } });
-    },
-  );
-
-  it("reads old files in the same container after a short outage", async () => {
-    remote.statusFailure = 500;
-    remote.registrationDown = true;
-    const { hosted } = await acquire();
-    remote.statusFailure = null;
-    remote.registrationDown = false;
-    const answer = await hosted.tool("read_scope", { scope: OLD });
-    expect(answer.text).toContain("old-secret");
   });
 });
 
@@ -1894,32 +1795,6 @@ describe("a read whose own grant check gets no answer", () => {
   );
 });
 
-it("holds a pin on a pattern against every scope under it", async () => {
-  const other = "chatgpt.memories";
-  await putFile(OLD, "old-secret");
-  await putFile(other, "other-secret");
-  remote.versions.set(OLD, 5).set(other, 2);
-  const hosted = await boot();
-  const readiness = async (minimumVersion: number) =>
-    (
-      await (
-        await hosted.context.app.request("/enclave/v1/fleet/readiness", {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${TOKEN}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            hydrate: true,
-            scopes: [{ scope: "chatgpt.*", minimumVersion }],
-          }),
-        })
-      ).json()
-    )[0];
-  expect(await readiness(2)).toMatchObject({ state: "ready", dataVersion: 2 });
-  expect((await readiness(5)).state).not.toBe("ready");
-});
-
 it("answers other reads while one blob download never ends", async () => {
   await putFile(OLD, "old-secret");
   await putFile(UNDER_DRK, "spotify-secret");
@@ -2053,13 +1928,7 @@ describe("a hosted server publishes nothing", () => {
       const url = path.replaceAll("*", "x");
       const isRead = verb === "GET" || verb === "HEAD";
       const response = await Promise.race([
-        url.startsWith("/enclave/")
-          ? hosted.context.app.request(url, {
-              method: verb,
-              headers: { Authorization: `Bearer ${TOKEN}` },
-              body: isRead ? undefined : "{}",
-            })
-          : hosted.ownerRequest(url, verb, isRead ? undefined : "{}"),
+        hosted.ownerRequest(url, verb, isRead ? undefined : "{}"),
         new Promise<null>((resolve) => setTimeout(resolve, 5_000, null)),
       ]);
       await response?.body?.cancel();

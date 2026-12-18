@@ -2,8 +2,8 @@
 
 ## Repo shape
 
-- npm workspaces monorepo; use npm, not pnpm/yarn. Root build is `tsc --build` over `packages/core`, `packages/server`, `packages/cli`, `packages/front-door`, `packages/enclave`, and `scripts` via TS project references.
-- Package boundaries matter: `core` owns protocol/auth/grants/storage/keys/gateway/sync; `server` owns the Hono HTTP app and runtime bootstrap; `cli` is only a facade re-exporting core config and server bootstrap; `enclave` owns the dstack port, deterministic identity, sealing, the node agent HTTP, and MCP dispatch to owner sandboxes. It may import `core` and `server`; neither may import `enclave`. `front-door` (not published) owns the contracts, keys, sealing, sign-in state (`src/state`) and test fakes of the hosted front door; `enclave` re-exports its moved files from there, and ESLint rejects any import of `enclave` in it. `packages/core/src/legacy-projection` is the internal, pure PDPP→legacy scope projection (not a published package); it must stay browser-safe, so ESLint rejects `node:` imports there.
+- npm workspaces monorepo; use npm, not pnpm/yarn. Root build is `tsc --build` over `packages/core`, `packages/server`, `packages/cli`, `packages/front-door`, `packages/lite`, `packages/stream-sync`, and `scripts` via TS project references.
+- Package boundaries matter: `core` owns protocol/auth/grants/storage/keys/gateway/sync; `server` owns the Hono HTTP app and runtime bootstrap; `cli` is only a facade re-exporting core config and server bootstrap. `front-door` (not published) owns the hosted guest programs, contracts, keys, sealing, sign-in state and test fakes. `packages/core/src/legacy-projection` is the internal, pure PDPP→legacy scope projection (not a published package); it must stay browser-safe, so ESLint rejects `node:` imports there.
 - Public API is controlled by package `exports`; update `packages/*/package.json` when moving exported files or subpaths.
 
 ## Commands that are easy to guess wrong
@@ -33,7 +33,7 @@
 - Composition root is `packages/server/src/bootstrap.ts`; route mounting and global JSON error/404 shape live in `packages/server/src/app.ts`.
 - Prefer adding route deps to `AppDeps`/route factory deps instead of importing singletons; tests instantiate routes with mocked deps.
 - Auth is not only `Web3Signed`: owner routes can also authenticate via dev token, `PS_ACCESS_TOKEN`, or persisted CLI session tokens in `tokens.json`.
-- Two storage ports: readers (data route, MCP, derivatives, job worker) get `withLegacyProjection(raw)`, which serves legacy scope bodies projected from stored PDPP `{records}`; sync upload/download must get the raw port so stored bytes and hashes never change. `?view=stored` gives the owner the stored file's body (no stored-record projection and no canonical view); owner `POST ?supersede=legacy` deletes older legacy-form versions locally only (not on the gateway).
+- Two storage ports: readers (data route, MCP, derivatives) get `withLegacyProjection(raw)`, which serves legacy scope bodies projected from stored PDPP `{records}`; sync upload/download must get the raw port so stored bytes and hashes never change. `?view=stored` gives the owner the stored file's body (no stored-record projection and no canonical view); owner `POST ?supersede=legacy` deletes older legacy-form versions locally only (not on the gateway).
 - Body limits are endpoint-specific: default helper is 1 MB, but data ingest uses 50 MB and structured 413 JSON.
 
 ## Testing/style conventions
@@ -47,7 +47,7 @@
 
 ## Release/deploy/git notes
 
-- Stable release: `release.yml` runs semantic-release on push to `main` and publishes `packages/core` → `lite` → `server` → `cli` (see `.releaserc.yaml`). Workspace `*` deps are pinned to the release version before publish via `scripts/semantic-release-pin-workspace-deps.cjs` (same idea as canary).
-- Canary prereleases: `prerelease.yml` on `dev`/`develop`/`feat/*` rewrites package versions/pins then `npm publish --tag canary` for core/lite/server/cli.
-- Docker build intentionally replaces root `tsconfig.json` with references to only `core` and `server`; container defaults set `CLOUD_MODE=true`, `PERSONAL_SERVER_ROOT_PATH=/data`, `TUNNEL_ENABLED=false`, and `DEV_UI_ENABLED=false`.
+- Stable release: `release.yml` runs semantic-release on push to `main` and publishes `packages/stream-sync` → `packages/core` → `lite` → `server` → `cli` (see `.releaserc.yaml`). Workspace `*` deps are pinned to the release version before publish via `scripts/semantic-release-pin-workspace-deps.cjs` (same idea as canary).
+- Canary prereleases: `prerelease.yml` on `dev`/`develop`/`feat/*` rewrites package versions/pins then `npm publish --tag canary` for stream-sync/core/lite/server/cli.
+- Docker builds only core, lite, server and their project references; container defaults set `CLOUD_MODE=true`, `PERSONAL_SERVER_ROOT_PATH=/data`, `TUNNEL_ENABLED=false`, and `DEV_UI_ENABLED=false`.
 - Use conventional commits for commit messages

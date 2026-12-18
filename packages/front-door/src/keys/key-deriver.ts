@@ -1,14 +1,8 @@
 /**
  * Where this package's identity, sealing and signing code gets its keys.
- * The keeper implements it in the front door, `testing/fake-keys.ts` in tests,
- * and the dstack client of `packages/enclave` until that package is deleted.
+ * The keeper provides production keys and the test harness supplies fake keys.
  */
 export interface KeyDeriver {
-  /**
-   * The last epoch to ask a key for. Absent: MAX_EPOCH, the keeper's limit. Only
-   * the dstack clients of `packages/enclave` raise it, to behave as before.
-   */
-  readonly maxEpoch?: number;
   /**
    * `path` alone picks the 32-byte key. `purpose` only labels it in
    * `signatureChain[0]`; the keeper takes none and uses its own for the path.

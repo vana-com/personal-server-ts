@@ -31,8 +31,8 @@ const BACKOFF_MAX_MS = 30_000;
 
 /**
  * The wait before retry number `failures` + 1 (0 for the first retry): 1 s
- * doubling to 30 s, spread over half to one and a half of the step so a fleet
- * that lost the same dependency together does not return together. The push
+ * doubling to 30 s, with jitter between 0.5 and 1.5 times the delay so clients
+ * recover from a shared outage at different times. The push
  * uses it for its transport; the manager uses it to space retries of a failing
  * cycle, so a failure has one back-off schedule.
  */

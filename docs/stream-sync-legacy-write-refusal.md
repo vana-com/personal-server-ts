@@ -94,18 +94,15 @@ asks the Gateway for its owner's switch receipt itself
   `searchedScopes` only after a page of it was read, and names the rest. If it
   could read nothing, it is a retryable error.
 - **A start loads nothing for a tool call.** The request that woke the server
-  loads its own scopes, within its own limits. Only a job names its scope at the
-  start.
+  loads its own scopes, within its own limits.
 - **A load that failed is named, never "no data".** Each scope comes to
   `loaded`, `absent`, `deleted` or `failed` (`core/src/sync/scope-load.ts`). A
   tool call names the failed scope and still serves the others. `GET /v1/data`
-  and `GET /v1/data/:scope` answer 503. A job stays retryable.
+  and `GET /v1/data/:scope` answer 503.
 - **A refusal counts as ready.** `GET /v1/sync/status` reports an unknown mode
   as `blocked`, so the host hands the sandbox over and the read gives the reason.
 - **The host signs.** `CreateServerOptions.cutoverReadAuthorizer` returns the
-  proof for this one GET. The sandbox holds no key: the node agent
-  (`enclave/src/agent/cutover-read.ts`) builds and signs the request for the
-  owner it placed. Without the option the mode stays unknown, as before.
+  proof for this one GET. The host builds and signs the request for the owner. Without the option the mode stays unknown, as before.
 
 ## Answers
 

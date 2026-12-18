@@ -19,7 +19,7 @@ const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const repositoryRoot = resolve(packageRoot, "../..");
 
 const [bundle, runtimePackage, runtimeLock, rootLock] = await Promise.all([
-  readFile(resolve(packageRoot, "dist/bundle/enclave-main.mjs"), "utf8"),
+  readFile(resolve(packageRoot, "dist/bundle/server.mjs"), "utf8"),
   readJson<PackageManifest>(
     resolve(packageRoot, "bundle-runtime/package.json"),
   ),

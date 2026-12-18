@@ -61,12 +61,11 @@ const ANSWER_ATTEMPTS = 3;
 const AGAIN_MIN_MS = 5_000;
 
 /**
- * Paths that serve no account data, or that authenticate and load by
- * themselves (`/enclave/*`). The start probe polls `/v1/sync/status`, which
+ * Paths that serve no account data. The start probe polls `/v1/sync/status`, which
  * answers from what the server already knows.
  */
 const SELF_CONTAINED_PATHS =
-  /^\/(?:health|\.well-known\/.*|auth\/.*|enclave\/.*|v1\/account-mode\/.*|v1\/sync\/status)$/;
+  /^\/(?:health|\.well-known\/.*|auth\/.*|v1\/account-mode\/.*|v1\/sync\/status)$/;
 const ADDITIONS_PATH = "/v1/data/additions";
 const DATA_READ_PATH = /^\/v1\/data(?:\/([^/]+))?(?:\/|$)/;
 

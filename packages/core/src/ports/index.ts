@@ -311,7 +311,7 @@ export interface DataStoragePort extends RuntimeStoragePort {
    * The per-scope first-seen ledger (see `additions/first-added.ts`), or null
    * when none is stored. A sidecar derived from the scope's stored versions:
    * it is not a version, never appears in the index or a listing, is never
-   * uploaded by sync and is never served by a data, block, MCP, job or
+   * uploaded by sync and is never served by a data, block, MCP or
    * derivative read. Opaque to storage; callers validate it on read.
    */
   readFirstSeenLedger?(scope: string): Promise<unknown | null>;
