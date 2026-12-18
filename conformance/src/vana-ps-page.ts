@@ -568,6 +568,7 @@ interface Locator {
   isDisabled(): Promise<boolean>;
   isVisible(): Promise<boolean>;
   setChecked(checked: boolean, options?: { timeout?: number }): Promise<void>;
+  waitFor(options?: { state?: string; timeout?: number }): Promise<void>;
 }
 interface Page {
   close(): Promise<void>;
@@ -652,6 +653,10 @@ function observeInPage(): PageObservation {
   let purposeText: string | null = null;
   if (purpose) {
     const sentence = purpose.cloneNode(true) as Element;
+    // The page shows the sentence in its own <bdi> and puts the code and the registry note in a "Technical details"
+    // disclosure beside it: the person reads the sentence, so the disclosure is not part of it.
+    const own = sentence.querySelector(":scope > bdi");
+    for (const child of [...sentence.children]) if (own && child !== own) child.remove();
     const chip = sentence.querySelector('[data-testid="pdpp-purpose-code"]');
     (chip?.parentElement && chip.parentElement !== sentence ? chip.parentElement : chip)?.remove();
     sentence.querySelector('[data-testid="pdpp-purpose-unregistered"]')?.remove();
@@ -962,6 +967,18 @@ function screenOf(page: Page, url: string): ScreenPage {
     answers.push(response);
     answeredBy.set(response.request(), response);
   });
+  // Account keeps a grant's secondary actions in the row's "Actions" menu (the ⋮ button): the action is on the page but hidden
+  // until a person opens the menu. Press the menu's own button first, as a person does, when the control is hidden.
+  const openActionsMenuFor = async (testId: string): Promise<void> => {
+    const grantAction = /^pdpp-grant-(?:end|choose|narrow|advance|erase)-(?<grantId>.+)$/u.exec(testId);
+    if (!grantAction?.groups) return;
+    const control = page.locator(selector(testId)).first();
+    if ((await control.count()) === 0 || (await control.isVisible())) return;
+    const trigger = page.locator(selector(`pdpp-grant-actions-${grantAction.groups.grantId}`)).first();
+    if ((await trigger.count()) === 0) return;
+    await trigger.click({ timeout: 30_000 });
+    await control.waitFor({ state: "visible", timeout: 30_000 });
+  };
   return {
     url,
     mark: () => requests,
@@ -1001,6 +1018,7 @@ function screenOf(page: Page, url: string): ScreenPage {
       // Wait until the control can be pressed (a trial click does every check and presses nothing), then mark and press with no
       // further wait: the window left is the time the browser takes to move to the control and send the click.
       const control = page.locator(selector(testId)).first();
+      await openActionsMenuFor(testId);
       await control.click({ timeout: 30_000, trial: true });
       const mark = requests;
       await control.click({ timeout: 30_000, force: true });
@@ -1017,7 +1035,10 @@ function screenOf(page: Page, url: string): ScreenPage {
         const element = document.querySelector(`[data-testid="${id}"]`);
         return element ? Boolean((element as { checked?: boolean }).checked) : null;
       }, testId),
-    click: (testId) => page.locator(selector(testId)).first().click({ timeout: 30_000 }),
+    click: async (testId) => {
+      await openActionsMenuFor(testId);
+      await page.locator(selector(testId)).first().click({ timeout: 30_000 });
+    },
     count: (testId) => page.locator(selector(testId)).count(),
     fill: (testId, value) => page.locator(selector(testId)).first().fill(value, { timeout: 30_000 }),
     lines: (testId) =>

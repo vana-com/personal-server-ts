@@ -96,6 +96,9 @@ export function renderInPage(): PageRender {
   if (purpose) {
     // The sentence alone: the code chip (inside its "Purpose ID:" label) and the unregistered note are other members.
     const sentence = purpose.cloneNode(true);
+    // The sentence is the page's own <bdi>; the "Technical details" disclosure beside it is another member.
+    const own = sentence.querySelector(":scope > bdi");
+    for (const child of [...sentence.children]) if (own && child !== own) child.remove();
     const chip = sentence.querySelector('[data-testid="pdpp-purpose-code"]');
     (chip?.parentElement && chip.parentElement !== sentence ? chip.parentElement : chip)?.remove();
     sentence.querySelector('[data-testid="pdpp-purpose-unregistered"]')?.remove();
