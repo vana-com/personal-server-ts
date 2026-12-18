@@ -5,6 +5,10 @@
  * that says why, with HTTP 200.
  */
 
+import {
+  CallToolRequestSchema,
+  isJSONRPCRequest,
+} from "@modelcontextprotocol/sdk/types.js";
 import { activityOf } from "../person/activity.js";
 import type { ActivityResult } from "../contracts/index.js";
 import type { CheckedGrants } from "./grants.js";
@@ -142,13 +146,14 @@ export async function scopeRefusal(
   { live, dead }: CheckedGrants,
   record: (activity: ActivityResult) => Promise<void>,
 ): Promise<Response | undefined> {
+  // Leave malformed requests to the sandbox transport and its SDK errors.
+  if (!isJSONRPCRequest(message) || message.method !== "tools/call") return;
+  const call = CallToolRequestSchema.safeParse(message);
+  if (!call.success) return;
   const revoked = revokedScopes(message, live, dead);
   if (revoked.length) return revokedScopesAnswer(message, revoked);
-  const [call] = callsIn(message);
-  if (call?.method !== "tools/call") return;
-  const params = call.params as
-    { name?: unknown; arguments?: unknown } | undefined;
-  const tool = READ_ONLY_MCP_PROFILE.tools.find((t) => t.name === params?.name);
+  const { params } = call.data;
+  const tool = READ_ONLY_MCP_PROFILE.tools.find((t) => t.name === params.name);
   if (
     !tool ||
     tool.name === "request_scope_access" ||
@@ -158,7 +163,7 @@ export async function scopeRefusal(
   const granted = { ...connection, grants: live };
   // A mixed search still needs the sandbox for the scopes it may read.
   if (requestedDataScopes(granted, message).length) return;
-  const args = z.object(tool.inputSchema).safeParse(params?.arguments);
+  const args = z.object(tool.inputSchema).safeParse(params.arguments);
   if (
     !args.success ||
     (Array.isArray(args.data.scopes) && !args.data.scopes.length)
@@ -168,7 +173,7 @@ export async function scopeRefusal(
     connection: granted,
     readClient: noData,
   });
-  const answer = { jsonrpc: "2.0", id: call.id, result };
+  const answer = { jsonrpc: "2.0", id: message.id, result };
   await record(
     activityOf({
       message,

@@ -1801,6 +1801,37 @@ it.each([
   expect(charges()).toEqual([]);
 });
 
+it("lets the sandbox validate a fractional request ID before refusing a scope", async () => {
+  const { client, table, charges } = await meteredClient();
+  const stored = await openFrontDoor(table).getConnection(client.connectionId);
+  answer = async (call) => {
+    answerJson(
+      call,
+      await sandboxAnswer(call.body.message, stored!.connection),
+    );
+  };
+  const response = await request("/mcp", {
+    method: "POST",
+    headers: {
+      authorization: "Bearer " + client.token,
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 2.5,
+      method: "tools/call",
+      params: { name: "read_scope", arguments: { scope: "spotify.profile" } },
+    }),
+  });
+  expect(await response.json()).toMatchObject({
+    jsonrpc: "2.0",
+    id: null,
+    error: { code: -32700 },
+  });
+  expect(charges()).toEqual([1]);
+});
+
 it("records scope denials without charging an empty search", async () => {
   const { client, activity, charges } = await meteredClient();
   await (await client.call("spotify.profile")).text();
