@@ -110,9 +110,9 @@ export function createDynamoStateTable(
 ): StateTable {
   return {
     ...records(client, TableName),
-    async query(pk, prefix, last) {
+    async query(pk, prefix, last, beforeSk) {
       const items: Item[] = [];
-      let cursor: Row | undefined;
+      let cursor = beforeSk ? keyOf({ pk, sk: beforeSk }) : undefined;
       do {
         const page = await client.send(
           new QueryCommand({

@@ -1739,6 +1739,28 @@ it("records scope denials without charging an empty search", async () => {
   );
 });
 
+it("lists the active connection before 100 revoked connections with higher IDs", async () => {
+  const { client, table } = await meteredClient();
+  const other = openFrontDoor(table);
+  const ids = [client.connectionId];
+  for (let i = 0; i < 100; i++) {
+    const { authorizationId, connectionId } = await startSignIn(other);
+    await other.approve(approval(authorizationId, owner.address));
+    ids.push(connectionId);
+  }
+  ids.sort();
+  for (const id of ids.slice(1)) await other.revoke(id);
+
+  const response = await ownerConnections();
+  const { connections } = await response.json();
+  expect(connections).toHaveLength(100);
+  expect(connections[0]).toMatchObject({ id: ids[0], status: "approved" });
+  expect(
+    connections.slice(1).map((row: { status: string }) => row.status),
+  ).toEqual(Array(99).fill("revoked"));
+  expect(response.headers.get("x-vana-connections-truncated")).toBe("true");
+});
+
 it("bounds owner connection reads and signals a truncated list", async () => {
   const { table } = await meteredClient();
   const other = openFrontDoor(table);

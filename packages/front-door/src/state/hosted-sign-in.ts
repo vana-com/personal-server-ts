@@ -48,6 +48,7 @@ const KEEP_CLIENT_MS = DAY_MS;
 const MAX_REFRESH_GRACE_SECONDS = 60;
 const MAX_ATTEMPTS = 25;
 const MAX_OWNER_CONNECTIONS = 100;
+const LINKS_PER_PAGE = 32;
 const CONNECTION_LOOKUPS = 8;
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const CLIENT_ID = /^mcp-client-[0-9a-f-]{36}$/;
@@ -562,30 +563,49 @@ export function createHostedSignIn(options: HostedSignInOptions): HostedSignIn {
 
     async ownerConnections(owner, onTruncated) {
       await currentEra();
-      // One extra link detects truncation without reading another connection.
-      const links = await table.query(
-        ownerPk(lookupKey, owner),
-        "C#",
-        MAX_OWNER_CONNECTIONS + 1,
-      );
-      for (const link of links) codec.open(link);
-      if (links.length > MAX_OWNER_CONNECTIONS) {
-        links.shift();
-        onTruncated?.();
+      const pk = ownerPk(lookupKey, owner);
+      const active: McpConnectionRecord[] = [];
+      const revoked: McpConnectionRecord[] = [];
+      let before: string | undefined;
+      let truncated = false;
+      // Revoked links can precede every active one in ID order.
+      pages: for (;;) {
+        const links = (
+          await table.query(pk, "C#", LINKS_PER_PAGE, before)
+        ).reverse();
+        for (const link of links) codec.open(link);
+        for (let i = 0; i < links.length;) {
+          const room = MAX_OWNER_CONNECTIONS - active.length;
+          if (!room) {
+            truncated = true;
+            break pages;
+          }
+          const batch = links.slice(i, i + Math.min(room, CONNECTION_LOOKUPS));
+          i += batch.length;
+          const loaded = await Promise.all(
+            batch.map((link) => loadConnection(link.sk.slice("C#".length))),
+          );
+          for (const stored of loaded) {
+            if (
+              stored?.value.binding?.owner.toLowerCase() !== owner.toLowerCase()
+            )
+              continue;
+            const { connection } = stored.value;
+            if (connection.status === "approved") active.push(connection);
+            else if (connection.status === "revoked") revoked.push(connection);
+            if (active.length + revoked.length > MAX_OWNER_CONNECTIONS) {
+              revoked.pop();
+              truncated = true;
+            }
+          }
+        }
+        if (links.length < LINKS_PER_PAGE) break;
+        before = links.at(-1)!.sk;
       }
-      const connections: McpConnectionRecord[] = [];
-      for (let i = 0; i < links.length; i += CONNECTION_LOOKUPS) {
-        const batch = links.slice(i, i + CONNECTION_LOOKUPS);
-        const loaded = await Promise.all(
-          batch.map((link) => loadConnection(link.sk.slice("C#".length))),
-        );
-        for (const stored of loaded)
-          if (
-            stored?.value.binding?.owner.toLowerCase() === owner.toLowerCase()
-          )
-            connections.push(stored.value.connection);
-      }
-      return connections.sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1));
+      if (truncated) onTruncated?.();
+      const byCreation = (a: McpConnectionRecord, b: McpConnectionRecord) =>
+        a.createdAt.localeCompare(b.createdAt);
+      return active.sort(byCreation).concat(revoked.sort(byCreation));
     },
 
     clients: {

@@ -94,9 +94,14 @@ export function createMemoryStateTable(
       return item ? copy(item) : null;
     },
 
-    async query(pk, skPrefix, last) {
+    async query(pk, skPrefix, last, beforeSk) {
       return [...items.values()]
-        .filter((item) => item.pk === pk && item.sk.startsWith(skPrefix))
+        .filter(
+          (item) =>
+            item.pk === pk &&
+            item.sk.startsWith(skPrefix) &&
+            (!beforeSk || item.sk < beforeSk),
+        )
         .sort((a, b) => (a.sk < b.sk ? -1 : 1))
         .slice(last ? -last : 0)
         .map(copy);

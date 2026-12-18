@@ -103,12 +103,15 @@ Anonymous limits use a separate bounded key space, with one total and 10,000
 address slots per route. A hash collision shares a budget. Buckets expire
 when fully refilled, independently of eventual TTL cleanup.
 
-Owner-signed `GET /v1/mcp/connections` examines at most 100 connections.
-It selects the last 100 links in connection ID order and returns matching
-records in creation order. The response includes
-`X-Vana-Connections-Truncated: true` when more links exist. DynamoDB queries
-read up to 32 links per page, with one extra link overall to detect truncation.
-At most eight connection lookups run at once per request.
+Owner-signed `GET /v1/mcp/connections` returns up to 100 connections.
+Approved connections come first. Revoked connections fill any remaining
+space. Within each group, the highest connection IDs are selected and
+returned in creation order. Finding active connections may require reading
+every link, in pages of 32 with up to eight concurrent connection lookups.
+
+Clients should treat `X-Vana-Connections-Truncated: true` as “list incomplete”.
+Owners with more than 100 active connections cannot see all of them yet.
+Follow-up work will add a pagination cursor and teach Unity to consume it.
 
 Owner-signed `GET /v1/mcp/activity` returns `{ activity: [...] }` with the
 latest 100 entries from the last 90 days, newest first. Only time, connection
