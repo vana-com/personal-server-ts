@@ -42,7 +42,6 @@
         "display": {
           "name": "{declaration.source.name}"
         },
-        "views": "{declaration.views?}",
         "streams": {
           "$each": "streams",
           "as": "stream",
@@ -92,7 +91,6 @@
         "display": {
           "name": "{declaration.source.name}"
         },
-        "views": "{declaration.views?}",
         "streams": {
           "$each": "streams",
           "as": "stream",
@@ -141,7 +139,6 @@
         "display": {
           "name": "{declaration.source.name}"
         },
-        "views": "{declaration.views?}",
         "streams": {
           "$each": "streams",
           "as": "stream",
