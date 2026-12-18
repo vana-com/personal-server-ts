@@ -136,8 +136,8 @@
         ],
         [
           "capture",
-          "stream.{stream}.envelope",
-          "[data-testid=\"pdpp-stream-envelope-{stream}\"]",
+          "envelopeIdentifiers",
+          "[data-testid=\"pdpp-stream-envelope-fixture_items\"]",
           "text"
         ],
         [
