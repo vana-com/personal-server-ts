@@ -41,11 +41,13 @@ test("the kit's ingest passes a record's op through, so a delete the suite sends
   assert.equal(res.routes.ingest?.body?.body?.op, "{record.op?}");
 });
 
-test("the kit's declaration routes publish the suite's views at the source level, because Vana's owner metadata reads them there", () => {
-  // The product keeps a stream-level `views` list on the stream but answers owner stream metadata from the source-level
-  // list only (packages/core/src/pdpp-http/stream-declarations.ts reads `snapshot.views`, which declaration.ts fills from
-  // the document's top-level `views`). `{declaration.views?}` is the suite's own stream views as that list.
+test("the kit's declaration routes publish views only on the stream that declares them, as Core 5 says", () => {
+  // Core publishes a view on its stream (`streams[].views`, each with `id`, `label` and `fields`). The product serves
+  // that list in owner stream metadata, so the kit adds no source-level list: such a list would also show the view on
+  // every other stream that declares its fields.
   for (const name of ["declarationSubmit", "declarationWithdraw", "viewChange"]) {
-    assert.equal(res.routes[name]?.body?.views as unknown, "{declaration.views?}", name);
+    assert.equal(res.routes[name]?.body?.views as unknown, undefined, name);
+    const streams = res.routes[name]?.body?.streams as { body?: { views?: unknown } } | undefined;
+    assert.equal(streams?.body?.views, "{stream.views?}", name);
   }
 });

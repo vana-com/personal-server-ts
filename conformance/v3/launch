@@ -44,16 +44,24 @@ verb="${1:-}"
 config='{}'
 fault_name=""
 fault_arg=""
+fault_change=""
+fault_grant=""
+fault_selector=""
 clock_mode=""
 clock_seconds=""
-if [ "$verb" = "fault" ]; then
-  fault_name="${1:?fault needs a name}"
+# `fault <name> [--arg v]` (a named test-only fault, section 4.12) or `fault --change <name> --grant <id> [--selector v]`
+# (a change to one grant's stored record, section 6.4).
+if [ "$verb" = "fault" ] && [ $# -gt 0 ] && [ "${1#--}" = "$1" ]; then
+  fault_name="$1"
   shift
 fi
 while [ $# -gt 0 ]; do
   case "$1" in
   --config) config="${2:?--config needs a value}"; shift 2 ;;
   --arg) fault_arg="${2:?--arg needs a value}"; shift 2 ;;
+  --change) fault_change="${2:?--change needs a value}"; shift 2 ;;
+  --grant) fault_grant="${2:?--grant needs a value}"; shift 2 ;;
+  --selector) fault_selector="${2:?--selector needs a value}"; shift 2 ;;
   --advance) clock_mode=advance; clock_seconds="${2:?--advance needs seconds}"; shift 2 ;;
   --set-back) clock_mode=set-back; clock_seconds="${2:?--set-back needs seconds}"; shift 2 ;;
   *) die "unknown option $1" ;;
@@ -196,31 +204,69 @@ print(json.dumps({n: os.environ[n] for n in names if os.environ.get(n)}))'
   done
   die "the Personal Server (PID $pid) stopped"
   ;;
-down) stop_all ;;
 fault)
-  # Test-only faults (suite adapter contract section 4.12). The suite stops the instance first for the stored-state faults;
-  # history-devices may run either way. Names the kit does not offer exit 3.
-  state_fault="$HERE/hooks/life/state-fault.mjs"
-  case "$fault_name" in
-  history-loss) node "$state_fault" history-loss "$PDPP_STATE_DIR/server" >&2 ;;
-  database-copy) node "$state_fault" db-copy "$PDPP_STATE_DIR/server" "${fault_arg:?database-copy needs --arg <id>}" >&2 ;;
-  database-restore) node "$state_fault" db-restore "$PDPP_STATE_DIR/server" "${fault_arg:?database-restore needs --arg <id>}" >&2 ;;
-  wall-clock-offset)
-    # The wall clock the server reads, as libfaketime shifts it (the library is the host's; without it the fault is not offered).
-    [ -r "$FAKETIME_LIBRARY" ] || not_offered "fault wall-clock-offset (no libfaketime at $FAKETIME_LIBRARY)"
-    case "${fault_arg:-}" in '' | *[!0-9-]* | *-*-* ) die "wall-clock-offset needs --arg <whole seconds>" ;; esac
-    printf '%s\n' "$fault_arg" > "$PDPP_STATE_DIR/wall-clock-offset" ;;
-  history-devices) node "$state_fault" history-devices "$PDPP_STATE_DIR/server" ;;
-  child-write-arm | child-write-observe | evidence-write-arm | evidence-write-release | serving-instance)
-    # Write faults made by the operating system from outside the running server (sudo -n strace / mount); exit 3 without sudo.
-    node "$HERE/hooks/life/write-fault.mjs" "$fault_name" "$PDPP_STATE_DIR" ${fault_arg:+"$fault_arg"} || fault_rc=$?
-    exit "${fault_rc:-0}" ;;
-  view-widen)
-    # View evolution (AS-13): a new revision of the declaration through the product's own operator route.
-    node "$HERE/hooks/life/view-widen.mjs" "$PDPP_STATE_DIR" "${fault_arg:?view-widen needs --arg <json>}" || fault_rc=$?
-    exit "${fault_rc:-0}" ;;
-  *) not_offered "fault $fault_name" ;;
-  esac
+  if [ -n "$fault_change" ]; then
+    # A stored-grant change on the running instance (contract section 6.4): stop the server, change the stored record of one
+    # grant with hooks/life/state-fault.mjs, start the server again on the same state. Account keeps running: it holds no
+    # grant state. The hook prints {"before": ..., "after": ...} read from the file; that is this verb's whole stdout.
+    [ -n "$fault_change" ] && [ -n "$fault_grant" ] || die "fault takes --change and --grant"
+    PDPP_VANA_PORT="$(port HTTP)"
+    PDPP_VANA_ACCOUNT_PORT="$(port APP)"
+    PDPP_VANA_ACCOUNT_DB_PORT="$(port ACCOUNT_DB)"
+    PDPP_VANA_ACCOUNT_GATEWAY_PORT="$(port GATEWAY)"
+    export PDPP_VANA_PORT PDPP_VANA_ACCOUNT_PORT PDPP_VANA_ACCOUNT_DB_PORT PDPP_VANA_ACCOUNT_GATEWAY_PORT
+    export PDPP_VANA_ACCOUNT_SLOT="p$PDPP_VANA_ACCOUNT_PORT"
+    state_fault="$HERE/hooks/life/state-fault.mjs"
+    [ -f "$state_fault" ] || not_offered "stored-state fault $fault_change (no hooks/life/state-fault.mjs)"
+    "$KIT/scripts/vana-target.sh" halt >&2
+    fault_out="$(mktemp)"
+    fault_rc=0
+    node "$state_fault" stored-change "$PDPP_VANA_STATE_DIR" "$fault_change" "$fault_grant" ${fault_selector:+"$fault_selector"} >"$fault_out" || fault_rc=$?
+    "$KIT/scripts/vana-target.sh" reboot >&2 || die "the server did not start again after the stored-state fault $fault_change"
+    # The boot makes its owner and operator credentials again (reboot rewrites target.env). The suite gave this verb
+    # $PDPP_ENV_FILE: the two new values are written into it, every other name stays as `up` wrote it (contract section 4.1).
+    if [ -n "${PDPP_ENV_FILE:-}" ] && [ -f "$PDPP_ENV_FILE" ]; then
+      target_env="$("$KIT/scripts/vana-target.sh" env)"
+      (
+        eval "$target_env"
+        OWNER_TOKEN="$PDPP_VANA_OWNER_TOKEN" OPERATOR_TOKEN="$PDPP_VANA_OPERATOR_TOKEN" python3 -I -c '
+  import json, os, sys
+  path = sys.argv[1]
+  held = json.load(open(path))
+  for name in ("OWNER_TOKEN", "OPERATOR_TOKEN"):
+      if os.environ.get(name):
+          held[name] = os.environ[name]
+  print(json.dumps(held))' "$PDPP_ENV_FILE"
+      ) > "$PDPP_ENV_FILE.tmp" || die "could not write the credentials made again at the boot after the stored-state fault $fault_change"
+      chmod 600 -- "$PDPP_ENV_FILE.tmp"
+      mv -- "$PDPP_ENV_FILE.tmp" "$PDPP_ENV_FILE"
+    fi
+    case "$fault_rc" in
+    0) cat -- "$fault_out"; rm -f -- "$fault_out" ;;
+    3) rm -f -- "$fault_out"; not_offered "stored-state fault $fault_change" ;;
+    *) rm -f -- "$fault_out"; die "the stored-state fault $fault_change failed (exit $fault_rc)" ;;
+    esac
+  else
+    # Test-only faults (suite adapter contract section 4.12). The suite stops the instance first for the stored-state faults;
+    # history-devices may run either way. Names the kit does not offer exit 3.
+    state_fault="$HERE/hooks/life/state-fault.mjs"
+    case "$fault_name" in
+    history-loss) node "$state_fault" history-loss "$PDPP_STATE_DIR/server" >&2 ;;
+    database-copy) node "$state_fault" db-copy "$PDPP_STATE_DIR/server" "${fault_arg:?database-copy needs --arg <id>}" >&2 ;;
+    database-restore) node "$state_fault" db-restore "$PDPP_STATE_DIR/server" "${fault_arg:?database-restore needs --arg <id>}" >&2 ;;
+    wall-clock-offset)
+      # The wall clock the server reads, as libfaketime shifts it (the library is the host's; without it the fault is not offered).
+      [ -r "$FAKETIME_LIBRARY" ] || not_offered "fault wall-clock-offset (no libfaketime at $FAKETIME_LIBRARY)"
+      case "${fault_arg:-}" in '' | *[!0-9-]* | *-*-* ) die "wall-clock-offset needs --arg <whole seconds>" ;; esac
+      printf '%s\n' "$fault_arg" > "$PDPP_STATE_DIR/wall-clock-offset" ;;
+    history-devices) node "$state_fault" history-devices "$PDPP_STATE_DIR/server" ;;
+    child-write-arm | child-write-observe | evidence-write-arm | evidence-write-release | serving-instance)
+      # Write faults made by the operating system from outside the running server (sudo -n strace / mount); exit 3 without sudo.
+      node "$HERE/hooks/life/write-fault.mjs" "$fault_name" "$PDPP_STATE_DIR" ${fault_arg:+"$fault_arg"} || fault_rc=$?
+      exit "${fault_rc:-0}" ;;
+    *) not_offered "fault $fault_name" ;;
+    esac
+  fi
   ;;
 clock)
   # Section 4.8 D1: the server's wall clock moved from outside it. libfaketime moves the realtime clock of a server
@@ -252,6 +298,15 @@ open(p + ".tmp", "w").write(json.dumps(d))
 os.replace(p + ".tmp", p)'
   )
   rm -f -- "$PDPP_STATE_DIR/clock-moving"
+  ;;
+down)
+  # The Account database's container is named by its port and the app's directory by its slot: a `down` of its own (not the
+  # `up` that started them) names both again from the ports the suite passes every verb, or the container stays running.
+  if [ -n "${PDPP_LISTEN_ACCOUNT_DB:-}" ] && [ -n "${PDPP_LISTEN_APP:-}" ]; then
+    export PDPP_VANA_ACCOUNT_DB_PORT="$PDPP_LISTEN_ACCOUNT_DB" PDPP_VANA_ACCOUNT_PORT="$PDPP_LISTEN_APP"
+    export PDPP_VANA_ACCOUNT_SLOT="p$PDPP_LISTEN_APP"
+  fi
+  stop_all
   ;;
 release) exit 0 ;;
 *) not_offered "verb ${verb:-<none>}" ;;

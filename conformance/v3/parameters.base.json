@@ -5,7 +5,7 @@
   "subject": {
     "id": "personal-server",
     "pins": {
-      "suite": "5c30f10681d5ae5c4b4b0dbf9b9a89481f433da4",
+      "suite": "e6fd407cac637cc3d9c313542bac5eddcaf92655",
       "product": "05d57c8d6238e2ac7442d62b0a3da6037ab0f79e",
       "components": {
         "account": "775db46c3507e60facc9595c27a3d69e647200a1"
@@ -177,15 +177,12 @@
     },
     "grantEnd": {
       "method": "POST",
-      "url": "{as}/owner/grants/end",
+      "url": "{as}/revoke",
       "as": "owner",
-      "body": {
-        "action": "revoke",
-        "grant_ids": [
-          "{grantId}"
-        ],
-        "disposition": "keep"
-      }
+      "headers": {
+        "content-type": "application/x-www-form-urlencoded"
+      },
+      "body": "grant_id={grantId}&disposition=keep"
     },
     "grantErase": {
       "method": "POST",
@@ -221,7 +218,7 @@
       "as": "owner",
       "body": {
         "source_id": "{sourceAlias}",
-        "instance_id": "{instance}"
+        "instance_id": "{instance?}"
       },
       "returns": {
         "token": "$.access_token"
@@ -239,6 +236,11 @@
       "body": {
         "disposition": "keep"
       }
+    },
+    "lookupTrace": {
+      "method": "GET",
+      "url": "{rs}/pdpp/operator/lookup-trace/{requestId}",
+      "as": "operator"
     }
   },
   "timings": {
