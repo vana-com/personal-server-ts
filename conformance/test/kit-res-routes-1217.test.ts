@@ -8,15 +8,32 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 const res = JSON.parse(readFileSync(new URL("../v3/parts/res.json", import.meta.url), "utf8")) as {
-  routes: Record<string, { body?: { body?: Record<string, unknown> } }>;
+  routes: Record<string, { method?: string; body?: { body?: Record<string, unknown> } }>;
 };
 
-test("the kit offers no connection removal, because Vana cannot put a removed connection back", () => {
+const base = JSON.parse(readFileSync(new URL("../v3/parameters.base.json", import.meta.url), "utf8")) as {
+  instanceRemoval?: string;
+  identityClients?: { clientId: string; sources: string[]; trusted: boolean }[];
+};
+
+test("the kit offers connection removal and says it retires the handle, because Vana cannot put a removed connection back", () => {
   // Vana's delete erases the connection for good; registering the same id again answers 409 connection_deleted
-  // (packages/server/src/storage/pdpp-records-sqlite-store.ts registerConnection). A suite that removes it to test the
-  // owner's disconnect could not restore the seeded cast for the next case, so the route is left out and the case is
-  // not offered.
-  assert.equal(res.routes.instanceDisconnect, undefined);
+  // (packages/server/src/storage/pdpp-records-sqlite-store.ts registerConnection). The suite puts the owner's state back
+  // with a new connection (`instanceRemoval: "retires-handle"`) and does not offer the cases that can only restore the
+  // old handle, so the seeded cast is never left removed.
+  assert.equal(res.routes.instanceDisconnect?.method, "DELETE");
+  assert.equal(base.instanceRemoval, "retires-handle");
+});
+
+test("the kit names the two clients the launcher registers in the registry's identity states", () => {
+  // scripts/vana-target.sh registers identity_named (client_name) and identity_approved (client_name, app_approved).
+  assert.deepEqual(
+    base.identityClients?.map(({ clientId, sources, trusted }) => ({ clientId, sources, trusted })),
+    [
+      { clientId: "identity_named", sources: ["registration"], trusted: false },
+      { clientId: "identity_approved", sources: ["registration"], trusted: true },
+    ]
+  );
 });
 
 test("the kit's ingest passes a record's op through, so a delete the suite sends is not stored as an upsert", () => {
