@@ -42,6 +42,8 @@ to the system journal via launcher stderr. Inspect them with
 `journalctl -u front-door-launcher -o cat --grep='^guest '`.
 Each line starts with `guest ROLE PLACE STREAM:` and retains up to 1,024
 printable ASCII characters. The launcher drops lines under backpressure.
+If the journal reader disconnects, the launcher stops forwarding diagnostics
+and keeps draining both guest pipes.
 Treat these lines as untrusted, potentially sensitive diagnostics. Keep them
 out of event parsers and restrict journal access. Set finite `SystemMaxUse`
 and `RuntimeMaxUse` in journald for the host's disk and memory budgets and
@@ -100,6 +102,8 @@ share its memory.
    `/etc/front-door/launcher.json`; the public certificate chain as
    `/etc/front-door/chain.pem`. For first issuance set `tlsChainFile` to this
    path and leave the file absent until the [certificate step](#certificate-issuance-and-renewal).
+   Expect `chain-missing` while the file is absent. If it persists after
+   installation, check the configured path and file permissions.
 7. **Service.** `front-door-launcher.service` in `/etc/systemd/system`, then
    `systemctl enable --now front-door-launcher`.
 8. **Rights of the machine's role.** `kms:Decrypt` on the seed key, which the

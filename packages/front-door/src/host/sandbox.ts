@@ -164,16 +164,33 @@ export function aborted(signal: AbortSignal): Promise<never> {
   });
 }
 
+// All guests share one journal sink. A broken reader disables only logging,
+// including when the stream reports a write failure asynchronously.
+let stderrJournal: ((line: string) => void) | undefined;
+function createJournal() {
+  const stream = process.stderr;
+  let failed = false;
+  stream.on("error", () => {
+    failed = true;
+  });
+  return (line: string) => {
+    if (failed || !stream.writable || stream.writableNeedDrain) return;
+    try {
+      stream.write(line + "\n");
+    } catch {
+      failed = true;
+    }
+  };
+}
+
 // Keep draining even when the journal falls behind. Bound the unfinished line
 // independently of how long the guest goes without writing a newline.
 function capture(pipe: Readable, stream: string, o: SandboxOptions) {
+  const journal = o.journal ?? (stderrJournal ??= createJournal());
   let line = "";
   const flush = () => {
     if (!line) return;
-    const message = `guest ${o.role} ${o.place} ${stream}: ${line}`;
-    if (o.journal) o.journal(message);
-    else if (!process.stderr.writableNeedDrain)
-      process.stderr.write(message + "\n");
+    journal(`guest ${o.role} ${o.place} ${stream}: ${line}`);
     line = "";
   };
   pipe.setEncoding("utf8");

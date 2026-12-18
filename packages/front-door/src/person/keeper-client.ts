@@ -79,11 +79,19 @@ function openKeeper(socketPath: string) {
     const text = JSON.stringify({ id, op, args });
     if (socket.destroyed || Buffer.byteLength(text) > MAX_LINE)
       return Promise.reject(new KeeperRefused("failed"));
+    function timeout() {
+      if (op !== "attestCsr") return gone();
+      // A CSR attestation creates no session. Forget just this request so a
+      // late reply is ignored and the shared keeper socket stays usable.
+      const pending = calls.get(id);
+      calls.delete(id);
+      pending?.reject(new KeeperRefused("failed"));
+    }
     // A spare waits until the keeper assigns it or closes the socket.
     const timer =
       op === "assignment"
         ? undefined
-        : setTimeout(gone, op === "assign" ? 15_000 : 5000);
+        : setTimeout(timeout, op === "assign" ? 15_000 : 5000);
     return new Promise((resolve, reject) => {
       calls.set(id, { op, resolve, reject });
       socket.write(text + "\n");

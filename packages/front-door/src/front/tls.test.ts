@@ -1,14 +1,19 @@
-import type { KeyObject } from "node:crypto";
+import { randomUUID, type KeyObject } from "node:crypto";
 import { createServer } from "node:https";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { connect } from "node:tls";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { createControlServer } from "../host/control.js";
+import { createTestHost } from "../host/launcher.test-utils.js";
 import { createFakeKeyDeriver } from "../testing/fake-keys.js";
 import {
   createTestAuthority,
   type TestAuthority,
 } from "./certificates.test-utils.js";
 import { createFakeClock } from "./clock.test-utils.js";
+import { createHostClient } from "./host-client.js";
 import {
   checkChain,
   followChain,
@@ -101,6 +106,37 @@ it("refuses what is missing, unreadable, misnamed, out of date or of no known ro
   expect(fault({ now: new Date(Date.now() - DAY) })).toBe("chain-wrong-dates");
   expect(fault({ pem: leaf })).toBe("chain-not-trusted");
   expect(fault({ roots: undefined })).toBe("chain-not-trusted");
+});
+
+it("distinguishes a missing chain file from a launcher that cannot be reached", async () => {
+  const host = await createTestHost({
+    tlsChainFile: join(tmpdir(), randomUUID()),
+  });
+  const control = createControlServer(host.launcher, () => {});
+  const port = await control.listen(0, "127.0.0.1");
+  const clock = createFakeClock();
+  const report = Object.assign(vi.fn(), { takeCounts: () => ({}) });
+  const stop = followChain({
+    host: createHostClient(`http://127.0.0.1:${port}`),
+    key,
+    hostname: HOST,
+    clock,
+    report,
+    use: vi.fn(),
+  });
+  try {
+    await vi.waitFor(() => expect(report).toHaveBeenCalled());
+    expect(report).toHaveBeenCalledWith("chain-missing");
+    await control.close();
+    await clock.advance(30_000);
+    await vi.waitFor(() =>
+      expect(report).toHaveBeenLastCalledWith("host-unreachable"),
+    );
+  } finally {
+    stop();
+    await control.close();
+    await host.cleanup();
+  }
 });
 
 it("waits for the first chain, and swaps in a renewed one without a restart", async () => {
