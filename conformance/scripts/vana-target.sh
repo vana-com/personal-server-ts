@@ -1409,6 +1409,11 @@ compose_target_version() {
 launch_server() {
   (
     cd "$RUN_DIR"
+    # A wall clock set back for a conformance case (launcher fault wall-clock-offset): only the server's own process
+    # reads the shifted time, never the tools this script runs.
+    if [ -n "${PDPP_VANA_WALL_CLOCK_OFFSET:-}" ]; then
+      export LD_PRELOAD="${PDPP_VANA_FAKETIME_LIBRARY:?}" FAKETIME="${PDPP_VANA_WALL_CLOCK_OFFSET}s"
+    fi
     spawn_detached "$LOG_FILE" "$@"
     local pid=$! identity=""
     if identity="$(process_identity "$pid" 2>/dev/null)" && [ -n "$identity" ] &&
@@ -1610,7 +1615,18 @@ cmd_reboot() {
 
   log "starting server again (state $STATE_DIR)"
   prepare_server_log || die "could not create the server log."
-  launch_server node --import tsx "$BOOT_FILE_NAME" || die "could not record the server identity."
+  # The launcher's `clock` verb (conformance/v3/launch): the server's wall clock moved from outside it, by an offset in seconds
+  # (negative sets it back). libfaketime moves the realtime clock only; the monotonic clock is left alone.
+  local server_command=(node --import tsx "$BOOT_FILE_NAME")
+  if [ -n "${PDPP_VANA_FAKETIME_OFFSET:-}" ]; then
+    [[ "$PDPP_VANA_FAKETIME_OFFSET" =~ ^-?[0-9]+$ ]] || die "PDPP_VANA_FAKETIME_OFFSET is not a whole number of seconds."
+    local faketime_library=/usr/lib/x86_64-linux-gnu/faketime/libfaketime.so.1
+    [ -f "$faketime_library" ] || die "no libfaketime at $faketime_library."
+    local faked="$PDPP_VANA_FAKETIME_OFFSET"
+    [ "$faked" -lt 0 ] || faked="+$faked"
+    server_command=(env "LD_PRELOAD=$faketime_library" "FAKETIME=${faked}s" FAKETIME_DONT_FAKE_MONOTONIC=1 "${server_command[@]}")
+  fi
+  launch_server "${server_command[@]}" || die "could not record the server identity."
   if ! wait_until_ready; then
     teardown_recorded_server || true
     die "server did not become ready after the restart."

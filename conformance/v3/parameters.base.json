@@ -5,7 +5,7 @@
   "subject": {
     "id": "personal-server",
     "pins": {
-      "suite": "a0062706126bf67954e83292ec572a8aeda8678a",
+      "suite": "5c4da4445528c1bfdcc7128e34e57705efd6620f",
       "product": "05d57c8d6238e2ac7442d62b0a3da6037ab0f79e",
       "components": {
         "account": "d305241690a918993a26e8885cff2fe8dd96a032"
@@ -23,6 +23,7 @@
       "up",
       "down",
       "release",
+      "clock",
       "fault"
     ],
     "envNames": [
@@ -230,6 +231,19 @@
         "token": "$.access_token"
       }
     },
+    "lifecycleHistory": {
+      "method": "GET",
+      "url": "{as}/owner/lifecycle/history",
+      "as": "owner"
+    },
+    "lifecycleReestablish": {
+      "method": "POST",
+      "url": "{as}/owner/lifecycle/reestablish",
+      "as": "owner",
+      "body": {
+        "disposition": "keep"
+      }
+    },
     "lookupTrace": {
       "method": "GET",
       "url": "{rs}/pdpp/operator/lookup-trace/{requestId}",
@@ -238,5 +252,9 @@
   },
   "timings": {
     "startSeconds": 600
-  }
+  },
+  "detectedRestorePaths": [
+    "history-loss",
+    "database-only"
+  ]
 }

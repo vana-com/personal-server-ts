@@ -83,6 +83,9 @@ CONTAINER="pdpp-vana-account-db-$DB_PORT"
 OWNER_ID="conformance-owner"
 CLIENT_ID="http://127.0.0.1:9999/client"
 
+# shellcheck source=account-session.sh
+. "$(dirname "${BASH_SOURCE[0]}")/account-session.sh"
+
 log() { printf '[vana-account] %s\n' "$*" >&2; }
 die() {
   log "ERROR: $*"
@@ -345,7 +348,8 @@ cmd_up() {
 
   log "opening one Account session for the synthetic owner"
   local token digest
-  token="as2_$(openssl rand 32 | openssl base64 -A | tr '+/' '-_' | tr -d '=')"
+  session_seed "$STATE_DIR/session-seed"
+  token="$(session_token "$STATE_DIR/session-seed" 1)"
   digest="$(printf '%s' "$token" | openssl dgst -sha256 -hex | awk '{print $NF}')"
   psql_account \
     -c "INSERT INTO vana_users (id) VALUES ('$OWNER_ID') ON CONFLICT DO NOTHING" \
@@ -366,7 +370,7 @@ cmd_up() {
   key2="$(cat "$STATE_DIR/owner2-key")"
   address2="$(owner_address_of "$key2")"
   [[ "$address2" =~ ^0x[0-9a-f]{40}$ ]] || die "could not derive the second owner's wallet address."
-  token2="as2_$(openssl rand 32 | openssl base64 -A | tr '+/' '-_' | tr -d '=')"
+  token2="$(session_token "$STATE_DIR/session-seed" 2)"
   digest2="$(printf '%s' "$token2" | openssl dgst -sha256 -hex | awk '{print $NF}')"
   psql_account \
     -c "INSERT INTO vana_users (id) VALUES ('${OWNER_ID}-2') ON CONFLICT DO NOTHING" \
@@ -474,7 +478,10 @@ cmd_stop() {
     rm -rf "${PDPP_VANA_ACCOUNT_NEXT_DIR:?}/pdpp-account-next-$SLOT"
   fi
   docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
-  rm -f "$STATE_DIR/session-token" "$STATE_DIR/session-token-2" "$STATE_DIR/owner2-key" "$STATE_DIR/gateway-origins"
+  # In a run's own state folder (PDPP_VANA_ACCOUNT_STATE_DIR) the seed and the second owner's key stay, so a restart of the
+  # product gives the browser's cookie the same session again; the folder goes with the run. Elsewhere nothing is kept.
+  rm -f "$STATE_DIR/session-token" "$STATE_DIR/session-token-2" "$STATE_DIR/gateway-origins"
+  [ -n "${PDPP_VANA_ACCOUNT_STATE_DIR:-}" ] || rm -f "$STATE_DIR/session-seed" "$STATE_DIR/owner2-key"
   log "stopped"
 }
 
