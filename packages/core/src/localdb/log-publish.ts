@@ -65,6 +65,8 @@ import { bytesToHex } from "@noble/hashes/utils";
 import {
   LOG_FORMAT,
   DEFAULT_PART_TARGET_BYTES,
+  PART_LIMIT_BYTES,
+  SegmentTooLargeError,
   classifyControl,
   compactionRequired,
   controlHashes,
@@ -80,6 +82,7 @@ import {
   primaryKeyValues,
   streamScope,
   bodyPieceBlobName,
+  utf8Length,
   verifySegment,
   type ControlHashes,
   type KeyFieldType,
@@ -330,6 +333,17 @@ type Snapshot =
     }
   | { readonly kind: "retry" }
   | { readonly kind: "candidate"; readonly candidate: Candidate };
+
+type Repack = {
+  readonly kind: "repack";
+  readonly target: number;
+  readonly limit: number;
+  readonly size: number;
+};
+
+const FIRST_SEGMENT_TARGET_BYTES = 2 * 1024 * 1024;
+// Without proof of a higher reader floor, keep the established Node budget.
+const DEFAULT_SEGMENT_LIMIT_BYTES = 4 * 1024 * 1024;
 
 type Committed =
   | {
@@ -764,7 +778,27 @@ async function publishRounds(
           deps.queue.run(connectionId, "publish", async () => {
             if (assertLive) await assertLive();
             const held = insideQueue(deps, connectionId);
-            return snapshotRound(held, connectionId, clock);
+            let target: number | undefined;
+            let previousSize = 0;
+            for (;;) {
+              const round = await snapshotRound(
+                held,
+                connectionId,
+                clock,
+                target,
+              );
+              if (round.kind !== "repack") return round;
+              if (round.target === 1)
+                throw new Error(
+                  `publish: segment requires ${round.size} bytes, above its ${round.limit}-byte limit`,
+                );
+              const next =
+                round.target - Math.max(64 * 1024, round.size - round.limit);
+              // Large metadata or a single change can hold the encoded size
+              // steady. Jump to one change if tightening the budget did not help.
+              target = round.size === previousSize ? 1 : Math.max(1, next);
+              previousSize = round.size;
+            }
           }),
         );
     if (turn.kind === "done") {
@@ -1011,7 +1045,8 @@ async function snapshotRound(
   held: LocalSyncDeps,
   connectionId: string,
   clock: PhaseClock,
-): Promise<Snapshot> {
+  smallerTarget?: number,
+): Promise<Snapshot | Repack> {
   const [connection] = await held.db.query<
     ConnectionRow & { control_state: string }
   >(
@@ -1182,10 +1217,44 @@ async function snapshotRound(
     ),
   );
   const planned: Planned[] = [];
-  const target = held.partTargetBytes ?? DEFAULT_PART_TARGET_BYTES;
+  const partTarget = held.partTargetBytes ?? DEFAULT_PART_TARGET_BYTES;
+  const readerLimit = held.segmentReaderLimitBytes?.(
+    connection.connector,
+    connection.ns,
+  );
+  if (
+    readerLimit !== undefined &&
+    (!Number.isSafeInteger(readerLimit) || readerLimit <= 0)
+  )
+    throw new Error("publish: invalid segment reader limit");
+  const limit = Math.min(
+    readerLimit ?? DEFAULT_SEGMENT_LIMIT_BYTES,
+    PART_LIMIT_BYTES,
+  );
+  const firstSegment = log.refs.length === 0 && log.snapshot === null;
+  const historyBytes = utf8Length(
+    JSON.stringify({ refs: log.refs, snapshot: log.snapshot }),
+  );
+  const target = Math.max(
+    1,
+    Math.min(
+      smallerTarget ?? Infinity,
+      readerLimit ?? partTarget,
+      firstSegment ? FIRST_SEGMENT_TARGET_BYTES : Infinity,
+      limit - historyBytes,
+    ),
+  );
+  const bodyTarget = Math.min(partTarget, limit);
+  const inlineLimit = Math.min(bodyTarget, target);
+  const repack = (size: number): Repack => ({
+    kind: "repack",
+    target,
+    limit,
+    size,
+  });
   const scope = logScope(connection.connector, connection.ns);
   // The sealed objects this round uploads wait on disk, not in the candidate:
-  // the pieces of a body larger than the part target are sealed into the spool
+  // the pieces of a body above the inline limit are sealed into the spool
   // as the planner selects the record, and the round keeps its reference. A
   // process that ended mid-round left rows nothing refers to; they are gone
   // when the file opens (`log-scratch.ts`).
@@ -1203,15 +1272,23 @@ async function snapshotRound(
     let budget = 0;
     let first = true;
     /**
-     * The operation as the segment will carry it. An upsert whose body is larger
-     * than the part target goes out of line at once (`log-bodies.ts`): its pieces
+     * The operation as the segment will carry it. An upsert whose body is above
+     * the inline limit goes out of line at once (`log-bodies.ts`): its pieces
      * are sealed into the spool, and the round holds the reference, not the body.
      * Its size was counted before (`opSize`), so the round's budget is unchanged.
      */
     const spill = async (op: LogOperation): Promise<WireOperation> => {
-      if (op.kind !== "upsert" || JSON.stringify(op.value).length <= target)
+      if (op.kind !== "upsert") return op;
+      const body = JSON.stringify(op.value);
+      if (body.length * 3 <= inlineLimit || utf8Length(body) <= inlineLimit)
         return op;
-      const out = await putBodiesOutOfLine(held, scope, [op], target);
+      const out = await putBodiesOutOfLine(
+        held,
+        scope,
+        [op],
+        bodyTarget,
+        inlineLimit,
+      );
       for (const piece of out.pieces) await spool.add(piece.name, piece.cipher);
       return out.ops[0]!;
     };
@@ -1329,7 +1406,7 @@ async function snapshotRound(
       // merges per key by stamp, so rounds from other writers in between
       // interleave as they would with any other changes.
       const room = (size: number) => first || budget + size <= target;
-      const sizeOf = (op: LogOperation) => opSize(op, target);
+      const sizeOf = (op: LogOperation) => opSize(op, bodyTarget, inlineLimit);
       // What the round takes: how many keys, the last one's change, and their operations.
       let selectedCount = 0;
       let lastSelectedSeq = 0;
@@ -1658,7 +1735,8 @@ async function snapshotRound(
       held,
       scope,
       segment.operations,
-      target,
+      bodyTarget,
+      inlineLimit,
     );
     let copiedMax = 0;
     for (const part of snapshot?.parts ?? []) {
@@ -1682,11 +1760,20 @@ async function snapshotRound(
       copiedMax,
       held.streamCrypto,
     );
-    const clear = encodeSegment({
-      ...segment,
-      metadata,
-      operations: outOfLine.ops,
-    });
+    let clear: Uint8Array;
+    try {
+      clear = encodeSegment({
+        ...segment,
+        metadata,
+        operations: outOfLine.ops,
+      });
+    } catch (error) {
+      if (error instanceof SegmentTooLargeError) return repack(error.sizeBytes);
+      throw error;
+    }
+    if (clear.length > limit) return repack(clear.length);
+    const cipher = await held.keys.encrypt(scope, clear);
+    if (cipher.length > limit) return repack(cipher.length);
     const { dataHash, blobName } = await digestSegment(
       keccakOf(held.streamCrypto),
       clear,
@@ -1703,7 +1790,6 @@ async function snapshotRound(
       throw new Error(
         `publish: the log segment failed verification: ${verified.kind}`,
       );
-    const cipher = await held.keys.encrypt(scope, clear);
     clock.record("encode", encodeStart);
     for (const piece of outOfLine.pieces)
       await spool.add(piece.name, piece.cipher);
@@ -1842,24 +1928,28 @@ function cursorOnlyMeta(
 }
 
 /**
- * What `op` adds to a segment. A body longer than `target` goes out of line
+ * What `op` adds to a segment. A body above the inline limit goes out of line
  * (`log-bodies.ts`): the segment carries only its piece hashes.
  */
-function opSize(op: LogOperation, target: number): number {
+function opSize(
+  op: LogOperation,
+  bodyTarget: number,
+  inlineLimit: number,
+): number {
   if (op.kind === "upsert") {
-    const length = JSON.stringify(op.value).length;
-    return length > target
-      ? 260 + 70 * Math.ceil(length / target)
+    const length = utf8Length(JSON.stringify(op.value));
+    return length > inlineLimit
+      ? 260 + 70 * Math.ceil(length / bodyTarget)
       : 160 + length;
   }
   return op.kind === "delete"
-    ? 160 + JSON.stringify(op.key).length
+    ? 160 + utf8Length(JSON.stringify(op.key))
     : 100 + omittedSize(op.omitted);
 }
 
 /** An omission lists its hash and its typed key. */
 function omissionSize(o: LogOmission): number {
-  return 70 + JSON.stringify(o.key).length;
+  return 70 + utf8Length(JSON.stringify(o.key));
 }
 
 function omittedSize(omitted: readonly LogOmission[]): number {

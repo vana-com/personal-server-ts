@@ -49,6 +49,7 @@ export async function putBodiesOutOfLine<T extends { readonly kind: string }>(
   scope: string,
   ops: readonly T[],
   targetBytes: number,
+  inlineLimitBytes = targetBytes,
 ): Promise<{
   readonly ops: (T | LogUpsertByRef)[];
   readonly pieces: BodyPiece[];
@@ -64,12 +65,12 @@ export async function putBodiesOutOfLine<T extends { readonly kind: string }>(
     let body = known.get(upsert.value);
     if (!body) {
       // A UTF-16 unit is at most three UTF-8 bytes: a body this short fits.
-      if (JSON.stringify(upsert.value).length * 3 <= targetBytes) {
+      if (JSON.stringify(upsert.value).length * 3 <= inlineLimitBytes) {
         out.push(op);
         continue;
       }
       const bytes = utf8(canonicalJson(upsert.value));
-      if (bytes.length <= targetBytes) {
+      if (bytes.length <= inlineLimitBytes) {
         out.push(op);
         continue;
       }

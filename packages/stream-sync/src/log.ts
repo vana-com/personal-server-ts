@@ -1423,6 +1423,12 @@ function toWire(segment: WireSegment): Record<string, unknown> {
   };
 }
 
+export class SegmentTooLargeError extends InvalidArgumentError {
+  constructor(readonly sizeBytes: number) {
+    super("segment exceeds the 16 MiB segment limit");
+  }
+}
+
 /** Canonical clear segment bytes. Throws on a segment that would not decode. */
 export function encodeSegment(segment: WireSegment): Uint8Array {
   const wire = toWire(segment);
@@ -1430,7 +1436,7 @@ export function encodeSegment(segment: WireSegment): Uint8Array {
   if (problem) throw new InvalidArgumentError(`invalid segment: ${problem}`);
   const bytes = utf8(canonicalJson(wire));
   if (bytes.length > PART_LIMIT_BYTES)
-    throw new InvalidArgumentError("segment exceeds the 16 MiB segment limit");
+    throw new SegmentTooLargeError(bytes.length);
   return bytes;
 }
 
