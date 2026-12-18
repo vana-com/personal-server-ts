@@ -147,6 +147,12 @@
       "match": "{app}/pdpp/authorize*",
       "commands": [
         [
+          "check",
+          "css",
+          "[data-testid=\"pdpp-ai-training-consent\"]",
+          "if-offered"
+        ],
+        [
           "click",
           "css",
           "[data-testid=\"pdpp-approve\"], [data-testid=\"pdpp-consent-refusal-return\"]"
