@@ -103,7 +103,7 @@ up)
   : "${PDPP_ENV_FILE:?the suite sets PDPP_ENV_FILE}"
   # The configuration the case needs (contract section 4.1), as typed values. The default is {}.
   # Builds: durable needs nothing, because every boot keeps its state under $PDPP_STATE_DIR/server and a stopped server
-  # boots again on it (the stored-state builds below rely on that). lifetimes is not declared and exits 3 below. Any
+  # boots again on it (the stored-state builds below rely on that). lifetimes sets the access-token lifetime only. Any
   # other name is refused with exit 3 as unknown.
   confidential_secret=""
   applied="$(CONFIG="$config" python3 -I -c '
@@ -111,7 +111,12 @@ import json, os, sys
 c = json.loads(os.environ["CONFIG"] or "{}")
 unknown = sorted(set(c) - {"durable", "confidentialClient", "lifetimes", "historyLoss", "storeFault"})
 if unknown: print("unknown:" + ",".join(unknown)); sys.exit()
-if c.get("lifetimes"): print("lifetimes"); sys.exit()
+lt = c.get("lifetimes")
+if lt:
+    # The main boot sets the access-token lifetime (pdpp.accessTokenTtlSeconds); no other lifetime has a setting there.
+    other = sorted(set(lt) - {"accessToken"})
+    if other: print("unknown:lifetimes." + ",".join(other)); sys.exit()
+    print("lifetimes:%d" % int(lt["accessToken"])); sys.exit()
 print("confidential" if c.get("confidentialClient") else "default")')"
   # A stored-state build (historyLoss, storeFault): boot once, stop, make the fault on the stopped server's files with
   # hooks/life/state-fault.mjs, boot again on them. The fault name, or empty.
@@ -124,8 +129,7 @@ print("history-loss" if c.get("historyLoss") else f if isinstance(f, str) else "
   [ -z "$fault" ] || [ -f "$state_fault" ] || not_offered "configuration with stored-state fault $fault (no hooks/life/state-fault.mjs)"
   case "$applied" in
   unknown:*) not_offered "configuration ${applied#unknown:}" ;;
-  # The boot sets token and grant lifetimes only on its clock-process path; the main boot does not read them yet.
-  lifetimes) not_offered "lifetimes on the main boot" ;;
+  lifetimes:*) export PDPP_VANA_ACCESS_TOKEN_SECONDS="${applied#lifetimes:}" ;;
   confidential)
     confidential_secret="$(openssl rand -hex 32)"
     export PDPP_VANA_CONFIDENTIAL_CLIENT_SECRET="$confidential_secret"
@@ -263,6 +267,12 @@ fault)
     child-write-arm | child-write-observe | evidence-write-arm | evidence-write-release | serving-instance)
       # Write faults made by the operating system from outside the running server (sudo -n strace / mount); exit 3 without sudo.
       node "$HERE/hooks/life/write-fault.mjs" "$fault_name" "$PDPP_STATE_DIR" ${fault_arg:+"$fault_arg"} || fault_rc=$?
+      exit "${fault_rc:-0}" ;;
+    stream-completeness | stream-complete)
+      # One stream's completion receipt, read from the store (read-only) or recorded through the owner route.
+      verb_of="read"; [ "$fault_name" = stream-complete ] && verb_of="complete"
+      owner_boot="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("OWNER_TOKEN",""))' "$PDPP_ENV_FILE")"
+      node "$HERE/hooks/res/stream-completion.mjs" "$verb_of" "$PDPP_STATE_DIR/server" "${fault_arg:?$fault_name needs --arg <json>}" "http://127.0.0.1:$(port HTTP)" "$owner_boot" || fault_rc=$?
       exit "${fault_rc:-0}" ;;
     *) not_offered "fault $fault_name" ;;
     esac
