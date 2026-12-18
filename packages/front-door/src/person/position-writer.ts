@@ -90,12 +90,7 @@ export function createPositionWriter(
     }
   }
 
-  async function save(
-    key: string,
-    requestId: string,
-    signal: AbortSignal,
-    retry = false,
-  ) {
+  async function save(key: string, requestId: string, signal: AbortSignal) {
     for (;;) {
       signal.throwIfAborted();
       const position = unsaved.get(key);
@@ -132,7 +127,7 @@ export function createPositionWriter(
           signal,
         );
       };
-      const done = (retry ? write() : run(signal, write))
+      const done = run(signal, write)
         .then(() => {
           if (unsaved.get(key) === position) unsaved.delete(key);
         })
@@ -195,8 +190,7 @@ export function createPositionWriter(
     // Only a live, granted request can retry an unrelated checkpoint.
     // Never make the answer wait for these retries.
     async function retry() {
-      // Opportunistic retries have their own slots. Never queue them ahead
-      // of foreground work or occupy any of its eight slots.
+      // Use only spare slots. Foreground callbacks always queue first.
       if (active >= CONCURRENCY) await needed;
       for (const key of pending) {
         if (
@@ -207,9 +201,13 @@ export function createPositionWriter(
           return;
         const position = unsaved.get(key);
         if (!position || saving.has(position)) continue;
+        // Move the attempted checkpoint to the tail before a short request
+        // can cancel it. The next request starts with another source.
+        unsaved.delete(key);
+        unsaved.set(key, position);
         background++;
         try {
-          await save(key, request.id, signal, true).catch(() => undefined);
+          await save(key, request.id, signal).catch(() => undefined);
         } finally {
           background--;
         }

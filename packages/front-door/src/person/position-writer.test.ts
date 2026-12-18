@@ -137,6 +137,27 @@ it.each(["held", "lost", "not committed"])(
   },
 );
 
+it("gives a fast retry a turn across ten short requests despite a slow source", async () => {
+  const attempts: string[] = [];
+  const { savePositions } = writer(async ({ position }, signal) => {
+    attempts.push(position.connector);
+    if (position.connector === "chat")
+      await new Promise<void>((_, reject) =>
+        signal.addEventListener("abort", () => reject(signal.reason), {
+          once: true,
+        }),
+      );
+    throw new CallbackFailed(503);
+  });
+  for (let i = 0; i < 10; i++) {
+    const end = new AbortController();
+    await savePositions({ ...request(String(i)), signal: end.signal });
+    end.abort();
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  expect(attempts).toContain("music");
+});
+
 it("keeps room for an answer when background retries stall", async () => {
   const held = deferred<void>();
   const { savePositions, unsaved } = writer(async ({ position }) => {
@@ -160,7 +181,7 @@ it("keeps room for an answer when background retries stall", async () => {
   }
 });
 
-it("runs eight foreground loads together while background saves stall", async () => {
+it("shares eight slots across foreground loads and stalled retries", async () => {
   const held = deferred<void>();
   let retries = 0,
     active = 0,
@@ -168,7 +189,9 @@ it("runs eight foreground loads together while background saves stall", async ()
   const { savePositions, loadPosition, unsaved } = writer(
     async () => {
       retries++;
+      peak = Math.max(peak, ++active);
       await held.promise;
+      active--;
     },
     async () => {
       peak = Math.max(peak, ++active);
