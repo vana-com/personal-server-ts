@@ -109,7 +109,9 @@ are separate from package and Docker releases.
    - `release/settings.json` follows the [guest layout](test/settings.json).
      Supply the [front settings](../src/front/README.md#inputs) with the
      matching network, contracts and URL under `gateway`. Replace all test
-     endpoints and the placeholder token digest. Omit `testRoot`.
+     endpoints and the placeholder token digest. Production requires
+     `https://mcp.vana.org` and chain 1480 in the keeper and gateway.
+     Omit `testRoot` and the dev-only `hostedMcpAccess` setting.
 
 3. Review the pins in `inputs.env`, RPM checksums, Cargo locks, npm lock
    and the tagged code together. After merge, tag the exact reviewed commit

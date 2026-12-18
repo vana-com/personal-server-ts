@@ -49,10 +49,14 @@ for name, pattern in fields.items():
         sys.exit(f"release requires valid dynamo.{name}")
 if "testRoot" in application or application.get("gateway", {}).get("chainId") != chain:
     sys.exit("release refuses a test authority or mismatched network")
+expected = (14800, "https://mcp-dev.vana.org") if dev else (1480, "https://mcp.vana.org")
+if type(application["gateway"]["chainId"]) is not int or (chain, application.get("origin")) != expected:
+    sys.exit(f"release requires chain {expected[0]} and origin {expected[1]}")
+if not dev and "hostedMcpAccess" in application:
+    sys.exit("hosted MCP access is dev only")
 if dev:
-    if (chain != 14800 or application.get("origin") != "https://mcp-dev.vana.org"
-            or application.get("hostedMcpAccess") is not True):
-        sys.exit("dev requires hosted MCP access on the dev origin and network")
+    if application.get("hostedMcpAccess") is not True:
+        sys.exit("dev requires hosted MCP access")
     era = application.get("minimumEra")
     if type(era) is not int or not 1 <= era < 2**53:
         sys.exit("dev requires a positive minimumEra")
