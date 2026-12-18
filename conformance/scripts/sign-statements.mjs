@@ -8,7 +8,7 @@
 //       [--suite DIR] [--slots DIR] [--out DIR] [--config-dir DIR] [--key FILE] [--days N]
 //       [--report FILE] [--party-id NAME --signer-name NAME --signer-title TITLE --signer-org ORG]
 //
-// A run writes RUNDIR/subject-pins.json (scripts/subject-pins.mjs): the SHA-256 of the Personal Server build, the Account
+// A run writes RUNDIR/subject-pins.json (written by the suite's run; the suite's pins command derives it offline): the SHA-256 of the Personal Server build, the Account
 // build and the configuration it executed. This command signs for exactly those pins; nobody types a digest.
 //
 // Readings. A case that cannot decide a rule from a product reply keeps the exact words it captured with their digest
@@ -610,6 +610,9 @@ function readRunSubject(runDirs, options) {
       const candidate = join(dirname(dirname(runDirs[0])), `${name}.page.json.private.json`);
       if (existsSync(candidate)) reportFile = candidate;
     }
+    // The suite's own run (measure-kit.sh) writes the full report beside the run folder.
+    const beside = join(dirname(runDirs[0]), "report.private.json");
+    if (reportFile === undefined && runDirs.length === 1 && existsSync(beside)) reportFile = beside;
   } else if (!existsSync(reportFile)) {
     throw new UsageError(`No report at ${reportFile}.`);
   }
