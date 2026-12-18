@@ -9,7 +9,7 @@
  */
 export interface StateTable {
   /** Strongly consistent. */
-  get(key: Key): Promise<Item | null>;
+  get(key: Key, signal?: AbortSignal): Promise<Item | null>;
   /**
    * Strongly consistent, every match, ordered by `sk`; not one snapshot.
    * `skPrefix` is not empty. Optional `last` keeps the final N matches
@@ -27,7 +27,11 @@ export interface StateTable {
    * Meeting another write under way is not that: the table waits or retries.
    * Any other error leaves open whether the write happened.
    */
-  write(ops: WriteOp[]): Promise<void>;
+  write(
+    ops: WriteOp[],
+    signal?: AbortSignal,
+    checkLive?: () => void,
+  ): Promise<void>;
   /**
    * Counts up or down in one step. Returns the new value, or null without a
    * change when that would be above `max` or below 0. After an error it may or

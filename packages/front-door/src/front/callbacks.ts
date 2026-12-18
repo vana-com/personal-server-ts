@@ -67,6 +67,7 @@ export interface Callbacks {
 }
 
 interface Live {
+  end: AbortController;
   allowed: () => boolean;
   access: HostedReadAccess;
 }
@@ -138,10 +139,22 @@ export function createCallbacks(options: CallbacksOptions): Callbacks {
             body: await options.loadPosition(source),
             isLive: session.isLive,
           };
+        const closed = new AbortController();
+        request.stream.once("close", () => closed.abort());
+        const signal = AbortSignal.any([asked.end.signal, closed.signal]);
         await options.savePosition(save.position, {
           previousLogHash: save.previousLogHash,
+          signal,
+          checkLive() {
+            if (
+              !session.isLive() ||
+              request.stream.closed ||
+              request.stream.destroyed
+            )
+              throw new RequestEnded();
+          },
         });
-        return { status: 204 };
+        return { status: 204, isLive: session.isLive };
       }
       default:
         return { status: 404 };
@@ -150,10 +163,12 @@ export function createCallbacks(options: CallbacksOptions): Callbacks {
 
   return {
     begin(requestId, access, allowed = () => true) {
-      const entry: Live = { access, allowed };
+      live.get(requestId)?.end.abort();
+      const entry: Live = { access, allowed, end: new AbortController() };
       live.set(requestId, entry);
       return () => {
         if (live.get(requestId) === entry) live.delete(requestId);
+        entry.end.abort();
       };
     },
 
@@ -188,9 +203,11 @@ export function createCallbacks(options: CallbacksOptions): Callbacks {
 }
 
 class BadBody extends Error {}
+class RequestEnded extends Error {}
 
 function statusOf(error: unknown): number {
   if (
+    error instanceof RequestEnded ||
     error instanceof StorageReadRefused ||
     error instanceof CutoverReadRefused
   )

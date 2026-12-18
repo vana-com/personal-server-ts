@@ -64,8 +64,16 @@ export function createStoredPositions(
       const value = parsePosition(position);
       if (!value) throw new Error("Invalid source position");
       const key = keyOf(identity, value);
+      const checkLive = () => {
+        options?.checkLive?.();
+        options?.signal?.throwIfAborted();
+      };
+      const get = (row: typeof key) => {
+        checkLive();
+        return table.get(row, options?.signal);
+      };
       for (;;) {
-        const old = await table.get(key);
+        const old = await get(key);
         if (
           old &&
           !isFurther(value, codec.open(old) as HostedSourcePosition, options)
@@ -82,10 +90,10 @@ export function createStoredPositions(
           // A slot is consumed only if this transaction creates a source.
           // Updates never need another slot, even at the limit.
           const countKey = { pk: key.pk, sk: "position-count" };
-          const counter = await table.get(countKey);
+          const counter = await get(countKey);
           const count = counter ? (codec.open(counter) as number) : 0;
           if (count >= MAX_SOURCES) {
-            if (await table.get(key)) continue;
+            if (await get(key)) continue;
             throw new PositionLimit();
           }
           ops.push({
@@ -99,7 +107,8 @@ export function createStoredPositions(
           });
         }
         try {
-          await table.write(ops);
+          checkLive();
+          await table.write(ops, options?.signal, checkLive);
           return;
         } catch (error) {
           if (!(error instanceof ConditionFailed)) throw error;

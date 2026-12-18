@@ -6,6 +6,10 @@ import { recoverMessageAddress } from "viem";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { deriveEnclaveIdentity, userPsId } from "../keys/index.js";
 import { createFakeKeyDeriver, FAKE_CHAIN_ID } from "../testing/fake-keys.js";
+import { createMemoryStateTable } from "../state/memory-state-table.js";
+import { createStoredPositions } from "../state/positions.js";
+import { CODEC, KEYS } from "../state/sign-in.test-utils.js";
+import { deferred } from "./clock.test-utils.js";
 import { createCallbacks } from "./callbacks.js";
 
 const OWNER = `0x${"a1".repeat(20)}` as const;
@@ -38,6 +42,7 @@ const loadPosition = vi.fn(async () => position);
 const report = Object.assign(vi.fn(), { takeCounts: () => ({}) });
 let callbacks: ReturnType<typeof createCallbacks>;
 let client: http2.ClientHttp2Session;
+let server: http2.Http2Server;
 let close: () => void;
 
 beforeEach(async () => {
@@ -60,7 +65,7 @@ beforeEach(async () => {
     loadPosition,
     report,
   });
-  const server = http2.createServer(callbacks.handle);
+  server = http2.createServer(callbacks.handle);
   const tcp = createServer((socket) => server.emit("connection", socket));
   await new Promise<void>((resolve) => tcp.listen(0, "127.0.0.1", resolve));
   const { port } = tcp.address() as AddressInfo;
@@ -243,3 +248,49 @@ it("excludes reserved sources from wildcard position callbacks", async () => {
     (await call("PUT", "/v1/positions", { ...position, ...source })).status,
   ).toBe(403);
 });
+
+it.each(["request", "connection", "grant"])(
+  "does not write after the %s ends during a checkpoint lookup",
+  async (ending) => {
+    const table = createMemoryStateTable();
+    const writes = vi.spyOn(table, "write");
+    const reading = deferred<void>();
+    const release = deferred<void>();
+    const finished = deferred<void>();
+    vi.spyOn(table, "get").mockImplementationOnce(async () => {
+      reading.resolve();
+      await release.promise;
+      return null;
+    });
+    const positions = createStoredPositions(table, CODEC, KEYS.lookup);
+    savePosition.mockImplementationOnce(async (value, options) => {
+      try {
+        await positions.save("owner:3", value, options);
+      } finally {
+        finished.resolve();
+      }
+    });
+    let allowed = true;
+    const end = callbacks.begin(
+      REQUEST,
+      access("github.profile"),
+      () => allowed,
+    );
+    const closed = deferred<void>();
+    server.once("stream", (stream) =>
+      stream.once("close", () => closed.resolve()),
+    );
+    const result = call("PUT", "/v1/positions", position).catch(() => null);
+    await reading.promise;
+    if (ending === "request") end();
+    if (ending === "grant") allowed = false;
+    if (ending === "connection") {
+      client.destroy();
+      await closed.promise;
+    }
+    release.resolve();
+    await finished.promise;
+    await result;
+    expect(writes).not.toHaveBeenCalled();
+  },
+);

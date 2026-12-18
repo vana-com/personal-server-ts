@@ -173,17 +173,18 @@ function records(
   TableName: string,
 ): Pick<StateTable, "get" | "write"> {
   return {
-    async get(key) {
+    async get(key, signal) {
       const { Item } = await client.send(
         new GetItemCommand({
           TableName,
           Key: keyOf(key),
           ConsistentRead: true,
         }),
+        { abortSignal: signal },
       );
       return Item ? decode(Item) : null;
     },
-    async write(ops) {
+    async write(ops, signal, checkLive) {
       validateWrite(ops);
       const input = {
         ClientRequestToken: randomUUID(),
@@ -191,7 +192,11 @@ function records(
       };
       for (let attempt = 0; ; attempt++) {
         try {
-          await client.send(new TransactWriteItemsCommand(input));
+          checkLive?.();
+          signal?.throwIfAborted();
+          await client.send(new TransactWriteItemsCommand(input), {
+            abortSignal: signal,
+          });
           return;
         } catch (error) {
           if (!(error instanceof TransactionCanceledException)) throw error;
@@ -216,7 +221,11 @@ function records(
             !reasons.some((r) => r.Code === "TransactionConflict")
           )
             throw error;
-          await sleep(Math.random() * Math.min(200, 5 * 2 ** attempt));
+          await sleep(
+            Math.random() * Math.min(200, 5 * 2 ** attempt),
+            undefined,
+            { signal },
+          );
         }
       }
     },

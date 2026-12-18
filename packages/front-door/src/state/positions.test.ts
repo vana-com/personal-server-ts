@@ -1,4 +1,5 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import { ConditionFailed } from "./state-table.js";
 import { createMemoryStateTable } from "./memory-state-table.js";
 import { createStoredPositions, MAX_SOURCES } from "./positions.js";
 import { CODEC, KEYS } from "./sign-in.test-utils.js";
@@ -54,4 +55,25 @@ it("requires the checked ancestor when advancing a stored hash", async () => {
   expect(await positions.load("id:1", first)).toEqual(first);
   await positions.save("id:1", next, { previousLogHash: first.logHash });
   expect(await positions.load("id:1", first)).toEqual(next);
+});
+
+it("stops before reading again when a conditional write loses its request", async () => {
+  const table = createMemoryStateTable();
+  const ended = new AbortController();
+  const reads = vi.spyOn(table, "get");
+  vi.spyOn(table, "write").mockImplementationOnce(async () => {
+    ended.abort();
+    throw new ConditionFailed(0);
+  });
+  const positions = createStoredPositions(table, CODEC, KEYS.lookup);
+  const first = {
+    connector: "chat",
+    namespace: "",
+    controlVersion: 1,
+    logPosition: 1,
+  };
+  await expect(
+    positions.save("id:1", first, { signal: ended.signal }),
+  ).rejects.toMatchObject({ name: "AbortError" });
+  expect(reads).toHaveBeenCalledTimes(2);
 });

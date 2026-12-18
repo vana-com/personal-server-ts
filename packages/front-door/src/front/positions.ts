@@ -15,6 +15,8 @@ const MAX_SOURCES = 500;
 export interface PositionSave {
   /** Hash the reader checked in the new log, never persisted with the head. */
   previousLogHash?: string;
+  signal?: AbortSignal;
+  checkLive?(): void;
 }
 
 export class PositionConflict extends Error {
@@ -62,6 +64,8 @@ export function createPositions(): Positions {
     load: (key, { connector, namespace }) =>
       people.get(key)?.get(JSON.stringify([connector, namespace])) ?? null,
     save(key, position, options) {
+      options?.checkLive?.();
+      options?.signal?.throwIfAborted();
       const sources = people.get(key) ?? new Map();
       const source = JSON.stringify([position.connector, position.namespace]);
       const known = sources.get(source);
