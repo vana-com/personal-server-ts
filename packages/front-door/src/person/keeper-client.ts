@@ -121,6 +121,10 @@ export function createFrontKeeper(
     close,
     assign: (args) => call("assign", args) as Promise<Session>,
     release: async (sessionId) => void (await call("release", { sessionId })),
+    attestCsr: (reportData) =>
+      call("attestCsr", {
+        reportData: Buffer.from(reportData).toString("hex"),
+      }) as Promise<string>,
     info: (reportData) =>
       call("info", {
         reportData: Buffer.from(reportData).toString("hex"),

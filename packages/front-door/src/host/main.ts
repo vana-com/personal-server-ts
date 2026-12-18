@@ -1,5 +1,6 @@
 /** `node launcher.mjs /etc/front-door/launcher.json`, under systemd. */
 
+import { join } from "node:path";
 import { readConfig } from "./config.js";
 import { createControlServer } from "./control.js";
 import { createLauncher } from "./launcher.js";
@@ -13,7 +14,8 @@ const DRAIN_MS = 60_000;
 
 async function main(configPath: string | undefined) {
   if (!configPath) throw new Error("usage: launcher.mjs CONFIG");
-  const launcher = createLauncher(await readConfig(configPath), {
+  const config = await readConfig(configPath);
+  const launcher = createLauncher(config, {
     system: linux,
     log,
   });
@@ -32,7 +34,11 @@ async function main(configPath: string | undefined) {
 
   try {
     await launcher.open(async () => {
-      await control.listen(CONTROL_PORT, gatewayAddress(FRONT_PLACE));
+      await control.listen(
+        CONTROL_PORT,
+        gatewayAddress(FRONT_PLACE),
+        join(config.runDir, "csr.sock"),
+      );
     });
   } catch (error) {
     if (stopping) return;

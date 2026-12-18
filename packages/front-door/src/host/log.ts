@@ -1,5 +1,5 @@
 /**
- * The launcher's only way to write a log line. It takes fixed event names,
+ * The launcher's structured event log. It takes fixed event names,
  * numbers, and words from fixed lists, so no line can name a person: nothing
  * from a request, a path or an error text of another service goes in.
  */
