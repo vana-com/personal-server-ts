@@ -41,6 +41,12 @@
                 "number"
               ]
             }
+          },
+          "amount": {
+            "type": "number"
+          },
+          "unit": {
+            "type": "string"
           }
         },
         "required": [
@@ -88,6 +94,12 @@
                 "number"
               ]
             }
+          },
+          "amount": {
+            "type": "number"
+          },
+          "unit": {
+            "type": "string"
           }
         },
         "required": [

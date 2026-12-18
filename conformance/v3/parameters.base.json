@@ -219,11 +219,16 @@
       "as": "owner",
       "body": {
         "source_id": "{sourceAlias}",
-        "instance_id": "{instance}"
+        "instance_id": "{instance?}"
       },
       "returns": {
         "token": "$.access_token"
       }
+    },
+    "lookupTrace": {
+      "method": "GET",
+      "url": "{rs}/pdpp/operator/lookup-trace/{requestId}",
+      "as": "operator"
     }
   },
   "timings": {
