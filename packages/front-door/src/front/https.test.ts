@@ -1,17 +1,23 @@
-import { createHash } from "node:crypto";
-import { encodeParts } from "../testing/encoding.js";
 import { spawnSync } from "node:child_process";
-import { connect } from "node:net";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { createFakeClock, deferred } from "./clock.test-utils.js";
+import { mkdtemp, rm } from "node:fs/promises";
+import { get } from "node:https";
+import { connect, createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { Agent, buildConnector } from "undici";
 import { privateKeyToAccount } from "viem/accounts";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import { createFrontKeeper } from "../person/keeper-client.js";
+import { encodeParts } from "../testing/encoding.js";
 import { createFakeFrontKeeper, createFakeHost } from "../testing/fake-host.js";
 import { createFakeKeyDeriver } from "../testing/fake-keys.js";
 import { createTestAuthority } from "./certificates.test-utils.js";
+import { createFakeClock, deferred } from "./clock.test-utils.js";
 import { createFakeGateway } from "./gateway.test-utils.js";
 import { origin, settings, signIn } from "./oauth.test-utils.js";
 import { answerJson, personThat } from "./person.test-utils.js";
@@ -225,6 +231,95 @@ it("publishes a proof of the exact PEM before fetching a chain and refreshes it 
   await stopped;
   await clock.advance(300_000);
   expect(publications).toHaveLength(3);
+});
+
+it("keeps HTTPS and an assigned session alive when a CSR refresh stalls", async () => {
+  const root = await mkdtemp(join(tmpdir(), "keeper-"));
+  const path = join(root, "api");
+  const clock = createFakeClock();
+  const ca = createTestAuthority();
+  const host = createFakeHost();
+  const fake = createFakeFrontKeeper({ host });
+  const status = await fake.status();
+  let requests = 0;
+  let late: number;
+  const api = createServer((socket) => {
+    const send = (data: unknown) => socket.write(JSON.stringify(data) + "\n");
+    createInterface({ input: socket }).on("line", (line) => {
+      const { id, op } = JSON.parse(line);
+      if (op === "status") send({ id, ok: status });
+      if (op === "assign") send({ id, ok: { sessionId: "active" } });
+      if (op === "attestCsr") {
+        if (++requests === 2) {
+          late = id;
+          return;
+        }
+        if (requests === 3) send({ id: late, ok: "late" });
+        send({ id, ok: String(requests) });
+      }
+      if (op === "release") {
+        send({ id, ok: null });
+        send({ event: "session-end", sessionId: "active", reason: "released" });
+      }
+    });
+  });
+  api.listen(path);
+  await once(api, "listening");
+  const keeper = createFrontKeeper(path);
+  const published: string[] = [];
+  const events: string[] = [];
+  let chain = "";
+  host.publishCsr = async ({ csr, attestationDocument }) => {
+    published.push(attestationDocument);
+    chain ||= ca.issue(csr, [new URL(origin).hostname]) + ca.intermediate;
+  };
+  host.tlsChain = async () => chain;
+  let server: Awaited<ReturnType<typeof startFrontDoor>> | undefined;
+  try {
+    server = await startFrontDoor(
+      { ...settings, spare: 0 },
+      {
+        host,
+        clock,
+        keeper: { ...keeper, deriveKey: fake.deriveKey },
+        report: createReport((line) => events.push(JSON.parse(line).event)),
+      },
+      { bind: "127.0.0.1", port: 0, roots: [ca.root] },
+    );
+    await clock.advance(299_999);
+    const session = await keeper.assign(
+      {} as Parameters<typeof keeper.assign>[0],
+    );
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await clock.advance(1);
+    expect(requests).toBe(2);
+    await vi.advanceTimersByTimeAsync(5000);
+    vi.useRealTimers();
+    expect(events).toContain("csr-unavailable");
+    await clock.advance(30_000);
+    expect(events).not.toContain("fatal");
+    expect(published).toEqual(["1", "3"]);
+    const response = get({
+      host: "127.0.0.1",
+      port: server.port,
+      path: "/healthz",
+      servername: new URL(origin).hostname,
+      ca: ca.root,
+      agent: false,
+    });
+    const [res] = await once(response, "response");
+    res.resume();
+    expect(res.statusCode).toBe(200);
+    await keeper.release(session.sessionId);
+    expect(await session.closed).toEqual({ reason: "released" });
+  } finally {
+    vi.useRealTimers();
+    await server?.drain(0);
+    keeper.close();
+    api.close();
+    await rm(root, { recursive: true, force: true });
+    ca.close();
+  }
 });
 
 it("closes unfinished TLS handshakes at the drain deadline", async () => {

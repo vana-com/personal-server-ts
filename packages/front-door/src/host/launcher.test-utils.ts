@@ -14,7 +14,8 @@ import {
 import type { LogEvent } from "./log.js";
 import type { HostSystem } from "./system.js";
 
-export type FakeMode = "boot" | "exit" | "refuse" | "silent" | "console";
+export type FakeMode =
+  "boot" | "exit" | "refuse" | "silent" | "console" | "burst";
 
 export interface JournalEntry {
   tap: string;
