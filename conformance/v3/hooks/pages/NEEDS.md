@@ -28,5 +28,12 @@ cookie in the suite's browser only, and the token is one the page gets from a wa
 that needs it needs a second presentation for the owner (the contract has one per identity).
 
 Not covered by the part (stay with the kit or not run until the contract has a place): the end-access dialog's
-contents before confirm (affected set, keep/delete statements), the narrowing steps, pending and security-ending rows on
+contents before confirm (affected set, keep/delete statements), pending and security-ending rows on
 the grants screen, and the erasure stage lines. See pdpp `packages/conformance-suite/docs/flip-needs/pages.md`.
+
+Consent-page narrowing (task `narrow`): the suite plays the owner's choice from its own lists (`decision.dropStreams`,
+`decision.keepFields`, `decision.dropFields`, `decision.timeBounds`) with `check`, `uncheck` and `text` steps. Selectors were read
+at unity-surfaces eb388513d8b (apps/account/src/app/data-access-requests/[id]/pdpp-consent-review.tsx); the same test ids hold at
+859f3989. `approve` and `deny` fall back to Account's "Return to the app" control (`pdpp-consent-refusal-return`) when the
+page shows its refusal panel, which sends the owner's decline to the app. Not carried: instance picks, owner expiry and
+language (the page has none; `owner-review.set-language` is in `notOffered`).

@@ -41,7 +41,7 @@
         [
           "click",
           "css",
-          "[data-testid=\"pdpp-approve\"]"
+          "[data-testid=\"pdpp-approve\"], [data-testid=\"pdpp-consent-refusal-return\"]"
         ]
       ]
     },
@@ -52,7 +52,7 @@
         [
           "click",
           "css",
-          "[data-testid=\"pdpp-deny\"]"
+          "[data-testid=\"pdpp-deny\"], [data-testid=\"pdpp-consent-refusal-return\"]"
         ]
       ]
     },
@@ -63,12 +63,57 @@
         [
           "click",
           "css",
-          "[data-testid=\"pdpp-customize\"]"
+          "[data-testid=\"pdpp-customize\"] > summary"
         ],
         [
-          "click",
-          "css",
-          "[data-testid=\"pdpp-stream-keep-{decision.dropStream}\"]"
+          "each",
+          "decision.dropStreams",
+          "s",
+          [
+            [
+              "uncheck",
+              "css",
+              "[data-testid=\"pdpp-stream-keep-{s.stream}\"]"
+            ]
+          ]
+        ],
+        [
+          "each",
+          "decision.keepFields",
+          "k",
+          [
+            [
+              "check",
+              "css",
+              "[data-testid=\"pdpp-field-{k.stream}-{k.field}\"]"
+            ]
+          ]
+        ],
+        [
+          "each",
+          "decision.dropFields",
+          "d",
+          [
+            [
+              "uncheck",
+              "css",
+              "[data-testid=\"pdpp-field-{d.stream}-{d.field}\"]",
+              "if-offered"
+            ]
+          ]
+        ],
+        [
+          "each",
+          "decision.timeBounds",
+          "t",
+          [
+            [
+              "text",
+              "css",
+              "[data-testid=\"pdpp-time-{t.bound}-{t.stream}\"]",
+              "{t.value}"
+            ]
+          ]
         ],
         [
           "click",
