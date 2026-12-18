@@ -271,21 +271,29 @@
       "match": "{app}/apps*",
       "commands": [
         [
+          "ensure",
+          "css",
+          "[data-testid=\"pdpp-grants-source-{source}\"]",
+          "[data-testid=\"pdpp-grants-add-source\"]",
+          "{source}",
+          "[data-testid=\"pdpp-grants-add-source-submit\"]"
+        ],
+        [
           "wait",
           "css",
-          "[data-testid=\"pdpp-grants-list-{sourceAlias}\"], [data-testid=\"pdpp-grants-show-{sourceAlias}\"]",
+          "[data-testid=\"pdpp-grants-list-{source}\"], [data-testid=\"pdpp-grants-show-{source}\"]",
           60
         ],
         [
           "click",
           "css",
-          "[data-testid=\"pdpp-grants-show-{sourceAlias}\"]",
+          "[data-testid=\"pdpp-grants-show-{source}\"]",
           "if-offered"
         ],
         [
           "wait",
           "css",
-          "[data-testid=\"pdpp-grants-list-{sourceAlias}\"]",
+          "[data-testid=\"pdpp-grants-list-{source}\"]",
           60
         ],
         [
@@ -322,21 +330,29 @@
       "match": "{app}/apps*",
       "commands": [
         [
+          "ensure",
+          "css",
+          "[data-testid=\"pdpp-grants-source-{source}\"]",
+          "[data-testid=\"pdpp-grants-add-source\"]",
+          "{source}",
+          "[data-testid=\"pdpp-grants-add-source-submit\"]"
+        ],
+        [
           "wait",
           "css",
-          "[data-testid=\"pdpp-grants-list-{sourceAlias}\"], [data-testid=\"pdpp-grants-show-{sourceAlias}\"]",
+          "[data-testid=\"pdpp-grants-list-{source}\"], [data-testid=\"pdpp-grants-show-{source}\"]",
           60
         ],
         [
           "click",
           "css",
-          "[data-testid=\"pdpp-grants-show-{sourceAlias}\"]",
+          "[data-testid=\"pdpp-grants-show-{source}\"]",
           "if-offered"
         ],
         [
           "wait",
           "css",
-          "[data-testid=\"pdpp-grants-list-{sourceAlias}\"]",
+          "[data-testid=\"pdpp-grants-list-{source}\"]",
           60
         ],
         [
