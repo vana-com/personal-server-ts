@@ -177,6 +177,10 @@ fault)
   database-copy) node "$state_fault" db-copy "$PDPP_STATE_DIR/server" "${fault_arg:?database-copy needs --arg <id>}" >&2 ;;
   database-restore) node "$state_fault" db-restore "$PDPP_STATE_DIR/server" "${fault_arg:?database-restore needs --arg <id>}" >&2 ;;
   history-devices) node "$state_fault" history-devices "$PDPP_STATE_DIR/server" ;;
+  child-write-arm | child-write-observe | evidence-write-arm | evidence-write-release | serving-instance)
+    # Write faults made by the operating system from outside the running server (sudo -n strace / mount); exit 3 without sudo.
+    node "$HERE/hooks/life/write-fault.mjs" "$fault_name" "$PDPP_STATE_DIR" ${fault_arg:+"$fault_arg"} || fault_rc=$?
+    exit "${fault_rc:-0}" ;;
   *) not_offered "fault $fault_name" ;;
   esac
   ;;
