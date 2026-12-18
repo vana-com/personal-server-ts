@@ -61,6 +61,8 @@ export type IssuanceFailureCode =
 export interface IssuanceFailure {
   code: IssuanceFailureCode;
   message: string;
+  /** A well-formed request whose required minimum the final selection misses. */
+  terminalRefusal?: "required_minimum_unmet";
 }
 
 export type IssuanceResult =
@@ -192,6 +194,9 @@ export function issueGrant(input: IssueGrantInput): IssuanceResult {
       failure: {
         code: refused ? "access_denied" : "resolution_failed",
         message: resolution.failure.message,
+        ...(resolution.failure.code === "minimum_not_met" && {
+          terminalRefusal: "required_minimum_unmet" as const,
+        }),
       },
     };
   }

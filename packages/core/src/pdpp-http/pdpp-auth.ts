@@ -107,6 +107,7 @@ import {
   type SelectionRequest,
   type StoredGrant,
 } from "../pdpp/index.js";
+import { authorizationRefusalRedirect } from "../pdpp/redirect.js";
 import { canonicalSourceIdCandidate } from "../pdpp/source-id-compat.js";
 
 /** No-store on everything: tokens, codes, and review models are all sensitive. */
@@ -1515,6 +1516,35 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
     });
 
     if (!result.ok) {
+      if (session && result.failure.terminalRefusal === "required_minimum_unmet") {
+        // The current owner made a final decision that cannot satisfy the
+        // request. End it through the same authenticated transition as Deny.
+        const denied = denyAuthorization({
+          sessions: deps.sessions,
+          tokens: deps.tokens,
+          sessionId,
+          ownerToken: bearer(c),
+        });
+        if (!denied.ok) {
+          return errorResponse(
+            c,
+            approvalStatus(denied.failure.code),
+            approvalOAuthError(denied.failure.code),
+            denied.failure.message,
+          );
+        }
+        const redirect = authorizationRefusalRedirect(
+          session.redirect_uri,
+          session.state_param,
+        );
+        // The requester sees a generic refusal, never the rejected selection
+        // or its owner-dependent reason. Nothing has reached the issuance path.
+        return c.json(
+          { error: "access_denied", ...(redirect && { redirect_uri: redirect }) },
+          403,
+          NO_STORE,
+        );
+      }
       return errorResponse(
         c,
         approvalStatus(result.failure.code),

@@ -352,6 +352,26 @@ describe("§9 AS item 11 — resource key shape", () => {
     if (result.ok) return;
     expect(result.failure.code).toBe("invalid_resource_key");
   });
+
+  // AS-11c / Core §4: "The AS MUST reject a `resources[]` entry that is not in
+  // canonical form." Whether an entry is a compound key depends on the
+  // declaration, so this is judged here and deferred to owner review, not
+  // refused as public invalidity (Core 1222; public-validation.ts).
+  it.each([
+    ['[ "u1","t1"]'],
+    ['["u1", "t1"]'],
+    ['["u1",1]'],
+    ["[]"],
+    ['["u1"'],
+  ])("rejects the non-canonical compound key %s", (raw) => {
+    const result = validateSelectionRequest(
+      request({ streams: [{ name: "play_events", resources: [raw] }] }),
+      snapshot,
+    );
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.failure.code).toBe("invalid_resource_key");
+  });
 });
 
 describe("§6 — time_range bounds", () => {

@@ -128,6 +128,8 @@ export type ApprovalFailureCode =
 export interface ApprovalFailure {
   code: ApprovalFailureCode;
   message: string;
+  /** Only the final approval path may return this terminal refusal. */
+  terminalRefusal?: "required_minimum_unmet";
 }
 
 export type ApprovalResult =
@@ -177,7 +179,7 @@ export class AuthorizationSessionStore {
       snapshot: input.snapshot,
       requester: input.requester,
       redirect_uri: input.redirectUri,
-      ...(input.stateParam && { state_param: input.stateParam }),
+      ...(typeof input.stateParam === "string" && { state_param: input.stateParam }),
       ...(input.codeChallenge && { code_challenge: input.codeChallenge }),
       ...(input.codeChallengeMethod && {
         code_challenge_method: input.codeChallengeMethod,
@@ -792,7 +794,16 @@ export function approveAuthorization(input: {
             : issuance.failure.code === "recipient_terms_unsupported"
               ? "recipient_terms_unsupported"
               : "invalid_request";
-    return { ok: false, failure: { code, message: issuance.failure.message } };
+    return {
+      ok: false,
+      failure: {
+        code,
+        message: issuance.failure.message,
+        ...(issuance.failure.terminalRefusal && {
+          terminalRefusal: issuance.failure.terminalRefusal,
+        }),
+      },
+    };
   }
 
   return {

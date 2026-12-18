@@ -211,35 +211,25 @@ function checkWindow(
 }
 
 /**
- * spec-core L1189: "Values are canonical key strings, as Compound key encoding
- * in Section 4 defines: the RFC 8785 serialization of the component array for
- * compound keys, the plain string for simple keys, never percent-encoded."
+ * spec-core L1190: `resources` is `string[]`. "Values are canonical key
+ * strings, as Compound key encoding in Section 4 defines: the RFC 8785
+ * serialization of the component array for compound keys, the plain string for
+ * simple keys, never percent-encoded. The AS validates arity and type against
+ * the retained declaration's `primary_key` at grant issuance. A failure of this
+ * check that depends on a declaration accepted only for the owner follows
+ * [Authorization privacy boundary]."
  *
- * A value that opens with `[` is read as a compound key and must be the RFC
- * 8785 form of an array of non-empty strings. For an array of strings RFC 8785
- * serialization is exactly ECMAScript `JSON.stringify`, so canonical means
- * "re-serializes to itself". The value is never percent-decoded (AS item 11):
- * `%2F` stays three characters. Arity against `primary_key` needs the
- * declaration and is checked later.
+ * Only the value grammar is public: a non-empty string, never percent-decoded
+ * (AS item 11). Whether a string is a compound key at all depends on the
+ * stream's `primary_key`, which is the owner's declaration here: `["a","b"]`
+ * is one plain key on a simple-key stream and a malformed key on a compound one.
+ * So its canonical form, arity and part types are checked in
+ * `validateSelectionRequest` (selection.ts), whose failures the route defers to
+ * authenticated review (AS-11a, AS-11c).
  */
 function checkResource(raw: unknown): string | null {
   if (typeof raw !== "string" || raw.length === 0)
     return "resources entries must be non-empty strings";
-  if (!raw.startsWith("[")) return null;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return `resource '${raw}' is not a canonical compound key`;
-  }
-  if (
-    !Array.isArray(parsed) ||
-    parsed.length === 0 ||
-    !parsed.every((part) => typeof part === "string" && part.length > 0)
-  )
-    return `resource '${raw}' must be an array of non-empty key strings`;
-  if (JSON.stringify(parsed) !== raw)
-    return `resource '${raw}' is not in RFC 8785 canonical form`;
   return null;
 }
 
@@ -280,6 +270,10 @@ function checkStream(stream: unknown, locked: boolean): PublicDetailValidation {
       return invalid(
         `stream '${name}' fields must be a non-empty list of unique names; '*' must appear alone`,
       );
+    // A dotted selector is not a top-level name under locked Core. That is
+    // a public shape error, independent of the owner's retained declaration.
+    if (locked && fields.some((field) => field.includes(".")))
+      return invalid(`stream '${name}' fields must use top-level names`);
   }
   if (locked && stream.fields === undefined && stream.view === undefined)
     // L1205: "MUST carry either `fields` or `view`".

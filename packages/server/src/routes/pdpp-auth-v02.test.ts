@@ -18,7 +18,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono, type Context } from "hono";
 import pino from "pino";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   AuthorizationSessionStore,
   computeS256Challenge,
@@ -37,6 +37,7 @@ import { pdppAuthRoutes } from "./pdpp-auth.js";
 const logger = pino({ level: "silent" });
 const OWNER = "user_abc123";
 const REDIRECT = "https://app.example.com/callback";
+const MINIMUM_REFUSAL_REDIRECT = `${REDIRECT}?keep=fixture`;
 const VERIFIER = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 const CHALLENGE = computeS256Challenge(VERIFIER);
 const INSTANCE = "account_example";
@@ -195,7 +196,7 @@ beforeEach(() => {
       currentSubjectId: (_c: Context) => OWNER,
       registeredClient: (clientId) =>
         clientId === "budget_example"
-          ? { client_id: clientId, redirect_uris: [REDIRECT] }
+          ? { client_id: clientId, redirect_uris: [REDIRECT, MINIMUM_REFUSAL_REDIRECT] }
           : null,
       standingTermsFor: () => standingTerms,
     }),
@@ -244,6 +245,8 @@ describe("v0.2 authorize → review", () => {
     expect(created.status).toBe(400);
     const body = (await created.json()) as { error: string };
     expect(body.error).toBe("invalid_authorization_details");
+    expect(body).not.toHaveProperty("redirect_uri");
+    expect(store.listGrantsForSubject(OWNER)).toEqual([]);
   });
 
   // The wire half of the independent review's finding 4. Core's own table
@@ -378,6 +381,64 @@ describe("the owner's narrowing survives the wire", () => {
       };
     };
     expect(body.review.data.streams[0].time_constraint?.since).toBe(YEAR.since);
+  });
+});
+
+describe("a final approval below a required minimum", () => {
+  it.each([
+    ["fields", { fields: { transactions: ["date"] } }],
+    ["window", {
+      time_ranges: {
+        transactions: { since: "2025-12-01T00:00:00Z", until: Q4.until },
+      },
+    }],
+  ] as const)("returns a terminal OAuth refusal for narrower %s", async (_kind, ownerChoices) => {
+    const state = "original state + preserved";
+    const { sessionId, ownerToken, response } = await review("", {
+      ...v02Body(),
+      redirect_uri: MINIMUM_REFUSAL_REDIRECT,
+      state,
+    });
+    expect(response.status).toBe(200);
+    const { review: reviewBody } = (await response.json()) as {
+      review: { review_digest: string };
+    };
+    const saveGrantAndCode = vi.spyOn(store, "insertGrantWithAuthCode");
+    const approvalPath = `/pdpp/v1/authorize/${sessionId}/approve`;
+
+    const denied = await post(
+      approvalPath,
+      { review_digest: reviewBody.review_digest, owner_choices: ownerChoices },
+      ownerAuth(ownerToken),
+    );
+    expect(denied.status).toBe(403);
+    expect(denied.headers.get("location")).toBeNull();
+    expect(denied.headers.get("cache-control")).toBe("no-store");
+    const failure = (await denied.json()) as { error: string; redirect_uri: string };
+    expect(failure).toEqual({ error: "access_denied", redirect_uri: expect.any(String) });
+    const callback = new URL(failure.redirect_uri);
+    expect(`${callback.origin}${callback.pathname}`).toBe(REDIRECT);
+    expect([...callback.searchParams]).toEqual([
+      ["keep", "fixture"],
+      ["error", "access_denied"],
+      ["state", state],
+    ]);
+    expect(sessions.get(sessionId)?.status).toBe("denied");
+    expect(sessions.get(sessionId)?.denial_reason).toBeUndefined();
+
+    // The original review would have met the minimum. Even that decision
+    // can no longer approve this terminally denied session.
+    const retry = await post(
+      approvalPath,
+      { review_digest: reviewBody.review_digest },
+      ownerAuth(ownerToken),
+    );
+    expect(retry.status).toBe(400);
+    const retryBody = await retry.json();
+    expect(retryBody).toMatchObject({ error: "access_denied" });
+    expect(retryBody).not.toHaveProperty("redirect_uri");
+    expect(saveGrantAndCode).not.toHaveBeenCalled();
+    expect(store.listGrantsForSubject(OWNER)).toEqual([]);
   });
 });
 

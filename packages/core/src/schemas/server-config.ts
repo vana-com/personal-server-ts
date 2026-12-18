@@ -195,6 +195,7 @@ export const ServerConfigSchema = z.object({
     .object({
       port: z.number().int().min(1).max(65535).default(DEFAULTS.server.port),
       origin: z.url().default(DEFAULTS.server.origin),
+      resourceName: z.string().trim().min(1).max(128).optional(),
     })
     .default(DEFAULTS.server),
   logging: z
