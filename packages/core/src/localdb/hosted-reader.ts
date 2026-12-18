@@ -975,7 +975,9 @@ export async function createHostedStreamReader(
     if (state.state !== "ready" && state.state !== "deleted") return true;
     const { controlVersion, logPosition, logHash } = state.position;
     if (controlVersion < (known.control?.version ?? 0)) return false;
-    if (state.state === "deleted") return true;
+    // A reload can raise the floor beneath an already cached tombstone.
+    if (state.state === "deleted")
+      return logPosition >= (known.saved?.position ?? 0);
     const { head } = known;
     return (
       logPosition >= known.log &&

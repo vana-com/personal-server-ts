@@ -1663,26 +1663,40 @@ describe("hosted reader: a gateway that went back", () => {
     }
   });
 
-  it("refuses a tombstone below a saved log in the same control lifetime", async () => {
-    const { w, a } = await published(["one", "two"]);
-    const saved = {
-      connector: CONNECTOR,
-      namespace: "",
-      controlVersion: 1,
-      logPosition: 2,
-      logHash: w.gateway.versions.get(LOG)![1]!.dataHash,
-    };
-    await deleteSource(a);
-    const controls = w.gateway.versions.get(CONNECTION_ID)!;
-    const active = controls.shift()!;
-    const { reader } = await hosted(w, { loadPosition: async () => saved });
-    expect(await refused(stateOf(reader))).toMatchObject(rolledBack);
-    controls.unshift(active);
-    expect(await stateOf(reader)).toMatchObject({
-      state: "deleted",
-      position: { controlVersion: 2, logPosition: 0 },
-    });
-  });
+  it.each([false, true])(
+    "refuses a tombstone below a saved log in the same control lifetime (cached=%s)",
+    async (cached) => {
+      const { w, a } = await published(["one", "two"]);
+      const saved = {
+        connector: CONNECTOR,
+        namespace: "",
+        controlVersion: 1,
+        logPosition: 2,
+        logHash: w.gateway.versions.get(LOG)![1]!.dataHash,
+      };
+      await deleteSource(a);
+      const controls = w.gateway.versions.get(CONNECTION_ID)!;
+      const active = controls.shift()!;
+      let checkpoint = cached ? null : saved;
+      const { reader } = await hosted(w, {
+        loadPosition: async () => checkpoint,
+      });
+      if (cached) {
+        expect(await stateOf(reader)).toMatchObject({
+          state: "deleted",
+          position: { controlVersion: 1, logPosition: 0 },
+        });
+        checkpoint = saved;
+        reader.invalidatePosition(saved, "behind");
+      }
+      expect(await refused(stateOf(reader))).toMatchObject(rolledBack);
+      controls.unshift(active);
+      expect(await stateOf(reader)).toMatchObject({
+        state: "deleted",
+        position: { controlVersion: 2, logPosition: 0 },
+      });
+    },
+  );
 
   it("does not bring back a deleted source", async () => {
     const { w, a } = await published(["x"]);
