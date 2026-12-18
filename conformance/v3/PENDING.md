@@ -10,10 +10,10 @@ The items below are written as the contract says but do not work yet. Each names
 1. **Crash.** The suite crashes an instance by killing the launcher's process group. `vana-target.sh` starts the
    server in its own session (`spawn_detached`), so the server outlives that kill. Closes when the server is started
    in `up`'s process group (plan row 44).
-2. **Lifetimes.** `launch up` exits 3 for `lifetimes`: the boot applies token and grant lifetimes only on its
-   clock-process path. `configurations.builds` does not declare `lifetimes` for that reason. Closes when the main boot
-   reads them (plan row 42); then declare it again. Until then the expiry cases are `not-run`. `clock` is not bound for
-   the same reason.
+2. **Lifetimes.** Declared for `accessToken` only (the main boot reads `pdpp.accessTokenTtlSeconds`, vana-target.sh). Refresh
+   token, authorization code, pending request and grant lifetimes have no setting on the main boot, so `launch up` exits 3 for
+   them. A grant that ends soon comes from the registered client `lifecycle_expiry` (parameters `clients[expiry]`). `clock` is
+   not bound.
 3. **Owner credential on owner routes.** `identities.owner` is the boot's owner credential. The server issues
    record-write tokens per source (`POST /pdpp/v1/owner/token`), so `ingest`, `ingestDelete` and `ownerGrants` may be
    refused with it. Closes with the trunk's source-scoped owner token; `ownerTokenMint` is already bound for it.

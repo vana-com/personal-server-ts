@@ -44,3 +44,12 @@ test("Account's stop keeps the seed and the second owner's key in a run's own st
   assert.match(text, /\[ -n "\$\{PDPP_VANA_ACCOUNT_STATE_DIR:-\}" \] \|\| rm -f "\$STATE_DIR\/session-seed" "\$STATE_DIR\/owner2-key"/u);
   assert.doesNotMatch(text, /openssl rand 32/u, "no start mints a random session token");
 });
+
+test("writing a session's digest again, when Account's database kept the row, is not an error", () => {
+  const text = readFileSync(script, "utf8");
+  const inserts = text.match(/INSERT INTO vana_account_sessions[\s\S]*?>\/dev\/null/gu) ?? [];
+  assert.equal(inserts.length, 2, "one insert for each owner's session");
+  for (const insert of inserts) {
+    assert.match(insert, /ON CONFLICT DO NOTHING/u);
+  }
+});
