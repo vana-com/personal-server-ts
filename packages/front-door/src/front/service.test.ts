@@ -1917,6 +1917,40 @@ it("bounds owner connection reads and signals a truncated list", async () => {
   expect(response.headers.get("x-vana-connections-truncated")).toBe("true");
 });
 
+it("stops reading owner links after 1,024 and signals a truncated list", async () => {
+  const { table } = await meteredClient();
+  const other = openFrontDoor(table);
+  const ids: string[] = [];
+  for (let i = 0; i < 32; i++) {
+    const { authorizationId, connectionId } = await startSignIn(other);
+    await other.approve(approval(authorizationId, owner.address));
+    ids.push(connectionId);
+  }
+  for (const id of ids) await other.revoke(id);
+  // The client's own connection stays active; the rest repeat without end.
+  const query = table.query.bind(table);
+  const [pk, page] = await (async () => {
+    let seen: [string, Awaited<ReturnType<typeof table.query>>] | undefined;
+    const spy = vi.spyOn(table, "query").mockImplementation(async (...args) => {
+      const rows = await query(...args);
+      if (args[1] === "C#") seen ??= [args[0], rows];
+      return rows;
+    });
+    await ownerConnections();
+    spy.mockRestore();
+    return seen!;
+  })();
+  let pages = 0;
+  vi.spyOn(table, "query").mockImplementation(async (...args) => {
+    if (args[0] !== pk || args[1] !== "C#") return query(...args);
+    pages++;
+    return page;
+  });
+  const response = await ownerConnections();
+  expect(pages).toBe(32);
+  expect(response.headers.get("x-vana-connections-truncated")).toBe("true");
+});
+
 it("waits for activity capacity before dispatch and drops expired waiters", async () => {
   const { client, table, counter } = await meteredClient();
   counter.mockResolvedValue(1); // Isolate host capacity from the daily owner limit.

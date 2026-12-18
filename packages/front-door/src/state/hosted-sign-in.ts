@@ -49,6 +49,8 @@ const MAX_REFRESH_GRACE_SECONDS = 60;
 const MAX_ATTEMPTS = 25;
 const MAX_OWNER_CONNECTIONS = 100;
 const LINKS_PER_PAGE = 32;
+// At most this many links are read per listing, whatever their status.
+const MAX_SCANNED_LINKS = 1_024;
 const CONNECTION_LOOKUPS = 8;
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const CLIENT_ID = /^mcp-client-[0-9a-f-]{36}$/;
@@ -568,11 +570,17 @@ export function createHostedSignIn(options: HostedSignInOptions): HostedSignIn {
       const revoked: McpConnectionRecord[] = [];
       let before: string | undefined;
       let truncated = false;
+      let scanned = 0;
       // Revoked links can precede every active one in ID order.
       pages: for (;;) {
+        if (scanned >= MAX_SCANNED_LINKS) {
+          truncated = true;
+          break;
+        }
         const links = (
           await table.query(pk, "C#", LINKS_PER_PAGE, before)
         ).reverse();
+        scanned += links.length;
         for (const link of links) codec.open(link);
         for (let i = 0; i < links.length;) {
           const room = MAX_OWNER_CONNECTIONS - active.length;

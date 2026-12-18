@@ -106,8 +106,10 @@ when fully refilled, independently of eventual TTL cleanup.
 Owner-signed `GET /v1/mcp/connections` returns up to 100 connections.
 Approved connections come first. Revoked connections fill any remaining
 space. Within each group, the highest connection IDs are selected and
-returned in creation order. Finding active connections may require reading
-every link, in pages of 32 with up to eight concurrent connection lookups.
+returned in creation order. Links are read in pages of 32, with up to eight
+concurrent connection lookups, and at most 1,024 links per listing. If those
+1,024 links (highest IDs first) hold fewer than 100 connections in total, an
+older active connection beyond them is left out and the list is truncated.
 
 Clients should treat `X-Vana-Connections-Truncated: true` as “list incomplete”.
 Owners with more than 100 active connections cannot see all of them yet.
