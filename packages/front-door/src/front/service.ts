@@ -239,11 +239,14 @@ export async function createFrontDoor(
       if (!daily) return;
       const read = reads.current()!;
       const refund = await daily(binding.owner);
-      if (!refund)
+      if (!refund) {
+        // Ingress rejects the entire batch after metering, even at quota.
+        if (Array.isArray(message)) return;
         return failure(
           message,
           "Daily limit reached. Try again tomorrow (UTC).",
         );
+      }
       read.refund = async () => {
         read.refund = undefined;
         if (read.cancelledByCaller) return;
