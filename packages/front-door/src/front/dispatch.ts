@@ -8,7 +8,7 @@ import type { Envelopes } from "./envelope.js";
 import type { Clock } from "./clock.js";
 import type { CheckedGrants } from "./grants.js";
 import type { Identity } from "./identity.js";
-import { failure, revokedScopes, revokedScopesAnswer } from "./mcp-answers.js";
+import { failure } from "./mcp-answers.js";
 import {
   connectPerson,
   PersonRequestTooLarge,
@@ -98,10 +98,8 @@ export async function dispatch(options: {
   const { signal, deadline } = read;
   const {
     person,
-    grants: { live, dead },
+    grants: { live },
   } = read.checked!;
-  const revoked = revokedScopes(message, live, dead);
-  if (revoked.length) return revokedScopesAnswer(message, revoked);
   const access = createHostedReadAccess({ ...person, grants: live });
   const { id, granteeAddress, granteePublicKey } = connection;
   const requestId = randomUUID();

@@ -1469,7 +1469,7 @@ it("pins a proposed grant through a pending lookup and sweeps it after refusal",
   expect((await propose(scopes)).status).toBe(200);
 });
 
-async function meteredClient() {
+async function meteredClient(scopes?: string[]) {
   const table = createMemoryStateTable();
   const counter = vi.spyOn(table, "add");
   await setEra(table, 1);
@@ -1487,7 +1487,7 @@ async function meteredClient() {
   );
   const history = createActivity(table, CODEC, KEYS.lookup);
   return {
-    client: await signIn(local, gateway, owner),
+    client: await signIn(local, gateway, owner, scopes),
     counter,
     charges: () => counter.mock.calls.map(([, by]) => by),
     activity: () => history.list(owner.address),
@@ -1664,4 +1664,73 @@ it("keeps the charge when the client cancels before the first byte", async () =>
   });
   expect(caller.signal.aborted).toBe(true);
   expect(charges()).toEqual([1]);
+});
+
+it.each(["ungranted", "revoked"])(
+  "refuses %s scopes before quota and placement",
+  async (mode) => {
+    const revoked = mode === "revoked";
+    const { client, charges, counter } = await meteredClient(
+      revoked ? ["github.profile", "spotify.profile"] : undefined,
+    );
+    if (revoked) {
+      await gateway.revoke(client.grants[1]!.grantId, owner);
+      counter.mockResolvedValue(null);
+    }
+    const response = await client.call("spotify.profile");
+    const { result } = await response.json();
+    expect.soft(charges()).toEqual([]);
+    expect.soft(calls).toHaveLength(0);
+    expect(result.isError).toBe(true);
+    expect(JSON.parse(result.content[0].text)).toMatchObject(
+      revoked
+        ? {
+            error: "scope_revoked",
+            scopes: ["spotify.profile"],
+          }
+        : {
+            error: "scope_not_granted",
+            message:
+              "Scope 'spotify.profile' is not covered by any grant on this MCP connection.",
+            grantedScopes: ["github.profile"],
+          },
+    );
+  },
+);
+
+it("records scope denials without charging an empty search", async () => {
+  const { client, activity, charges } = await meteredClient();
+  await (await client.call("spotify.profile")).text();
+  const response = await request("/mcp", {
+    method: "POST",
+    headers: {
+      authorization: "Bearer " + client.token,
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: {
+        name: "search_personal_context",
+        arguments: { query: "music", scopes: ["spotify.profile"] },
+      },
+    }),
+  });
+  const { result } = await response.json();
+  expect(JSON.parse(result.content[0].text)).toMatchObject({
+    errors: [{ scope: "spotify.profile", error: "scope_not_granted" }],
+  });
+  expect(charges()).toEqual([]);
+  expect(calls).toHaveLength(0);
+  expect(await activity()).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        tool: "read_scope",
+        outcome: "refused",
+        sources: [],
+      }),
+    ]),
+  );
 });

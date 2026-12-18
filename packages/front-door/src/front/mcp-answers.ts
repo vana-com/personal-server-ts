@@ -5,7 +5,17 @@
  * that says why, with HTTP 200.
  */
 
-import type { McpConnectionGrant } from "@opendatalabs/personal-server-ts-core/mcp";
+import { activityOf } from "../person/activity.js";
+import type { ActivityResult } from "../contracts/index.js";
+import type { CheckedGrants } from "./grants.js";
+import { z } from "zod";
+import {
+  READ_ONLY_MCP_PROFILE,
+  requestedDataScopes,
+  withScopeLoads,
+  type McpConnectionRecord,
+  type McpConnectionGrant,
+} from "@opendatalabs/personal-server-ts-core/mcp";
 
 interface Call {
   id: string | number;
@@ -107,4 +117,64 @@ export function revokedScopesAnswer(
     message,
     JSON.stringify({ error: "scope_revoked", scopes, message: text }),
   );
+}
+
+// Use the sandbox's own handlers for denials, including the per-scope
+// errors in an empty search. No storage or signing client exists here.
+function noRead(): never {
+  throw new Error("Cannot read data during admission");
+}
+const noData = withScopeLoads(
+  {
+    listScopes: noRead,
+    getScopeMetadata: noRead,
+    readScopeBlocks: noRead,
+    readRawScopeFile: noRead,
+  },
+  [],
+);
+
+export async function scopeRefusal(
+  message: unknown,
+  connection: McpConnectionRecord,
+  { live, dead }: CheckedGrants,
+  record: (activity: ActivityResult) => Promise<void>,
+): Promise<Response | undefined> {
+  const revoked = revokedScopes(message, live, dead);
+  if (revoked.length) return revokedScopesAnswer(message, revoked);
+  const [call] = callsIn(message);
+  if (call?.method !== "tools/call") return;
+  const params = call.params as
+    { name?: unknown; arguments?: unknown } | undefined;
+  const tool = READ_ONLY_MCP_PROFILE.tools.find((t) => t.name === params?.name);
+  if (
+    !tool ||
+    tool.name === "request_scope_access" ||
+    !("scope" in tool.inputSchema || "scopes" in tool.inputSchema)
+  )
+    return;
+  const granted = { ...connection, grants: live };
+  // A mixed search still needs the sandbox for the scopes it may read.
+  if (requestedDataScopes(granted, message).length) return;
+  const args = z.object(tool.inputSchema).safeParse(params?.arguments);
+  if (
+    !args.success ||
+    (Array.isArray(args.data.scopes) && !args.data.scopes.length)
+  )
+    return;
+  const result = await tool.handler(args.data, {
+    connection: granted,
+    readClient: noData,
+  });
+  const answer = { jsonrpc: "2.0", id: call.id, result };
+  await record(
+    activityOf({
+      message,
+      answer,
+      granted: [],
+      loads: new Map(),
+      read: new Set(),
+    }),
+  );
+  return Response.json(answer, { headers: { "cache-control": "no-store" } });
 }

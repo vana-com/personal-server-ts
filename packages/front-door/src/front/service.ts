@@ -5,6 +5,7 @@ import { personPool, dispatch, placementFailure } from "./dispatch.js";
 
 import type { DataPortabilityGatewayConfig } from "@opendatalabs/vana-sdk/node";
 import {
+  type McpConnectionRecord,
   answerScopeAccess,
   appUrlFromOAuthRedirectUri,
   ensureMcpGranteeRegistered,
@@ -20,7 +21,7 @@ import type { KeyDeriver } from "../keys/index.js";
 import { openDynamo } from "../state/dynamo.js";
 import { createDailyLimit } from "../state/limits.js";
 import { createActivity } from "../state/activity.js";
-import { failure, parseError } from "./mcp-answers.js";
+import { failure, parseError, scopeRefusal } from "./mcp-answers.js";
 import { PersonRequestTooLarge } from "./person-link.js";
 import { createSharedLimiter } from "./shared-limits.js";
 import {
@@ -222,6 +223,13 @@ export async function createFrontDoor(
     identities,
     clock,
   });
+  const recorder =
+    (owner: string, connection: McpConnectionRecord) =>
+    async (result: ActivityResult) => {
+      await activity
+        ?.record(owner, connection, result)
+        .catch(() => report("activity-failed"));
+    };
   const ingress = createTeeMcpIngress({
     origin,
     approvalUrl,
@@ -229,19 +237,26 @@ export async function createFrontDoor(
     profile: READ_ONLY_MCP_PROFILE,
     ownerActivity: activity?.list,
     async admitCall(binding, message, connection) {
-      if (!daily) return;
       if (Array.isArray(message)) {
-        await activity
-          ?.record(binding.owner, connection, {
-            tool: null,
-            sources: [],
-            outcome: "failed",
-            count: null,
-          })
-          .catch(() => report("activity-failed"));
+        await recorder(
+          binding.owner,
+          connection,
+        )({
+          tool: null,
+          sources: [],
+          outcome: "failed",
+          count: null,
+        });
         return;
       }
       const read = reads.current()!;
+      const refusal = await scopeRefusal(
+        message,
+        connection,
+        read.checked!.grants,
+        recorder(binding.owner, connection),
+      );
+      if (refusal || !daily) return refusal;
       const refund = await daily(binding.owner);
       if (!refund) {
         return failure(
@@ -310,11 +325,7 @@ export async function createFrontDoor(
       } catch {
         return parseError();
       }
-      const record = async (result: ActivityResult) => {
-        await activity
-          ?.record(binding.owner, connection, result)
-          .catch(() => report("activity-failed"));
-      };
+      const record = recorder(binding.owner, connection);
       const outcome = read.scopeAccess;
       if (outcome) {
         const result = await answerScopeAccess(message.params.arguments, {
@@ -331,7 +342,19 @@ export async function createFrontDoor(
       }
       for (let attempt = 0; ; attempt++) {
         try {
-          if (attempt) await reads.verify(read, connection, binding);
+          if (attempt) {
+            await reads.verify(read, connection, binding);
+            const refusal = await scopeRefusal(
+              message,
+              connection,
+              read.checked!.grants,
+              record,
+            );
+            if (refusal) {
+              await read.refund?.();
+              return refusal;
+            }
+          }
           // Identity verification may have finished before a slow grant lookup.
           if (!identities.isCurrent(read.checked!.person)) return unavailable();
           return await dispatch({

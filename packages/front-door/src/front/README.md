@@ -84,7 +84,11 @@ Durable positions are deferred to a follow-up. Until then, a Gateway rollback
 across a sandbox restart goes undetected, even with DynamoDB enabled. This is
 the same kind of gap PLAN §6.4 accepts when two hosts serve the same person.
 
-In shared mode the first verified call records trial start. Each owner has
+Calls that name only ungranted scopes and calls refused for revoked scopes
+return before quota or sandbox placement. A search with granted and ungranted
+scopes can still read the granted ones. Asking for access counts as a call.
+
+In shared mode the first charged call records trial start. Each owner has
 200 calls per UTC day. A retry uses the same charge. Refunds after a server
 failure are best effort. A timed-out counter update may have committed, and
 a front-door crash before a refund can cost the owner one daily call.
