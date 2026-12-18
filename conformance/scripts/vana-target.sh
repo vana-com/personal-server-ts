@@ -1718,7 +1718,7 @@ try:
         sys.exit(1)
     poller = select.poll()
     poller.register(fd, select.POLLIN)
-    for signo, wait_ms in ((signal.SIGTERM, 10000), (signal.SIGKILL, 1000)):
+    for signo, wait_ms in ((signal.SIGTERM, int(os.environ.get("VANA_STOP_TERM_MS", "10000"))), (signal.SIGKILL, 1000)):
         try:
             signal.pidfd_send_signal(fd, signo)
         except ProcessLookupError:
@@ -1746,6 +1746,8 @@ cmd_stop() {
   if [ -f "$PID_FILE" ]; then
     local pid
     pid="$(cat -- "$PID_FILE")"
+    # A park answers the suite's SIGTERM, which gives the launcher five seconds: the server gets three to end on SIGTERM, then SIGKILL.
+    if [ "$keep_state" = keep-state ]; then export VANA_STOP_TERM_MS=3000; fi
     if ! [[ "$pid" =~ ^[0-9]+$ ]] ||
        [ ! -f "$PID_IDENTITY" ] || [ -L "$PID_IDENTITY" ] ||
        ! stop_owned_process "$pid" "$(cat -- "$PID_IDENTITY")"; then
