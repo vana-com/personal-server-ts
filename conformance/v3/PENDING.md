@@ -48,3 +48,11 @@ The items below are written as the contract says but do not work yet. Each names
     and the `content` capture mode from branch `conf/r1-evidence-1218` (commits 7a2f98d57e and 640be80ed2) or later; the
     suite pin (`parameters.base.json`, `suite.env`) must move to a commit that holds them, or intake refuses the kit. Closes
     when the pin moves.
+
+12. **Introspection route (`introspect`, `parts/auth.json`).** The token and grant-observation cases ask the server through
+    `POST {as}/introspect` (form body `token=`, an owner token minted for the source as bearer). The suite reads the route name
+    from branch `conf/r3-introsp-1218` (commit 42f090d08e) or later; the suite pin must move to a commit that holds it, or
+    intake refuses the kit. Not closed by this: the RS-to-AS capture cases (8.3-12 to 8.3-15, 8.3-19, 8.L1959a, 8.L1961a,
+    8.L2014b/c, 8.L2016e, 8.L2426a, RS-3c, RS-30a/b, 4.7-14b, the 60-second cache cases) need a cooperating authorization
+    server or a product control that edits the stored grant context; Core 2008 binds a co-located RS too, so they are not
+    not-applicable.
