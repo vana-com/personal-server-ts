@@ -357,7 +357,8 @@ cmd_up() {
         VALUES ('vana_wallet_conformance', '$OWNER_ID', 'privy', 'evm', '$OWNER_ADDRESS', true, now())
         ON CONFLICT DO NOTHING" \
     -c "INSERT INTO vana_account_sessions (vana_user_id, expires_at, family_id, revocation_epoch, token_hash)
-        VALUES ('$OWNER_ID', now() + interval '1 day', gen_random_uuid(), 0, '$digest')" >/dev/null ||
+        VALUES ('$OWNER_ID', now() + interval '1 day', gen_random_uuid(), 0, '$digest')
+        ON CONFLICT DO NOTHING" >/dev/null ||
     die "the owner, wallet and session rows were not written."
   printf '%s' "$token" >"$STATE_DIR/session-token"
 
@@ -378,7 +379,8 @@ cmd_up() {
         VALUES ('vana_wallet_conformance_2', '${OWNER_ID}-2', 'privy', 'evm', '$address2', true, now())
         ON CONFLICT DO NOTHING" \
     -c "INSERT INTO vana_account_sessions (vana_user_id, expires_at, family_id, revocation_epoch, token_hash)
-        VALUES ('${OWNER_ID}-2', now() + interval '1 day', gen_random_uuid(), 0, '$digest2')" >/dev/null ||
+        VALUES ('${OWNER_ID}-2', now() + interval '1 day', gen_random_uuid(), 0, '$digest2')
+        ON CONFLICT DO NOTHING" >/dev/null ||
     die "the second owner, wallet and session rows were not written."
   printf '%s' "$token2" >"$STATE_DIR/session-token-2"
 
