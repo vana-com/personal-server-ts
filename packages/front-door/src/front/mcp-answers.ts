@@ -10,6 +10,7 @@ import type { ActivityResult } from "../contracts/index.js";
 import type { CheckedGrants } from "./grants.js";
 import { z } from "zod";
 import {
+  LOADED_SEARCH_PAGE_BYTES,
   READ_ONLY_MCP_PROFILE,
   requestedDataScopes,
   withScopeLoads,
@@ -126,6 +127,7 @@ function noRead(): never {
 }
 const noData = withScopeLoads(
   {
+    searchPageBytes: LOADED_SEARCH_PAGE_BYTES,
     listScopes: noRead,
     getScopeMetadata: noRead,
     readScopeBlocks: noRead,

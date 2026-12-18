@@ -1,3 +1,16 @@
+import { pino } from "pino";
+import { HOSTED_SOURCE_NAMES } from "@opendatalabs/personal-server-ts-core/hosted-read-access";
+import { createHostedStreamReads } from "@opendatalabs/personal-server-ts-core/hosted-stream-reads";
+import {
+  READ_ONLY_MCP_PROFILE,
+  type McpConnectionRecord,
+} from "@opendatalabs/personal-server-ts-core/mcp";
+import {
+  createPersonAccess,
+  createPersonMcpExecutor,
+  hostedStreamSyncRead,
+} from "@opendatalabs/personal-server-ts-server/person";
+import { createGateway } from "./gateway.js";
 import { ACTIVITY_HEADER } from "../contracts/index.js";
 import { createActivity } from "../state/activity.js";
 import { createMemoryStateTable } from "../state/memory-state-table.js";
@@ -1701,6 +1714,92 @@ it.each(["ungranted", "revoked"])(
     );
   },
 );
+
+async function sandboxAnswer(
+  message: unknown,
+  connection: McpConnectionRecord,
+) {
+  const logger = pino({ level: "silent" });
+  const reads = createHostedStreamReads({
+    ...HOSTED_SOURCE_NAMES,
+    logger,
+    waitMs: 1000,
+    async open() {
+      throw new Error("A refusal should not open storage");
+    },
+  });
+  try {
+    const deps = {
+      serverOrigin: origin,
+      gateway: createGateway(settings.gatewayUrl, gateway.fetch).client,
+    };
+    const opened = await createPersonAccess({
+      ...deps,
+      gatewayConfig,
+      owner: owner.address,
+      chainId: gatewayConfig.chainId,
+    })(connection);
+    const execute = createPersonMcpExecutor({
+      ...deps,
+      logger,
+      profile: READ_ONLY_MCP_PROFILE,
+      accessLogWriter: { write: async () => {} },
+      accountStorageMode: { owner: owner.address, read: () => "switched" },
+      streamSyncRead: hostedStreamSyncRead(reads),
+    });
+    const response = await execute(
+      new Request(origin + "/mcp", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify(message),
+      }),
+      opened.connection,
+      opened.access,
+    );
+    return await response.json();
+  } finally {
+    await reads.close();
+  }
+}
+
+it.each([
+  "read_scope",
+  "list_scope_blocks",
+  "get_scope_file",
+  "search_personal_context",
+])("matches the sandbox refusal for ungranted %s", async (name) => {
+  const { client, table, charges } = await meteredClient();
+  const stored = await openFrontDoor(table).getConnection(client.connectionId);
+  const scope = "spotify.profile";
+  const args =
+    name === "search_personal_context"
+      ? { query: "music", scopes: [scope] }
+      : { scope };
+  const message = {
+    jsonrpc: "2.0",
+    id: 2,
+    method: "tools/call",
+    params: { name, arguments: args },
+  };
+  // Compare the entire reply, including the search's elapsedMs.
+  vi.spyOn(Date, "now").mockReturnValue(Date.now());
+  const expected = await sandboxAnswer(message, stored!.connection);
+  const response = await request("/mcp", {
+    method: "POST",
+    headers: {
+      authorization: "Bearer " + client.token,
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+    },
+    body: JSON.stringify(message),
+  });
+  expect(await response.json()).toEqual(expected);
+  expect(calls).toHaveLength(0);
+  expect(charges()).toEqual([]);
+});
 
 it("records scope denials without charging an empty search", async () => {
   const { client, activity, charges } = await meteredClient();
