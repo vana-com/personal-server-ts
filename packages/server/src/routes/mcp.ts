@@ -407,6 +407,39 @@ function resolveApprovalUrl(
   return typeof value === "function" ? value() : value;
 }
 
+function expiredMcpSignIn(c: Context): Response {
+  c.header("Cache-Control", "no-store");
+  c.header("Referrer-Policy", "no-referrer");
+  c.header(
+    "Content-Security-Policy",
+    "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+  );
+  return c.html(
+    `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sign-in link expired · Vana MCP</title>
+  <style>
+    :root { color-scheme: light dark; font: 1rem/1.5 system-ui, sans-serif }
+    main { margin: 12vh auto; max-width: 34rem; padding: 0 1.25rem }
+    h1 { font-size: 1.5rem; line-height: 1.25 }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>This sign-in link has expired.</h1>
+    <p>In your app, remove and re-add the Vana MCP server. Then sign in again.</p>
+    <p>In Claude Code, open <code>/mcp</code> and re-authenticate, or use
+    <code>claude mcp remove</code> followed by <code>claude mcp add</code>.</p>
+  </main>
+</body>
+</html>`,
+    400,
+  );
+}
+
 function redirectWithOAuthError(
   redirectUri: string,
   error: string,
@@ -1074,6 +1107,9 @@ export function mcpOAuthRoutes(deps: McpOAuthRouteDeps): Hono {
 
     // Check the callback before sending even an OAuth error to it.
     const client = clientId ? await clientStore.getById(clientId) : null;
+    // A missing dynamic registration must never fall back to the legacy HTTPS allowlist.
+    if (deps.redirectPolicy && !client && isDynamicMcpClientId(clientId))
+      return expiredMcpSignIn(c);
     if (
       deps.redirectPolicy &&
       !deps.redirectPolicy.authorization(redirectUri, client?.redirectUris)

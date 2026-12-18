@@ -34,7 +34,9 @@ only use the measured HTTPS allowlist.
 Unused registrations expire after 24 hours. Token issue and refresh extend
 the registration for 90 days. This leaves token lifetimes unchanged. When
 the registration expires, the token endpoint returns HTTP 400 with
-`invalid_client` so clients can register again.
+`invalid_client` so clients can register again. If a client returns to
+authorization with an expired registration, the browser shows instructions
+for reconnecting without redirecting to the callback.
 
 Omit `hostedMcpAccess` to run without plan checks. When enabled, the front
 door needs HTTPS access to `https://account-dev.vana.org/api/v1/hosted/mcp-access`.

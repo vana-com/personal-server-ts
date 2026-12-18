@@ -73,6 +73,48 @@ it("lets the SDK replace an expired registration after HTTP 400 invalid_client",
   }
 });
 
+it("shows recovery instructions without redirecting after abandoned consent expires", async () => {
+  const { door, local } = await openNativeDoor();
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    const registered = await local(dev + "/mcp/oauth/register", {
+      method: "POST",
+      body: JSON.stringify({ redirect_uris: [claude] }),
+    });
+    expect(registered.status).toBe(201);
+    const { client_id } = await registered.json();
+    const authorize = (redirect_uri: string) =>
+      local(
+        dev +
+          "/mcp/oauth/authorize?" +
+          new URLSearchParams({
+            client_id,
+            redirect_uri,
+            response_type: "code",
+            code_challenge_method: "S256",
+            code_challenge: "a".repeat(43),
+            state: "private-state",
+          }),
+      );
+    expect((await authorize(claude)).status).toBe(302);
+    vi.setSystemTime(Date.now() + 25 * 60 * 60 * 1000);
+    for (const callback of [claude, settings.allowedRedirectUris[0]!]) {
+      const expired = await authorize(callback);
+      expect(expired.status).toBe(400);
+      expect(expired.headers.has("location")).toBe(false);
+      expect(expired.headers.get("content-type")).toContain("text/html");
+      const html = await expired.text();
+      expect(html).toContain("This sign-in link has expired.");
+      expect(html).toContain("remove and re-add the Vana MCP server");
+      expect(html).not.toContain(callback);
+      expect(html).not.toContain("private-state");
+    }
+  } finally {
+    vi.useRealTimers();
+    await door.drain(0);
+  }
+});
+
 it("allows only the port to change before authorization and pins it at redemption", async () => {
   const { door, local, gateway, owner } = await openNativeDoor();
   try {
