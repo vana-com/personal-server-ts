@@ -145,6 +145,18 @@
           "stream.{stream}.resources",
           "[data-testid=\"pdpp-stream-resources-{stream}\"]",
           "text"
+        ],
+        [
+          "capture",
+          "envelopeIdentifiers",
+          "[data-testid=\"pdpp-stream-envelope-fixture_items\"]",
+          "text"
+        ],
+        [
+          "capture",
+          "envelopeStatement",
+          "[data-testid=\"pdpp-envelope-disclosure\"]",
+          "text"
         ]
       ]
     },
