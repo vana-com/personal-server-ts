@@ -149,6 +149,7 @@
     }
   ],
   "instanceRemoval": "retires-handle",
+  "syncRetention": "unbounded",
   "authorizationEntry": {
     "flow": "pushed-authorization-request",
     "pkce": true
