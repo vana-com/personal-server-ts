@@ -1231,6 +1231,41 @@ describe("hosted reader: a gateway that went back", () => {
     expect(await late).toEqual(["kept", "more"]);
   });
 
+  it("advances warm and fresh checkpoints across a published snapshot", async () => {
+    const { w, a } = await published(["first"]);
+    const saved: HostedSourcePosition[] = [];
+    const options = {
+      loadPosition: async () => saved[0] ?? null,
+      onPosition: (position: HostedSourcePosition) => void saved.push(position),
+    };
+    const warm = await hosted(w, options);
+    expect(await keysOf(warm.reader)).toEqual(["first"]);
+    expect(saved[0]?.logPosition).toBe(1);
+
+    let height = 1;
+    do {
+      height++;
+      expect(height).toBeLessThan(100);
+      await a.run(`grow-${height}`, [{ stream: s, id: "more", v: height }], {
+        full: false,
+      });
+      await a.cycle();
+    } while (!(await w.segments()).get(height)!.snapshot);
+    expect((await w.segments()).get(height)!.base).toBeGreaterThan(1);
+
+    const fresh = await hosted(w, options);
+    for (const { reader } of [warm, fresh]) {
+      expect(await keysOf(reader)).toEqual(["first", "more"]);
+      expect(saved.at(-1)?.logPosition).toBe(height);
+    }
+    expect(saved).toHaveLength(3);
+    expect(saved[1]).toEqual(saved[2]);
+    await a.run("tail", [{ stream: s, id: "tail" }], { full: false });
+    await a.cycle();
+    expect(await keysOf(warm.reader)).toEqual(["first", "more", "tail"]);
+    expect(saved.at(-1)?.logPosition).toBe(height + 1);
+  });
+
   it("checks the first listing against a lazily fetched hash at the same height", async () => {
     const { w, log } = await withDelete();
     const original = log[2]!;

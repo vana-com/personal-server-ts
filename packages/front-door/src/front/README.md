@@ -87,6 +87,12 @@ request granted that connector. A failed or timed-out lookup refuses the
 read and can be retried. Another host's subsequent advances become visible
 on a fresh sandbox's first read.
 
+The reader rejects a missing source, a lower position in the same lifetime,
+or a different hash at the saved height when the head or its references
+still name it. Like the in-memory reader, it trusts a snapshot whose base
+reaches or passes the saved position and advances the checkpoint without
+an ancestry proof. It cannot detect a fork within that compacted range.
+
 Shared state keeps one encrypted item per identity, epoch, connector and
 namespace, without expiry or eviction. A position takes under 2 KiB of JSON.
 A conditional transaction creates each new item and increments the count up

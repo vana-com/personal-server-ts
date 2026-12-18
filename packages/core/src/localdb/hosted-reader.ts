@@ -867,15 +867,8 @@ export async function createHostedStreamReader(
     if (known.unlisted !== undefined && known.unlisted > log.base)
       throw new AnotherHistory();
     const shown: [number, string][] = [...known.listed];
-    // A compacted log no longer names the old segment. Never attest to
-    // ancestry we cannot check when updating a durable checkpoint.
-    if (
-      options.loadPosition &&
-      head?.hash &&
-      head.position <= log.base &&
-      head.position < log.position
-    )
-      throw new AnotherHistory();
+    // Saved and in-memory positions both trust the snapshot through base.
+    // A fork within that compacted range is no longer detectable.
     if (head?.hash) shown.push([head.position, head.hash]);
     for (const [position, before] of shown.sort(([x], [y]) => x - y)) {
       // Rows listed after this log was are for the read that loads them.
