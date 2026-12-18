@@ -2,7 +2,8 @@
   "sourceAliases": {
     "https://fixture.invalid/source": "https://registry.pdpp.dev/connectors/conformance-notes",
     "https://fixture.invalid/owner-alternate-source": "https://pdpp-conformance.invalid/source/seed",
-    "https://pdpp-conformance.invalid/source/selection": "https://pdpp-conformance.invalid/source/selection"
+    "https://pdpp-conformance.invalid/source/selection": "https://pdpp-conformance.invalid/source/selection",
+    "https://pdpp-conformance.invalid/source/operator": "https://pdpp-conformance.invalid/source/operator"
   },
   "connectionAliases": {
     "https://fixture.invalid/source": {

@@ -325,7 +325,7 @@
         "\\bmay keep using the data it received for the approved purpose, unless you ask for deletion"
       ],
       "retention-limit-bounds": [
-        "\\bmay keep each record for at most\\b.*\\bthen must (?:delete|anonymi[sz]e)\\b"
+        "\\bmay keep each record for at most\\b.*\\bthen must (?:delete|anonymi[sz]e|make it non-identifiable)\\b"
       ],
       "no-retention-limit": [
         "\\bstates no retention limit\\b.*\\bmay keep the data until\\b"

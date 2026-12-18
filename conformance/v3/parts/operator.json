@@ -1,0 +1,9 @@
+{
+  "producerReceipt": {
+    "outcome": "$.results[0].outcome",
+    "flag": "$.results[0].flag",
+    "accepted": "accepted",
+    "duplicate": "unchanged",
+    "conflict": "append_only_conflict"
+  }
+}
