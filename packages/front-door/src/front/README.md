@@ -51,10 +51,7 @@ as ready. Only version 1 is accepted. Ciphertext is cached for ten minutes.
 Identity and grants are checked on each data request and again on a cold
 retry. Revoking a connection stops its active calls and refresh. The grant
 itself is managed separately. Storage may cache registration for up to
-60 seconds. In memory, restarting loses all sign-ins and source positions.
-
-The in-memory position store refuses new sources beyond 500 per identity and
-epoch and new pairs beyond 10,000. Existing positions can still advance.
+60 seconds. Without DynamoDB, restarting the front door loses all sign-ins.
 
 A tool call has 55 seconds including placement and at most one cold retry.
 The pool accepts 8 open calls per person and 200 total. The HTTPS body limit
@@ -81,41 +78,23 @@ Cancellation of an already streaming response is local to the revoking host.
 Roll out front and person images as matched pairs. The keeper requires
 identical PCR0 measurements and refuses mixed-image callback exchange.
 
-The handoff carries an empty position list. On first use of a source, the
-sandbox loads its high-water mark through the callbacks socket using a live
-request granted that connector. A failed or timed-out lookup refuses the
-read and can be retried. The reader checks the log and its references
-against what it has loaded and seen. It refuses omitted sources, lower
-positions and conflicting hashes. A snapshot covering the saved position
-is accepted because forks inside the compacted range are no longer visible.
-
-Shared state keeps one encrypted checkpoint per identity, epoch, connector
-and namespace, without expiry or eviction. Only the control version and
-log position are also visible as a fixed-width sort value. The JSON stays
-under 2 KiB. A conditional transaction creates a source and charges one of
-4,096 slots atomically. Existing sources advance with one conditional update
-even at capacity. The store compares the control version first, then the log
-position. It checks no ancestry.
-
-The hosted design accepts a gap when two hosts serve the same person
-(§6.4). One sandbox may serve older data until it reloads. A successful
-advance or an identical retry releases the answer. If another host is ahead,
-the sandbox releases this answer and reloads the checkpoint before its next
-read of that source. A different hash at equal height refuses the answer and
-resets the source. Errors, timeouts and a full store also withhold the answer.
-
-The sandbox keeps the newest pending checkpoint per source. An answer waits
-only for its own sources. Foreground work has priority among eight callback
-slots. At most two slots retry other sources under a live grant, rotating
-the starting source so a slow retry cannot starve the others.
+The handoff keeps its existing `positions` field and sends an empty array.
+Each sandbox checks reads against the source positions it has seen in memory.
+Durable positions are deferred to a follow-up. Until then, a Gateway rollback
+across a sandbox restart goes undetected, even with DynamoDB enabled. This is
+the same kind of gap PLAN §6.4 accepts when two hosts serve the same person.
 
 In shared mode the first verified call records trial start. Each owner has
 200 calls per UTC day. A retry uses the same charge. Refunds after a server
 failure are best effort. A timed-out counter update may have committed, and
 a front-door crash before a refund can cost the owner one daily call.
-Unsupported JSON-RPC batches are rejected before metering. Other client
-errors and cancellations stay charged. A server deadline or sandbox
-loss during a response qualifies for one refund.
+Unsupported JSON-RPC batches return HTTP 400 with code `-32600` without
+using quota or dispatching, even at the daily limit. Malformed JSON returns
+HTTP 400 with code `-32700` and uses a call. Other client errors and
+cancellations stay charged. The first event to end a call decides the
+charge. A server deadline or sandbox loss qualifies for one refund even
+if the client disconnects afterward.
+
 Anonymous limits use a separate bounded key space, with one total and 10,000
 address slots per route. A hash collision shares a budget. Buckets expire
 when fully refilled, independently of eventual TTL cleanup.

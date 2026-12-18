@@ -89,26 +89,14 @@ export function createMemoryStateTable(
 
   // No `await` between check and change, so each call is one step.
   return {
-    async advance(item, signal) {
-      signal?.throwIfAborted();
-      const old = items.get(idOf(item));
-      if (!old) return null;
-      if (!old.rank || old.rank >= item.rank) return copy(old);
-      set(item);
-    },
     async get(key) {
       const item = items.get(idOf(key));
       return item ? copy(item) : null;
     },
 
-    async query(pk, skPrefix, last, before) {
+    async query(pk, skPrefix, last) {
       return [...items.values()]
-        .filter(
-          (item) =>
-            item.pk === pk &&
-            item.sk.startsWith(skPrefix) &&
-            (!before || item.sk < before),
-        )
+        .filter((item) => item.pk === pk && item.sk.startsWith(skPrefix))
         .sort((a, b) => (a.sk < b.sk ? -1 : 1))
         .slice(last ? -last : 0)
         .map(copy);

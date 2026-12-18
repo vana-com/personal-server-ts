@@ -83,7 +83,6 @@ it(`isolates 50 people in five places through churn (seed ${seed})`, async () =>
   }
   const people: Awaited<ReturnType<typeof enrol>>[] = [];
   const killed = new Set<number>();
-  let restored = 0;
   try {
     for (let n = 1; n <= 50; n++) people.push(await enrol(n));
     for (let round = 0; round < 2; round++) {
@@ -109,22 +108,10 @@ it(`isolates 50 people in five places through churn (seed ${seed})`, async () =>
             const { address, publicKey, epoch } = gateway.people.get(id)!;
             const marker = `person-${n}-epoch-${epoch}!`;
             const secret = toHex(new Uint8Array(65).fill(epoch));
-            const position = {
-              connector: "github",
-              namespace: epoch.toString(16).padStart(16, "a"),
-              controlVersion: epoch,
-              logPosition: 1,
-              logHash: toHex(new Uint8Array(32).fill(epoch)),
-            };
-            for (const value of [
-              marker,
-              secret,
-              position.logHash,
-              address,
-              publicKey,
-            ])
+            const logHash = toHex(new Uint8Array(32).fill(epoch));
+            for (const value of [marker, secret, logHash, address, publicKey])
               markers.add(value);
-            const uri = `/v1/chains/${FAKE_CHAIN_ID}/blobs/${owner.address.toLowerCase()}/pdpp.github~/h-${position.logHash.slice(2)}`;
+            const uri = `/v1/chains/${FAKE_CHAIN_ID}/blobs/${owner.address.toLowerCase()}/pdpp.github~/h-${logHash.slice(2)}`;
             const live = client.grants.slice();
             if (round && live.length === 2) {
               const grant = gateway.grants.get(live.pop()!.grantId)!;
@@ -150,20 +137,6 @@ it(`isolates 50 people in five places through churn (seed ${seed})`, async () =>
                 serverPublicKey: publicKey,
               });
               expect(call.secret.positions).toEqual([]);
-              const restoredPosition = await call.callback(
-                "POST",
-                "/v1/positions/load",
-                {
-                  connector: position.connector,
-                  namespace: position.namespace,
-                },
-              );
-              expect(restoredPosition.status).toBe(200);
-              const saved = JSON.parse(restoredPosition.body);
-              if (saved) {
-                expect(saved).toEqual(position);
-                restored++;
-              }
               const signed = await call.callback(
                 "POST",
                 "/v1/storage-reads/sign",
@@ -181,9 +154,6 @@ it(`isolates 50 people in five places through churn (seed ${seed})`, async () =>
                   signature,
                 }),
               ).toBe(address);
-              expect(
-                (await call.callback("PUT", "/v1/positions", position)).status,
-              ).toBe(204);
               if (action === "kill" && attempt++ === 0)
                 return host.kill(call.slotId);
               if (action === "cancel") return stop.abort();
@@ -217,7 +187,6 @@ it(`isolates 50 people in five places through churn (seed ${seed})`, async () =>
         await Promise.all(tasks);
       }
     }
-    expect(restored).toBeGreaterThan(10);
     expect(logs.join("")).toContain("sandbox-evicted");
     expect(host.reported.length).toBeGreaterThan(0);
     const observed = JSON.stringify([logs, host.reported]).toLowerCase();

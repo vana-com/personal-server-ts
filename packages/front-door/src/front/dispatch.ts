@@ -21,7 +21,6 @@ import {
   SandboxLost,
   type Pool,
 } from "./pool.js";
-import { createPositions } from "./positions.js";
 import { ReadDeadline, type Read } from "./reads.js";
 import type { Report } from "./report.js";
 import type { FrontPorts, FrontSettings } from "./service.js";
@@ -30,7 +29,6 @@ interface Assigned extends PersonLink {
   callbacks: Callbacks;
 }
 type Sandboxes = Pool<Identity, Assigned>;
-const keyOf = ({ id, epoch }: Identity) => `${id}:${epoch}`;
 
 export function personPool(
   settings: FrontSettings,
@@ -40,7 +38,6 @@ export function personPool(
   report: Report,
 ): Sandboxes {
   const { host, keeper } = ports;
-  const positions = ports.positions ?? createPositions();
   return createPool<Identity, SealedEnvelope, Assigned>({
     host,
     clock,
@@ -69,12 +66,6 @@ export function personPool(
         storageUrl: settings.storageUrl,
         gatewayUrl: settings.gatewayUrl,
         report,
-        listPositions: (cursor, signal) =>
-          positions.list(keyOf(person), cursor, signal),
-        loadPosition: async (source, signal) =>
-          positions.load(keyOf(person), source, signal),
-        savePosition: (position, options) =>
-          positions.save(keyOf(person), position, options),
       });
       const link = connectPerson({
         session,

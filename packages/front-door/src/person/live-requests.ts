@@ -1,9 +1,7 @@
 /**
- * The requests the front door waits for now. A signature, a saved position and a
- * read all need one: without a request that may read a path, nothing of it is
- * asked for, and what is under way ends.
+ * The requests the front door waits for now. Signatures and reads
+ * require a live request with access to the path.
  */
-import type { HostedSourceId } from "@opendatalabs/personal-server-ts-core/hosted-stream-reader";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { HostedReadAccess } from "@opendatalabs/personal-server-ts-core/hosted-read-access";
 import type { ScopeLoad } from "@opendatalabs/personal-server-ts-core/sync";
@@ -14,9 +12,6 @@ export interface LiveRequest {
   readonly signal: AbortSignal;
   /** Set once the grants of the request were checked here. */
   refused?: boolean;
-  positionFailed?: boolean;
-  savedSources?: Promise<HostedSourceId[]>;
-  readonly positionKeys: Set<string>;
   access?: HostedReadAccess;
   /** The last load of each scope it asked for. */
   readonly loads: Map<string, ScopeLoad>;
@@ -55,7 +50,6 @@ export function createLiveRequests(): LiveRequests {
         id,
         signal: AbortSignal.any([signal, done.signal]),
         loads: new Map(),
-        positionKeys: new Set(),
         read: new Set(),
       };
       live.set(id, request);

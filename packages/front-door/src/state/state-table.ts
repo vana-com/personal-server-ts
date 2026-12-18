@@ -3,43 +3,24 @@
  * tokens and limits sit above it, written once for every implementation.
  * state-table-contract.test-utils.ts holds what an implementation must pass.
  *
- * - Snapshots. A strongly consistent query sees every write finished before
- *   it, but is not a snapshot: its pages, and the reads that follow it, can
- *   show different moments, and half of a transaction under way.
+ * A strongly consistent query sees every write finished before it. Its pages
+ * and subsequent reads can reflect different points in time.
  */
 export interface StateTable {
-  /** Replace an existing ranked item only at a strictly higher rank.
-   * Return its prior value on refusal, null if absent, undefined on success. */
-  advance(
-    item: Item & { rank: string },
-    signal?: AbortSignal,
-    checkLive?: () => void,
-  ): Promise<Item | null | undefined>;
   /** Strongly consistent. */
-  get(key: Key, signal?: AbortSignal): Promise<Item | null>;
+  get(key: Key): Promise<Item | null>;
   /**
    * Strongly consistent, every match, ordered by `sk`; not one snapshot.
-   * `skPrefix` is not empty. Optional `last` keeps the final N matches
-   * before the exclusive sort key `before`.
+   * `skPrefix` is not empty. Optional `last` keeps the final N matches.
    */
-  query(
-    pk: string,
-    skPrefix: string,
-    last?: number,
-    before?: string,
-    signal?: AbortSignal,
-  ): Promise<Item[]>;
+  query(pk: string, skPrefix: string, last?: number): Promise<Item[]>;
   /**
    * All or nothing: 1 to MAX_WRITE_OPS operations, each on another key. Throws
    * `ConditionFailed` when a condition did not hold; then nothing was written.
    * Meeting another write under way is not that: the table waits or retries.
    * Any other error leaves open whether the write happened.
    */
-  write(
-    ops: WriteOp[],
-    signal?: AbortSignal,
-    checkLive?: () => void,
-  ): Promise<void>;
+  write(ops: WriteOp[]): Promise<void>;
   /**
    * Counts up or down in one step. Returns the new value, or null without a
    * change when that would be above `max` or below 0. After an error it may or
@@ -54,9 +35,7 @@ export interface Key {
 }
 
 export interface Item extends Key {
-  /** Monotonic records use rank for ordering and a fixed codec revision. */
-  rank?: string;
-  /** For revisioned records: 1 for a new item, one more for each change. */
+  /** Set by the writer: 1 for a new item, one more for each change. */
   rev: number;
   body: Uint8Array;
   /**
@@ -70,7 +49,8 @@ export interface Item extends Key {
 export type WriteOp =
   | {
       op: "put";
-      item: Item; /** Include the previous ciphertext when a key can expire and restart at revision one. */
+      item: Item;
+      /** Compare ciphertext too when an expired key can restart at revision one. */
       if: "absent" | { rev: number; body?: Uint8Array } | "always";
     }
   | { op: "delete"; key: Key }

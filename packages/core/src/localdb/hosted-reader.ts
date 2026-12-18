@@ -216,18 +216,6 @@ export interface HostedStreamReaderOptions {
    * held to them, as if this reader had read that far itself.
    */
   readonly knownPositions?: readonly HostedSourcePosition[];
-  /** Refuse even a partial answer if a checkpoint cannot be verified. */
-  readonly onPositionFailure?: () => void;
-  /** Retire pending saves synchronously when this source changes generation. */
-  readonly onPositionGeneration?: (
-    source: HostedSourceId,
-    generation: number,
-  ) => void;
-  readonly listPositionSources?: () => Promise<readonly HostedSourceId[]>;
-  /** Fetched once per granted source, before even an absent result can be served. */
-  readonly loadPosition?: (
-    source: HostedSourceId,
-  ) => Promise<HostedSourcePosition | null>;
   /**
    * Called when a source was read further than before: at once when its newest
    * segment is checked, also if the rest then does not load, and on a delete.
@@ -285,11 +273,6 @@ export interface HostedGrantReader {
 }
 
 export interface HostedStreamReader {
-  /** Reload on next use. Only a fork invalidates the current answer. */
-  invalidatePosition(
-    source: HostedSourceId,
-    reason: "behind" | "conflict",
-  ): void;
   forGrant(grant: HostedGrant): HostedGrantReader;
   /**
    * Has this reader seen nothing newer of these sources since? With `within`,
@@ -343,12 +326,10 @@ interface Answer {
 interface Seen {
   /** `hash` is absent for a row of another key, and for a host's position. */
   control?: { readonly version: number; hash?: string };
-  /** Authoritative throughout this control lifetime, even after head advances. */
-  saved?: { readonly position: number; readonly hash: string };
   /** The furthest log position shown in the lifetime of `control`. */
   log: number;
   /**
-   * The furthest segment that was checked: its references cover the tail after the snapshot.
+   * The furthest segment that was checked: its hash vouches for all before.
    * `refs` are those after `base`; a position a host gave has none. `hash` is
    * absent for the end of an earlier lifetime.
    */
@@ -381,10 +362,6 @@ interface Listing {
 }
 
 interface Source extends HostedSourceId {
-  positionGeneration: number;
-  /** False blocks even current answers after a conflict. Undefined needs a lookup. */
-  positionLoaded?: boolean;
-  invalidatedAt?: number;
   readonly id: string;
   /** The newest listing whose rows `status` answers for. */
   order: number;
@@ -632,41 +609,26 @@ export async function createHostedStreamReader(
   const { registry, blobs, keys } = options;
   let clock = 0;
   const seen = new Map<string, Seen>();
-  function remember(known: HostedSourcePosition) {
+  for (const known of options.knownPositions ?? []) {
     const id = controlScope(known.connector, known.namespace);
     const held = seen.get(id);
-    const version = held?.control?.version ?? 0;
-    if (version > known.controlVersion) return;
-    // A listing can already have arrived. Preserve its observations and
-    // check even a longer log against the saved hash from this lifetime.
-    const current: Seen =
-      held && version === known.controlVersion
-        ? held
-        : {
-            control: { version: known.controlVersion },
-            log: 0,
-            listed: new Map(),
-            at: 0,
-          };
-    current.log = Math.max(current.log, known.logPosition);
-    if (
-      known.logHash &&
-      (!current.head || current.head.position < known.logPosition)
-    ) {
-      // At this height the previously checked hash is authoritative. Do
-      // not pin a conflicting first listing after the Gateway corrects it.
-      if (current.head?.hash)
-        listRow(current, current.head.position, current.head.hash);
-      current.listed.delete(known.logPosition);
-      current.saved = {
-        position: known.logPosition,
-        hash: known.logHash.toLowerCase(),
-      };
-      current.head = current.saved;
-    }
-    seen.set(id, current);
+    const ahead =
+      known.controlVersion - (held?.control?.version ?? 0) ||
+      known.logPosition - (held?.log ?? -1);
+    if (ahead <= 0) continue;
+    seen.set(id, {
+      control: { version: known.controlVersion },
+      log: known.logPosition,
+      ...(known.logHash && {
+        head: {
+          position: known.logPosition,
+          hash: known.logHash.toLowerCase(),
+        },
+      }),
+      listed: new Map(),
+      at: 0,
+    });
   }
-  for (const known of options.knownPositions ?? []) remember(known);
   let operation = 0;
   // Only the read methods are carried, whatever object the host passed.
   const deps: LocalReadDeps = {
@@ -713,7 +675,6 @@ export async function createHostedStreamReader(
         connector,
         namespace,
         order: 0,
-        positionGeneration: 0,
         changes: 0,
         copy: 0,
         held: false,
@@ -756,9 +717,6 @@ export async function createHostedStreamReader(
     if (!isLate && (known.forked || position <= checkedTo)) return;
     // A snapshot took the place of that segment.
     if (position <= (known.head?.base ?? 0)) return;
-    // A saved hash settles a disagreement between concurrent listings.
-    // Without it, both listings still count, even after one has loaded.
-    if (position === known.saved?.position) return;
     if (checkedHash(known, position) === hash) return;
     const before = known.listed.get(position);
     if (before === undefined) listRow(known, position, hash);
@@ -786,7 +744,6 @@ export async function createHostedStreamReader(
     order: number,
   ): void {
     let known = seen.get(id);
-    if (order <= (sources.get(id)?.invalidatedAt ?? 0)) return;
     const isLate = known !== undefined && order < known.at;
     if (!known) {
       if (!control && !log) return;
@@ -803,7 +760,6 @@ export async function createHostedStreamReader(
         if (known.control) {
           known.log = 0;
           known.head = undefined;
-          known.saved = undefined;
           known.listed.clear();
           known.unlisted = undefined;
           known.forked = false;
@@ -867,7 +823,6 @@ export async function createHostedStreamReader(
       readonly hash?: string;
     },
   ): void {
-    if (source.positionLoaded === false) throw new AnotherHistory();
     const known = seen.get(source.id);
     // A newer lifetime was listed meanwhile; the next read loads that.
     if (known?.control?.version !== controlVersion) return;
@@ -877,8 +832,6 @@ export async function createHostedStreamReader(
     if (known.unlisted !== undefined && known.unlisted > log.base)
       throw new AnotherHistory();
     const shown: [number, string][] = [...known.listed];
-    // Saved and in-memory positions both trust the snapshot through base.
-    // A fork within that compacted range is no longer detectable.
     if (head?.hash) shown.push([head.position, head.hash]);
     for (const [position, before] of shown.sort(([x], [y]) => x - y)) {
       // Rows listed after this log was are for the read that loads them.
@@ -904,19 +857,13 @@ export async function createHostedStreamReader(
     for (const position of known.listed.keys())
       if (position <= log.position) known.listed.delete(position);
     const { position, base, refs } = log;
-    if (hash || !head)
-      known.head = {
-        position,
-        hash,
-        base,
-        refs,
-      };
+    if (hash || !head) known.head = { position, hash, base, refs };
     if (!hash || head?.position === position) return;
     if (log.position > known.log) {
       known.log = log.position;
       known.at = ++clock;
     }
-    report(source, {
+    report({
       ...sourceOf(source),
       controlVersion,
       logPosition: log.position,
@@ -924,10 +871,7 @@ export async function createHostedStreamReader(
     });
   }
 
-  function report(source: Source, position: HostedSourcePosition): void {
-    // A load already underway when the store said "behind" cannot publish
-    // again until the reader has checked the new checkpoint.
-    if (options.loadPosition && !source.positionLoaded) return;
+  function report(position: HostedSourcePosition): void {
     try {
       options.onPosition?.(position);
     } catch (error) {
@@ -941,7 +885,6 @@ export async function createHostedStreamReader(
   /** Is this answer about a source still the newest this reader knows? */
   function isNewestState(id: string, state: HostedSourceState): boolean {
     const known = seen.get(id);
-    if (sources.get(id)?.positionLoaded === false) return false;
     if (!known) return true;
     if (state.state === "absent") return false;
     if (state.state !== "ready" && state.state !== "deleted") return true;
@@ -994,8 +937,7 @@ export async function createHostedStreamReader(
       if (source.state !== "ready") return true;
       const id = controlScope(source.connector, source.namespace);
       if (isNewestState(id, source)) return true;
-      const known = seen.get(id);
-      if (!known || sources.get(id)?.positionLoaded === false) return false;
+      const known = seen.get(id)!;
       const { controlVersion, logPosition, logHash } = source.position;
       const { head } = known;
       if (
@@ -1465,7 +1407,7 @@ export async function createHostedStreamReader(
       source.control = control;
       // The engine removed the rows with the install of this control row.
       forget(source);
-      if (isNews) report(source, position(0));
+      if (isNews) report(position(0));
       return { state: "deleted", position: position(0) };
     }
     if (
@@ -1685,7 +1627,6 @@ export async function createHostedStreamReader(
     const caller = options.requestSignal?.();
     for (;;) {
       if (stop.signal.aborted) throw closedError();
-      if (listing.order <= (source.invalidatedAt ?? 0)) throw changedError();
       // The call ended, or has another answer for this source.
       if (caller?.aborted || !read.wanted.has(source))
         return { state: { state: "loading" }, changes: 0 };
@@ -1855,37 +1796,6 @@ export async function createHostedStreamReader(
         if (listing === "late") throw unreachable();
 
         const wanted = sourcesOf(connectors, listing, grant.floors ?? []);
-        if (options.loadPosition || options.listPositionSources) {
-          try {
-            const saved = await Promise.race([
-              options.listPositionSources?.() ?? [],
-              late,
-            ]);
-            if (saved === "late") throw changedError();
-            for (const source of saved) {
-              if (
-                connectors === "all"
-                  ? isReservedSystemConnector(source.connector)
-                  : !connectors.includes(source.connector)
-              )
-                continue;
-              const id = controlScope(source.connector, source.namespace);
-              if (!found(listing.rows.get(id) ?? [], id))
-                throw refusal([
-                  {
-                    ...source,
-                    state: "failed",
-                    reason: "rolled_back",
-                    retryable: true,
-                  },
-                ]);
-            }
-            await checkPositions(wanted, late);
-          } catch (error) {
-            options.onPositionFailure?.();
-            throw error instanceof HostedReadError ? error : unreachable(error);
-          }
-        }
         read.wanted = new Set(wanted);
         read.overBudget.clear();
         const settledBy = async (source: Source): Promise<Answer> => {
@@ -1955,15 +1865,6 @@ export async function createHostedStreamReader(
             ...settled[i]!.state,
           })),
         };
-        if (options.loadPosition) {
-          const rolledBack = view.sources.filter(
-            (s) => s.state === "failed" && s.reason === "rolled_back",
-          );
-          if (rolledBack.length) {
-            options.onPositionFailure?.();
-            throw refusal(rolledBack);
-          }
-        }
         const result = await ask(view);
         if (!wanted.some(moved) && isNewestOf(view.sources)) return result;
         await discard(result);
@@ -2039,112 +1940,6 @@ export async function createHostedStreamReader(
       },
       { highWaterMark: 0 },
     );
-  }
-
-  function advancePositionGeneration(source: Source) {
-    source.positionGeneration++;
-    options.onPositionGeneration?.(sourceOf(source), source.positionGeneration);
-  }
-
-  function resetPosition(source: Source) {
-    advancePositionGeneration(source);
-    source.invalidatedAt = ++clock;
-    source.positionLoaded = false;
-    seen.delete(source.id);
-    source.changes++;
-    // An in-flight apply may still finish. Purge its rows before reuse.
-    const invalidate = () => {
-      source.key = undefined;
-      source.status = undefined;
-      source.control = undefined;
-      source.stale = true;
-    };
-    if (source.flight) void source.flight.done.then(invalidate, invalidate);
-    else invalidate();
-  }
-
-  function acceptPosition(source: Source, saved: HostedSourcePosition | null) {
-    const known = seen.get(source.id);
-    const head = known?.head;
-    if (saved) {
-      if (
-        saved.connector !== source.connector ||
-        saved.namespace !== source.namespace
-      )
-        throw new Error("Wrong source position");
-      // A higher checkpoint becomes the new floor in remember(). A lower
-      // one must agree with the checked tail, up to the snapshot boundary.
-      if (
-        saved.logHash &&
-        known?.control?.version === saved.controlVersion &&
-        head &&
-        saved.logPosition <= head.position &&
-        saved.logPosition > (head.base ?? 0) &&
-        checkedHash(known, saved.logPosition) !== saved.logHash.toLowerCase()
-      ) {
-        resetPosition(source);
-        throw refusal([{ ...sourceOf(source), ...failed("rolled_back") }]);
-      }
-      remember(saved);
-    }
-    source.positionLoaded = true;
-    advancePositionGeneration(source);
-    // The old pending save was discarded. Only a freshly reconciled head
-    // can advance the store now, even when the warm copy needs no more work.
-    if (
-      saved &&
-      known?.control?.version === saved.controlVersion &&
-      head?.refs &&
-      head.hash &&
-      head.position > saved.logPosition
-    )
-      report(source, {
-        ...sourceOf(source),
-        controlVersion: saved.controlVersion,
-        logPosition: head.position,
-        logHash: head.hash,
-      });
-  }
-
-  /** Check all positions before any source can contribute to a partial answer.
-   * Start only a small number of lookups, even on a wildcard grant. */
-  async function checkPositions(
-    wanted: readonly Source[],
-    late: Promise<"late">,
-  ) {
-    const load = options.loadPosition;
-    if (!load) return;
-    const queue = wanted.values();
-    let stopped = false;
-    async function worker() {
-      for (const source of queue) {
-        if (stopped) return;
-        if (source.positionLoaded) continue;
-        const generation = source.positionGeneration;
-        if (source.positionLoaded === false && source.flight)
-          await source.flight.done;
-        const saved = await load!(sourceOf(source));
-        if (generation !== source.positionGeneration) {
-          // Another lookup may already have completed the required reload.
-          if (source.positionLoaded) continue;
-          throw changedError();
-        }
-        acceptPosition(source, saved);
-      }
-    }
-    try {
-      if (
-        (await Promise.race([
-          Promise.all(
-            Array.from({ length: Math.min(wanted.length, 8) }, worker),
-          ),
-          late,
-        ])) === "late"
-      )
-        throw changedError();
-    } finally {
-      stopped = true;
-    }
   }
 
   /** The sources of the connectors, with one entry for a connector not listed. */
@@ -2468,14 +2263,6 @@ export async function createHostedStreamReader(
   let closing: Promise<void> | undefined;
   return {
     forGrant,
-    invalidatePosition({ connector, namespace }, reason) {
-      const source = sourceFor(connector, namespace);
-      if (reason === "conflict") resetPosition(source);
-      else {
-        advancePositionGeneration(source);
-        if (source.positionLoaded) source.positionLoaded = undefined;
-      }
-    },
     isNewest: isNewestOf,
     isStillHeld,
     close() {

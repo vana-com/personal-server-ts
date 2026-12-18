@@ -15,8 +15,6 @@ import {
   type OnDemandStreamReads,
 } from "@opendatalabs/personal-server-ts-core/api";
 import { createHostedReadAccess } from "@opendatalabs/personal-server-ts-core/hosted-read-access";
-import { controlScope } from "@opendatalabs/personal-server-ts-stream-sync";
-import type { HostedSourceId } from "@opendatalabs/personal-server-ts-core/hosted-stream-reader";
 import { createOwnerKeyring } from "@opendatalabs/personal-server-ts-core/keys";
 import { READ_ONLY_MCP_PROFILE } from "@opendatalabs/personal-server-ts-core/mcp";
 import { ServerConfigSchema } from "@opendatalabs/personal-server-ts-core/schemas";
@@ -52,7 +50,6 @@ import type { CancellableCallbacks } from "./callbacks.js";
 import type { LiveRequest, LiveRequests } from "./live-requests.js";
 import type { CountingLogger } from "./log.js";
 import { createFilesInMemory, createOldFileLoads } from "./old-files.js";
-import { createPositionWriter } from "./position-writer.js";
 import { PERSON_READ_CONCURRENCY, type PersonSettings } from "./settings.js";
 
 /** Only inside this process: reads are signed for it and checked against it. */
@@ -202,78 +199,13 @@ export function createPersonServer(options: {
       logger,
     });
 
-  const { queue, setGeneration, savePositions, loadPosition, listPositions } =
-    createPositionWriter(callbacks, (position, reason) =>
-      reads.invalidatePosition(position, reason),
-    );
-
-  async function savedSources(request: LiveRequest) {
-    const result: HostedSourceId[] = [];
-    let cursor: string | null = null;
-    const seen = new Set<string>();
-    do {
-      const page = await listPositions(
-        { requestId: request.id, cursor },
-        request.signal,
-      );
-      for (const source of page.sources) {
-        if (!request.access?.mayReadSource(source.connector))
-          throw new Error("Unexpected position");
-        result.push(source);
-      }
-      cursor = page.next;
-      if (cursor !== null) {
-        if (seen.has(cursor) || seen.size >= 128)
-          throw new Error("Invalid position page");
-        seen.add(cursor);
-      }
-    } while (cursor !== null);
-    return result;
-  }
-
+  // The hosted reader tracks source positions in memory until the sandbox exits.
   const limits = hostedReadLimits({});
   const reads = createServerHostedStreamReads({
     requestSignal: () => requests.current()?.signal ?? AbortSignal.abort(),
     settings: {
       ...limits,
       ...PERSON_READ_CONCURRENCY,
-      positions: {
-        load: async () => secret.positions,
-        async listSources() {
-          const request = requests.current();
-          if (!request?.access) throw new Error("No active request");
-          return (request.savedSources ??= savedSources(request));
-        },
-        used(position) {
-          requests
-            .current()
-            ?.positionKeys.add(
-              controlScope(position.connector, position.namespace),
-            );
-        },
-        onFailure() {
-          const request = requests.current();
-          if (request) request.positionFailed = true;
-        },
-        async loadSource(source) {
-          const request = requests.current();
-          if (!request?.access?.mayReadSource(source.connector))
-            throw new Error("No active request for this source");
-          return loadPosition(
-            { requestId: request.id, source },
-            request.signal,
-          );
-        },
-        onGeneration(source, generation) {
-          setGeneration(
-            controlScope(source.connector, source.namespace),
-            generation,
-          );
-        },
-        async save(position) {
-          queue(controlScope(position.connector, position.namespace), position);
-        },
-      },
     },
     owner,
     network: streamSyncNetwork(gateway),
@@ -418,35 +350,12 @@ export function createPersonServer(options: {
       chainId,
       grants: opened.connection.grants,
     });
-    let saveFailure: Awaited<ReturnType<typeof savePositions>>;
     const response = await execute(
       toRequest(message, live.signal),
       opened.connection,
-      {
-        ...opened.access,
-        async beforeReleaseChecks() {
-          saveFailure ??= await savePositions(live);
-        },
-      },
+      opened.access,
     );
     const text = await response.text();
-    // Keep the final grant checks on failure. A higher stored checkpoint
-    // is a successful save for release purposes (hosted design §6.4).
-    if (saveFailure === "full")
-      return refusal(
-        message,
-        "position_limit",
-        "Source position limit reached. Open Vana on your computer to use this source.",
-        413,
-      );
-    if (saveFailure || live.positionFailed) {
-      live.loads.set("*", failedLoad("*", "gateway_unavailable"));
-      return refusal(
-        message,
-        "temporarily_unavailable",
-        "Source position unavailable. Try again shortly.",
-      );
-    }
     return text === "" ? null : (JSON.parse(text) as unknown);
   }
 

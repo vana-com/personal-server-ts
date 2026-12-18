@@ -1,4 +1,3 @@
-import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import http2 from "node:http2";
 import { createConnection, createServer, type AddressInfo } from "node:net";
 import { parseWeb3SignedHeader } from "@opendatalabs/vana-sdk/node";
@@ -7,12 +6,7 @@ import { recoverMessageAddress } from "viem";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { deriveEnclaveIdentity, userPsId } from "../keys/index.js";
 import { createFakeKeyDeriver, FAKE_CHAIN_ID } from "../testing/fake-keys.js";
-import { createMemoryStateTable } from "../state/memory-state-table.js";
-import { createStoredPositions } from "../state/positions.js";
-import { CODEC, KEYS } from "../state/sign-in.test-utils.js";
-import { deferred } from "./clock.test-utils.js";
-import { createDynamoStateTable } from "../state/dynamo.js";
-import { createCallbacks, type CallbacksOptions } from "./callbacks.js";
+import { createCallbacks } from "./callbacks.js";
 
 const OWNER = `0x${"a1".repeat(20)}` as const;
 const OTHER = `0x${"b2".repeat(20)}` as const;
@@ -20,12 +14,6 @@ const REQUEST = "11111111-1111-4111-8111-111111111111";
 const OTHERS_REQUEST = "22222222-2222-4222-8222-222222222222";
 const person = { owner: OWNER, chainId: FAKE_CHAIN_ID, epoch: 3 };
 const SEGMENT = `s-${"1".repeat(64)}`;
-const position = {
-  connector: "github",
-  namespace: "",
-  controlVersion: 1,
-  logPosition: 2,
-};
 const path = (owner: string, scope: string, name: string) =>
   `/v1/chains/${FAKE_CHAIN_ID}/blobs/${owner}/${encodeURIComponent(scope)}/${name}`;
 const CONTROL = path(OWNER, "pdpp.github~", `h-${"1".repeat(64)}`);
@@ -39,42 +27,22 @@ const slowKeys = {
     return keys.deriveKey(...args);
   },
 };
-const savePosition = vi.fn<CallbacksOptions["savePosition"]>(() => ({
-  status: "ok",
-}));
-const loadPosition = vi.fn<CallbacksOptions["loadPosition"]>(
-  async () => position,
-);
-const listPositions = vi.fn<CallbacksOptions["listPositions"]>();
 const report = Object.assign(vi.fn(), { takeCounts: () => ({}) });
 let callbacks: ReturnType<typeof createCallbacks>;
 let client: http2.ClientHttp2Session;
-let server: http2.Http2Server;
 let close: () => void;
 
 beforeEach(async () => {
   deriving = undefined;
-  savePosition.mockClear();
-  loadPosition.mockClear();
-  listPositions.mockImplementation(async () => ({
-    sources: ["github", "spotify", "vana-system-x"].map((connector) => ({
-      connector,
-      namespace: "",
-    })),
-    next: null,
-  }));
   report.mockClear();
   callbacks = createCallbacks({
     keys: slowKeys,
     storageUrl: "https://storage.example",
     gatewayUrl: "https://gateway.example",
     person,
-    savePosition,
-    listPositions,
-    loadPosition,
     report,
   });
-  server = http2.createServer(callbacks.handle);
+  const server = http2.createServer(callbacks.handle);
   const tcp = createServer((socket) => server.emit("connection", socket));
   await new Promise<void>((resolve) => tcp.listen(0, "127.0.0.1", resolve));
   const { port } = tcp.address() as AddressInfo;
@@ -196,76 +164,6 @@ it("keeps a signature back when the request ends while it is made", async () => 
   expect(await signRead(CONTROL)).toEqual({ status: 403, text: "" });
 });
 
-it("loads a position only for a live grant, including at delivery", async () => {
-  const end = callbacks.begin(REQUEST, access("github.profile"));
-  const load = (connector: string) =>
-    call("POST", "/v1/positions/load", { connector, namespace: "" });
-  expect((await load("spotify")).status).toBe(403);
-  expect((await load("")).status).toBe(400);
-  expect(loadPosition).not.toHaveBeenCalled();
-  expect(JSON.parse((await load("github")).text)).toEqual(position);
-  loadPosition.mockImplementationOnce(async () => {
-    end();
-    return position;
-  });
-  expect(await load("github")).toEqual({ status: 403, text: "" });
-});
-
-it.each(["load", "list"])(
-  "cancels every DynamoDB request for a position %s",
-  async (operation) => {
-    const client = new DynamoDBClient({ region: "local" });
-    const send = vi.spyOn(client, "send");
-    const store = createStoredPositions(
-      createDynamoStateTable(client, "test"),
-      CODEC,
-      KEYS.lookup,
-    );
-    const end = callbacks.begin(REQUEST, access("github.profile"));
-    if (operation === "list") {
-      send.mockResolvedValueOnce({
-        LastEvaluatedKey: { pk: { S: "p" }, sk: { S: "s" } },
-      });
-      listPositions.mockImplementationOnce((cursor, signal) =>
-        store.list("owner:3", cursor, signal),
-      );
-    } else {
-      loadPosition.mockImplementationOnce(async (source, signal) =>
-        store.load("owner:3", source, signal),
-      );
-    }
-    send.mockImplementationOnce(async () => {
-      end();
-      return {};
-    });
-    const body =
-      operation === "load"
-        ? { connector: "github", namespace: "" }
-        : { cursor: null };
-    const result = await call("POST", "/v1/positions/" + operation, body);
-    expect(result.status).toBe(403);
-    expect(send).toHaveBeenCalledTimes(operation === "list" ? 2 : 1);
-    for (const [, options] of send.mock.calls)
-      expect(options).toMatchObject({ abortSignal: { aborted: true } });
-    client.destroy();
-  },
-);
-
-it("remembers a position of a granted source only", async () => {
-  callbacks.begin(REQUEST, access("github.profile"));
-  const save = (value: unknown, id = REQUEST) =>
-    call("PUT", "/v1/positions", value, id);
-  expect((await save(position)).status).toBe(204);
-  expect(savePosition).toHaveBeenCalledExactlyOnceWith(
-    position,
-    expect.any(Object),
-  );
-  expect((await save({ ...position, connector: "spotify" })).status).toBe(403);
-  expect((await save({ ...position, extra: 1 })).status).toBe(400);
-  expect((await save(position, OTHERS_REQUEST)).status).toBe(403);
-  expect(savePosition).toHaveBeenCalledOnce();
-});
-
 it("refuses a large body, a broken one and an unknown route", async () => {
   callbacks.begin(REQUEST, access("github.profile"));
   const sign = "/v1/storage-reads/sign";
@@ -273,73 +171,3 @@ it("refuses a large body, a broken one and an unknown route", async () => {
   expect((await call("POST", sign, "{")).status).toBe(400);
   expect((await call("GET", sign)).status).toBe(404);
 });
-
-it("lists only source IDs of the live grant", async () => {
-  const end = callbacks.begin(REQUEST, access("github.profile"));
-  const list = () => call("POST", "/v1/positions/list", { cursor: null });
-  expect(JSON.parse((await list()).text)).toEqual({
-    sources: [{ connector: "github", namespace: "" }],
-    next: null,
-  });
-  end();
-  expect((await list()).status).toBe(403);
-  callbacks.begin(REQUEST, access("*"));
-  expect((await list()).text).not.toContain("vana-system-x");
-});
-
-it("excludes reserved sources from wildcard position callbacks", async () => {
-  callbacks.begin(REQUEST, access("*"));
-  const source = { connector: "vana-system-x", namespace: "" };
-  expect
-    .soft((await call("POST", "/v1/positions/load", source)).status)
-    .toBe(403);
-  expect(
-    (await call("PUT", "/v1/positions", { ...position, ...source })).status,
-  ).toBe(403);
-});
-
-it.each(["request", "connection", "grant"])(
-  "does not write after the %s ends during a checkpoint lookup",
-  async (ending) => {
-    const table = createMemoryStateTable();
-    const writes = vi.spyOn(table, "write");
-    const reading = deferred<void>();
-    const release = deferred<void>();
-    const finished = deferred<void>();
-    vi.spyOn(table, "get").mockImplementationOnce(async () => {
-      reading.resolve();
-      await release.promise;
-      return null;
-    });
-    const positions = createStoredPositions(table, CODEC, KEYS.lookup);
-    savePosition.mockImplementationOnce(async (value, options) => {
-      try {
-        return await positions.save("owner:3", value, options);
-      } finally {
-        finished.resolve();
-      }
-    });
-    let allowed = true;
-    const end = callbacks.begin(
-      REQUEST,
-      access("github.profile"),
-      () => allowed,
-    );
-    const closed = deferred<void>();
-    server.once("stream", (stream) =>
-      stream.once("close", () => closed.resolve()),
-    );
-    const result = call("PUT", "/v1/positions", position).catch(() => null);
-    await reading.promise;
-    if (ending === "request") end();
-    if (ending === "grant") allowed = false;
-    if (ending === "connection") {
-      client.destroy();
-      await closed.promise;
-    }
-    release.resolve();
-    await finished.promise;
-    await result;
-    expect(writes).not.toHaveBeenCalled();
-  },
-);

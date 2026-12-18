@@ -1,13 +1,7 @@
 /** What the person program asks of its front door: HTTP/2 on its own socket. */
 import http2 from "node:http2";
 import type { Duplex } from "node:stream";
-import type { HostedSourceId } from "@opendatalabs/personal-server-ts-core/hosted-stream-reader";
 import { REQUEST_ID_HEADER, type PersonCallbacks } from "../contracts/index.js";
-import {
-  POSITION_PAGE_SIZE,
-  parsePosition,
-  parseSource,
-} from "../contracts/person.js";
 import type { Log } from "./log.js";
 
 /** A signature takes a key derivation and no network. */
@@ -39,7 +33,6 @@ export function createCallbacks(
   session.on("error", () => undefined);
 
   async function send(
-    method: "POST" | "PUT",
     path: string,
     requestId: string,
     body: unknown,
@@ -51,7 +44,7 @@ export function createCallbacks(
     try {
       const stream = session.request(
         {
-          ":method": method,
+          ":method": "POST",
           ":path": path,
           [REQUEST_ID_HEADER]: requestId,
           "content-type": "application/json",
@@ -97,72 +90,10 @@ export function createCallbacks(
   return {
     signStorageRead: ({ requestId, method, uri }, signal) =>
       signed(
-        send(
-          "POST",
-          "/v1/storage-reads/sign",
-          requestId,
-          { method, uri },
-          signal,
-        ),
+        send("/v1/storage-reads/sign", requestId, { method, uri }, signal),
       ),
     signCutoverRead: ({ requestId }, signal) =>
-      signed(send("POST", "/v1/cutover-reads/sign", requestId, {}, signal)),
-    async listPositions({ requestId, cursor }, signal) {
-      const { sources, next } = ((await send(
-        "POST",
-        "/v1/positions/list",
-        requestId,
-        { cursor },
-        signal,
-      )) ?? {}) as { sources?: unknown; next?: unknown };
-      if (
-        !Array.isArray(sources) ||
-        sources.length > POSITION_PAGE_SIZE ||
-        (next !== null && (typeof next !== "string" || next.length > 64))
-      )
-        throw new CallbackFailed(0);
-      return {
-        next,
-        sources: sources.map((value) => {
-          const source = parseSource(value);
-          if (!source) throw new CallbackFailed(0);
-          return source;
-        }),
-      };
-    },
-    async loadPosition({ requestId, source }, signal) {
-      const body = await send(
-        "POST",
-        "/v1/positions/load",
-        requestId,
-        source,
-        signal,
-      );
-      if (body === null) return null;
-      return positionFor(body, source);
-    },
-    async savePosition({ requestId, position }, signal) {
-      const body = await send(
-        "PUT",
-        "/v1/positions",
-        requestId,
-        position,
-        signal,
-      );
-      if (body === undefined) return;
-      return positionFor(body, position);
-    },
+      signed(send("/v1/cutover-reads/sign", requestId, {}, signal)),
     close: () => session.destroy(),
   };
-}
-
-function positionFor(body: unknown, source: HostedSourceId) {
-  const position = parsePosition(body);
-  if (
-    !position ||
-    position.connector !== source.connector ||
-    position.namespace !== source.namespace
-  )
-    throw new CallbackFailed(0);
-  return position;
 }

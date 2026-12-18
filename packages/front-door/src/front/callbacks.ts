@@ -1,6 +1,5 @@
 /**
- * What one person sandbox may ask of the front door: a signature for one read,
- * and to remember how far it read. Every call names a request that is under way
+ * A sandbox may ask for a signature for one read. Every call names a live request
  * in this sandbox. The front door decides from the grants it checked for that
  * request, and never from what the sandbox says about itself.
  */
@@ -11,10 +10,6 @@ import type {
   IncomingHttpHeaders,
 } from "node:http2";
 import type { HostedReadAccess } from "@opendatalabs/personal-server-ts-core/hosted-read-access";
-import type {
-  HostedSourceId,
-  HostedSourcePosition,
-} from "@opendatalabs/personal-server-ts-core/hosted-stream-reader";
 import { REQUEST_ID_HEADER } from "../contracts/index.js";
 import {
   CutoverReadRefused,
@@ -24,16 +19,6 @@ import {
   type KeyDeriver,
   type ReadSession,
 } from "../keys/index.js";
-import {
-  type PositionPage,
-  parsePosition,
-  parseSource,
-} from "../contracts/person.js";
-import {
-  PositionLimit,
-  type SaveResult,
-  type PositionSave,
-} from "./positions.js";
 import type { Report } from "./report.js";
 
 const MAX_BODY_BYTES = 16 * 1024;
@@ -44,18 +29,6 @@ export interface CallbacksOptions {
   gatewayUrl: string;
   /** Whose sandbox this is. Fixed when it was assigned. */
   person: Omit<ReadSession, "isLive">;
-  listPositions(
-    cursor: string | null,
-    signal: AbortSignal,
-  ): Promise<PositionPage>;
-  loadPosition(
-    source: HostedSourceId,
-    signal: AbortSignal,
-  ): Promise<HostedSourcePosition | null>;
-  savePosition(
-    position: HostedSourcePosition,
-    options: PositionSave,
-  ): SaveResult | Promise<SaveResult>;
   report: Report;
 }
 
@@ -73,7 +46,6 @@ export interface Callbacks {
 }
 
 interface Live {
-  end: AbortController;
   allowed: () => boolean;
   access: HostedReadAccess;
 }
@@ -92,12 +64,6 @@ export function createCallbacks(options: CallbacksOptions): Callbacks {
     const session: ReadSession = {
       ...person,
       isLive: () => live.get(id) === asked && asked.allowed(),
-    };
-    const positionSignal = () => {
-      const closed = new AbortController();
-      request.stream.once("close", () => closed.abort());
-      if (request.stream.closed || request.stream.destroyed) closed.abort();
-      return AbortSignal.any([asked.end.signal, closed.signal]);
     };
     const body = await readJson(request);
     switch (`${request.method} ${request.url}`) {
@@ -119,56 +85,6 @@ export function createCallbacks(options: CallbacksOptions): Callbacks {
           isLive: session.isLive,
           body: await signCutoverRead({ keys, gatewayUrl }, session),
         };
-      case "POST /v1/positions/list": {
-        const cursor = (body as { cursor?: unknown } | null)?.cursor;
-        if (
-          cursor !== null &&
-          (typeof cursor !== "string" || cursor.length > 64)
-        )
-          return { status: 400 };
-        if (!session.isLive()) return { status: 403 };
-        const page = await options.listPositions(cursor, positionSignal());
-        const sources = page.sources.filter((s) =>
-          access.mayReadSource(s.connector),
-        );
-        return {
-          status: 200,
-          body: { sources, next: page.next },
-          isLive: session.isLive,
-        };
-      }
-      case "POST /v1/positions/load":
-      case "PUT /v1/positions": {
-        const save = request.method === "PUT" ? parsePosition(body) : null;
-        const source = request.method === "PUT" ? save : parseSource(body);
-        if (!source) return { status: 400 };
-        if (!session.isLive() || !access.mayReadSource(source.connector))
-          return { status: 403 };
-        if (!save)
-          return {
-            status: 200,
-            body: await options.loadPosition(source, positionSignal()),
-            isLive: session.isLive,
-          };
-        const signal = positionSignal();
-        const result = await options.savePosition(save, {
-          signal,
-          checkLive() {
-            if (
-              !session.isLive() ||
-              request.stream.closed ||
-              request.stream.destroyed
-            )
-              throw new RequestEnded();
-          },
-        });
-        if (result.status === "behind")
-          return { status: 200, body: result.position, isLive: session.isLive };
-        return {
-          status: result.status === "conflict" ? 412 : 204,
-          isLive: session.isLive,
-        };
-      }
       default:
         return { status: 404 };
     }
@@ -176,12 +92,10 @@ export function createCallbacks(options: CallbacksOptions): Callbacks {
 
   return {
     begin(requestId, access, allowed = () => true) {
-      live.get(requestId)?.end.abort();
-      const entry: Live = { access, allowed, end: new AbortController() };
+      const entry: Live = { access, allowed };
       live.set(requestId, entry);
       return () => {
         if (live.get(requestId) === entry) live.delete(requestId);
-        entry.end.abort();
       };
     },
 
@@ -216,16 +130,13 @@ export function createCallbacks(options: CallbacksOptions): Callbacks {
 }
 
 class BadBody extends Error {}
-class RequestEnded extends Error {}
 
 function statusOf(error: unknown): number {
   if (
-    error instanceof RequestEnded ||
     error instanceof StorageReadRefused ||
     error instanceof CutoverReadRefused
   )
     return 403;
-  if (error instanceof PositionLimit) return 409;
   return error instanceof BadBody ? 400 : 503;
 }
 

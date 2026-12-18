@@ -194,6 +194,7 @@ export function createEnvelopes(options: {
           serverPublicKey: identity.serverPublicKey,
           secretVersion: MASTER_SIGNATURE_SECRET_VERSION,
           secret: toHex(bytes),
+          // Keep the v1 format. Durable positions are deferred to a follow-up.
           positions: [],
         };
       } finally {

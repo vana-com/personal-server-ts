@@ -193,7 +193,6 @@ const ALLOWED = new Set([
   "front-door/person/main.js",
   "front-door/person/old-files.js",
   "front-door/person/person-server.js",
-  "front-door/person/position-writer.js",
   "front-door/person/read-only-fetch.js",
   "front-door/person/requests-server.js",
   "front-door/person/run.js",

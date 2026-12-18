@@ -1,6 +1,5 @@
 import { getPath } from "hono/utils/url";
 import { SandboxLost, POOL_LIMITS } from "./pool.js";
-import type { Positions } from "./positions.js";
 import { createReads } from "./reads.js";
 import { personPool, dispatch, placementFailure } from "./dispatch.js";
 
@@ -21,7 +20,6 @@ import type { KeyDeriver } from "../keys/index.js";
 import { openDynamo } from "../state/dynamo.js";
 import { createDailyLimit } from "../state/limits.js";
 import { createActivity } from "../state/activity.js";
-import { createStoredPositions } from "../state/positions.js";
 import { failure, parseError } from "./mcp-answers.js";
 import { PersonRequestTooLarge } from "./person-link.js";
 import { createSharedLimiter } from "./shared-limits.js";
@@ -63,7 +61,6 @@ export interface FrontPorts {
   clock?: Clock;
   requestFetch?: typeof fetch;
   report?: Report;
-  positions?: Positions;
   openDynamo?: typeof openDynamo;
   /** Transfer the startup subscription to the pool. */
   beforePoolOpen?(): void;
@@ -191,11 +188,7 @@ export async function createFrontDoor(
   });
   const pool = personPool(
     settings,
-    {
-      ...ports,
-      keeper,
-      positions: stores ? createStoredPositions(...stores) : ports.positions,
-    },
+    { ...ports, keeper },
     envelopes,
     clock,
     report,

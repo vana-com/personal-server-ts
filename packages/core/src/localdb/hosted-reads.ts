@@ -22,23 +22,22 @@ import { createGrantedSources, type SourceNames } from "./granted-sources.js";
 import {
   HostedReadError,
   type HostedGrantReader,
-  type HostedSourceId,
   type HostedSourcePosition,
   type HostedSourceStatus,
   type HostedStreamReader,
 } from "./hosted-reader.js";
 
 /**
- * A store may seed a whole reader or fetch each source when first needed.
- * Both loads fail closed. A host that queues saves must flush them at release.
+ * Keeps the newest position seen of each source outside the server, so a new
+ * server refuses a Gateway that shows less. A failed `load` refuses reads; a
+ * failed `save` is logged. There is no store yet: the default keeps nothing,
+ * and then only a rollback within one server's life is noticed. The planned
+ * store, which lands with the shared state work: the attested front door keeps
+ * each owner's highest released positions in the shared encrypted state
+ * database, and hands them to each new sandbox with the key.
  */
 export interface HostedPositionStore {
   load(): Promise<readonly HostedSourcePosition[]>;
-  listSources?(): Promise<readonly HostedSourceId[]>;
-  onFailure?(): void;
-  onGeneration?(source: HostedSourceId, generation: number): void;
-  used?(position: HostedSourcePosition): void;
-  loadSource?(source: HostedSourceId): Promise<HostedSourcePosition | null>;
   save(position: HostedSourcePosition): Promise<void>;
 }
 
@@ -61,8 +60,6 @@ export interface HostedStreamReadsOptions extends SourceNames {
   readonly open: (
     knownPositions: readonly HostedSourcePosition[],
     onPosition: (position: HostedSourcePosition) => void,
-    positions: HostedPositionStore,
-    onPositionGeneration: (source: HostedSourceId, generation: number) => void,
   ) => Promise<HostedStreamReader>;
   readonly positions?: HostedPositionStore;
   readonly waitMs: number;
@@ -74,10 +71,6 @@ export interface HostedStreamReadsOptions extends SourceNames {
 }
 
 export interface HostedStreamReads extends OnDemandStreamReads {
-  invalidatePosition(
-    source: HostedSourceId,
-    reason: "behind" | "conflict",
-  ): void;
   /** Drops all loaded data. Every later read is refused. */
   close(): Promise<void>;
 }
@@ -243,15 +236,7 @@ export function createHostedStreamReads(
         );
       });
       for (const position of saved) keepNewest(position);
-      lastOpened = await options.open(
-        [...newest.values()],
-        onPosition,
-        positions,
-        (source, generation) => {
-          newest.delete(controlScope(source.connector, source.namespace));
-          positions.onGeneration?.(source, generation);
-        },
-      );
+      lastOpened = await options.open([...newest.values()], onPosition);
       return lastOpened;
     })();
     const attempt = opening;
@@ -375,12 +360,7 @@ export function createHostedStreamReads(
     open.forGrant({
       connectors,
       waitMs: Math.max(1, until - Date.now()),
-      onSources(sources) {
-        onSources?.(sources);
-        for (const source of sources)
-          if (source.state === "ready" || source.state === "deleted")
-            positions.used?.(source.position);
-      },
+      ...(onSources && { onSources }),
     });
 
   type Listed = Awaited<ReturnType<HostedGrantReader["list"]>>;
@@ -673,9 +653,6 @@ export function createHostedStreamReads(
     takeTurn,
     forRequest: () => forRequest(fromNow(), true),
     since: (startedAt) => forRequest(startedAt + options.waitMs, false),
-    invalidatePosition(source, reason) {
-      lastOpened?.invalidatePosition(source, reason);
-    },
     async close() {
       closed = true;
       const open = await opening?.catch(() => undefined);

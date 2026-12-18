@@ -40,7 +40,6 @@ export interface HostedReadAccess {
    * Whether the request may read this storage path: the path alone, as a
    * signature covers it, without an origin or a query.
    */
-  mayReadSource(connector: string): boolean;
   mayReadPath(path: string): boolean;
 }
 
@@ -105,11 +104,7 @@ export function createHostedReadAccess(options: {
       : new Set(named.filter((name) => !isReservedSystemConnector(name)));
   const prefix = `/v1/chains/${chainId}/blobs/${owner.toLowerCase()}/`;
 
-  const mayReadSource = (connector: string) =>
-    !isReservedSystemConnector(connector) &&
-    (sources === "all" || sources.has(connector));
   return {
-    mayReadSource,
     sources,
     files,
     mayReadPath(path) {
@@ -119,7 +114,11 @@ export function createHostedReadAccess(options: {
       const stored = parseScope(scope);
       if (stored) {
         const { connector } = stored;
-        if (!mayReadSource(connector)) return false;
+        if (
+          isReservedSystemConnector(connector) ||
+          (sources !== "all" && !sources.has(connector))
+        )
+          return false;
         return stored.kind === "control"
           ? parseBlobName(name) !== null
           : isLogStream(stored.stream) &&

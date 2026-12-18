@@ -38,14 +38,15 @@ during encoding. Process memory can exceed the queue limit.
 A single answer over 32 MiB gets 413. A full queue returns 503 with a
 one-second retry delay. Completion or a reset releases the space.
 
-Keep the request live for signing and position callbacks until completion
-or cancellation. Check the request's current access again before returning
-a signature. Storage may cache the server registration for up to 60 seconds.
-Retry a failed position save only under a grant for its source. The
-[shared-state rules](../front/README.md#shared-state) describe why a sandbox
-may release an older answer when another host is ahead. The shared
-reader materializes encrypted files and stream history in process memory,
-including remote deletions. Its cache disappears with the process.
+Keep the request live for signing callbacks until completion or cancellation.
+Check the request's current access again before returning a signature.
+Storage may cache the server registration for up to 60 seconds.
+
+The reader keeps files, stream history, deletions and source positions in
+memory. It checks for rollback against what this sandbox has seen. Durable
+positions are deferred to a follow-up, so a Gateway rollback across a
+sandbox restart goes undetected. As with the two hosts in PLAN §6.4,
+each sandbox has its own view of the latest data.
 
 The build checks contributing workspace modules and dependency packages
 against a reviewed list, and rejects known mutation calls in the output.
