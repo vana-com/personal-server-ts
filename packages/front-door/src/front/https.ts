@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { Socket } from "node:net";
 import { createServer, type Server } from "node:https";
 import { getRequestListener } from "@hono/node-server";
@@ -30,7 +31,6 @@ interface ListenOptions {
   port?: number;
   /** A local test authority. The guest uses Node's public roots. */
   roots?: readonly string[];
-  printRequest?(pem: string): void;
 }
 
 class StartupDrained extends Error {}
@@ -119,9 +119,36 @@ async function listen(
     await pause(clock, 1000, signal);
   }
   const key = await bounded(clock, openTlsKey(keeper, hostname), { signal });
-  const print =
-    options.printRequest ?? ((pem: string) => process.stdout.write(pem));
-  print(signingRequest(key, hostname));
+  const csr = signingRequest(key, hostname);
+  const digest = createHash("sha256").update(csr).digest();
+  const refresh = new AbortController();
+  const publish = async (signal: AbortSignal) => {
+    try {
+      const attestationDocument = await bounded(
+        clock,
+        keeper.attestCsr(digest),
+        { signal },
+      );
+      await bounded(clock, host.publishCsr({ csr, attestationDocument }), {
+        signal,
+      });
+      return 300_000;
+    } catch {
+      // A publication failure must not keep an existing chain out of service.
+      if (!signal.aborted) report("csr-unavailable");
+      return 30_000;
+    }
+  };
+  const next = await publish(signal);
+  signal.throwIfAborted();
+  let cancelRefresh = () => {};
+  const schedule = (ms: number) => {
+    if (!refresh.signal.aborted)
+      cancelRefresh = clock.after(
+        ms,
+        () => void publish(refresh.signal).then(schedule),
+      );
+  };
   const sockets = new Set<Socket>();
   let server: Server | undefined;
   let stop = () => {};
@@ -134,6 +161,8 @@ async function listen(
       opening();
     },
     onDrain(ms) {
+      refresh.abort();
+      cancelRefresh();
       stop();
       const listener = server;
       if (!listener) return;
@@ -153,6 +182,7 @@ async function listen(
       });
     },
   });
+  schedule(next);
   const listener = getRequestListener(
     (request, { incoming }) => {
       // Hono's body limit reconstructs requests without a known length.
@@ -230,7 +260,7 @@ async function listen(
   });
 }
 
-/** Guest process boundary. Only the public CSR bypasses the event writer. */
+/** Guest process boundary. */
 export async function runFrontDoor(
   settings: FrontSettings,
   ports: FrontPorts,

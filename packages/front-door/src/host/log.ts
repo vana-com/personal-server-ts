@@ -1,5 +1,5 @@
 /**
- * The launcher's only way to write a log line. It takes fixed event names,
+ * The launcher's structured event log. It takes fixed event names,
  * numbers, and words from fixed lists, so no line can name a person: nothing
  * from a request, a path or an error text of another service goes in.
  */
@@ -47,8 +47,29 @@ export type LaunchFailure =
 
 export type Log = (event: LogEvent) => void;
 
+// Install one error handler per output on first use. A slow reader may lose
+// lines. A disconnected one disables just its own stream for this process.
+function lineWriter(stream: typeof process.stdout | typeof process.stderr) {
+  let started = false;
+  let failed = false;
+  return (line: string) => {
+    if (!started) {
+      started = true;
+      stream.on("error", () => {
+        failed = true;
+      });
+    }
+    if (failed || !stream.writable || stream.writableNeedDrain) return;
+    try {
+      stream.write(line + "\n");
+    } catch {
+      failed = true;
+    }
+  };
+}
+
+export const logGuest = lineWriter(process.stderr);
+const writeEvent = lineWriter(process.stdout);
 export const logToStdout: Log = (event) => {
-  process.stdout.write(
-    `${JSON.stringify({ time: new Date().toISOString(), ...event })}\n`,
-  );
+  writeEvent(JSON.stringify({ time: new Date().toISOString(), ...event }));
 };

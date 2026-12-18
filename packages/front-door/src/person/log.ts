@@ -5,6 +5,17 @@
  */
 import { writeSync } from "node:fs";
 
+// The keeper passes one nonblocking vsock descriptor to the guest program.
+// Send only explicitly formatted events. Never redirect arbitrary library
+// output or stacks to the host. Local runs keep writing events to stdout.
+export function writeGuestEvent(line: string) {
+  try {
+    writeSync(Number(process.env.GUEST_EVENT_FD ?? 1), line);
+  } catch {
+    // A full or disconnected log channel may lose events.
+  }
+}
+
 export type LogEvent =
   /** All code is loaded; `ms` since the process started. */
   | "ready"
@@ -65,13 +76,7 @@ export function createLog(write: (line: string) => void): Log {
  * error ends the process with its name.
  */
 export function takeOverOutput(): Log {
-  const log = createLog((line) => {
-    try {
-      writeSync(1, `${line}\n`);
-    } catch {
-      // Nobody reads it.
-    }
-  });
+  const log = createLog((line) => writeGuestEvent(line + "\n"));
   const drop = () => undefined;
   for (const [name, value] of Object.entries(console))
     if (typeof value === "function")

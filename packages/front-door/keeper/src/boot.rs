@@ -22,6 +22,7 @@ const NSM_DEVICE: &str = "/dev/nsm";
 const MODULES: &str = "virtio_pci virtio_net vmw_vsock_virtio_transport nsm";
 const HOST_CID: u32 = 2;
 const BOOT_PORT: u32 = 5000;
+const EVENT_PORT: u32 = 5001;
 const BOOT_WAIT: Duration = Duration::from_secs(30);
 
 /// The host's one line: `net <our address>/30 <its address> <front|user>`.
@@ -133,25 +134,35 @@ fn keep_nsm_to_root() -> Result<(), Refusal> {
 fn host_stream() -> Result<File, Refusal> {
     let give_up = Instant::now() + BOOT_WAIT;
     while Instant::now() < give_up {
-        // SAFETY: `address` is a valid sockaddr_vm for the length passed, and a
-        // descriptor is owned by exactly one File or closed.
-        unsafe {
-            let fd = libc::socket(libc::AF_VSOCK, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0);
-            if fd >= 0 {
-                let stream = File::from_raw_fd(fd);
-                let mut address: libc::sockaddr_vm = std::mem::zeroed();
-                address.svm_family = libc::AF_VSOCK as libc::sa_family_t;
-                address.svm_cid = HOST_CID;
-                address.svm_port = BOOT_PORT;
-                let size = std::mem::size_of_val(&address) as libc::socklen_t;
-                if libc::connect(fd, (&raw const address).cast(), size) == 0 {
-                    return Ok(stream);
-                }
-            }
+        if let Some(stream) = connect_host(BOOT_PORT, 0) {
+            return Ok(stream);
         }
         std::thread::sleep(Duration::from_millis(2));
     }
     Err(Refusal::Failed)
+}
+
+fn connect_host(port: u32, flags: libc::c_int) -> Option<File> {
+    // SAFETY: address is a valid sockaddr_vm for its length. The file owns
+    // the new descriptor and closes it on failure.
+    unsafe {
+        let fd = libc::socket(libc::AF_VSOCK, libc::SOCK_STREAM | libc::SOCK_CLOEXEC | flags, 0);
+        if fd < 0 {
+            return None;
+        }
+        let stream = File::from_raw_fd(fd);
+        let mut address: libc::sockaddr_vm = std::mem::zeroed();
+        address.svm_family = libc::AF_VSOCK as libc::sa_family_t;
+        address.svm_cid = HOST_CID;
+        address.svm_port = port;
+        let size = std::mem::size_of_val(&address) as libc::socklen_t;
+        let connected = libc::connect(fd, (&raw const address).cast(), size) == 0;
+        // Writes before a nonblocking connect completes can be dropped.
+        (connected
+            || (flags & libc::SOCK_NONBLOCK != 0
+                && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINPROGRESS)))
+        .then_some(stream)
+    }
 }
 
 /// `words` are split on spaces. No shell is involved.
@@ -161,7 +172,7 @@ fn run(program: &str, words: &str) -> Result<(), Refusal> {
     done.then_some(()).ok_or(Refusal::Failed)
 }
 
-/// Starts Node as its own user, with nothing from this process but two names.
+/// Starts Node as its own user with two addresses and an optional event socket.
 pub fn start_node(
     settings: &Settings,
     role: &str,
@@ -181,6 +192,16 @@ pub fn start_node(
         .current_dir("/tmp")
         .uid(settings.node_user)
         .gid(settings.node_user);
+    // Diagnostics never wait for a host or require a reader. The software
+    // keeper runs outside a sandbox and keeps its local stdout.
+    if !cfg!(feature = "fake-nsm") {
+        if let Some(events) = connect_host(EVENT_PORT, libc::SOCK_NONBLOCK) {
+            if let Ok(child) = events.try_clone() {
+                crate::events::pass_to(&mut node, child);
+            }
+            let _ = crate::events::EVENTS.set(events);
+        }
+    }
     // SAFETY: prctl is async-signal-safe and touches no memory of ours.
     unsafe {
         node.pre_exec(|| match libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) {

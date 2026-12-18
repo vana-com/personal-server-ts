@@ -9,7 +9,12 @@ import { readFile, rm } from "node:fs/promises";
 import { connect } from "node:net";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import type { HostControl, HostEvent, Slot } from "../contracts/host.js";
+import type {
+  HostControl,
+  HostEvent,
+  Slot,
+  TlsCsr,
+} from "../contracts/host.js";
 import { HostError } from "./errors.js";
 import {
   createKmsRelay,
@@ -60,6 +65,7 @@ export interface LauncherConfig {
 export interface LauncherDeps {
   system: HostSystem;
   log: Log;
+  journal?: (line: string) => void;
   kms?: KmsRelay;
   restart?: () => void;
   /** Resolves when the address accepts on the port. */
@@ -69,6 +75,7 @@ export interface LauncherDeps {
 export interface Launcher extends Omit<HostControl, "drained"> {
   /** The caller may give up on a start; the sandbox is then stopped. */
   start(signal?: AbortSignal): Promise<Slot>;
+  tlsCsr(): TlsCsr;
   /** Local crash check. No HTTP endpoint. */
   kill(slotId: string): Promise<void>;
   /** Network, then `listen`, then the front door. */
@@ -128,6 +135,7 @@ export function createLauncher(
   let owned = false;
   let opening: Promise<void> | undefined;
   let closed: Promise<void> | undefined;
+  let currentFront: { csr?: TlsCsr } | undefined;
   let front: Promise<void> = Promise.resolve();
 
   const emit = (event: HostEvent) => bus.emit("event", event);
@@ -170,6 +178,7 @@ export function createLauncher(
           image,
           firecracker,
           dir: directory(g),
+          journal: deps.journal,
           signal,
         });
         if (g.role === "user") {
@@ -290,6 +299,7 @@ export function createLauncher(
     let wait = FRONT_RESTART_MS.first;
     while (!closing.signal.aborted && drainEnds === undefined) {
       const g = newGuest("front", FRONT_PLACE);
+      currentFront = {};
       g.launched = launch(g);
       let drained = false;
       try {
@@ -298,6 +308,7 @@ export function createLauncher(
       } catch (error) {
         await logFailure(g, g.launch.signal.reason ?? error);
       }
+      currentFront = undefined;
       bus.emit("frontGone");
       const deaths = Array.from(people.values(), (p) => remove(p).dead);
       people.clear();
@@ -383,6 +394,14 @@ export function createLauncher(
         const ms = Math.round(performance.now() - startedAt);
         log({ event: "kms", outcome, ms });
       }
+    },
+    async publishCsr(bundle) {
+      if (!currentFront) throw new HostError("not-found");
+      currentFront.csr = bundle;
+    },
+    tlsCsr() {
+      if (!currentFront?.csr) throw new HostError("not-found");
+      return currentFront.csr;
     },
     async tlsChain() {
       if (!config.tlsChainFile) throw new HostError("not-configured");

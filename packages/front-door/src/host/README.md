@@ -4,7 +4,7 @@ A Node program, without packages, that turns one image into one front door and
 the person sandboxes it asks for. It implements `HostControl` of
 `src/contracts/host.ts` over HTTP on `10.9.1.1:8080`.
 
-The host is not trusted. The launcher needs no secret, and its log takes only
+The host is not trusted. The launcher needs no secret, and its structured event log takes only
 fixed event names, numbers and words from fixed lists (`log.ts`).
 
 | File           | What it does                                                       |
@@ -37,8 +37,27 @@ fixed event names, numbers and words from fixed lists (`log.ts`).
 
 KMS responds with 403 for permanent refusals and 503 for temporary failures
 or saturation (two requests in flight). Host utilities have an eight-second
-deadline and a 256 KiB limit on each output stream. Firecracker runs for the
-sandbox lifetime with output discarded.
+deadline and a 256 KiB limit on each output stream.
+
+## Guest diagnostics
+
+Confidential Nitro sandboxes have no serial console. The keeper opens a
+separate nonblocking vsock to host port 5001 for its fixed messages and the
+guest program's formatted events. Boot stays on port 5000. Keep debug mode
+off so the boot measurements remain valid. The launcher sends the event
+stream and Firecracker's own stdout and stderr to the journal via launcher stderr.
+Inspect them with
+`journalctl -u front-door-launcher -o cat --grep='^guest '`.
+Each line starts with `guest ROLE PLACE STREAM:` and retains up to 1,024
+printable ASCII characters. Look for `guest front 1 events:` for the front's
+`serving` event. The guest may drop events before connection or under load.
+The launcher drops lines on backpressure independently for structured stdout
+and diagnostic stderr. A failed reader disables its stream until restart.
+The launcher continues draining guest output.
+Treat these lines as untrusted, potentially sensitive diagnostics. Keep them
+out of event parsers and restrict journal access. Set finite `SystemMaxUse`
+and `RuntimeMaxUse` in journald for the host's disk and memory budgets and
+keep journal rate limits enabled.
 
 ## Recovery
 
@@ -91,7 +110,10 @@ share its memory.
    `front-door-host`) and `front-door.eif` from an approved release in
    `/opt/front-door`; `launcher.example.json`, filled in, as
    `/etc/front-door/launcher.json`; the public certificate chain as
-   `/etc/front-door/chain.pem`.
+   `/etc/front-door/chain.pem`. For first issuance set `tlsChainFile` to this
+   path and leave the file absent until the [certificate step](#certificate-issuance-and-renewal).
+   Expect `chain-missing` while the file is absent. If it persists after
+   installation, check the configured path and file permissions.
 7. **Service.** `front-door-launcher.service` in `/etc/systemd/system`, then
    `systemctl enable --now front-door-launcher`.
 8. **Rights of the machine's role.** `kms:Decrypt` on the seed key, which the
@@ -103,3 +125,48 @@ reboot lowers it. A new image means a new host, not a restart.
 The rounds harness requires the stand-in front program for its connection
 counters. CI uses it only for the network check. For the real programs, use
 the [image instructions](../../image/README.md).
+
+## Certificate issuance and renewal
+
+1. Start the launcher with the approved image and seed access. After the
+   seed is ready the front posts its public request and Nitro proof to
+   `POST /v1/tls-csr`. The launcher keeps one pair in memory and clears it
+   when the front exits. The host firewall still reserves TCP control for
+   the front. As the service owner, read the pair over the private, read-only
+   HTTP socket inside the mode 0700 runtime directory.
+
+   ```sh
+   curl --fail --silent --show-error --unix-socket /run/front-door/csr.sock \
+     http://localhost/v1/tls-csr > bundle.json
+   ```
+
+   HTTP 404 means no publication yet. The front retries a failed publication
+   after 30 seconds and refreshes the proof every five minutes. Investigate
+   persistent `csr-unavailable` events before continuing.
+
+2. Transfer the JSON unchanged to a trusted workstation with a correct clock.
+   Build the verifier from reviewed source in `packages/front-door/keeper`
+   with Rust and OpenSSL. Set `EXPECTED_PCR0` to the approved image's 96 hex
+   digits from an independently verified release manifest. Never take this
+   value or the verifier from the launcher.
+
+   ```sh
+   set -eu
+   cargo build --locked --release --bin csr-verify
+   target/release/csr-verify "$EXPECTED_PCR0" < bundle.json > verified.csr
+   openssl req -in verified.csr -noout -text -verify
+   ```
+
+   The verifier checks the pinned Nitro root and signature, nonzero PCR0,
+   front role in PCR17, signed time within ten minutes, the purpose and
+   SHA-256 of the exact PEM, and the PKCS#10 signature. It emits the PEM
+   only on success. This proves recent origin from the approved front image.
+   A host can replay a matching proof within that window. Fetch again if
+   verification fails and stop issuance until all checks pass.
+
+3. Check that the only requested DNS name is the intended hostname. Submit
+   only `verified.csr` to the CA using DNS validation. The private key stays
+   in the guest. Atomically replace `tlsChainFile` with the public PEM leaf
+   followed by its intermediates. The front checks the chain every 30 seconds
+   until the first successful load and hourly thereafter. Confirm HTTPS
+   serves the expected leaf and name. Repeat before expiry for renewal.

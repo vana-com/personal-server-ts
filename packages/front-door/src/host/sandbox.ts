@@ -5,11 +5,15 @@ import { once } from "node:events";
 import { mkdir, writeFile } from "node:fs/promises";
 import { createServer, type Server, type Socket } from "node:net";
 import { join } from "node:path";
-import type { LaunchFailure, Role } from "./log.js";
+import type { Readable } from "node:stream";
+import { logGuest, type LaunchFailure, type Role } from "./log.js";
 import { gatewayAddress, guestAddress, tapName } from "./network.js";
 
 /** The guest dials this vsock port; Firecracker turns it into `<path>_5000`. */
 const BOOT_PORT = 5000;
+// Confidential Nitro sandboxes have no serial console. The keeper opens a
+// separate, optional vsock for fixed guest events, independent of boot.
+const EVENT_PORT = 5001;
 const MAX_LINE = 1024;
 
 export interface SandboxSize {
@@ -18,6 +22,7 @@ export interface SandboxSize {
 }
 
 export interface SandboxOptions extends SandboxSize {
+  journal?: (line: string) => void;
   role: Role;
   place: number;
   /** The measured image. There is no disk, so nothing else goes in. */
@@ -84,11 +89,27 @@ export async function launchSandbox(o: SandboxOptions): Promise<Sandbox> {
   boot.listen(`${vsockPath}_${BOOT_PORT}`);
   await once(boot, "listening");
 
+  const events = createServer((socket) => {
+    connections.add(socket);
+    socket.on("close", () => connections.delete(socket));
+    capture(socket, "events", o);
+  });
+  events.maxConnections = 1;
+  events.listen(`${vsockPath}_${EVENT_PORT}`);
+  try {
+    await once(events, "listening");
+  } catch (error) {
+    boot.close();
+    throw error;
+  }
+
   const child = spawn(
     o.firecracker,
     ["--no-api", "--config-file", configPath],
-    { stdio: "ignore" },
+    { stdio: ["ignore", "pipe", "pipe"] },
   );
+  capture(child.stdout, "stdout", o);
+  capture(child.stderr, "stderr", o);
   const exited = new Promise<number | null>((resolve) => {
     child.on("error", () => {
       if (child.pid === undefined) resolve(null);
@@ -97,6 +118,7 @@ export async function launchSandbox(o: SandboxOptions): Promise<Sandbox> {
   }).then((status) => {
     for (const socket of connections) socket.destroy();
     boot.close();
+    events.close();
     return status;
   });
   const kill = async () => {
@@ -158,4 +180,27 @@ export function aborted(signal: AbortSignal): Promise<never> {
     if (signal.aborted) fail();
     else signal.addEventListener("abort", fail, { once: true });
   });
+}
+
+// Keep draining even when the journal falls behind. Bound the unfinished line
+// independently of how long the guest goes without writing a newline.
+function capture(pipe: Readable, stream: string, o: SandboxOptions) {
+  const journal = o.journal ?? logGuest;
+  let line = "";
+  const flush = () => {
+    if (!line) return;
+    journal(`guest ${o.role} ${o.place} ${stream}: ${line}`);
+    line = "";
+  };
+  pipe.setEncoding("utf8");
+  pipe.on("data", (chunk: string) => {
+    const parts = chunk.split("\n");
+    for (const [index, part] of parts.entries()) {
+      if (index) flush();
+      if (line.length < MAX_LINE)
+        line += part.replace(/[^ -~]/g, "").slice(0, MAX_LINE - line.length);
+    }
+  });
+  pipe.on("error", () => pipe.destroy());
+  pipe.on("close", flush);
 }

@@ -130,6 +130,7 @@ export function createHostClient(origin: string): HostControl {
       if (pending) throw new Error("Incomplete event");
     },
     drained: () => empty("POST", "drained"),
+    publishCsr: (bundle) => empty("POST", "tls-csr", bundle),
     tlsChain: async () => read(await open("GET", "tls-chain", 200)),
     metrics: (values) => empty("POST", "metrics", values),
     async kmsDecrypt(input) {

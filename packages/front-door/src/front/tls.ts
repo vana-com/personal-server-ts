@@ -14,6 +14,7 @@ import {
 import { rootCertificates } from "node:tls";
 import { p256 } from "@noble/curves/p256";
 import type { FrontKeeper, HostControl } from "../contracts/index.js";
+import { HostError } from "../host/errors.js";
 import { bounded, type Clock } from "./clock.js";
 import type { EventName, Report } from "./report.js";
 
@@ -206,8 +207,10 @@ export function followChain(options: {
         said = undefined;
       }
     } catch (error) {
-      outcome =
-        error instanceof ChainRefused ? error.fault : "host-unreachable";
+      if (error instanceof ChainRefused) outcome = error.fault;
+      else if (error instanceof HostError && error.code === "not-configured")
+        outcome = "chain-missing";
+      else outcome = "host-unreachable";
     }
     if (stopped) return;
     if (outcome !== said) report(outcome);

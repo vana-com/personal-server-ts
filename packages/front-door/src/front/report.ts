@@ -10,6 +10,7 @@ import {
   type MetricName,
   type RefusalReason,
 } from "../contracts/index.js";
+import { writeGuestEvent } from "../person/log.js";
 
 type CountName = Exclude<MetricName, `refusals:${string}` | `${string}_now`>;
 
@@ -18,6 +19,7 @@ const EVENTS = {
   serving: null,
   "seed-waiting": null,
   "seed-refused": null,
+  "csr-unavailable": null,
   "chain-loaded": null,
   "chain-missing": null,
   "chain-not-readable": null,
@@ -72,7 +74,7 @@ const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const REFUSALS: ReadonlySet<unknown> = new Set(REFUSAL_REASONS);
 
 export function createReport(
-  write: (line: string) => void = (line) => void process.stdout.write(line),
+  write: (line: string) => void = writeGuestEvent,
   date: () => Date = () => new Date(),
 ): Report {
   let counts: Partial<Record<MetricName, number>> = {};

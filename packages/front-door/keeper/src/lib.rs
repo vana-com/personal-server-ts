@@ -12,6 +12,8 @@ pub mod attest;
 pub mod boot;
 pub mod channel;
 mod cms;
+#[cfg(any(target_os = "linux", test))]
+mod events;
 pub mod handoff;
 pub mod keeper;
 #[cfg(feature = "seed-maker")]

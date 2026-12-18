@@ -1,9 +1,11 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { rmSync, writeFileSync } from "node:fs";
+import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import type { HostEvent, Slot } from "../contracts/index.js";
+import { createHostClient } from "../front/host-client.js";
 import { createControlServer, type ControlServer } from "./control.js";
 import type { LauncherConfig, LauncherDeps } from "./launcher.js";
 import {
@@ -24,7 +26,7 @@ async function open(
   control = createControlServer(host.launcher, (e) => void host.logs.push(e));
   host.launcher.onFrontGone(() => control.dropConnections());
   await host.launcher.open(async () => {
-    url = `http://127.0.0.1:${await control.listen(0, "127.0.0.1")}`;
+    url = `http://127.0.0.1:${await control.listen(0, "127.0.0.1", join(host.runDir, "csr.sock"))}`;
   });
 }
 afterEach(async () => {
@@ -273,4 +275,57 @@ it("stand-in stops every person before acknowledging drain", async () => {
     await drain;
   }
   expect(host.logs).toContainEqual({ event: "drained", acknowledged: true });
+});
+
+it("serves only the current front's CSR and proof on the private operator socket", async () => {
+  await open();
+  const read = (path = "/v1/tls-csr") =>
+    new Promise<unknown>((resolve, reject) => {
+      request({ socketPath: join(host.runDir, "csr.sock"), path }, (res) => {
+        let data = "";
+        res.on("data", (chunk) => (data += chunk));
+        res.on("end", () => resolve([res.statusCode, JSON.parse(data)]));
+      })
+        .on("error", reject)
+        .end();
+    });
+  await vi.waitFor(() =>
+    expect(host.logs.some((e) => e.event === "ready")).toBe(true),
+  );
+  expect(await read()).toEqual([404, { error: "not-found" }]);
+  expect(await read("/v1/sandboxes")).toEqual([404, { error: "not-found" }]);
+  const client = createHostClient(url);
+  const csr =
+    "-----BEGIN CERTIFICATE REQUEST-----\nYWJj\n-----END CERTIFICATE REQUEST-----\n";
+  for (const attestationDocument of ["ab12", "cd34"]) {
+    const bundle = { csr, attestationDocument };
+    await client.publishCsr(bundle);
+    expect(await read()).toEqual([200, bundle]);
+  }
+  const gone = new Promise<void>((resolve) =>
+    host.launcher.onFrontGone(resolve),
+  );
+  process.kill(host.pid("tap1"), "SIGKILL");
+  await gone;
+  await expect(
+    host.launcher.publishCsr({ csr, attestationDocument: "cd34" }),
+  ).rejects.toMatchObject({ code: "not-found" });
+  expect(await read()).toEqual([404, { error: "not-found" }]);
+});
+
+it("rejects malformed or oversized CSR bundles without replacing the last one", async () => {
+  await open();
+  const csr =
+    "-----BEGIN CERTIFICATE REQUEST-----\nYWJj\n-----END CERTIFICATE REQUEST-----\n";
+  const bundle = { csr, attestationDocument: "00ff" };
+  expect((await post("/v1/tls-csr", bundle)).status).toBe(204);
+  for (const body of [
+    { ...bundle, csr: "private bytes" },
+    { ...bundle, csr: csr.repeat(2) },
+    { ...bundle, attestationDocument: "0" },
+    { ...bundle, attestationDocument: "00".repeat(16385) },
+    { ...bundle, csr: "x".repeat(65537) },
+  ])
+    expect((await post("/v1/tls-csr", body)).status).toBe(400);
+  expect(await (await fetch(url + "/v1/tls-csr")).json()).toEqual(bundle);
 });

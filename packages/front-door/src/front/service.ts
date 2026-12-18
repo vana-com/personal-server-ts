@@ -130,6 +130,7 @@ export async function createFrontDoor(
         signal,
         late: (value) => value.key.fill(0),
       }),
+    attestCsr: (data) => bounded(clock, raw.attestCsr(data), { signal }),
     info: (data) => bounded(clock, raw.info(data), { signal }),
     assign: (input) => raw.assign(input),
     release: (id) => bounded(clock, raw.release(id), { signal }),
