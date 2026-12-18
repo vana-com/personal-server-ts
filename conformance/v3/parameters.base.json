@@ -103,6 +103,7 @@
       "secret": "${CONFIDENTIAL_CLIENT_SECRET}"
     }
   ],
+  "internalSubject": "${OWNER_ADDRESS}",
   "recipientTerms": {
     "id": "urn:pdpp:recipient-terms:selection-request",
     "source": "The Personal Server keeps no standing recipient terms; it names the request's own terms with this id (packages/core/src/pdpp/commitments.ts, REQUEST_TERMS_ID)"
