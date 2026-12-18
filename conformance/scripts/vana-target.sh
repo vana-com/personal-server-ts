@@ -1448,6 +1448,21 @@ teardown_recorded_server() {
   rm -f -- "$PID_FILE" "$PID_IDENTITY"
 }
 
+# The owner wallet key this boot signs with. A restart of the same store keeps its owner (the stored connections and the
+# sync tokens sealed to the owner stay valid), so the key is kept in the state dir (owner.key, owner-only) beside the store
+# it belongs to, and `stop` does not remove it. A state dir that never booted gets a fresh key, which is then recorded.
+owner_key_for_boot() {
+  local file="$STATE_DIR/owner.key" key=""
+  if [ -f "$file" ] && [ ! -L "$file" ]; then
+    key=$(cat -- "$file")
+  fi
+  if ! [[ "$key" =~ ^0x[0-9a-f]{64}$ ]]; then
+    key="0x$(openssl rand -hex 32)"
+    printf '%s\n' "$key" | write_private "$file" || return 1
+  fi
+  printf '%s' "$key"
+}
+
 cmd_up() {
   require_checkout
   lock_state_dir
@@ -1461,14 +1476,14 @@ cmd_up() {
     return
   fi
 
+  PDPP_VANA_OWNER_KEY=$(owner_key_for_boot) || die "could not choose the owner wallet key."
   rm -f -- "$LAUNCH_FILE" "$ENV_FILE"
   cmd_compose
   cmd_build
   write_boot_file
   write_launch_manifest || die "could not record the launch manifest."
 
-  # The owner wallet of this boot: a fresh key the server signs the master-key message with (see the boot file).
-  PDPP_VANA_OWNER_KEY="0x$(openssl rand -hex 32)" || die "could not generate the owner wallet key."
+  # The owner wallet of this boot (owner_key_for_boot): the server signs the master-key message with it (see the boot file).
   export PDPP_VANA_OWNER_KEY
   # Before the server exists, so the address cannot have come from it.
   local derived_address
