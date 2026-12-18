@@ -2,9 +2,8 @@
 //! one JSON object per line, as in ../src/contracts/keeper.ts.
 //!
 //! What this boundary is for: front-door Node is trusted for every key. It can ask
-//! for any person's keys and for the token, state and TLS keys. What stays in here
-//! is the seed and the two evidence signing keys, so a break of Node does not last
-//! beyond the keys already taken.
+//! for any person's keys, token, state and TLS keys and DynamoDB credentials.
+//! The seed, evidence signing keys and DynamoDB unsealing key stay here.
 
 use crate::attest::{self, identity_purpose};
 use crate::channel::{End, Session, SocketDir, Waiting};
@@ -302,6 +301,11 @@ impl Keeper {
         let args: Args = serde_json::from_str(args.get()).map_err(|_| Refusal::NotAllowed)?;
         match (self.role == FRONT, op) {
             (_, "status") => Ok(text(self.status())),
+            (true, "openDynamo") => self.seed()?.open_dynamo(
+                given(args.region)?,
+                given(args.table_name)?,
+                given(args.blob)?,
+            ),
             (true, "deriveKey") => {
                 let derived = self.seed()?.key(given(args.path)?, &self.settings.app_id)?;
                 let key = Zeroizing::new(hex::encode(&derived.key[..]));
@@ -390,6 +394,9 @@ struct Request<'a> {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Args<'a> {
     path: Option<&'a str>,
+    region: Option<&'a str>,
+    table_name: Option<&'a str>,
+    blob: Option<&'a str>,
     report_data: Option<&'a str>,
     session_id: Option<&'a str>,
     reason: Option<Refusal>,

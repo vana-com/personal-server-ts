@@ -4,11 +4,13 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { on, EventEmitter } from "node:events";
+import { on, once, EventEmitter } from "node:events";
 import { readFile, rm } from "node:fs/promises";
 import { connect } from "node:net";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { createDynamoForward } from "./dynamo-forward.js";
+import { DYNAMO_GATEWAY } from "../contracts/dynamo.js";
 import type {
   HostControl,
   HostEvent,
@@ -58,6 +60,7 @@ export interface LauncherConfig {
   person: SandboxSize;
   startTimeoutMs: number;
   seed?: SeedBlob;
+  dynamoRegion?: string;
   /** Public chain, PEM. Read for each request, so a renewal needs no restart. */
   tlsChainFile?: string;
 }
@@ -128,6 +131,9 @@ export function createLauncher(
   );
   const turn = createTurns(STARTS_AT_ONCE);
   const bus = new EventEmitter().setMaxListeners(0);
+  const forward =
+    config.dynamoRegion && createDynamoForward(config.dynamoRegion);
+  if (forward) bus.on("frontGone", forward.dropConnections);
   const closing = new AbortController();
   let acknowledged = false;
   let drainEnds: number | undefined;
@@ -341,6 +347,8 @@ export function createLauncher(
         closing.signal.throwIfAborted();
         await network.open(closing.signal);
         closing.signal.throwIfAborted();
+        if (forward)
+          await once(forward.server.listen(443, DYNAMO_GATEWAY), "listening");
         await listen();
         closing.signal.throwIfAborted();
         const poolFreeMib = await memory.freeMib();
@@ -438,6 +446,7 @@ export function createLauncher(
         void front.catch(() => undefined); // observed after all process exits
         closing.abort(new LaunchError("stopped"));
         await opening?.catch(() => undefined);
+        if (forward) await forward.close();
         const tasks = Array.from(guests, remove);
         const cleanup = tasks.map((t) => t.clean);
         await Promise.allSettled(cleanup);

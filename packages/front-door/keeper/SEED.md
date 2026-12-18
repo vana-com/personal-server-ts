@@ -31,7 +31,7 @@ python3 scripts/seed_relay.py seed.json "$VSOCK_PATH" "$GUEST" "$HOST" "$PORT" >
 
 The relay sends `net <guest>/30 <host> front` on the boot socket. It signs
 one request there and forwards one TCP connection on `hostPort` to KMS.
-The maker checks TLS using Nitro time and binds all six output values to
+The maker checks TLS using Nitro time and binds all seven output values to
 a Nitro document. Its user data is SHA-256 of `keeper-seed-output-v1:`
 followed by compact JSON of `values` with sorted keys.
 
@@ -49,3 +49,9 @@ the keeper image. Replace the key policy with the result of
 with `images`, the approved reader PCR0 list. Only the host role with those
 images can decrypt. Nobody can generate. Start the keeper with the verified
 blob and check that its seed status is ready.
+
+Save the verified `dynamoPublicKey` with the commitment for
+[offline sealing and rotation](../README.md). It is bound by the same
+document as the encrypted seed. Older maker outputs without this field
+cannot be used for this procedure. Never regenerate a live seed to recover
+a missing field.

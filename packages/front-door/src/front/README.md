@@ -16,7 +16,7 @@ network, trusted root or upstream URL.
 | `approvalUrl`, `allowedRedirectUris`        | HTTPS approval page and exact HTTPS client callbacks.                                                           |
 | `gatewayUrl`, `gatewayConfig`, `storageUrl` | HTTPS upstream origins and the matching chain ID and contracts.                                                 |
 | `tokenSha256`                               | Lowercase SHA-256 hex digest of the Gateway's agent bearer.                                                     |
-| `dynamo`                                    | Optional object with `region` and `tableName`. Omit for in-memory operation.                                    |
+| `dynamo`                                    | Object with `region`, `tableName`, sealed `current` and optional `next`. Omit for memory.                       |
 | `minimumEra`                                | Lowest accepted sign-in era (positive integer). Refresh grace is off.                                           |
 | `spare`                                     | Waiting sandboxes to keep while space permits. Use 2 for 10 places or 3 for 22. The launcher supplies capacity. |
 
@@ -25,7 +25,7 @@ The required ports are `FrontKeeper` and `HostControl`. Tests use
 measured settings file. It uses the shared keeper socket client and the
 launcher HTTP client. Only the keeper handles the NSM,
 seed and attested channel. Front Node can request keys for any identity and
-for tokens, state and TLS. It is trusted for all of them and for selecting the
+for tokens, state, TLS and DynamoDB. It is trusted for all of them and for selecting the
 connection. The person verifies its own grants again.
 
 ## Operation
@@ -67,8 +67,10 @@ disabled in the guest.
 Set `dynamo` on each front door to use the same existing table. String keys
 are `pk` (partition) and `sk` (sort), and `ttl` is in Unix seconds. The table
 name authenticates each encrypted record, so keep it stable across restores.
-Provisioning, connectivity and the SDK credential provider belong to the
-deployment. Never put credentials in settings. Startup requires a readable
+[Seal and rotate IAM keys](../../README.md) offline. Never put plaintext keys
+in settings. The keeper opens the selected blob at startup. The SDK signs
+with only those credentials and runs TLS to the regional endpoint through
+the launcher on 10.9.1.1 port 443. Startup requires a readable
 era at or above `minimumEra` and never initializes a shared table.
 
 A whole old record can still authenticate. Before serving a restored table,

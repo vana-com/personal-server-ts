@@ -102,11 +102,11 @@ pub fn make(
         return Err(Refusal::Failed);
     }
     let cms = decode(&answer["CiphertextForRecipient"])?;
-    let (commitment, root) = crate::seed::public_values(&key, &cms, chain)?;
+    let public = crate::seed::public_values(&key, &cms, chain)?;
     let values = json!({
         "chainId": chain, "keyId": arn, "encryptionContext": context,
-        "ciphertext": answer["CiphertextBlob"], "seedCommitment": hex::encode(commitment),
-        "kmsRootPubkey": hex::encode(root)
+        "ciphertext": answer["CiphertextBlob"], "seedCommitment": hex::encode(public.commitment),
+        "kmsRootPubkey": hex::encode(public.root), "dynamoPublicKey": hex::encode(public.dynamo)
     });
     let proof = attest::document(nsm, &digest(&values), None, None)?;
     Ok(json!({"values":values,"attestationDocument":STANDARD.encode(proof)}))

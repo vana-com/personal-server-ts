@@ -1491,7 +1491,10 @@ async function meteredClient(scopes?: string[]) {
   await setEra(table, 1);
   await service.drain(0);
   service = await createFrontDoor(
-    { ...settings, dynamo: { region: "local", tableName: TABLE_NAME } },
+    {
+      ...settings,
+      dynamo: { region: "local", tableName: TABLE_NAME, current: "test" },
+    },
     {
       host,
       keeper,
@@ -2089,4 +2092,49 @@ it("checks shared grant pins in bounded batches and retries unavailable reads", 
   expect(
     checked.filter((pk) => pk === "C#" + client.connectionId),
   ).toHaveLength(2);
+});
+
+it("switches to next at startup, then keeps that key after promotion", async () => {
+  const table = createMemoryStateTable();
+  await setEra(table, 1);
+  const region = "us-east-1";
+  const openDynamo = vi.fn(() => ({ table, buckets: table, close: () => {} }));
+  const unseal = vi.fn(async ({ blob }: { blob: string }) => {
+    if (blob === "invalid") throw new Error("refused");
+    return { accessKeyId: blob, secretAccessKey: "local-test" };
+  });
+  for (const [current, next, expected] of [
+    ["old", undefined, "old"],
+    ["old", "new", "new"],
+    ["new", undefined, "new"],
+    ["new", "invalid", undefined],
+  ] as const) {
+    await service.drain(0);
+    openDynamo.mockClear();
+    const start = createFrontDoor(
+      { ...settings, dynamo: { region, tableName: TABLE_NAME, current, next } },
+      {
+        host,
+        clock,
+        keeper: { ...keeper, openDynamo: unseal },
+        openDynamo,
+        report: createReport(() => {}),
+      },
+    );
+    if (!expected) {
+      await expect(start).rejects.toThrow("refused");
+      expect(openDynamo).not.toHaveBeenCalled();
+    } else {
+      service = await start;
+      expect(openDynamo).toHaveBeenCalledWith(region, TABLE_NAME, {
+        accessKeyId: expected,
+        secretAccessKey: "local-test",
+      });
+      expect(unseal).toHaveBeenLastCalledWith({
+        region,
+        tableName: TABLE_NAME,
+        blob: expected,
+      });
+    }
+  }
 });

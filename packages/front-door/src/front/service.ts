@@ -60,7 +60,12 @@ export interface FrontSettings {
   storageUrl: string;
   tokenSha256: string;
   minimumEra: number;
-  dynamo?: { region: string; tableName: string };
+  dynamo?: {
+    region: string;
+    tableName: string;
+    current: string;
+    next?: string;
+  };
   spare: number;
 }
 
@@ -125,6 +130,7 @@ export async function createFrontDoor(
   // The pool separately bounds the entire assignment, including unsealing.
   const keeper: FrontKeeper = {
     status: () => bounded(clock, raw.status(), { ms: 5000, signal }),
+    openDynamo: (input) => bounded(clock, raw.openDynamo(input), { signal }),
     deriveKey: (path) =>
       bounded(clock, raw.deriveKey(path), {
         signal,
@@ -152,13 +158,30 @@ export async function createFrontDoor(
   const keys: KeyDeriver = keeper;
   const gateway = createGateway(gatewayUrl, ports.requestFetch);
   const signInKeys = await deriveSignInKeys(keeper);
+  async function openState({
+    region,
+    tableName,
+    current,
+    next,
+  }: NonNullable<FrontSettings["dynamo"]>) {
+    if (
+      !current ||
+      typeof current !== "string" ||
+      (next !== undefined && (!next || typeof next !== "string"))
+    )
+      throw new Error("Missing sealed DynamoDB credentials");
+    // Never retry a write under a second key. A bad rollout fails before serving.
+    const credentials = await keeper.openDynamo({
+      region,
+      tableName,
+      blob: next ?? current,
+    });
+    return (ports.openDynamo ?? openDynamo)(region, tableName, credentials);
+  }
   const shared =
     settings.dynamo === undefined
       ? undefined
-      : (ports.openDynamo ?? openDynamo)(
-          settings.dynamo.region,
-          settings.dynamo.tableName,
-        );
+      : await openState(settings.dynamo);
   const tableName = settings.dynamo?.tableName ?? "memory";
   const signIn = shared
     ? createHostedSignIn({

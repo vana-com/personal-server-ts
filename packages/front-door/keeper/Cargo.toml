@@ -89,3 +89,7 @@ opt-level = 2
 [[example]]
 name = "fake-kms"
 required-features = ["fake-nsm"]
+
+[[bin]]
+name = "seal-dynamo"
+required-features = ["seed-maker"]

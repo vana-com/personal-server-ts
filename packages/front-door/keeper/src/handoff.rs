@@ -3,10 +3,9 @@
 
 use crate::attest::{self, Clock, Expected, Nsm, PURPOSE_FRONT, PURPOSE_PERSON};
 use crate::channel::{Channel, Direction};
+use crate::envelope::{self, new_key_pair, PrivateKey};
 use crate::wire::{encode, hash, sha256, Conn, Frame, Refusal, MAX_SECRET, SEALED_SHARE};
 use hkdf::Hkdf;
-use hpke::{Deserializable, Kem as _, OpModeR, OpModeS, Serializable};
-use rand::rngs::OsRng;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -22,10 +21,6 @@ const FIRST_FRAME_WAIT: Duration = Duration::from_secs(2);
 const TO_PERSON: &str = "fd->sb";
 const TO_FRONT: &str = "sb->fd";
 
-type Kem = hpke::kem::X25519HkdfSha256;
-type PrivateKey = <Kem as hpke::Kem>::PrivateKey;
-type Aead = hpke::aead::AesGcm256;
-type Kdf = hpke::kdf::HkdfSha256;
 type Share = Zeroizing<[u8; 32]>;
 
 /// This sandbox: where its proofs come from, the image it runs, and the time.
@@ -109,40 +104,17 @@ impl SessionKeys {
 }
 
 pub fn seal_share(to: &[u8; 32], info: &[u8], share: &[u8; 32]) -> Result<Vec<u8>, Refusal> {
-    let seal = || {
-        let to = <Kem as hpke::Kem>::PublicKey::from_bytes(to)?;
-        hpke::single_shot_seal::<Aead, Kdf, Kem, _>(
-            &OpModeS::Base,
-            &to,
-            info,
-            share,
-            b"",
-            &mut OsRng,
-        )
-    };
-    let (encapsulated, sealed) = seal().map_err(|_| Refusal::Failed)?;
-    Ok([&encapsulated.to_bytes()[..], &sealed].concat())
+    envelope::seal(to, info, share)
 }
 
 pub fn open_share(key: &PrivateKey, info: &[u8], sealed: &[u8]) -> Result<Share, Refusal> {
-    let open = || {
-        let (encapsulated, sealed) = sealed.split_at(32);
-        let encapsulated = <Kem as hpke::Kem>::EncappedKey::from_bytes(encapsulated)?;
-        let mode = OpModeR::Base;
-        hpke::single_shot_open::<Aead, Kdf, Kem>(&mode, key, &encapsulated, info, sealed, b"")
-    };
     if sealed.len() != SEALED_SHARE {
         return Err(Refusal::AuthenticationFailed);
     }
-    let opened = Zeroizing::new(open().map_err(|_| Refusal::AuthenticationFailed)?);
+    let opened = envelope::open(key, info, sealed)?;
     let mut share = Share::default();
     share.copy_from_slice(&opened);
     Ok(share)
-}
-
-fn new_key_pair() -> (PrivateKey, [u8; 32]) {
-    let (private, public) = Kem::gen_keypair(&mut OsRng);
-    (private, public.to_bytes().into())
 }
 
 /// Splits `u32 length | first | rest`.

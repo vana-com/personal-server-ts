@@ -40,6 +40,8 @@ it("writes the firewall of the plan", () => {
         type filter hook input priority filter; policy accept;
         iifname "tap1" ip saddr 10.9.1.2 ip daddr 10.9.1.1 tcp dport 8080 accept
         tcp dport 8080 drop
+        iifname "tap1" ip saddr 10.9.1.2 ip daddr 10.9.1.1 tcp dport 443 accept
+        ip daddr 10.9.1.1 tcp dport 443 drop
         iifname "tap*" jump to_host
       }
       chain to_host {

@@ -1,6 +1,7 @@
 /** The launcher's settings: one JSON file, with no secret in it. */
 
 import { readFile } from "node:fs/promises";
+import { dynamoHost } from "../contracts/dynamo.js";
 import type { LauncherConfig } from "./launcher.js";
 
 type Json = Record<string, unknown>;
@@ -12,6 +13,11 @@ export function parseConfig(text: string): LauncherConfig {
   const firecracker = string(root.firecracker, "firecracker");
   if (!firecracker.startsWith("/"))
     throw new Error("firecracker must be absolute");
+  const dynamoRegion =
+    root.dynamoRegion === undefined
+      ? undefined
+      : string(root.dynamoRegion, "dynamoRegion");
+  if (dynamoRegion) dynamoHost(dynamoRegion);
   const size = (key: string) => {
     const value = object(root[key], key);
     return {
@@ -21,6 +27,7 @@ export function parseConfig(text: string): LauncherConfig {
   };
   return {
     image: string(root.image, "image"),
+    dynamoRegion,
     firecracker,
     runDir: root.runDir,
     // The place is one byte of the address, and place 1 is the front door.

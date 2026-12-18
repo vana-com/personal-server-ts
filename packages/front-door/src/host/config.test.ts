@@ -10,6 +10,7 @@ const example = readFileSync(
 it("reads the example file", () => {
   expect(parseConfig(example)).toMatchObject({
     capacity: 10,
+    dynamoRegion: "us-east-1",
     front: { memoryMib: 1024, vcpus: 2 },
     person: { memoryMib: 512, vcpus: 1 },
     seed: { encryptionContext: { network: "14800", purpose: "seed" } },
@@ -21,6 +22,7 @@ it.each([
   [{ runDir: "run/front-door" }, /runDir/],
   [{ runDir: "/run/other" }, /runDir/],
   [{ firecracker: "relative/binary" }, /firecracker/],
+  [{ dynamoRegion: "host.example" }, /region/],
   [{ capacity: 254 }, /capacity/],
   [{ person: { memoryMib: "512", vcpus: 1 } }, /person\.memoryMib/],
   [{ seed: { ciphertext: "" } }, /seed/],

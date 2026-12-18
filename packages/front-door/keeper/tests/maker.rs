@@ -1,4 +1,5 @@
 #![cfg(all(feature = "fake-nsm", feature = "seed-maker"))]
+mod common;
 #[path = "common/relay.rs"]
 mod relay;
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -143,9 +144,15 @@ fn kms_peer_and_answer_must_match_the_image() {
 fn verify_rejects_any_change_or_another_image() {
     let output = setup("good").unwrap();
     assert!(verify(&output, TEST_IMAGE).is_none());
-    for name in
-        ["chainId", "encryptionContext", "seedCommitment", "keyId", "kmsRootPubkey", "ciphertext"]
-    {
+    for name in [
+        "chainId",
+        "encryptionContext",
+        "seedCommitment",
+        "keyId",
+        "kmsRootPubkey",
+        "dynamoPublicKey",
+        "ciphertext",
+    ] {
         let mut changed = output.clone();
         changed["values"][name] = json!("changed");
         assert!(verify(&changed, MAKER).is_none(), "{name}");
@@ -155,4 +162,48 @@ fn verify_rejects_any_change_or_another_image() {
     *doc.last_mut().unwrap() ^= 1;
     changed["attestationDocument"] = json!(STANDARD.encode(doc));
     assert!(verify(&changed, MAKER).is_none());
+}
+
+#[test]
+fn offline_seal_opens_only_after_an_approved_boot() {
+    let values = verify(&setup("good").unwrap(), MAKER).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_seal-dynamo"))
+        .args([values["dynamoPublicKey"].as_str().unwrap(), "us-east-1", "state"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let keys = r#"{"accessKeyId":"AAAAAAAAAAAAAAAAAAAA","secretAccessKey":"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"}"#;
+    writeln!(child.stdin.take().unwrap(), "{keys}").unwrap();
+    let result = child.wait_with_output().unwrap();
+    assert!(result.status.success());
+    let blob = String::from_utf8(result.stdout).unwrap();
+    assert!(!blob.contains("BBBBBBBBBBBBBBBBBBBB"));
+    let host = relay::relay("127.0.0.1:0".parse().unwrap(), move |doc| {
+        match FakeKms::new(CHAIN).decrypt(&doc, ("14800", "seed"), &[5; 32]) {
+            Some(cms) => (200, relay::kms_answer(&cms)),
+            None => (403, String::new()),
+        }
+    });
+    let args = |name: &str, blob: &str| json!({"region":"us-east-1","tableName":name,"blob":blob});
+    let valid = args("state", blob.trim());
+    for (role, image, reason) in
+        [("front", common::OTHER_IMAGE, "no-seed"), ("user", TEST_IMAGE, "not-allowed")]
+    {
+        let guest = common::keeper(role, FakeNsm::new(image), 2000);
+        if role == "front" {
+            guest.keeper.fetch_seed(host);
+        }
+        let mut node = common::Node::connect(&guest.api);
+        assert_eq!(node.call("openDynamo", valid.clone()), Err(reason.into()));
+    }
+    let front = common::keeper("front", FakeNsm::new(TEST_IMAGE), 2000);
+    front.keeper.fetch_seed(host);
+    let mut node = common::Node::connect(&front.api);
+    assert_eq!(
+        node.call("openDynamo", valid).unwrap(),
+        serde_json::from_str::<Value>(keys).unwrap()
+    );
+    assert!(node.call("openDynamo", args("other", blob.trim())).is_err());
+    assert!(node.call("openDynamo", args("state", &blob[..30])).is_err());
 }
