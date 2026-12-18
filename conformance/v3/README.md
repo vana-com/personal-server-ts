@@ -10,6 +10,8 @@ rewritten for another one; the files marked KEEP are suite fixtures and are copi
 | `parameters.base.json` | How to reach the product: pins, launcher, configurations, listeners, addresses, identities, clients, routes and timings. | CHANGE |
 | `parts/auth.json` | The consent-review address and the review, decision and token-exchange routes. | CHANGE |
 | `parts/decl.json` | The statements folder and the declaration-document route. | CHANGE |
+| `parts/disclosure-template.json` | The exact sentences the final review uses for each held-data facet, for the suite's wording rules (Core 6.16). | CHANGE |
+| `parts/operator.json` | Where the Personal Server's reply to a submitted record states the producer's decision (accepted, unchanged, append-only conflict). | CHANGE |
 | `parts/hosted.json` | Clients registered by metadata document and the hosted-client offer. | CHANGE |
 | `parts/life.json` | The stored-state builds `historyLoss` and `storeFault`. | CHANGE |
 | `parts/pages.json` | The consent and grants page tasks the suite's browser runs, and the owner's page session and signer key. | CHANGE |
