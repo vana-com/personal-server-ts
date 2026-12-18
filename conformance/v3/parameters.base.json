@@ -191,7 +191,16 @@
       },
       "body": "grant_id={grantId}&disposition=keep"
     },
-    "grantErase": {
+    "grantsEnd": {
+      "method": "POST",
+      "url": "{as}/owner/grants/end",
+      "as": "owner",
+      "body": {
+        "action": "revoke",
+        "grant_ids": "{grantIds}",
+        "disposition": "keep"
+      }
+    },    "grantErase": {
       "method": "POST",
       "url": "{as}/owner/grants/erasure",
       "as": "owner",
@@ -229,6 +238,17 @@
       },
       "returns": {
         "token": "$.access_token"
+      }
+    },
+    "tokenDisable": {
+      "method": "POST",
+      "url": "{as}/owner/lifecycle/disable-tokens",
+      "as": "owner",
+      "body": {
+        "client_id": "{client.id}",
+        "grant_ids": [
+          "{grantId}"
+        ]
       }
     },
     "lifecycleHistory": {
