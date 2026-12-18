@@ -13,7 +13,7 @@ import { POSITION_PAGE_SIZE, type PositionPage } from "../contracts/person.js";
 const MAX_PEOPLE = 10_000;
 const MAX_SOURCES = 500;
 export interface PositionSave {
-  /** Hash the reader checked in the new log, never persisted with the head. */
+  /** Prior checkpoint for the conditional save, even when covered by a snapshot. */
   previousLogHash?: string;
   signal?: AbortSignal;
   checkLive?(): void;
@@ -31,7 +31,7 @@ export interface Positions {
     key: string,
     source: HostedSourceId,
   ): HostedSourcePosition | null | Promise<HostedSourcePosition | null>;
-  /** Keeps the furthest one. */
+  /** Rejects stale or conflicting saves. Identical retries succeed. */
   save(
     key: string,
     position: HostedSourcePosition,
@@ -87,9 +87,9 @@ export function isFurther(
   known: HostedSourcePosition,
   options?: PositionSave,
 ): boolean {
-  if (next.controlVersion !== known.controlVersion)
-    return next.controlVersion > known.controlVersion;
-  if (next.logPosition < known.logPosition) return false;
+  if (next.controlVersion < known.controlVersion) throw new PositionConflict();
+  if (next.controlVersion > known.controlVersion) return true;
+  if (next.logPosition < known.logPosition) throw new PositionConflict();
   if (next.logPosition > known.logPosition) {
     if (
       known.logHash &&

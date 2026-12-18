@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { parsePosition } from "../contracts/person.js";
-import { createPositions } from "./positions.js";
+import { createPositions, PositionConflict } from "./positions.js";
 
 const at = (controlVersion: number, logPosition: number, more = {}) => ({
   connector: "github",
@@ -14,8 +14,8 @@ const logHash = `0x${"1".repeat(64)}`;
 it("keeps the furthest position of each source, by person and epoch", () => {
   const positions = createPositions();
   positions.save("a:1", at(2, 5));
-  positions.save("a:1", at(1, 9));
-  positions.save("a:1", at(2, 4));
+  expect(() => positions.save("a:1", at(1, 9))).toThrow(PositionConflict);
+  expect(() => positions.save("a:1", at(2, 4))).toThrow(PositionConflict);
   expect(positions.load("a:1", at(1, 1))).toEqual(at(2, 5));
   positions.save("a:1", at(2, 5, { logHash }));
   positions.save("a:1", at(2, 5));

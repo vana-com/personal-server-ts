@@ -37,7 +37,7 @@ export function createPositionWriter(
   }
   // The reader publishes one object per advance. A deletion or newer log
   // can be saved while the old callback is still outstanding. The front
-  // door keeps the furthest position, regardless of completion order.
+  // door rejects stale saves even if the newer write arrived first.
   const saving = new Map<HostedSourcePosition, Saving>();
 
   let background = 0;
@@ -102,11 +102,8 @@ export function createPositionWriter(
           if (unsaved.get(key) === position) unsaved.delete(key);
         })
         .catch((error: unknown) => {
-          if (
-            error instanceof CallbackFailed &&
-            error.status === 412 &&
-            unsaved.get(key) === position
-          ) {
+          if (error instanceof CallbackFailed && error.status === 412) {
+            // Any successor queued from the rejected history is suspect too.
             unsaved.delete(key);
             invalidate(position);
           }

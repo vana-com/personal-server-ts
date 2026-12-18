@@ -1,6 +1,7 @@
 import { LIMITS } from "../front/limits.js";
 import { createSharedLimiter } from "../front/shared-limits.js";
 import { createDailyLimit } from "./limits.js";
+import { PositionConflict } from "../front/positions.js";
 import { createStoredPositions } from "./positions.js";
 import { createActivity } from "./activity.js";
 import { ownerPk } from "./lookup.js";
@@ -55,11 +56,17 @@ export function describeSharedState(
         controlVersion,
         logPosition,
       });
-      await Promise.all([
+      const results = await Promise.allSettled([
         a.save("id:1", at(1, 9)),
         b.save("id:1", at(2, 4)),
         a.save("id:1", at(2, 5)),
       ]);
+      expect(results[2]?.status).toBe("fulfilled");
+      for (const result of results)
+        if (result.status === "rejected")
+          expect(result.reason).toBeInstanceOf(PositionConflict);
+      await expect(a.save("id:1", at(2, 4))).rejects.toThrow(PositionConflict);
+      await expect(b.save("id:1", at(1, 9))).rejects.toThrow(PositionConflict);
       expect(await b.load("id:1", at(1, 1))).toEqual(at(2, 5));
       expect(await a.load("id:2", at(1, 1))).toBeNull();
     });
