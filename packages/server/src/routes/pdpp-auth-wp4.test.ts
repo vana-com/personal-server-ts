@@ -246,11 +246,13 @@ describe("public invalidity → invalid_authorization_details (AS items 2, 5, 14
       { retention: { max_duration: "P1M", on_expiry: "delete" } },
     ],
     [
-      "a non-canonical compound resource key (item 11)",
+      // Was "a non-canonical compound resource key (item 11)". That check
+      // needs the declaration's primary_key, so Core 1222 defers it to owner
+      // review (pdpp-auth-declaration-deferral.test.ts); a non-string entry is
+      // the public form of the same duty.
+      "a resources entry that is not a string (item 11)",
       {
-        streams: [
-          { name: "top_artists", fields: ["*"], resources: ['[ "a"]'] },
-        ],
+        streams: [{ name: "top_artists", fields: ["*"], resources: [1] }],
       },
     ],
     [

@@ -28,7 +28,6 @@
  * in `validateSelectionRequest`, whose failures the route defers to review.
  */
 
-import { parseResourceKey } from "./resource-key.js";
 import {
   parseTime,
   compareTime,
@@ -212,22 +211,25 @@ function checkWindow(
 }
 
 /**
- * spec-core L1189: "Values are canonical key strings, as Compound key encoding
- * in Section 4 defines: the RFC 8785 serialization of the component array for
- * compound keys, the plain string for simple keys, never percent-encoded."
+ * spec-core L1190: `resources` is `string[]`. "Values are canonical key
+ * strings, as Compound key encoding in Section 4 defines: the RFC 8785
+ * serialization of the component array for compound keys, the plain string for
+ * simple keys, never percent-encoded. The AS validates arity and type against
+ * the retained declaration's `primary_key` at grant issuance. A failure of this
+ * check that depends on a declaration accepted only for the owner follows
+ * [Authorization privacy boundary]."
  *
- * A value that opens with `[` is read as a compound key and must be the RFC
- * 8785 form of an array of non-empty strings. For an array of strings RFC 8785
- * serialization is exactly ECMAScript `JSON.stringify`, so canonical means
- * "re-serializes to itself". The value is never percent-decoded (AS item 11):
- * `%2F` stays three characters. Arity against `primary_key` needs the
- * declaration and is checked later.
+ * Only the value grammar is public: a non-empty string, never percent-decoded
+ * (AS item 11). Whether a bracket-led string is a well-formed key depends on
+ * the stream's `primary_key`, which is the owner's declaration here: a
+ * compound-key spelling is an arity error on a simple-key stream and must be
+ * canonical on a compound one. So `parseResourceKey` is applied in
+ * `validateSelectionRequest` (selection.ts), whose failures the route defers to
+ * authenticated review (AS-11a, AS-11c).
  */
 function checkResource(raw: unknown): string | null {
   if (typeof raw !== "string" || raw.length === 0)
     return "resources entries must be non-empty strings";
-  const key = parseResourceKey(raw);
-  if (key.kind === "invalid") return `resource '${raw}' ${key.reason}`;
   return null;
 }
 

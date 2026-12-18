@@ -237,14 +237,28 @@ describe("AS item 11 — resources are canonical, never percent-decoded", () => 
     ).toBe(true);
   });
 
+  // Core 1190, 1222: whether an entry is a compound key depends on the
+  // stream's `primary_key`, which is the owner's declaration on a Personal
+  // Server. Its canonical form is judged against that declaration (selection.ts,
+  // selection.test.ts) and refused only in owner review, so public validation
+  // accepts every non-empty string entry. A non-string or empty entry stays
+  // public invalidity.
   it.each([['[ "x","y"]'], ['["x", "y"]'], ['["x",1]'], ["[]"], ['["x"']])(
-    "rejects the non-canonical compound key %s",
+    "leaves the form of %s to the declaration-dependent check",
     (raw) => {
-      rejected(
-        detail({ streams: [{ name: "a", fields: ["*"], resources: [raw] }] }),
-      );
+      expect(
+        validatePublicDetail(
+          detail({ streams: [{ name: "a", fields: ["*"], resources: [raw] }] }),
+        ).ok,
+      ).toBe(true);
     },
   );
+
+  it.each([[""], [1], [null]])("rejects the non-string entry %s", (raw) => {
+    rejected(
+      detail({ streams: [{ name: "a", fields: ["*"], resources: [raw] }] }),
+    );
+  });
 
   it("freezes a %-sequence into the grant exactly as sent, never decoded", () => {
     const result = resolveSelection(
