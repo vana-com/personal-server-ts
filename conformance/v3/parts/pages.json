@@ -249,13 +249,14 @@
         [
           "wait",
           "css",
-          "[data-testid=\"pdpp-grants-show-{sourceAlias}\"]",
+          "[data-testid=\"pdpp-grants-list-{sourceAlias}\"], [data-testid=\"pdpp-grants-show-{sourceAlias}\"]",
           60
         ],
         [
           "click",
           "css",
-          "[data-testid=\"pdpp-grants-show-{sourceAlias}\"]"
+          "[data-testid=\"pdpp-grants-show-{sourceAlias}\"]",
+          "if-offered"
         ],
         [
           "wait",
@@ -299,13 +300,14 @@
         [
           "wait",
           "css",
-          "[data-testid=\"pdpp-grants-show-{sourceAlias}\"]",
+          "[data-testid=\"pdpp-grants-list-{sourceAlias}\"], [data-testid=\"pdpp-grants-show-{sourceAlias}\"]",
           60
         ],
         [
           "click",
           "css",
-          "[data-testid=\"pdpp-grants-show-{sourceAlias}\"]"
+          "[data-testid=\"pdpp-grants-show-{sourceAlias}\"]",
+          "if-offered"
         ],
         [
           "wait",
