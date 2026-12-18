@@ -343,6 +343,8 @@ interface Seen {
   head?: {
     readonly position: number;
     readonly hash?: string;
+    /** This exact hash came from the host before reading the log. */
+    readonly saved?: boolean;
     readonly base?: number;
     readonly refs?: readonly SegmentRef[];
   };
@@ -644,6 +646,7 @@ export async function createHostedStreamReader(
       current.head = {
         position: known.logPosition,
         hash: known.logHash.toLowerCase(),
+        saved: true,
       };
     }
     seen.set(id, current);
@@ -737,9 +740,9 @@ export async function createHostedStreamReader(
     if (!isLate && (known.forked || position <= checkedTo)) return;
     // A snapshot took the place of that segment.
     if (position <= (known.head?.base ?? 0)) return;
-    // A late listing at the checked head must not displace its hash.
-    // behind() still refuses that listing when answering the late caller.
-    if (position === checkedTo && known.head?.hash) return;
+    // A saved hash settles a disagreement between concurrent listings.
+    // Without it, both listings still count, even after one has loaded.
+    if (position === checkedTo && known.head?.saved) return;
     if (checkedHash(known, position) === hash) return;
     const before = known.listed.get(position);
     if (before === undefined) listRow(known, position, hash);
@@ -880,7 +883,14 @@ export async function createHostedStreamReader(
     for (const position of known.listed.keys())
       if (position <= log.position) known.listed.delete(position);
     const { position, base, refs } = log;
-    if (hash || !head) known.head = { position, hash, base, refs };
+    if (hash || !head)
+      known.head = {
+        position,
+        hash,
+        base,
+        refs,
+        saved: head?.position === position && head.saved,
+      };
     if (!hash || head?.position === position) return;
     if (log.position > known.log) {
       known.log = log.position;
