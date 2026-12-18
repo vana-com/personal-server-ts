@@ -114,14 +114,8 @@ it.each([
 
 it("opens the envelope into the handoff, and asks once in ten minutes", async () => {
   const identity = await identities.current(binding);
-  const position = {
-    connector: "github",
-    namespace: "",
-    controlVersion: 1,
-    logPosition: 1,
-  };
   const [handoff] = await Promise.all([
-    envelopes.handoff(identity, [position]),
+    envelopes.handoff(identity),
     envelopes.get(identity),
   ]);
   expect(handoff).toEqual({
@@ -133,7 +127,7 @@ it("opens the envelope into the handoff, and asks once in ten minutes", async ()
     serverPublicKey: identity.serverPublicKey,
     secretVersion: 1,
     secret: secretOfEpoch(1),
-    positions: [position],
+    positions: [],
   });
   await clock.advance(599_000);
   await envelopes.get(identity);
@@ -148,7 +142,7 @@ it("keeps each epoch apart, and refuses an envelope of another one", async () =>
   await envelopes.get(first);
   await gateway.enrol(keys, owner, 2);
   const second = await identities.current(binding);
-  expect((await envelopes.handoff(second, [])).secret).toBe(secretOfEpoch(2));
+  expect((await envelopes.handoff(second)).secret).toBe(secretOfEpoch(2));
 
   envelopes.drop(id);
   gateway.people.get(id)!.epoch = 3;
@@ -224,9 +218,9 @@ it("drops an envelope that does not open, and does not hand it over", async () =
     ...person,
     envelope: { ...envelope, tag: Buffer.alloc(16).toString("base64") },
   });
-  await expect(envelopes.handoff(identity, [])).rejects.toThrow();
+  await expect(envelopes.handoff(identity)).rejects.toThrow();
   gateway.people.set(id, person);
-  await expect(envelopes.handoff(identity, [])).resolves.toMatchObject({
+  await expect(envelopes.handoff(identity)).resolves.toMatchObject({
     secret: secretOfEpoch(1),
   });
 });

@@ -1,4 +1,4 @@
-import { createHmac } from "node:crypto";
+import { ownerPk } from "./lookup.js";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
   approveMcpConnection,
@@ -19,7 +19,7 @@ import {
   type McpOAuthTokenOutput,
   type McpOAuthTransactions,
 } from "@opendatalabs/personal-server-ts-core/mcp";
-import { createRecordCodec, lengthPrefixed } from "./record-codec.js";
+import { createRecordCodec } from "./record-codec.js";
 import {
   createMemoryStateTable,
   type MemoryTableLimits,
@@ -47,6 +47,11 @@ const KEEP_CLIENT_MS = DAY_MS;
 
 const MAX_REFRESH_GRACE_SECONDS = 60;
 const MAX_ATTEMPTS = 25;
+const MAX_OWNER_CONNECTIONS = 100;
+const LINKS_PER_PAGE = 32;
+// At most this many links are read per listing, whatever their status.
+const MAX_SCANNED_LINKS = 1_024;
+const CONNECTION_LOOKUPS = 8;
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const CLIENT_ID = /^mcp-client-[0-9a-f-]{36}$/;
 
@@ -67,8 +72,14 @@ export interface HostedSignInOptions {
 }
 
 export interface HostedSignIn extends McpOAuthTransactions {
+  ownerConnections(
+    owner: McpConnectionBinding["owner"],
+    onTruncated?: () => void,
+  ): Promise<McpConnectionRecord[]>;
   /** Throws `SignInUnavailableError` while this table must not be served. */
   assertServable(): Promise<void>;
+  /** Only an authentic token from the current era can name a revoked connection. */
+  wasRevoked(accessToken: string): Promise<boolean>;
 }
 
 /** The current token pair. Times are Unix milliseconds. */
@@ -84,6 +95,8 @@ interface TokenState {
 }
 
 interface StoredConnection {
+  /** The pending connection ends with its authorization, before TTL cleanup. */
+  pendingUntil?: string;
   connection: McpConnectionRecord;
   binding: McpConnectionBinding | null;
   /** Null until the code is redeemed, and again once revoked. */
@@ -125,14 +138,8 @@ export function createHostedSignIn(options: HostedSignInOptions): HostedSignIn {
   const connectionKey = (id: string): Key => ({ pk: `C#${id}`, sk: "conn" });
   const signInKey = (id: string): Key => ({ pk: `A#${id}`, sk: "auth" });
   const clientKey = (id: string): Key => ({ pk: `N#${id}`, sk: "client" });
-  const ownerPk = (owner: string) => {
-    const mac = createHmac("sha256", lookupKey)
-      .update(lengthPrefixed("owner", owner.toLowerCase()))
-      .digest("base64url");
-    return `O#${mac}`;
-  };
   const linkKey = (binding: McpConnectionBinding, id: string): Key => ({
-    pk: ownerPk(binding.owner),
+    pk: ownerPk(lookupKey, binding.owner),
     sk: `C#${id}`,
   });
 
@@ -140,8 +147,24 @@ export function createHostedSignIn(options: HostedSignInOptions): HostedSignIn {
     const item = await table.get(key);
     return item && { value: codec.open(item) as T, rev: item.rev };
   }
-  const loadConnection = async (id: string) =>
-    UUID.test(id) ? load<StoredConnection>(connectionKey(id)) : null;
+  async function loadConnection(id: string) {
+    if (!UUID.test(id)) return null;
+    const stored = await load<StoredConnection>(connectionKey(id));
+    if (!stored) return null;
+    const { connection, pendingUntil } = stored.value;
+    if (
+      connection.status === "pending" &&
+      (!pendingUntil || !isFuture(pendingUntil, nowMs()))
+    )
+      return null;
+    if (
+      connection.status === "revoked" &&
+      (!connection.revokedAt ||
+        !(Date.parse(connection.revokedAt) + KEEP_REVOKED_MS > nowMs()))
+    )
+      return null;
+    return stored;
+  }
   const loadSignIn = async (id: string) =>
     UUID.test(id) ? load<StoredSignIn>(signInKey(id)) : null;
 
@@ -171,7 +194,15 @@ export function createHostedSignIn(options: HostedSignInOptions): HostedSignIn {
     value: StoredConnection,
     previous: { rev: number } | null,
     deleteAtMs?: number,
-  ) => put(connectionKey(value.connection.id), value, previous, deleteAtMs);
+  ) => {
+    // Leave room below the 400 KiB item limit for keys, rotation and revoke.
+    if (
+      value.connection.status !== "revoked" &&
+      Buffer.byteLength(JSON.stringify(value.connection)) > 390 * 1024
+    )
+      throw new McpOAuthConflictError("The connection is too large");
+    return put(connectionKey(value.connection.id), value, previous, deleteAtMs);
+  };
 
   const pairOf = (
     connectionId: string,
@@ -207,6 +238,19 @@ export function createHostedSignIn(options: HostedSignInOptions): HostedSignIn {
       await currentEra();
     },
 
+    async wasRevoked(accessToken) {
+      const token = credentials.readToken(
+        "access",
+        accessToken,
+        await currentEra(),
+      );
+      return (
+        !!token &&
+        (await loadConnection(token.connectionId))?.value.connection.status ===
+          "revoked"
+      );
+    },
+
     async createPending(input) {
       const era = await currentEra();
       const { connection, authorization } = await buildMcpOAuthAuthorization(
@@ -217,6 +261,7 @@ export function createHostedSignIn(options: HostedSignInOptions): HostedSignIn {
       // The tokens follow from `TokenState`; none is stored, not even hashed.
       delete connection.tokenExpiresAt;
       const pending: StoredConnection = {
+        pendingUntil: authorization.expiresAt,
         connection: { ...connection, tokenHash: "" },
         binding: null,
         tokens: null,
@@ -518,19 +563,57 @@ export function createHostedSignIn(options: HostedSignInOptions): HostedSignIn {
       );
     },
 
-    async ownerConnections(owner) {
+    async ownerConnections(owner, onTruncated) {
       await currentEra();
-      const links = await table.query(ownerPk(owner), "C#");
-      const loaded = await Promise.all(
-        links.map((link) => loadConnection(link.sk.slice("C#".length))),
-      );
-      return loaded
-        .flatMap((stored) =>
-          stored?.value.binding?.owner.toLowerCase() === owner.toLowerCase()
-            ? [stored.value.connection]
-            : [],
-        )
-        .sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1));
+      const pk = ownerPk(lookupKey, owner);
+      const active: McpConnectionRecord[] = [];
+      const revoked: McpConnectionRecord[] = [];
+      let before: string | undefined;
+      let truncated = false;
+      let scanned = 0;
+      // Revoked links can precede every active one in ID order.
+      pages: for (;;) {
+        if (scanned >= MAX_SCANNED_LINKS) {
+          truncated = true;
+          break;
+        }
+        const links = (
+          await table.query(pk, "C#", LINKS_PER_PAGE, before)
+        ).reverse();
+        scanned += links.length;
+        for (const link of links) codec.open(link);
+        for (let i = 0; i < links.length;) {
+          const room = MAX_OWNER_CONNECTIONS - active.length;
+          if (!room) {
+            truncated = true;
+            break pages;
+          }
+          const batch = links.slice(i, i + Math.min(room, CONNECTION_LOOKUPS));
+          i += batch.length;
+          const loaded = await Promise.all(
+            batch.map((link) => loadConnection(link.sk.slice("C#".length))),
+          );
+          for (const stored of loaded) {
+            if (
+              stored?.value.binding?.owner.toLowerCase() !== owner.toLowerCase()
+            )
+              continue;
+            const { connection } = stored.value;
+            if (connection.status === "approved") active.push(connection);
+            else if (connection.status === "revoked") revoked.push(connection);
+            if (active.length + revoked.length > MAX_OWNER_CONNECTIONS) {
+              revoked.pop();
+              truncated = true;
+            }
+          }
+        }
+        if (links.length < LINKS_PER_PAGE) break;
+        before = links.at(-1)!.sk;
+      }
+      if (truncated) onTruncated?.();
+      const byCreation = (a: McpConnectionRecord, b: McpConnectionRecord) =>
+        a.createdAt.localeCompare(b.createdAt);
+      return active.sort(byCreation).concat(revoked.sort(byCreation));
     },
 
     clients: {
@@ -550,7 +633,10 @@ export function createHostedSignIn(options: HostedSignInOptions): HostedSignIn {
         await currentEra();
         if (!CLIENT_ID.test(clientId)) return null;
         const client = await load<McpOAuthClientRecord>(clientKey(clientId));
-        return client?.value ?? null;
+        return client &&
+          Date.parse(client.value.createdAt) + KEEP_CLIENT_MS > nowMs()
+          ? client.value
+          : null;
       },
     },
   };

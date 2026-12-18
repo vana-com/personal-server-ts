@@ -10,7 +10,7 @@ import type { Clock } from "./clock.js";
 const SECOND = 1_000;
 const HOUR = 3_600 * SECOND;
 const DAY = 24 * HOUR;
-const MAX_SOURCES = 10_000;
+export const MAX_SOURCES = 10_000;
 
 interface Rate {
   /** At once, after a pause. */
@@ -19,7 +19,7 @@ interface Rate {
   count: number;
   perMs: number;
 }
-interface Limit {
+export interface Limit {
   source: Rate;
   total: Rate;
 }
@@ -56,7 +56,7 @@ export interface Limiter {
   sources(): number;
 }
 
-interface Bucket {
+export interface Bucket {
   left: number;
   at: number;
 }
@@ -97,19 +97,23 @@ export function createLimiter(limit: Limit, clock: Clock): Limiter {
   };
 }
 
-function refill(bucket: Bucket, { burst, count, perMs }: Rate, now: number) {
+export function refill(
+  bucket: Bucket,
+  { burst, count, perMs }: Rate,
+  now: number,
+) {
   const added = ((now - bucket.at) * count) / perMs;
   bucket.left = Math.min(burst, bucket.left + added);
   bucket.at = now;
   return bucket;
 }
 
-function waitFor({ left }: Bucket, { count, perMs }: Rate): number {
+export function waitFor({ left }: Bucket, { count, perMs }: Rate): number {
   return left >= 1 ? 0 : ((1 - left) * perMs) / count;
 }
 
 /** One IPv6 customer has a /64, so its addresses count as one. */
-function sourceOf(address = ""): string {
+export function sourceOf(address = ""): string {
   const mapped = /^::ffff:([0-9.]+)$/i.exec(address)?.[1];
   if (mapped) return mapped;
   if (!isIPv6(address)) return address;

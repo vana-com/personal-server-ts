@@ -12,7 +12,6 @@ import {
   type McpOwnerBinding,
 } from "@opendatalabs/personal-server-ts-server/mcp/tee";
 import type { HostedSignIn } from "../state/index.js";
-import { createSignInTokens } from "../state/sign-in-tokens.js";
 import { untilAborted, type Clock } from "./clock.js";
 import type { CheckedRequest } from "./dispatch.js";
 import { GatewayUnavailable, type Gateway } from "./gateway.js";
@@ -21,7 +20,9 @@ import type { Identities } from "./identity.js";
 import type { FrontSettings } from "./service.js";
 
 const TIMEOUT_MS = 55_000;
+const SWEEP_BATCH = 8;
 class Revoked extends Error {}
+export class ReadDeadline extends Error {}
 
 function reconnect(origin: string): Response {
   return Response.json(
@@ -42,11 +43,14 @@ export interface Read {
   schedule(): void;
   mayContinue(stream?: { closed: boolean }): boolean;
   signal: AbortSignal;
+  readonly cancelledByCaller: boolean;
   abort: AbortController;
   connectionId?: string;
   checked?: CheckedRequest;
   scopeAccess?: RequestMcpScopeAccessOutput;
   streaming?: boolean;
+  releaseActivity?: () => void;
+  refund?: () => Promise<void>;
   done(): void;
 }
 
@@ -55,16 +59,14 @@ export interface Read {
 export function createReads(options: {
   settings: FrontSettings;
   signIn: HostedSignIn;
-  tokenKey: Uint8Array;
   gateway: Gateway;
   identities: Identities;
   clock: Clock;
 }) {
-  const { settings, signIn, tokenKey, gateway, identities, clock } = options;
-  const { origin, gatewayConfig, minimumEra } = settings;
+  const { settings, signIn, gateway, identities, clock } = options;
+  const { origin, gatewayConfig } = settings;
   const context = new AsyncLocalStorage<Read>();
   const active = new Set<Read>();
-  const tokens = createSignInTokens(tokenKey);
 
   async function revoke(id: string, revision?: number) {
     const result = await signIn.revoke(id, revision);
@@ -80,8 +82,13 @@ export function createReads(options: {
   const key = (g: McpConnectionGrant) => g.grantId.toLowerCase();
   // Pin lookup IDs through the entire owner transaction or streaming read.
   // Committed connections keep only IDs, never another copy of the facts.
-  const owner = new AsyncLocalStorage<{ connectionId?: string }>();
+  interface OwnerRequest {
+    connectionId?: string;
+    truncated?: boolean;
+  }
+  const owner = new AsyncLocalStorage<OwnerRequest>();
   const references = new Map<string | object, string[]>();
+  let sweeping = false;
   const latest = (g: McpConnectionGrant) => facts.get(key(g))!;
   async function check(
     connection: McpConnectionRecord,
@@ -169,12 +176,25 @@ export function createReads(options: {
   return {
     current: () => context.getStore(),
     async ownerRequest(serve: () => Promise<Response>) {
-      const holder = {};
+      const holder: OwnerRequest = {};
       try {
-        return await owner.run(holder, serve);
+        const response = await owner.run(holder, serve);
+        if (holder.truncated && response.ok) {
+          response.headers.set("X-Vana-Connections-Truncated", "true");
+          response.headers.append(
+            "Access-Control-Expose-Headers",
+            "X-Vana-Connections-Truncated",
+          );
+        }
+        return response;
       } finally {
         references.delete(holder);
       }
+    },
+    ownerConnections(address: McpOwnerBinding["owner"]) {
+      return signIn.ownerConnections(address, () => {
+        owner.getStore()!.truncated = true;
+      });
     },
     async commitApproval(input: Parameters<HostedSignIn["approve"]>[0]) {
       const result = await signIn.approve(input);
@@ -186,9 +206,39 @@ export function createReads(options: {
       references.set(result.id, result.grants.map(key));
       return result;
     },
-    sweep() {
-      const used = new Set([...references.values()].flat());
-      for (const id of facts.keys()) if (!used.has(id)) facts.delete(id);
+    async sweep(signal: AbortSignal) {
+      if (sweeping) return;
+      sweeping = true;
+      try {
+        if (settings.dynamo) {
+          // Only string keys represent committed connections. A failed read
+          // leaves its pin in place for the next sweep.
+          const ids = [...references.keys()].filter(
+            (id): id is string => typeof id === "string",
+          );
+          for (let i = 0; i < ids.length; i += SWEEP_BATCH) {
+            if (signal.aborted) return;
+            await Promise.allSettled(
+              ids.slice(i, i + SWEEP_BATCH).map(async (id) => {
+                const pin = references.get(id);
+                if (!pin) return;
+                const current = await signIn.getConnection(id);
+                if (
+                  (!current || current.connection.status === "revoked") &&
+                  references.get(id) === pin
+                )
+                  references.delete(id);
+              }),
+            );
+          }
+        }
+        // Recompute from current pins after the last await. A verification
+        // or stream may have started while the table reads were in flight.
+        const used = new Set([...references.values()].flat());
+        for (const id of facts.keys()) if (!used.has(id)) facts.delete(id);
+      } finally {
+        sweeping = false;
+      }
     },
     abortAll() {
       for (const read of active) read.abort.abort();
@@ -212,13 +262,24 @@ export function createReads(options: {
     async run(request: Request, serve: () => Promise<Response>) {
       const abort = new AbortController();
       const signal = AbortSignal.any([request.signal, abort.signal]);
+      // A charge can finish after both signals fire. Only the first
+      // termination decides whether that charge belongs to the caller.
+      let cancelledByCaller = request.signal.aborted;
+      signal.addEventListener(
+        "abort",
+        () => {
+          cancelledByCaller = request.signal.aborted;
+        },
+        { once: true },
+      );
       let cancel = () => {};
       let until = Infinity,
         expiry = Infinity;
       const read: Read = {
         deadline: clock.now() + TIMEOUT_MS,
         mayContinue(stream) {
-          if (clock.now() >= until || Date.now() >= expiry) abort.abort();
+          if (clock.now() >= read.deadline) abort.abort(new ReadDeadline());
+          else if (clock.now() >= until || Date.now() >= expiry) abort.abort();
           return !signal.aborted && !stream?.closed;
         },
         schedule() {
@@ -240,6 +301,9 @@ export function createReads(options: {
             cancel = clock.after(until - clock.now(), read.schedule);
         },
         signal,
+        get cancelledByCaller() {
+          return cancelledByCaller;
+        },
         abort,
         done() {
           cancel();
@@ -251,22 +315,18 @@ export function createReads(options: {
       read.schedule();
       try {
         const response = await untilAborted(context.run(read, serve), signal);
+        if (response.status >= 500) await read.refund?.();
         if (response.status === 401) {
-          // Only an authentic token from this memory table's era may name a
-          // revoked connection. Malformed and expired tokens keep the normal 401.
           const header = request.headers.get("authorization");
-          const token = header?.startsWith("Bearer ")
-            ? tokens.readToken("access", header.slice(7).trim(), minimumEra)
-            : null;
           if (
-            token &&
-            (await signIn.getConnection(token.connectionId))?.connection
-              .status === "revoked"
+            header?.startsWith("Bearer ") &&
+            (await signIn.wasRevoked(header.slice(7).trim()))
           )
             return reconnect(origin);
         }
         return response;
       } catch (error) {
+        await read.refund?.();
         if (error instanceof Revoked) return reconnect(origin);
         throw error;
       } finally {

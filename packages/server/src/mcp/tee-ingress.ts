@@ -100,6 +100,13 @@ export interface TeeMcpIngressHooks {
   ): Promise<Response>;
   /** What `dispatch` offers: the handshake is answered here. Default: all. */
   profile?: McpProfile;
+  ownerActivity?(owner: Address): Promise<readonly unknown[]>;
+  /** After grant verification and before a scope request can change state. */
+  admitCall?(
+    binding: McpOwnerBinding,
+    message: unknown,
+    connection: McpConnectionRecord,
+  ): Promise<Response | undefined>;
   ownerReady?(binding: McpOwnerBinding): Promise<boolean>;
 }
 
@@ -165,6 +172,14 @@ export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
   );
   // The front door serves many owners. Scope each answer to the signer
   // and the connection's durable owner binding.
+  if (deps.ownerActivity) {
+    const list = deps.ownerActivity;
+    app.get("/v1/mcp/activity", async (c) => {
+      const owner = await authorizeOwner(c, deps.origin);
+      if (owner instanceof Response) return owner;
+      return c.json({ activity: await list(owner) });
+    });
+  }
   app.get("/v1/mcp/connections", async (c) => {
     const owner = await authorizeOwner(c, deps.origin);
     if (owner instanceof Response) return owner;
@@ -357,10 +372,7 @@ export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
     } catch {
       body = undefined;
     }
-    // Authorization can change between calls while a batch buffers earlier reads.
-    if (Array.isArray(body))
-      return c.json({ error: "JSON-RPC batches are unsupported" }, 400);
-    if (isMcpHandshake(body))
+    if (!Array.isArray(body) && isMcpHandshake(body))
       return handleMcpHandshake(c.req.raw.clone(), deps.profile);
     let checked: McpCheckedGrants | undefined;
     try {
@@ -375,6 +387,19 @@ export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
     } catch (err) {
       return grantCheckFailed(c, err, "MCP grants are no longer valid");
     }
+    const refused = await deps.admitCall?.(binding, body, connection);
+    if (refused) return refused;
+    // Never dispatch a batch. Authorization can
+    // change between calls while it buffers earlier reads.
+    if (Array.isArray(body))
+      return c.json(
+        {
+          jsonrpc: "2.0",
+          id: null,
+          error: { code: -32600, message: "JSON-RPC batches are unsupported" },
+        },
+        400,
+      );
     const asked = parseMcpScopeAccessRequest(body);
     // `dispatch` refuses a request to save where nothing can be saved, so the
     // owner must not be asked for it.

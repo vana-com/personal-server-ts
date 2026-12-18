@@ -15,8 +15,6 @@ import {
   type OnDemandStreamReads,
 } from "@opendatalabs/personal-server-ts-core/api";
 import { createHostedReadAccess } from "@opendatalabs/personal-server-ts-core/hosted-read-access";
-import { controlScope } from "@opendatalabs/personal-server-ts-stream-sync";
-import type { HostedSourcePosition } from "@opendatalabs/personal-server-ts-core/hosted-stream-reader";
 import { createOwnerKeyring } from "@opendatalabs/personal-server-ts-core/keys";
 import { READ_ONLY_MCP_PROFILE } from "@opendatalabs/personal-server-ts-core/mcp";
 import { ServerConfigSchema } from "@opendatalabs/personal-server-ts-core/schemas";
@@ -56,8 +54,6 @@ import { PERSON_READ_CONCURRENCY, type PersonSettings } from "./settings.js";
 
 /** Only inside this process: reads are signed for it and checked against it. */
 const ORIGIN = "https://person.invalid";
-/** How long an answer waits for its positions to reach the front door. */
-const SAVE_WAIT_MS = 2_000;
 
 const NOT_GRANTED =
   "This connection no longer has access to this data. Connect it again in Vana.";
@@ -203,48 +199,13 @@ export function createPersonServer(options: {
       logger,
     });
 
-  /** The newest position of each source that the front door does not have. */
-  const unsaved = new Map<string, HostedSourcePosition>();
-  // Start callbacks only at release. A read that finishes later merely
-  // queues its position for the next request allowed to save it.
-  async function savePositions(request: LiveRequest) {
-    if (!request.access || !unsaved.size) return;
-    const { sources } = request.access;
-    const stop = new AbortController();
-    const signal = AbortSignal.any([request.signal, stop.signal]);
-    const timeout = setTimeout(() => stop.abort(), SAVE_WAIT_MS).unref();
-    try {
-      await Promise.allSettled(
-        [...unsaved].map(async ([key, position]) => {
-          if (sources !== "all" && !sources.has(position.connector)) return;
-          await callbacks.savePosition(
-            { requestId: request.id, position },
-            signal,
-          );
-          if (unsaved.get(key) === position) unsaved.delete(key);
-        }),
-      );
-    } finally {
-      clearTimeout(timeout);
-    }
-    request.signal.throwIfAborted();
-  }
-
+  // The hosted reader tracks source positions in memory until the sandbox exits.
   const limits = hostedReadLimits({});
   const reads = createServerHostedStreamReads({
     requestSignal: () => requests.current()?.signal ?? AbortSignal.abort(),
     settings: {
       ...limits,
       ...PERSON_READ_CONCURRENCY,
-      positions: {
-        load: async () => secret.positions,
-        async save(position) {
-          unsaved.set(
-            controlScope(position.connector, position.namespace),
-            position,
-          );
-        },
-      },
     },
     owner,
     network: streamSyncNetwork(gateway),
@@ -392,7 +353,7 @@ export function createPersonServer(options: {
     const response = await execute(
       toRequest(message, live.signal),
       opened.connection,
-      { ...opened.access, beforeReleaseChecks: () => savePositions(live) },
+      opened.access,
     );
     const text = await response.text();
     return text === "" ? null : (JSON.parse(text) as unknown);

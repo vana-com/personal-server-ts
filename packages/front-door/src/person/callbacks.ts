@@ -33,7 +33,6 @@ export function createCallbacks(
   session.on("error", () => undefined);
 
   async function send(
-    method: "POST" | "PUT",
     path: string,
     requestId: string,
     body: unknown,
@@ -45,7 +44,7 @@ export function createCallbacks(
     try {
       const stream = session.request(
         {
-          ":method": method,
+          ":method": "POST",
           ":path": path,
           [REQUEST_ID_HEADER]: requestId,
           "content-type": "application/json",
@@ -91,18 +90,10 @@ export function createCallbacks(
   return {
     signStorageRead: ({ requestId, method, uri }, signal) =>
       signed(
-        send(
-          "POST",
-          "/v1/storage-reads/sign",
-          requestId,
-          { method, uri },
-          signal,
-        ),
+        send("/v1/storage-reads/sign", requestId, { method, uri }, signal),
       ),
     signCutoverRead: ({ requestId }, signal) =>
-      signed(send("POST", "/v1/cutover-reads/sign", requestId, {}, signal)),
-    savePosition: async ({ requestId, position }, signal) =>
-      void (await send("PUT", "/v1/positions", requestId, position, signal)),
+      signed(send("/v1/cutover-reads/sign", requestId, {}, signal)),
     close: () => session.destroy(),
   };
 }

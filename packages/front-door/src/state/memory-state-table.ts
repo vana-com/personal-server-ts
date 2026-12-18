@@ -1,7 +1,7 @@
 import {
   ConditionFailed,
   keyOf,
-  MAX_WRITE_OPS,
+  validateWrite,
   type Item,
   type Key,
   type StateTable,
@@ -64,10 +64,16 @@ export function createMemoryStateTable(
     for (const [id, { ttl }] of counters) if (isOver(ttl)) counters.delete(id);
   };
   const holds = (op: WriteOp) => {
-    const rev = items.get(idOf(keyOf(op)))?.rev;
+    const current = items.get(idOf(keyOf(op)));
+    const rev = current?.rev;
     if (op.op === "check") return rev === op.rev;
     if (op.op === "delete" || op.if === "always") return true;
-    return op.if === "absent" ? rev === undefined : rev === op.if.rev;
+    if (op.if === "absent") return !current;
+    return (
+      current?.rev === op.if.rev &&
+      (op.if.body === undefined ||
+        Buffer.compare(current.body, op.if.body) === 0)
+    );
   };
   const isRefusedAsFull = (ops: WriteOp[]) => {
     const exists = (op: WriteOp) => items.has(idOf(keyOf(op)));
@@ -88,18 +94,21 @@ export function createMemoryStateTable(
       return item ? copy(item) : null;
     },
 
-    async query(pk, skPrefix) {
+    async query(pk, skPrefix, last, beforeSk) {
       return [...items.values()]
-        .filter((item) => item.pk === pk && item.sk.startsWith(skPrefix))
+        .filter(
+          (item) =>
+            item.pk === pk &&
+            item.sk.startsWith(skPrefix) &&
+            (!beforeSk || item.sk < beforeSk),
+        )
         .sort((a, b) => (a.sk < b.sk ? -1 : 1))
+        .slice(last ? -last : 0)
         .map(copy);
     },
 
     async write(ops) {
-      if (ops.length < 1 || ops.length > MAX_WRITE_OPS)
-        throw new Error(`A write takes 1 to ${MAX_WRITE_OPS} operations`);
-      if (new Set(ops.map((op) => idOf(keyOf(op)))).size !== ops.length)
-        throw new Error("A write may name each key once");
+      validateWrite(ops);
       sweep();
       const failed = ops.findIndex((op) => !holds(op));
       if (failed >= 0) throw new ConditionFailed(failed);

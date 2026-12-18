@@ -31,6 +31,8 @@ const EVENTS = {
   "mcp-retry": null,
   "mcp-failed": null,
   "limit-reached": null,
+  "activity-failed": null,
+  "refund-failed": null,
   "envelope-refused": null,
   "callback-refused": null,
   "agent-request": null,

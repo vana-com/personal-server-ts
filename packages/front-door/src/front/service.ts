@@ -1,20 +1,40 @@
 import { getPath } from "hono/utils/url";
 import { SandboxLost, POOL_LIMITS } from "./pool.js";
-import type { Positions } from "./positions.js";
 import { createReads } from "./reads.js";
-import { personPool, dispatch, placementFailure } from "./dispatch.js";
+import {
+  createActivitySlots,
+  personPool,
+  dispatch,
+  placementFailure,
+} from "./dispatch.js";
 
 import type { DataPortabilityGatewayConfig } from "@opendatalabs/vana-sdk/node";
 import {
+  type McpConnectionRecord,
   answerScopeAccess,
   appUrlFromOAuthRedirectUri,
   ensureMcpGranteeRegistered,
   READ_ONLY_MCP_PROFILE,
 } from "@opendatalabs/personal-server-ts-core/mcp";
 import { createTeeMcpIngress } from "@opendatalabs/personal-server-ts-server/mcp/tee";
-import type { FrontKeeper, HostControl } from "../contracts/index.js";
+import type {
+  ActivityResult,
+  FrontKeeper,
+  HostControl,
+} from "../contracts/index.js";
 import type { KeyDeriver } from "../keys/index.js";
-import { deriveSignInKeys, openMemorySignIn } from "../state/index.js";
+import { openDynamo } from "../state/dynamo.js";
+import { createDailyLimit } from "../state/limits.js";
+import { createActivity } from "../state/activity.js";
+import { failure, parseError, scopeRefusal } from "./mcp-answers.js";
+import { PersonRequestTooLarge } from "./person-link.js";
+import { createSharedLimiter } from "./shared-limits.js";
+import {
+  deriveSignInKeys,
+  openMemorySignIn,
+  createHostedSignIn,
+  createRecordCodec,
+} from "../state/index.js";
 import { createAgentRoutes, AGENT_PREFIX } from "./agent-routes.js";
 import { bounded, systemClock, type Clock } from "./clock.js";
 import { createEnvelopes } from "./envelope.js";
@@ -37,6 +57,7 @@ export interface FrontSettings {
   storageUrl: string;
   tokenSha256: string;
   minimumEra: number;
+  dynamo?: { region: string; tableName: string };
   spare: number;
 }
 
@@ -46,7 +67,7 @@ export interface FrontPorts {
   clock?: Clock;
   requestFetch?: typeof fetch;
   report?: Report;
-  positions?: Positions;
+  openDynamo?: typeof openDynamo;
   /** Transfer the startup subscription to the pool. */
   beforePoolOpen?(): void;
   /** Stop accepting HTTPS connections and let pending writes flush. */
@@ -137,8 +158,33 @@ export async function createFrontDoor(
   const keys: KeyDeriver = keeper;
   const gateway = createGateway(gatewayUrl, ports.requestFetch);
   const signInKeys = await deriveSignInKeys(keeper);
-  const signIn = await openMemorySignIn({ keys: signInKeys, minimumEra });
-  await signIn.assertServable();
+  const shared =
+    settings.dynamo === undefined
+      ? undefined
+      : (ports.openDynamo ?? openDynamo)(
+          settings.dynamo.region,
+          settings.dynamo.tableName,
+        );
+  const tableName = settings.dynamo?.tableName ?? "memory";
+  const signIn = shared
+    ? createHostedSignIn({
+        keys: signInKeys,
+        minimumEra,
+        table: shared.table,
+        tableName,
+      })
+    : await openMemorySignIn({ keys: signInKeys, minimumEra });
+  try {
+    await signIn.assertServable();
+  } catch (error) {
+    shared?.close();
+    throw error;
+  }
+  const codec = createRecordCodec({ key: signInKeys.state, table: tableName });
+  const stores = shared && ([shared.table, codec, signInKeys.lookup] as const);
+  const activity = stores && createActivity(...stores);
+  const reserveActivity = createActivitySlots();
+  const daily = stores && createDailyLimit(...stores);
   const envelopes = createEnvelopes({
     signal,
     keys,
@@ -179,20 +225,70 @@ export async function createFrontDoor(
   const reads = createReads({
     settings,
     signIn,
-    tokenKey: signInKeys.tokens,
     gateway,
     identities,
     clock,
   });
+  const recorder =
+    (owner: string, connection: McpConnectionRecord) =>
+    async (result: ActivityResult) => {
+      await activity
+        ?.record(owner, connection, result)
+        .catch(() => report("activity-failed"));
+    };
   const ingress = createTeeMcpIngress({
     origin,
     approvalUrl,
     allowedRedirectUris,
     profile: READ_ONLY_MCP_PROFILE,
+    ownerActivity: activity?.list,
+    async admitCall(binding, message, connection) {
+      const read = reads.current()!;
+      if (activity) {
+        read.releaseActivity = await reserveActivity(read.signal);
+        if (!read.releaseActivity || read.signal.aborted) return unavailable();
+      }
+      if (Array.isArray(message)) {
+        await recorder(
+          binding.owner,
+          connection,
+        )({
+          tool: null,
+          sources: [],
+          outcome: "failed",
+          count: null,
+        });
+        return;
+      }
+      const refusal = await scopeRefusal(
+        message,
+        connection,
+        read.checked!.grants,
+        recorder(binding.owner, connection),
+      );
+      if (refusal || !daily) return refusal;
+      const refund = await daily(binding.owner);
+      if (!refund) {
+        return failure(
+          message,
+          "Daily limit reached. Try again tomorrow (UTC).",
+        );
+      }
+      read.refund = async () => {
+        read.refund = undefined;
+        if (read.cancelledByCaller) return;
+        await refund().catch(() => report("refund-failed"));
+      };
+      if (read.signal.aborted) {
+        await read.refund();
+        return unavailable();
+      }
+    },
     gateway: gateway.client,
     transactions: {
       ...signIn,
       revoke: reads.revoke,
+      ownerConnections: reads.ownerConnections,
       approve: reads.commitApproval,
       widen: reads.widen,
       async requestAccess(input) {
@@ -233,21 +329,48 @@ export async function createFrontDoor(
       reads.verify(reads.current(), connection, binding),
     async dispatch(request, connection, binding) {
       const read = reads.current()!;
-      const message = await request.json();
+      const text = await request.text();
+      let message;
+      try {
+        message = JSON.parse(text);
+      } catch {
+        return parseError();
+      }
+      const record = recorder(binding.owner, connection);
       const outcome = read.scopeAccess;
       if (outcome) {
         const result = await answerScopeAccess(message.params.arguments, {
           connection,
           requestScopeAccess: async () => outcome,
         });
+        await record({
+          tool: "request_scope_access",
+          sources: [],
+          outcome: "ok",
+          count: null,
+        });
         return Response.json({ jsonrpc: "2.0", id: message.id, result });
       }
       for (let attempt = 0; ; attempt++) {
         try {
-          if (attempt) await reads.verify(read, connection, binding);
+          if (attempt) {
+            await reads.verify(read, connection, binding);
+            const refusal = await scopeRefusal(
+              message,
+              connection,
+              read.checked!.grants,
+              record,
+            );
+            if (refusal) {
+              await read.refund?.();
+              return refusal;
+            }
+          }
           // Identity verification may have finished before a slow grant lookup.
           if (!identities.isCurrent(read.checked!.person)) return unavailable();
           return await dispatch({
+            record,
+            beginWork,
             pool,
             clock,
             report,
@@ -264,15 +387,26 @@ export async function createFrontDoor(
             report("mcp-retry");
             continue;
           }
+          if (!(error instanceof PersonRequestTooLarge)) await read.refund?.();
           return placementFailure(message, error, report) ?? unavailable();
         }
       }
     },
   });
+  const limiter = (route: keyof typeof LIMITS) =>
+    shared
+      ? createSharedLimiter(
+          route,
+          LIMITS[route],
+          shared.buckets,
+          codec,
+          signInKeys.lookup,
+        )
+      : createLimiter(LIMITS[route], clock);
   const limits = new Map([
-    ["/mcp/oauth/register", createLimiter(LIMITS.register, clock)],
-    ["/mcp/oauth/authorize", createLimiter(LIMITS.authorize, clock)],
-    ["/v1/mcp/readiness", createLimiter(LIMITS.readiness, clock)],
+    ["/mcp/oauth/register", limiter("register")],
+    ["/mcp/oauth/authorize", limiter("authorize")],
+    ["/v1/mcp/readiness", limiter("readiness")],
   ]);
   async function handle(request: Request, address?: string) {
     const url = new URL(request.url);
@@ -282,12 +416,18 @@ export async function createFrontDoor(
     if (path === "/mcp")
       return reads.run(request, async () => {
         await signIn.assertServable();
-        return ingress.fetch(request);
+        const read = reads.current()!;
+        try {
+          return await ingress.fetch(request);
+        } finally {
+          // Inline answers and failed placements never hand off to a stream.
+          read.releaseActivity?.();
+        }
       });
     await signIn.assertServable();
     if (path === "/healthz") return Response.json({ ok: true });
     if (request.method !== "OPTIONS") {
-      const wait = limits.get(path)?.take(address);
+      const wait = await limits.get(path)?.take(address);
       if (wait) {
         report("limit-reached", { status: 429 });
         return Response.json(
@@ -303,10 +443,16 @@ export async function createFrontDoor(
       return new Response(null, { status: 414 });
     return reads.ownerRequest(async () => ingress.fetch(request));
   }
-  // The pool knows about leases. Also count work before acquisition, including
-  // verification and owner routes, until the handler has produced its response.
+  // Track both the handler and any stream it hands off. Drain may start
+  // before EOF, when the stream's final activity write hasn't started yet.
   let admitted = 0;
   let handlersDone: (() => void) | undefined;
+  function beginWork() {
+    admitted++;
+    return () => {
+      if (--admitted === 0) handlersDone?.();
+    };
+  }
   async function drain(deadlineMs: number, fromLauncher = false) {
     if (draining) return void (await drained);
     draining = true;
@@ -333,6 +479,7 @@ export async function createFrontDoor(
     );
     cancel?.();
     closing.abort();
+    shared?.close();
     report(clean ? "drained" : "host-unreachable");
     finish(clean);
   }
@@ -351,7 +498,7 @@ export async function createFrontDoor(
       return drain(0);
     }
     cancelSample = scheduleSample();
-    if (++samples % 3 === 0) reads.sweep();
+    if (++samples % 3 === 0) void reads.sweep(signal);
     if (reporting) return;
     reporting = true;
     const { used, total, queued } = pool.numbers();
@@ -379,12 +526,10 @@ export async function createFrontDoor(
     drain,
     async fetch(request, address) {
       const start = clock.now();
-      admitted++;
+      const done = beginWork();
       const response = await handle(request, address)
         .catch(unavailable)
-        .finally(() => {
-          if (--admitted === 0) handlersDone?.();
-        });
+        .finally(done);
       report("http-request", {
         status: response.status,
         ms: clock.now() - start,
