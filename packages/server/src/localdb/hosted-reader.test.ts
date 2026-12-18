@@ -1254,38 +1254,49 @@ describe("hosted reader: a gateway that went back", () => {
     expect(seen).toEqual([CONNECTOR]);
   });
 
-  it("keeps a checked hash authoritative after a late conflicting listing", async () => {
-    const { w, log } = await withDelete();
-    const original = log[2]!;
-    const held = gate(),
-      listed = gate();
-    let first = true;
-    const { reader } = await hosted(w, {
-      wrapList: (list) => async () => {
-        const rows = await list();
-        if (first) {
-          first = false;
-          listed.open();
-          await held.wait();
-        }
-        return rows;
-      },
-      loadPosition: async (source) => ({
-        ...source,
-        controlVersion: 1,
-        logPosition: 3,
-        logHash: original.dataHash,
-      }),
-    });
-    log[2] = { ...original, dataHash: "0x" + "0".repeat(64) };
-    const late = keysOf(reader).catch(() => null);
-    await listed.wait();
-    log[2] = original;
-    expect(await keysOf(reader)).toEqual(["kept"]);
-    held.open();
-    await late;
-    for (let i = 0; i < 3; i++) expect(await keysOf(reader)).toEqual(["kept"]);
-  });
+  it.each([false, true])(
+    "keeps a checked hash authoritative after a late conflicting listing (advance=%s)",
+    async (advance) => {
+      const { w, a, log } = await withDelete();
+      const original = log[2]!;
+      const held = gate(),
+        listed = gate();
+      let first = true;
+      const { reader } = await hosted(w, {
+        wrapList: (list) => async () => {
+          const rows = await list();
+          if (first) {
+            first = false;
+            listed.open();
+            await held.wait();
+          }
+          return rows;
+        },
+        loadPosition: async (source) => ({
+          ...source,
+          controlVersion: 1,
+          logPosition: 3,
+          logHash: original.dataHash,
+        }),
+      });
+      log[2] = { ...original, dataHash: "0x" + "0".repeat(64) };
+      const late = keysOf(reader).catch(() => null);
+      await listed.wait();
+      log[2] = original;
+      expect(await keysOf(reader)).toEqual(["kept"]);
+      const expected = ["kept"];
+      if (advance) {
+        await a.run("run-more", [{ stream: s, id: "more" }], { full: false });
+        await a.cycle();
+        expected.push("more");
+        expect(await keysOf(reader)).toEqual(expected);
+      }
+      held.open();
+      await late;
+      for (let i = 0; i < 3; i++)
+        expect(await keysOf(reader)).toEqual(expected);
+    },
+  );
 
   it.each([false, true])(
     "refuses a saved source omitted from a cold listing (wildcard=%s)",

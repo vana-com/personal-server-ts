@@ -333,6 +333,8 @@ interface Answer {
 interface Seen {
   /** `hash` is absent for a row of another key, and for a host's position. */
   control?: { readonly version: number; hash?: string };
+  /** Authoritative throughout this control lifetime, even after head advances. */
+  saved?: { readonly position: number; readonly hash: string };
   /** The furthest log position shown in the lifetime of `control`. */
   log: number;
   /**
@@ -343,8 +345,6 @@ interface Seen {
   head?: {
     readonly position: number;
     readonly hash?: string;
-    /** This exact hash came from the host before reading the log. */
-    readonly saved?: boolean;
     readonly base?: number;
     readonly refs?: readonly SegmentRef[];
   };
@@ -643,11 +643,11 @@ export async function createHostedStreamReader(
       // At this height the previously checked hash is authoritative. Do
       // not pin a conflicting first listing after the Gateway corrects it.
       current.listed.delete(known.logPosition);
-      current.head = {
+      current.saved = {
         position: known.logPosition,
         hash: known.logHash.toLowerCase(),
-        saved: true,
       };
+      current.head = current.saved;
     }
     seen.set(id, current);
   }
@@ -742,7 +742,7 @@ export async function createHostedStreamReader(
     if (position <= (known.head?.base ?? 0)) return;
     // A saved hash settles a disagreement between concurrent listings.
     // Without it, both listings still count, even after one has loaded.
-    if (position === checkedTo && known.head?.saved) return;
+    if (position === known.saved?.position) return;
     if (checkedHash(known, position) === hash) return;
     const before = known.listed.get(position);
     if (before === undefined) listRow(known, position, hash);
@@ -786,6 +786,7 @@ export async function createHostedStreamReader(
         if (known.control) {
           known.log = 0;
           known.head = undefined;
+          known.saved = undefined;
           known.listed.clear();
           known.unlisted = undefined;
           known.forked = false;
@@ -889,7 +890,6 @@ export async function createHostedStreamReader(
         hash,
         base,
         refs,
-        saved: head?.position === position && head.saved,
       };
     if (!hash || head?.position === position) return;
     if (log.position > known.log) {
