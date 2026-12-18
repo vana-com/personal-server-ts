@@ -36,14 +36,16 @@
   "configurations": {
     "builds": [
       "durable",
-      "confidentialClient"
+      "confidentialClient",
+      "lifetimes"
     ]
   },
   "listeners": [
     "HTTP",
     "APP",
     "ACCOUNT_DB",
-    "GATEWAY"
+    "GATEWAY",
+    "CALLBACK"
   ],
   "addresses": {
     "authorizationServer": "{listener.HTTP}/pdpp/v1",
@@ -57,6 +59,7 @@
       "client"
     ]
   },
+  "ownerSubjects": "single",
   "identities": {
     "owner": {
       "credential": "${OWNER_TOKEN}",
@@ -98,6 +101,12 @@
       "clientId": "music_recommendations_other"
     },
     {
+      "name": "expiry",
+      "type": "public",
+      "registration": "preregistered",
+      "clientId": "lifecycle_expiry"
+    },
+    {
       "name": "confidential",
       "type": "confidential",
       "registration": "preregistered",
@@ -110,6 +119,12 @@
     "source": "The Personal Server's declaration registry is per-owner state, and the server checks declaration acceptance in authenticated review, not on the authorization endpoint"
   },
   "identityClients": [
+    {
+      "clientId": "music_recommendations",
+      "sources": [],
+      "trusted": false,
+      "redirectUri": "https://app.example.com/callback"
+    },
     {
       "clientId": "identity_named",
       "sources": [

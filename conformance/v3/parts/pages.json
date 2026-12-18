@@ -64,6 +64,12 @@
         ],
         [
           "capture",
+          "trustIndicator",
+          "[data-testid=\"pdpp-trust-indicator\"]",
+          "text"
+        ],
+        [
+          "capture",
           "heldData",
           "[data-testid=\"pdpp-held-data-statements\"]",
           "content"
@@ -138,6 +144,18 @@
           "capture",
           "stream.{stream}.resources",
           "[data-testid=\"pdpp-stream-resources-{stream}\"]",
+          "text"
+        ],
+        [
+          "capture",
+          "envelopeIdentifiers",
+          "[data-testid=\"pdpp-stream-envelope-fixture_items\"]",
+          "text"
+        ],
+        [
+          "capture",
+          "envelopeStatement",
+          "[data-testid=\"pdpp-envelope-disclosure\"]",
           "text"
         ]
       ]
@@ -265,21 +283,29 @@
       "match": "{app}/apps*",
       "commands": [
         [
+          "ensure",
+          "css",
+          "[data-testid=\"pdpp-grants-source-{source}\"]",
+          "[data-testid=\"pdpp-grants-add-source\"]",
+          "{source}",
+          "[data-testid=\"pdpp-grants-add-source-submit\"]"
+        ],
+        [
           "wait",
           "css",
-          "[data-testid=\"pdpp-grants-list-{sourceAlias}\"], [data-testid=\"pdpp-grants-show-{sourceAlias}\"]",
+          "[data-testid=\"pdpp-grants-list-{source}\"], [data-testid=\"pdpp-grants-show-{source}\"]",
           60
         ],
         [
           "click",
           "css",
-          "[data-testid=\"pdpp-grants-show-{sourceAlias}\"]",
+          "[data-testid=\"pdpp-grants-show-{source}\"]",
           "if-offered"
         ],
         [
           "wait",
           "css",
-          "[data-testid=\"pdpp-grants-list-{sourceAlias}\"]",
+          "[data-testid=\"pdpp-grants-list-{source}\"]",
           60
         ],
         [
@@ -316,21 +342,29 @@
       "match": "{app}/apps*",
       "commands": [
         [
+          "ensure",
+          "css",
+          "[data-testid=\"pdpp-grants-source-{source}\"]",
+          "[data-testid=\"pdpp-grants-add-source\"]",
+          "{source}",
+          "[data-testid=\"pdpp-grants-add-source-submit\"]"
+        ],
+        [
           "wait",
           "css",
-          "[data-testid=\"pdpp-grants-list-{sourceAlias}\"], [data-testid=\"pdpp-grants-show-{sourceAlias}\"]",
+          "[data-testid=\"pdpp-grants-list-{source}\"], [data-testid=\"pdpp-grants-show-{source}\"]",
           60
         ],
         [
           "click",
           "css",
-          "[data-testid=\"pdpp-grants-show-{sourceAlias}\"]",
+          "[data-testid=\"pdpp-grants-show-{source}\"]",
           "if-offered"
         ],
         [
           "wait",
           "css",
-          "[data-testid=\"pdpp-grants-list-{sourceAlias}\"]",
+          "[data-testid=\"pdpp-grants-list-{source}\"]",
           60
         ],
         [
@@ -381,22 +415,27 @@
         "\\bask for deletion at any time\\b"
       ],
       "learns-on-answer": [
-        "\\blearns of a deletion request\\b.*\\bonly when it next gets an answer\\b"
+        "\\blearns of a deletion request\\b.*\\bonly when it next gets an answer\\b",
+        "^While it runs, it tries at least once a day\\b",
+        "^After a failed try it retries every hour\\b"
       ],
       "attempt-not-answer": [
         "\\b(?:try|attempt) is not an answer\\b"
       ],
       "not-running-does-not-check": [
-        "\\bnot running does not check\\b"
+        "\\bnot running does not check\\b",
+        "^It learns of a deletion request only when it next runs and checks\\b"
       ],
       "outage-keeps-indefinitely": [
         "\\bserver stops answering for good\\b.*\\bmay keep using the data\\b"
       ],
       "erasure-scope": [
-        "\\bA deletion covers all data\\b"
+        "\\bA deletion covers all data\\b",
+        "^The exceptions are\\b.*\\bthe law requires it to keep\\b"
       ],
       "offered-deletion-instruction": [
-        "\\bIf the app offers deletion\\b"
+        "\\bIf the app offers deletion\\b",
+        "^That is an instruction, not instant physical deletion\\b"
       ],
       "independent-recipient-restriction": [
         "\\bdoes not let the app give your data to an independent recipient\\b"

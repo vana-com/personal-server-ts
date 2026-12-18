@@ -26,6 +26,9 @@
 //                                  of every stream, or of the selector's stream), declaration-revision, grant-major (the
 //                                  version the selector gives, 9000.1.0 without one). Grant documents are sealed again; prints
 //                                  {"before": <streams or kinds>, "after": ...} read from the file
+//                                  grant-read (no change; {before, after} are both the stored grant's {sha256, scope}) and
+//                                  grant-widen (the selector is the comma-separated wider field list; the integrity value is
+//                                  left as issued, so the record is corrupt, not re-sealed): the grant-integrity trial, Core 10.3-1
 //   unsupported-version | malformed-shape   the store's version row names a version no build supports / holds text
 //   empty-store                    replace the authorization store with an empty one (database, sidecars, anchor, journal)
 //   db-copy <id> | db-restore <id> copy / restore the authorization database and its sidecars only
@@ -182,8 +185,40 @@ function changeFloor(grantId, selector, floorOf, readsBack) {
   return { before, after };
 }
 
+/** The stored grant as the file holds it: the digest of the exact document text, and its `stream:field` labels. */
+function storedGrantReading(grantId) {
+  const db = new DatabaseSync(join(stateDir, AUTH), { readOnly: true });
+  try {
+    const row = db.prepare("SELECT grant_json FROM pdpp_grants WHERE grant_id = ?").get(grantId);
+    if (!row) throw new Error(`The stopped server's store holds no grant ${grantId}`);
+    const document = parse(row.grant_json);
+    const streams = isObject(document) && Array.isArray(document.streams) ? document.streams : [];
+    return {
+      sha256: sha256(row.grant_json),
+      scope: streams.flatMap((stream) => (isObject(stream) && Array.isArray(stream.fields) ? stream.fields.map((field) => `${stream.name}:${field}`) : [])),
+    };
+  } finally {
+    db.close();
+  }
+}
+
 function storedChange(change, grantId, selector) {
   switch (change) {
+    case "grant-read": {
+      // No change: the digest the later decisions are tied to is read from the file the server will read (Core 10.3-1 trial).
+      const reading = storedGrantReading(grantId);
+      return { before: reading, after: reading };
+    }
+    case "grant-widen": {
+      // Corruption: every stream's field list becomes the selector's comma-separated list; the integrity value stays as issued.
+      const fields = String(selector ?? "").split(",").filter(Boolean);
+      if (fields.length === 0) throw new Error("grant-widen needs the wider field list as its selector");
+      const before = storedGrantReading(grantId);
+      editGrant(grantId, (document) => ({ ...document, streams: (Array.isArray(document.streams) ? document.streams : []).map((stream) => ({ ...stream, fields })) }), "unsealed");
+      const after = storedGrantReading(grantId);
+      if (after.sha256 === before.sha256) throw new Error("The stored grant did not read back as widened");
+      return { before, after };
+    }
     case "kind-unknown":
       return setTokenKind(grantId, UNKNOWN_KIND);
     case "kind-case":

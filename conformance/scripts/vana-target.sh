@@ -649,6 +649,8 @@ const SOURCE_ID = "$SOURCE_ID";
 const CLIENT_ID = "$CLIENT_ID";
 const OTHER_CLIENT_ID = "$OTHER_CLIENT_ID";
 const REDIRECT = "$REDIRECT_URI";
+// The suite's own client listener, when the run names one (listener CALLBACK): its callback is a redirect URI of every client registered before the run.
+const SUITE_CALLBACKS = process.env.PDPP_VANA_SUITE_CALLBACK ? [process.env.PDPP_VANA_SUITE_CALLBACK] : [];
 const OTHER_REDIRECT = "$OTHER_REDIRECT_URI";
 const EXPIRY_CLIENT_ID = "$EXPIRY_CLIENT_ID";
 const EXPIRY_GRANT_LIFETIME_SECONDS = $EXPIRY_GRANT_LIFETIME_SECONDS;
@@ -1134,35 +1136,35 @@ const config = ServerConfigSchema.parse({
       // client below, for the reason recorded there.
       ...(HOSTED_APPS
         ? [
-            { clientId: CLIENT_ID, redirectUris: [REDIRECT], grantLifetimeSeconds: MAIN_GRANT_LIFETIME_SECONDS },
-            { clientId: EXPIRY_CLIENT_ID, redirectUris: [REDIRECT], grantLifetimeSeconds: EXPIRY_GRANT_LIFETIME_SECONDS },
+            { clientId: CLIENT_ID, redirectUris: [REDIRECT, ...SUITE_CALLBACKS], grantLifetimeSeconds: MAIN_GRANT_LIFETIME_SECONDS },
+            { clientId: EXPIRY_CLIENT_ID, redirectUris: [REDIRECT, ...SUITE_CALLBACKS], grantLifetimeSeconds: EXPIRY_GRANT_LIFETIME_SECONDS },
             {
               clientId: LIFECYCLE_EXPIRY_CLIENT_ID,
-              redirectUris: [REDIRECT],
+              redirectUris: [REDIRECT, ...SUITE_CALLBACKS],
               grantLifetimeSeconds: LIFECYCLE_EXPIRY_GRANT_LIFETIME_SECONDS,
             },
           ]
         : [
-            { clientId: CLIENT_ID, redirectUris: [REDIRECT], grantLifetimeSeconds: MAIN_GRANT_LIFETIME_SECONDS },
-            { clientId: OTHER_CLIENT_ID, redirectUris: [REDIRECT, OTHER_REDIRECT], grantLifetimeSeconds: MAIN_GRANT_LIFETIME_SECONDS },
+            { clientId: CLIENT_ID, redirectUris: [REDIRECT, ...SUITE_CALLBACKS], grantLifetimeSeconds: MAIN_GRANT_LIFETIME_SECONDS },
+            { clientId: OTHER_CLIENT_ID, redirectUris: [REDIRECT, OTHER_REDIRECT, ...SUITE_CALLBACKS], grantLifetimeSeconds: MAIN_GRANT_LIFETIME_SECONDS },
             {
               clientId: EXPIRY_CLIENT_ID,
-              redirectUris: [REDIRECT],
+              redirectUris: [REDIRECT, ...SUITE_CALLBACKS],
               grantLifetimeSeconds: EXPIRY_GRANT_LIFETIME_SECONDS,
             },
             {
               clientId: LIFECYCLE_EXPIRY_CLIENT_ID,
-              redirectUris: [REDIRECT],
+              redirectUris: [REDIRECT, ...SUITE_CALLBACKS],
               grantLifetimeSeconds: LIFECYCLE_EXPIRY_GRANT_LIFETIME_SECONDS,
             },
           ]),
       // The requester-identity states (see IDENTITY_NAMED_CLIENT_ID above). Same lifetime as the main client.
-      { clientId: IDENTITY_NAMED_CLIENT_ID, redirectUris: [REDIRECT], client_name: IDENTITY_REGISTERED_NAME, grantLifetimeSeconds: MAIN_GRANT_LIFETIME_SECONDS },
-      { clientId: IDENTITY_APPROVED_CLIENT_ID, redirectUris: [REDIRECT], client_name: IDENTITY_REGISTERED_NAME, app_approved: true, grantLifetimeSeconds: MAIN_GRANT_LIFETIME_SECONDS },
+      { clientId: IDENTITY_NAMED_CLIENT_ID, redirectUris: [REDIRECT, ...SUITE_CALLBACKS], client_name: IDENTITY_REGISTERED_NAME, grantLifetimeSeconds: MAIN_GRANT_LIFETIME_SECONDS },
+      { clientId: IDENTITY_APPROVED_CLIENT_ID, redirectUris: [REDIRECT, ...SUITE_CALLBACKS], client_name: IDENTITY_REGISTERED_NAME, app_approved: true, grantLifetimeSeconds: MAIN_GRANT_LIFETIME_SECONDS },
       // A confidential client, registered only when the launch names its secret (PDPP_VANA_CONFIDENTIAL_CLIENT_SECRET).
       // The token endpoint then checks client_secret_basic and client_secret_post against it (pdpp-auth.ts).
       ...(process.env.PDPP_VANA_CONFIDENTIAL_CLIENT_SECRET
-        ? [{ clientId: "confidential_probe", redirectUris: [REDIRECT], grantLifetimeSeconds: MAIN_GRANT_LIFETIME_SECONDS, clientSecret: process.env.PDPP_VANA_CONFIDENTIAL_CLIENT_SECRET }]
+        ? [{ clientId: "confidential_probe", redirectUris: [REDIRECT, ...SUITE_CALLBACKS], grantLifetimeSeconds: MAIN_GRANT_LIFETIME_SECONDS, clientSecret: process.env.PDPP_VANA_CONFIDENTIAL_CLIENT_SECRET }]
         : []),
     ],
   },

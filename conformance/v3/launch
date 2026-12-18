@@ -41,6 +41,9 @@ port() {
 
 verb="${1:-}"
 [ $# -gt 0 ] && shift
+# The suite's own client listener (the listener named CALLBACK): the product registers its address as a redirect URI of the
+# clients it holds before the run, which the suite cannot register later (a redirect URI is matched exactly).
+if [ -n "${PDPP_LISTEN_CALLBACK:-}" ]; then export PDPP_VANA_SUITE_CALLBACK="http://127.0.0.1:$PDPP_LISTEN_CALLBACK/callback"; fi
 config='{}'
 fault_name=""
 fault_arg=""
