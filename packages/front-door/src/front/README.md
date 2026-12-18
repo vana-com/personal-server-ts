@@ -28,8 +28,13 @@ callback at dynamic client registration. Claude Code uses
 choose a different port (1 through 65535) for each authorization. The host
 (`localhost`, `127.0.0.1` or `[::1]`) and full callback path must match the
 registration. PKCE redemption requires the exact URI used at authorization,
-including its port. Legacy clients without a registered
-callback list can only use the measured HTTPS allowlist.
+including its port. Legacy clients without a registered callback list can
+only use the measured HTTPS allowlist.
+
+Unused registrations expire after 24 hours. Token issue and refresh extend
+the registration for 90 days. This leaves token lifetimes unchanged. When
+the registration expires, the token endpoint returns HTTP 401 with
+`invalid_client` so clients can register again.
 
 Omit `hostedMcpAccess` to run without plan checks. When enabled, the front
 door needs HTTPS access to `https://account-dev.vana.org/api/v1/hosted/mcp-access`.

@@ -1,5 +1,6 @@
+import { auth } from "@modelcontextprotocol/sdk/client/auth.js";
 import { privateKeyToAccount } from "viem/accounts";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createFakeFrontKeeper, createFakeHost } from "../testing/fake-host.js";
 import { createFakeKeyDeriver } from "../testing/fake-keys.js";
 import { createFakeGateway } from "./gateway.test-utils.js";
@@ -11,7 +12,7 @@ const dev = "https://mcp-dev.vana.org";
 const claude = "http://localhost:51520/callback";
 const codex = "http://127.0.0.1:54279/callback/B5_DOT-5cqsb";
 
-it("allows only the port to change before authorization and pins it at redemption", async () => {
+async function openNativeDoor() {
   const host = createFakeHost({ capacity: 1 });
   const keys = createFakeKeyDeriver();
   const gateway = createFakeGateway();
@@ -28,6 +29,52 @@ it("allows only the port to change before authorization and pins it at redemptio
   );
   const local: typeof fetch = async (input, init) =>
     door.fetch(new Request(input, init), "192.0.2.1");
+  return { door, local, gateway, owner };
+}
+
+it("lets the SDK replace an expired registration when it tries to refresh", async () => {
+  const { door, local, gateway, owner } = await openNativeDoor();
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    const session = await signIn(
+      local,
+      gateway,
+      owner,
+      undefined,
+      0n,
+      dev,
+      claude,
+    );
+    const { provider } = session;
+    const before = await provider.clientInformation();
+    vi.setSystemTime(Date.now() + 91 * 86400000);
+    const expired = await session.refresh();
+    expect(expired.status).toBe(401);
+    expect(await expired.json()).toMatchObject({ error: "invalid_client" });
+    const unknown = await local(dev + "/mcp/oauth/token", {
+      method: "POST",
+      body: new URLSearchParams({
+        grant_type: "authorization_code",
+        client_id: "unknown",
+        code: "unknown",
+      }),
+    });
+    expect(unknown.status).toBe(401);
+    expect(await unknown.json()).toMatchObject({ error: "invalid_client" });
+    expect(
+      await auth(provider, { serverUrl: dev + "/mcp", fetchFn: local }),
+    ).toBe("REDIRECT");
+    const after = await provider.clientInformation();
+    expect(after!.client_id).not.toBe(before!.client_id);
+    await signIn(local, gateway, owner, undefined, 0n, dev, claude, after);
+  } finally {
+    vi.useRealTimers();
+    await door.drain(0);
+  }
+});
+
+it("allows only the port to change before authorization and pins it at redemption", async () => {
+  const { door, local, gateway, owner } = await openNativeDoor();
   try {
     for (const redirect_uris of [
       [claude, codex],

@@ -44,7 +44,9 @@ const DAY_MS = 24 * HOUR_MS;
 /** How long records stay after they stop working. */
 const KEEP_SIGN_IN_MS = HOUR_MS;
 const KEEP_REVOKED_MS = 30 * DAY_MS;
-const KEEP_CLIENT_MS = DAY_MS;
+// Keep abandoned DCR requests within the anonymous table budget.
+const UNUSED_CLIENT_MS = DAY_MS;
+const ACTIVE_CLIENT_MS = 90 * DAY_MS;
 
 const MAX_REFRESH_GRACE_SECONDS = 60;
 const MAX_ATTEMPTS = 25;
@@ -203,6 +205,43 @@ export function createHostedSignIn(options: HostedSignInOptions): HostedSignIn {
       throw new McpOAuthConflictError("The connection is too large");
     return put(connectionKey(value.connection.id), value, previous, deleteAtMs);
   };
+
+  async function loadClient(clientId: string) {
+    if (!CLIENT_ID.test(clientId)) return null;
+    const stored = await load<McpOAuthClientRecord & { expiresAtMs?: number }>(
+      clientKey(clientId),
+    );
+    if (!stored) return null;
+    const { expiresAtMs, ...record } = stored.value;
+    const until =
+      expiresAtMs ?? Date.parse(record.createdAt) + UNUSED_CLIENT_MS;
+    return until > nowMs() ? { value: record, rev: stored.rev } : null;
+  }
+
+  // Rotate the registration in the same conditional write as the token pair.
+  // Legacy HTTPS clients have no DCR record.
+  async function extendClient(
+    clientId: string,
+    at: number,
+  ): Promise<WriteOp[]> {
+    if (!clientId.startsWith("mcp-client-")) return [];
+    const client = await loadClient(clientId);
+    if (!client)
+      throw new McpOAuthAuthorizationError(
+        "invalid_client",
+        "Unknown or expired MCP client",
+        401,
+      );
+    const expiresAtMs = at + ACTIVE_CLIENT_MS;
+    return [
+      put(
+        clientKey(clientId),
+        { ...client.value, expiresAtMs },
+        client,
+        expiresAtMs,
+      ),
+    ];
+  }
 
   const pairOf = (
     connectionId: string,
@@ -375,6 +414,7 @@ export function createHostedSignIn(options: HostedSignInOptions): HostedSignIn {
         await table.write([
           putConnection({ ...stored.value, tokens }, stored),
           putSignIn({ era, authorization: redeemed }, signIn),
+          ...(await extendClient(input.clientId, at)),
         ]);
         return {
           ...pairOf(authorization.connectionId, tokens, era),
@@ -435,6 +475,7 @@ export function createHostedSignIn(options: HostedSignInOptions): HostedSignIn {
         };
         await table.write([
           putConnection({ ...stored.value, tokens: next }, stored),
+          ...(await extendClient(input.clientId, at)),
         ]);
         return pairOf(token.connectionId, next, era);
       });
@@ -624,19 +665,14 @@ export function createHostedSignIn(options: HostedSignInOptions): HostedSignIn {
             clientKey(record.clientId),
             record,
             null,
-            nowMs() + KEEP_CLIENT_MS,
+            nowMs() + UNUSED_CLIENT_MS,
           ),
         ]);
       },
       /** The approved callback list and self-asserted label expire together. */
       async getById(clientId) {
         await currentEra();
-        if (!CLIENT_ID.test(clientId)) return null;
-        const client = await load<McpOAuthClientRecord>(clientKey(clientId));
-        return client &&
-          Date.parse(client.value.createdAt) + KEEP_CLIENT_MS > nowMs()
-          ? client.value
-          : null;
+        return (await loadClient(clientId))?.value ?? null;
       },
     },
   };

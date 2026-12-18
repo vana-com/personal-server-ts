@@ -55,6 +55,10 @@ export async function signIn(
     saveClientInformation: (c) => {
       client = c;
     },
+    invalidateCredentials: (scope) => {
+      if (scope === "all" || scope === "client") client = undefined;
+      if (scope === "all" || scope === "tokens") pair = undefined;
+    },
     tokens: () => pair,
     saveTokens: (p) => {
       pair = p;

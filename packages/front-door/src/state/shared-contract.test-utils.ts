@@ -147,7 +147,7 @@ export function describeSharedState(
       expect(await other.take(address)).toBeGreaterThan(0);
     });
 
-    it("hides client labels exactly 24 hours after creation without TTL cleanup", async () => {
+    it("hides unused registrations exactly 24 hours after creation without TTL cleanup", async () => {
       const table = await open();
       await setEra(table, 1);
       let now = Date.now();

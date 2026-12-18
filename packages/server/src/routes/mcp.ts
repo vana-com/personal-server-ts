@@ -1184,6 +1184,24 @@ export function mcpOAuthRoutes(deps: McpOAuthRouteDeps): Hono {
       });
     } catch (err) {
       if (isOutage(err)) throw err;
+      // A legacy HTTPS client can still redeem a valid grant without DCR.
+      // On failure, distinguish a lost registration from an expired token so
+      // the SDK discards the client ID as well as the tokens.
+      if (
+        transactions &&
+        err instanceof McpOAuthAuthorizationError &&
+        (err.code === "invalid_client" ||
+          (err.code === "invalid_grant" &&
+            !(await clientStore.getById(clientId))))
+      ) {
+        return c.json(
+          {
+            error: "invalid_client",
+            error_description: "Unknown or expired MCP client",
+          },
+          401,
+        );
+      }
       return c.json(
         {
           error:
