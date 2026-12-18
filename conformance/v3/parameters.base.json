@@ -115,8 +115,8 @@
     }
   ],
   "revocationEndpoint": {
-    "url": "{as}/pdpp/v1/token/revoke",
-    "source": "The Personal Server serves RFC 7009 revocation at /pdpp/v1/token/revoke (the signed adapter's lifecycle fixture, conformance/src/vana-ps-lifecycle.ts at 7e15b1518)"
+    "url": "{as}/token/revoke",
+    "source": "The Personal Server advertises revocation_endpoint as the issuer plus /token/revoke (packages/core/src/pdpp-http/pdpp-auth.ts)"
   },
   "recipientTerms": {
     "id": "urn:pdpp:recipient-terms:selection-request",
