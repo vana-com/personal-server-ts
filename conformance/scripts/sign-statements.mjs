@@ -610,8 +610,8 @@ function readRunSubject(runDirs, options) {
       const candidate = join(dirname(dirname(runDirs[0])), `${name}.page.json.private.json`);
       if (existsSync(candidate)) reportFile = candidate;
     }
-    // The suite's own run (measure-kit.sh) writes the full report beside the run folder.
-    const beside = join(dirname(runDirs[0]), "report.private.json");
+    // The suite's own run keeps its assessment, with the exact product words, in the run folder.
+    const beside = join(runDirs[0], "executor", "assessment.json");
     if (reportFile === undefined && runDirs.length === 1 && existsSync(beside)) reportFile = beside;
   } else if (!existsSync(reportFile)) {
     throw new UsageError(`No report at ${reportFile}.`);
