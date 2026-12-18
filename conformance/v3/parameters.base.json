@@ -94,6 +94,13 @@
       "type": "public",
       "registration": "preregistered",
       "clientId": "music_recommendations_other"
+    },
+    {
+      "name": "confidential",
+      "type": "confidential",
+      "registration": "preregistered",
+      "clientId": "confidential_probe",
+      "secret": "${CONFIDENTIAL_CLIENT_SECRET}"
     }
   ],
   "declarationAcceptance": {
