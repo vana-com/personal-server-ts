@@ -114,6 +114,14 @@
       "secret": "${CONFIDENTIAL_CLIENT_SECRET}"
     }
   ],
+  "revocationEndpoint": {
+    "url": "{as}/token/revoke",
+    "source": "The Personal Server advertises revocation_endpoint as the issuer plus /token/revoke (packages/core/src/pdpp-http/pdpp-auth.ts)"
+  },
+  "recipientTerms": {
+    "id": "urn:pdpp:recipient-terms:selection-request",
+    "source": "The Personal Server keeps no standing recipient terms (packages/core/src/pdpp-http/pdpp-auth.ts standingTermsFor is wired by no server), so Core 1274 resolves terms from the request and the server names them with REQUEST_TERMS_ID (packages/core/src/pdpp/commitments.ts)"
+  },
   "declarationAcceptance": {
     "scope": "owner",
     "source": "The Personal Server's declaration registry is per-owner state, and the server checks declaration acceptance in authenticated review, not on the authorization endpoint"
