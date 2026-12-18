@@ -52,7 +52,7 @@
             "display": {
               "label": "{stream.name}"
             },
-            "semantics": "mutable_state",
+            "semantics": "{stream.semantics}",
             "schema": {
               "type": "object",
               "properties": "{stream.properties}",
@@ -102,7 +102,7 @@
             "display": {
               "label": "{stream.name}"
             },
-            "semantics": "mutable_state",
+            "semantics": "{stream.semantics}",
             "schema": {
               "type": "object",
               "properties": "{stream.properties}",
@@ -151,7 +151,7 @@
             "display": {
               "label": "{stream.name}"
             },
-            "semantics": "mutable_state",
+            "semantics": "{stream.semantics}",
             "schema": {
               "type": "object",
               "properties": "{stream.properties}",
