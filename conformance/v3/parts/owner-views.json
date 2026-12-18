@@ -19,6 +19,10 @@
         "facts": {
           "grantId": "grant_id",
           "readState": "lifecycle.read_state",
+          "status": {
+            "path": "status",
+            "optional": true
+          },
           "reason": {
             "path": "lifecycle.ending.reason",
             "optional": true
