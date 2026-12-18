@@ -1,6 +1,7 @@
 /** What the person program asks of its front door: HTTP/2 on its own socket. */
 import http2 from "node:http2";
 import type { Duplex } from "node:stream";
+import type { HostedSourceId } from "@opendatalabs/personal-server-ts-core/hosted-stream-reader";
 import { REQUEST_ID_HEADER, type PersonCallbacks } from "../contracts/index.js";
 import {
   POSITION_PAGE_SIZE,
@@ -138,17 +139,30 @@ export function createCallbacks(
         signal,
       );
       if (body === null) return null;
-      const position = parsePosition(body);
-      if (
-        !position ||
-        position.connector !== source.connector ||
-        position.namespace !== source.namespace
-      )
-        throw new CallbackFailed(0);
-      return position;
+      return positionFor(body, source);
     },
-    savePosition: async ({ requestId, position }, signal) =>
-      void (await send("PUT", "/v1/positions", requestId, position, signal)),
+    async savePosition({ requestId, position }, signal) {
+      const body = await send(
+        "PUT",
+        "/v1/positions",
+        requestId,
+        position,
+        signal,
+      );
+      if (body === undefined) return;
+      return positionFor(body, position);
+    },
     close: () => session.destroy(),
   };
+}
+
+function positionFor(body: unknown, source: HostedSourceId) {
+  const position = parsePosition(body);
+  if (
+    !position ||
+    position.connector !== source.connector ||
+    position.namespace !== source.namespace
+  )
+    throw new CallbackFailed(0);
+  return position;
 }

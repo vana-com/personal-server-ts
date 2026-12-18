@@ -1,3 +1,6 @@
+import { createStoredPositions } from "../state/positions.js";
+import { createMemoryStateTable } from "../state/memory-state-table.js";
+import { CODEC, KEYS } from "../state/sign-in.test-utils.js";
 import { serveOldFile } from "./old-file.test-utils.js";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -80,10 +83,13 @@ async function hostedAccount() {
   return { account, grants };
 }
 
-async function sandbox() {
+async function sandbox(
+  shared?: Awaited<ReturnType<typeof hostedAccount>>,
+  store?: ReturnType<typeof createStoredPositions>,
+) {
   const root = await mkdtemp(join(tmpdir(), "person-"));
   cleanup.push(() => rm(root, { recursive: true, force: true }));
-  const { account, grants } = await hostedAccount();
+  const { account, grants } = shared ?? (await hostedAccount());
   const state = {
     savedPosition: null as Record<string, unknown> | null,
     refusePosition: false,
@@ -245,7 +251,7 @@ async function sandbox() {
       stream.on("error", () => undefined);
       let text = "";
       stream.on("data", (chunk) => (text += chunk));
-      stream.on("end", () => {
+      stream.on("end", async () => {
         const id = String(headers[REQUEST_ID_HEADER]);
         const path = String(headers[":path"]);
         const body = JSON.parse(text);
@@ -283,12 +289,33 @@ async function sandbox() {
           held.push(stream);
           return;
         }
+        if (store && path === "/v1/positions") {
+          const result = await store.save("owner:1", body);
+          stream.respond({
+            ":status":
+              result.status === "conflict"
+                ? 412
+                : result.status === "ok"
+                  ? 204
+                  : 200,
+          });
+          stream.end(
+            result.status === "behind"
+              ? JSON.stringify(result.position)
+              : undefined,
+          );
+          return;
+        }
         stream.respond({ ":status": 200 });
         stream.end(
           path === "/v1/positions/list"
             ? JSON.stringify({ sources: [], next: null })
             : path === "/v1/positions/load"
-              ? JSON.stringify(state.savedPosition)
+              ? JSON.stringify(
+                  store
+                    ? await store.load("owner:1", body)
+                    : state.savedPosition,
+                )
               : path === "/v1/positions"
                 ? undefined
                 : JSON.stringify({ authorization: "Web3Signed " + TOKEN }),
@@ -390,6 +417,28 @@ const tool = (name: string, args: unknown) => ({
   method: "tools/call",
   params: { name, arguments: args },
 });
+
+it("alternates two sandboxes on a single published chain through position nine", async () => {
+  const shared = await hostedAccount();
+  const table = createMemoryStateTable();
+  const store = () => createStoredPositions(table, CODEC, KEYS.lookup);
+  const hosts = await Promise.all([
+    sandbox(shared, store()),
+    sandbox(shared, store()),
+  ]);
+  const readers = await Promise.all(hosts.map((host) => host.assign()));
+  for (let height = 1; height <= 9; height++) {
+    const title = DATA + height;
+    await shared.account.collect("chatgpt", {
+      conversations: [{ id: "1", title }],
+    });
+    for (const reader of height === 1 ? readers : [readers[height % 2]!])
+      expect((await reader.call().answer).body).toContain(title);
+    expect(
+      await store().load("owner:1", { connector: "chatgpt", namespace: "" }),
+    ).toMatchObject({ logPosition: height });
+  }
+}, 20000);
 
 it("waits for its owner, serves a signed read and saves its position on the callbacks socket", async () => {
   const s = await sandbox();
@@ -728,75 +777,46 @@ async function pendingPosition() {
   const revoke = () => {
     s.grants[0] = { ...s.grants[0]!, revokedAt: "2026-01-01T00:00:00.000Z" };
   };
-  const release = (status: number) => {
+  const release = (status: number, body?: unknown) => {
     for (const stream of s.held) {
       if (stream.closed || stream.headersSent) continue;
       stream.respond({ ":status": status });
-      stream.end();
+      stream.end(JSON.stringify(body));
     }
   };
   return { s, call, request, revoke, release };
 }
 
-it.each([true, false])(
-  "reloads a competing checkpoint before answering from a longer log (fork=%s)",
-  async (fork) => {
-    const { s, call, request, release } = await pendingPosition();
-    const rejected = s.callbacks.find((c) => c.path === "/v1/positions")!.body;
-    expect(rejected.logPosition).toBe(1);
-    s.state.savedPosition = fork
-      ? { ...rejected, logHash: "0x" + "a".repeat(64) }
-      : rejected;
-    release(412);
-    expect((await request.answer).body).not.toContain(DATA);
-    await s.account.collect("chatgpt", {
-      conversations: [{ id: "2", title: DATA + " next" }],
-    });
-    const next = await call().answer;
-    expect(
-      s.callbacks.filter((c) => c.path === "/v1/positions/load"),
-    ).toHaveLength(2);
-    const saves = s.callbacks.filter((c) => c.path === "/v1/positions");
-    if (fork) {
-      expect(next.body).not.toContain(DATA);
-      expect(saves).toHaveLength(1);
-    } else {
-      expect(next.body).toContain(DATA);
-      expect(saves[1]?.body).toMatchObject({
-        logPosition: 2,
-        previousLogHash: rejected.logHash,
-      });
-    }
-  },
-);
-
-it("reloads the winning history when a newer pending save replaced a rejected one", async () => {
+it("refuses a fork and checks the winning hash before reading a longer log", async () => {
   const { s, call, request, release } = await pendingPosition();
   const first = s.callbacks.find((c) => c.path === "/v1/positions")!.body;
   s.state.savedPosition = { ...first, logHash: "0x" + "a".repeat(64) };
+  release(412);
+  expect((await request.answer).body).not.toContain(DATA);
   await s.account.collect("chatgpt", {
     conversations: [{ id: "2", title: DATA + " next" }],
   });
-  s.state.holdPosition = true;
-  const second = call();
-  await vi.waitFor(() => expect(s.held).toHaveLength(2));
-  const loads = () =>
-    s.callbacks.filter((c) => c.path === "/v1/positions/load").length;
-  const before = loads();
-  s.held[0]!.respond({ ":status": 412 });
-  s.held[0]!.end();
-  expect((await request.answer).body).not.toContain(DATA);
+  expect((await call().answer).body).not.toContain(DATA);
+  expect(
+    s.callbacks.filter((c) => c.path === "/v1/positions/load"),
+  ).toHaveLength(2);
+  expect(s.callbacks.filter((c) => c.path === "/v1/positions")).toHaveLength(1);
+});
+
+it("releases a behind answer and reloads before the next read", async () => {
+  const { s, call, request, release } = await pendingPosition();
+  const first = s.callbacks.find((c) => c.path === "/v1/positions")!.body;
   s.state.savedPosition = {
     ...first,
-    logPosition: 3,
-    logHash: "0x" + "b".repeat(64),
+    logPosition: 2,
+    logHash: "0x" + "a".repeat(64),
   };
-  s.state.holdPosition = false;
-  // Even a late acknowledgement cannot make the invalidated read current.
-  release(204);
-  expect((await second.answer).body).not.toContain(DATA);
+  release(200, s.state.savedPosition);
+  expect((await request.answer).body).toContain(DATA);
   expect((await call().answer).body).not.toContain(DATA);
-  expect(loads()).toBe(before + 1);
+  expect(
+    s.callbacks.filter((c) => c.path === "/v1/positions/load"),
+  ).toHaveLength(2);
 });
 
 it("withholds the answer and reports a full position store", async () => {

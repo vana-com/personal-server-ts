@@ -84,23 +84,30 @@ identical PCR0 measurements and refuses mixed-image callback exchange.
 The handoff carries an empty position list. On first use of a source, the
 sandbox loads its high-water mark through the callbacks socket using a live
 request granted that connector. A failed or timed-out lookup refuses the
-read and can be retried. Another host's subsequent advances become visible
-on a fresh sandbox's first read.
+read and can be retried. The reader checks the log and its references
+against what it has loaded and seen. It refuses omitted sources, lower
+positions and conflicting hashes. A snapshot covering the saved position
+is accepted because forks inside the compacted range are no longer visible.
 
-The reader rejects a missing source, a lower position in the same lifetime,
-or a different hash at the saved height when the head or its references
-still name it. Like the in-memory reader, it trusts a snapshot whose base
-reaches or passes the saved position and advances the checkpoint without
-an ancestry proof. It cannot detect a fork within that compacted range.
+Shared state keeps one encrypted checkpoint per identity, epoch, connector
+and namespace, without expiry or eviction. Only the control version and
+log position are also visible as a fixed-width sort value. The JSON stays
+under 2 KiB. A conditional transaction creates a source and charges one of
+4,096 slots atomically. Existing sources advance with one conditional update
+even at capacity. The store compares the control version first, then the log
+position. It checks no ancestry.
 
-Shared state keeps one encrypted item per identity, epoch, connector and
-namespace, without expiry or eviction. A position takes under 2 KiB of JSON.
-A conditional transaction creates each new item and increments the count up
-to 4,096 sources per identity and epoch. Existing marks can still advance.
-The sandbox runs up to eight position callbacks at once. An answer waits for
-the positions of the sources it used. If any of those saves fail, including
-when the store is full, the sandbox withholds the answer. Other pending
-saves retry in the background while a request granted their source is live.
+The hosted design accepts a gap when two hosts serve the same person
+(§6.4). One sandbox may serve older data until it reloads. A successful
+advance or an identical retry releases the answer. If another host is ahead,
+the sandbox releases this answer and reloads the checkpoint before its next
+read of that source. A different hash at equal height refuses the answer and
+resets the source. Errors, timeouts and a full store also withhold the answer.
+
+The sandbox keeps the newest pending checkpoint per source. An answer waits
+only for its own sources. Foreground work has priority among eight callback
+slots. At most two slots retry other sources under a live grant, rotating
+the starting source so a slow retry cannot starve the others.
 
 In shared mode the first verified call records trial start. Each owner has
 200 calls per UTC day. A retry uses the same charge. Refunds after a server

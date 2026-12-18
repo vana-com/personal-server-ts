@@ -89,6 +89,13 @@ export function createMemoryStateTable(
 
   // No `await` between check and change, so each call is one step.
   return {
+    async advance(item, signal) {
+      signal?.throwIfAborted();
+      const old = items.get(idOf(item));
+      if (!old) return null;
+      if (!old.rank || old.rank >= item.rank) return copy(old);
+      set(item);
+    },
     async get(key) {
       const item = items.get(idOf(key));
       return item ? copy(item) : null;

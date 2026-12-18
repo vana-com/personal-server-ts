@@ -4,7 +4,8 @@ import type {
 } from "@opendatalabs/personal-server-ts-core/hosted-stream-reader";
 import { POSITION_PAGE_SIZE, parsePosition } from "../contracts/person.js";
 import {
-  isFurther,
+  rank,
+  unchanged,
   PositionLimit,
   type Positions,
 } from "../front/positions.js";
@@ -69,48 +70,55 @@ export function createStoredPositions(
         options?.checkLive?.();
         options?.signal?.throwIfAborted();
       };
-      const get = (row: typeof key) => {
-        checkLive();
-        return table.get(row, options?.signal);
+      const item = {
+        ...codec.seal({ ...key, rev: 1, value }),
+        rank: rank(value),
       };
+      const countKey = { pk: key.pk, sk: "position-count" };
       for (;;) {
-        const old = await get(key);
-        if (
-          old &&
-          !isFurther(value, codec.open(old) as HostedSourcePosition, options)
-        )
-          return;
-        const ops: WriteOp[] = [
-          {
-            op: "put",
-            item: codec.seal({ ...key, rev: (old?.rev ?? 0) + 1, value }),
-            if: old ? { rev: old.rev } : "absent",
-          },
-        ];
-        if (!old) {
-          // A slot is consumed only if this transaction creates a source.
-          // Updates never need another slot, even at the limit.
-          const countKey = { pk: key.pk, sk: "position-count" };
-          const counter = await get(countKey);
+        checkLive();
+        const old = await table.advance(item, options?.signal, checkLive);
+        if (old === undefined) return { status: "ok" };
+        const ops: WriteOp[] = [];
+        if (old) {
+          const result = unchanged(
+            value,
+            codec.open(old) as HostedSourcePosition,
+          );
+          if (result) return result;
+          // Older encrypted rows lack a rank. Install it once on advance,
+          // only if the exact row we opened is still there.
+          if (old.rank !== undefined)
+            throw new Error("Invalid checkpoint rank");
+          ops.push({ op: "put", item, if: { rev: old.rev, body: old.body } });
+        } else {
+          // Only creation reserves a slot. A racing creator sends us back
+          // to the conditional update, even when it took the last slot.
+          checkLive();
+          const counter = await table.get(countKey, options?.signal);
           const count = counter ? (codec.open(counter) as number) : 0;
           if (count >= MAX_SOURCES) {
-            if (await get(key)) continue;
+            checkLive();
+            if (await table.get(key, options?.signal)) continue;
             throw new PositionLimit();
           }
-          ops.push({
-            op: "put",
-            item: codec.seal({
-              ...countKey,
-              rev: (counter?.rev ?? 0) + 1,
-              value: count + 1,
-            }),
-            if: counter ? { rev: counter.rev } : "absent",
-          });
+          ops.push(
+            { op: "put", item, if: "absent" },
+            {
+              op: "put",
+              item: codec.seal({
+                ...countKey,
+                rev: (counter?.rev ?? 0) + 1,
+                value: count + 1,
+              }),
+              if: counter ? { rev: counter.rev } : "absent",
+            },
+          );
         }
         try {
           checkLive();
           await table.write(ops, options?.signal, checkLive);
-          return;
+          return { status: "ok" };
         } catch (error) {
           if (!(error instanceof ConditionFailed)) throw error;
         }

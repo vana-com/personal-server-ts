@@ -41,7 +41,9 @@ one-second retry delay. Completion or a reset releases the space.
 Keep the request live for signing and position callbacks until completion
 or cancellation. Check the request's current access again before returning
 a signature. Storage may cache the server registration for up to 60 seconds.
-Retry a failed position save only under a grant for its source. The shared
+Retry a failed position save only under a grant for its source. The
+[shared-state rules](../front/README.md#shared-state) describe why a sandbox
+may release an older answer when another host is ahead. The shared
 reader materializes encrypted files and stream history in process memory,
 including remote deletions. Its cache disappears with the process.
 

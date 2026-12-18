@@ -203,8 +203,8 @@ export function createPersonServer(options: {
     });
 
   const { queue, savePositions, loadPosition, listPositions } =
-    createPositionWriter(callbacks, (position) =>
-      reads.invalidatePosition(position),
+    createPositionWriter(callbacks, (position, reason) =>
+      reads.invalidatePosition(position, reason),
     );
 
   async function savedSources(request: LiveRequest) {
@@ -264,13 +264,8 @@ export function createPersonServer(options: {
             request.signal,
           );
         },
-        async save(position, previousLogHash, logBase) {
-          queue(
-            controlScope(position.connector, position.namespace),
-            position,
-            previousLogHash,
-            logBase,
-          );
+        async save(position) {
+          queue(controlScope(position.connector, position.namespace), position);
         },
       },
     },
@@ -429,8 +424,8 @@ export function createPersonServer(options: {
       },
     );
     const text = await response.text();
-    // Keep the final grant checks even if a save failed, but never release
-    // data without its high-water mark. A later granted request retries it.
+    // Keep the final grant checks on failure. A higher stored checkpoint
+    // is a successful save for release purposes (hosted design §6.4).
     if (saveFailure === "full")
       return refusal(
         message,

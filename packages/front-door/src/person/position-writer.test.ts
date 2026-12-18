@@ -1,6 +1,5 @@
 import { expect, it } from "vitest";
 import { deferred } from "../front/clock.test-utils.js";
-import { createPositions, PositionConflict } from "../front/positions.js";
 import { CallbackFailed, type CancellableCallbacks } from "./callbacks.js";
 import type { LiveRequest } from "./live-requests.js";
 import { createPositionWriter } from "./position-writer.js";
@@ -89,53 +88,6 @@ it("lets a newer checkpoint advance during an older save for the same source", a
   expect(versions).toEqual([1, 2]);
   expect(unsaved.has("chat")).toBe(false);
 });
-
-it.each(["held", "lost", "not committed"])(
-  "advances a coalesced checkpoint when the first reply is %s",
-  async (outcome) => {
-    const store = createPositions();
-    const held = deferred<void>();
-    const start = {
-      connector: "chat",
-      namespace: "",
-      controlVersion: 1,
-      logPosition: 1,
-      logHash: "0x" + "a".repeat(64),
-    };
-    const first = { ...start, logPosition: 2, logHash: "0x" + "b".repeat(64) };
-    const next = { ...start, logPosition: 3, logHash: "0x" + "c".repeat(64) };
-    store.save("person", start);
-    const { queue, unsaved, savePositions } = writer(
-      async ({ position: { previousLogHash, ...position } }) => {
-        if (position.logPosition === 2 && outcome === "not committed")
-          throw new CallbackFailed(0);
-        try {
-          store.save("person", position, { previousLogHash });
-        } catch (error) {
-          if (error instanceof PositionConflict) throw new CallbackFailed(412);
-          throw error;
-        }
-        if (position.logPosition === 2) {
-          if (outcome === "lost") throw new CallbackFailed(0);
-          await held.promise;
-        }
-      },
-      async ({ source }) => store.load("person", source),
-    );
-    unsaved.clear();
-    queue("chat", first, start.logHash);
-    const saving = savePositions(request("one", "chat"));
-    if (outcome !== "held") expect(await saving).toBe("unavailable");
-    queue("chat", next, first.logHash);
-    try {
-      expect(await savePositions(request("two", "chat"))).toBeUndefined();
-      expect(store.load("person", start)).toEqual(next);
-    } finally {
-      held.resolve();
-      await saving;
-    }
-  },
-);
 
 it("gives a fast retry a turn across ten short requests despite a slow source", async () => {
   const attempts: string[] = [];

@@ -34,50 +34,35 @@ it("refuses excess sources without losing or freezing any previous position", as
   expect(await positions.load("id:1", at(0))).toEqual(next);
 });
 
-it("requires the checked ancestor when advancing a stored hash", async () => {
-  const positions = createStoredPositions(
-    createMemoryStateTable(),
-    CODEC,
-    KEYS.lookup,
-  );
-  const first = {
-    connector: "chat",
-    namespace: "",
-    controlVersion: 1,
-    logPosition: 1,
-    logHash: "0x" + "a".repeat(64),
-  };
-  const next = { ...first, logPosition: 2, logHash: "0x" + "b".repeat(64) };
-  await positions.save("id:1", first);
-  await expect(
-    positions.save("id:1", next, { previousLogHash: next.logHash }),
-  ).rejects.toThrow("Conflicting source histories");
-  expect(await positions.load("id:1", first)).toEqual(first);
-  await positions.save("id:1", next, { previousLogHash: first.logHash });
-  expect(await positions.load("id:1", first)).toEqual(next);
-});
-
-it("trusts a compacted range only through the reported snapshot base", async () => {
-  const positions = createStoredPositions(
-    createMemoryStateTable(),
-    CODEC,
-    KEYS.lookup,
-  );
-  const saved = {
-    connector: "chat",
-    namespace: "",
-    controlVersion: 1,
-    logPosition: 3,
-    logHash: "0x" + "a".repeat(64),
-  };
-  const next = { ...saved, logPosition: 5, logHash: "0x" + "b".repeat(64) };
-  await positions.save("id:1", saved);
-  await expect(positions.save("id:1", next, { logBase: 2 })).rejects.toThrow(
-    "Conflicting",
-  );
-  await positions.save("id:1", next, { logBase: 3 });
-  expect(await positions.load("id:1", saved)).toEqual(next);
-});
+it.each([false, true])(
+  "advances without a read and never rewrites a retry (legacy=%s)",
+  async (legacy) => {
+    const table = createMemoryStateTable();
+    const store = createStoredPositions(table, CODEC, KEYS.lookup);
+    const first = {
+      connector: "chat",
+      namespace: "",
+      controlVersion: 1,
+      logPosition: 9,
+      logHash: "0x" + "a".repeat(64),
+    };
+    const next = { ...first, logPosition: 10, logHash: "0x" + "b".repeat(64) };
+    const advance = vi.spyOn(table, "advance");
+    await store.save("id:1", first);
+    const { pk, sk, body, rev } = advance.mock.calls[0]![0];
+    if (legacy)
+      await table.write([
+        { op: "put", item: { pk, sk, body, rev }, if: "always" },
+      ]);
+    const reads = vi.spyOn(table, "get");
+    expect(await store.save("id:1", next)).toEqual({ status: "ok" });
+    expect(reads).not.toHaveBeenCalled();
+    const before = await table.get({ pk, sk });
+    expect(await store.save("id:1", next)).toEqual({ status: "ok" });
+    expect(await table.get({ pk, sk })).toEqual(before);
+    expect(await store.load("id:1", first)).toEqual(next);
+  },
+);
 
 it("stops before reading again when a conditional write loses its request", async () => {
   const table = createMemoryStateTable();
@@ -97,5 +82,5 @@ it("stops before reading again when a conditional write loses its request", asyn
   await expect(
     positions.save("id:1", first, { signal: ended.signal }),
   ).rejects.toMatchObject({ name: "AbortError" });
-  expect(reads).toHaveBeenCalledTimes(2);
+  expect(reads).toHaveBeenCalledTimes(1);
 });

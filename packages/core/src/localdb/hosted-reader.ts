@@ -227,11 +227,7 @@ export interface HostedStreamReaderOptions {
    * Called when a source was read further than before: at once when its newest
    * segment is checked, also if the rest then does not load, and on a delete.
    */
-  readonly onPosition?: (
-    position: HostedSourcePosition,
-    previousLogHash?: string,
-    logBase?: number,
-  ) => void;
+  readonly onPosition?: (position: HostedSourcePosition) => void;
   readonly streamScopeDeclarations?: readonly SourceStreamDeclaration[];
   readonly aliasScopes?: AliasScopes;
   readonly aliasTargets?: AliasTargets;
@@ -284,8 +280,11 @@ export interface HostedGrantReader {
 }
 
 export interface HostedStreamReader {
-  /** Discard a rejected history and reload the durable position on next use. */
-  invalidatePosition(source: HostedSourceId): void;
+  /** Reload on next use. Only a fork invalidates the current answer. */
+  invalidatePosition(
+    source: HostedSourceId,
+    reason: "behind" | "conflict",
+  ): void;
   forGrant(grant: HostedGrant): HostedGrantReader;
   /**
    * Has this reader seen nothing newer of these sources since? With `within`,
@@ -649,6 +648,8 @@ export async function createHostedStreamReader(
     ) {
       // At this height the previously checked hash is authoritative. Do
       // not pin a conflicting first listing after the Gateway corrects it.
+      if (current.head?.hash)
+        listRow(current, current.head.position, current.head.hash);
       current.listed.delete(known.logPosition);
       current.saved = {
         position: known.logPosition,
@@ -907,25 +908,17 @@ export async function createHostedStreamReader(
       known.log = log.position;
       known.at = ++clock;
     }
-    report(
-      {
-        ...sourceOf(source),
-        controlVersion,
-        logPosition: log.position,
-        logHash: hash,
-      },
-      head?.hash,
-      log.base,
-    );
+    report({
+      ...sourceOf(source),
+      controlVersion,
+      logPosition: log.position,
+      logHash: hash,
+    });
   }
 
-  function report(
-    position: HostedSourcePosition,
-    previousLogHash?: string,
-    logBase?: number,
-  ): void {
+  function report(position: HostedSourcePosition): void {
     try {
-      options.onPosition?.(position, previousLogHash, logBase);
+      options.onPosition?.(position);
     } catch (error) {
       options.logger.warn(
         { connector: position.connector, error: String(error) },
@@ -2403,8 +2396,12 @@ export async function createHostedStreamReader(
   let closing: Promise<void> | undefined;
   return {
     forGrant,
-    invalidatePosition({ connector, namespace }) {
+    invalidatePosition({ connector, namespace }, reason) {
       const source = sourceFor(connector, namespace);
+      if (reason === "behind") {
+        if (source.positionLoaded) source.positionLoaded = undefined;
+        return;
+      }
       source.invalidatedAt = ++clock;
       source.positionLoaded = false;
       seen.delete(source.id);

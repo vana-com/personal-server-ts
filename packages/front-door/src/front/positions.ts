@@ -13,19 +13,14 @@ import { POSITION_PAGE_SIZE, type PositionPage } from "../contracts/person.js";
 const MAX_PEOPLE = 10_000;
 const MAX_SOURCES = 500;
 export interface PositionSave {
-  /** Prior checkpoint for the conditional save, even when covered by a snapshot. */
-  previousLogHash?: string;
-  /** Snapshot covers all positions through this height. Never persisted. */
-  logBase?: number;
   signal?: AbortSignal;
   checkLive?(): void;
 }
 
-export class PositionConflict extends Error {
-  constructor() {
-    super("Conflicting source histories");
-  }
-}
+export type SaveResult =
+  | { status: "ok" }
+  | { status: "behind"; position: HostedSourcePosition }
+  | { status: "conflict" };
 
 export interface Positions {
   list(
@@ -38,12 +33,12 @@ export interface Positions {
     source: HostedSourceId,
     signal?: AbortSignal,
   ): HostedSourcePosition | null | Promise<HostedSourcePosition | null>;
-  /** Rejects stale or conflicting saves. Identical retries succeed. */
+  /** Advances monotonically within an identity and epoch. */
   save(
     key: string,
     position: HostedSourcePosition,
     options?: PositionSave,
-  ): void | Promise<void>;
+  ): SaveResult | Promise<SaveResult>;
 }
 
 export class PositionLimit extends Error {
@@ -76,7 +71,8 @@ export function createPositions(): Positions {
       const sources = people.get(key) ?? new Map();
       const source = JSON.stringify([position.connector, position.namespace]);
       const known = sources.get(source);
-      if (known && !isFurther(position, known, options)) return;
+      const result = known && unchanged(position, known);
+      if (result) return result;
       if (
         (!known && sources.size >= MAX_SOURCES) ||
         (!people.has(key) && people.size >= MAX_PEOPLE)
@@ -84,30 +80,30 @@ export function createPositions(): Positions {
         throw new PositionLimit();
       sources.set(source, position);
       people.set(key, sources);
+      return { status: "ok" };
     },
   };
 }
 
-/** The same order the reader has: the control version, then the log. */
-export function isFurther(
+/** Fixed-width decimal fields preserve the reader's lifetime-then-log order
+ * for every nonnegative safe integer, including in DynamoDB string comparisons. */
+export function rank({
+  controlVersion,
+  logPosition,
+}: HostedSourcePosition): string {
+  return (
+    String(controlVersion).padStart(16, "0") +
+    String(logPosition).padStart(16, "0")
+  );
+}
+
+export function unchanged(
   next: HostedSourcePosition,
-  known: HostedSourcePosition,
-  options?: PositionSave,
-): boolean {
-  if (next.controlVersion < known.controlVersion) throw new PositionConflict();
-  if (next.controlVersion > known.controlVersion) return true;
-  if (next.logPosition < known.logPosition) throw new PositionConflict();
-  if (next.logPosition > known.logPosition) {
-    if (
-      known.logHash &&
-      (!next.logHash ||
-        (known.logPosition > (options?.logBase ?? 0) &&
-          options?.previousLogHash !== known.logHash))
-    )
-      throw new PositionConflict();
-    return true;
-  }
-  if (known.logHash && next.logHash && known.logHash !== next.logHash)
-    throw new PositionConflict();
-  return known.logHash === undefined && next.logHash !== undefined;
+  stored: HostedSourcePosition,
+): SaveResult | undefined {
+  const current = rank(stored),
+    proposed = rank(next);
+  if (current > proposed) return { status: "behind", position: stored };
+  if (current < proposed) return;
+  return { status: stored.logHash === next.logHash ? "ok" : "conflict" };
 }

@@ -39,7 +39,9 @@ const slowKeys = {
     return keys.deriveKey(...args);
   },
 };
-const savePosition = vi.fn();
+const savePosition = vi.fn<CallbacksOptions["savePosition"]>(() => ({
+  status: "ok",
+}));
 const loadPosition = vi.fn<CallbacksOptions["loadPosition"]>(
   async () => position,
 );
@@ -312,7 +314,7 @@ it.each(["request", "connection", "grant"])(
     const positions = createStoredPositions(table, CODEC, KEYS.lookup);
     savePosition.mockImplementationOnce(async (value, options) => {
       try {
-        await positions.save("owner:3", value, options);
+        return await positions.save("owner:3", value, options);
       } finally {
         finished.resolve();
       }

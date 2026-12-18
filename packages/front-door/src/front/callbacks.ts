@@ -26,12 +26,12 @@ import {
 } from "../keys/index.js";
 import {
   type PositionPage,
-  parsePositionSave,
+  parsePosition,
   parseSource,
 } from "../contracts/person.js";
 import {
   PositionLimit,
-  PositionConflict,
+  type SaveResult,
   type PositionSave,
 } from "./positions.js";
 import type { Report } from "./report.js";
@@ -55,7 +55,7 @@ export interface CallbacksOptions {
   savePosition(
     position: HostedSourcePosition,
     options: PositionSave,
-  ): void | Promise<void>;
+  ): SaveResult | Promise<SaveResult>;
   report: Report;
 }
 
@@ -139,9 +139,8 @@ export function createCallbacks(options: CallbacksOptions): Callbacks {
       }
       case "POST /v1/positions/load":
       case "PUT /v1/positions": {
-        const save = request.method === "PUT" ? parsePositionSave(body) : null;
-        const source =
-          request.method === "PUT" ? save?.position : parseSource(body);
+        const save = request.method === "PUT" ? parsePosition(body) : null;
+        const source = request.method === "PUT" ? save : parseSource(body);
         if (!source) return { status: 400 };
         if (!session.isLive() || !access.mayReadSource(source.connector))
           return { status: 403 };
@@ -152,9 +151,7 @@ export function createCallbacks(options: CallbacksOptions): Callbacks {
             isLive: session.isLive,
           };
         const signal = positionSignal();
-        await options.savePosition(save.position, {
-          previousLogHash: save.previousLogHash,
-          logBase: save.logBase,
+        const result = await options.savePosition(save, {
           signal,
           checkLive() {
             if (
@@ -165,7 +162,12 @@ export function createCallbacks(options: CallbacksOptions): Callbacks {
               throw new RequestEnded();
           },
         });
-        return { status: 204, isLive: session.isLive };
+        if (result.status === "behind")
+          return { status: 200, body: result.position, isLive: session.isLive };
+        return {
+          status: result.status === "conflict" ? 412 : 204,
+          isLive: session.isLive,
+        };
       }
       default:
         return { status: 404 };
@@ -223,7 +225,6 @@ function statusOf(error: unknown): number {
     error instanceof CutoverReadRefused
   )
     return 403;
-  if (error instanceof PositionConflict) return 412;
   if (error instanceof PositionLimit) return 409;
   return error instanceof BadBody ? 400 : 503;
 }

@@ -8,6 +8,13 @@
  *   show different moments, and half of a transaction under way.
  */
 export interface StateTable {
+  /** Replace an existing ranked item only at a strictly higher rank.
+   * Return its prior value on refusal, null if absent, undefined on success. */
+  advance(
+    item: Item & { rank: string },
+    signal?: AbortSignal,
+    checkLive?: () => void,
+  ): Promise<Item | null | undefined>;
   /** Strongly consistent. */
   get(key: Key, signal?: AbortSignal): Promise<Item | null>;
   /**
@@ -47,7 +54,9 @@ export interface Key {
 }
 
 export interface Item extends Key {
-  /** Set by the writer: 1 for a new item, one more for each change. */
+  /** Monotonic records use rank for ordering and a fixed codec revision. */
+  rank?: string;
+  /** For revisioned records: 1 for a new item, one more for each change. */
   rev: number;
   body: Uint8Array;
   /**
