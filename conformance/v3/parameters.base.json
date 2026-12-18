@@ -23,6 +23,7 @@
       "up",
       "down",
       "release",
+      "clock",
       "fault"
     ],
     "envNames": [

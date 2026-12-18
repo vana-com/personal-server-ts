@@ -44,6 +44,8 @@ verb="${1:-}"
 config='{}'
 fault_name=""
 fault_arg=""
+clock_mode=""
+clock_seconds=""
 if [ "$verb" = "fault" ]; then
   fault_name="${1:?fault needs a name}"
   shift
@@ -52,6 +54,8 @@ while [ $# -gt 0 ]; do
   case "$1" in
   --config) config="${2:?--config needs a value}"; shift 2 ;;
   --arg) fault_arg="${2:?--arg needs a value}"; shift 2 ;;
+  --advance) clock_mode=advance; clock_seconds="${2:?--advance needs seconds}"; shift 2 ;;
+  --set-back) clock_mode=set-back; clock_seconds="${2:?--set-back needs seconds}"; shift 2 ;;
   *) die "unknown option $1" ;;
   esac
 done
@@ -160,10 +164,15 @@ print(json.dumps({n: os.environ[n] for n in names if os.environ.get(n)}))'
 
   # Foreground until the suite stops the group. The server runs in its own session (vana-target.sh spawn_detached),
   # so `down` on SIGTERM is what stops it; a SIGKILL of this group leaves it running (PENDING.md, item 1).
+  # A clock move (the `clock` verb) stops and starts the server again: the recorded pid is read again on every pass, and a
+  # pass that finds the server gone while the move marker exists waits for the new one.
+  rm -f -- "$PDPP_STATE_DIR/clock-offset" "$PDPP_STATE_DIR/clock-moving"
   pid="$(cat -- "$PDPP_VANA_STATE_DIR/server.pid")"
-  while kill -0 "$pid" 2>/dev/null; do
+  while kill -0 "$pid" 2>/dev/null || [ -e "$PDPP_STATE_DIR/clock-moving" ]; do
     sleep 2 &
     wait $! || true
+    next="$(cat -- "$PDPP_VANA_STATE_DIR/server.pid" 2>/dev/null || true)"
+    [ -z "$next" ] || pid="$next"
   done
   die "the Personal Server (PID $pid) stopped"
   ;;
@@ -181,8 +190,43 @@ fault)
     # Write faults made by the operating system from outside the running server (sudo -n strace / mount); exit 3 without sudo.
     node "$HERE/hooks/life/write-fault.mjs" "$fault_name" "$PDPP_STATE_DIR" ${fault_arg:+"$fault_arg"} || fault_rc=$?
     exit "${fault_rc:-0}" ;;
+  view-widen)
+    # View evolution (AS-13): a new revision of the declaration through the product's own operator route.
+    node "$HERE/hooks/life/view-widen.mjs" "$PDPP_STATE_DIR" "${fault_arg:?view-widen needs --arg <json>}" || fault_rc=$?
+    exit "${fault_rc:-0}" ;;
   *) not_offered "fault $fault_name" ;;
   esac
+  ;;
+clock)
+  # Section 4.8 D1: the server's wall clock moved from outside it. libfaketime moves the realtime clock of a server
+  # started again (vana-target.sh reboot with PDPP_VANA_FAKETIME_OFFSET); offsets add up until `up` runs again.
+  [ -n "$clock_mode" ] || die "clock needs --advance or --set-back"
+  [[ "$clock_seconds" =~ ^[0-9]+$ ]] && [ "$clock_seconds" -gt 0 ] || die "clock takes a whole number of seconds above 0"
+  [ -f /usr/lib/x86_64-linux-gnu/faketime/libfaketime.so.1 ] || not_offered "clock (no libfaketime on this host)"
+  offset_file="$PDPP_STATE_DIR/clock-offset"
+  offset="$(cat -- "$offset_file" 2>/dev/null || echo 0)"
+  if [ "$clock_mode" = advance ]; then offset=$((offset + clock_seconds)); else offset=$((offset - clock_seconds)); fi
+  : "${PDPP_ENV_FILE:?the suite sets PDPP_ENV_FILE}"
+  PDPP_VANA_PORT="$(port HTTP)"
+  export PDPP_VANA_PORT
+  touch -- "$PDPP_STATE_DIR/clock-moving"
+  "$KIT/scripts/vana-target.sh" halt >&2
+  PDPP_VANA_FAKETIME_OFFSET="$offset" "$KIT/scripts/vana-target.sh" reboot >&2
+  printf '%s' "$offset" > "$offset_file"
+  # The tokens belong to the boot that wrote them: the env file takes the ones of this boot.
+  target_env="$("$KIT/scripts/vana-target.sh" env)"
+  (
+    eval "$target_env"
+    ENV_FILE="$PDPP_ENV_FILE" OWNER_TOKEN="$PDPP_VANA_OWNER_TOKEN" OPERATOR_TOKEN="$PDPP_VANA_OPERATOR_TOKEN" python3 -I -c '
+import json, os
+p = os.environ["ENV_FILE"]
+d = json.load(open(p))
+for n in ("OWNER_TOKEN", "OPERATOR_TOKEN"):
+    if os.environ.get(n): d[n] = os.environ[n]
+open(p + ".tmp", "w").write(json.dumps(d))
+os.replace(p + ".tmp", p)'
+  )
+  rm -f -- "$PDPP_STATE_DIR/clock-moving"
   ;;
 release) exit 0 ;;
 *) not_offered "verb ${verb:-<none>}" ;;
