@@ -95,6 +95,31 @@
       "clientId": "music_recommendations_other"
     }
   ],
+  "identityClients": [
+    {
+      "clientId": "identity_named",
+      "sources": [
+        "registration"
+      ],
+      "trusted": false,
+      "names": {
+        "registration": "Registered Requester"
+      },
+      "redirectUri": "https://app.example.com/callback"
+    },
+    {
+      "clientId": "identity_approved",
+      "sources": [
+        "registration"
+      ],
+      "trusted": true,
+      "names": {
+        "registration": "Registered Requester"
+      },
+      "redirectUri": "https://app.example.com/callback"
+    }
+  ],
+  "instanceRemoval": "retires-handle",
   "authorizationEntry": {
     "flow": "pushed-authorization-request",
     "pkce": true

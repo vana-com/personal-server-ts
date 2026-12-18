@@ -220,6 +220,11 @@
         "label": "Conformance suite connection"
       }
     },
+    "instanceDisconnect": {
+      "method": "DELETE",
+      "url": "{rs}/pdpp/connections/{instanceId}",
+      "as": "owner"
+    },
     "ownerTokenMint": {
       "method": "POST",
       "url": "{as}/owner/token",
