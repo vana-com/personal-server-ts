@@ -43,6 +43,7 @@
           "name": "{declaration.source.name}"
         },
         "views": "{declaration.views?}",
+        "selection_presets": "{declaration.presets?}",
         "streams": {
           "$each": "streams",
           "as": "stream",
