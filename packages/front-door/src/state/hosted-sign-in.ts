@@ -230,7 +230,6 @@ export function createHostedSignIn(options: HostedSignInOptions): HostedSignIn {
       throw new McpOAuthAuthorizationError(
         "invalid_client",
         "Unknown or expired MCP client",
-        401,
       );
     const expiresAtMs = at + ACTIVE_CLIENT_MS;
     return [

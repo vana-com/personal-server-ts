@@ -33,7 +33,7 @@ only use the measured HTTPS allowlist.
 
 Unused registrations expire after 24 hours. Token issue and refresh extend
 the registration for 90 days. This leaves token lifetimes unchanged. When
-the registration expires, the token endpoint returns HTTP 401 with
+the registration expires, the token endpoint returns HTTP 400 with
 `invalid_client` so clients can register again.
 
 Omit `hostedMcpAccess` to run without plan checks. When enabled, the front

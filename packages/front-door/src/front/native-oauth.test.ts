@@ -32,7 +32,7 @@ async function openNativeDoor() {
   return { door, local, gateway, owner };
 }
 
-it("lets the SDK replace an expired registration when it tries to refresh", async () => {
+it("lets the SDK replace an expired registration after HTTP 400 invalid_client", async () => {
   const { door, local, gateway, owner } = await openNativeDoor();
   vi.useFakeTimers({ toFake: ["Date"] });
   try {
@@ -49,7 +49,7 @@ it("lets the SDK replace an expired registration when it tries to refresh", asyn
     const before = await provider.clientInformation();
     vi.setSystemTime(Date.now() + 91 * 86400000);
     const expired = await session.refresh();
-    expect(expired.status).toBe(401);
+    expect(expired.status).toBe(400);
     expect(await expired.json()).toMatchObject({ error: "invalid_client" });
     const unknown = await local(dev + "/mcp/oauth/token", {
       method: "POST",
@@ -59,7 +59,7 @@ it("lets the SDK replace an expired registration when it tries to refresh", asyn
         code: "unknown",
       }),
     });
-    expect(unknown.status).toBe(401);
+    expect(unknown.status).toBe(400);
     expect(await unknown.json()).toMatchObject({ error: "invalid_client" });
     expect(
       await auth(provider, { serverUrl: dev + "/mcp", fetchFn: local }),
