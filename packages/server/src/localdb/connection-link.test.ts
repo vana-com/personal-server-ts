@@ -495,6 +495,100 @@ describe("grant reads through database HTTP ports", () => {
       store.close();
     }
   });
+  it("finds a blob reference by its shape in a field not named blob_ref, and authorizes it by that field", async () => {
+    const { db, query, deleted } = await fixture();
+    const bytes = new Uint8Array([1, 2, 3]);
+    const hash = createHash("sha256").update(bytes).digest("hex");
+    const blobId = `sha256:${hash}`;
+    await run(db, "UPDATE records SET body=? WHERE stream='selected'", [
+      JSON.stringify({ id: "allowed", attachment: { blob_id: blobId } }),
+    ]);
+    const store = createMemoryRecordStore();
+    const link = (instance: string, stream: string) =>
+      !deleted.has(instance) && instance === "handle-a" && stream === "selected"
+        ? { connector: "fixture", namespace: "" }
+        : null;
+    let removeReference = false;
+    const local = {
+      recordsFor: () => query,
+      blobs: {
+        get: async () => {
+          if (removeReference)
+            await run(db, "DELETE FROM records WHERE stream='selected'");
+          return { bytes, mimeType: "application/octet-stream" };
+        },
+      },
+    } as unknown as LocalSync;
+    const auth = createFixtureAuthorizationService({
+      token: {
+        active: true,
+        tokenKind: "client",
+        subjectId: "owner",
+        grant: {
+          ...grant,
+          streams: [{ ...grant.streams[0]!, fields: ["id", "attachment"] }],
+        },
+      },
+      noFields: {
+        active: true,
+        tokenKind: "client",
+        subjectId: "owner",
+        grant: {
+          ...grant,
+          streams: [{ ...grant.streams[0]!, fields: ["id"] }],
+        },
+      },
+    });
+    const app = pdppBlobsRoutes({
+      store,
+      auth,
+      declarations,
+      prepareReads: (context, id) =>
+        grantBlobStore({
+          local,
+          link,
+          context,
+          blobId: id,
+          declarations,
+          ownerInstances: [],
+        }),
+      isConnectionAvailable: (i) => !deleted.has(i),
+    });
+    try {
+      const response = await app.request(`/${blobId}?instance_id=handle-a`, {
+        headers: { Authorization: "Bearer token" },
+      });
+      expect(response.status).toBe(200);
+      expect(new Uint8Array(await response.arrayBuffer())).toEqual(bytes);
+      expect(
+        (
+          await app.request(`/${blobId}?instance_id=handle-a`, {
+            headers: { Authorization: "Bearer noFields" },
+          })
+        ).status,
+      ).toBe(404);
+      removeReference = true;
+      expect(
+        (
+          await app.request(`/${blobId}?instance_id=handle-a`, {
+            method: "HEAD",
+            headers: { Authorization: "Bearer token" },
+          })
+        ).status,
+      ).toBe(404);
+      deleted.add("handle-a");
+      // Core 2014: a handle naming no stored instance is 403 grant_invalid.
+      const ended = await app.request(`/${blobId}?instance_id=handle-a`, {
+        headers: { Authorization: "Bearer token" },
+      });
+      expect(ended.status).toBe(403);
+      expect(await ended.json()).toMatchObject({
+        error: { code: "grant_invalid" },
+      });
+    } finally {
+      store.close();
+    }
+  });
 });
 
 describe("grant change history after compaction", () => {
