@@ -109,3 +109,46 @@ with tempfile.TemporaryDirectory() as work:
     assert "MODE=release" in build("release").stdout
     (release / "settings.json").write_text(json.dumps(dict(application, testRoot="fixture")))
     assert build("release").returncode != 0
+
+    # Dev must never fall back to the reviewed production inputs.
+    (release / "settings.json").write_text(json.dumps(application))
+    assert build("release-dev").returncode != 0
+    dev = release / "dev"
+    dev.mkdir()
+    for name in ("keeper.json", "settings.json", "release.files"):
+        shutil.copy(Path("release/dev") / name, dev)
+    keeper = json.loads((dev / "keeper.json").read_text())
+    guest = json.loads((dev / "settings.json").read_text())
+    keeper.update(appId="1"*40, seedCommitment="2"*64)
+    guest.update(tokenSha256="3"*64, minimumEra=1, approvalUrl="https://approval.example/mcp",
+                 dynamo=dict(region="us-east-1", tableName="example", current="v1." + "A"*196))
+    (dev / "keeper.json").write_text(json.dumps(keeper))
+    (dev / "settings.json").write_text(json.dumps(guest))
+    (dev / "release.files").write_text("REPLACE_WITH_REVIEWED_CANDIDATE_PATHS\n")
+    assert build("release-dev").returncode != 0
+    (dev / "release.files").write_text(approved)
+    assert "MODE=release-dev" in build("release-dev").stdout
+
+    def staged_dev():
+        return subprocess.run(["python3", "release.py", "keeper", "app", "--dev",
+                               dev / "keeper.json", tree, dev / "release.files"],
+                              capture_output=True, text=True).returncode
+
+    (tree / "init").unlink()
+    app_settings.write_text(json.dumps(guest))
+    assert staged_dev() == 0
+    for change in (dict(hostedMcpAccess=False), dict(origin="https://other.example"),
+                   dict(minimumEra="REPLACE_MINIMUM_ERA"), dict(minimumEra=True),
+                   dict(tokenSha256="REPLACE_AGENT_TOKEN_SHA256"),
+                   dict(approvalUrl="REPLACE_DEV_APPROVAL_URL"), dict(dynamo=None),
+                   *(dict(dynamo={**guest["dynamo"], field: "REPLACE_ME"})
+                     for field in ("region", "tableName", "current"))):
+        (dev / "settings.json").write_text(json.dumps({**guest, **change}))
+        assert build("release-dev").returncode != 0, change
+        app_settings.write_text((dev / "settings.json").read_text())
+        assert staged_dev(), change
+
+    (dev / "settings.json").write_text(json.dumps(guest))
+    for field in ("seedCommitment", "appId"):
+        (dev / "keeper.json").write_text(json.dumps({**keeper, field: "REPLACE_ME"}))
+        assert build("release-dev").returncode != 0

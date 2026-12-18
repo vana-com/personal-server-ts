@@ -55,9 +55,11 @@ def measure(image, published):
 def verify(tag, commit):
     # gh matches the requested file's digest against ANY subject. Bind all three
     # names to the bytes we use below, in the same verified statement.
+    suffix = "-dev" if tag.startswith("front-door-dev-v") else ""
+    image, pcr, manifest = f"front-door{suffix}.eif", f"pcr{suffix}.json", f"manifest{suffix}.txt"
     output = subprocess.check_output([
-        "gh", "attestation", "verify", "front-door.eif", "--repo", REPO,
-        "--bundle", "provenance.json", "--signer-workflow", WORKFLOW,
+        "gh", "attestation", "verify", image, "--repo", REPO,
+        "--bundle", f"provenance{suffix}.json", "--signer-workflow", WORKFLOW,
         "--source-ref", f"refs/tags/{tag}", "--source-digest", commit,
         "--deny-self-hosted-runners", "--format", "json",
     ])
@@ -68,7 +70,7 @@ def verify(tag, commit):
         subjects = results[0]["verificationResult"]["statement"]["subject"]
     except (KeyError, TypeError):
         sys.exit("missing verified release subjects")
-    names = ("front-door.eif", "pcr.json", "manifest.txt")
+    names = (image, pcr, manifest)
     assets = {name: Path(name).read_bytes() for name in names}
     if not isinstance(subjects, list) or len(subjects) != len(assets):
         sys.exit("expected exactly three release subjects")
@@ -76,13 +78,13 @@ def verify(tag, commit):
         expected = {"name": name, "digest": {"sha256": hashlib.sha256(data).hexdigest()}}
         if expected not in subjects:
             sys.exit(f"no matching signed name and SHA-256 for {name}")
-    return measure(assets["front-door.eif"], assets["pcr.json"])
+    return measure(assets[image], assets[pcr])
 
 
 if __name__ == "__main__":
-    if (len(sys.argv) != 3 or not re.fullmatch(r"front-door-v[0-9]+\.[0-9]+\.[0-9]+", sys.argv[1])
+    if (len(sys.argv) != 3 or not re.fullmatch(r"front-door(?:-dev)?-v[0-9]+\.[0-9]+\.[0-9]+", sys.argv[1])
             or not re.fullmatch("[0-9a-f]{40}", sys.argv[2])):
-        sys.exit("usage: verify_release.py front-door-vX.Y.Z REVIEWED_COMMIT_SHA")
+        sys.exit("usage: verify_release.py front-door[-dev]-vX.Y.Z REVIEWED_COMMIT_SHA")
     try:
         print(verify(*sys.argv[1:]))
     except (OSError, subprocess.CalledProcessError, ValueError, struct.error) as error:

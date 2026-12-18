@@ -5,7 +5,9 @@ from pathlib import Path
 import re
 import sys
 
-keeper, app, config, *tree = sys.argv[1:]
+keeper, app, *args = sys.argv[1:]
+dev = args[0] == "--dev"
+config, *tree = args[1:] if dev else args
 for source in (keeper, app, config):
     if {"stand-ins", "test"}.intersection(Path(source).resolve().parts):
         sys.exit("release refuses test inputs")
@@ -47,6 +49,31 @@ for name, pattern in fields.items():
         sys.exit(f"release requires valid dynamo.{name}")
 if "testRoot" in application or application.get("gateway", {}).get("chainId") != chain:
     sys.exit("release refuses a test authority or mismatched network")
+if dev:
+    if (chain != 14800 or application.get("origin") != "https://mcp-dev.vana.org"
+            or application.get("hostedMcpAccess") is not True):
+        sys.exit("dev requires hosted MCP access on the dev origin and network")
+    era = application.get("minimumEra")
+    if type(era) is not int or not 1 <= era < 2**53:
+        sys.exit("dev requires a positive minimumEra")
+    token, approval = application.get("tokenSha256"), application.get("approvalUrl")
+    if (not isinstance(token, str) or not re.fullmatch("[0-9a-f]{64}", token)
+            or not isinstance(approval, str) or not approval.startswith("https://")):
+        sys.exit("dev requires the agent token digest and HTTPS approval URL")
+    dynamo = application.get("dynamo")
+    if not isinstance(dynamo, dict) or dynamo.keys() - {"region", "tableName", "current", "next"}:
+        sys.exit("dev requires sealed DynamoDB settings")
+    sealed = r"v1\.[A-Za-z0-9+/]{196}"
+    fields = {"region": r"[a-z]{2}(-[a-z]+)+-[0-9]+",
+              "tableName": r"[a-zA-Z0-9_.-]{3,255}", "current": sealed}
+    if "next" in dynamo:
+        fields["next"] = sealed
+    for name, pattern in fields.items():
+        value = dynamo.get(name)
+        if not isinstance(value, str) or not re.fullmatch(pattern, value):
+            sys.exit(f"dev requires valid dynamo.{name}")
+    if "REPLACE_" in json.dumps(application):
+        sys.exit("dev refuses placeholder settings")
 if tree:
     root, approved = map(Path, tree)
     here = Path(__file__).resolve().parent

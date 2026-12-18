@@ -74,7 +74,7 @@ of the launcher.
 
 The [release workflow](../../../.github/workflows/front-door-release.yml)
 runs only when a new image tag is pushed. Before the first release, the
-repository owner must enable a tag ruleset for `front-door-v*`. Restrict
+repository owner must protect both `front-door-v*` and `front-door-dev-v*` with tag rulesets. Restrict
 creation to release operators and make the tags immutable by prohibiting
 updates and deletion, including bypasses. The workflow checks the remote
 tag and rejects an existing release before attestation and again before
@@ -96,7 +96,7 @@ are separate from package and Docker releases.
    after comparison succeeds. The candidate omits only the marker path.
    Never approve `experimental-not-deployable.eif` or its PCR0.
 
-2. In this directory, submit three files for review. All contents are public.
+2. For production, submit three files in this directory for review. For dev, use the [dev inputs](#dev-reader-image) below. All contents are public.
    Keep credentials, the seed, encrypted seed material and private configuration out.
 
    - `release.files` lists every approved guest path, including directories and
@@ -126,6 +126,39 @@ are separate from package and Docker releases.
    identical manifests, PCR files and EIF bytes. The separate GitHub Release
    contains `front-door.eif`, `pcr.json`, `manifest.txt` and the GitHub
    build provenance bundle `provenance.json`. The host is still built separately.
+
+### Dev reader image
+
+Wait for hosted MCP access (#1057) and sealed DynamoDB credentials (#1060)
+on main. The dev build checks that the guest supports both fields. Confirm the
+dev Account service enforces access before tagging. Keep the measured origin
+`https://mcp-dev.vana.org`, `hostedMcpAccess: true` and chain 14800 in both
+network settings. Check the gateway contracts, upstream URLs, redirect allowlist
+and spare capacity against the intended dev deployment.
+
+Replace every `REPLACE_` entry under [release/dev](release/dev) in a reviewed PR.
+These files are public. Never commit the seed, its encrypted blob, the bearer
+or plaintext credentials.
+
+| File            | Field                               | Source                                                                                                                                                                                                       |
+| --------------- | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `keeper.json`   | `appId`                             | The approved dev application identity used for key derivation, 40 hex digits without `0x`.                                                                                                                   |
+| `keeper.json`   | `seedCommitment`                    | The 64 hex digits verified by `seed-verify` at the [dev seed ceremony](../keeper/SEED.md).                                                                                                                   |
+| `settings.json` | `approvalUrl`                       | The exact deployed HTTPS approval page from dev Account.                                                                                                                                                     |
+| `settings.json` | `tokenSha256`                       | Lowercase SHA-256 hex of the dev Gateway agent bearer, without a trailing newline in the input.                                                                                                              |
+| `settings.json` | `dynamo.region`, `dynamo.tableName` | Region and name of the provisioned dev state table. Set the launcher's `dynamoRegion` to the same region.                                                                                                    |
+| `settings.json` | `dynamo.current`                    | Only the sealed output of `seal-dynamo PUBLIC_KEY REGION TABLE` for the table-only credentials. Use the verified maker's `dynamoPublicKey` and the exact region and table above. Omit `next` until rotation. |
+| `settings.json` | `minimumEra`                        | Positive integer from the approved sign-in state record. Use 1 for a newly initialized table. After state loss, initialize above every previously issued era.                                                |
+| `release.files` | All lines                           | Review the check build's `candidate.files` as in step 1. Commit every approved path.                                                                                                                         |
+
+A serving image requires an initialized era. Keep the one-time initializer
+and its approval separate. After review, push a fresh tag such as
+`front-door-dev-v1.0.0` on the reviewed main commit. The same two runners
+use `build.sh OUT release-dev` and the same comparison and attestation steps.
+Use that tag in the verification command below. Keep the downloaded names
+`front-door-dev.eif`, `pcr-dev.json`, `manifest-dev.txt` and
+`provenance-dev.json` until verification succeeds. Install the verified EIF
+under the launcher's usual local filename.
 
 ## Verify before approving PCR0
 

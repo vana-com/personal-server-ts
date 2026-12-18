@@ -1,0 +1,13 @@
+{
+  "chainId": 14800,
+  "appId": "REPLACE_DEV_APP_ID",
+  "seedCommitment": "REPLACE_VERIFIED_SEED_COMMITMENT",
+  "nodeUser": 1000,
+  "frontCommand": ["/usr/bin/node", "/app/front.mjs", "/app/settings.json"],
+  "userCommand": [
+    "/usr/bin/node",
+    "--max-old-space-size=160",
+    "/app/person.mjs",
+    "/app/settings.json"
+  ]
+}
