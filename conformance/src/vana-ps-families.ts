@@ -48,7 +48,7 @@ import {
 import { mintOwnerToken, requireOwnerToken } from "./vana-ps-owner.ts";
 import { decisionRouteLabel, type LockedField, type OwnerPage, type OwnerScope, type PageRefusal, type PageReview, type ReviewAssets } from "./vana-ps-page.ts";
 import { suppliedReviewOf } from "./vana-page-readings.ts";
-import { accessModeOf, earlierDeclarationLabels, otherDisclosureWording, presentationFromPage, termsFromPage, VANA_DISCLOSURE_TEMPLATE } from "./vana-ps-page-read.ts";
+import { accessModeOf, disclosureStatements, earlierDeclarationLabels, otherDisclosureWording, presentationFromPage, termsFromPage, VANA_DISCLOSURE_TEMPLATE } from "./vana-ps-page-read.ts";
 import { type OwnerChoices, ownerChoiceBody, ownerChoiceQuery } from "./vana-ps-adapter.ts";
 import { type VanaIdentityClients, vanaIdentityClientFor } from "./vana-registry-identity.ts";
 import { accountGrant } from "./vana-account-grant.ts";
@@ -1493,6 +1493,11 @@ function ownerReviewOrReturn(
     }
     if (observedPage.heldDataSectionHasControls === false && observedPage.otherDisclosureWording.length === 0) {
       reviewsWithoutExplanation.add(pageReviewResult);
+    } else if (observedPage.heldDataSectionHasControls === true) {
+      // The page folds part of its "After access ends" text under a disclosure (Account's "How deletion works"). A person
+      // opens it and reads on; the text is on the page already, so the opened explanation is what the page carries.
+      const opened = disclosureStatements(observedPage);
+      reviewsWithOpenableExplanation.set(pageReviewResult, async () => opened);
     }
     noteReviewedVersion(pageReview);
     rememberSelectionRevision(pageReviewResult, pageReview);
@@ -1521,6 +1526,9 @@ function ownerReviewOrReturn(
  * owner saw. Only these reviews are reported to the suite as offering no linked explanation.
  */
 const reviewsWithoutExplanation = new WeakSet<object>();
+
+/** Page reviews whose "After access ends" section folds text under a disclosure, with the statements a person reads on opening it. */
+const reviewsWithOpenableExplanation = new WeakMap<object, () => Promise<ReturnType<typeof disclosureStatements>>>();
 
 type Fetch = typeof fetch;
 
@@ -2816,6 +2824,7 @@ export function vanaSelectionFixture(
             const out = {
                 get shown() { return shown; },
                 ...(reviewsWithoutExplanation.has(review) ? { openDisclosureExplanation: null } : {}),
+                ...(reviewsWithOpenableExplanation.has(review) ? { openDisclosureExplanation: reviewsWithOpenableExplanation.get(review) } : {}),
                 ...(review.earlierSteps ? { earlierSteps: review.earlierSteps } : {}),
                 // For timed reviews the page/model projection is not an
                 // independent approval artifact or retained consent read.
