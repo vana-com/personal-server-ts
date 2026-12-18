@@ -330,6 +330,10 @@ export function createFakeFrontKeeper(
   const keys = options.keys ?? createFakeKeyDeriver();
   return {
     status: async () => fakeStatus("front"),
+    async openDynamo({ blob }) {
+      if (blob !== "test") throw new KeeperRefused("bad-secret");
+      return { accessKeyId: "test", secretAccessKey: "test" };
+    },
     deriveKey: (path) => keys.deriveKey(path),
     async attestCsr(reportData) {
       if (reportData.length !== REPORT_DATA_BYTES)

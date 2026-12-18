@@ -3,6 +3,8 @@ import { REFUSAL_REASONS } from "../contracts/keeper.js";
 
 /** A complete list of the contract's names: the type checks it. */
 const COUNTS: Record<Exclude<MetricName, `refusals:${string}`>, true> = {
+  era_initialized: true,
+  era_exists: true,
   requests: true,
   busy_answers: true,
   sandbox_deaths: true,

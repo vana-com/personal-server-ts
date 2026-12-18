@@ -8,7 +8,7 @@ import {
 import { createStoredPositions } from "./positions.js";
 import { CODEC, KEYS } from "./sign-in.test-utils.js";
 import { expect, it, vi } from "vitest";
-import { createDynamoStateTable } from "./dynamo.js";
+import { createDynamoStateTable, openDynamo } from "./dynamo.js";
 import { ConditionFailed } from "./state-table.js";
 
 it("retries a conflict with the same transaction token, then reports the condition index", async () => {
@@ -102,4 +102,16 @@ it("passes the same cancellation signal to every store call on first insert", as
   for (const [, options] of send.mock.calls)
     expect(options).toEqual({ abortSignal: cancel.signal });
   client.destroy();
+});
+
+it("refuses to open without keeper credentials even with AWS env credentials", () => {
+  vi.stubEnv("AWS_ACCESS_KEY_ID", "ambient");
+  vi.stubEnv("AWS_SECRET_ACCESS_KEY", "ambient");
+  try {
+    expect(() => openDynamo("us-east-1", "state", undefined!)).toThrow(
+      /credentials/,
+    );
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });

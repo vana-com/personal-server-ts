@@ -127,6 +127,8 @@ export function createFrontKeeper(
   return {
     status,
     close,
+    openDynamo: (args) =>
+      call("openDynamo", args) as ReturnType<FrontKeeper["openDynamo"]>,
     assign: (args) => call("assign", args) as Promise<Session>,
     release: async (sessionId) => void (await call("release", { sessionId })),
     attestCsr: (reportData) =>

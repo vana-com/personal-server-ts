@@ -51,6 +51,8 @@ def forward(guest, kms):
 
 def run(settings, vsock, guest, host, port):
     config = json.loads(Path(settings).read_text())
+    if set(config) != {"keyId", "region", "encryptionContext"}:
+        sys.exit("Supply only keyId, region and encryptionContext. The maker refuses an existing seed.")
     domain = f"kms.{config['region']}.amazonaws.com"
     socket.setdefaulttimeout(30)
     path = Path(vsock + "_5000")
@@ -63,6 +65,8 @@ def run(settings, vsock, guest, host, port):
                     raise ValueError()
                 conn.sendall(f"net {guest}/30 {host} front\n".encode())
                 line = lines.readline(32768)
+                if line == b"seed-already-set\n":
+                    sys.exit("Maker found an existing seed commitment. Do not replace the seed.")
                 if not line.endswith(b"\n"):
                     raise ValueError()
                 conn.sendall(sign(config, domain, line[:-1]))

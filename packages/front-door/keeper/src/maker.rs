@@ -37,17 +37,25 @@ pub fn verify(input: &[u8], image: &[u8; 48]) -> Result<Value, Refusal> {
     if claims.user_data.as_deref().map(Vec::as_slice) != Some(hash.as_slice()) {
         return Err(Refusal::WrongPurpose);
     }
+    let public = output.values["dynamoPublicKey"].as_str().ok_or(Refusal::NoPk)?;
+    hex::decode_to_slice(public, &mut [0; 32]).map_err(|_| Refusal::NoPk)?;
     Ok(output.values)
 }
 
 pub fn make(
     nsm: &dyn Nsm,
-    chain: u64,
+    settings: &crate::keeper::Settings,
     arn: &str,
     forward: SocketAddr,
     roots: &[u8],
     host: &mut (impl Read + Write),
 ) -> Result<Value, Refusal> {
+    // Only a fresh maker image may request GenerateDataKey. Reader images
+    // already carry a commitment and must never create another seed.
+    if settings.seed_commitment != [0; 32] {
+        return Err(Refusal::SeedAlreadySet);
+    }
+    let chain = settings.chain_id;
     let parts: Vec<_> = arn.split(':').collect();
     let ["arn", "aws", "kms", region, _, resource] = parts[..] else { return Err(Refusal::Failed) };
     if !resource.starts_with("key/")
@@ -102,11 +110,11 @@ pub fn make(
         return Err(Refusal::Failed);
     }
     let cms = decode(&answer["CiphertextForRecipient"])?;
-    let (commitment, root) = crate::seed::public_values(&key, &cms, chain)?;
+    let public = crate::seed::public_values(&key, &cms, chain)?;
     let values = json!({
         "chainId": chain, "keyId": arn, "encryptionContext": context,
-        "ciphertext": answer["CiphertextBlob"], "seedCommitment": hex::encode(commitment),
-        "kmsRootPubkey": hex::encode(root)
+        "ciphertext": answer["CiphertextBlob"], "seedCommitment": hex::encode(public.commitment),
+        "kmsRootPubkey": hex::encode(public.root), "dynamoPublicKey": hex::encode(public.dynamo)
     });
     let proof = attest::document(nsm, &digest(&values), None, None)?;
     Ok(json!({"values":values,"attestationDocument":STANDARD.encode(proof)}))

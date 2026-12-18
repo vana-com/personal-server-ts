@@ -1,18 +1,25 @@
 /** Node -> keeper, on a Unix socket only the Node user may open. */
 
+import type { DynamoCredentials } from "./dynamo.js";
 import type { Hex } from "viem";
 import type { OwnerHandoff } from "./handoff.js";
 import type { Slot } from "./host.js";
+
+export interface DynamoBlob {
+  region: string;
+  tableName: string;
+  blob: string;
+}
 
 /**
  * The keeper of a front door.
  *
  * Node is trusted for every key this derives: it may ask for any person's keys
- * and for the token, state and TLS keys. Only the seed and the two evidence
- * signing keys stay inside the keeper, so a break of Node does not last beyond
- * the keys already taken.
+ * and for the token, state and TLS keys and DynamoDB credentials. The seed,
+ * evidence signing keys and DynamoDB unsealing key stay in the keeper.
  */
 export interface FrontKeeper {
+  openDynamo(input: DynamoBlob): Promise<DynamoCredentials>;
   status(): Promise<KeeperStatus>;
   /** The keeper fixes the purpose per path; vectors/README.md has the table. */
   deriveKey(path: KeyPath): Promise<DerivedKey>;
@@ -128,6 +135,7 @@ export class KeeperRefused extends Error {
  */
 export type KeeperRequest =
   | { id: number; op: "status"; args: Record<string, never> }
+  | { id: number; op: "openDynamo"; args: DynamoBlob }
   | { id: number; op: "deriveKey"; args: { path: KeyPath } }
   | { id: number; op: "attestCsr"; args: { reportData: string } }
   | { id: number; op: "info"; args: { reportData: string } }

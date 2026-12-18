@@ -13,6 +13,13 @@ import {
   type AttributeValue,
   type TransactWriteItem,
 } from "@aws-sdk/client-dynamodb";
+import { Agent } from "node:https";
+import { rootCertificates } from "node:tls";
+import {
+  DYNAMO_GATEWAY,
+  dynamoHost,
+  type DynamoCredentials,
+} from "../contracts/dynamo.js";
 import {
   ConditionFailed,
   validateWrite,
@@ -89,12 +96,34 @@ function transactionItem(TableName: string, op: WriteOp): TransactWriteItem {
 }
 
 /** Use a single attempt for counters: a timeout may already have counted. */
-export function openDynamo(region: string, tableName: string) {
+export function openDynamo(
+  region: string,
+  tableName: string,
+  credentials: DynamoCredentials,
+) {
   checkDynamoSettings(region, tableName);
+  if (!credentials?.accessKeyId || !credentials.secretAccessKey)
+    throw new Error("Missing DynamoDB credentials");
+  const { accessKeyId, secretAccessKey } = credentials;
+  const hostname = dynamoHost(region);
   const client = new DynamoDBClient({
+    credentials: async () => ({ accessKeyId, secretAccessKey }),
+    endpoint: `https://${hostname}`,
+    accountIdEndpointMode: "disabled",
     region,
     maxAttempts: 1,
     requestHandler: {
+      // Change only the dial address. Keep the regional Host, SNI and
+      // certificate identity, and use the roots in the measured Node binary.
+      httpsAgent: new Agent({
+        keepAlive: true,
+        maxSockets: 50,
+        family: 4,
+        lookup: (_name, _options, done) => done(null, DYNAMO_GATEWAY, 4),
+        servername: hostname,
+        ca: [...rootCertificates],
+        rejectUnauthorized: true,
+      }),
       connectionTimeout: 2000,
       requestTimeout: 5000,
       throwOnRequestTimeout: true,

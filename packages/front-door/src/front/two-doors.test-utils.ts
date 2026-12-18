@@ -43,7 +43,10 @@ export function describeTwoDoors(
           }),
         });
         return createFrontDoor(
-          { ...settings, dynamo: { region: "local", tableName: TABLE_NAME } },
+          {
+            ...settings,
+            dynamo: { region: "local", tableName: TABLE_NAME, current: "test" },
+          },
           {
             host,
             keeper: createFakeFrontKeeper({ host, keys }),

@@ -59,6 +59,22 @@ out of event parsers and restrict journal access. Set finite `SystemMaxUse`
 and `RuntimeMaxUse` in journald for the host's disk and memory budgets and
 keep journal rate limits enabled.
 
+## DynamoDB
+
+For [shared state](../../README.md), set `dynamoRegion` to the measured
+region. Omit it for memory. The launcher binds 10.9.1.1 port 443 before
+the front boots. Only the front tap and address may connect. The destination
+is fixed to `dynamodb.<region>.amazonaws.com` port 443. Allow outbound DNS
+and HTTPS on the host. There is no state API, signing or TLS key on the
+host. The forward drops connections when the front dies. Never grant the
+machine role any table permissions.
+
+For a [new table](../../README.md#initialize-a-new-table-once), run
+`node launcher.mjs CONFIG --initialize-era` outside systemd with the
+separate initializer image. This suppresses restarts and waits for the
+guest's creation acknowledgement. It cannot enable initialization in a
+serving image.
+
 ## Recovery
 
 Only `/run/front-door` is accepted. A kernel-held abstract socket excludes a

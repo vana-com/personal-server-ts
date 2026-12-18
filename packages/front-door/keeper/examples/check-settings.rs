@@ -7,7 +7,10 @@ fn parse(bytes: &[u8]) -> Result<Settings, String> {
     if settings.node_user != 1000 {
         return Err("expected the image's Node user".into());
     }
-    if settings.front_command != ["/usr/bin/node", "/app/front.mjs", "/app/settings.json"] {
+    if settings.front_command != ["/usr/bin/node", "/app/front.mjs", "/app/settings.json"]
+        && settings.front_command
+            != ["/usr/bin/node", "/app/front.mjs", "/app/settings.json", "--initialize-era"]
+    {
         return Err("unexpected frontCommand".into());
     }
     if settings.user_command

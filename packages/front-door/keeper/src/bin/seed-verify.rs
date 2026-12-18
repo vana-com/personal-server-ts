@@ -8,7 +8,14 @@ fn main() {
         if input.len() > 65536 {
             return None;
         }
-        keeper::maker::verify(&input, &pcr.try_into().ok()?).ok()
+        match keeper::maker::verify(&input, &pcr.try_into().ok()?) {
+            Err(keeper::wire::Refusal::NoPk) => {
+                eprintln!("Missing or invalid dynamoPublicKey. Existing seeds are unsupported.");
+                eprintln!("Do not generate a replacement seed.");
+                None
+            }
+            result => result.ok(),
+        }
     }) else {
         std::process::exit(1)
     };

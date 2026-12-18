@@ -69,6 +69,8 @@ table ${TABLE} {
     type filter hook input priority filter; policy accept;
     iifname "${front}" ip saddr ${guestAddress(FRONT_PLACE)} ip daddr ${gatewayAddress(FRONT_PLACE)} tcp dport ${CONTROL_PORT} accept
     tcp dport ${CONTROL_PORT} drop
+    iifname "${front}" ip saddr ${guestAddress(FRONT_PLACE)} ip daddr ${gatewayAddress(FRONT_PLACE)} tcp dport 443 accept
+    ip daddr ${gatewayAddress(FRONT_PLACE)} tcp dport 443 drop
     iifname "tap*" jump to_host
   }
   chain to_host {

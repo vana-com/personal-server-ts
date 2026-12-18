@@ -21,9 +21,23 @@ CONFIG = dict(host=HOST, admin=ADMIN, pcr3=pcr(HOST), pcr17=pcr("front"),
 
 
 class Policy(unittest.TestCase):
+    def test_admin_only_between_creation_and_reader_approval(self):
+        self.assertEqual(policy("admin", admin=ADMIN), {
+            "Version": "2012-10-17",
+            "Statement": [{"Effect": "Allow", "Principal": {"AWS": ADMIN},
+                           "Action": "kms:PutKeyPolicy", "Resource": "*"}],
+        })
+
+    def test_admin_mode_rejects_invalid_roles_and_seed_access_settings(self):
+        for settings in [dict(admin="*"), dict(admin=[]), dict(admin=ADMIN, maker=MAKER),
+                         dict(admin=ADMIN, images=IMAGES), CONFIG]:
+            with self.subTest(settings=settings), self.assertRaises(ValueError):
+                policy("admin", **settings)
+
     def test_exact_permissions(self):
-        for mode in ("create", "read"):
-            extra = dict(maker=MAKER, makerImage="ef" * 48) if mode == "create" else dict(images=IMAGES)
+        for mode, images in [("create", ["ef" * 48]), ("read", IMAGES[:1]),
+                             ("read", IMAGES[1:]), ("read", IMAGES)]:
+            extra = dict(maker=MAKER, makerImage=images[0]) if mode == "create" else dict(images=images)
             result = policy(mode, **CONFIG, **extra)
             statements = result["Statement"]
             use = (MAKER, "kms:GenerateDataKey") if mode == "create" else (HOST, "kms:Decrypt")
@@ -33,7 +47,6 @@ class Policy(unittest.TestCase):
             for s in statements:
                 self.assertEqual((s["Effect"], s["Resource"]), ("Allow", "*"))
             for s in statements[1:]:
-                images = IMAGES if s["Action"] == "kms:Decrypt" else ["ef" * 48]
                 self.assertEqual(s["Condition"], {
                     "StringEqualsIgnoreCase": {
                         "kms:RecipientAttestation:PCR0": images,
@@ -60,6 +73,25 @@ class Policy(unittest.TestCase):
 
 
 class Signer(unittest.TestCase):
+    def test_relay_refuses_existing_seed_before_listening(self):
+        import json
+        from pathlib import Path
+        import subprocess
+        import sys
+        import tempfile
+
+        config = dict(keyId="key", region="example", encryptionContext={"purpose": "seed"})
+        with tempfile.TemporaryDirectory() as work:
+            settings = Path(work) / "seed.json"
+            settings.write_text(json.dumps({**config, "ciphertext": "already-sealed"}))
+            result = subprocess.run(
+                [sys.executable, Path(__file__).with_name("seed_relay.py"), settings,
+                 "unused", "guest", "host", "unused"], capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, "")
+            self.assertIn("existing seed", result.stderr)
+
+
     def test_sign_only_the_expected_body(self):
         import json
         from seed_relay import validate

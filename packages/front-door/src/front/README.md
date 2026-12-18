@@ -16,7 +16,7 @@ network, trusted root or upstream URL.
 | `approvalUrl`, `allowedRedirectUris`        | HTTPS approval page and exact HTTPS client callbacks.                                                           |
 | `gatewayUrl`, `gatewayConfig`, `storageUrl` | HTTPS upstream origins and the matching chain ID and contracts.                                                 |
 | `tokenSha256`                               | Lowercase SHA-256 hex digest of the Gateway's agent bearer.                                                     |
-| `dynamo`                                    | Optional object with `region` and `tableName`. Omit for in-memory operation.                                    |
+| `dynamo`                                    | Required in releases. Supply `region`, `tableName`, sealed `current` and optional sealed `next`.                |
 | `minimumEra`                                | Lowest accepted sign-in era (positive integer). Refresh grace is off.                                           |
 | `spare`                                     | Waiting sandboxes to keep while space permits. Use 2 for 10 places or 3 for 22. The launcher supplies capacity. |
 
@@ -25,7 +25,7 @@ The required ports are `FrontKeeper` and `HostControl`. Tests use
 measured settings file. It uses the shared keeper socket client and the
 launcher HTTP client. Only the keeper handles the NSM,
 seed and attested channel. Front Node can request keys for any identity and
-for tokens, state and TLS. It is trusted for all of them and for selecting the
+for tokens, state, TLS and DynamoDB. It is trusted for all of them and for selecting the
 connection. The person verifies its own grants again.
 
 ## Operation
@@ -53,7 +53,8 @@ as ready. Only version 1 is accepted. Ciphertext is cached for ten minutes.
 Identity and grants are checked on each data request and again on a cold
 retry. Revoking a connection stops its active calls and refresh. The grant
 itself is managed separately. Storage may cache registration for up to
-60 seconds. Without DynamoDB, restarting the front door loses all sign-ins.
+60 seconds. In experimental images and tests, omitting DynamoDB disables
+daily limits and restarting the front door loses all sign-ins.
 
 A tool call has 55 seconds including placement and at most one cold retry.
 The pool accepts 8 open calls per person and 200 total. The HTTPS body limit
@@ -67,15 +68,22 @@ disabled in the guest.
 Set `dynamo` on each front door to use the same existing table. String keys
 are `pk` (partition) and `sk` (sort), and `ttl` is in Unix seconds. The table
 name authenticates each encrypted record, so keep it stable across restores.
-Provisioning, connectivity and the SDK credential provider belong to the
-deployment. Never put credentials in settings. Startup requires a readable
+[Seal and rotate IAM keys](../../README.md) offline. Never put plaintext keys
+in settings. The keeper opens the selected blob at startup. The SDK signs
+with only those credentials and runs TLS to the regional endpoint through
+the launcher on 10.9.1.1 port 443. Startup requires a readable
 era at or above `minimumEra` and never initializes a shared table.
+For a new empty table, run the [separate guest initializer](../../README.md#initialize-a-new-table-once)
+before starting any serving image.
 
 A whole old record can still authenticate. Before serving a restored table,
-raise its era offline above every previously issued era with `raiseSignInEra`
-and deploy that minimum on every front door. This ends all pending approvals,
-codes and token pairs. Revocation blocks subsequent requests across hosts.
-Cancellation of an already streaming response is local to the revoking host.
+choose an era above every previously issued era and deploy that minimum on
+every front door. Raise an existing row offline with `raiseSignInEra`.
+If the restore lost the era row, reinitialize it at that higher minimum in
+a new, separately approved initializer run. The serving image can never do this.
+Raising the era ends all pending approvals, codes and token pairs. Revocation
+blocks subsequent requests across hosts. Cancellation of an already streaming
+response is local to the revoking host.
 
 Roll out front and person images as matched pairs. The keeper requires
 identical PCR0 measurements and refuses mixed-image callback exchange.

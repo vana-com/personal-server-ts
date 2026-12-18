@@ -26,7 +26,8 @@ import type {
 import type { KeyDeriver } from "../keys/index.js";
 import { createStoredPositions, type Positions } from "../state/positions.js";
 import { createMemoryStateTable } from "../state/memory-state-table.js";
-import { openDynamo } from "../state/dynamo.js";
+import { openState, trustedKeeper } from "./startup.js";
+import type { openDynamo } from "../state/dynamo.js";
 import { createDailyLimit } from "../state/limits.js";
 import { createActivity } from "../state/activity.js";
 import { failure, parseError, scopeRefusal } from "./mcp-answers.js";
@@ -60,7 +61,12 @@ export interface FrontSettings {
   storageUrl: string;
   tokenSha256: string;
   minimumEra: number;
-  dynamo?: { region: string; tableName: string };
+  dynamo?: {
+    region: string;
+    tableName: string;
+    current: string;
+    next?: string;
+  };
   spare: number;
 }
 
@@ -104,17 +110,6 @@ export function unavailable(): Response {
   );
 }
 
-export function trustedKeeper(
-  status: Awaited<ReturnType<FrontKeeper["status"]>>,
-) {
-  return (
-    status.role === "front" &&
-    status.seed !== "refused" &&
-    status.refusal === undefined &&
-    Math.abs(status.clockDriftMs) <= 5000
-  );
-}
-
 export async function createFrontDoor(
   settings: FrontSettings,
   ports: FrontPorts,
@@ -125,6 +120,7 @@ export async function createFrontDoor(
   // The pool separately bounds the entire assignment, including unsealing.
   const keeper: FrontKeeper = {
     status: () => bounded(clock, raw.status(), { ms: 5000, signal }),
+    openDynamo: (input) => bounded(clock, raw.openDynamo(input), { signal }),
     deriveKey: (path) =>
       bounded(clock, raw.deriveKey(path), {
         signal,
@@ -155,10 +151,7 @@ export async function createFrontDoor(
   const shared =
     settings.dynamo === undefined
       ? undefined
-      : (ports.openDynamo ?? openDynamo)(
-          settings.dynamo.region,
-          settings.dynamo.tableName,
-        );
+      : await openState(settings.dynamo, keeper, ports.openDynamo);
   const tableName = settings.dynamo?.tableName ?? "memory";
   const signIn = shared
     ? createHostedSignIn({

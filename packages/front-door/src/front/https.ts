@@ -10,8 +10,8 @@ import {
   type Clock,
 } from "./clock.js";
 import { createReport } from "./report.js";
+import { waitForSeed } from "./startup.js";
 import {
-  trustedKeeper,
   approvalCors,
   createFrontDoor,
   unavailable,
@@ -108,16 +108,7 @@ async function listen(
 ): Promise<Listener> {
   const { keeper, host, clock = systemClock, report = createReport() } = ports;
   const hostname = new URL(settings.origin).hostname;
-  for (;;) {
-    const status = await bounded(clock, keeper.status(), { ms: 5000, signal });
-    if (!trustedKeeper(status)) {
-      report("seed-refused");
-      throw new Error("Keeper unavailable");
-    }
-    if (status.seed === "ready") break;
-    report("seed-waiting");
-    await pause(clock, 1000, signal);
-  }
+  await waitForSeed({ keeper, clock, report }, signal);
   const key = await bounded(clock, openTlsKey(keeper, hostname), { signal });
   const csr = signingRequest(key, hostname);
   const digest = createHash("sha256").update(csr).digest();

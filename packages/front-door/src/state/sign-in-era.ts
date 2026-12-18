@@ -40,6 +40,26 @@ export async function readSignInEra(
   return era;
 }
 
+function validateEra(era: number) {
+  if (!Number.isSafeInteger(era) || era < 1)
+    throw new Error("A sign-in era is a whole number from 1");
+}
+
+/** A fresh deployment only. Even a lower, corrupt or concurrently written era wins. */
+export async function initializeSignInEra(
+  { table, codec }: EraStore,
+  era: number,
+): Promise<void> {
+  validateEra(era);
+  await table.write([
+    {
+      op: "put",
+      item: codec.seal({ ...ERA_KEY, rev: 1, value: era }),
+      if: "absent",
+    },
+  ]);
+}
+
 /**
  * Sets the era of an empty table, or raises it. An operator's step: a front
  * door that shares its table must never do this at start, because a missing
@@ -49,8 +69,7 @@ export async function raiseSignInEra(
   { table, codec }: EraStore,
   era: number,
 ): Promise<void> {
-  if (!Number.isSafeInteger(era) || era < 1)
-    throw new Error("A sign-in era is a whole number from 1");
+  validateEra(era);
   const item = await table.get(ERA_KEY);
   if (item && !(era > (codec.open(item) as number)))
     throw new Error("A sign-in era can only be raised");

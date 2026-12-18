@@ -12,6 +12,7 @@ pub mod attest;
 pub mod boot;
 pub mod channel;
 mod cms;
+mod envelope;
 #[cfg(any(target_os = "linux", test))]
 mod events;
 pub mod handoff;

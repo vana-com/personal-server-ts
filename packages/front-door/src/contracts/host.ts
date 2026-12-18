@@ -53,6 +53,8 @@ export interface KmsRelayRequest {
 
 /** Counts since the last report, unless the name says otherwise. */
 export type MetricName =
+  | "era_initialized"
+  | "era_exists"
   | "requests"
   | "busy_answers"
   | "sandbox_deaths"

@@ -12,12 +12,16 @@ export interface SignInKeys {
   tokens: Uint8Array;
 }
 
+export async function deriveStateKey(keeper: Pick<FrontKeeper, "deriveKey">) {
+  return (await keeper.deriveKey("mcp/ingress/state/v1")).key;
+}
+
 export async function deriveSignInKeys(
   keeper: Pick<FrontKeeper, "deriveKey">,
 ): Promise<SignInKeys> {
   const derive = async (path: KeyPath) => (await keeper.deriveKey(path)).key;
   return {
-    state: await derive("mcp/ingress/state/v1"),
+    state: await deriveStateKey(keeper),
     lookup: await derive("front/state-lookup/v1"),
     tokens: await derive("front/tokens/v1"),
   };

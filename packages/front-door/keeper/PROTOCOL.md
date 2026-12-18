@@ -246,3 +246,25 @@ the missing nonce and key, keep such a document from ever passing as one of the
 others, and the others from passing as identity evidence. So a front door cannot
 be used as a signing machine. `/dev/nsm` is world-writable by default (mode 0666 in Linux);
 the keeper makes it root-only before it starts Node, or does not boot.
+
+## 9. Offline DynamoDB credentials
+
+The only KMS call is still the seed decrypt in section 7. With the same
+HKDF as `commit`, derive 32 bytes with
+`enc("vana-fd/v1", decimalChainId, "dynamo-hpke-v1")`. Feed them to HPKE
+DeriveKeyPair for X25519-HKDF-SHA256. The maker attests the lowercase hex
+public key as `dynamoPublicKey`. There is no private key derivation path
+available to Node.
+
+The [offline tool](../README.md) uses the handoff HPKE suite in base mode,
+with empty AAD and `enc("vana-fd/dynamo/v1", region, tableName)` as info.
+The string is `v1.` followed by standard padded base64 of the 32-byte
+encapsulation and ciphertext including the tag. Plaintext is compact JSON
+with `accessKeyId` and `secretAccessKey`. Image review and PCR0 authenticate
+the choice of ciphertext. The host cannot supply or select it.
+
+Only the front keeper accepts `openDynamo` with `{region, tableName, blob}`
+on the local socket. It requires the committed seed, opens the envelope,
+validates the two fields and returns them to trusted front Node. The person
+role cannot make this call. A compromised front process can retain credentials
+until IAM revokes them.

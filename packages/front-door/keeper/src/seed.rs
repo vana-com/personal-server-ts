@@ -3,6 +3,7 @@
 
 use crate::attest::{self, Nsm, PURPOSE_SEED};
 use crate::cms::Sealed;
+use crate::envelope;
 use crate::wire::{encode, read_by, Refusal};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use hkdf::Hkdf;
@@ -130,15 +131,26 @@ fn sign(key: &SigningKey, message: &[u8]) -> Result<[u8; 65], Refusal> {
 }
 
 #[cfg(feature = "seed-maker")]
+pub(crate) struct PublicValues {
+    pub commitment: [u8; 32],
+    pub root: Vec<u8>,
+    pub dynamo: [u8; 32],
+}
+
+#[cfg(feature = "seed-maker")]
 pub(crate) fn public_values(
     key: &PKey<Private>,
     cms: &[u8],
     chain_id: u64,
-) -> Result<([u8; 32], Vec<u8>), Refusal> {
+) -> Result<PublicValues, Refusal> {
     let sealed = Sealed::parse(cms).ok_or(Refusal::Failed)?;
     let seed = Seed { value: sealed.open(key), chain_id: chain_id.to_string() };
     let root = signing_key(&seed.derive(&[b"kms-root"]))?;
-    Ok((seed.commitment(), public_key(&root)))
+    Ok(PublicValues {
+        commitment: seed.commitment(),
+        root: public_key(&root),
+        dynamo: seed.dynamo_pair().1,
+    })
 }
 
 /// Opens what KMS encrypted for `key`, and accepts only the seed that the image
@@ -231,5 +243,62 @@ fn post(host: SocketAddr, path: &str, body: &str) -> Result<String, Refusal> {
         if answer.len() > MAX_RELAY_ANSWER {
             return Err(Refusal::Failed);
         }
+    }
+}
+
+fn dynamo_info(region: &str, table: &str) -> Vec<u8> {
+    encode(&[b"vana-fd/dynamo/v1", region.as_bytes(), table.as_bytes()])
+}
+
+#[derive(Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Credentials<'a> {
+    access_key_id: &'a str,
+    secret_access_key: &'a str,
+}
+
+fn credentials(input: &[u8]) -> Result<Credentials<'_>, Refusal> {
+    let keys: Credentials = serde_json::from_slice(input).map_err(|_| Refusal::BadSecret)?;
+    let id = keys.access_key_id;
+    let secret = keys.secret_access_key;
+    if id.len() != 20
+        || !id.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        || secret.len() != 40
+        || !secret.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/'))
+    {
+        return Err(Refusal::BadSecret);
+    }
+    Ok(keys)
+}
+
+#[cfg(feature = "seed-maker")]
+pub fn seal_dynamo(
+    public: &[u8; 32],
+    region: &str,
+    table: &str,
+    input: &[u8],
+) -> Result<String, Refusal> {
+    let plaintext = Zeroizing::new(serde_json::to_vec(&credentials(input)?)?);
+    let sealed = envelope::seal(public, &dynamo_info(region, table), &plaintext)?;
+    Ok(format!("v1.{}", STANDARD.encode(sealed)))
+}
+
+impl Seed {
+    fn dynamo_pair(&self) -> (envelope::PrivateKey, [u8; 32]) {
+        envelope::derive_key_pair(&self.derive(&[b"dynamo-hpke-v1"]))
+    }
+
+    pub fn open_dynamo(
+        &self,
+        region: &str,
+        table: &str,
+        blob: &str,
+    ) -> Result<Zeroizing<String>, Refusal> {
+        let body = blob.strip_prefix("v1.").filter(|s| s.len() <= 256).ok_or(Refusal::BadSecret)?;
+        let sealed = STANDARD.decode(body).map_err(|_| Refusal::BadSecret)?;
+        let plaintext =
+            envelope::open(&self.dynamo_pair().0, &dynamo_info(region, table), &sealed)?;
+        // Only a compact, validated object may enter the line protocol.
+        Ok(Zeroizing::new(serde_json::to_string(&credentials(&plaintext)?)?))
     }
 }
