@@ -36,6 +36,7 @@ export interface HostedPositionStore {
   load(): Promise<readonly HostedSourcePosition[]>;
   listSources?(): Promise<readonly HostedSourceId[]>;
   onFailure?(): void;
+  onGeneration?(source: HostedSourceId, generation: number): void;
   used?(position: HostedSourcePosition): void;
   loadSource?(source: HostedSourceId): Promise<HostedSourcePosition | null>;
   save(position: HostedSourcePosition): Promise<void>;
@@ -61,6 +62,7 @@ export interface HostedStreamReadsOptions extends SourceNames {
     knownPositions: readonly HostedSourcePosition[],
     onPosition: (position: HostedSourcePosition) => void,
     positions: HostedPositionStore,
+    onPositionGeneration: (source: HostedSourceId, generation: number) => void,
   ) => Promise<HostedStreamReader>;
   readonly positions?: HostedPositionStore;
   readonly waitMs: number;
@@ -245,6 +247,10 @@ export function createHostedStreamReads(
         [...newest.values()],
         onPosition,
         positions,
+        (source, generation) => {
+          newest.delete(controlScope(source.connector, source.namespace));
+          positions.onGeneration?.(source, generation);
+        },
       );
       return lastOpened;
     })();
@@ -668,8 +674,6 @@ export function createHostedStreamReads(
     forRequest: () => forRequest(fromNow(), true),
     since: (startedAt) => forRequest(startedAt + options.waitMs, false),
     invalidatePosition(source, reason) {
-      if (reason === "conflict")
-        newest.delete(controlScope(source.connector, source.namespace));
       lastOpened?.invalidatePosition(source, reason);
     },
     async close() {

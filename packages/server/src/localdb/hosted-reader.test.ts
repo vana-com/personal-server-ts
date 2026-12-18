@@ -1231,6 +1231,80 @@ describe("hosted reader: a gateway that went back", () => {
     expect(await late).toEqual(["kept", "more"]);
   });
 
+  it.each([2, 3])(
+    "refuses a reloaded checkpoint that contradicts the warm log at %i",
+    async (logPosition) => {
+      const { w, a } = await published(["first"]);
+      let saved: HostedSourcePosition | null = null;
+      const reported: HostedSourcePosition[] = [];
+      const { reader } = await hosted(w, {
+        loadPosition: async () => saved,
+        onPosition: (position) => void reported.push(position),
+      });
+      expect(await keysOf(reader)).toEqual(["first"]);
+      for (const id of ["second", "third"]) {
+        await a.run(id, [{ stream: s, id }], { full: false });
+        await a.cycle();
+      }
+      expect(await keysOf(reader)).toEqual(["first", "second", "third"]);
+      const first = reported[0]!;
+      saved = { ...first, logPosition, logHash: "0x" + "a".repeat(64) };
+      reader.invalidatePosition(first, "behind");
+      expect(await refused(keysOf(reader))).toMatchObject(rolledBack);
+      expect(await refused(keysOf(reader))).toMatchObject(rolledBack);
+      expect(reported.map((p) => p.logPosition)).toEqual([1, 3]);
+    },
+  );
+
+  it("reports the checked warm head again after a matching reload", async () => {
+    const { w } = await published(["first", "second", "third"]);
+    let saved: HostedSourcePosition | null = null;
+    const reported: HostedSourcePosition[] = [];
+    const { reader } = await hosted(w, {
+      loadPosition: async () => saved,
+      onPosition: (position) => void reported.push(position),
+    });
+    expect(await keysOf(reader)).toHaveLength(3);
+    const head = reported[0]!;
+    saved = {
+      ...head,
+      logPosition: 2,
+      logHash: w.gateway.versions.get(LOG)![1]!.dataHash,
+    };
+    reader.invalidatePosition(head, "behind");
+    expect(await keysOf(reader)).toHaveLength(3);
+    expect(reported).toEqual([head, head]);
+  });
+
+  it("drops a late cold lookup after a behind result requires a reload", async () => {
+    const { w } = await published(["first"]);
+    const started = gate();
+    const held = gate();
+    let loads = 0;
+    const { reader } = await hosted(w, {
+      async loadPosition(source) {
+        if (++loads === 1) {
+          started.open();
+          await held.wait();
+          return null;
+        }
+        if (loads === 2) return null;
+        return { ...source, controlVersion: 1, logPosition: 2 };
+      },
+    });
+    const late = keysOf(reader).catch(() => undefined);
+    await started.wait();
+    expect(await keysOf(reader)).toEqual(["first"]);
+    reader.invalidatePosition(
+      { connector: CONNECTOR, namespace: "" },
+      "behind",
+    );
+    held.open();
+    await late;
+    expect(await refused(keysOf(reader))).toMatchObject(rolledBack);
+    expect(loads).toBe(3);
+  });
+
   it("advances warm and fresh checkpoints across a published snapshot", async () => {
     const { w, a } = await published(["first"]);
     const saved: HostedSourcePosition[] = [];
@@ -1263,6 +1337,11 @@ describe("hosted reader: a gateway that went back", () => {
     }
     expect(saved).toHaveLength(3);
     expect(saved[1]).toEqual(saved[2]);
+    // Even a warm reload has no proof for a position before the snapshot.
+    saved[0] = { ...saved[0]!, logHash: "0x" + "a".repeat(64) };
+    warm.reader.invalidatePosition(saved[0], "behind");
+    expect(await keysOf(warm.reader)).toEqual(["first", "more"]);
+    expect(saved.at(-1)).toEqual(saved[1]);
     await a.run("tail", [{ stream: s, id: "tail" }], { full: false });
     await a.cycle();
     expect(await keysOf(warm.reader)).toEqual(["first", "more", "tail"]);

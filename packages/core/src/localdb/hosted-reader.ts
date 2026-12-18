@@ -218,6 +218,11 @@ export interface HostedStreamReaderOptions {
   readonly knownPositions?: readonly HostedSourcePosition[];
   /** Refuse even a partial answer if a checkpoint cannot be verified. */
   readonly onPositionFailure?: () => void;
+  /** Retire pending saves synchronously when this source changes generation. */
+  readonly onPositionGeneration?: (
+    source: HostedSourceId,
+    generation: number,
+  ) => void;
   readonly listPositionSources?: () => Promise<readonly HostedSourceId[]>;
   /** Fetched once per granted source, before even an absent result can be served. */
   readonly loadPosition?: (
@@ -376,6 +381,8 @@ interface Listing {
 }
 
 interface Source extends HostedSourceId {
+  positionGeneration: number;
+  /** False blocks even current answers after a conflict. Undefined needs a lookup. */
   positionLoaded?: boolean;
   invalidatedAt?: number;
   readonly id: string;
@@ -706,6 +713,7 @@ export async function createHostedStreamReader(
         connector,
         namespace,
         order: 0,
+        positionGeneration: 0,
         changes: 0,
         copy: 0,
         held: false,
@@ -908,7 +916,7 @@ export async function createHostedStreamReader(
       known.log = log.position;
       known.at = ++clock;
     }
-    report({
+    report(source, {
       ...sourceOf(source),
       controlVersion,
       logPosition: log.position,
@@ -916,7 +924,10 @@ export async function createHostedStreamReader(
     });
   }
 
-  function report(position: HostedSourcePosition): void {
+  function report(source: Source, position: HostedSourcePosition): void {
+    // A load already underway when the store said "behind" cannot publish
+    // again until the reader has checked the new checkpoint.
+    if (options.loadPosition && !source.positionLoaded) return;
     try {
       options.onPosition?.(position);
     } catch (error) {
@@ -1454,7 +1465,7 @@ export async function createHostedStreamReader(
       source.control = control;
       // The engine removed the rows with the install of this control row.
       forget(source);
-      if (isNews && source.positionLoaded !== false) report(position(0));
+      if (isNews) report(source, position(0));
       return { state: "deleted", position: position(0) };
     }
     if (
@@ -2030,6 +2041,71 @@ export async function createHostedStreamReader(
     );
   }
 
+  function advancePositionGeneration(source: Source) {
+    source.positionGeneration++;
+    options.onPositionGeneration?.(sourceOf(source), source.positionGeneration);
+  }
+
+  function resetPosition(source: Source) {
+    advancePositionGeneration(source);
+    source.invalidatedAt = ++clock;
+    source.positionLoaded = false;
+    seen.delete(source.id);
+    source.changes++;
+    // An in-flight apply may still finish. Purge its rows before reuse.
+    const invalidate = () => {
+      source.key = undefined;
+      source.status = undefined;
+      source.control = undefined;
+      source.stale = true;
+    };
+    if (source.flight) void source.flight.done.then(invalidate, invalidate);
+    else invalidate();
+  }
+
+  function acceptPosition(source: Source, saved: HostedSourcePosition | null) {
+    const known = seen.get(source.id);
+    const head = known?.head;
+    if (saved) {
+      if (
+        saved.connector !== source.connector ||
+        saved.namespace !== source.namespace
+      )
+        throw new Error("Wrong source position");
+      // A higher checkpoint becomes the new floor in remember(). A lower
+      // one must agree with the checked tail, up to the snapshot boundary.
+      if (
+        saved.logHash &&
+        known?.control?.version === saved.controlVersion &&
+        head &&
+        saved.logPosition <= head.position &&
+        saved.logPosition > (head.base ?? 0) &&
+        checkedHash(known, saved.logPosition) !== saved.logHash.toLowerCase()
+      ) {
+        resetPosition(source);
+        throw refusal([{ ...sourceOf(source), ...failed("rolled_back") }]);
+      }
+      remember(saved);
+    }
+    source.positionLoaded = true;
+    advancePositionGeneration(source);
+    // The old pending save was discarded. Only a freshly reconciled head
+    // can advance the store now, even when the warm copy needs no more work.
+    if (
+      saved &&
+      known?.control?.version === saved.controlVersion &&
+      head?.refs &&
+      head.hash &&
+      head.position > saved.logPosition
+    )
+      report(source, {
+        ...sourceOf(source),
+        controlVersion: saved.controlVersion,
+        logPosition: head.position,
+        logHash: head.hash,
+      });
+  }
+
   /** Check all positions before any source can contribute to a partial answer.
    * Start only a small number of lookups, even on a wildcard grant. */
   async function checkPositions(
@@ -2044,20 +2120,16 @@ export async function createHostedStreamReader(
       for (const source of queue) {
         if (stopped) return;
         if (source.positionLoaded) continue;
-        const generation = source.invalidatedAt;
-        if (generation !== undefined && source.flight) await source.flight.done;
+        const generation = source.positionGeneration;
+        if (source.positionLoaded === false && source.flight)
+          await source.flight.done;
         const saved = await load!(sourceOf(source));
-        if (generation !== source.invalidatedAt) throw changedError();
-        if (source.positionLoaded) continue;
-        if (saved !== null) {
-          if (
-            saved.connector !== source.connector ||
-            saved.namespace !== source.namespace
-          )
-            throw new Error("Wrong source position");
-          remember(saved);
+        if (generation !== source.positionGeneration) {
+          // Another lookup may already have completed the required reload.
+          if (source.positionLoaded) continue;
+          throw changedError();
         }
-        source.positionLoaded = true;
+        acceptPosition(source, saved);
       }
     }
     try {
@@ -2398,23 +2470,11 @@ export async function createHostedStreamReader(
     forGrant,
     invalidatePosition({ connector, namespace }, reason) {
       const source = sourceFor(connector, namespace);
-      if (reason === "behind") {
+      if (reason === "conflict") resetPosition(source);
+      else {
+        advancePositionGeneration(source);
         if (source.positionLoaded) source.positionLoaded = undefined;
-        return;
       }
-      source.invalidatedAt = ++clock;
-      source.positionLoaded = false;
-      seen.delete(source.id);
-      source.changes++;
-      // An in-flight apply may still finish. Purge its rows before reuse.
-      const invalidate = () => {
-        source.key = undefined;
-        source.status = undefined;
-        source.control = undefined;
-        source.stale = true;
-      };
-      if (source.flight) void source.flight.done.then(invalidate, invalidate);
-      else invalidate();
     },
     isNewest: isNewestOf,
     isStillHeld,
