@@ -31,3 +31,8 @@ test("the page states no client identifier, so the kit captures none and maps no
   assert.equal("clientId" in returns, false);
   assert.equal(returns.retention, "$.review.policy.retention");
 });
+
+test("the show task also waits for Account's recovery review, which has its own root", () => {
+  const wait = (show?.commands ?? []).find(([action]) => action === "wait");
+  assert.ok(wait?.[2]?.includes('[data-testid="pdpp-recovery"]'));
+});
