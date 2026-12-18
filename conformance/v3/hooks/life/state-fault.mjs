@@ -243,6 +243,13 @@ function storedChange(change, grantId, selector) {
       if (after?.version !== version) throw new Error("The stored grant did not read back as written");
       return { before, after };
     }
+    case "binding-absent": {
+      const before = readGrant(grantId).client ?? null;
+      editGrant(grantId, withoutClient, "sealed");
+      const after = readGrant(grantId).client ?? null;
+      if (after !== null) throw new Error("The stored grant did not read back without its client binding");
+      return { before, after };
+    }
     case "grant-major": {
       const version = selector ?? "9000.1.0";
       const before = readGrant(grantId).version;
