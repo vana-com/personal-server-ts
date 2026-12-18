@@ -5,6 +5,7 @@ import {
   approveMcpConnection,
   buildMcpOAuthAuthorization,
   includesMcpGrants,
+  isDynamicMcpClientId,
   MCP_REFRESH_TTL_MS,
   MCP_TOKEN_TTL_MS,
   McpOAuthAuthorizationError,
@@ -56,7 +57,6 @@ const LINKS_PER_PAGE = 32;
 const MAX_SCANNED_LINKS = 1_024;
 const CONNECTION_LOOKUPS = 8;
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
-const CLIENT_ID = /^mcp-client-[0-9a-f-]{36}$/;
 
 export interface HostedSignInOptions {
   table: StateTable;
@@ -207,7 +207,7 @@ export function createHostedSignIn(options: HostedSignInOptions): HostedSignIn {
   };
 
   async function loadClient(clientId: string) {
-    if (!CLIENT_ID.test(clientId)) return null;
+    if (!isDynamicMcpClientId(clientId)) return null;
     const stored = await load<McpOAuthClientRecord & { expiresAtMs?: number }>(
       clientKey(clientId),
     );
@@ -224,7 +224,7 @@ export function createHostedSignIn(options: HostedSignInOptions): HostedSignIn {
     clientId: string,
     at: number,
   ): Promise<WriteOp[]> {
-    if (!clientId.startsWith("mcp-client-")) return [];
+    if (!isDynamicMcpClientId(clientId)) return [];
     const client = await loadClient(clientId);
     if (!client)
       throw new McpOAuthAuthorizationError(

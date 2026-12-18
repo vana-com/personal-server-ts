@@ -67,6 +67,7 @@ import {
   McpConnectionStateError,
   McpIngress,
   MCP_SCOPE_REQUEST_OPEN_CONNECTION_PARAM,
+  isDynamicMcpClientId,
   isMcpConnectionId,
   resolveMcpScopeRequestApprovalUrl,
   McpOAuthAuthorizationError,
@@ -1192,6 +1193,7 @@ export function mcpOAuthRoutes(deps: McpOAuthRouteDeps): Hono {
         err instanceof McpOAuthAuthorizationError &&
         (err.code === "invalid_client" ||
           (err.code === "invalid_grant" &&
+            isDynamicMcpClientId(clientId) &&
             !(await clientStore.getById(clientId))))
       ) {
         return c.json(

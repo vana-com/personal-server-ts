@@ -55,7 +55,7 @@ it("lets the SDK replace an expired registration when it tries to refresh", asyn
       method: "POST",
       body: new URLSearchParams({
         grant_type: "authorization_code",
-        client_id: "unknown",
+        client_id: `mcp-client-${crypto.randomUUID()}`,
         code: "unknown",
       }),
     });
