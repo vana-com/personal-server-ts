@@ -235,7 +235,7 @@ export async function createFrontDoor(
     allowedRedirectUris,
     profile: READ_ONLY_MCP_PROFILE,
     ownerActivity: activity?.list,
-    async admitCall(binding, message) {
+    async admitCall(binding, message, connection) {
       if (!daily) return;
       const read = reads.current()!;
       const refund = await daily(binding.owner);
@@ -253,6 +253,15 @@ export async function createFrontDoor(
         await read.refund();
         return unavailable();
       }
+      if (Array.isArray(message))
+        await activity
+          ?.record(binding.owner, connection, {
+            tool: null,
+            sources: [],
+            outcome: "failed",
+            count: null,
+          })
+          .catch(() => report("activity-failed"));
     },
     gateway: gateway.client,
     transactions: {

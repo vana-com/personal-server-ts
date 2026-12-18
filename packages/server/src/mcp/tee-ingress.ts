@@ -105,6 +105,7 @@ export interface TeeMcpIngressHooks {
   admitCall?(
     binding: McpOwnerBinding,
     message: unknown,
+    connection: McpConnectionRecord,
   ): Promise<Response | undefined>;
   ownerReady?(binding: McpOwnerBinding): Promise<boolean>;
 }
@@ -371,10 +372,7 @@ export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
     } catch {
       body = undefined;
     }
-    // Authorization can change between calls while a batch buffers earlier reads.
-    if (Array.isArray(body))
-      return c.json({ error: "JSON-RPC batches are unsupported" }, 400);
-    if (isMcpHandshake(body))
+    if (!Array.isArray(body) && isMcpHandshake(body))
       return handleMcpHandshake(c.req.raw.clone(), deps.profile);
     let checked: McpCheckedGrants | undefined;
     try {
@@ -389,8 +387,19 @@ export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
     } catch (err) {
       return grantCheckFailed(c, err, "MCP grants are no longer valid");
     }
-    const refused = await deps.admitCall?.(binding, body);
+    const refused = await deps.admitCall?.(binding, body, connection);
     if (refused) return refused;
+    // Count the attempt, but never dispatch a batch: authorization can
+    // change between calls while it buffers earlier reads.
+    if (Array.isArray(body))
+      return c.json(
+        {
+          jsonrpc: "2.0",
+          id: null,
+          error: { code: -32600, message: "JSON-RPC batches are unsupported" },
+        },
+        400,
+      );
     const asked = parseMcpScopeAccessRequest(body);
     // `dispatch` refuses a request to save where nothing can be saved, so the
     // owner must not be asked for it.

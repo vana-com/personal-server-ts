@@ -1558,24 +1558,8 @@ it.each(["sandbox death", "deadline", "client cancellation"])(
 
 it("counts invalid JSON-RPC batches against the daily quota", async () => {
   const { client, charges, activity } = await meteredClient();
-  answer = (call) => {
-    call.response.setHeader(
-      ACTIVITY_HEADER,
-      Buffer.from(
-        JSON.stringify({
-          tool: null,
-          sources: [],
-          outcome: "failed",
-          count: null,
-        }),
-      ).toString("base64url"),
-    );
-    answerJson(call, {
-      jsonrpc: "2.0",
-      id: null,
-      error: { code: -32600, message: "Unsupported batch" },
-    });
-  };
+  const dispatched = vi.fn();
+  answer = dispatched;
   const response = await request("/mcp", {
     method: "POST",
     headers: {
@@ -1585,6 +1569,8 @@ it("counts invalid JSON-RPC batches against the daily quota", async () => {
     },
     body: JSON.stringify([{ jsonrpc: "2.0", id: 1, method: "tools/call" }]),
   });
+  expect(response.status).toBe(400);
+  expect(dispatched).not.toHaveBeenCalled();
   expect(await response.json()).toMatchObject({ error: { code: -32600 } });
   expect(await activity()).toMatchObject([{ outcome: "failed" }]);
   expect(charges()).toEqual([1]);
