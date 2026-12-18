@@ -1,5 +1,7 @@
 """Offline checks for the release gate, without a container."""
 import json
+import os
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -49,3 +51,28 @@ with tempfile.TemporaryDirectory() as work:
     ):
         (tree / "init").write_bytes(content)
         assert gate()
+
+    # A review build uses the normal keeper with test settings. It can
+    # propose paths for review but must never produce a release artifact.
+    docker = root / "docker"
+    docker.write_text('#!/bin/sh\necho "$@"\n')
+    docker.chmod(0o755)
+    for source in ("build.sh", "inputs.env", "release.py"):
+        shutil.copy(source, root)
+
+    def build(mode):
+        return subprocess.run([root / "build.sh", root / "out", mode], text=True, capture_output=True,
+                              env={**os.environ, "PATH": f"{root}:{os.environ['PATH']}"})
+
+    review = build("review")
+    assert review.returncode == 0 and "MODE=review" in review.stdout
+
+    release = root / "release"
+    release.mkdir()
+    (release / "keeper.json").write_text(json.dumps(original))
+    (release / "settings.json").write_text('{"gateway":{"chainId":1}}')
+    assert build("release").returncode != 0  # no file list
+    (root / "release.files").write_text("init\n")
+    assert "MODE=release" in build("release").stdout
+    (release / "settings.json").write_text('{"gateway":{"chainId":1},"testRoot":"fixture"}')
+    assert build("release").returncode != 0

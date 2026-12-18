@@ -23,7 +23,11 @@ info = b"".join(len(part).to_bytes(4, "big") + part for part in parts)
 prk = hmac.digest(b"", bytes([0x42]) * 32, "sha256")
 if settings["seedCommitment"].lower() == hmac.digest(prk, info + b"\x01", "sha256").hex():
     sys.exit("release refuses the public test seed")
-if tree:
+if not tree:
+    application = json.loads(Path(config).with_name("settings.json").read_text())
+    if "testRoot" in application or application.get("gateway", {}).get("chainId") != chain:
+        sys.exit("release refuses a test authority or mismatched network")
+else:
     root, approved = map(Path, tree)
     app_settings = root / "app/settings.json"
     if app_settings.exists() and "testRoot" in json.loads(app_settings.read_text()):
