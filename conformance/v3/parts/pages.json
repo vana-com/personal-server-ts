@@ -72,7 +72,7 @@
           "capture",
           "heldData",
           "[data-testid=\"pdpp-held-data-statements\"]",
-          "content"
+          "render"
         ],
         [
           "capture",
@@ -114,6 +114,30 @@
           "capture",
           "requesterLabel",
           "[data-testid=\"pdpp-requester-name\"]",
+          "text"
+        ],
+        [
+          "capture",
+          "requesterPolicyLink",
+          "[data-testid=\"pdpp-client-policy\"]",
+          "render"
+        ],
+        [
+          "capture",
+          "requesterTermsLink",
+          "[data-testid=\"pdpp-client-terms\"]",
+          "render"
+        ],
+        [
+          "capture",
+          "requesterHomepageLink",
+          "[data-testid=\"pdpp-client-homepage\"]",
+          "render"
+        ],
+        [
+          "capture",
+          "disclosureExplanation",
+          "[data-testid=\"pdpp-held-data-explanation\"]",
           "text"
         ],
         [
@@ -168,7 +192,7 @@
           "capture",
           "timeExplanation",
           "[data-testid=\"pdpp-streams\"] [data-testid^=\"pdpp-stream-time-\"]",
-          "render"
+          "lines"
         ],
         [
           "capture",
@@ -491,6 +515,7 @@
       "processor-acting-for-client": [
         "\\bonly process the data for the (?:app|client)\\b.*\\bnot independent recipients\\b"
       ]
-    }
+    },
+    "explanation": "disclosureExplanation"
   }
 }
