@@ -90,7 +90,7 @@ export function createServerHostedStreamReads(options: {
     maxConcurrentBodies: settings.maxConcurrentBodies,
     logger,
     ...(settings.positions && { positions: settings.positions }),
-    open: async (knownPositions, onPosition) => {
+    open: async (knownPositions, onPosition, positions) => {
       const keys = createStreamSyncKeyPorts(keyring, nodeStreamCrypto);
       const driver = openBetterSqlite3(":memory:");
       try {
@@ -110,6 +110,11 @@ export function createServerHostedStreamReads(options: {
           maxTotalBytes,
           waitMs,
           knownPositions,
+          listPositionSources: positions.listSources,
+          loadPosition: positions.loadSource,
+          onPositionFailure: positions.onFailure,
+          onPositionForgotten: positions.onForget,
+
           onPosition: (position) => {
             const { rss, heapUsed, external } = process.memoryUsage();
             logger.debug(
