@@ -7,6 +7,11 @@ const CONCURRENCY = 8;
 const BACKGROUND_CONCURRENCY = 2;
 
 type Failure = "full" | "unavailable";
+interface Pending extends HostedSourcePosition {
+  previousLogHash?: string;
+  logBase?: number;
+  predecessors?: Map<number, string>;
+}
 interface Saving {
   signal: AbortSignal;
   done: Promise<void>;
@@ -16,24 +21,34 @@ export function createPositionWriter(
   callbacks: CancellableCallbacks,
   invalidate: (position: HostedSourcePosition) => void = () => {},
 ) {
-  const unsaved = new Map<
-    string,
-    HostedSourcePosition & { previousLogHash?: string }
-  >();
+  const unsaved = new Map<string, Pending>();
   function queue(
     key: string,
     position: HostedSourcePosition,
     previousLogHash?: string,
+    logBase?: number,
   ) {
-    // Several verified advances may coalesce while a save is unavailable.
     const pending = unsaved.get(key);
+    const next: Pending = { ...position, previousLogHash };
+    if (logBase) next.logBase = logBase;
     if (
       pending &&
+      previousLogHash &&
+      pending.logPosition > (logBase ?? 0) &&
       pending.controlVersion === position.controlVersion &&
       pending.logHash === previousLogHash
-    )
-      previousLogHash = pending.previousLogHash;
-    unsaved.set(key, { ...position, previousLogHash });
+    ) {
+      // A prior PUT may have committed even if its reply never arrives.
+      // Preserve both the last confirmed hash and each possible successor.
+      next.previousLogHash = pending.previousLogHash;
+      next.predecessors = pending.predecessors ?? new Map();
+      // Only the uncompacted tail can require a hash comparison.
+      if (logBase && logBase !== pending.logBase)
+        for (const height of next.predecessors.keys())
+          if (height <= logBase) next.predecessors.delete(height);
+      next.predecessors.set(pending.logPosition, previousLogHash);
+    }
+    unsaved.set(key, next);
   }
   // The reader publishes one object per advance. A deletion or newer log
   // can be saved while the old callback is still outstanding. The front
@@ -95,8 +110,28 @@ export function createPositionWriter(
         }
         continue;
       }
-      const write = () =>
-        callbacks.savePosition({ requestId, position }, signal);
+      const write = async () => {
+        const { predecessors, ...checkpoint } = position;
+        if (predecessors) {
+          const { connector, namespace } = position;
+          const stored = await callbacks.loadPosition(
+            { requestId, source: { connector, namespace } },
+            signal,
+          );
+          if (
+            stored?.controlVersion === position.controlVersion &&
+            stored.logHash &&
+            stored.logPosition < position.logPosition &&
+            predecessors.get(stored.logPosition) === stored.logHash
+          )
+            checkpoint.previousLogHash = stored.logHash;
+        }
+        // The front door checks this hash again in the conditional write.
+        await callbacks.savePosition(
+          { requestId, position: checkpoint },
+          signal,
+        );
+      };
       const done = (retry ? write() : run(signal, write))
         .then(() => {
           if (unsaved.get(key) === position) unsaved.delete(key);

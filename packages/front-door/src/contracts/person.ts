@@ -68,7 +68,10 @@ export interface PersonCallbacks {
   }): Promise<HostedSourcePosition | null>; // POST /v1/positions/load
   savePosition(r: {
     requestId: string;
-    position: HostedSourcePosition & { previousLogHash?: string };
+    position: HostedSourcePosition & {
+      previousLogHash?: string;
+      logBase?: number;
+    };
   }): Promise<void>; // PUT /v1/positions, the position as the body
 }
 
@@ -99,14 +102,26 @@ export function parseSource(value: unknown): HostedSourceId | null {
 /** A save also carries the hash used to compare against a concurrent writer. */
 export function parsePositionSave(value: unknown) {
   if (!value || typeof value !== "object") return null;
-  const { previousLogHash, ...rest } = value as Record<string, unknown>;
+  const { previousLogHash, logBase, ...rest } = value as Record<
+    string,
+    unknown
+  >;
   if (
     previousLogHash !== undefined &&
     (typeof previousLogHash !== "string" || !HASH.test(previousLogHash))
   )
     return null;
   const position = parsePosition(rest);
-  return position && { position, previousLogHash };
+  if (!position) return null;
+  if (
+    logBase !== undefined &&
+    (typeof logBase !== "number" ||
+      !Number.isSafeInteger(logBase) ||
+      logBase < 0 ||
+      logBase >= position.logPosition)
+  )
+    return null;
+  return { position, previousLogHash, logBase };
 }
 
 /** Exactly the fields of a position, or null. */

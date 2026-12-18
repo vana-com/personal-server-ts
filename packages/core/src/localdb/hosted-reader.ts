@@ -230,6 +230,7 @@ export interface HostedStreamReaderOptions {
   readonly onPosition?: (
     position: HostedSourcePosition,
     previousLogHash?: string,
+    logBase?: number,
   ) => void;
   readonly streamScopeDeclarations?: readonly SourceStreamDeclaration[];
   readonly aliasScopes?: AliasScopes;
@@ -343,7 +344,7 @@ interface Seen {
   /** The furthest log position shown in the lifetime of `control`. */
   log: number;
   /**
-   * The furthest segment that was checked: its hash vouches for all before.
+   * The furthest segment that was checked: its references cover the tail after the snapshot.
    * `refs` are those after `base`; a position a host gave has none. `hash` is
    * absent for the end of an earlier lifetime.
    */
@@ -914,15 +915,17 @@ export async function createHostedStreamReader(
         logHash: hash,
       },
       head?.hash,
+      log.base,
     );
   }
 
   function report(
     position: HostedSourcePosition,
     previousLogHash?: string,
+    logBase?: number,
   ): void {
     try {
-      options.onPosition?.(position, previousLogHash);
+      options.onPosition?.(position, previousLogHash, logBase);
     } catch (error) {
       options.logger.warn(
         { connector: position.connector, error: String(error) },

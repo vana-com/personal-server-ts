@@ -1234,9 +1234,13 @@ describe("hosted reader: a gateway that went back", () => {
   it("advances warm and fresh checkpoints across a published snapshot", async () => {
     const { w, a } = await published(["first"]);
     const saved: HostedSourcePosition[] = [];
-    const options = {
+    const bases: (number | undefined)[] = [];
+    const options: Partial<HostedStreamReaderOptions> = {
       loadPosition: async () => saved[0] ?? null,
-      onPosition: (position: HostedSourcePosition) => void saved.push(position),
+      onPosition(position, _previous, base) {
+        saved.push(position);
+        bases.push(base);
+      },
     };
     const warm = await hosted(w, options);
     expect(await keysOf(warm.reader)).toEqual(["first"]);
@@ -1251,7 +1255,8 @@ describe("hosted reader: a gateway that went back", () => {
       });
       await a.cycle();
     } while (!(await w.segments()).get(height)!.snapshot);
-    expect((await w.segments()).get(height)!.base).toBeGreaterThan(1);
+    const base = (await w.segments()).get(height)!.base;
+    expect(base).toBeGreaterThan(1);
 
     const fresh = await hosted(w, options);
     for (const { reader } of [warm, fresh]) {
@@ -1260,6 +1265,7 @@ describe("hosted reader: a gateway that went back", () => {
     }
     expect(saved).toHaveLength(3);
     expect(saved[1]).toEqual(saved[2]);
+    expect(bases).toEqual([0, base, base]);
     await a.run("tail", [{ stream: s, id: "tail" }], { full: false });
     await a.cycle();
     expect(await keysOf(warm.reader)).toEqual(["first", "more", "tail"]);

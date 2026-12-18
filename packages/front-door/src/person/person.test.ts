@@ -780,6 +780,9 @@ it("reloads the winning history when a newer pending save replaced a rejected on
   s.state.holdPosition = true;
   const second = call();
   await vi.waitFor(() => expect(s.held).toHaveLength(2));
+  const loads = () =>
+    s.callbacks.filter((c) => c.path === "/v1/positions/load").length;
+  const before = loads();
   s.held[0]!.respond({ ":status": 412 });
   s.held[0]!.end();
   expect((await request.answer).body).not.toContain(DATA);
@@ -793,9 +796,7 @@ it("reloads the winning history when a newer pending save replaced a rejected on
   release(204);
   expect((await second.answer).body).not.toContain(DATA);
   expect((await call().answer).body).not.toContain(DATA);
-  expect(
-    s.callbacks.filter((c) => c.path === "/v1/positions/load"),
-  ).toHaveLength(2);
+  expect(loads()).toBe(before + 1);
 });
 
 it("withholds the answer and reports a full position store", async () => {

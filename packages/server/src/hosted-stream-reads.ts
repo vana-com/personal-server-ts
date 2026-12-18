@@ -113,13 +113,13 @@ export function createServerHostedStreamReads(options: {
           listPositionSources: positions.listSources,
           loadPosition: positions.loadSource,
           onPositionFailure: positions.onFailure,
-          onPosition: (position, previousLogHash) => {
+          onPosition: (position, previousLogHash, logBase) => {
             const { rss, heapUsed, external } = process.memoryUsage();
             logger.debug(
               { rss, heapUsed, external },
               "hosted stream reads: memory as a source is read further",
             );
-            onPosition(position, previousLogHash);
+            onPosition(position, previousLogHash, logBase);
           },
         });
       } catch (error) {

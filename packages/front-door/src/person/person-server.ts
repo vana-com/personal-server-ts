@@ -264,11 +264,12 @@ export function createPersonServer(options: {
             request.signal,
           );
         },
-        async save(position, previousLogHash) {
+        async save(position, previousLogHash, logBase) {
           queue(
             controlScope(position.connector, position.namespace),
             position,
             previousLogHash,
+            logBase,
           );
         },
       },

@@ -144,6 +144,7 @@ export function createCallbacks(options: CallbacksOptions): Callbacks {
         const signal = AbortSignal.any([asked.end.signal, closed.signal]);
         await options.savePosition(save.position, {
           previousLogHash: save.previousLogHash,
+          logBase: save.logBase,
           signal,
           checkLive() {
             if (

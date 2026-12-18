@@ -15,6 +15,8 @@ const MAX_SOURCES = 500;
 export interface PositionSave {
   /** Prior checkpoint for the conditional save, even when covered by a snapshot. */
   previousLogHash?: string;
+  /** Snapshot covers all positions through this height. Never persisted. */
+  logBase?: number;
   signal?: AbortSignal;
   checkLive?(): void;
 }
@@ -93,7 +95,9 @@ export function isFurther(
   if (next.logPosition > known.logPosition) {
     if (
       known.logHash &&
-      (!next.logHash || options?.previousLogHash !== known.logHash)
+      (!next.logHash ||
+        (known.logPosition > (options?.logBase ?? 0) &&
+          options?.previousLogHash !== known.logHash))
     )
       throw new PositionConflict();
     return true;

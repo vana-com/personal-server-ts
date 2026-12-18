@@ -57,6 +57,28 @@ it("requires the checked ancestor when advancing a stored hash", async () => {
   expect(await positions.load("id:1", first)).toEqual(next);
 });
 
+it("trusts a compacted range only through the reported snapshot base", async () => {
+  const positions = createStoredPositions(
+    createMemoryStateTable(),
+    CODEC,
+    KEYS.lookup,
+  );
+  const saved = {
+    connector: "chat",
+    namespace: "",
+    controlVersion: 1,
+    logPosition: 3,
+    logHash: "0x" + "a".repeat(64),
+  };
+  const next = { ...saved, logPosition: 5, logHash: "0x" + "b".repeat(64) };
+  await positions.save("id:1", saved);
+  await expect(positions.save("id:1", next, { logBase: 2 })).rejects.toThrow(
+    "Conflicting",
+  );
+  await positions.save("id:1", next, { logBase: 3 });
+  expect(await positions.load("id:1", saved)).toEqual(next);
+});
+
 it("stops before reading again when a conditional write loses its request", async () => {
   const table = createMemoryStateTable();
   const ended = new AbortController();

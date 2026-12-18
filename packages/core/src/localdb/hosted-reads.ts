@@ -38,7 +38,11 @@ export interface HostedPositionStore {
   onFailure?(): void;
   used?(position: HostedSourcePosition): void;
   loadSource?(source: HostedSourceId): Promise<HostedSourcePosition | null>;
-  save(position: HostedSourcePosition, previousLogHash?: string): Promise<void>;
+  save(
+    position: HostedSourcePosition,
+    previousLogHash?: string,
+    logBase?: number,
+  ): Promise<void>;
 }
 
 const NO_POSITION_STORE: HostedPositionStore = {
@@ -62,6 +66,7 @@ export interface HostedStreamReadsOptions extends SourceNames {
     onPosition: (
       position: HostedSourcePosition,
       previousLogHash?: string,
+      logBase?: number,
     ) => void,
     positions: HostedPositionStore,
   ) => Promise<HostedStreamReader>;
@@ -212,10 +217,11 @@ export function createHostedStreamReads(
   function onPosition(
     position: HostedSourcePosition,
     previousLogHash?: string,
+    logBase?: number,
   ): void {
     if (!keepNewest(position)) return;
     void positions
-      .save(position, previousLogHash)
+      .save(position, previousLogHash, logBase)
       .catch((error: unknown) =>
         options.logger.warn(
           { error: String(error) },
