@@ -34,6 +34,9 @@ import {
  */
 export interface HostedPositionStore {
   load(): Promise<readonly HostedSourcePosition[]>;
+  listSources?(): Promise<readonly HostedSourceId[]>;
+  onFailure?(): void;
+  used?(position: HostedSourcePosition): void;
   loadSource?(source: HostedSourceId): Promise<HostedSourcePosition | null>;
   save(position: HostedSourcePosition): Promise<void>;
 }
@@ -57,7 +60,7 @@ export interface HostedStreamReadsOptions extends SourceNames {
   readonly open: (
     knownPositions: readonly HostedSourcePosition[],
     onPosition: (position: HostedSourcePosition) => void,
-    loadPosition: HostedPositionStore["loadSource"],
+    positions: HostedPositionStore,
   ) => Promise<HostedStreamReader>;
   readonly positions?: HostedPositionStore;
   readonly waitMs: number;
@@ -237,7 +240,7 @@ export function createHostedStreamReads(
       lastOpened = await options.open(
         [...newest.values()],
         onPosition,
-        positions.loadSource,
+        positions,
       );
       return lastOpened;
     })();
@@ -362,7 +365,12 @@ export function createHostedStreamReads(
     open.forGrant({
       connectors,
       waitMs: Math.max(1, until - Date.now()),
-      ...(onSources && { onSources }),
+      onSources(sources) {
+        onSources?.(sources);
+        for (const source of sources)
+          if (source.state === "ready" || source.state === "deleted")
+            positions.used?.(source.position);
+      },
     });
 
   type Listed = Awaited<ReturnType<HostedGrantReader["list"]>>;

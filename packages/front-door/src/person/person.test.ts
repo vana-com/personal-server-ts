@@ -87,6 +87,8 @@ async function sandbox() {
   const state = {
     refusePosition: false,
     refuseLoad: false,
+    refuseChatLoad: false,
+    fullChat: false,
     holdLoad: false,
     holdPosition: false,
     down: false,
@@ -249,8 +251,20 @@ async function sandbox() {
         callbacks.push({ id, path, body, method: String(headers[":method"]) });
         const allowed = active.get(id);
         if (!allowed) late.push(id);
+        if (
+          state.fullChat &&
+          path === "/v1/positions" &&
+          body.connector === "chatgpt"
+        ) {
+          stream.respond({ ":status": 409 });
+          stream.end();
+          return;
+        }
         const storage = path === "/v1/storage-reads/sign";
         if (
+          (state.refuseChatLoad &&
+            body.connector === "chatgpt" &&
+            path === "/v1/positions/load") ||
           (state.refuseLoad && path === "/v1/positions/load") ||
           (state.refusePosition && path === "/v1/positions") ||
           !allowed ||
@@ -270,11 +284,13 @@ async function sandbox() {
         }
         stream.respond({ ":status": 200 });
         stream.end(
-          path === "/v1/positions/load"
-            ? "null"
-            : path === "/v1/positions"
-              ? undefined
-              : JSON.stringify({ authorization: "Web3Signed " + TOKEN }),
+          path === "/v1/positions/list"
+            ? JSON.stringify({ sources: [], next: null })
+            : path === "/v1/positions/load"
+              ? "null"
+              : path === "/v1/positions"
+                ? undefined
+                : JSON.stringify({ authorization: "Web3Signed " + TOKEN }),
         );
       });
     });
@@ -293,6 +309,7 @@ async function sandbox() {
         scope: grants[index]!.scopes[0],
       }),
       deadline = 12000,
+      both = false,
     ) {
       const id = "request-" + ++sequence;
       const grant = grants[index]!;
@@ -300,7 +317,10 @@ async function sandbox() {
         id: TOKEN,
         granteeAddress: app.address,
         granteePublicKey: app.publicKey,
-        grants: [{ grantId: grant.id, scopes: grant.scopes }],
+        grants: (both ? grants : [grant]).map((g) => ({
+          grantId: g.id,
+          scopes: g.scopes,
+        })),
       };
       active.set(
         id,
@@ -769,6 +789,7 @@ it.each(["success", "failure"])(
       callbacks: {
         signCutoverRead: sign,
         signStorageRead: sign,
+        listPositions: async () => ({ sources: [], next: null }),
         loadPosition: async () => null,
         async savePosition(_, signal) {
           events.push("save");
@@ -858,6 +879,43 @@ it.each(["refuseLoad", "holdLoad"] as const)(
   },
   20_000,
 );
+
+it("refuses the whole search when one position lookup failed", async () => {
+  const s = await sandbox();
+  await s.account.collect("chatgpt", {
+    conversations: [{ id: "1", title: QUERY }],
+  });
+  await s.account.collect("spotify", {
+    saved_tracks: [{ id: "t", name: QUERY + " " + DATA }],
+  });
+  const { call } = await s.assign();
+  s.state.refuseChatLoad = true;
+  const search = () =>
+    call(0, tool("search_personal_context", { query: QUERY }), 12000, true)
+      .answer;
+  const reply = await search();
+  expect(reply.activity?.outcome).toBe("failed");
+  expect(reply.body).not.toContain(DATA);
+  s.state.refuseChatLoad = false;
+  expect((await search()).body).toContain(DATA);
+});
+
+it("isolates a full source from unrelated reads on the same connection", async () => {
+  const s = await sandbox();
+  await s.account.collect("chatgpt", {
+    conversations: [{ id: "1", title: QUERY }],
+  });
+  await s.account.collect("spotify", {
+    saved_tracks: [{ id: "t", name: DATA }],
+  });
+  const { call } = await s.assign();
+  s.state.fullChat = true;
+  const read = (scope: string) =>
+    call(0, tool("read_scope", { scope }), 12000, true).answer;
+  expect((await read(CHAT)).body).toContain("position_limit");
+  expect((await read(MUSIC)).body).toContain(DATA);
+  expect((await read(CHAT)).body).toContain("position_limit");
+});
 
 it("retries an unsaved position only on a request granted that source", async () => {
   const s = await sandbox();

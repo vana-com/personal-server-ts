@@ -216,6 +216,9 @@ export interface HostedStreamReaderOptions {
    * held to them, as if this reader had read that far itself.
    */
   readonly knownPositions?: readonly HostedSourcePosition[];
+  /** Refuse even a partial answer if a checkpoint cannot be verified. */
+  readonly onPositionFailure?: () => void;
+  readonly listPositionSources?: () => Promise<readonly HostedSourceId[]>;
   /** Fetched once per granted source, before even an absent result can be served. */
   readonly loadPosition?: (
     source: HostedSourceId,
@@ -1376,22 +1379,6 @@ export async function createHostedStreamReader(
     source: Source,
     basis: { listing: Listing },
   ): Promise<Settled> {
-    if (options.loadPosition && !source.positionLoaded) {
-      try {
-        const saved = await options.loadPosition(sourceOf(source));
-        if (saved !== null) {
-          if (
-            saved.connector !== source.connector ||
-            saved.namespace !== source.namespace
-          )
-            return failed("gateway_unavailable");
-          remember(saved);
-        }
-        source.positionLoaded = true;
-      } catch {
-        return failed("gateway_unavailable");
-      }
-    }
     if (source.stale) await dropCopy(source);
     const rowsNow = () => basis.listing.rows.get(source.id) ?? [];
     const logAddress = logScope(source.connector, source.namespace);
@@ -1832,6 +1819,37 @@ export async function createHostedStreamReader(
         if (listing === "late") throw unreachable();
 
         const wanted = sourcesOf(connectors, listing, grant.floors ?? []);
+        if (options.loadPosition || options.listPositionSources) {
+          try {
+            const saved = await Promise.race([
+              options.listPositionSources?.() ?? [],
+              late,
+            ]);
+            if (saved === "late") throw changedError();
+            for (const source of saved) {
+              if (
+                connectors === "all"
+                  ? isReservedSystemConnector(source.connector)
+                  : !connectors.includes(source.connector)
+              )
+                continue;
+              const id = controlScope(source.connector, source.namespace);
+              if (!found(listing.rows.get(id) ?? [], id))
+                throw refusal([
+                  {
+                    ...source,
+                    state: "failed",
+                    reason: "rolled_back",
+                    retryable: true,
+                  },
+                ]);
+            }
+            await checkPositions(wanted, late);
+          } catch (error) {
+            options.onPositionFailure?.();
+            throw error instanceof HostedReadError ? error : unreachable(error);
+          }
+        }
         read.wanted = new Set(wanted);
         read.overBudget.clear();
         const settledBy = async (source: Source): Promise<Answer> => {
@@ -1901,6 +1919,15 @@ export async function createHostedStreamReader(
             ...settled[i]!.state,
           })),
         };
+        if (options.loadPosition) {
+          const rolledBack = view.sources.filter(
+            (s) => s.state === "failed" && s.reason === "rolled_back",
+          );
+          if (rolledBack.length) {
+            options.onPositionFailure?.();
+            throw refusal(rolledBack);
+          }
+        }
         const result = await ask(view);
         if (!wanted.some(moved) && isNewestOf(view.sources)) return result;
         await discard(result);
@@ -1976,6 +2003,47 @@ export async function createHostedStreamReader(
       },
       { highWaterMark: 0 },
     );
+  }
+
+  /** Check all positions before any source can contribute to a partial answer.
+   * Start only a small number of lookups, even on a wildcard grant. */
+  async function checkPositions(
+    wanted: readonly Source[],
+    late: Promise<"late">,
+  ) {
+    const load = options.loadPosition;
+    if (!load) return;
+    const queue = wanted.values();
+    let stopped = false;
+    async function worker() {
+      for (const source of queue) {
+        if (stopped) return;
+        if (source.positionLoaded) continue;
+        const saved = await load!(sourceOf(source));
+        if (saved !== null) {
+          if (
+            saved.connector !== source.connector ||
+            saved.namespace !== source.namespace
+          )
+            throw new Error("Wrong source position");
+          remember(saved);
+        }
+        source.positionLoaded = true;
+      }
+    }
+    try {
+      if (
+        (await Promise.race([
+          Promise.all(
+            Array.from({ length: Math.min(wanted.length, 8) }, worker),
+          ),
+          late,
+        ])) === "late"
+      )
+        throw changedError();
+    } finally {
+      stopped = true;
+    }
   }
 
   /** The sources of the connectors, with one entry for a connector not listed. */

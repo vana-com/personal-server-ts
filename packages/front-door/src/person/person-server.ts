@@ -16,7 +16,10 @@ import {
 } from "@opendatalabs/personal-server-ts-core/api";
 import { createHostedReadAccess } from "@opendatalabs/personal-server-ts-core/hosted-read-access";
 import { controlScope } from "@opendatalabs/personal-server-ts-stream-sync";
-import type { HostedSourcePosition } from "@opendatalabs/personal-server-ts-core/hosted-stream-reader";
+import type {
+  HostedSourceId,
+  HostedSourcePosition,
+} from "@opendatalabs/personal-server-ts-core/hosted-stream-reader";
 import { createOwnerKeyring } from "@opendatalabs/personal-server-ts-core/keys";
 import { READ_ONLY_MCP_PROFILE } from "@opendatalabs/personal-server-ts-core/mcp";
 import { ServerConfigSchema } from "@opendatalabs/personal-server-ts-core/schemas";
@@ -216,7 +219,11 @@ export function createPersonServer(options: {
     try {
       const results = await Promise.allSettled(
         [...unsaved].map(async ([key, position]) => {
-          if (sources !== "all" && !sources.has(position.connector)) return;
+          if (
+            !request.positionKeys.has(key) ||
+            (sources !== "all" && !sources.has(position.connector))
+          )
+            return;
           await callbacks.savePosition(
             { requestId: request.id, position },
             signal,
@@ -239,6 +246,30 @@ export function createPersonServer(options: {
     }
   }
 
+  async function savedSources(request: LiveRequest) {
+    const result: HostedSourceId[] = [];
+    let cursor: string | null = null;
+    const seen = new Set<string>();
+    do {
+      const page = await callbacks.listPositions(
+        { requestId: request.id, cursor },
+        request.signal,
+      );
+      for (const source of page.sources) {
+        if (!request.access?.mayReadSource(source.connector))
+          throw new Error("Unexpected position");
+        result.push(source);
+      }
+      cursor = page.next;
+      if (cursor !== null) {
+        if (seen.has(cursor) || seen.size >= 128)
+          throw new Error("Invalid position page");
+        seen.add(cursor);
+      }
+    } while (cursor !== null);
+    return result;
+  }
+
   const limits = hostedReadLimits({});
   const reads = createServerHostedStreamReads({
     requestSignal: () => requests.current()?.signal ?? AbortSignal.abort(),
@@ -247,14 +278,25 @@ export function createPersonServer(options: {
       ...PERSON_READ_CONCURRENCY,
       positions: {
         load: async () => secret.positions,
+        async listSources() {
+          const request = requests.current();
+          if (!request?.access) throw new Error("No active request");
+          return (request.savedSources ??= savedSources(request));
+        },
+        used(position) {
+          requests
+            .current()
+            ?.positionKeys.add(
+              controlScope(position.connector, position.namespace),
+            );
+        },
+        onFailure() {
+          const request = requests.current();
+          if (request) request.positionFailed = true;
+        },
         async loadSource(source) {
           const request = requests.current();
-          const sources = request?.access?.sources;
-          if (
-            !request ||
-            !sources ||
-            (sources !== "all" && !sources.has(source.connector))
-          )
+          if (!request?.access?.mayReadSource(source.connector))
             throw new Error("No active request for this source");
           return callbacks.loadPosition(
             { requestId: request.id, source },
@@ -433,7 +475,7 @@ export function createPersonServer(options: {
         "Source position limit reached. Open Vana on your computer to use this source.",
         413,
       );
-    if (saveFailure) {
+    if (saveFailure || live.positionFailed) {
       live.loads.set("*", failedLoad("*", "gateway_unavailable"));
       return refusal(
         message,

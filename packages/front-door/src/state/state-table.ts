@@ -12,9 +12,15 @@ export interface StateTable {
   get(key: Key): Promise<Item | null>;
   /**
    * Strongly consistent, every match, ordered by `sk`; not one snapshot.
-   * `skPrefix` is not empty. Optional `last` keeps only the final N matches.
+   * `skPrefix` is not empty. Optional `last` keeps the final N matches
+   * before the exclusive sort key `before`.
    */
-  query(pk: string, skPrefix: string, last?: number): Promise<Item[]>;
+  query(
+    pk: string,
+    skPrefix: string,
+    last?: number,
+    before?: string,
+  ): Promise<Item[]>;
   /**
    * All or nothing: 1 to MAX_WRITE_OPS operations, each on another key. Throws
    * `ConditionFailed` when a condition did not hold; then nothing was written.

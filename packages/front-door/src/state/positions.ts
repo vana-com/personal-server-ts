@@ -2,7 +2,7 @@ import type {
   HostedSourceId,
   HostedSourcePosition,
 } from "@opendatalabs/personal-server-ts-core/hosted-stream-reader";
-import { parsePosition } from "../contracts/person.js";
+import { POSITION_PAGE_SIZE, parsePosition } from "../contracts/person.js";
 import {
   isFurther,
   PositionLimit,
@@ -24,14 +24,37 @@ export function createStoredPositions(
   codec: RecordCodec,
   lookupKey: Uint8Array,
 ): Positions {
+  const partition = (identity: string) =>
+    "O#" + lookup(lookupKey, "identity", identity);
   const keyOf = (
     identity: string,
     { connector, namespace }: HostedSourceId,
   ) => ({
-    pk: "O#" + lookup(lookupKey, "identity", identity),
+    pk: partition(identity),
     sk: "P#" + lookup(lookupKey, "source", connector, namespace),
   });
   return {
+    async list(identity, cursor) {
+      if (cursor !== null && !/^P#[A-Za-z0-9_-]{43}$/.test(cursor))
+        throw new Error("Invalid cursor");
+      const rows = await table.query(
+        partition(identity),
+        "P#",
+        POSITION_PAGE_SIZE,
+        cursor ?? undefined,
+      );
+      return {
+        sources: rows.map((row) => {
+          const position = parsePosition(codec.open(row));
+          if (!position) throw new Error("Invalid stored position");
+          return {
+            connector: position.connector,
+            namespace: position.namespace,
+          };
+        }),
+        next: rows.length === POSITION_PAGE_SIZE ? rows[0]!.sk : null,
+      };
+    },
     async load(identity, source) {
       const row = await table.get(keyOf(identity, source));
       return row ? (codec.open(row) as HostedSourcePosition) : null;

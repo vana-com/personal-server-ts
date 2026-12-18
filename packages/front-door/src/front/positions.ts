@@ -8,9 +8,12 @@ import type {
   HostedSourcePosition,
 } from "@opendatalabs/personal-server-ts-core/hosted-stream-reader";
 
+import { POSITION_PAGE_SIZE, type PositionPage } from "../contracts/person.js";
+
 const MAX_PEOPLE = 10_000;
 const MAX_SOURCES = 500;
 export interface Positions {
+  list(key: string, cursor: string | null): Promise<PositionPage>;
   load(
     key: string,
     source: HostedSourceId,
@@ -28,6 +31,19 @@ export class PositionLimit extends Error {
 export function createPositions(): Positions {
   const people = new Map<string, Map<string, HostedSourcePosition>>();
   return {
+    async list(key, cursor) {
+      const offset = Number(cursor);
+      if (!Number.isSafeInteger(offset) || offset < 0)
+        throw new Error("Invalid cursor");
+      const all = [...(people.get(key)?.values() ?? [])];
+      const end = offset + POSITION_PAGE_SIZE;
+      return {
+        sources: all
+          .slice(offset, end)
+          .map(({ connector, namespace }) => ({ connector, namespace })),
+        next: end < all.length ? String(end) : null,
+      };
+    },
     load: (key, { connector, namespace }) =>
       people.get(key)?.get(JSON.stringify([connector, namespace])) ?? null,
     save(key, position) {

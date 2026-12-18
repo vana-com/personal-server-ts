@@ -81,6 +81,30 @@ export function describeSharedState(
       expect(await a.load("id:1", at("1"))).toEqual(at("1"));
     });
 
+    it("pages every saved source exactly once across namespaces and isolates epochs", async () => {
+      const positions = createStoredPositions(await open(), CODEC, KEYS.lookup);
+      const names = Array.from({ length: 35 }, (_, i) => ({
+        connector: "github",
+        namespace: i.toString(16).padStart(16, "0"),
+      }));
+      for (const source of names)
+        await positions.save("id:1", {
+          ...source,
+          controlVersion: 1,
+          logPosition: 1,
+        });
+      const first = await positions.list("id:1", null);
+      expect(first.next).toBeTruthy();
+      const second = await positions.list("id:1", first.next);
+      expect(second.next).toBeNull();
+      expect(
+        [...first.sources, ...second.sources].sort((a, b) =>
+          a.namespace.localeCompare(b.namespace),
+        ),
+      ).toEqual(names);
+      expect((await positions.list("id:2", null)).sources).toEqual([]);
+    });
+
     it("cannot spend a stale registration bucket after TTL deletion and recreation", async () => {
       const table = await open();
       let now = Date.now();

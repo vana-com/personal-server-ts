@@ -2,7 +2,11 @@
 import http2 from "node:http2";
 import type { Duplex } from "node:stream";
 import { REQUEST_ID_HEADER, type PersonCallbacks } from "../contracts/index.js";
-import { parsePosition } from "../contracts/person.js";
+import {
+  POSITION_PAGE_SIZE,
+  parsePosition,
+  parseSource,
+} from "../contracts/person.js";
 import type { Log } from "./log.js";
 
 /** A signature takes a key derivation and no network. */
@@ -102,6 +106,29 @@ export function createCallbacks(
       ),
     signCutoverRead: ({ requestId }, signal) =>
       signed(send("POST", "/v1/cutover-reads/sign", requestId, {}, signal)),
+    async listPositions({ requestId, cursor }, signal) {
+      const { sources, next } = ((await send(
+        "POST",
+        "/v1/positions/list",
+        requestId,
+        { cursor },
+        signal,
+      )) ?? {}) as { sources?: unknown; next?: unknown };
+      if (
+        !Array.isArray(sources) ||
+        sources.length > POSITION_PAGE_SIZE ||
+        (next !== null && (typeof next !== "string" || next.length > 64))
+      )
+        throw new CallbackFailed(0);
+      return {
+        next,
+        sources: sources.map((value) => {
+          const source = parseSource(value);
+          if (!source) throw new CallbackFailed(0);
+          return source;
+        }),
+      };
+    },
     async loadPosition({ requestId, source }, signal) {
       const body = await send(
         "POST",

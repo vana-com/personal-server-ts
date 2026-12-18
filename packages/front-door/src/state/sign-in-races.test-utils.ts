@@ -384,7 +384,7 @@ function interleaved(table: StateTable): StateTable {
   };
   return {
     get: (key) => slowly(() => table.get(key)),
-    query: (pk, skPrefix) => slowly(() => table.query(pk, skPrefix)),
+    query: (...args) => slowly(() => table.query(...args)),
     write: (ops) => slowly(() => table.write(ops)),
     add: (...args) => slowly(() => table.add(...args)),
   };

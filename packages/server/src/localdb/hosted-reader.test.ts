@@ -1287,6 +1287,30 @@ describe("hosted reader: a gateway that went back", () => {
     for (let i = 0; i < 3; i++) expect(await keysOf(reader)).toEqual(["kept"]);
   });
 
+  it.each([false, true])(
+    "refuses a saved source omitted from a cold listing (wildcard=%s)",
+    async (wildcard) => {
+      const { w } = await withDelete();
+      const missing = wildcard
+        ? { connector: "missing", namespace: "" }
+        : { connector: CONNECTOR, namespace: "0123456789abcdef" };
+      const { reader, gets } = await hosted(w, {
+        listPositionSources: async () => [missing],
+        loadPosition: async (source) =>
+          source.connector === missing.connector &&
+          source.namespace === missing.namespace
+            ? { ...source, controlVersion: 1, logPosition: 3 }
+            : null,
+      });
+      const access = reader.forGrant(
+        wildcard ? { connectors: "all" } : grant(CONNECTOR),
+      );
+      expect(await refused(access.list({ canRead }))).toMatchObject(rolledBack);
+      expect(gets).toEqual([]);
+      expect(await keysOf(reader, s, OTHER)).toEqual(["o"]);
+    },
+  );
+
   it("holds a new process to the positions it is given", async () => {
     const { w, a, log } = await withDelete();
     const seen: HostedSourcePosition[] = [];

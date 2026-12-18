@@ -50,6 +50,13 @@ beforeEach(async () => {
     gatewayUrl: "https://gateway.example",
     person,
     savePosition,
+    listPositions: async () => ({
+      sources: ["github", "spotify", "vana-system-x"].map((connector) => ({
+        connector,
+        namespace: "",
+      })),
+      next: null,
+    }),
     loadPosition,
     report,
   });
@@ -208,6 +215,19 @@ it("refuses a large body, a broken one and an unknown route", async () => {
   expect((await call("POST", sign, "x".repeat(17 * 1024))).status).toBe(400);
   expect((await call("POST", sign, "{")).status).toBe(400);
   expect((await call("GET", sign)).status).toBe(404);
+});
+
+it("lists only source IDs of the live grant", async () => {
+  const end = callbacks.begin(REQUEST, access("github.profile"));
+  const list = () => call("POST", "/v1/positions/list", { cursor: null });
+  expect(JSON.parse((await list()).text)).toEqual({
+    sources: [{ connector: "github", namespace: "" }],
+    next: null,
+  });
+  end();
+  expect((await list()).status).toBe(403);
+  callbacks.begin(REQUEST, access("*"));
+  expect((await list()).text).not.toContain("vana-system-x");
 });
 
 it("excludes reserved sources from wildcard position callbacks", async () => {

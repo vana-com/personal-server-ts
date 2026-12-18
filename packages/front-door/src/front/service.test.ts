@@ -422,6 +422,7 @@ it("refuses the callback if a position cannot be loaded", async () => {
     requestFetch: gateway.fetch,
     report: createReport((line) => logs.push(line)),
     positions: {
+      list: async () => ({ sources: [], next: null }),
       load() {
         throw new Error("position-marker");
       },

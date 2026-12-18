@@ -52,6 +52,10 @@ export interface ActivityResult {
  * body, and without a live request of that name there is no answer.
  */
 export interface PersonCallbacks {
+  listPositions(r: {
+    requestId: string;
+    cursor: string | null;
+  }): Promise<PositionPage>;
   signStorageRead(r: {
     requestId: string;
     method: "GET" | "HEAD";
@@ -66,6 +70,13 @@ export interface PersonCallbacks {
     requestId: string;
     position: HostedSourcePosition;
   }): Promise<void>; // PUT /v1/positions, the position as the body
+}
+
+// Even with fully escaped connector names, each page fits the 64 KiB callback.
+export const POSITION_PAGE_SIZE = 32;
+export interface PositionPage {
+  sources: HostedSourceId[];
+  next: string | null;
 }
 
 /** As stream-sync writes them (names.ts), its length limit included. */

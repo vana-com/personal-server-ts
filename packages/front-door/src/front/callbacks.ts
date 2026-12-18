@@ -24,7 +24,11 @@ import {
   type KeyDeriver,
   type ReadSession,
 } from "../keys/index.js";
-import { parsePosition, parseSource } from "../contracts/person.js";
+import {
+  type PositionPage,
+  parsePosition,
+  parseSource,
+} from "../contracts/person.js";
 import { PositionLimit } from "./positions.js";
 import type { Report } from "./report.js";
 
@@ -36,6 +40,7 @@ export interface CallbacksOptions {
   gatewayUrl: string;
   /** Whose sandbox this is. Fixed when it was assigned. */
   person: Omit<ReadSession, "isLive">;
+  listPositions(cursor: string | null): Promise<PositionPage>;
   loadPosition(source: HostedSourceId): Promise<HostedSourcePosition | null>;
   savePosition(position: HostedSourcePosition): void | Promise<void>;
   report: Report;
@@ -94,6 +99,24 @@ export function createCallbacks(options: CallbacksOptions): Callbacks {
           isLive: session.isLive,
           body: await signCutoverRead({ keys, gatewayUrl }, session),
         };
+      case "POST /v1/positions/list": {
+        const cursor = (body as { cursor?: unknown } | null)?.cursor;
+        if (
+          cursor !== null &&
+          (typeof cursor !== "string" || cursor.length > 64)
+        )
+          return { status: 400 };
+        if (!session.isLive()) return { status: 403 };
+        const page = await options.listPositions(cursor);
+        const sources = page.sources.filter((s) =>
+          access.mayReadSource(s.connector),
+        );
+        return {
+          status: 200,
+          body: { sources, next: page.next },
+          isLive: session.isLive,
+        };
+      }
       case "POST /v1/positions/load":
       case "PUT /v1/positions": {
         const position = request.method === "PUT" ? parsePosition(body) : null;
