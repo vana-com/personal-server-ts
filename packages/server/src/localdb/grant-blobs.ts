@@ -61,26 +61,21 @@ export async function grantBlobStore(input: {
     } catch {
       continue;
     }
-    // A blob reference is found by its shape, not by the name `blob_ref` (Core 8 "Get a blob"): a client needs one granted field.
-    if (context.tokenKind !== "owner" && scope.fields?.length === 0) continue;
+    if (context.tokenKind !== "owner" && !scope.fields?.includes("blob_ref"))
+      continue;
     const instances =
       context.tokenKind === "owner" ? declared : scope.instanceIds;
     for (const instance of instances) {
       for await (const row of query.streamRecords(instance, stream)) {
         const data = JSON.parse(row.body) as Record<string, unknown>;
-        const names = (field: string) => {
-          const ref = data[field];
-          return (
-            !!ref &&
-            typeof ref === "object" &&
-            "blob_id" in ref &&
-            ref.blob_id === blobId &&
-            (context.tokenKind === "owner" ||
-              scope.fields === undefined ||
-              scope.fields.includes(field))
-          );
-        };
-        if (!Object.keys(data).some(names)) continue;
+        const ref = data.blob_ref;
+        if (
+          !ref ||
+          typeof ref !== "object" ||
+          !("blob_id" in ref) ||
+          ref.blob_id !== blobId
+        )
+          continue;
         if (
           !recordKeyWithinGrantResources(row.recordKey, scope.streamGrant) ||
           !recordWithinGrantTimeConstraint(data, scope.streamGrant)
