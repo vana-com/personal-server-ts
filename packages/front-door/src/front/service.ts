@@ -1,7 +1,12 @@
 import { getPath } from "hono/utils/url";
 import { SandboxLost, POOL_LIMITS } from "./pool.js";
 import { createReads } from "./reads.js";
-import { personPool, dispatch, placementFailure } from "./dispatch.js";
+import {
+  createActivitySlots,
+  personPool,
+  dispatch,
+  placementFailure,
+} from "./dispatch.js";
 
 import type { DataPortabilityGatewayConfig } from "@opendatalabs/vana-sdk/node";
 import {
@@ -178,6 +183,7 @@ export async function createFrontDoor(
   const codec = createRecordCodec({ key: signInKeys.state, table: tableName });
   const stores = shared && ([shared.table, codec, signInKeys.lookup] as const);
   const activity = stores && createActivity(...stores);
+  const reserveActivity = createActivitySlots();
   const daily = stores && createDailyLimit(...stores);
   const envelopes = createEnvelopes({
     signal,
@@ -237,6 +243,11 @@ export async function createFrontDoor(
     profile: READ_ONLY_MCP_PROFILE,
     ownerActivity: activity?.list,
     async admitCall(binding, message, connection) {
+      const read = reads.current()!;
+      if (activity) {
+        read.releaseActivity = await reserveActivity(read.signal);
+        if (!read.releaseActivity || read.signal.aborted) return unavailable();
+      }
       if (Array.isArray(message)) {
         await recorder(
           binding.owner,
@@ -249,7 +260,6 @@ export async function createFrontDoor(
         });
         return;
       }
-      const read = reads.current()!;
       const refusal = await scopeRefusal(
         message,
         connection,
@@ -406,7 +416,13 @@ export async function createFrontDoor(
     if (path === "/mcp")
       return reads.run(request, async () => {
         await signIn.assertServable();
-        return ingress.fetch(request);
+        const read = reads.current()!;
+        try {
+          return await ingress.fetch(request);
+        } finally {
+          // Inline answers and failed placements never hand off to a stream.
+          read.releaseActivity?.();
+        }
       });
     await signIn.assertServable();
     if (path === "/healthz") return Response.json({ ok: true });

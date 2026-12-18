@@ -1787,6 +1787,53 @@ it("bounds owner connection reads and signals a truncated list", async () => {
   expect(response.headers.get("x-vana-connections-truncated")).toBe("true");
 });
 
+it("waits for activity capacity before dispatch and drops expired waiters", async () => {
+  const { client, table, counter } = await meteredClient();
+  counter.mockResolvedValue(1); // Isolate host capacity from the daily owner limit.
+  const resume = deferred<void>();
+  const write = table.write;
+  let pending = 0;
+  vi.spyOn(table, "write").mockImplementation(async (ops) => {
+    const [op] = ops;
+    if (op?.op === "put" && op.item.sk.startsWith("L#")) {
+      pending++;
+      await resume.promise;
+      pending--;
+    }
+    await write(ops);
+  });
+  answer = ({ response }) => {
+    response.writeHead(200, {
+      [ACTIVITY_HEADER]: Buffer.from(
+        JSON.stringify({
+          tool: "read_scope",
+          sources: ["github"],
+          outcome: "ok",
+          count: 1,
+        }),
+      ).toString("base64url"),
+    });
+    response.end("{}");
+  };
+  try {
+    for (let i = 0; i < 200; i++) await (await client.call()).text();
+    expect(pending).toBe(200);
+    const expired = client.call();
+    await clock.advance(55_000);
+    expect.soft((await expired).status).toBe(503);
+    const waiting = client.call();
+    await clock.advance(1000);
+    expect.soft(calls).toHaveLength(200);
+    expect.soft(pending).toBe(200);
+    resume.resolve();
+    expect(await (await waiting).text()).toBe("{}");
+    expect(calls).toHaveLength(201);
+    expect(calls.at(-1)!.deadlineMs).toBe(54_000);
+  } finally {
+    resume.resolve();
+  }
+}, 30_000);
+
 it("closes a completed stream at 54s while drain waits for activity", async () => {
   const { client, table, charges, activity } = await meteredClient();
   answer = ({ response }) => {

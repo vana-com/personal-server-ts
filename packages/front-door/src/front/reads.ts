@@ -49,6 +49,7 @@ export interface Read {
   checked?: CheckedRequest;
   scopeAccess?: RequestMcpScopeAccessOutput;
   streaming?: boolean;
+  releaseActivity?: () => void;
   refund?: () => Promise<void>;
   done(): void;
 }

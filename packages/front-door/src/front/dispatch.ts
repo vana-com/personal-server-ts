@@ -80,6 +80,38 @@ export function personPool(
   });
 }
 
+// A completed stream can leave its activity write running after lease release.
+// Hand a freed slot directly to the oldest call still within its deadline.
+export function createActivitySlots() {
+  let available = 200;
+  const waiting = new Set<() => void>();
+  function release() {
+    const next = waiting.values().next().value;
+    if (next) next();
+    else available++;
+  }
+  return async (signal: AbortSignal) => {
+    if (signal.aborted) return;
+    if (available) {
+      available--;
+      return release;
+    }
+    return new Promise<typeof release | undefined>((resolve) => {
+      const admit = () => {
+        waiting.delete(admit);
+        signal.removeEventListener("abort", cancel);
+        resolve(release);
+      };
+      const cancel = () => {
+        waiting.delete(admit);
+        resolve(undefined);
+      };
+      waiting.add(admit);
+      signal.addEventListener("abort", cancel, { once: true });
+    });
+  };
+}
+
 export interface CheckedRequest {
   person: Identity;
   grants: CheckedGrants;
@@ -153,8 +185,14 @@ export async function dispatch(options: {
         );
     };
     const settled = options.beginWork();
+    // Transfer the handler's reservation to the stream and its final write.
+    const releaseActivity = read.releaseActivity;
+    read.releaseActivity = undefined;
     const finishInBackground = (end: StreamEnd) => {
-      void settle(end).finally(settled);
+      void settle(end).finally(() => {
+        releaseActivity?.();
+        settled();
+      });
     };
     if (!answer.body) {
       release();
