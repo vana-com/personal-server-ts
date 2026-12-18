@@ -17,6 +17,36 @@
   },
   "pages": [
     {
+      "task": "choose-accounts",
+      "match": "{app}/pdpp/authorize*",
+      "commands": [
+        [
+          "each",
+          "decision.pickInstances",
+          "p",
+          [
+            [
+              "check",
+              "css",
+              "[data-testid=\"pdpp-instance-{p.stream}-{p.instance}\"]"
+            ]
+          ]
+        ],
+        [
+          "each",
+          "decision.afterPicks",
+          "a",
+          [
+            [
+              "click",
+              "css",
+              "[data-testid=\"pdpp-instance-continue\"]"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
       "task": "show",
       "match": "{app}/pdpp/authorize*",
       "commands": [
@@ -111,28 +141,10 @@
       "match": "{app}/pdpp/authorize*",
       "commands": [
         [
-          "each",
-          "decision.pickInstances",
-          "p",
-          [
-            [
-              "check",
-              "css",
-              "[data-testid=\"pdpp-instance-{p.stream}-{p.instance}\"]"
-            ]
-          ]
-        ],
-        [
-          "each",
-          "decision.afterPicks",
-          "a",
-          [
-            [
-              "click",
-              "css",
-              "[data-testid=\"pdpp-instance-continue\"]"
-            ]
-          ]
+          "check",
+          "css",
+          "[data-testid=\"pdpp-ai-training-consent\"]",
+          "if-offered"
         ],
         [
           "click",
@@ -249,13 +261,14 @@
         [
           "wait",
           "css",
-          "[data-testid=\"pdpp-grants-show-{sourceAlias}\"]",
+          "[data-testid=\"pdpp-grants-list-{sourceAlias}\"], [data-testid=\"pdpp-grants-show-{sourceAlias}\"]",
           60
         ],
         [
           "click",
           "css",
-          "[data-testid=\"pdpp-grants-show-{sourceAlias}\"]"
+          "[data-testid=\"pdpp-grants-show-{sourceAlias}\"]",
+          "if-offered"
         ],
         [
           "wait",
@@ -299,13 +312,14 @@
         [
           "wait",
           "css",
-          "[data-testid=\"pdpp-grants-show-{sourceAlias}\"]",
+          "[data-testid=\"pdpp-grants-list-{sourceAlias}\"], [data-testid=\"pdpp-grants-show-{sourceAlias}\"]",
           60
         ],
         [
           "click",
           "css",
-          "[data-testid=\"pdpp-grants-show-{sourceAlias}\"]"
+          "[data-testid=\"pdpp-grants-show-{sourceAlias}\"]",
+          "if-offered"
         ],
         [
           "wait",

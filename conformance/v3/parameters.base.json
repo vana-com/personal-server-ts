@@ -5,7 +5,7 @@
   "subject": {
     "id": "personal-server",
     "pins": {
-      "suite": "e85e94d00f35becea858ebd169faf408db28c037",
+      "suite": "5c4da4445528c1bfdcc7128e34e57705efd6620f",
       "product": "05d57c8d6238e2ac7442d62b0a3da6037ab0f79e",
       "components": {
         "account": "d305241690a918993a26e8885cff2fe8dd96a032"
@@ -23,6 +23,7 @@
       "up",
       "down",
       "release",
+      "clock",
       "fault"
     ],
     "envNames": [
@@ -59,6 +60,7 @@
   "identities": {
     "owner": {
       "credential": "${OWNER_TOKEN}",
+      "subject": "${OWNER_ADDRESS}",
       "presentation": {
         "kind": "bearer"
       }
@@ -103,11 +105,6 @@
       "secret": "${CONFIDENTIAL_CLIENT_SECRET}"
     }
   ],
-  "internalSubject": "${OWNER_ADDRESS}",
-  "recipientTerms": {
-    "id": "urn:pdpp:recipient-terms:selection-request",
-    "source": "The Personal Server keeps no standing recipient terms; it names the request's own terms with this id (packages/core/src/pdpp/commitments.ts, REQUEST_TERMS_ID)"
-  },
   "declarationAcceptance": {
     "scope": "owner",
     "source": "The Personal Server's declaration registry is per-owner state, and the server checks declaration acceptance in authenticated review, not on the authorization endpoint"
@@ -195,7 +192,16 @@
       },
       "body": "grant_id={grantId}&disposition=keep"
     },
-    "grantErase": {
+    "grantsEnd": {
+      "method": "POST",
+      "url": "{as}/owner/grants/end",
+      "as": "owner",
+      "body": {
+        "action": "revoke",
+        "grant_ids": "{grantIds}",
+        "disposition": "keep"
+      }
+    },    "grantErase": {
       "method": "POST",
       "url": "{as}/owner/grants/erasure",
       "as": "owner",
@@ -235,6 +241,30 @@
         "token": "$.access_token"
       }
     },
+    "tokenDisable": {
+      "method": "POST",
+      "url": "{as}/owner/lifecycle/disable-tokens",
+      "as": "owner",
+      "body": {
+        "client_id": "{client.id}",
+        "grant_ids": [
+          "{grantId}"
+        ]
+      }
+    },
+    "lifecycleHistory": {
+      "method": "GET",
+      "url": "{as}/owner/lifecycle/history",
+      "as": "owner"
+    },
+    "lifecycleReestablish": {
+      "method": "POST",
+      "url": "{as}/owner/lifecycle/reestablish",
+      "as": "owner",
+      "body": {
+        "disposition": "keep"
+      }
+    },
     "lookupTrace": {
       "method": "GET",
       "url": "{rs}/pdpp/operator/lookup-trace/{requestId}",
@@ -243,5 +273,9 @@
   },
   "timings": {
     "startSeconds": 600
-  }
+  },
+  "detectedRestorePaths": [
+    "history-loss",
+    "database-only"
+  ]
 }
