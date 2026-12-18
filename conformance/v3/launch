@@ -184,6 +184,24 @@ fault)
   fault_rc=0
   node "$state_fault" stored-change "$PDPP_VANA_STATE_DIR" "$fault_change" "$fault_grant" ${fault_selector:+"$fault_selector"} >"$fault_out" || fault_rc=$?
   "$KIT/scripts/vana-target.sh" reboot >&2 || die "the server did not start again after the stored-state fault $fault_change"
+  # The boot makes its owner and operator credentials again (reboot rewrites target.env). The suite gave this verb
+  # $PDPP_ENV_FILE: the two new values are written into it, every other name stays as `up` wrote it (contract section 4.1).
+  if [ -n "${PDPP_ENV_FILE:-}" ] && [ -f "$PDPP_ENV_FILE" ]; then
+    target_env="$("$KIT/scripts/vana-target.sh" env)"
+    (
+      eval "$target_env"
+      OWNER_TOKEN="$PDPP_VANA_OWNER_TOKEN" OPERATOR_TOKEN="$PDPP_VANA_OPERATOR_TOKEN" python3 -I -c '
+import json, os, sys
+path = sys.argv[1]
+held = json.load(open(path))
+for name in ("OWNER_TOKEN", "OPERATOR_TOKEN"):
+    if os.environ.get(name):
+        held[name] = os.environ[name]
+print(json.dumps(held))' "$PDPP_ENV_FILE"
+    ) > "$PDPP_ENV_FILE.tmp" || die "could not write the credentials made again at the boot after the stored-state fault $fault_change"
+    chmod 600 -- "$PDPP_ENV_FILE.tmp"
+    mv -- "$PDPP_ENV_FILE.tmp" "$PDPP_ENV_FILE"
+  fi
   case "$fault_rc" in
   0) cat -- "$fault_out"; rm -f -- "$fault_out" ;;
   3) rm -f -- "$fault_out"; not_offered "stored-state fault $fault_change" ;;
