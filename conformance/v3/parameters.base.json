@@ -5,10 +5,10 @@
   "subject": {
     "id": "personal-server",
     "pins": {
-      "suite": "b6eff8c33aa9c989ecbab443be8565a0e3a6878a",
+      "suite": "5c4da4445528c1bfdcc7128e34e57705efd6620f",
       "product": "05d57c8d6238e2ac7442d62b0a3da6037ab0f79e",
       "components": {
-        "account": "775db46c3507e60facc9595c27a3d69e647200a1"
+        "account": "d305241690a918993a26e8885cff2fe8dd96a032"
       }
     }
   },
@@ -95,6 +95,13 @@
       "type": "public",
       "registration": "preregistered",
       "clientId": "music_recommendations_other"
+    },
+    {
+      "name": "confidential",
+      "type": "confidential",
+      "registration": "preregistered",
+      "clientId": "confidential_probe",
+      "secret": "${CONFIDENTIAL_CLIENT_SECRET}"
     }
   ],
   "declarationAcceptance": {

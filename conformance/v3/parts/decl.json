@@ -12,6 +12,11 @@
         "declarationVersion": "$.version",
         "retainedDigest": "$.digest"
       }
+    },
+    "sourceAcceptance": {
+      "method": "GET",
+      "url": "{rs}/pdpp/connections?source_id={source}",
+      "as": "none"
     }
   }
 }

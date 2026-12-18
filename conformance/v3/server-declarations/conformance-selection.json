@@ -245,7 +245,17 @@
           "id"
         ]
       },
-      "consent_time_field": "statement_day"
+      "consent_time_field": "statement_day",
+      "display": {
+        "label": "fixture_statements",
+        "fields": {
+          "statement_day": {
+            "label": "Statement day",
+            "meaning": "The statement's posted day."
+          }
+        }
+      },
+      "consent_time_content_may_exceed": true
     },
     {
       "name": "fixture_required_editions",

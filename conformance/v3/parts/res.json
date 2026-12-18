@@ -228,6 +228,14 @@
         "label": "Conformance suite connection"
       }
     },
+    "instanceList": {
+      "method": "GET",
+      "url": "{rs}/pdpp/connections?source_id={sourceAlias}",
+      "as": "owner",
+      "returns": {
+        "instanceIds": "$.connections[*].connection_id"
+      }
+    },
     "instanceDisconnect": {
       "method": "DELETE",
       "url": "{rs}/pdpp/connections/{instanceId}",
