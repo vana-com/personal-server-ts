@@ -6,7 +6,7 @@
   "subject": {
     "id": "personal-server",
     "pins": {
-      "suite": "3d65360e164eeb1ec2a97e76bf65d9cd8cf02964",
+      "suite": "4cd25de0a4620e522d1f5495054314034bee09e1",
       "product": "05d57c8d6238e2ac7442d62b0a3da6037ab0f79e",
       "components": {
         "account": "d305241690a918993a26e8885cff2fe8dd96a032"
@@ -150,6 +150,7 @@
     }
   ],
   "instanceRemoval": "retires-handle",
+  "syncRetention": "unbounded",
   "authorizationEntry": {
     "flow": "pushed-authorization-request",
     "pkce": true
@@ -196,7 +197,8 @@
       "url": "{as}/grants",
       "as": "owner",
       "returns": {
-        "grantIds": "$.grants[*].grant_id"
+        "grantIds": "$.grants[*].grant_id",
+        "grants": "$.grants[*]"
       }
     },
     "grantEnd": {
