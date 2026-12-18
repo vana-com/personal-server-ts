@@ -88,9 +88,11 @@ measure-kit.sh --kit-repo PS_CLONE --kit-ref SHA --suite-ref SHA --out DIR (--fu
 
 ## Sign the operator's statements
 
-Until the suite checks version 3 statements (statements carrying their ties and digest pins), a result folder from
-the suite's `run` writes no `subject-pins.json` and takes no `--statements-dir` here, so what follows signs runs of the earlier
-kit only. `scripts/declaration-slots.mjs` is gone; the items in `statements/declarations/` stay as written.
+The suite's `run` writes `RUNDIR/subject-pins.json` (the product and Account builds and the kit's configuration, computed from the
+kit's pins and files; `pdpp-conformance pins --product conformance/v3 --pin product=COMMIT` computes the same file for an earlier
+run) and takes `--statements-dir DIR` (what `sign-statements.sh --out` wrote). It screens the statements only when they were signed
+for the pins the run computed, and says in `run.json` notes when it did not. This needs the suite commit that adds both.
+`scripts/declaration-slots.mjs` is gone; the items in `statements/declarations/` stay as written.
 
 Some requirements only the operator can state. After a run, `conformance/sign-statements.sh --run RUNDIR` lets a named
 responsible person review each ready statement (accept, skip or quit), signs the accepted ones with an Ed25519 key kept under

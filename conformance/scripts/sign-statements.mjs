@@ -8,7 +8,7 @@
 //       [--suite DIR] [--slots DIR] [--out DIR] [--config-dir DIR] [--key FILE] [--days N]
 //       [--report FILE] [--party-id NAME --signer-name NAME --signer-title TITLE --signer-org ORG]
 //
-// A run writes RUNDIR/subject-pins.json (scripts/subject-pins.mjs): the SHA-256 of the Personal Server build, the Account
+// A run writes RUNDIR/subject-pins.json (written by the suite's run; the suite's pins command derives it offline): the SHA-256 of the Personal Server build, the Account
 // build and the configuration it executed. This command signs for exactly those pins; nobody types a digest.
 //
 // Readings. A case that cannot decide a rule from a product reply keeps the exact words it captured with their digest
@@ -581,7 +581,7 @@ function readPins(runDirs) {
   const allPins = runDirs.map((dir) => {
     const file = join(dir, "subject-pins.json");
     if (!existsSync(file)) {
-      throw new UsageError(`${dir} has no subject-pins.json. Only a run made by the earlier kit run.sh wrote one.`);
+      throw new UsageError(`${dir} has no subject-pins.json. The suite's run writes one; for an older run, compute the same file with the suite: pdpp-conformance pins --product conformance/v3 --pin product=COMMIT --out ${dir}/subject-pins.json`);
     }
     return { dir, pins: readJson(file) };
   });
@@ -610,13 +610,17 @@ function readRunSubject(runDirs, options) {
       const candidate = join(dirname(dirname(runDirs[0])), `${name}.page.json.private.json`);
       if (existsSync(candidate)) reportFile = candidate;
     }
+    // The suite's own run keeps its assessment, with the exact product words, in the run folder.
+    const beside = join(runDirs[0], "executor", "assessment.json");
+    if (reportFile === undefined && runDirs.length === 1 && existsSync(beside)) reportFile = beside;
   } else if (!existsSync(reportFile)) {
     throw new UsageError(`No report at ${reportFile}.`);
   }
   const report = reportFile === undefined ? undefined : readJson(reportFile);
   const ids = new Set();
   for (const dir of runDirs) {
-    const file = join(dir, "assessment.json");
+    // The suite's own run puts the assessment under executor/; the earlier kit run wrote it beside the pins.
+    const file = existsSync(join(dir, "assessment.json")) ? join(dir, "assessment.json") : join(dir, "executor", "assessment.json");
     const id = existsSync(file) ? readJson(file).subject?.id : undefined;
     if (typeof id === "string" && id.length > 0) ids.add(id);
   }
