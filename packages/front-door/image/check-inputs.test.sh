@@ -23,3 +23,18 @@ for mode in missing extra changed; do
   esac
   refuse check
 done
+
+# Stage the experimental dev profile without building Node or the keeper.
+mkdir -p "$work/front/dist/person-bundle" "$work/front/src/host"
+cp -R ../image "$work/front/"
+cp ../src/host/network.ts "$work/front/src/host/"
+touch "$work/front/dist/front.mjs" "$work/front/dist/person-bundle/person.mjs"
+bash "$work/front/image/stage.sh" "$work/dev" image/dev
+jq -e --slurpfile test test/keeper.json 'del(.hostPort) == $test[0]' "$work/dev/etc/keeper.json"
+jq -e '
+  .origin == "https://mcp-dev.vana.org" and .hostedMcpAccess == true and
+  .approvalUrl == "https://app-dev.vana.org/mcp" and
+  .gateway.chainId == 14800 and .gateway.url == "https://dp-rpc.moksha.vana.org" and
+  .storageUrl == "https://storage-dev.vana.org" and
+  .dynamo.tableName == "front-14800-state" and (has("testRoot") | not)
+' "$work/dev/app/settings.json"

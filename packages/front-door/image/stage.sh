@@ -6,7 +6,10 @@ cd "$(dirname "$0")/.."
 mkdir -p "$dest"/{app,etc}
 cp dist/front.mjs dist/person-bundle/person.mjs "$dest/app/"
 port=$(sed -n 's/^export const CONTROL_PORT = \([0-9]*\);$/\1/p' src/host/network.ts)
-jq --argjson port "$port" '.hostPort = $port' "$inputs/keeper.json" >"$dest/etc/keeper.json"
+keeper="$inputs/keeper.json"
+# The dev profile changes application settings only. Keep the public test seed.
+if [ "$inputs" = image/dev ]; then keeper=image/test/keeper.json; fi
+jq --argjson port "$port" '.hostPort = $port' "$keeper" >"$dest/etc/keeper.json"
 if [ "$inputs" = image/test ]; then
   jq --rawfile root "$inputs/root.pem" '.testRoot=$root' "$inputs/settings.json" >"$dest/app/settings.json"
 else

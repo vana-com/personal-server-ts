@@ -43,7 +43,9 @@ jobs:
           python3 release_test.py
           if ./build.sh "$RUNNER_TEMP/release" release; then exit 1; fi
       - run: bash ${{ matrix.path }}/packages/front-door/image/check-inputs.test.sh
-      - run: ${{ matrix.path }}/packages/front-door/image/build.sh out
+      - run: ${{ matrix.path }}/packages/front-door/image/build.sh out "$PROFILE"
+        env:
+          PROFILE: ${{ github.head_ref == 'hosted/live-dev' && 'experimental-dev' || 'experimental' }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: front-door-experimental-${{ matrix.name }}
