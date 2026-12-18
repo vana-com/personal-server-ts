@@ -58,6 +58,7 @@
       "client"
     ]
   },
+  "ownerSubjects": "single",
   "identities": {
     "owner": {
       "credential": "${OWNER_TOKEN}",
