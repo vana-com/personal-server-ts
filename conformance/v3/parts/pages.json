@@ -23,7 +23,7 @@
         [
           "wait",
           "css",
-          "[data-testid=\"pdpp-consent-review\"], [data-testid=\"pdpp-consent-fatal\"]",
+          "[data-testid=\"pdpp-consent-review\"], [data-testid=\"pdpp-consent-fatal\"], [data-testid=\"pdpp-recovery\"]",
           60
         ],
         [
