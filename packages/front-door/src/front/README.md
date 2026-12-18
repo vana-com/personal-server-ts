@@ -17,8 +17,28 @@ network, trusted root or upstream URL.
 | `gatewayUrl`, `gatewayConfig`, `storageUrl` | HTTPS upstream origins and the matching chain ID and contracts.                                                 |
 | `tokenSha256`                               | Lowercase SHA-256 hex digest of the Gateway's agent bearer.                                                     |
 | `dynamo`                                    | Optional object with `region` and `tableName`. Omit for in-memory operation.                                    |
+| `hostedMcpAccess`                           | Optional. Only `true` on `https://mcp-dev.vana.org` with chain ID `14800` enables the Account check.            |
 | `minimumEra`                                | Lowest accepted sign-in era (positive integer). Refresh grace is off.                                           |
 | `spare`                                     | Waiting sandboxes to keep while space permits. Use 2 for 10 places or 3 for 22. The launcher supplies capacity. |
+
+Only `https://mcp-dev.vana.org` on chain 14800 also accepts a single native
+callback at dynamic client registration. Claude Code uses
+`http://localhost:<port>/callback` and Codex uses
+`http://127.0.0.1:<port>/callback/<12 URL-safe characters>`. The port must be
+1024 through 65535. Authorization and PKCE redemption require the same exact
+callback, including the port and path. Legacy clients without a registered
+callback list can only use the measured HTTPS allowlist.
+
+Omit `hostedMcpAccess` to run without plan checks. When enabled, the front
+door needs HTTPS access to `https://account-dev.vana.org/api/v1/hosted/mcp-access`.
+It signs the owner address, chain ID, current epoch and timestamp with the
+enclave wallet. Account receives no tool arguments or records.
+
+The front door checks each approval, scope increase and tool call before
+it commits access or charges quota. A plan denial preserves the connection.
+The owner can still list or disconnect it. After renewal the same valid
+token works again. If Account fails to return a decision, the front door
+returns a retryable HTTP 503.
 
 The required ports are `FrontKeeper` and `HostControl`. Tests use
 `createFakeFrontKeeper` and `createFakeHost`. The image runs `front.mjs` with the
@@ -39,8 +59,10 @@ again before releasing the reservation. Drain requires an empty list before
 promise resolves to false at timeout and the guest exits unsuccessfully.
 Local shutdown skips the launcher acknowledgement.
 
-The only free-form output at startup is the public certificate signing
-request. Configure DNS-only issuance, CAA tied to the issuer account, no
+The front publishes the public certificate signing request and its Nitro
+proof over the launcher control link before fetching the chain. Follow the
+[host runbook](../host/README.md#certificate-issuance-and-renewal) to retrieve
+and verify it. Configure DNS-only issuance, CAA tied to the issuer account, no
 wildcards, and certificate monitoring before using a public name. Return the
 leaf followed by its intermediates through `tlsChain()`. The listener waits
 for a verified chain, then checks hourly for renewal. A bad replacement leaves

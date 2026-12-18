@@ -1,8 +1,8 @@
 /**
  * The launcher's side of HostControl, as plain HTTP/1.1. It listens on the
  * front door's gateway address only, and the firewall lets only the front door
- * reach it. The caller is not trusted: sizes are bounded and no text of it is
- * logged or sent back.
+ * reach it. The operator reads the public CSR over a private Unix socket.
+ * Neither the CSR nor other caller-supplied text goes in launcher events.
  */
 
 import { once } from "node:events";
@@ -21,8 +21,15 @@ const MAX_BODY = 64 * 1024;
 const MAX_UNREAD_EVENTS = 64 * 1024;
 const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
 
+const CSR =
+  /^-----BEGIN CERTIFICATE REQUEST-----\n[A-Za-z0-9+/=\n]+\n-----END CERTIFICATE REQUEST-----\n$/;
+
 export interface ControlServer {
-  listen(port: number, address: string): Promise<number>;
+  listen(
+    port: number,
+    address: string,
+    operatorSocket?: string,
+  ): Promise<number>;
   /** Resets what is open. The front door behind it is gone. */
   dropConnections(): void;
   close(): Promise<void>;
@@ -75,6 +82,26 @@ export function createControlServer(
         await launcher.kmsDecrypt({ blob, attestationDocument }),
       );
     },
+    async "POST /v1/tls-csr"(req, res, signal) {
+      const { csr, attestationDocument } = await readObject(req);
+      if (signal.aborted) return;
+      if (
+        typeof csr !== "string" ||
+        csr.length > 4096 ||
+        !CSR.test(csr) ||
+        typeof attestationDocument !== "string" ||
+        attestationDocument.length > 32768 ||
+        attestationDocument.length % 2 ||
+        !/^[0-9a-f]+$/.test(attestationDocument)
+      )
+        throw new HostError("bad-request");
+      await launcher.publishCsr({ csr, attestationDocument });
+      res.writeHead(204).end();
+    },
+    async "GET /v1/tls-csr"(_req, res) {
+      res.setHeader("cache-control", "no-store");
+      sendJson(res, 200, launcher.tlsCsr());
+    },
     async "GET /v1/tls-chain"(_req, res) {
       const chain = await launcher.tlsChain();
       res.writeHead(200, { "content-type": "application/x-pem-file" });
@@ -86,7 +113,7 @@ export function createControlServer(
     },
   };
 
-  const server = createServer((req, res) => {
+  function handle(req: IncomingMessage, res: ServerResponse) {
     const gone = new AbortController();
     res.on("close", () => gone.abort());
     void answer(req, res, gone.signal).catch((error: unknown) => {
@@ -96,8 +123,16 @@ export function createControlServer(
       const code = error instanceof HostError ? error.code : "failed";
       sendJson(res, status, { error: code });
     });
-  });
+  }
+  const server = createServer(handle);
   server.maxConnections = 128;
+  // The firewall permits only the front on TCP. Give local operators just
+  // the read, over HTTP inside the launcher-owned directory.
+  const operator = createServer((req, res) => {
+    if (req.method === "GET" && req.url === "/v1/tls-csr") handle(req, res);
+    else sendJson(res, 404, { error: "not-found" });
+  });
+  operator.maxConnections = 4;
 
   async function answer(
     req: IncomingMessage,
@@ -116,7 +151,11 @@ export function createControlServer(
   }
 
   return {
-    async listen(port, address) {
+    async listen(port, address, operatorSocket) {
+      if (operatorSocket) {
+        operator.listen(operatorSocket);
+        await once(operator, "listening");
+      }
       server.listen(port, address);
       await once(server, "listening");
       const bound = server.address();
@@ -124,11 +163,15 @@ export function createControlServer(
     },
     dropConnections: () => server.closeAllConnections(),
     async close() {
-      if (!server.listening) return;
-      const closed = once(server, "close");
-      server.close();
-      server.closeAllConnections();
-      await closed;
+      await Promise.all(
+        [server, operator].map(async (listener) => {
+          if (!listener.listening) return;
+          const closed = once(listener, "close");
+          listener.close();
+          listener.closeAllConnections();
+          await closed;
+        }),
+      );
     },
   };
 }

@@ -5,6 +5,7 @@ import { once } from "node:events";
 import { mkdir, writeFile } from "node:fs/promises";
 import { createServer, type Server, type Socket } from "node:net";
 import { join } from "node:path";
+import type { Readable } from "node:stream";
 import type { LaunchFailure, Role } from "./log.js";
 import { gatewayAddress, guestAddress, tapName } from "./network.js";
 
@@ -18,6 +19,7 @@ export interface SandboxSize {
 }
 
 export interface SandboxOptions extends SandboxSize {
+  journal?: (line: string) => void;
   role: Role;
   place: number;
   /** The measured image. There is no disk, so nothing else goes in. */
@@ -87,8 +89,10 @@ export async function launchSandbox(o: SandboxOptions): Promise<Sandbox> {
   const child = spawn(
     o.firecracker,
     ["--no-api", "--config-file", configPath],
-    { stdio: "ignore" },
+    { stdio: ["ignore", "pipe", "pipe"] },
   );
+  capture(child.stdout, "stdout", o);
+  capture(child.stderr, "stderr", o);
   const exited = new Promise<number | null>((resolve) => {
     child.on("error", () => {
       if (child.pid === undefined) resolve(null);
@@ -158,4 +162,46 @@ export function aborted(signal: AbortSignal): Promise<never> {
     if (signal.aborted) fail();
     else signal.addEventListener("abort", fail, { once: true });
   });
+}
+
+// All guests share one journal sink. A broken reader disables only logging,
+// including when the stream reports a write failure asynchronously.
+let stderrJournal: ((line: string) => void) | undefined;
+function createJournal() {
+  const stream = process.stderr;
+  let failed = false;
+  stream.on("error", () => {
+    failed = true;
+  });
+  return (line: string) => {
+    if (failed || !stream.writable || stream.writableNeedDrain) return;
+    try {
+      stream.write(line + "\n");
+    } catch {
+      failed = true;
+    }
+  };
+}
+
+// Keep draining even when the journal falls behind. Bound the unfinished line
+// independently of how long the guest goes without writing a newline.
+function capture(pipe: Readable, stream: string, o: SandboxOptions) {
+  const journal = o.journal ?? (stderrJournal ??= createJournal());
+  let line = "";
+  const flush = () => {
+    if (!line) return;
+    journal(`guest ${o.role} ${o.place} ${stream}: ${line}`);
+    line = "";
+  };
+  pipe.setEncoding("utf8");
+  pipe.on("data", (chunk: string) => {
+    const parts = chunk.split("\n");
+    for (const [index, part] of parts.entries()) {
+      if (index) flush();
+      if (line.length < MAX_LINE)
+        line += part.replace(/[^ -~]/g, "").slice(0, MAX_LINE - line.length);
+    }
+  });
+  pipe.on("error", () => pipe.destroy());
+  pipe.on("close", flush);
 }

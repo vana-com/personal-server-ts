@@ -11,6 +11,19 @@ a real seed. CI compares the manifests, PCRs and EIF bytes from two builds.
 The artifact contains `experimental-not-deployable.eif`, `pcr.json`, hashes,
 the package and file lists, and the public test chain and root.
 
+## Check the dev profile
+
+Run `packages/front-door/image/build.sh out experimental-dev` to reproduce
+the two builds on the `hosted/live-dev` pull request. This uses the Moksha
+[settings](dev/settings.json), the guest's built-in Account dev endpoint and
+public TLS roots. It omits the example chain and root. The named DynamoDB
+table requires a provisioned era and guest credentials.
+
+**Never deploy this image or issue a public certificate for its CSR.**
+It retains the public test seed commitment, placeholder agent digest,
+experimental instrumentation and non-deployable label. Its derived keys
+are public. A lasting deployment requires separate reviewed release inputs.
+
 ## Start an isolated test
 
 Use the [launcher](../src/host/README.md) and its example configuration.

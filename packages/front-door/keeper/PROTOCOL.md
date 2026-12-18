@@ -233,7 +233,13 @@ and each network's image has its own.
 | `user_data`                              | Public key | Use                                              |
 | ---------------------------------------- | ---------- | ------------------------------------------------ |
 | `enc("vana-fd/identity/v1", reportData)` | none       | `info(reportData)`, the quote in the evidence    |
+| `enc("vana-fd/tls-csr/v1", reportData)`  | none       | `attestCsr(reportData)`, the front's TLS request |
 | `keeper-clock-v1`                        | none       | Reading the signed time. Never leaves the keeper |
+
+For `attestCsr`, front Node supplies SHA-256 of its exact PKCS#10 PEM,
+including the final LF. The keeper returns the Nitro document in lowercase
+hex without a prefix. The [operator check](../src/host/README.md#certificate-issuance-and-renewal)
+also requires PCR17 for the front role.
 
 Node chooses only `reportData`, exactly 32 bytes. The text in front of it, and
 the missing nonce and key, keep such a document from ever passing as one of the

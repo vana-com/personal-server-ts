@@ -14,6 +14,7 @@ umask 022
 . /src/image/inputs.env
 case "$MODE" in
   experimental) image=experimental-not-deployable.eif; inputs=image/test ;;
+  experimental-dev) MODE=experimental; image=experimental-not-deployable.eif; inputs=image/dev ;;
   maker) image=seed-maker.eif ;;
   release)
     python3 /src/image/release.py "$KEEPER" "$APP" "/src/image/$KEEPER_SETTINGS"
@@ -141,7 +142,7 @@ else
   program /usr/bin/node
   bash /src/image/build-app.sh "$R" "$inputs" "$W/node-v$NODE_VERSION-linux-x64"
   if [ "$MODE" = experimental ]; then
-    cp /src/image/test/{chain,root}.pem /out/
+    if [ "$inputs" = image/test ]; then cp /src/image/test/{chain,root}.pem /out/; fi
     touch "$R/etc/experimental-only"
   fi
 fi

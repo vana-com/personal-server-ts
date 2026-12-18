@@ -14,7 +14,8 @@ import {
 import type { LogEvent } from "./log.js";
 import type { HostSystem } from "./system.js";
 
-export type FakeMode = "boot" | "exit" | "refuse" | "silent";
+export type FakeMode =
+  "boot" | "exit" | "refuse" | "silent" | "console" | "burst";
 
 export interface JournalEntry {
   tap: string;
@@ -108,6 +109,7 @@ export async function createTestHost(
       system: recorder.system,
       log: (event) => void logs.push(event),
       waitForPort: async () => undefined,
+      journal: () => {},
       ...deps,
     },
   );

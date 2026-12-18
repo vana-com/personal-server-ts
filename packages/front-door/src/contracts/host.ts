@@ -17,10 +17,18 @@ export interface HostControl {
   drained(): Promise<void>; // POST /v1/drained
   /** Relay to KMS with the host's role. The host adds the stored blob. */
   kmsDecrypt(r: KmsRelayRequest): Promise<{ ciphertextForRecipient: string }>; // POST /v1/kms/decrypt
+  publishCsr(bundle: TlsCsr): Promise<void>; // POST /v1/tls-csr
   /** Public certificate chain, PEM. The front door checks it before use. */
   tlsChain(): Promise<string>; // GET /v1/tls-chain
   /** Numbers only; a name left out did not change. */
   metrics(m: Partial<Record<MetricName, number>>): Promise<void>; // POST /v1/metrics
+}
+
+export interface TlsCsr {
+  /** Exact PKCS#10 PEM, including its final newline. */
+  csr: string;
+  /** Nitro document, hex without a prefix. */
+  attestationDocument: string;
 }
 
 export interface Slot {

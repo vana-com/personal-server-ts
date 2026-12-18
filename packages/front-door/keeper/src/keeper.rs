@@ -309,10 +309,15 @@ impl Keeper {
                 let parts = ["{\"key\":\"", &key, "\",\"signatureChain\":", &chain, "}"];
                 Ok(Zeroizing::new(parts.concat()))
             }
-            (true, "info") => {
+            (true, "info" | "attestCsr") => {
                 let mut report_data = [0; 32];
                 hex::decode_to_slice(given(args.report_data)?, &mut report_data)
                     .map_err(|_| Refusal::NotAllowed)?;
+                if op == "attestCsr" {
+                    let purpose = attest::csr_purpose(&report_data);
+                    let document = attest::document(&*self.me.nsm, &purpose, None, None)?;
+                    return Ok(text(json!(hex::encode(document))));
+                }
                 let purpose = identity_purpose(&report_data);
                 let document = attest::document(&*self.me.nsm, &purpose, None, None)?;
                 Ok(text(json!({
