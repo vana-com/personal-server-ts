@@ -37,13 +37,23 @@ fixed event names, numbers and words from fixed lists (`log.ts`).
 
 KMS responds with 403 for permanent refusals and 503 for temporary failures
 or saturation (two requests in flight). Host utilities have an eight-second
-deadline and a 256 KiB limit on each output stream. The service sends Firecracker stdout and stderr
-to the system journal via launcher stderr. Inspect them with
+deadline and a 256 KiB limit on each output stream.
+
+## Guest diagnostics
+
+Confidential Nitro sandboxes have no serial console. The keeper opens a
+separate nonblocking vsock to host port 5001 for its fixed messages and the
+guest program's formatted events. Boot stays on port 5000. Keep debug mode
+off so the boot measurements remain valid. The launcher sends the event
+stream and Firecracker's own stdout and stderr to the journal via launcher stderr.
+Inspect them with
 `journalctl -u front-door-launcher -o cat --grep='^guest '`.
 Each line starts with `guest ROLE PLACE STREAM:` and retains up to 1,024
-printable ASCII characters. The launcher drops lines under backpressure.
-If the journal reader disconnects, the launcher stops forwarding diagnostics
-and keeps draining both guest pipes.
+printable ASCII characters. Look for `guest front 1 events:` for the front's
+`serving` event. The guest may drop events before connection or under load.
+The launcher drops lines on backpressure independently for structured stdout
+and diagnostic stderr. A failed reader disables its stream until restart.
+The launcher continues draining guest output.
 Treat these lines as untrusted, potentially sensitive diagnostics. Keep them
 out of event parsers and restrict journal access. Set finite `SystemMaxUse`
 and `RuntimeMaxUse` in journald for the host's disk and memory budgets and

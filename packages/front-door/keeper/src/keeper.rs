@@ -465,5 +465,10 @@ fn write_line(node: &Mutex<UnixStream>, parts: &[&str]) {
 /// The console belongs to the host. Only fixed event names and refusal names go
 /// there: never an ID, an address or an error text.
 pub fn log(event: &str, detail: &str) {
+    #[cfg(any(target_os = "linux", test))]
+    if let Some(events) = crate::events::EVENTS.get() {
+        crate::events::send(events, event, detail);
+        return;
+    }
     println!("keeper {event} {detail}");
 }

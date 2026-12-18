@@ -6,11 +6,14 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { createServer, type Server, type Socket } from "node:net";
 import { join } from "node:path";
 import type { Readable } from "node:stream";
-import type { LaunchFailure, Role } from "./log.js";
+import { logGuest, type LaunchFailure, type Role } from "./log.js";
 import { gatewayAddress, guestAddress, tapName } from "./network.js";
 
 /** The guest dials this vsock port; Firecracker turns it into `<path>_5000`. */
 const BOOT_PORT = 5000;
+// Confidential Nitro sandboxes have no serial console. The keeper opens a
+// separate, optional vsock for fixed guest events, independent of boot.
+const EVENT_PORT = 5001;
 const MAX_LINE = 1024;
 
 export interface SandboxSize {
@@ -86,6 +89,20 @@ export async function launchSandbox(o: SandboxOptions): Promise<Sandbox> {
   boot.listen(`${vsockPath}_${BOOT_PORT}`);
   await once(boot, "listening");
 
+  const events = createServer((socket) => {
+    connections.add(socket);
+    socket.on("close", () => connections.delete(socket));
+    capture(socket, "events", o);
+  });
+  events.maxConnections = 1;
+  events.listen(`${vsockPath}_${EVENT_PORT}`);
+  try {
+    await once(events, "listening");
+  } catch (error) {
+    boot.close();
+    throw error;
+  }
+
   const child = spawn(
     o.firecracker,
     ["--no-api", "--config-file", configPath],
@@ -101,6 +118,7 @@ export async function launchSandbox(o: SandboxOptions): Promise<Sandbox> {
   }).then((status) => {
     for (const socket of connections) socket.destroy();
     boot.close();
+    events.close();
     return status;
   });
   const kill = async () => {
@@ -164,29 +182,10 @@ export function aborted(signal: AbortSignal): Promise<never> {
   });
 }
 
-// All guests share one journal sink. A broken reader disables only logging,
-// including when the stream reports a write failure asynchronously.
-let stderrJournal: ((line: string) => void) | undefined;
-function createJournal() {
-  const stream = process.stderr;
-  let failed = false;
-  stream.on("error", () => {
-    failed = true;
-  });
-  return (line: string) => {
-    if (failed || !stream.writable || stream.writableNeedDrain) return;
-    try {
-      stream.write(line + "\n");
-    } catch {
-      failed = true;
-    }
-  };
-}
-
 // Keep draining even when the journal falls behind. Bound the unfinished line
 // independently of how long the guest goes without writing a newline.
 function capture(pipe: Readable, stream: string, o: SandboxOptions) {
-  const journal = o.journal ?? (stderrJournal ??= createJournal());
+  const journal = o.journal ?? logGuest;
   let line = "";
   const flush = () => {
     if (!line) return;

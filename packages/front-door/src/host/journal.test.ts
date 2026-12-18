@@ -59,3 +59,42 @@ it("drops guest output when the journal reader falls behind", async () => {
   // One final prefixed line may cross the stream's high water mark.
   expect(result.buffered).toBeLessThanOrEqual(result.limit + 1100);
 });
+
+it.each(["slow", "disconnected"])(
+  "survives a %s structured event reader",
+  async (reader) => {
+    const child = spawn(
+      process.execPath,
+      [
+        "--import",
+        "tsx",
+        "--input-type=module",
+        "-e",
+        `
+    import { errorMonitor } from "node:events";
+    import { logToStdout } from "./log.ts";
+    let errors = 0;
+    process.stdout.on(errorMonitor, () => errors++);
+    for (let i = 0; i < 20000; i++) logToStdout({event: "closed"});
+    setImmediate(() => {
+      logToStdout({event: "closed"});
+      const {writableLength: bytes, writableHighWaterMark: limit, writableNeedDrain: full} = process.stdout;
+      process.stderr.write(JSON.stringify({errors, bytes, limit, full}), () => process.exit(0));
+    });
+  `,
+      ],
+      { cwd: new URL(".", import.meta.url), timeout: 10000 },
+    );
+    if (reader === "disconnected") child.stdout.destroy();
+    let output = "";
+    child.stderr.on("data", (data) => (output += data));
+    const [code] = await once(child, "close");
+    expect(code, output).toBe(0);
+    const result = JSON.parse(output);
+    if (reader === "disconnected") expect(result.errors).toBe(1);
+    else {
+      expect(result.full).toBe(true);
+      expect(result.bytes).toBeLessThanOrEqual(result.limit + 100);
+    }
+  },
+);

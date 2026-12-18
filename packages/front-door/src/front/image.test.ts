@@ -32,9 +32,14 @@ it("matches the experimental image to the software KMS, Gateway and test certifi
   });
 });
 
-it.each(["front", "person"])(
-  "keeps bad %s settings out of startup logs",
-  (role) => {
+it.each([
+  ["front", 1],
+  ["person", 1],
+  ["front", 3],
+  ["person", 3],
+] as const)(
+  "keeps bad %s settings out of startup logs on fd %i",
+  (role, fd) => {
     const dir = mkdtempSync(join(tmpdir(), "bad-settings-"));
     try {
       const path = join(dir, "settings");
@@ -44,8 +49,10 @@ it.each(["front", "person"])(
         ["--import", "tsx", "src/" + role + "/main.ts", path],
         {
           cwd: new URL("../../", import.meta.url),
+          stdio: ["ignore", "pipe", "pipe", "pipe"],
           env: {
             ...process.env,
+            GUEST_EVENT_FD: fd === 3 ? "3" : undefined,
             KEEPER_SOCKET: join(dir, "api"),
             HOST_CONTROL_URL: "http://127.0.0.1",
           },
@@ -55,7 +62,8 @@ it.each(["front", "person"])(
       );
       expect(child.status).toBe(1);
       expect(child.stderr).toBe("");
-      expect(JSON.parse(child.stdout)).toMatchObject({
+      expect(child.output[fd === 3 ? 1 : 3]).toBe("");
+      expect(JSON.parse(String(child.output[fd]))).toMatchObject({
         event: role === "front" ? "fatal" : "uncaught-SyntaxError",
       });
     } finally {

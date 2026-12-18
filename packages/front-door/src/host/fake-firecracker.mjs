@@ -2,7 +2,7 @@
 // A stand-in for Firecracker in the launcher's tests. It takes the same
 // arguments, speaks the guest's side of the boot line, and then just lives.
 // The "image" is a JSON file that says what each tap device's sandbox does:
-// "boot" (default), "exit", "refuse", "console", "burst" or "silent".
+// "boot" (default), "exit", "refuse", "console", "events", "burst" or "silent".
 // Every start and every line from the host is added to <image>.journal.
 import { appendFileSync, readFileSync } from "node:fs";
 import { connect } from "node:net";
@@ -31,6 +31,17 @@ if (mode !== "silent") {
   socket.write("init\n");
   createInterface({ input: socket }).on("line", (line) => {
     note({ line });
+    if (mode === "events") {
+      const events = connect(`${config.vsock.uds_path}_5001`);
+      events.on("error", () => {});
+      events.write("x".repeat(1500) + "\n");
+      events.write(
+        JSON.stringify({ event: tap === "tap1" ? "serving" : "ready" }) +
+          "\r\n",
+      );
+      socket.write("ok\n");
+      return;
+    }
     if (mode === "burst") {
       // Boot cannot finish unless the host keeps draining both guest pipes.
       const burst = ("x".repeat(1023) + "\n").repeat(1024);
