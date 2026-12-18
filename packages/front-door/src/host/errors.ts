@@ -13,6 +13,7 @@ export const HOST_ERRORS = {
   "not-configured": 404,
   "not-found": 404,
   "bad-request": 400,
+  "csr-changed": 409,
 } as const;
 export type HostErrorCode = keyof typeof HOST_ERRORS;
 

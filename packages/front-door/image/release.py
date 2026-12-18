@@ -5,7 +5,9 @@ from pathlib import Path
 import re
 import sys
 
-keeper, app, config, *tree = sys.argv[1:]
+keeper, app, *args = sys.argv[1:]
+dev = args[0] == "--dev"
+config, *tree = args[1:] if dev else args
 for source in (keeper, app, config):
     if {"stand-ins", "test"}.intersection(Path(source).resolve().parts):
         sys.exit("release refuses test inputs")
@@ -47,6 +49,23 @@ for name, pattern in fields.items():
         sys.exit(f"release requires valid dynamo.{name}")
 if "testRoot" in application or application.get("gateway", {}).get("chainId") != chain:
     sys.exit("release refuses a test authority or mismatched network")
+expected = (14800, "https://mcp-dev.vana.org") if dev else (1480, "https://mcp.vana.org")
+if type(application["gateway"]["chainId"]) is not int or (chain, application.get("origin")) != expected:
+    sys.exit(f"release requires chain {expected[0]} and origin {expected[1]}")
+if not dev and "hostedMcpAccess" in application:
+    sys.exit("hosted MCP access is dev only")
+if dev:
+    if application.get("hostedMcpAccess") is not True:
+        sys.exit("dev requires hosted MCP access")
+    era = application.get("minimumEra")
+    if type(era) is not int or not 1 <= era < 2**53:
+        sys.exit("dev requires a positive minimumEra")
+    token, approval = application.get("tokenSha256"), application.get("approvalUrl")
+    if (not isinstance(token, str) or not re.fullmatch("[0-9a-f]{64}", token)
+            or not isinstance(approval, str) or not approval.startswith("https://")):
+        sys.exit("dev requires the agent token digest and HTTPS approval URL")
+    if "REPLACE_" in json.dumps(application):
+        sys.exit("dev refuses placeholder settings")
 if tree:
     root, approved = map(Path, tree)
     here = Path(__file__).resolve().parent

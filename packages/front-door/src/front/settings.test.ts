@@ -41,3 +41,31 @@ it.each([
 ])("rejects invalid guest settings %j", (changes) => {
   expect(() => parseFrontSettings({ ...settings, ...changes })).toThrow();
 });
+
+it("preserves the dev access and storage inputs after operator review", () => {
+  const dev = JSON.parse(
+    readFileSync(
+      new URL("../../image/release/dev/settings.json", import.meta.url),
+      "utf8",
+    ),
+  );
+  const dynamo = {
+    region: "us-east-1",
+    tableName: "example",
+    current: "v1." + "A".repeat(196),
+  };
+  expect(
+    parseFrontSettings({
+      ...dev,
+      approvalUrl: "https://approval.example/mcp",
+      tokenSha256: "3".repeat(64),
+      minimumEra: 1,
+      dynamo,
+    }),
+  ).toMatchObject({
+    origin: "https://mcp-dev.vana.org",
+    gatewayConfig: { chainId: 14800 },
+    hostedMcpAccess: true,
+    dynamo,
+  });
+});

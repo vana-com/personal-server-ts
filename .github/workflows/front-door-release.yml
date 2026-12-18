@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - "front-door-check-*"
+      - "front-door-dev-v[0-9]+.[0-9]+.[0-9]+"
       - "front-door-v[0-9]+.[0-9]+.[0-9]+"
 
 permissions:
@@ -32,13 +33,19 @@ jobs:
         run: |
           python3 release_test.py
           python3 verify_release_test.py
-          if [[ "$GITHUB_REF_NAME" == front-door-v* ]]; then
+          case "$GITHUB_REF_NAME" in
+            front-door-dev-v*) mode=release-dev ;;
+            front-door-v*) mode=release ;;
+            front-door-check-*) mode=review ;;
+            *) exit 2 ;;
+          esac
+          if [[ "$mode" != review ]]; then
             git merge-base --is-ancestor "$GITHUB_SHA" origin/main
-            git ls-files --error-unmatch release/keeper.json release/settings.json release.files
-            ./build.sh "$GITHUB_WORKSPACE/out" release
-          else
-            ./build.sh "$GITHUB_WORKSPACE/out" review
+            source ./inputs.env
+            select_release "$mode"
+            git ls-files --error-unmatch "$settings/keeper.json" "$settings/settings.json" "$approved"
           fi
+          ./build.sh "$GITHUB_WORKSPACE/out" "$mode"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: build-${{ matrix.name }}
@@ -58,7 +65,7 @@ jobs:
         run: |
           diff build-a/pcr.json build-b/pcr.json
           diff build-a/manifest.txt build-b/manifest.txt
-          if [[ "$GITHUB_REF_NAME" == front-door-v* ]]; then
+          if [[ "$GITHUB_REF_NAME" != front-door-check-* ]]; then
             cmp build-a/front-door.eif build-b/front-door.eif
             echo "PCR0 \`$(jq -er .PCR0 build-a/pcr.json)\`" >> "$GITHUB_STEP_SUMMARY"
           else
@@ -68,7 +75,9 @@ jobs:
           fi
 
   publish:
-    if: startsWith(github.ref, 'refs/tags/front-door-v')
+    if: startsWith(github.ref, 'refs/tags/front-door-v') || startsWith(github.ref, 'refs/tags/front-door-dev-v')
+    env:
+      SUFFIX: ${{ startsWith(github.ref, 'refs/tags/front-door-dev-v') && '-dev' || '' }}
     needs: compare
     runs-on: ubuntu-24.04
     permissions:
@@ -79,6 +88,12 @@ jobs:
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
         with:
           name: build-a
+      - name: Name dev assets before signing
+        if: env.SUFFIX == '-dev'
+        run: |
+          mv front-door.eif front-door-dev.eif
+          mv pcr.json pcr-dev.json
+          mv manifest.txt manifest-dev.txt
       - &check-release-tag
         name: Require the original tag and an unused release name
         env:
@@ -106,17 +121,17 @@ jobs:
         id: attest
         with:
           subject-path: |
-            front-door.eif
-            pcr.json
-            manifest.txt
+            front-door${{ env.SUFFIX }}.eif
+            pcr${{ env.SUFFIX }}.json
+            manifest${{ env.SUFFIX }}.txt
       - *check-release-tag
       - name: Publish a separate image release
         env:
           GH_TOKEN: ${{ github.token }}
           BUNDLE: ${{ steps.attest.outputs.bundle-path }}
         run: |
-          cp "$BUNDLE" provenance.json
+          cp "$BUNDLE" "provenance$SUFFIX.json"
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
             --verify-tag --latest=false --title "Front door image $GITHUB_REF_NAME" \
             --notes "Source commit $GITHUB_SHA. Verify the EIF and provenance before approving PCR0." \
-            front-door.eif pcr.json manifest.txt provenance.json
+            "front-door$SUFFIX.eif" "pcr$SUFFIX.json" "manifest$SUFFIX.txt" "provenance$SUFFIX.json"

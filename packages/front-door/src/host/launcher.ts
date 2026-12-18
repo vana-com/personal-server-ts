@@ -6,8 +6,9 @@
 import { randomUUID } from "node:crypto";
 import { on, once, EventEmitter } from "node:events";
 import { readFile, rm } from "node:fs/promises";
+import { renameSync } from "node:fs";
 import { connect } from "node:net";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { createDynamoForward } from "./dynamo-forward.js";
 import { DYNAMO_GATEWAY } from "../contracts/dynamo.js";
@@ -79,6 +80,8 @@ export interface Launcher extends Omit<HostControl, "drained"> {
   /** The caller may give up on a start; the sandbox is then stopped. */
   start(signal?: AbortSignal): Promise<Slot>;
   tlsCsr(): TlsCsr;
+  /** Only the local operator can commit a staged chain. */
+  commitTlsChain(csr: string, id: string): void;
   /** Local crash check. No HTTP endpoint. */
   kill(slotId: string): Promise<void>;
   /** Network, then `listen`, then the front door. */
@@ -104,6 +107,13 @@ interface Guest {
   sandbox?: Sandbox;
   startedAt: number;
   removal?: { dead: Promise<void>; clean: Promise<void> };
+}
+
+/** The operator can select only a random sibling of the configured file. */
+export function pendingChainFile(file: string, id: string): string {
+  if (!isAbsolute(file) || !/^[0-9a-f]{32}$/.test(id))
+    throw new HostError("bad-request");
+  return `${file}.pending-${id}`;
 }
 
 export function createLauncher(
@@ -430,6 +440,15 @@ export function createLauncher(
     tlsCsr() {
       if (!currentFront?.csr) throw new HostError("not-found");
       return currentFront.csr;
+    },
+    commitTlsChain(csr, id) {
+      const file = config.tlsChainFile;
+      if (!file) throw new HostError("not-configured");
+      const pending = pendingChainFile(file, id);
+      // No yield between comparison and rename. Both publishCsr and front
+      // replacement run on this same event loop. Proof refresh keeps the CSR.
+      if (currentFront?.csr?.csr !== csr) throw new HostError("csr-changed");
+      renameSync(pending, file);
     },
     async tlsChain() {
       if (!config.tlsChainFile) throw new HostError("not-configured");

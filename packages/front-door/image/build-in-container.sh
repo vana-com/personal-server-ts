@@ -16,9 +16,11 @@ umask 022
 case "$MODE" in
   experimental|review) image=experimental-not-deployable.eif; inputs=image/test ;;
   maker) image=seed-maker.eif ;;
-  release)
-    python3 /src/image/release.py "$KEEPER" "$APP" "/src/image/$KEEPER_SETTINGS"
-    image=front-door.eif; inputs=image/release ;;
+  release|release-dev)
+    select_release "$MODE"
+    MODE=release
+    python3 /src/image/release.py "${gate[@]}" "/src/image/$settings/keeper.json"
+    image=front-door.eif; inputs=image/$settings ;;
   *) exit 2 ;;
 esac
 W=/work R=/work/root
@@ -181,7 +183,7 @@ JS
 fi
 
 if [ "$MODE" = release ]; then
-  python3 /src/image/release.py "$KEEPER" "$APP" "$R/etc/keeper.json" "$R" /src/image/release.files
+  python3 /src/image/release.py "${gate[@]}" "$R/etc/keeper.json" "$R" "/src/image/$approved"
 elif [ "$MODE" = review ]; then
   # Suggest paths only. A release must get its list from the reviewed checkout.
   (cd "$R" && find . -mindepth 1 ! -path ./etc/experimental-only -printf '%P\n' | sort) >/out/candidate.files

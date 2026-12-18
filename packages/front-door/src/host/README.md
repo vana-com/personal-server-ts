@@ -122,18 +122,19 @@ share its memory.
    allowing 4 MiB in either direction for each comparison. The rest of the machine keeps about 1 GB, so a larger pool makes
    the host itself run out.
 
-6. **Files.** `launcher.mjs` (from `bundle.sh`, or the CI artifact
-   `front-door-host`) and `front-door.eif` from an approved release in
-   `/opt/front-door`; `launcher.example.json`, filled in, as
-   `/etc/front-door/launcher.json`; the public certificate chain as
-   `/etc/front-door/chain.pem`. For first issuance set `tlsChainFile` to this
-   path and leave the file absent until the [certificate step](#certificate-issuance-and-renewal).
+6. **Files.** Install `launcher.mjs` and `certificates.cjs` from the same
+   `bundle.sh` build or `front-door-host` CI artifact in `/opt/front-door`
+   alongside the approved `front-door.eif`. Fill in `launcher.example.json`
+   as `/etc/front-door/launcher.json`. Set `tlsChainFile` to
+   `/etc/front-door/chain.pem` and leave the file absent until the
+   [first install](#certificate-issuance-and-renewal).
    Expect `chain-missing` while the file is absent. If it persists after
    installation, check the configured path and file permissions.
 7. **Service.** `front-door-launcher.service` in `/etc/systemd/system`, then
    `systemctl enable --now front-door-launcher`.
 8. **Rights of the machine's role.** `kms:Decrypt` on the seed key, which the
-   key's policy ties to the approved image. Nothing else.
+   key's policy ties to the approved image. For certificate exchange, add
+   only the [two S3 object permissions](#automated-certificate-exchange) below.
 
 The number of sandbox slots (`pcie_slots`) is set by the launcher and only a
 reboot lowers it. A new image means a new host, not a restart.
@@ -142,13 +143,55 @@ The rounds harness requires the stand-in front program for its connection
 counters. CI uses it only for the network check. For the real programs, use
 the [image instructions](../../image/README.md).
 
+## Automated certificate exchange
+
+Make OpenSSL available on PATH. The Node 22 bundle includes the S3 SDK.
+Use the instance role and set `AWS_REGION` to the bucket region. Give the
+role `s3:PutObject` only on its request object and `s3:GetObject` only on
+its chain object. Use a separate prefix per deployment. Keep the chain
+writer and DNS permissions with the issuer. No bucket listing is required.
+
+Run these as separate systemd oneshot services with timers, for example
+every two minutes with `TimeoutStartSec=60`. Use the launcher service owner
+and a private directory writable by that owner for the absolute
+`tlsChainFile`. Substitute the exact S3 object URIs and measured hostname.
+
+```sh
+node-22 /opt/front-door/certificates.cjs publish /etc/front-door/launcher.json s3://example-bucket/dev/request.json
+node-22 /opt/front-door/certificates.cjs install /etc/front-door/launcher.json s3://example-bucket/dev/chain.pem mcp-dev.vana.org
+```
+
+`publish` reads the current pair over `csr.sock` and writes JSON with the
+exact PEM `csr` and hex `attestationDocument`. Treat the object as untrusted.
+The external issuer must perform steps 2 and 3 below on a trusted worker,
+including fresh Nitro verification against the independently approved PCR0
+and a single expected DNS name. Renew only when needed. Write the public
+PEM leaf followed by its intermediates in order, without the root, to the
+chain object. The private key stays in the guest.
+
+`install` limits the response to 64 KiB, verifies the current CSR signature
+and checks the leaf key, dates, purpose and path to a Node root. The CSR
+and leaf must each have exactly one DNS SAN equal to the supplied hostname.
+The installer stages the validated chain beside `tlsChainFile` and sends
+the exact CSR and random staging ID to `PUT /v1/tls-chain` over `csr.sock`.
+Only the private socket accepts this operation. The launcher compares the
+current CSR and renames the staged file in one event-loop turn. A changed
+or missing CSR returns 409 and leaves the previous file in place. A new
+proof for the same CSR is fine. Deploy the matching launcher and installer
+together. The guest independently checks the chain on its normal reload
+schedule without a restart.
+
+Missing requests or objects, S3 errors and failed checks exit nonzero
+and leave the previous file in place. Retry on the next timer tick.
+Investigate persistent failures and monitor the served certificate's expiry.
+
 ## Certificate issuance and renewal
 
 1. Start the launcher with the approved image and seed access. After the
    seed is ready the front posts its public request and Nitro proof to
    `POST /v1/tls-csr`. The launcher keeps one pair in memory and clears it
    when the front exits. The host firewall still reserves TCP control for
-   the front. As the service owner, read the pair over the private, read-only
+   the front. As the service owner, read the pair over the private
    HTTP socket inside the mode 0700 runtime directory.
 
    ```sh
@@ -182,7 +225,12 @@ the [image instructions](../../image/README.md).
 
 3. Check that the only requested DNS name is the intended hostname. Submit
    only `verified.csr` to the CA using DNS validation. The private key stays
-   in the guest. Atomically replace `tlsChainFile` with the public PEM leaf
-   followed by its intermediates. The front checks the chain every 30 seconds
-   until the first successful load and hourly thereafter. Confirm HTTPS
-   serves the expected leaf and name. Repeat before expiry for renewal.
+   in the guest. Have the issuer write the public PEM leaf followed by
+   its intermediates to the configured S3 chain object.
+
+4. Wait for the install timer or run the [`certificates.cjs install` command](#automated-certificate-exchange)
+   as the launcher service owner. Never write or rename a file over
+   `tlsChainFile` directly. That bypasses the launcher's check for a
+   replacement CSR. The front checks the chain every 30 seconds until
+   the first successful load and hourly thereafter. Confirm HTTPS serves
+   the expected leaf and name. Repeat before expiry for renewal.

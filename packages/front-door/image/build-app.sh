@@ -16,6 +16,15 @@ for name in core server lite stream-sync front-door; do
 done
 cp -r /src/image packages/front-door/
 npm ci --ignore-scripts --no-audit --no-fund
+# The guest parser preserves extra fields. A dev build must also have a guest
+# that understands both the access decision and sealed credentials.
+if [ "$inputs" = image/release/dev ]; then
+  cat >packages/front-door/src/check-dev.ts <<'TS'
+import type { FrontSettings } from "./front/service.js";
+export type Access = FrontSettings["hostedMcpAccess"];
+export type Sealed = NonNullable<FrontSettings["dynamo"]>["current"];
+TS
+fi
 npm run build -w packages/front-door
 bash packages/front-door/image/stage.sh "$root" "$inputs"
 

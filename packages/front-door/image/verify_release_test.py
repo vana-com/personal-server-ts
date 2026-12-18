@@ -49,19 +49,22 @@ import hashlib, json, sys
 from pathlib import Path
 
 asset = sys.argv[3]
+dev = asset == "front-door-dev.eif"
+bundle = "provenance-dev.json" if dev else "provenance.json"
+tag = "front-door-dev-v1.2.3" if dev else "front-door-v1.2.3"
 repo = "vana-com/personal-server-ts"
 assert sys.argv[1:] == [
     "attestation", "verify", asset, "--repo", repo,
-    "--bundle", "provenance.json",
+    "--bundle", bundle,
     "--signer-workflow", repo + "/.github/workflows/front-door-release.yml",
-    "--source-ref", "refs/tags/front-door-v1.2.3", "--source-digest", "a" * 40,
+    "--source-ref", "refs/tags/" + tag, "--source-digest", "a" * 40,
     "--deny-self-hosted-runners", "--format", "json",
 ]
 # Like gh, accept a matching digest under any subject name in the statement.
 digest = hashlib.sha256(Path(asset).read_bytes()).hexdigest()
 verified = [
     {"verificationResult": {"statement": {"subject": subjects}}}
-    for subjects in json.loads(Path("provenance.json").read_text())
+    for subjects in json.loads(Path(bundle).read_text())
     if any(subject["digest"].get("sha256") == digest for subject in subjects)
 ]
 if not verified:
@@ -92,6 +95,23 @@ with Path("calls").open("a") as log:
         self.assertEqual(result.stdout.strip(), json.loads(self.pcr.read_text())["PCR0"])
         calls = (self.root / "calls").read_text().splitlines()
         self.assertEqual(calls, ["front-door.eif"])
+
+    def test_dev_requires_dev_assets_and_signed_names(self):
+        tag = "front-door-dev-v1.2.3"
+        self.assertNotEqual(self.verify(tag).returncode, 0)
+        subjects, = json.loads(self.bundle.read_text())
+        for item in subjects:
+            file = self.root / item["name"]
+            item["name"] = file.stem + "-dev" + file.suffix
+            file.rename(self.root / item["name"])
+        bundle = self.root / "provenance-dev.json"
+        self.bundle.rename(bundle)
+        self.assertNotEqual(self.verify(tag).returncode, 0)
+        bundle.write_text(json.dumps([subjects]))
+        result = self.verify(tag)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), extend(b"kcrd\x0a\x40"))
+        self.refused()
 
     def test_requires_release_tag_and_reviewed_commit(self):
         for args in [("front-door-check-1", COMMIT), (TAG, ""), (TAG, "main")]:
