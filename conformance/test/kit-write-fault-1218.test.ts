@@ -48,4 +48,6 @@ test("the launcher's stop ends the server before Account, so the suite's five-se
   const launch = readFileSync(new URL("../v3/launch", import.meta.url), "utf8");
   const body = launch.slice(launch.indexOf("stop_all() {"), launch.indexOf("case \"$verb\" in"));
   assert.ok(body.indexOf("vana-target.sh\" stop") >= 0 && body.indexOf("vana-target.sh\" stop") < body.indexOf("vana-account.sh\" stop"));
+  const park = launch.slice(launch.indexOf("park_all() {"), launch.indexOf("stop_all() {"));
+  assert.ok(park.indexOf("vana-target.sh\" park") >= 0 && park.indexOf("vana-target.sh\" park") < park.indexOf("vana-account.sh\" stop"));
 });

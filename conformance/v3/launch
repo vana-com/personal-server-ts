@@ -78,8 +78,9 @@ export PDPP_VANA_ACCOUNT_HOST=127.0.0.1
 # The suite stops the product (SIGTERM) to copy or restore its state folder and starts it again, so a stop in the middle of a
 # run only parks the product: its store and keys stay. `down` is the end of the run and removes everything.
 park_all() {
-  "$KIT/scripts/vana-account.sh" stop || true
+  # The server first, for the reason given in stop_all.
   "$KIT/scripts/vana-target.sh" park || true
+  "$KIT/scripts/vana-account.sh" stop || true
 }
 
 stop_all() {
