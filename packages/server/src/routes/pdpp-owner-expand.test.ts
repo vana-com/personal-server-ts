@@ -129,6 +129,19 @@ const get = (path: string, token = "owner") =>
   app().request(path, { headers: { Authorization: `Bearer ${token}` } });
 
 describe("owner expand[]", () => {
+  it("keeps the identifying field of a sparse read while expanding", async () => {
+    // Core "Effective projection": an owner's `fields` projection still
+    // carries the schema-required fields, with or without `expand[]`.
+    const res = await get(
+      "/streams/conversations/records?fields=title&expand[]=messages",
+    );
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    const c1 = body.data.find((r: { id: string }) => r.id === "c1");
+    expect(c1).toBeDefined();
+    expect(c1.expanded.messages.object).toBe("list");
+  });
+
   it("serves a declared has_many on a list with the declared default limit", async () => {
     const res = await get("/streams/conversations/records?expand[]=messages");
     expect(res.status).toBe(200);
