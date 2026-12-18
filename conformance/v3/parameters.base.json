@@ -95,6 +95,10 @@
       "clientId": "music_recommendations_other"
     }
   ],
+  "declarationAcceptance": {
+    "scope": "owner",
+    "source": "The Personal Server's declaration registry is per-owner state, and the server checks declaration acceptance in authenticated review, not on the authorization endpoint"
+  },
   "identityClients": [
     {
       "clientId": "identity_named",
