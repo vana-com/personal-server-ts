@@ -177,8 +177,19 @@ export function createHostedStreamReads(
 
   function refusal(error: unknown, entries: readonly string[]): unknown {
     const read = error instanceof HostedReadError ? error : undefined;
-    const sources = (read?.sources ?? []).map((s) => notice(s, entries));
-    const first = sources.find(({ message }) => message !== undefined);
+    const statuses = read?.sources ?? [];
+    const sources = statuses.map((s) => notice(s, entries));
+    // Advice to ask about less cannot help a source that failed otherwise.
+    const lackOfRoom = (i: number) => {
+      const status = statuses[i]!;
+      return Number(
+        status.state === "failed" && status.reason === "over_budget",
+      );
+    };
+    const first = sources
+      .map((source, i) => ({ source, rank: lackOfRoom(i) }))
+      .filter(({ source }) => source.message !== undefined)
+      .sort((a, b) => a.rank - b.rank)[0]?.source;
     const reason = failureOf(error);
     const load = reason && failedLoad(entries[0] ?? "*", reason);
     if (!first && !load) return error;
@@ -511,10 +522,12 @@ export function createHostedStreamReads(
         );
         continue;
       }
-      // A failure says more than a delete of another source of the same scope.
-      missing.sort(
-        (a, b) => Number(a.state === "failed") - Number(b.state === "failed"),
-      );
+      // The last reason for a scope stands: a failure says more than a delete
+      // of another source of the same scope, and a failure other than a lack
+      // of room says more than that lack, which a narrower read can resolve.
+      const weight = (load: (typeof missing)[number]) =>
+        load.state !== "failed" ? 0 : load.reason === "over_budget" ? 1 : 2;
+      missing.sort((a, b) => weight(a) - weight(b));
       for (const why of missing) loads.set(why.scope, why);
       if (rows.length === 0 && missing.length === 0)
         loads.set(entry, { scope: entry, state: "absent" });

@@ -276,6 +276,37 @@ describe("what a person reads about a source", () => {
     });
   });
 
+  it.each([
+    ["chatgpt", "anthropic"],
+    ["anthropic", "chatgpt"],
+  ])(
+    "puts a history gap ahead of a lack of room in one scope (%s first)",
+    async (first, second) => {
+      const alias = "combined.conversations";
+      const { made } = reads({
+        aliasScopes: () => [alias],
+        aliasTargets: () =>
+          legacyAliasScopes("chatgpt.conversations").flatMap((target) => [
+            { ...target, connector: first! },
+            { ...target, connector: second! },
+          ]),
+        states: {
+          chatgpt: failed("history_unavailable", true),
+          anthropic: failed("over_budget", false),
+        },
+      });
+      expect(await made.load([alias])).toMatchObject([
+        { scope: alias, state: "failed", reason: "history_unavailable" },
+      ]);
+      await expect(
+        made.forGrant([alias]).resolve({ ...input, scope: alias }),
+      ).rejects.toMatchObject({
+        message: expect.not.stringContaining("one source at a time"),
+        details: { retryable: true },
+      });
+    },
+  );
+
   it("says nothing of a source that loaded, or that the owner has not", async () => {
     for (const state of [
       { state: "ready", position: at("chatgpt", 1, 1) },
