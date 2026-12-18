@@ -628,7 +628,7 @@ export function createHostedSignIn(options: HostedSignInOptions): HostedSignIn {
           ),
         ]);
       },
-      /** A label to show, or null. Nothing is decided by it. */
+      /** The approved callback list and self-asserted label expire together. */
       async getById(clientId) {
         await currentEra();
         if (!CLIENT_ID.test(clientId)) return null;

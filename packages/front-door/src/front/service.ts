@@ -161,12 +161,8 @@ export async function createFrontDoor(
     ].some((u) => new URL(u).protocol !== "https:")
   )
     throw new Error("Expected HTTPS settings");
-  if (
-    hostedMcpAccess !== undefined &&
-    (hostedMcpAccess !== true ||
-      origin !== "https://mcp-dev.vana.org" ||
-      chainId !== 14800)
-  )
+  const devMcp = origin === "https://mcp-dev.vana.org" && chainId === 14800;
+  if (hostedMcpAccess !== undefined && (hostedMcpAccess !== true || !devMcp))
     throw new Error("Invalid hostedMcpAccess setting");
   const initial = await keeper.status();
   if (!trustedKeeper(initial) || initial.seed !== "ready")
@@ -294,6 +290,7 @@ export async function createFrontDoor(
     origin,
     approvalUrl,
     allowedRedirectUris,
+    allowNativeCallbacks: devMcp,
     profile: READ_ONLY_MCP_PROFILE,
     ownerActivity: activity?.list,
     admitApproval: hostedMcpAccess ? admitHostedAccess : undefined,

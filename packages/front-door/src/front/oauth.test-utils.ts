@@ -35,15 +35,16 @@ export async function signIn(
   scopes = ["github.profile"],
   expiresAt = 0n,
   serverOrigin = origin,
+  callback = redirectUri,
 ) {
   let client: OAuthClientInformationMixed | undefined;
   let pair: OAuthTokens | undefined;
   let verifier: string;
   let location!: URL;
   const provider: OAuthClientProvider = {
-    redirectUrl: redirectUri,
+    redirectUrl: callback,
     clientMetadata: {
-      redirect_uris: [redirectUri],
+      redirect_uris: [callback],
       client_name: "client-marker",
       token_endpoint_auth_method: "none",
       grant_types: ["authorization_code", "refresh_token"],
