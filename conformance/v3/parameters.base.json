@@ -179,7 +179,6 @@
       "method": "GET",
       "url": "{as}/grants",
       "as": "owner",
-      "ownerBearer": true,
       "returns": {
         "grantIds": "$.grants[*].grant_id"
       }
