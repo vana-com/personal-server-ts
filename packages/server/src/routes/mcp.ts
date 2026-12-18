@@ -891,7 +891,13 @@ export type McpOAuthRouteDeps = Pick<
   | "mcpGrantTtlSeconds"
   | "localApprovalPort"
   | "serverPort"
->;
+> & {
+  /** A hosted client must use a currently allowed redirect it registered. */
+  redirectPolicy?: {
+    registration(uris: string[]): boolean;
+    authorization(uri: string, registered: string[] | undefined): boolean;
+  };
+};
 
 export function mcpOAuthRoutes(deps: McpOAuthRouteDeps): Hono {
   const app = new Hono();
@@ -998,11 +1004,17 @@ export function mcpOAuthRoutes(deps: McpOAuthRouteDeps): Hono {
     try {
       body = (await c.req.json()) as typeof body;
     } catch {
+      if (deps.redirectPolicy)
+        return c.json({ error: "invalid_client_metadata" }, 400);
       body = {};
     }
+    const policy = deps.redirectPolicy;
+    const callbacks = Array.isArray(body?.redirect_uris)
+      ? body.redirect_uris
+      : [];
     if (
-      Array.isArray(body.redirect_uris) &&
-      !body.redirect_uris.every(isAllowedOAuthRedirectUri)
+      !callbacks.every(isAllowedOAuthRedirectUri) ||
+      (policy && !policy.registration(callbacks))
     ) {
       return c.json(
         {
@@ -1017,6 +1029,7 @@ export function mcpOAuthRoutes(deps: McpOAuthRouteDeps): Hono {
     const clientUri = cleanClientUri(body.client_uri);
     const client: McpOAuthClientRecord = {
       clientId: `mcp-client-${crypto.randomUUID()}`,
+      ...(policy ? { redirectUris: callbacks } : {}),
       ...(clientName ? { clientName } : {}),
       ...(clientUri ? { clientUri } : {}),
       createdAt: new Date().toISOString(),
@@ -1027,9 +1040,7 @@ export function mcpOAuthRoutes(deps: McpOAuthRouteDeps): Hono {
         client_id: client.clientId,
         ...(clientName ? { client_name: clientName } : {}),
         ...(clientUri ? { client_uri: clientUri } : {}),
-        redirect_uris: Array.isArray(body.redirect_uris)
-          ? body.redirect_uris
-          : [],
+        redirect_uris: callbacks,
         token_endpoint_auth_method: "none",
         grant_types: [...SUPPORTED_GRANT_TYPES],
         response_types: ["code"],
@@ -1060,6 +1071,20 @@ export function mcpOAuthRoutes(deps: McpOAuthRouteDeps): Hono {
     const state = url.searchParams.get("state");
     const scope = url.searchParams.get("scope") ?? "vana:read";
 
+    // Check the callback before sending even an OAuth error to it.
+    const client = clientId ? await clientStore.getById(clientId) : null;
+    if (
+      deps.redirectPolicy &&
+      !deps.redirectPolicy.authorization(redirectUri, client?.redirectUris)
+    ) {
+      return c.json(
+        {
+          error: "invalid_request",
+          error_description: "Unregistered redirect URI",
+        },
+        400,
+      );
+    }
     if (responseType !== "code") {
       return redirectWithOAuthError(
         redirectUri,
@@ -1070,8 +1095,6 @@ export function mcpOAuthRoutes(deps: McpOAuthRouteDeps): Hono {
     }
 
     try {
-      // Unknown ids (registered elsewhere or before) get the default name.
-      const client = clientId ? await clientStore.getById(clientId) : null;
       const created = await createPending(
         {
           clientId,

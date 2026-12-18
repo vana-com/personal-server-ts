@@ -78,6 +78,7 @@ export interface TeeMcpIngressHooks {
   origin: string;
   approvalUrl: string;
   allowedRedirectUris: string[];
+  allowNativeCallbacks?: boolean;
   gateway: GatewayClient;
   registerGrantee(
     connection: McpConnectionRecord,
@@ -112,6 +113,32 @@ export interface TeeMcpIngressHooks {
   ownerReady?(binding: McpOwnerBinding): Promise<boolean>;
 }
 
+function hostedRedirects(deps: TeeMcpIngressHooks) {
+  const allowed = new Set(deps.allowedRedirectUris);
+  // Match Claude Code and Codex literally. Normalization would admit aliases,
+  // userinfo or extra paths. Client names are self-asserted.
+  function native(uri: string): boolean {
+    if (!deps.allowNativeCallbacks) return false;
+    const match =
+      /^http:\/\/localhost:([1-9]\d{3,4})\/callback$/.exec(uri) ??
+      /^http:\/\/127\.0\.0\.1:([1-9]\d{3,4})\/callback\/[A-Za-z0-9_-]{12}$/.exec(
+        uri,
+      );
+    return !!match && Number(match[1]) >= 1024 && Number(match[1]) <= 65535;
+  }
+  return {
+    registration(uris: string[]) {
+      if (uris.length === 1 && native(uris[0]!)) return true;
+      return uris.length > 0 && uris.every((uri) => allowed.has(uri));
+    },
+    authorization(uri: string, registered: string[] | undefined) {
+      // Legacy clients can only use the measured HTTPS allowlist.
+      if (!registered) return allowed.has(uri);
+      return registered.includes(uri) && (allowed.has(uri) || native(uri));
+    },
+  };
+}
+
 /** Public MCP ingress for the hosted front door. */
 export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
   const app = new Hono();
@@ -121,7 +148,6 @@ export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
   // its multi-step updates put one after another.
   const exclusive = <T>(operation: () => Promise<T>): Promise<T> =>
     deps.transactions ? operation() : deps.state.exclusive(operation);
-  const redirectUris = new Set(deps.allowedRedirectUris);
   app.use("*", createBodyLimit(256 * 1024));
   app.use(
     "*",
@@ -138,40 +164,7 @@ export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
     await next();
   });
   // One ingress writer serializes the core engine's multi-step OAuth updates.
-  app.use("/mcp/oauth/*", (c, next) =>
-    exclusive(async () => {
-      if (
-        c.req.path === "/mcp/oauth/authorize" &&
-        !redirectUris.has(c.req.query("redirect_uri") ?? "")
-      ) {
-        return c.json(
-          {
-            error: "invalid_request",
-            error_description: "Unregistered demo redirect URI",
-          },
-          400,
-        );
-      }
-      if (c.req.path === "/mcp/oauth/register") {
-        let body: { redirect_uris?: unknown };
-        try {
-          body = await c.req.raw.clone().json();
-        } catch {
-          return c.json({ error: "invalid_client_metadata" }, 400);
-        }
-        if (
-          !Array.isArray(body.redirect_uris) ||
-          body.redirect_uris.length === 0 ||
-          body.redirect_uris.some(
-            (uri) => typeof uri !== "string" || !redirectUris.has(uri),
-          )
-        ) {
-          return c.json({ error: "invalid_redirect_uri" }, 400);
-        }
-      }
-      await next();
-    }),
-  );
+  app.use("/mcp/oauth/*", (_, next) => exclusive(next));
   // The front door serves many owners. Scope each answer to the signer
   // and the connection's durable owner binding.
   if (deps.ownerActivity) {
@@ -431,9 +424,11 @@ export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
       gateway: deps.gateway,
       serverOrigin: deps.origin,
       oauthApprovalUrl: deps.approvalUrl,
+      redirectPolicy: hostedRedirects(deps),
       ...(deps.transactions
         ? { oauthTransactions: deps.transactions }
         : {
+            oauthClientStore: deps.state.clients,
             connectionStore: deps.state.connections,
             oauthAuthorizationStore: deps.state.authorizations,
           }),
