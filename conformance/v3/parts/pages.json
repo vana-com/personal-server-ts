@@ -17,6 +17,36 @@
   },
   "pages": [
     {
+      "task": "choose-accounts",
+      "match": "{app}/pdpp/authorize*",
+      "commands": [
+        [
+          "each",
+          "decision.pickInstances",
+          "p",
+          [
+            [
+              "check",
+              "css",
+              "[data-testid=\"pdpp-instance-{p.stream}-{p.instance}\"]"
+            ]
+          ]
+        ],
+        [
+          "each",
+          "decision.afterPicks",
+          "a",
+          [
+            [
+              "click",
+              "css",
+              "[data-testid=\"pdpp-instance-continue\"]"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
       "task": "show",
       "match": "{app}/pdpp/authorize*",
       "commands": [
@@ -110,30 +140,6 @@
       "task": "approve",
       "match": "{app}/pdpp/authorize*",
       "commands": [
-        [
-          "each",
-          "decision.pickInstances",
-          "p",
-          [
-            [
-              "check",
-              "css",
-              "[data-testid=\"pdpp-instance-{p.stream}-{p.instance}\"]"
-            ]
-          ]
-        ],
-        [
-          "each",
-          "decision.afterPicks",
-          "a",
-          [
-            [
-              "click",
-              "css",
-              "[data-testid=\"pdpp-instance-continue\"]"
-            ]
-          ]
-        ],
         [
           "click",
           "css",
