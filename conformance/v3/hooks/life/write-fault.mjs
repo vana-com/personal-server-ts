@@ -13,6 +13,8 @@
 //   child-write-arm <n>        fail the nth rename from now on (the anchor rewrite of the nth grant of an ending)
 //   child-write-observe <json> print {"grantId","precedingGrantId","instanceId"} read from the tracer's log and the store's
 //                              disposition rows, or nothing when they do not show exactly that; detach the tracer
+//   pending-action-write-arm   fail the next open of the file the record of an owner action is appended to (EIO, once)
+//   pending-action-write-observe  print {"failed":true|false}: whether the tracer's log shows that open failed; detach the tracer
 //   evidence-write-arm         bind the anchor file read-only so the next write of it fails
 //   evidence-write-release     undo that (safe to repeat)
 //   serving-instance           print the server's process id
@@ -138,6 +140,57 @@ function arm() {
   }, 100);
 }
 
+const PENDING = join(server, "pdpp-auth.db.pending-owner-actions.jsonl");
+
+function pendingArm() {
+  if (!privileged()) process.exit(NOT_OFFERED);
+  disarm();
+  mkdirSync(work, { recursive: true });
+  const pid = serverPid();
+  const log = join(work, "pending.log");
+  rmSync(log, { force: true });
+  const said = openSync(join(work, "pending.err"), "w");
+  const tracer = spawn(
+    "sudo",
+    ["-n", "strace", "-f", "-p", String(pid), "-P", PENDING, "-e", "trace=openat", "-e", "inject=openat:error=EIO:when=1", "-o", log],
+    { stdio: ["ignore", "ignore", said], detached: true },
+  );
+  tracer.unref();
+  closeSync(said);
+  const started = Date.now();
+  const poll = setInterval(() => {
+    const text = readFileSync(join(work, "pending.err"), "utf8");
+    if (text.includes("attached")) {
+      writeFileSync(join(work, "state.json"), JSON.stringify({ pid, log, tracer: tracer.pid }));
+      process.exit(0);
+    }
+    if (Date.now() - started > 10_000 || tracer.exitCode !== null) {
+      clearInterval(poll);
+      fail(`the tracer did not attach: ${text.trim() || "no output"}`);
+    }
+  }, 100);
+}
+
+/** Whether a `strace` log shows the kernel failing an open of `file` with the injected error. */
+export function openFailedByOperator(log, file) {
+  return log.split("\n").some((line) => /\bopenat\(/u.test(line) && line.includes(`"${file}"`) && line.includes("(INJECTED)"));
+}
+
+function pendingObserve() {
+  const file = join(work, "state.json");
+  if (!existsSync(file)) return;
+  const state = JSON.parse(readFileSync(file, "utf8"));
+  let failed = false;
+  try {
+    failed = openFailedByOperator(readFileSync(state.log, "utf8"), PENDING);
+  } catch {
+    failed = false;
+  }
+  disarm();
+  rmSync(work, { recursive: true, force: true });
+  process.stdout.write(`${JSON.stringify({ failed })}\n`);
+}
+
 function disarm() {
   const file = join(work, "state.json");
   if (!existsSync(file)) return;
@@ -183,6 +236,8 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   switch (name) {
     case "child-write-arm": arm(); break;
     case "child-write-observe": observe(); break;
+    case "pending-action-write-arm": pendingArm(); break;
+    case "pending-action-write-observe": pendingObserve(); break;
     case "evidence-write-arm": evidenceArm(); break;
     case "evidence-write-release": evidenceRelease(); break;
     case "serving-instance": process.stdout.write(`${serverPid()}\n`); break;
