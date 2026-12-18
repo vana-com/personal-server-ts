@@ -86,12 +86,14 @@ fn setup(case: &'static str) -> Result<Value, keeper::wire::Refusal> {
     } else {
         testing::test_root().to_pem().unwrap()
     };
-    let result = maker::make(&nsm, CHAIN, &guest_arn, addr, &roots, &mut guest);
+    let mut settings = common::settings(2000);
+    settings.seed_commitment = [0; 32];
+    let result = maker::make(&nsm, &settings, &guest_arn, addr, &roots, &mut guest);
     server.join().unwrap();
     result
 }
 
-fn verify(output: &Value, image: [u8; 48]) -> Option<Value> {
+fn run_verifier(output: &Value, image: [u8; 48]) -> std::process::Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_seed-verify"))
         .arg(hex::encode(image))
         .stdin(Stdio::piped())
@@ -100,7 +102,11 @@ fn verify(output: &Value, image: [u8; 48]) -> Option<Value> {
         .spawn()
         .unwrap();
     writeln!(child.stdin.take().unwrap(), "{output}").unwrap();
-    let result = child.wait_with_output().unwrap();
+    child.wait_with_output().unwrap()
+}
+
+fn verify(output: &Value, image: [u8; 48]) -> Option<Value> {
+    let result = run_verifier(output, image);
     assert!(result.stderr.is_empty());
     if result.status.success() {
         Some(serde_json::from_slice(&result.stdout).unwrap())
@@ -206,4 +212,44 @@ fn offline_seal_opens_only_after_an_approved_boot() {
     );
     assert!(node.call("openDynamo", args("other", blob.trim())).is_err());
     assert!(node.call("openDynamo", args("state", &blob[..30])).is_err());
+}
+
+#[test]
+fn verifier_refuses_an_authenticated_legacy_ceremony() {
+    let mut output = setup("good").unwrap();
+    let values = &mut output["values"];
+    values.as_object_mut().unwrap().remove("dynamoPublicKey");
+    let hash = keeper::wire::sha256(format!("keeper-seed-output-v1:{values}").as_bytes());
+    let doc = keeper::attest::document(&FakeNsm::new(MAKER), &hash, None, None).unwrap();
+    output["attestationDocument"] = json!(STANDARD.encode(doc));
+    let result = run_verifier(&output, MAKER);
+    assert!(!result.status.success());
+    assert!(result.stdout.is_empty());
+    assert!(String::from_utf8(result.stderr).unwrap().contains("dynamoPublicKey"));
+}
+
+#[test]
+fn maker_refuses_an_existing_commitment_before_requesting_a_signature() {
+    let mut host = std::io::Cursor::new(Vec::new());
+    let result = maker::make(
+        &FakeNsm::new(MAKER),
+        &common::settings(2000),
+        "unused",
+        "127.0.0.1:0".parse().unwrap(),
+        &[],
+        &mut host,
+    );
+    assert_eq!(result, Err(keeper::wire::Refusal::SeedAlreadySet));
+    assert!(host.into_inner().is_empty());
+}
+
+#[test]
+fn sealer_explains_a_missing_verified_key() {
+    let output = Command::new(env!("CARGO_BIN_EXE_seal-dynamo"))
+        .args(["", "us-east-1", "state"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8(output.stderr).unwrap().contains("dynamoPublicKey"));
 }

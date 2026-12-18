@@ -60,6 +60,25 @@ class Policy(unittest.TestCase):
 
 
 class Signer(unittest.TestCase):
+    def test_relay_refuses_existing_seed_before_listening(self):
+        import json
+        from pathlib import Path
+        import subprocess
+        import sys
+        import tempfile
+
+        config = dict(keyId="key", region="example", encryptionContext={"purpose": "seed"})
+        with tempfile.TemporaryDirectory() as work:
+            settings = Path(work) / "seed.json"
+            settings.write_text(json.dumps({**config, "ciphertext": "already-sealed"}))
+            result = subprocess.run(
+                [sys.executable, Path(__file__).with_name("seed_relay.py"), settings,
+                 "unused", "guest", "host", "unused"], capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, "")
+            self.assertIn("existing seed", result.stderr)
+
+
     def test_sign_only_the_expected_body(self):
         import json
         from seed_relay import validate

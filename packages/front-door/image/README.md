@@ -56,14 +56,17 @@ the same measured settings. The keeper supplies only the Unix socket and
 launcher URL. The public chain is verified against the derived key, name,
 time and trusted roots on each load.
 
-For [DynamoDB](../README.md), include only sealed blobs in release settings.
+Release builds require [DynamoDB](../README.md) settings with `region`,
+`tableName`, a sealed `current` and an optional sealed `next`. The gate
+checks the blob format before building and again in the staged image.
+The keeper authenticates the selected blob at startup.
 The pinned Node binary carries the CA roots used by the DynamoDB client.
 The test root and launcher certificate chain cannot override them. Leave
 `dynamoRegion` out of the launcher for the experimental memory image.
 
-For the one-time [maker](../keeper/SEED.md), put `keeper.json` (including
-`hostPort`), `seed-key-arn` and `amazon-roots.pem` under the ignored `maker/`
-directory. Run `build.sh OUT maker` from this directory. This produces
+For a new seed only, build the [maker](../keeper/SEED.md). Put `keeper.json`
+(with `hostPort` and a 64-zero `seedCommitment`), `seed-key-arn` and
+`amazon-roots.pem` under the ignored `maker/` directory. Run `build.sh OUT maker` from this directory. This produces
 `seed-maker.eif` with the maker alone as PID 1. Use the maker relay instead
 of the launcher.
 

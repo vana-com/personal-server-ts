@@ -16,7 +16,8 @@ fn seal() -> Option<String> {
 
 fn main() {
     let Some(blob) = seal() else {
-        eprintln!("Expected seal-dynamo PUBLIC_KEY REGION TABLE and IAM key JSON on stdin");
+        eprintln!("Expected seal-dynamo PUBLIC_KEY REGION TABLE and IAM key JSON on stdin.");
+        eprintln!("Use the verified dynamoPublicKey. If it is missing, do not recreate the seed.");
         std::process::exit(1);
     };
     println!("{blob}");

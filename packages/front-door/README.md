@@ -14,9 +14,11 @@ DynamoDB access through its role, table policy or assumable roles. It needs
 only the attestation-conditioned seed decrypt for this path. Keep IMDSv2
 and the hop limit of one.
 
-1. Follow the [seed ceremony](keeper/SEED.md). Save the verified maker output.
-   Use its `dynamoPublicKey` for the same chain and seed commitment as the
-   release. Never accept a public key from a launcher. Anyone with the seed
+1. This deployment is greenfield-only. Follow the [seed ceremony](keeper/SEED.md)
+   once and save the verified maker output. If an existing seed lacks a
+   verified `dynamoPublicKey`, stop. Never generate a replacement seed.
+   Match the verified chain and seed commitment to the release. Never
+   accept a public key from a launcher. Anyone with the seed
    can open these blobs, so never use the public test seed for live keys.
 2. Build the sealer in `keeper/`. On a trusted offline machine, pass the two
    IAM values as a JSON object with string fields `accessKeyId` and
@@ -34,7 +36,8 @@ and the hop limit of one.
 3. Put the output in the measured release settings under `dynamo.current`.
    The table and region must match the sealing inputs. Set `dynamoRegion` in
    the launcher to the same region. The launcher receives no IAM keys.
-   Omit both DynamoDB settings for in-memory tests.
+   Release builds require sealed settings. Only experimental images and
+   tests may omit DynamoDB to use memory.
 
    ```json
    {
