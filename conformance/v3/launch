@@ -264,6 +264,12 @@ fault)
       # Write faults made by the operating system from outside the running server (sudo -n strace / mount); exit 3 without sudo.
       node "$HERE/hooks/life/write-fault.mjs" "$fault_name" "$PDPP_STATE_DIR" ${fault_arg:+"$fault_arg"} || fault_rc=$?
       exit "${fault_rc:-0}" ;;
+    stream-completeness | stream-complete)
+      # One stream's completion receipt, read from the store (read-only) or recorded through the owner route.
+      verb_of="read"; [ "$fault_name" = stream-complete ] && verb_of="complete"
+      owner_boot="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("OWNER_TOKEN",""))' "$PDPP_ENV_FILE")"
+      node "$HERE/hooks/res/stream-completion.mjs" "$verb_of" "$PDPP_STATE_DIR/server" "${fault_arg:?$fault_name needs --arg <json>}" "http://127.0.0.1:$(port HTTP)" "$owner_boot" || fault_rc=$?
+      exit "${fault_rc:-0}" ;;
     *) not_offered "fault $fault_name" ;;
     esac
   fi
