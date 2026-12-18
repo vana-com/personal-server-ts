@@ -482,7 +482,7 @@ export async function createFrontDoor(
       return drain(0);
     }
     cancelSample = scheduleSample();
-    if (++samples % 3 === 0) reads.sweep();
+    if (++samples % 3 === 0) void reads.sweep(signal);
     if (reporting) return;
     reporting = true;
     const { used, total, queued } = pool.numbers();

@@ -20,6 +20,7 @@ import type { Identities } from "./identity.js";
 import type { FrontSettings } from "./service.js";
 
 const TIMEOUT_MS = 55_000;
+const SWEEP_BATCH = 8;
 class Revoked extends Error {}
 export class ReadDeadline extends Error {}
 
@@ -86,6 +87,7 @@ export function createReads(options: {
   }
   const owner = new AsyncLocalStorage<OwnerRequest>();
   const references = new Map<string | object, string[]>();
+  let sweeping = false;
   const latest = (g: McpConnectionGrant) => facts.get(key(g))!;
   async function check(
     connection: McpConnectionRecord,
@@ -203,9 +205,39 @@ export function createReads(options: {
       references.set(result.id, result.grants.map(key));
       return result;
     },
-    sweep() {
-      const used = new Set([...references.values()].flat());
-      for (const id of facts.keys()) if (!used.has(id)) facts.delete(id);
+    async sweep(signal: AbortSignal) {
+      if (sweeping) return;
+      sweeping = true;
+      try {
+        if (settings.dynamo) {
+          // Only string keys represent committed connections. A failed read
+          // leaves its pin in place for the next sweep.
+          const ids = [...references.keys()].filter(
+            (id): id is string => typeof id === "string",
+          );
+          for (let i = 0; i < ids.length; i += SWEEP_BATCH) {
+            if (signal.aborted) return;
+            await Promise.allSettled(
+              ids.slice(i, i + SWEEP_BATCH).map(async (id) => {
+                const pin = references.get(id);
+                if (!pin) return;
+                const current = await signIn.getConnection(id);
+                if (
+                  (!current || current.connection.status === "revoked") &&
+                  references.get(id) === pin
+                )
+                  references.delete(id);
+              }),
+            );
+          }
+        }
+        // Recompute from current pins after the last await. A verification
+        // or stream may have started while the table reads were in flight.
+        const used = new Set([...references.values()].flat());
+        for (const id of facts.keys()) if (!used.has(id)) facts.delete(id);
+      } finally {
+        sweeping = false;
+      }
     },
     abortAll() {
       for (const read of active) read.abort.abort();

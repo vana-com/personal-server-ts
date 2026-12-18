@@ -1811,3 +1811,49 @@ it("closes a completed stream at 54s while drain waits for activity", async () =
   expect(charges()).toEqual([1]);
   expect(await activity()).toMatchObject([{ outcome: "ok", count: 1 }]);
 });
+
+it("releases a grant version after another host revokes the connection", async () => {
+  const { client, table } = await meteredClient();
+  const grant = client.grants[0]!;
+  const builder = [...gateway.builders.values()][0]!;
+  gateway.grants.set(
+    grant.grantId,
+    await signedGrant(1, owner, builder, grant.scopes, 0n, 2n),
+  );
+  const reading = await client.call();
+  await openFrontDoor(table).revoke(client.connectionId);
+  await clock.advance(30000);
+  // A remote revoke does not tear down this host's in-flight stream.
+  expect(await reading.text()).toContain(owner.address);
+  await clock.advance(30000);
+
+  // Reusing the ID at version 1 only works once both pins are gone.
+  gateway.grants.clear();
+  const fresh = await signIn(local, gateway, owner);
+  expect(fresh.grants[0]!.grantId).toBe(grant.grantId);
+  expect(await (await fresh.call()).text()).toContain(owner.address);
+});
+
+it("checks shared grant pins in bounded batches and retries unavailable reads", async () => {
+  const { table, client } = await meteredClient();
+  for (let i = 0; i < 8; i++) await signIn(local, gateway, owner);
+  const checked: string[] = [];
+  let active = 0,
+    peak = 0;
+  const get = table.get;
+  table.get = async (key) => {
+    if (key.sk !== "conn") return get(key);
+    checked.push(key.pk);
+    peak = Math.max(peak, ++active);
+    const row = await get(key);
+    active--;
+    if (key.pk === "C#" + client.connectionId) throw Error("Unavailable");
+    return row;
+  };
+  await clock.advance(60000);
+  expect(peak).toBeLessThanOrEqual(8);
+  expect(new Set(checked).size).toBe(9);
+  expect(
+    checked.filter((pk) => pk === "C#" + client.connectionId),
+  ).toHaveLength(2);
+});
