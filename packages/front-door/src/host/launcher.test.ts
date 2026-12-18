@@ -70,17 +70,26 @@ describe("launch", () => {
   it("starts at most two sandboxes at once", async () => {
     let waiting = 0;
     let most = 0;
+    const held: Array<() => void> = [];
     const launcher = await open(
       { capacity: 6 },
       {
         async waitForPort() {
           most = Math.max(most, ++waiting);
-          await new Promise((resolve) => setTimeout(resolve, 20));
+          await new Promise<void>((resolve) => held.push(resolve));
           waiting--;
         },
       },
     );
-    await Promise.all(Array.from({ length: 6 }, () => launcher.start()));
+    const started = Promise.all(
+      Array.from({ length: 6 }, () => launcher.start()),
+    );
+    // Release one boot at a time, only after two are waiting together.
+    for (let released = 0; released < 6; released++) {
+      await vi.waitFor(() => expect(waiting).toBe(Math.min(2, 6 - released)));
+      held.shift()!();
+    }
+    await started;
     expect(most).toBe(2);
   });
 
