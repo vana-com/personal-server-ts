@@ -5,5 +5,11 @@
     "accepted": "accepted",
     "duplicate": "unchanged",
     "conflict": "append_only_conflict"
+  },
+  "operatorHttp": {
+    "browser": {
+      "credentialed": false,
+      "policyAllowsAnyOrigin": true
+    }
   }
 }
