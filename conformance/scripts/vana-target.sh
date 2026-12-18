@@ -1409,6 +1409,11 @@ compose_target_version() {
 launch_server() {
   (
     cd "$RUN_DIR"
+    # A wall clock set back for a conformance case (launcher fault wall-clock-offset): only the server's own process
+    # reads the shifted time, never the tools this script runs.
+    if [ -n "${PDPP_VANA_WALL_CLOCK_OFFSET:-}" ]; then
+      export LD_PRELOAD="${PDPP_VANA_FAKETIME_LIBRARY:?}" FAKETIME="${PDPP_VANA_WALL_CLOCK_OFFSET}s"
+    fi
     spawn_detached "$LOG_FILE" "$@"
     local pid=$! identity=""
     if identity="$(process_identity "$pid" 2>/dev/null)" && [ -n "$identity" ] &&
