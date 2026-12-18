@@ -7,7 +7,11 @@
       "method": "POST",
       "url": "{rs}/pdpp/declarations",
       "as": "operator",
-      "body": "{document}"
+      "body": "{document}",
+      "returns": {
+        "declarationVersion": "$.version",
+        "retainedDigest": "$.digest"
+      }
     }
   }
 }

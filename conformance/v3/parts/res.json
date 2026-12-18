@@ -69,7 +69,8 @@
         "extensions": {}
       },
       "returns": {
-        "declarationVersion": "$.version"
+        "declarationVersion": "$.version",
+        "streams": "$.streams"
       }
     },
     "declarationWithdraw": {
@@ -115,6 +116,9 @@
           }
         },
         "extensions": {}
+      },
+      "returns": {
+        "streams": "$.streams"
       }
     },
     "viewChange": {
