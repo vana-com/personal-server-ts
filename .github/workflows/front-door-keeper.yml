@@ -55,13 +55,16 @@ jobs:
         run: cargo fmt --check
       - name: Clippy, tests and test code
         run: cargo clippy --locked --all-targets --features fake-nsm,seed-maker -- -D warnings
+      - name: Staged keeper settings
+        run: cargo test --locked --example check-settings
       - name: Experimental counters
         run: cargo test --locked --features measure --lib measure::tests
       - name: Build the tests
         run: cargo test --locked --features fake-nsm,seed-maker --no-run
       - name: Attacks, seed, API, vectors, two keepers
         run: |
-          export NODE="$(command -v node)"
+          NODE="$(command -v node)"
+          export NODE
           cargo test --locked --features fake-nsm,seed-maker --no-fail-fast \
             --lib --test maker --test attacks --test seed --test api --test vectors
           cargo test --locked --features fake-nsm --test two_keepers -- --nocapture

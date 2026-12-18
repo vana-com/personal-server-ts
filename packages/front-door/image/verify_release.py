@@ -49,7 +49,7 @@ def check_measurements(image, published):
 
 
 def verify(tag, commit):
-    for asset in ("front-door.eif", "pcr.json"):
+    for asset in ("front-door.eif", "pcr.json", "manifest.txt"):
         subprocess.run([
             "gh", "attestation", "verify", asset, "--repo", REPO,
             "--bundle", "provenance.json", "--signer-workflow", WORKFLOW,

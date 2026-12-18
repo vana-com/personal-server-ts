@@ -169,6 +169,17 @@ printf '%s\n' root:x:0:0::/:/bin/false node:x:1000:1000::/app:/bin/false >$R/etc
 printf '%s\n' root:x:0: node:x:1000: >$R/etc/group
 chmod -R u=rwX,go=rX $R
 
+if [ "$MODE" = release ] || [ "$MODE" = review ]; then
+  step "validate staged settings with the guest parsers"
+  (cd keeper && cargo run -q --locked --example check-settings -- "$R/etc/keeper.json")
+  (cd "$W/repo/packages/front-door" && node --input-type=module - "$R/app/settings.json" <<'JS'
+import { readFileSync } from "node:fs";
+import { parseFrontSettings } from "./dist/front/settings.js";
+parseFrontSettings(JSON.parse(readFileSync(process.argv[2], "utf8")));
+JS
+  )
+fi
+
 if [ "$MODE" = release ]; then
   python3 /src/image/release.py "$KEEPER" "$APP" "$R/etc/keeper.json" "$R" /src/image/release.files
 elif [ "$MODE" = review ]; then

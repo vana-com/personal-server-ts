@@ -11,6 +11,7 @@ import unittest
 SCRIPT = Path(__file__).with_name("verify_release.py").resolve()
 TAG = "front-door-v1.2.3"
 COMMIT = "a" * 40
+ASSETS = ("front-door.eif", "pcr.json", "manifest.txt")
 
 
 def fixture():
@@ -39,10 +40,36 @@ class Verify(unittest.TestCase):
         self.pcr = self.root / "pcr.json"
         self.pcr.write_text(json.dumps(dict(PCR0=extend(b"kcrd\x0a\x40"), PCR1=extend(b"kcrd"),
                                             PCR2=extend(b""), PCR6=extend(fixture()))))
-        (self.root / "provenance.json").write_text("{}")
+        (self.root / "manifest.txt").write_text("fixture manifest")
+        self.bundle = self.root / "provenance.json"
+        self.record_digests()
         gh = self.root / "gh"
-        gh.write_text('#!/bin/sh\necho "$@" >> calls\n')
+        gh.write_text("""#!/usr/bin/env python3
+import hashlib, json, sys
+from pathlib import Path
+
+asset = sys.argv[3]
+repo = "vana-com/personal-server-ts"
+assert sys.argv[1:] == [
+    "attestation", "verify", asset, "--repo", repo,
+    "--bundle", "provenance.json",
+    "--signer-workflow", repo + "/.github/workflows/front-door-release.yml",
+    "--source-ref", "refs/tags/front-door-v1.2.3", "--source-digest", "a" * 40,
+    "--deny-self-hosted-runners",
+]
+subjects = json.loads(Path("provenance.json").read_text())
+assert subjects[asset] == hashlib.sha256(Path(asset).read_bytes()).hexdigest()
+with Path("calls").open("a") as log:
+    print(asset, file=log)
+""")
         gh.chmod(0o755)
+
+    def record_digests(self):
+        # Model subject binding only. The first release must exercise real signatures.
+        self.bundle.write_text(json.dumps({
+            name: hashlib.sha256((self.root / name).read_bytes()).hexdigest()
+            for name in ASSETS
+        }))
 
     def verify(self, tag=TAG, commit=COMMIT):
         return subprocess.run(["python3", SCRIPT, tag, commit], cwd=self.root,
@@ -54,16 +81,7 @@ class Verify(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.strip(), json.loads(self.pcr.read_text())["PCR0"])
         calls = (self.root / "calls").read_text().splitlines()
-        self.assertEqual(len(calls), 2)
-        for asset in ("front-door.eif", "pcr.json"):
-            call = next(line for line in calls if f"attestation verify {asset} " in line)
-            self.assertIn("--repo vana-com/personal-server-ts ", call)
-            self.assertIn("--bundle provenance.json ", call)
-            workflow = "vana-com/personal-server-ts/.github/workflows/front-door-release.yml"
-            self.assertIn(f"--signer-workflow {workflow}", call)
-            self.assertIn(f"--source-ref refs/tags/{TAG}", call)
-            self.assertIn(f"--source-digest {COMMIT}", call)
-            self.assertIn("--deny-self-hosted-runners", call)
+        self.assertCountEqual(calls, ASSETS)
 
     def test_requires_release_tag_and_reviewed_commit(self):
         for args in [("front-door-check-1", COMMIT), (TAG, ""), (TAG, "main")]:
@@ -75,16 +93,21 @@ class Verify(unittest.TestCase):
         self.assertEqual(result.stdout, "")
 
     def test_rejected_attestation(self):
-        for asset in ("front-door.eif", "pcr.json"):
-            (self.root / "gh").write_text(f'#!/bin/sh\n[ "$3" != "{asset}" ]\n')
+        subjects = json.loads(self.bundle.read_text())
+        self.bundle.write_text("{}")
+        self.refused()
+        for asset in ASSETS:
+            self.bundle.write_text(json.dumps({**subjects, asset: "0" * 64}))
             self.refused()
 
     def test_wrong_or_missing_measurement(self):
         values = json.loads(self.pcr.read_text())
         for name in values:
             self.pcr.write_text(json.dumps({**values, name: "1" * 96}))
+            self.record_digests()
             self.refused()
         self.pcr.write_text("{}")
+        self.record_digests()
         self.refused()
 
     def test_damaged_or_experimental_image(self):
@@ -92,8 +115,10 @@ class Verify(unittest.TestCase):
             data = fixture()
             data[index] ^= 1
             self.image.write_bytes(data)
+            self.record_digests()
             self.refused()
         self.image.write_bytes(fixture()[:-1])
+        self.record_digests()
         self.refused()
         self.image.rename(self.root / "experimental-not-deployable.eif")
         self.refused()

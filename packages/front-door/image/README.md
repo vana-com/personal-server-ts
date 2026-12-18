@@ -65,10 +65,15 @@ of the launcher.
 ## Cut a reader image
 
 The [release workflow](../../../.github/workflows/front-door-release.yml)
-runs only when a new image tag is pushed. Protect `front-door-v*` against
-unauthorized creation, moves and deletion. Keep the release workflow, build
-inputs and guest changes under review. These tags are separate from package
-and Docker releases.
+runs only when a new image tag is pushed. Before the first release, the
+repository owner must enable a tag ruleset for `front-door-v*`. Restrict
+creation to release operators and make the tags immutable by prohibiting
+updates and deletion, including bypasses. The workflow checks the remote
+tag and rejects an existing release before attestation and again before
+publication. The ruleset covers the interval between those checks and use.
+
+Keep the workflow, build inputs and guest changes under review. Image tags
+are separate from package and Docker releases.
 
 1. To get a candidate file list, push a unique check tag on the commit to test.
    This works on a PR branch before the workflow lands on main.
@@ -107,13 +112,18 @@ and Docker releases.
    ```
 
    Two clean runners execute `build.sh OUT release` with the pinned amd64
-   builder. They check the keeper against test and maker binaries, enforce
-   the approved tree and recalculate the measurements. Publication requires
+   builder. They parse the staged JSON with the keeper and guest runtime
+   schemas, check the keeper against test and maker binaries, enforce the
+   approved tree and recalculate the measurements. Publication requires
    identical manifests, PCR files and EIF bytes. The separate GitHub Release
    contains `front-door.eif`, `pcr.json`, `manifest.txt` and the GitHub
    build provenance bundle `provenance.json`. The host is still built separately.
 
 ## Verify before approving PCR0
+
+**First release and every subsequent release** — run the real verifier on
+the downloaded assets before approving PCR0. The offline tests simulate
+subject digests and cannot validate a GitHub signature.
 
 From a trusted checkout at the reviewed commit, use Python 3 and a current
 GitHub CLI with [attestation verification](https://cli.github.com/manual/gh_attestation_verify).
@@ -128,8 +138,8 @@ gh release download "$tag" -R vana-com/personal-server-ts -D "$download" &&
   (cd "$download" && python3 "$verifier" "$tag" "${REVIEWED_SHA:?}")
 ```
 
-The command verifies the EIF and PCR file against the signed bundle, repository,
-workflow, hosted runner, tag and commit. It recomputes PCR0, PCR1, PCR2 and PCR6
+The command verifies the EIF, PCR file and manifest against the signed bundle,
+repository, workflow, hosted runner, tag and commit. It recomputes PCR0–PCR2 and PCR6
 for the pinned single-ramdisk layout, including the PCIe flags in PCR0. Only a
 successful check prints the lowercase PCR0 to stdout.
 

@@ -6,10 +6,14 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+os.chdir(Path(__file__).resolve().parent)
+
 with tempfile.TemporaryDirectory() as work:
     root = Path(work)
     settings = root / "settings"
-    settings.write_text(json.dumps(dict(chainId=1, appId="1"*40, seedCommitment="2"*64)))
+    original = json.loads(Path("test/keeper.json").read_text())
+    original.update(chainId=1, appId="1"*40, seedCommitment="2"*64)
+    settings.write_text(json.dumps(original))
     tree = root / "guest"
     tree.mkdir()
     manifest = root / "approved"
@@ -19,11 +23,18 @@ with tempfile.TemporaryDirectory() as work:
         return subprocess.run(["python3", "release.py", keeper, app, settings, tree, manifest],
                               capture_output=True, text=True).returncode
 
+    assert gate()  # no staged application settings
+    application = json.loads(Path("test/settings.json").read_text())
+    application["gateway"]["chainId"] = 1
+    (tree / "app").mkdir()
+    app_settings = tree / "app/settings.json"
+    approved = "app\napp/settings.json\n"
+    manifest.write_text(approved)
+    app_settings.write_text(json.dumps(application))
     assert gate() == 0
     assert gate(keeper="stand-ins/keeper")
     assert gate(app="stand-ins/app")
     for field in ["appId", "seedCommitment"]:
-        original = json.loads(settings.read_text())
         settings.write_text(json.dumps({**original, field: "0"*len(original[field])}))
         assert gate()
         settings.write_text(json.dumps(original))
@@ -38,10 +49,10 @@ with tempfile.TemporaryDirectory() as work:
     (tree / "unexpected").touch()
     assert gate()
     (tree / "unexpected").rename(tree / "bash")
-    manifest.write_text("bash\n")
+    manifest.write_text(approved + "bash\n")
     assert gate()
     (tree / "bash").unlink()
-    manifest.write_text("init\n")
+    manifest.write_text(approved + "init\n")
     (tree / "init").write_bytes(b"program")
     assert gate() == 0
     for content in (
@@ -70,7 +81,7 @@ with tempfile.TemporaryDirectory() as work:
     release = root / "release"
     release.mkdir()
     (release / "keeper.json").write_text(json.dumps(original))
-    (release / "settings.json").write_text('{"gateway":{"chainId":1}}')
+    (release / "settings.json").write_text(json.dumps(application))
     assert build("release").returncode != 0  # no file list
     (root / "release.files").write_text("init\n")
     assert "MODE=release" in build("release").stdout
