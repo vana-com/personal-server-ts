@@ -22,7 +22,8 @@
     "verbs": [
       "up",
       "down",
-      "release"
+      "release",
+      "fault"
     ],
     "envNames": [
       "OWNER_TOKEN",
