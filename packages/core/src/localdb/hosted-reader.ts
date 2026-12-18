@@ -284,7 +284,7 @@ export interface HostedGrantReader {
 export interface HostedStreamReader {
   /** Reload on next use. Only a fork invalidates the current answer. */
   invalidatePosition(
-    source: HostedSourceId,
+    source: HostedSourceId & { readonly controlVersion?: number },
     reason: "behind" | "conflict",
   ): void;
   forGrant(grant: HostedGrant): HostedGrantReader;
@@ -381,6 +381,8 @@ interface Source extends HostedSourceId {
   lookup?: Promise<void>;
   /** False blocks even current answers after a conflict. Undefined needs a lookup. */
   positionLoaded?: boolean;
+  /** A rejected save bars further reports in that lifetime until reload. */
+  reloadThrough?: number;
   invalidatedAt?: number;
   readonly id: string;
   /** The newest listing whose rows `status` answers for. */
@@ -921,9 +923,14 @@ export async function createHostedStreamReader(
   }
 
   function report(source: Source, position: HostedSourcePosition): void {
-    // A late behind reply requests a reload. It must not suppress a newer
-    // deletion or reconnection observed while the callback was in flight.
-    if (source.positionLoaded === false) return;
+    // An in-flight read can finish after a behind reply. Its head cannot
+    // overwrite a possibly different history until we compare the saved hash.
+    // A higher control version (delete or reconnect) starts a new lifetime.
+    if (
+      source.positionLoaded === false ||
+      position.controlVersion <= (source.reloadThrough ?? -1)
+    )
+      return;
     try {
       options.onPosition?.(position);
     } catch (error) {
@@ -2103,6 +2110,7 @@ export async function createHostedStreamReader(
       remember(saved);
     }
     source.positionLoaded = true;
+    source.reloadThrough = undefined;
     // Requeue a reconciled head even if the warm copy needs no more work.
     if (
       saved &&
@@ -2499,11 +2507,15 @@ export async function createHostedStreamReader(
   let closing: Promise<void> | undefined;
   return {
     forGrant,
-    invalidatePosition({ connector, namespace }, reason) {
+    invalidatePosition({ connector, namespace, controlVersion }, reason) {
       const source = sources.get(controlScope(connector, namespace));
       if (!source) return;
       if (reason === "conflict") resetPosition(source);
       else {
+        source.reloadThrough = Math.max(
+          source.reloadThrough ?? 0,
+          controlVersion ?? seen.get(source.id)?.control?.version ?? 0,
+        );
         source.lookup = undefined;
         if (source.positionLoaded) source.positionLoaded = undefined;
       }

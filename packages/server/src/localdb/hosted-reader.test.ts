@@ -1231,6 +1231,42 @@ describe("hosted reader: a gateway that went back", () => {
     expect(await late).toEqual(["kept", "more"]);
   });
 
+  it("does not publish an in-flight fork after a late behind reply", async () => {
+    const { w, real, another, show } = await twoHistories();
+    const fetching = gate(),
+      resume = gate();
+    let hold = false;
+    const reports: HostedSourcePosition[] = [];
+    let saved: HostedSourcePosition | null = null;
+    const { reader } = await hosted(w, {
+      loadPosition: async () => saved,
+      onPosition: (p) => {
+        reports.push(p);
+      },
+      async onGet() {
+        if (hold) {
+          fetching.open();
+          await resume.wait();
+        }
+        return undefined;
+      },
+    });
+    show(real.slice(0, 1));
+    expect(await keysOf(reader)).toEqual(["secret"]);
+    const first = reports[0]!;
+    saved = { ...first, logPosition: 2, logHash: real[1]!.dataHash };
+    show(another);
+    hold = true;
+    const reading = keysOf(reader);
+    await fetching.wait();
+    reader.invalidatePosition(first, "behind");
+    resume.open();
+    expect(await reading).toContain("secret");
+    expect(reports).toEqual([first]);
+    expect(await refused(keysOf(reader))).toMatchObject(rolledBack);
+    expect(reports).toEqual([first]);
+  });
+
   it.each([2, 3])(
     "refuses a reloaded checkpoint that contradicts the warm log at %i",
     async (logPosition) => {
