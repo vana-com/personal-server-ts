@@ -1080,8 +1080,8 @@ const config = ServerConfigSchema.parse({
     enabled: true,
     // A disposable lifecycle server a case asked for with a short access-token lifetime (the launcher passes it only
     // then). The server's own setting; no other boot, and no other case, sees it.
-    ...(clockState && process.env.PDPP_CLOCK_ACCESS_TOKEN_SECONDS && {
-      accessTokenTtlSeconds: Number(process.env.PDPP_CLOCK_ACCESS_TOKEN_SECONDS),
+    ...((clockState ? process.env.PDPP_CLOCK_ACCESS_TOKEN_SECONDS : process.env.PDPP_VANA_ACCESS_TOKEN_SECONDS) && {
+      accessTokenTtlSeconds: Number(clockState ? process.env.PDPP_CLOCK_ACCESS_TOKEN_SECONDS : process.env.PDPP_VANA_ACCESS_TOKEN_SECONDS),
     }),
     // A disposable server a case asked to run with a small per-grant read budget (the launcher passes it only then): the
     // server's own setting (pdpp.recordReadRate), so the case can spend the budget in a few reads. The measured server keeps
