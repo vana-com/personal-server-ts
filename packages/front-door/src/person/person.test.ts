@@ -911,10 +911,19 @@ it("isolates a full source from unrelated reads on the same connection", async (
   const { call } = await s.assign();
   s.state.fullChat = true;
   const read = (scope: string) =>
-    call(0, tool("read_scope", { scope }), 12000, true).answer;
-  expect((await read(CHAT)).body).toContain("position_limit");
-  expect((await read(MUSIC)).body).toContain(DATA);
-  expect((await read(CHAT)).body).toContain("position_limit");
+    call(0, tool("read_scope", { scope }), 12000, true);
+  expect((await read(CHAT).answer).body).toContain("position_limit");
+  const music = read(MUSIC);
+  expect((await music.answer).body).toContain(DATA);
+  expect(
+    s.callbacks.some(
+      (c) =>
+        c.id === music.id &&
+        c.path === "/v1/positions" &&
+        c.body.connector === "chatgpt",
+    ),
+  ).toBe(true);
+  expect((await read(CHAT).answer).body).toContain("position_limit");
 });
 
 it("retries an unsaved position only on a request granted that source", async () => {

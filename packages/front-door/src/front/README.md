@@ -91,8 +91,10 @@ Shared state keeps one encrypted item per identity, epoch, connector and
 namespace, without expiry or eviction. A position takes under 2 KiB of JSON.
 A conditional transaction creates each new item and increments the count up
 to 4,096 sources per identity and epoch. Existing marks can still advance.
-A full store refuses the answer. A failed save also withholds the answer and
-is retried on the next request granted that source.
+The sandbox runs up to eight position callbacks at once. An answer waits for
+the positions of the sources it used. If any of those saves fail, including
+when the store is full, the sandbox withholds the answer. Other pending
+saves retry in the background while a request granted their source is live.
 
 In shared mode the first verified call records trial start. Each owner has
 200 calls per UTC day. A retry uses the same charge. Refunds after a server

@@ -1,0 +1,110 @@
+import { expect, it } from "vitest";
+import { deferred } from "../front/clock.test-utils.js";
+import type { CancellableCallbacks } from "./callbacks.js";
+import type { LiveRequest } from "./live-requests.js";
+import { createPositionWriter } from "./position-writer.js";
+
+function request(id: string, ...keys: string[]): LiveRequest {
+  return {
+    id,
+    signal: new AbortController().signal,
+    positionKeys: new Set(keys),
+    loads: new Map(),
+    read: new Set(),
+    access: {
+      sources: new Set(["chat", "music"]),
+      files: [],
+      mayReadSource: (connector) =>
+        connector === "chat" || connector === "music",
+      mayReadPath: () => false,
+    },
+  };
+}
+
+function writer(savePosition: CancellableCallbacks["savePosition"]) {
+  const unexpected = async (): Promise<never> => {
+    throw new Error("Unexpected callback");
+  };
+  const result = createPositionWriter({
+    savePosition,
+    loadPosition: unexpected,
+    listPositions: unexpected,
+    signStorageRead: unexpected,
+    signCutoverRead: unexpected,
+  });
+  for (const connector of ["chat", "music", "other"]) {
+    result.unsaved.set(connector, {
+      connector,
+      namespace: "",
+      controlVersion: 1,
+      logPosition: 1,
+    });
+  }
+  return result;
+}
+
+it("never writes outside the grant, even when the reader reports another source", async () => {
+  const saved: string[] = [];
+  const { savePositions } = writer(async ({ position }) => {
+    saved.push(position.connector);
+  });
+  await savePositions(request("one", "chat", "other"));
+  expect(saved.sort()).toEqual(["chat", "music"]);
+});
+
+it("releases an answer while a granted background retry is still pending", async () => {
+  const held = deferred<void>();
+  const { savePositions, unsaved } = writer(async ({ position }) => {
+    if (position.connector === "chat") await held.promise;
+  });
+  try {
+    await expect(
+      savePositions(request("one", "music")),
+    ).resolves.toBeUndefined();
+    expect(unsaved.has("chat")).toBe(true);
+    expect(unsaved.has("music")).toBe(false);
+  } finally {
+    held.resolve();
+  }
+});
+
+it("lets a newer checkpoint advance during an older save for the same source", async () => {
+  const held = deferred<void>();
+  const versions: number[] = [];
+  const { savePositions, unsaved } = writer(async ({ position }) => {
+    if (position.connector !== "chat") return;
+    versions.push(position.logPosition);
+    if (position.logPosition === 1) await held.promise;
+  });
+  const first = savePositions(request("one", "chat"));
+  unsaved.set("chat", { ...unsaved.get("chat")!, logPosition: 2 });
+  const second = savePositions(request("two", "chat"));
+  expect(versions).toEqual([1, 2]);
+  held.resolve();
+  await Promise.all([first, second]);
+  expect(versions).toEqual([1, 2]);
+  expect(unsaved.has("chat")).toBe(false);
+});
+
+it("keeps room for an answer when background retries stall", async () => {
+  const held = deferred<void>();
+  const { savePositions, unsaved } = writer(async ({ position }) => {
+    if (position.connector === "chat") await held.promise;
+  });
+  const chat = unsaved.get("chat")!;
+  unsaved.clear();
+  for (let i = 0; i < 8; i++) {
+    const namespace = i.toString().padStart(16, "0");
+    unsaved.set(namespace, { ...chat, namespace });
+    await savePositions(request(String(i)));
+  }
+  unsaved.set("music", { ...chat, connector: "music" });
+  try {
+    await expect(
+      savePositions(request("answer", "music")),
+    ).resolves.toBeUndefined();
+    expect(unsaved.has("music")).toBe(false);
+  } finally {
+    held.resolve();
+  }
+});

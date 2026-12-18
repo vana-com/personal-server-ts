@@ -16,10 +16,7 @@ import {
 } from "@opendatalabs/personal-server-ts-core/api";
 import { createHostedReadAccess } from "@opendatalabs/personal-server-ts-core/hosted-read-access";
 import { controlScope } from "@opendatalabs/personal-server-ts-stream-sync";
-import type {
-  HostedSourceId,
-  HostedSourcePosition,
-} from "@opendatalabs/personal-server-ts-core/hosted-stream-reader";
+import type { HostedSourceId } from "@opendatalabs/personal-server-ts-core/hosted-stream-reader";
 import { createOwnerKeyring } from "@opendatalabs/personal-server-ts-core/keys";
 import { READ_ONLY_MCP_PROFILE } from "@opendatalabs/personal-server-ts-core/mcp";
 import { ServerConfigSchema } from "@opendatalabs/personal-server-ts-core/schemas";
@@ -51,16 +48,15 @@ import type {
   PersonMcpRequest,
 } from "../contracts/index.js";
 import { activityOf, toolOf } from "./activity.js";
-import { CallbackFailed, type CancellableCallbacks } from "./callbacks.js";
+import type { CancellableCallbacks } from "./callbacks.js";
 import type { LiveRequest, LiveRequests } from "./live-requests.js";
 import type { CountingLogger } from "./log.js";
 import { createFilesInMemory, createOldFileLoads } from "./old-files.js";
+import { createPositionWriter } from "./position-writer.js";
 import { PERSON_READ_CONCURRENCY, type PersonSettings } from "./settings.js";
 
 /** Only inside this process: reads are signed for it and checked against it. */
 const ORIGIN = "https://person.invalid";
-/** How long an answer waits for its positions to reach the front door. */
-const SAVE_WAIT_MS = 2_000;
 
 const NOT_GRANTED =
   "This connection no longer has access to this data. Connect it again in Vana.";
@@ -206,52 +202,15 @@ export function createPersonServer(options: {
       logger,
     });
 
-  /** The newest position of each source that the front door does not have. */
-  const unsaved = new Map<string, HostedSourcePosition>();
-  // Start callbacks only at release. A read that finishes later merely
-  // queues its position for the next request allowed to save it.
-  async function savePositions(request: LiveRequest) {
-    if (!request.access || !unsaved.size) return;
-    const { sources } = request.access;
-    const stop = new AbortController();
-    const signal = AbortSignal.any([request.signal, stop.signal]);
-    const timeout = setTimeout(() => stop.abort(), SAVE_WAIT_MS).unref();
-    try {
-      const results = await Promise.allSettled(
-        [...unsaved].map(async ([key, position]) => {
-          if (
-            !request.positionKeys.has(key) ||
-            (sources !== "all" && !sources.has(position.connector))
-          )
-            return;
-          await callbacks.savePosition(
-            { requestId: request.id, position },
-            signal,
-          );
-          if (unsaved.get(key) === position) unsaved.delete(key);
-        }),
-      );
-      request.signal.throwIfAborted();
-      for (const result of results) {
-        if (result.status !== "rejected") continue;
-        if (
-          result.reason instanceof CallbackFailed &&
-          result.reason.status === 409
-        )
-          return "full";
-        return "unavailable";
-      }
-    } finally {
-      clearTimeout(timeout);
-    }
-  }
+  const { unsaved, savePositions, loadPosition, listPositions } =
+    createPositionWriter(callbacks);
 
   async function savedSources(request: LiveRequest) {
     const result: HostedSourceId[] = [];
     let cursor: string | null = null;
     const seen = new Set<string>();
     do {
-      const page = await callbacks.listPositions(
+      const page = await listPositions(
         { requestId: request.id, cursor },
         request.signal,
       );
@@ -298,7 +257,7 @@ export function createPersonServer(options: {
           const request = requests.current();
           if (!request?.access?.mayReadSource(source.connector))
             throw new Error("No active request for this source");
-          return callbacks.loadPosition(
+          return loadPosition(
             { requestId: request.id, source },
             request.signal,
           );
