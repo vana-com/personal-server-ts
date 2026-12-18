@@ -1109,33 +1109,36 @@ describe("hosted reader: a gateway that went back", () => {
     expect(fetched()).toEqual(before);
   });
 
-  it("refuses a log missing verification evidence at the shared history limit", async () => {
+  it("advances a verified log through snapshots when 4096 sources fill the history budget", async () => {
     const { w, a } = await published(["first"]);
     const others = Array.from({ length: 4095 }, (_, i) =>
       logScope("other-" + i, ""),
     );
-    let version = 0;
     const { reader } = await hosted(w, {
       wrapList: (list) => async () => {
         const rows = await list();
         const log = rows.find((row) => row.scope === LOG)!;
-        if (!log.read.found) throw new Error("log missing");
-        const read = { ...log.read, version: ++version };
-        return [...rows, ...others.map((scope) => ({ scope, read }))];
+        return [...rows, ...others.map((scope) => ({ scope, read: log.read }))];
       },
-      async loadPosition({ connector }) {
-        if (connector === OTHER) throw new Error("unavailable");
-        return null;
-      },
+      loadPosition: async () => null,
     });
-    for (let i = 0; i < 17; i++) await refused(stateOf(reader, grant(OTHER)));
-    await a.run("second", [{ stream: s, id: "second" }], { full: false });
-    await a.cycle();
-    expect(await refused(keysOf(reader))).toMatchObject({
-      errorCode: "REQUEST_TOO_LARGE",
-    });
-    await deleteSource(a);
-    expect(await stateOf(reader)).toMatchObject({ state: "deleted" });
+    const snapshots: number[] = [];
+    for (let height = 1; height <= 56; height++) {
+      if (height > 1) {
+        await a.run("grow-" + height, [{ stream: s, id: "more", v: height }], {
+          full: false,
+        });
+        await a.cycle();
+      }
+      if ([1, 16, 17, 28, 56].includes(height)) {
+        expect(await stateOf(reader), "height " + height).toMatchObject({
+          state: "ready",
+          position: { logPosition: height },
+        });
+        if (height > 17) snapshots.push((await w.segments()).get(height)!.base);
+      } else await stateOf(reader, grant(OTHER));
+    }
+    expect(snapshots).toEqual([27, 54]);
   });
 
   it("forgets none of many saves that it listed and did not load", async () => {

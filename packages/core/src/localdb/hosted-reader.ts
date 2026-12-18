@@ -633,7 +633,48 @@ export async function createHostedStreamReader(
   let clock = 0;
   const seen = new Map<string, Seen>();
   let historyBytes = 0;
+  // Listing an owner's other sources isn't a read of them. Evict from those
+  // first, then from verified sources in order of last use. A checked head
+  // and the highest pending listing are never eviction candidates.
+  const cold = new Set<Seen>();
+  const recent = new Set<Seen>();
+  function touch(known: Seen) {
+    if (known.head) {
+      cold.delete(known);
+      recent.delete(known);
+      recent.add(known);
+    }
+  }
+  function evictListing(known: Seen) {
+    let oldest = Infinity;
+    for (const p of known.listed.keys()) oldest = Math.min(oldest, p);
+    known.unlisted = Math.max(known.unlisted ?? 0, oldest);
+    forgetListed(known, oldest);
+  }
+  function trimHistory(known: Seen) {
+    if (known.listed.size > 1 || known.head?.refs?.length)
+      (known.head ? recent : cold).add(known);
+    while (historyBytes > MAX_HISTORY_BYTES) {
+      const queue = cold.size ? cold : recent;
+      const victim = queue.values().next().value;
+      if (!victim) break;
+      const head = victim.head;
+      if (head?.refs?.length) {
+        // The checked head still commits to the entire tail. Re-fetch it
+        // if a later checkpoint needs a comparison we can no longer make.
+        const count = Math.min(
+          head.refs.length,
+          (historyBytes - MAX_HISTORY_BYTES) / HISTORY_ENTRY_BYTES,
+        );
+        victim.head = { ...head, refs: head.refs.slice(count) };
+        historyBytes -= count * HISTORY_ENTRY_BYTES;
+      } else if (victim.listed.size > 1) evictListing(victim);
+      else queue.delete(victim);
+    }
+  }
   function releaseHistory(known: Seen) {
+    cold.delete(known);
+    recent.delete(known);
     historyBytes -=
       HISTORY_ENTRY_BYTES *
       (known.listed.size + (known.head?.refs?.length ?? 0));
@@ -693,6 +734,7 @@ export async function createHostedStreamReader(
       forgetListed(current, known.logPosition);
       historyBytes -= HISTORY_ENTRY_BYTES * (current.head?.refs?.length ?? 0);
       current.head = saved;
+      touch(current);
     }
     seen.set(id, current);
   }
@@ -797,23 +839,10 @@ export async function createHostedStreamReader(
   }
 
   function listRow(known: Seen, position: number, hash: string): void {
-    if (!known.listed.has(position)) {
-      if (
-        known.listed.size >= MAX_LISTED_ROWS ||
-        historyBytes + HISTORY_ENTRY_BYTES > MAX_HISTORY_BYTES
-      ) {
-        // Never treat an evicted hash as verified. Only a snapshot covering
-        // it (or a new control lifetime) can discharge this obligation.
-        let first = position;
-        for (const listed of known.listed.keys())
-          first = Math.min(first, listed);
-        known.unlisted = Math.max(known.unlisted ?? 0, first);
-        if (first === position) return;
-        forgetListed(known, first);
-      }
-      historyBytes += HISTORY_ENTRY_BYTES;
-    }
+    if (!known.listed.has(position)) historyBytes += HISTORY_ENTRY_BYTES;
     known.listed.set(position, hash);
+    if (known.listed.size > MAX_LISTED_ROWS) evictListing(known);
+    trimHistory(known);
   }
 
   /**
@@ -947,23 +976,24 @@ export async function createHostedStreamReader(
       }
     }
     const { position, base, refs } = log;
-    const verified = [...known.listed.keys()].filter((p) => p <= position);
-    // Reserve the checked tail before retiring any of the listing evidence.
+    // A reload needing an evicted reference deferred its report until
+    // this comparison, even if the verified head itself has not moved.
+    const reconciled =
+      known.saved?.hash &&
+      known.saved.position < position &&
+      known.listed.has(known.saved.position);
+    for (const p of known.listed.keys())
+      if (p <= position) forgetListed(known, p);
     if (hash || !head) {
-      const delta =
+      historyBytes +=
         HISTORY_ENTRY_BYTES * (refs.length - (head?.refs?.length ?? 0));
-      if (
-        historyBytes + delta - verified.length * HISTORY_ENTRY_BYTES >
-        MAX_HISTORY_BYTES
-      )
-        throw new HistoryFull();
-      historyBytes += delta;
       known.head = { position, hash, base, refs };
+      touch(known);
+      trimHistory(known);
     }
-    for (const p of verified) forgetListed(known, p);
     known.forked = false;
     known.unlisted = undefined;
-    if (head?.position === position) return;
+    if (head?.position === position && !reconciled) return;
     if (log.position > known.log) {
       known.log = log.position;
       known.at = ++clock;
@@ -1925,6 +1955,10 @@ export async function createHostedStreamReader(
           for (const source of sources.values()) prune(source);
           throw error;
         }
+        for (const source of wanted) {
+          const known = seen.get(source.id);
+          if (known) touch(known);
+        }
         const previous = read.wanted;
         read.wanted = new Set(wanted);
         for (const source of previous)
@@ -2178,11 +2212,17 @@ export async function createHostedStreamReader(
         known?.control?.version === saved.controlVersion &&
         head &&
         saved.logPosition <= head.position &&
-        saved.logPosition > (head.base ?? 0) &&
-        checkedHash(known, saved.logPosition) !== saved.logHash.toLowerCase()
+        saved.logPosition > (head.base ?? 0)
       ) {
-        resetPosition(source);
-        throw refusal([{ ...sourceOf(source), ...failed("rolled_back") }]);
+        const hash = checkedHash(known, saved.logPosition);
+        if (!hash) {
+          // An evicted reference is unknown, not a mismatch. Force the
+          // next load to compare the saved hash against the wire segment.
+          listRow(known, saved.logPosition, saved.logHash.toLowerCase());
+        } else if (hash !== saved.logHash.toLowerCase()) {
+          resetPosition(source);
+          throw refusal([{ ...sourceOf(source), ...failed("rolled_back") }]);
+        }
       }
       remember(saved);
     }
@@ -2193,6 +2233,7 @@ export async function createHostedStreamReader(
       saved &&
       known?.control?.version === saved.controlVersion &&
       known.unlisted === undefined &&
+      !known.listed.size &&
       head?.refs &&
       head.hash &&
       head.position > saved.logPosition

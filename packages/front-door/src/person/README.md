@@ -43,13 +43,14 @@ Check the request's current access again before returning a signature.
 Storage may cache the server registration for up to 60 seconds.
 
 The reader checks the Gateway against [source checkpoints](../front/README.md#source-checkpoints).
-The reader keeps at most 256 unverified log hashes per source. Across
-sources it budgets 24 MiB for those hashes and verified segment references,
-charging 384 bytes per entry including estimated overhead. It retains the
-highest position even when hashes disagree. If a hash must be evicted, the
-reader refuses that source until a snapshot covers the missing evidence or
-a new control version starts. It also refuses a read whose verified history
-would exceed the budget. Other sources can still be read.
+The reader keeps the highest position and its hash for each source. It
+budgets 24 MiB for history, charging 384 bytes per entry including estimated
+overhead, and keeps at most 256 unverified hashes per source. When space
+runs out, it evicts older entries from unread sources first, then from the
+least recently read sources. Eviction gives up direct fork detection below
+the retained entries. A verified head still authenticates its earlier
+segments. If an unverified hash was lost, the reader refuses that source
+until a snapshot covers the gap or the control version advances.
 
 After releasing an answer, the sandbox runs up to four saves concurrently.
 The queue holds the newest position for each of at most 4,096 sources.
