@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { Readable } from "node:stream";
 import { generateKeyPairSync, X509Certificate } from "node:crypto";
 import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
@@ -224,3 +225,67 @@ it.each(["interrupted", "partial"])(
     expect(await readdir(dir)).toEqual(["chain.pem"]);
   },
 );
+
+it("refuses a replacement CSR immediately before the launcher commits", async () => {
+  await host.launcher.publishCsr(bundle);
+  const previous = chain(bundle.csr);
+  await writeFile(config.tlsChainFile, previous);
+  const commit = host.launcher.commitTlsChain;
+  const replacement = { ...bundle, csr: request() };
+  const attempt = vi
+    .spyOn(host.launcher, "commitTlsChain")
+    .mockImplementationOnce((...args) => {
+      void host.launcher.publishCsr(replacement);
+      return commit(...args);
+    });
+  await expect(
+    installChain(config, chainUri, hostname, download(chain(bundle.csr)), [
+      authority.root,
+    ]),
+  ).rejects.toThrow("CSR changed");
+  expect(attempt).toHaveBeenCalledOnce();
+  expect(host.launcher.tlsCsr()).toEqual(replacement);
+  expect(await host.launcher.tlsChain()).toBe(previous);
+  expect(await readdir(dir)).toEqual(["chain.pem"]);
+});
+
+it("restricts the commit to a staged sibling of the configured chain", async () => {
+  await host.launcher.publishCsr(bundle);
+  for (const id of ["", "../chain.pem", "/tmp/other", "f".repeat(33)]) {
+    expect(() => host.launcher.commitTlsChain(bundle.csr, id)).toThrow(
+      "bad-request",
+    );
+  }
+});
+
+it("refuses a multi-name request even when the leaf has the expected name alone", async () => {
+  const conf = join(dir, "req.cnf");
+  await writeFile(
+    conf,
+    [
+      "[req]",
+      "distinguished_name=dn",
+      "req_extensions=san",
+      "[dn]",
+      "[san]",
+      `subjectAltName=DNS:${hostname},DNS:extra.example.org`,
+    ].join("\n"),
+  );
+  const key = generateKeyPairSync("ec", {
+    namedCurve: "prime256v1",
+  }).privateKey;
+  const keyFile = join(dir, "test.key");
+  await writeFile(keyFile, key.export({ format: "pem", type: "pkcs8" }));
+  const csr = execFileSync(
+    "openssl",
+    ["req", "-new", "-config", conf, "-key", keyFile, "-subj", "/"],
+    { encoding: "utf8" },
+  );
+  await host.launcher.publishCsr({ ...bundle, csr });
+  await expect(
+    installChain(config, chainUri, hostname, download(chain(csr)), [
+      authority.root,
+    ]),
+  ).rejects.toThrow("CSR");
+  await expect(host.launcher.tlsChain()).rejects.toThrow("not-configured");
+});

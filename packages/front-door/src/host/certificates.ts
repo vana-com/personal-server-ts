@@ -1,15 +1,15 @@
 import { spawnSync } from "node:child_process";
-import { createPublicKey, randomUUID } from "node:crypto";
+import { createPublicKey, randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { rename, rm, writeFile } from "node:fs/promises";
-import { get, type IncomingMessage } from "node:http";
+import { open, rm } from "node:fs/promises";
+import { request, type IncomingMessage } from "node:http";
 import { isAbsolute, join } from "node:path";
 import { Readable } from "node:stream";
 import type { S3 } from "@aws-sdk/client-s3";
 import type { TlsCsr } from "../contracts/index.js";
 import { checkChain, MAX_CHAIN_BYTES, requestInfo } from "../front/tls.js";
 import { readCsr } from "./control.js";
-import type { LauncherConfig } from "./launcher.js";
+import { pendingChainFile, type LauncherConfig } from "./launcher.js";
 
 type Config = Pick<LauncherConfig, "runDir" | "tlsChainFile">;
 
@@ -24,14 +24,25 @@ function s3Object(uri: string) {
   return { Bucket: match[1], Key: match[2] };
 }
 
-async function current({ runDir }: Config): Promise<TlsCsr> {
-  const req = get({
+async function operator(
+  { runDir }: Config,
+  commit?: { csr: string; id: string },
+): Promise<IncomingMessage> {
+  const req = request({
     socketPath: join(runDir, "csr.sock"),
-    path: "/v1/tls-csr",
+    method: commit ? "PUT" : "GET",
+    path: commit ? "/v1/tls-chain" : "/v1/tls-csr",
     signal: AbortSignal.timeout(5000),
     agent: false,
   });
-  const [res] = (await once(req, "response")) as [IncomingMessage];
+  const response = once(req, "response");
+  req.end(commit && JSON.stringify(commit));
+  const [res] = (await response) as [IncomingMessage];
+  return res;
+}
+
+async function current(config: Config): Promise<TlsCsr> {
+  const res = await operator(config);
   if (res.statusCode !== 200) {
     res.destroy();
     throw new Error("CSR unavailable");
@@ -119,11 +130,19 @@ export async function installChain(
   });
   if (cert.trim() !== pem.replaceAll("\r\n", "\n").trim())
     throw new Error("Unexpected chain content");
-  const temp = file + "." + randomUUID();
+  const id = randomBytes(16).toString("hex");
+  const temp = pendingChainFile(file, id);
+  const staged = await open(temp, "wx", 0o600);
   try {
-    await writeFile(temp, cert, { flag: "wx", mode: 0o600 });
-    if ((await current(config)).csr !== csr) throw new Error("CSR changed");
-    await rename(temp, file);
+    try {
+      await staged.writeFile(cert);
+    } finally {
+      await staged.close();
+    }
+    const res = await operator(config, { csr, id });
+    res.resume();
+    if (res.statusCode === 409) throw new Error("CSR changed");
+    if (res.statusCode !== 204) throw new Error("Chain commit failed");
   } finally {
     await rm(temp, { force: true });
   }

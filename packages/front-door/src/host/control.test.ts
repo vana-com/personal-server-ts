@@ -329,3 +329,14 @@ it("rejects malformed or oversized CSR bundles without replacing the last one", 
     expect((await post("/v1/tls-csr", body)).status).toBe(400);
   expect(await (await fetch(url + "/v1/tls-csr")).json()).toEqual(bundle);
 });
+
+it("does not expose the chain commit to the guest on TCP", async () => {
+  await open();
+  const commit = vi.spyOn(host.launcher, "commitTlsChain");
+  const response = await fetch(url + "/v1/tls-chain", {
+    method: "PUT",
+    body: JSON.stringify({ csr: "fixture", id: "1".repeat(32) }),
+  });
+  expect(response.status).toBe(404);
+  expect(commit).not.toHaveBeenCalled();
+});

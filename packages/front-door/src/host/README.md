@@ -170,11 +170,19 @@ PEM leaf followed by its intermediates in order, without the root, to the
 chain object. The private key stays in the guest.
 
 `install` limits the response to 64 KiB, verifies the current CSR signature
-and checks the leaf key, hostname, dates, purpose and path to a Node root.
-It rechecks the CSR before atomically replacing `tlsChainFile`. The guest
-independently checks the chain on its normal reload schedule. No restart
-is needed. Missing requests or objects, S3 errors and failed checks exit
-nonzero and leave the previous file in place. Retry on the next timer tick.
+and checks the leaf key, dates, purpose and path to a Node root. The CSR
+and leaf must each have exactly one DNS SAN equal to the supplied hostname.
+The installer stages the validated chain beside `tlsChainFile` and sends
+the exact CSR and random staging ID to `PUT /v1/tls-chain` over `csr.sock`.
+Only the private socket accepts this operation. The launcher compares the
+current CSR and renames the staged file in one event-loop turn. A changed
+or missing CSR returns 409 and leaves the previous file in place. A new
+proof for the same CSR is fine. Deploy the matching launcher and installer
+together. The guest independently checks the chain on its normal reload
+schedule without a restart.
+
+Missing requests or objects, S3 errors and failed checks exit nonzero
+and leave the previous file in place. Retry on the next timer tick.
 Investigate persistent failures and monitor the served certificate's expiry.
 
 ## Certificate issuance and renewal
@@ -183,7 +191,7 @@ Investigate persistent failures and monitor the served certificate's expiry.
    seed is ready the front posts its public request and Nitro proof to
    `POST /v1/tls-csr`. The launcher keeps one pair in memory and clears it
    when the front exits. The host firewall still reserves TCP control for
-   the front. As the service owner, read the pair over the private, read-only
+   the front. As the service owner, read the pair over the private
    HTTP socket inside the mode 0700 runtime directory.
 
    ```sh

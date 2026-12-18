@@ -1,7 +1,7 @@
 /**
  * The launcher's side of HostControl, as plain HTTP/1.1. It listens on the
  * front door's gateway address only, and the firewall lets only the front door
- * reach it. The operator reads the public CSR over a private Unix socket.
+ * reach it. The private Unix socket serves the CSR and commits staged chains.
  * Neither the CSR nor other caller-supplied text goes in launcher events.
  */
 
@@ -104,10 +104,14 @@ export function createControlServer(
     },
   };
 
-  function handle(req: IncomingMessage, res: ServerResponse) {
+  function handle(
+    req: IncomingMessage,
+    res: ServerResponse,
+    handler: Handler = answer,
+  ) {
     const gone = new AbortController();
     res.on("close", () => gone.abort());
-    void answer(req, res, gone.signal).catch((error: unknown) => {
+    void handler(req, res, gone.signal).catch((error: unknown) => {
       const status = error instanceof HostError ? HOST_ERRORS[error.code] : 500;
       if (status === 500) log({ event: "control-error", status });
       if (res.headersSent || res.destroyed) return void res.destroy();
@@ -117,10 +121,19 @@ export function createControlServer(
   }
   const server = createServer(handle);
   server.maxConnections = 128;
-  // The firewall permits only the front on TCP. Give local operators just
-  // the read, over HTTP inside the launcher-owned directory.
+  // Keep the commit off the guest TCP routes, even for the front.
+  const commit: Handler = async (req, res, signal) => {
+    const { csr, id } = await readObject(req);
+    if (signal.aborted) return;
+    if (typeof csr !== "string" || typeof id !== "string")
+      throw new HostError("bad-request");
+    launcher.commitTlsChain(csr, id);
+    res.writeHead(204).end();
+  };
   const operator = createServer((req, res) => {
     if (req.method === "GET" && req.url === "/v1/tls-csr") handle(req, res);
+    else if (req.method === "PUT" && req.url === "/v1/tls-chain")
+      handle(req, res, commit);
     else sendJson(res, 404, { error: "not-found" });
   });
   operator.maxConnections = 4;
