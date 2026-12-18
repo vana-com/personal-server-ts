@@ -171,7 +171,15 @@ print(json.dumps({n: os.environ[n] for n in names if os.environ.get(n)}))'
   done
   die "the Personal Server (PID $pid) stopped"
   ;;
-down) stop_all ;;
+down)
+  # The Account database's container is named by its port and the app's directory by its slot: a `down` of its own (not the
+  # `up` that started them) names both again from the ports the suite passes every verb, or the container stays running.
+  if [ -n "${PDPP_LISTEN_ACCOUNT_DB:-}" ] && [ -n "${PDPP_LISTEN_APP:-}" ]; then
+    export PDPP_VANA_ACCOUNT_DB_PORT="$PDPP_LISTEN_ACCOUNT_DB" PDPP_VANA_ACCOUNT_PORT="$PDPP_LISTEN_APP"
+    export PDPP_VANA_ACCOUNT_SLOT="p$PDPP_LISTEN_APP"
+  fi
+  stop_all
+  ;;
 release) exit 0 ;;
 *) not_offered "verb ${verb:-<none>}" ;;
 esac
