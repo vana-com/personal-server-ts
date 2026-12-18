@@ -111,6 +111,12 @@
   },
   "identityClients": [
     {
+      "clientId": "music_recommendations",
+      "sources": [],
+      "trusted": false,
+      "redirectUri": "https://app.example.com/callback"
+    },
+    {
       "clientId": "identity_named",
       "sources": [
         "registration"
