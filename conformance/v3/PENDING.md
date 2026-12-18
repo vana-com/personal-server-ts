@@ -22,11 +22,11 @@ The items below are written as the contract says but do not work yet. Each names
    `method={sourceMethod}` and `{instanceId}`, the base's `method={sourceAlias}` and `{instance}`). Which copy the
    suite's assembly keeps is the suite's rule and is not written in this repository. Closes when that rule is checked
    (the suite's `assemble v3` prints the assembled document) and the copy it drops is deleted.
-5. **Owner token on Account's consent routes.** The page tasks sign in with `parts/pages.json`'s page session
-   (`ACCOUNT_SESSION`) and signer key (`OWNER_SIGNER_KEY`), which `launch up` writes. Account's JSON consent routes
-   (`reviewRead`, `reviewDecision` in `parts/auth.json`) also need the owner token header the page gets from a wallet
-   signature, and an identity has one presentation (`hooks/pages/NEEDS.md`). Closes with a second presentation for the
-   owner.
+5. **Owner token on Account's consent routes.** Closed. `reviewRead` and `reviewDecision` in `parts/auth.json` put
+   `{ownerToken}` in `x-pdpp-owner-token`; the suite mints that token through `ownerTokenMint` with the owner's boot
+   credential, for the request's source (suite `docs/adapter-contract.md` 6.2). Account's session cookie still comes from
+   the page session (`parts/pages.json`). Before this, Account answered every direct review read 503
+   `transport_unavailable` ("no personal server owner credential is available", proxy-handler.ts `resolveProxy`).
 6. **Client redirect.** `music_recommendations` and `music_recommendations_other` are registered at boot with the
    kit's fixed redirect URI. The contract puts redirect URIs on the suite's client peer (`PDPP_PEER_CLIENT_URL`).
    Closes when the boot registers the peer's redirect URI.
