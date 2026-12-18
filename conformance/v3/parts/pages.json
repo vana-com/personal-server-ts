@@ -111,6 +111,30 @@
       "match": "{app}/pdpp/authorize*",
       "commands": [
         [
+          "each",
+          "decision.pickInstances",
+          "p",
+          [
+            [
+              "check",
+              "css",
+              "[data-testid=\"pdpp-instance-{p.stream}-{p.instance}\"]"
+            ]
+          ]
+        ],
+        [
+          "each",
+          "decision.afterPicks",
+          "a",
+          [
+            [
+              "click",
+              "css",
+              "[data-testid=\"pdpp-instance-continue\"]"
+            ]
+          ]
+        ],
+        [
           "click",
           "css",
           "[data-testid=\"pdpp-approve\"], [data-testid=\"pdpp-consent-refusal-return\"]"
