@@ -89,8 +89,10 @@ export PDPP_VANA_ACCOUNT_HOST=127.0.0.1
 keep_server_log() {
   # The server's own log lines that carry no credential, kept beside the Account log the run keeps, so a refused request is
   # read from the product's reason and not guessed from the page.
-  # Any run of 24 or more letters, digits, dashes or underscores (a token, a key) is replaced.
-  { tail -n 400 "$PDPP_VANA_STATE_DIR/server.log" 2>/dev/null | sed -E 's/[A-Za-z0-9_-]{24,}/<hidden>/g' || true; } >"$PDPP_VANA_ACCOUNT_STATE_DIR/server-refusals.log"
+  # Any run of 24 or more letters, digits, dashes or underscores (a token, a key) is replaced. A stop that finds no log (the
+  # end of the run removes it) leaves what a park kept.
+  [ -s "$PDPP_VANA_STATE_DIR/server.log" ] || return 0
+  tail -n 400 "$PDPP_VANA_STATE_DIR/server.log" | sed -E 's/[A-Za-z0-9_-]{24,}/<hidden>/g' >"$PDPP_VANA_ACCOUNT_STATE_DIR/server-refusals.log" || true
 }
 
 # The suite stops the product (SIGTERM) to copy or restore its state folder and starts it again, so a stop in the middle of a
