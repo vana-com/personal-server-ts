@@ -27,6 +27,8 @@ export type ScopeLoadFailure =
   | "too_large"
   /** What was asked for does not fit in memory together. */
   | "over_budget"
+  /** A listed hash was evicted and the current snapshot does not cover it. */
+  | "history_unavailable"
   /** The source is in a format this server does not know. */
   | "update_required"
   /** The data decrypts and is not what its log says it is. */
@@ -80,6 +82,7 @@ export function failedLoad(
     retryable:
       reason === "gateway_unavailable" ||
       reason === "storage_unavailable" ||
+      reason === "history_unavailable" ||
       reason === "account_mode_unknown" ||
       reason === "loading",
   };
@@ -148,6 +151,8 @@ export function scopeLoadMessage(
       return `Your ${data} is still loading. Try again in a few seconds.`;
     case "too_large":
       return `Your ${data} is too large for always-on right now. Open Vana on your computer to use it.`;
+    case "history_unavailable":
+      return `Vana can't verify the history of your ${data} right now. Try again later.`;
     case "over_budget":
       return "That is too much data for always-on to read at once. Ask about one source at a time.";
     case "invalid_data":

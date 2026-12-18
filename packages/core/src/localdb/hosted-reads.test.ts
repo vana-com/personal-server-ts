@@ -229,6 +229,53 @@ describe("what a person reads about a source", () => {
     },
   );
 
+  it("never reports missing verification history as loaded beside another source", async () => {
+    const chat = "pdpp.chatgpt.conversations";
+    const spotify = "pdpp.spotify.saved_tracks";
+    const { made } = reads({
+      states: {
+        chatgpt: failed("history_unavailable", true),
+        spotify: { state: "ready", position: at("spotify", 1, 1) },
+      },
+      held: [spotify],
+    });
+    const missing = {
+      scope: chat,
+      state: "failed",
+      reason: "history_unavailable",
+      retryable: true,
+    };
+    expect(await made.load([chat, spotify])).toMatchObject([
+      missing,
+      { scope: spotify, state: "loaded" },
+    ]);
+    expect(await made.load([chat])).toEqual([missing]);
+  });
+
+  it("does not hide a history gap when another input of the same scope needs a separate read", async () => {
+    const alias = "combined.conversations";
+    const { made } = reads({
+      aliasScopes: () => [alias],
+      aliasTargets: () =>
+        legacyAliasScopes("chatgpt.conversations").flatMap((target) => [
+          target,
+          { ...target, connector: "anthropic" },
+        ]),
+      states: {
+        chatgpt: failed("history_unavailable", true),
+        anthropic: failed("over_budget", false),
+        spotify: { state: "ready", position: at("spotify", 1, 1) },
+      },
+    });
+    const [combined] = await made.load([alias, "pdpp.spotify.saved_tracks"]);
+    expect(combined).toMatchObject({
+      scope: alias,
+      state: "failed",
+      reason: "history_unavailable",
+      retryable: true,
+    });
+  });
+
   it("says nothing of a source that loaded, or that the owner has not", async () => {
     for (const state of [
       { state: "ready", position: at("chatgpt", 1, 1) },

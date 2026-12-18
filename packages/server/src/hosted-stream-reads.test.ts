@@ -1287,6 +1287,58 @@ describe("a switched account with reads on", () => {
     });
   });
 
+  it("reports missing verification history alone and beside a readable scope", async () => {
+    const a = await account("legacy-v1", 1000);
+    await a.collect("spotify", tracks("garden song"));
+    const hosted = await boot([CHAT, SPOTIFY]);
+    // Keep the log uncompacted and list it without loading its records.
+    for (let i = 0; i < 257; i++) {
+      await a.collect("chatgpt", {
+        conversations: [{ id: "c" + i, title: "garden " + i }],
+      });
+      const read = await hosted.get(`/v1/data/${SPOTIFY}`, "grantee");
+      expect(read.status).toBe(200);
+      await read.text();
+    }
+    const message =
+      "Vana can't verify the history of your ChatGPT data right now. Try again later.";
+    const listed = await hosted.tool("list_granted_scopes");
+    expect.soft(listed.body.scopes).toMatchObject([
+      {
+        scope: CHAT,
+        dataStatus: "unavailable",
+        recommendedAccess: "wait",
+        reason: message,
+      },
+      { scope: SPOTIFY },
+    ]);
+    const search = await hosted.tool("search_personal_context", {
+      query: "garden",
+    });
+    expect.soft(search.body).toMatchObject({
+      results: [{ scope: SPOTIFY }],
+      errors: [
+        { scope: CHAT, error: "scope_unavailable", bodyPreview: message },
+      ],
+    });
+    const single = await hosted.tool("read_scope", { scope: CHAT });
+    expect.soft(single).toMatchObject({
+      isError: true,
+      body: {
+        error: "scope_unavailable",
+        scope: CHAT,
+        status: 503,
+        retryable: true,
+        message,
+      },
+    });
+    const response = await hosted.get(`/v1/data/${CHAT}`, "grantee");
+    expect.soft(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({
+      error: { message, details: { retryable: true } },
+    });
+  }, 120000);
+
   it("names the source that failed and still answers from the others", async () => {
     const a = await account();
     await a.collect("chatgpt", chats("garden plans"));

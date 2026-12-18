@@ -126,6 +126,8 @@ export type HostedFailureReason =
   | "database_failed"
   /** The sources of this one request are together above `maxTotalBytes`. */
   | "over_budget"
+  /** A listed hash was evicted and the current snapshot does not cover it. */
+  | "history_unavailable"
   | "closed";
 
 export type HostedSourceState =
@@ -453,7 +455,7 @@ class NobodyWaits extends Error {}
 
 /** The log is of another history than the one this reader checked. */
 class AnotherHistory extends Error {}
-class HistoryFull extends Error {}
+class HistoryUnavailable extends Error {}
 
 // A device puts back history the log lost. This host has no history of its
 // own: it drops the copy and reads the log the Gateway shows.
@@ -950,7 +952,7 @@ export async function createHostedStreamReader(
     const { head } = known;
     // Further back than the log names its segments, and it may not have them.
     if (known.unlisted !== undefined && known.unlisted > log.base)
-      throw new HistoryFull();
+      throw new HistoryUnavailable();
     const shown: [number, string][] = [...known.listed];
     // Saved and in-memory positions both trust the snapshot through base.
     // A fork within that compacted range is no longer detectable.
@@ -1677,7 +1679,8 @@ export async function createHostedStreamReader(
   ): Promise<Settled | undefined> {
     if (stop.signal.aborted) return failed("closed", false);
     if (error instanceof NobodyWaits) return undefined;
-    if (error instanceof HistoryFull) return failed("over_budget", false);
+    if (error instanceof HistoryUnavailable)
+      return failed("history_unavailable");
     if (error instanceof SourceTooLarge)
       return { state: "too_large", bytes: error.bytes, maxBytes };
     options.logger.warn(

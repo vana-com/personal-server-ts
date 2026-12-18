@@ -108,6 +108,7 @@ function unavailable(
         case "object_missing":
         case "unreadable":
         case "key_mismatch":
+        case "history_unavailable":
         case "over_budget":
           return { scope, state: "failed", reason, retryable };
         default:
@@ -480,15 +481,6 @@ export function createHostedStreamReads(
           ...(dataStatus === "incomplete" && { incomplete: true }),
           ...inTurn,
         });
-      // Left out only for the sources beside it: its own read can load it.
-      if (
-        !isScopePattern(entry) &&
-        own.length < listed.sources.length &&
-        overBudget({ ...listed, sources: own }).length > 0
-      ) {
-        loads.set(entry, { scope: entry, state: "loaded", inTurn: true });
-        continue;
-      }
       const missing = own.flatMap((status) => {
         const why = unavailable(
           connectors === "all" ? patternOf(status.connector) : entry,
@@ -501,6 +493,24 @@ export function createHostedStreamReads(
           ? []
           : [why];
       });
+      // Loading an exact scope on its own can resolve contention for room,
+      // but cannot repair a verification failure on another input.
+      if (
+        !isScopePattern(entry) &&
+        own.length < listed.sources.length &&
+        missing.some(
+          (load) => load.state === "failed" && load.reason === "over_budget",
+        )
+      ) {
+        const failure = missing.find(
+          (load) => load.state === "failed" && load.reason !== "over_budget",
+        );
+        loads.set(
+          entry,
+          failure ?? { scope: entry, state: "loaded", inTurn: true },
+        );
+        continue;
+      }
       // A failure says more than a delete of another source of the same scope.
       missing.sort(
         (a, b) => Number(a.state === "failed") - Number(b.state === "failed"),
