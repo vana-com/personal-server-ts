@@ -31,6 +31,18 @@
           "eligibility",
           "[data-testid=\"pdpp-consent-fatal\"]",
           "text"
+        ],
+        [
+          "capture",
+          "heldData",
+          "[data-testid=\"pdpp-held-data-statements\"]",
+          "content"
+        ],
+        [
+          "capture",
+          "onwardDisclosure",
+          "[data-testid=\"pdpp-onward-disclosure\"]",
+          "content"
         ]
       ]
     },
@@ -196,5 +208,53 @@
         ]
       ]
     }
-  ]
+  ],
+  "disclosure": {
+    "regions": [
+      "heldData",
+      "onwardDisclosure"
+    ],
+    "language": "en",
+    "facets": {
+      "keep-use-for-purpose": [
+        "\\bmay keep using the data it received for the approved purpose, unless you ask for deletion"
+      ],
+      "retention-limit-bounds": [
+        "\\bmay keep each record for at most\\b.*\\bthen must (?:delete|anonymi[sz]e)\\b"
+      ],
+      "no-retention-limit": [
+        "\\bstates no retention limit\\b.*\\bmay keep the data until\\b"
+      ],
+      "owner-can-decline-unlimited": [
+        "\\bcan decline a request that states no retention limit\\b"
+      ],
+      "deletion-any-time": [
+        "\\bask for deletion at any time\\b"
+      ],
+      "learns-on-answer": [
+        "\\blearns of a deletion request\\b.*\\bonly when it next gets an answer\\b"
+      ],
+      "attempt-not-answer": [
+        "\\b(?:try|attempt) is not an answer\\b"
+      ],
+      "not-running-does-not-check": [
+        "\\bnot running does not check\\b"
+      ],
+      "outage-keeps-indefinitely": [
+        "\\bserver stops answering for good\\b.*\\bmay keep using the data\\b"
+      ],
+      "erasure-scope": [
+        "\\bA deletion covers all data\\b"
+      ],
+      "offered-deletion-instruction": [
+        "\\bIf the app offers deletion\\b"
+      ],
+      "independent-recipient-restriction": [
+        "\\bdoes not let the app give your data to an independent recipient\\b"
+      ],
+      "processor-acting-for-client": [
+        "\\bonly process the data for the (?:app|client)\\b.*\\bnot independent recipients\\b"
+      ]
+    }
+  }
 }
