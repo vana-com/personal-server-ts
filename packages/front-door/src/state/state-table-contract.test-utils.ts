@@ -95,6 +95,9 @@ export function describeStateTableContract(
         ]);
       const found = await table.query("P", "C#");
       expect(found.map(({ sk }) => sk)).toEqual(names);
+      const latest = await table.query("P", "C#", 32);
+      const earlier = await table.query("P", "C#", 32, latest[0]!.sk);
+      expect([...earlier, ...latest].map(({ sk }) => sk)).toEqual(names);
     });
 
     it("writes only when every condition holds, and names the first that did not", async () => {

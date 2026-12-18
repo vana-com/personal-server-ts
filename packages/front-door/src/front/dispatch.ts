@@ -2,13 +2,13 @@ import { randomUUID } from "node:crypto";
 import { createHostedReadAccess } from "@opendatalabs/personal-server-ts-core/hosted-read-access";
 import type { McpConnectionRecord } from "@opendatalabs/personal-server-ts-core/mcp";
 import type { SealedEnvelope } from "../keys/index.js";
-import { KeeperRefused } from "../contracts/index.js";
+import { KeeperRefused, type ActivityResult } from "../contracts/index.js";
 import { createCallbacks, type Callbacks } from "./callbacks.js";
 import type { Envelopes } from "./envelope.js";
 import type { Clock } from "./clock.js";
 import type { CheckedGrants } from "./grants.js";
 import type { Identity } from "./identity.js";
-import { failure, revokedScopes, revokedScopesAnswer } from "./mcp-answers.js";
+import { failure } from "./mcp-answers.js";
 import {
   connectPerson,
   PersonRequestTooLarge,
@@ -21,8 +21,7 @@ import {
   SandboxLost,
   type Pool,
 } from "./pool.js";
-import { createPositions } from "./positions.js";
-import type { Read } from "./reads.js";
+import { ReadDeadline, type Read } from "./reads.js";
 import type { Report } from "./report.js";
 import type { FrontPorts, FrontSettings } from "./service.js";
 
@@ -30,7 +29,6 @@ interface Assigned extends PersonLink {
   callbacks: Callbacks;
 }
 type Sandboxes = Pool<Identity, Assigned>;
-const keyOf = ({ id, epoch }: Identity) => `${id}:${epoch}`;
 
 export function personPool(
   settings: FrontSettings,
@@ -40,7 +38,6 @@ export function personPool(
   report: Report,
 ): Sandboxes {
   const { host, keeper } = ports;
-  const positions = ports.positions ?? createPositions();
   return createPool<Identity, SealedEnvelope, Assigned>({
     host,
     clock,
@@ -48,11 +45,7 @@ export function personPool(
     spare: settings.spare,
     prepare: envelopes.get,
     async assign(person, slot, sealed, signal) {
-      const secret = await envelopes.handoff(
-        person,
-        positions.of(keyOf(person)),
-        sealed,
-      );
+      const secret = await envelopes.handoff(person, sealed);
       signal.throwIfAborted();
       const session = await keeper
         .assign({ slot, secret })
@@ -73,7 +66,6 @@ export function personPool(
         storageUrl: settings.storageUrl,
         gatewayUrl: settings.gatewayUrl,
         report,
-        savePosition: (position) => positions.save(keyOf(person), position),
       });
       const link = connectPerson({
         session,
@@ -88,6 +80,38 @@ export function personPool(
   });
 }
 
+// A completed stream can leave its activity write running after lease release.
+// Hand a freed slot directly to the oldest call still within its deadline.
+export function createActivitySlots() {
+  let available = 200;
+  const waiting = new Set<() => void>();
+  function release() {
+    const next = waiting.values().next().value;
+    if (next) next();
+    else available++;
+  }
+  return async (signal: AbortSignal) => {
+    if (signal.aborted) return;
+    if (available) {
+      available--;
+      return release;
+    }
+    return new Promise<typeof release | undefined>((resolve) => {
+      const admit = () => {
+        waiting.delete(admit);
+        signal.removeEventListener("abort", cancel);
+        resolve(release);
+      };
+      const cancel = () => {
+        waiting.delete(admit);
+        resolve(undefined);
+      };
+      waiting.add(admit);
+      signal.addEventListener("abort", cancel, { once: true });
+    });
+  };
+}
+
 export interface CheckedRequest {
   person: Identity;
   grants: CheckedGrants;
@@ -100,15 +124,15 @@ export async function dispatch(options: {
   read: Read;
   connection: McpConnectionRecord;
   message: unknown;
+  beginWork(): () => void;
+  record(result: ActivityResult): Promise<void>;
 }): Promise<Response> {
   const { pool, clock, report, connection, message, read } = options;
   const { signal, deadline } = read;
   const {
     person,
-    grants: { live, dead },
+    grants: { live },
   } = read.checked!;
-  const revoked = revokedScopes(message, live, dead);
-  if (revoked.length) return revokedScopesAnswer(message, revoked);
   const access = createHostedReadAccess({ ...person, grants: live });
   const { id, granteeAddress, granteePublicKey } = connection;
   const requestId = randomUUID();
@@ -139,22 +163,63 @@ export async function dispatch(options: {
     });
     active.throwIfAborted();
     report("mcp-answer", { requestId, status: answer.status });
+    type StreamEnd = "complete" | "failed" | "cancelled";
+    const settle = async (end: StreamEnd) => {
+      // JSON-RPC client errors also have outcome "failed". Only explicit
+      // service failures qualify for a refund.
+      const { activity, status } = answer;
+      if (
+        end === "failed" ||
+        (end === "complete" &&
+          (status >= 500 ||
+            (activity?.outcome === "failed" &&
+              (activity.reason === "gateway_down" ||
+                activity.reason === "source_loading"))))
+      )
+        await read.refund?.();
+      if (answer.activity)
+        await options.record(
+          end === "complete"
+            ? answer.activity
+            : { ...answer.activity, outcome: "failed", count: null },
+        );
+    };
+    const settled = options.beginWork();
+    // Transfer the handler's reservation to the stream and its final write.
+    const releaseActivity = read.releaseActivity;
+    read.releaseActivity = undefined;
+    const finishInBackground = (end: StreamEnd) => {
+      void settle(end).finally(() => {
+        releaseActivity?.();
+        settled();
+      });
+    };
     if (!answer.body) {
       release();
+      finishInBackground("complete");
       return new Response(null, { status: answer.status });
     }
-    // Revoke synchronously before resetting HTTP/2. Waiting for pipeTo or
-    // iterator.return() can otherwise wait behind an indefinitely slow read.
     const reader = answer.body.getReader();
     read.streaming = true;
-    const done = () => {
+    let finished = false;
+    // EOF, reset and lease loss can race. End callback authority synchronously
+    // and let only the first event decide the charge and the activity record.
+    const done = (end: StreamEnd) => {
+      if (finished) return;
+      finished = true;
       active.removeEventListener("abort", aborted);
       release();
       read.done();
+      finishInBackground(end);
     };
     let controller: ReadableStreamDefaultController<Uint8Array>;
     const aborted = () => {
-      done();
+      done(
+        active.reason instanceof SandboxLost ||
+          active.reason instanceof ReadDeadline
+          ? "failed"
+          : "cancelled",
+      );
       controller.error(active.reason);
       void reader.cancel().catch(() => undefined);
     };
@@ -169,17 +234,18 @@ export async function dispatch(options: {
             const chunk = await reader.read();
             if (active.aborted || !read.mayContinue()) return;
             if (chunk.done) {
-              done();
+              done("complete");
               c.close();
             } else c.enqueue(chunk.value);
           } catch (error) {
-            done();
+            if (finished) return;
+            done("failed");
             report("mcp-failed", { requestId });
             c.error(error);
           }
         },
         cancel() {
-          done();
+          done("cancelled");
           return reader.cancel();
         },
       },

@@ -75,12 +75,6 @@ it.runIf(!!process.env.PERSON_TEST_ROOT || existsSync(entry))(
           fetch: remote,
         }),
     });
-    const positions: unknown[][] = [];
-    const assign = host.assign;
-    host.assign = async (input) => {
-      positions.push(input.secret.positions);
-      return assign(input);
-    };
     const front = await createFrontDoor(
       { ...settings, spare: 0 },
       {
@@ -120,9 +114,6 @@ it.runIf(!!process.env.PERSON_TEST_ROOT || existsSync(entry))(
       await host.kill((await host.list()).slots[0]!.slotId);
       const text = await (await client.call(scope)).text();
       expect(text).toContain("answer-marker");
-      expect(positions[1]).toContainEqual(
-        expect.objectContaining({ connector: "spotify" }),
-      );
       expect(signed.length).toBeGreaterThan(1);
       expect(signed.every((token) => token.startsWith("Web3Signed "))).toBe(
         true,

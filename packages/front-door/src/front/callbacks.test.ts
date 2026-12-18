@@ -14,12 +14,6 @@ const REQUEST = "11111111-1111-4111-8111-111111111111";
 const OTHERS_REQUEST = "22222222-2222-4222-8222-222222222222";
 const person = { owner: OWNER, chainId: FAKE_CHAIN_ID, epoch: 3 };
 const SEGMENT = `s-${"1".repeat(64)}`;
-const position = {
-  connector: "github",
-  namespace: "",
-  controlVersion: 1,
-  logPosition: 2,
-};
 const path = (owner: string, scope: string, name: string) =>
   `/v1/chains/${FAKE_CHAIN_ID}/blobs/${owner}/${encodeURIComponent(scope)}/${name}`;
 const CONTROL = path(OWNER, "pdpp.github~", `h-${"1".repeat(64)}`);
@@ -33,7 +27,6 @@ const slowKeys = {
     return keys.deriveKey(...args);
   },
 };
-const savePosition = vi.fn();
 const report = Object.assign(vi.fn(), { takeCounts: () => ({}) });
 let callbacks: ReturnType<typeof createCallbacks>;
 let client: http2.ClientHttp2Session;
@@ -41,14 +34,12 @@ let close: () => void;
 
 beforeEach(async () => {
   deriving = undefined;
-  savePosition.mockClear();
   report.mockClear();
   callbacks = createCallbacks({
     keys: slowKeys,
     storageUrl: "https://storage.example",
     gatewayUrl: "https://gateway.example",
     person,
-    savePosition,
     report,
   });
   const server = http2.createServer(callbacks.handle);
@@ -171,18 +162,6 @@ it("keeps a signature back when the request ends while it is made", async () => 
   const end = callbacks.begin(REQUEST, access("github.profile"));
   deriving = async () => end();
   expect(await signRead(CONTROL)).toEqual({ status: 403, text: "" });
-});
-
-it("remembers a position of a granted source only", async () => {
-  callbacks.begin(REQUEST, access("github.profile"));
-  const save = (value: unknown, id = REQUEST) =>
-    call("PUT", "/v1/positions", value, id);
-  expect((await save(position)).status).toBe(204);
-  expect(savePosition).toHaveBeenCalledExactlyOnceWith(position);
-  expect((await save({ ...position, connector: "spotify" })).status).toBe(403);
-  expect((await save({ ...position, extra: 1 })).status).toBe(400);
-  expect((await save(position, OTHERS_REQUEST)).status).toBe(403);
-  expect(savePosition).toHaveBeenCalledOnce();
 });
 
 it("refuses a large body, a broken one and an unknown route", async () => {

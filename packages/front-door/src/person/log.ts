@@ -13,7 +13,7 @@ export type LogEvent =
   /** One request was answered, with its HTTP status. */
   | "request"
   | "request-cancelled"
-  /** A signature or a position the front door did not take. */
+  /** A signing callback failed. */
   | "callback-failed"
   | "session-ended"
   /** Warnings of the code that reads, as a count. What they say is dropped. */

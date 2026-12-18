@@ -5,7 +5,22 @@
  * that says why, with HTTP 200.
  */
 
-import type { McpConnectionGrant } from "@opendatalabs/personal-server-ts-core/mcp";
+import {
+  CallToolRequestSchema,
+  isJSONRPCRequest,
+} from "@modelcontextprotocol/sdk/types.js";
+import { activityOf } from "../person/activity.js";
+import type { ActivityResult } from "../contracts/index.js";
+import type { CheckedGrants } from "./grants.js";
+import { z } from "zod";
+import {
+  LOADED_SEARCH_PAGE_BYTES,
+  READ_ONLY_MCP_PROFILE,
+  requestedDataScopes,
+  withScopeLoads,
+  type McpConnectionRecord,
+  type McpConnectionGrant,
+} from "@opendatalabs/personal-server-ts-core/mcp";
 
 interface Call {
   id: string | number;
@@ -24,7 +39,19 @@ export function callsIn(message: unknown): Call[] {
   );
 }
 
+export function parseError(): Response {
+  return Response.json(
+    {
+      jsonrpc: "2.0",
+      id: null,
+      error: { code: -32700, message: "Parse error" },
+    },
+    { status: 400 },
+  );
+}
+
 export function failure(message: unknown, text: string): Response {
+  if (message === undefined) return parseError();
   const answers = callsIn(message).map(({ id, method }) => ({
     jsonrpc: "2.0",
     id,
@@ -32,9 +59,18 @@ export function failure(message: unknown, text: string): Response {
       ? { result: { content: [{ type: "text", text }], isError: true } }
       : { error: { code: -32000, message: text } }),
   }));
-  return Response.json(Array.isArray(message) ? answers : answers[0], {
-    headers: { "cache-control": "no-store" },
-  });
+  return Response.json(
+    Array.isArray(message)
+      ? answers
+      : (answers[0] ?? {
+          jsonrpc: "2.0",
+          id: null,
+          error: { code: -32000, message: text },
+        }),
+    {
+      headers: { "cache-control": "no-store" },
+    },
+  );
 }
 
 /**
@@ -86,4 +122,66 @@ export function revokedScopesAnswer(
     message,
     JSON.stringify({ error: "scope_revoked", scopes, message: text }),
   );
+}
+
+// Use the sandbox's own handlers for denials, including the per-scope
+// errors in an empty search. No storage or signing client exists here.
+function noRead(): never {
+  throw new Error("Cannot read data during admission");
+}
+const noData = withScopeLoads(
+  {
+    searchPageBytes: LOADED_SEARCH_PAGE_BYTES,
+    listScopes: noRead,
+    getScopeMetadata: noRead,
+    readScopeBlocks: noRead,
+    readRawScopeFile: noRead,
+  },
+  [],
+);
+
+export async function scopeRefusal(
+  message: unknown,
+  connection: McpConnectionRecord,
+  { live, dead }: CheckedGrants,
+  record: (activity: ActivityResult) => Promise<void>,
+): Promise<Response | undefined> {
+  // Leave malformed requests to the sandbox transport and its SDK errors.
+  if (!isJSONRPCRequest(message) || message.method !== "tools/call") return;
+  const call = CallToolRequestSchema.safeParse(message);
+  if (!call.success) return;
+  const revoked = revokedScopes(message, live, dead);
+  if (revoked.length) return revokedScopesAnswer(message, revoked);
+  const { params } = call.data;
+  const tool = READ_ONLY_MCP_PROFILE.tools.find((t) => t.name === params.name);
+  if (
+    !tool ||
+    tool.name === "request_scope_access" ||
+    !("scope" in tool.inputSchema || "scopes" in tool.inputSchema)
+  )
+    return;
+  const granted = { ...connection, grants: live };
+  // A mixed search still needs the sandbox for the scopes it may read.
+  if (requestedDataScopes(granted, message).length) return;
+  const args = z.object(tool.inputSchema).safeParse(params.arguments);
+  if (
+    !args.success ||
+    (Array.isArray(args.data.scopes) && !args.data.scopes.length)
+  )
+    return;
+  const result = await tool.handler(args.data, {
+    connection: granted,
+    readClient: noData,
+  });
+  const answer = { jsonrpc: "2.0", id: message.id, result };
+  await record(
+    activityOf({
+      message,
+      answer,
+      granted: [],
+      loads: new Map(),
+      read: new Set(),
+    }),
+  );
+  return Response.json(answer, { headers: { "cache-control": "no-store" } });
 }

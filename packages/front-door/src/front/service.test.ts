@@ -1,3 +1,28 @@
+import { pino } from "pino";
+import { HOSTED_SOURCE_NAMES } from "@opendatalabs/personal-server-ts-core/hosted-read-access";
+import { createHostedStreamReads } from "@opendatalabs/personal-server-ts-core/hosted-stream-reads";
+import {
+  READ_ONLY_MCP_PROFILE,
+  type McpConnectionRecord,
+} from "@opendatalabs/personal-server-ts-core/mcp";
+import {
+  createPersonAccess,
+  createPersonMcpExecutor,
+  hostedStreamSyncRead,
+} from "@opendatalabs/personal-server-ts-server/person";
+import { createGateway } from "./gateway.js";
+import { ACTIVITY_HEADER } from "../contracts/index.js";
+import { createActivity } from "../state/activity.js";
+import { createMemoryStateTable } from "../state/memory-state-table.js";
+import {
+  approval,
+  openFrontDoor,
+  startSignIn,
+  CODEC,
+  KEYS,
+  TABLE_NAME,
+  setEra,
+} from "../state/sign-in.test-utils.js";
 import { buildWeb3SignedHeader } from "@opendatalabs/vana-sdk/node";
 import { origin, settings, signIn } from "./oauth.test-utils.js";
 import { privateKeyToAccount } from "viem/accounts";
@@ -402,27 +427,6 @@ it("stops at the drain deadline even if the launcher never acknowledges stop", a
   });
   await clock.advance(200);
   expect(done).toBe(true);
-});
-
-it("refuses the read if positions cannot be loaded", async () => {
-  await service.drain(0);
-  service = await createFrontDoor(settings, {
-    host,
-    keeper,
-    clock,
-    requestFetch: gateway.fetch,
-    report: createReport((line) => logs.push(line)),
-    positions: {
-      of() {
-        throw new Error("position-marker");
-      },
-      save() {},
-    },
-  });
-  const client = await signIn(local, gateway, owner);
-  expect((await client.call()).status).toBe(503);
-  expect(calls).toHaveLength(0);
-  expect(logs.join("")).not.toContain("position-marker");
 });
 
 it.each([
@@ -1479,4 +1483,610 @@ it("pins a proposed grant through a pending lookup and sweeps it after refusal",
   expect((await pending).status).toBe(503);
   await clock.advance(30000);
   expect((await propose(scopes)).status).toBe(200);
+});
+
+async function meteredClient(scopes?: string[]) {
+  const table = createMemoryStateTable();
+  const counter = vi.spyOn(table, "add");
+  await setEra(table, 1);
+  await service.drain(0);
+  service = await createFrontDoor(
+    { ...settings, dynamo: { region: "local", tableName: TABLE_NAME } },
+    {
+      host,
+      keeper,
+      clock,
+      requestFetch: gateway.fetch,
+      report: createReport((line) => logs.push(line)),
+      openDynamo: () => ({ table, buckets: table, close: () => {} }),
+    },
+  );
+  const history = createActivity(table, CODEC, KEYS.lookup);
+  return {
+    table,
+    client: await signIn(local, gateway, owner, scopes),
+    counter,
+    charges: () => counter.mock.calls.map(([, by]) => by),
+    activity: () => history.list(owner.address),
+  };
+}
+
+it.each(["sandbox death", "deadline", "client cancellation"])(
+  "settles activity and charges once after mid-stream %s",
+  async (end) => {
+    const { client, charges, activity } = await meteredClient();
+    answer = ({ response }) => {
+      response.writeHead(200, {
+        [ACTIVITY_HEADER]: Buffer.from(
+          JSON.stringify({
+            tool: "read_scope",
+            sources: ["github"],
+            outcome: "ok",
+            count: 1,
+          }),
+        ).toString("base64url"),
+      });
+      response.write("x");
+    };
+    const reader = (await client.call()).body!.getReader();
+    await reader.read();
+    expect(await activity()).toEqual([]);
+    if (end === "client cancellation") await reader.cancel();
+    else {
+      if (end === "deadline") await clock.advance(55_000);
+      else await host.kill(calls[0]!.slotId);
+      await expect(reader.read()).rejects.toThrow();
+    }
+    await expect
+      .poll(activity)
+      .toMatchObject([{ outcome: "failed", count: null }]);
+    expect(charges()).toEqual(end === "client cancellation" ? [1] : [1, -1]);
+  },
+);
+
+it.each([1, 200, null])(
+  "rejects batches without charging or dispatching (next charge=%s)",
+  async (next) => {
+    const { client, charges, counter, activity } = await meteredClient();
+    counter.mockResolvedValue(next);
+    const dispatched = vi.fn();
+    answer = dispatched;
+    for (const batch of [
+      [],
+      [{ jsonrpc: "2.0", id: 1, method: "tools/call" }],
+    ]) {
+      const response = await request("/mcp", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer " + client.token,
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify(batch),
+      });
+      expect.soft(response.status).toBe(400);
+      expect.soft(await response.json()).toMatchObject({
+        jsonrpc: "2.0",
+        id: null,
+        error: { code: -32600 },
+      });
+    }
+    expect(charges()).toEqual([]);
+    expect(dispatched).not.toHaveBeenCalled();
+    expect(await activity()).toMatchObject([
+      { outcome: "failed" },
+      { outcome: "failed" },
+    ]);
+  },
+);
+
+it("refunds a gateway failure reported in a completed tool response", async () => {
+  const { client, charges, activity } = await meteredClient();
+  answer = (call) => {
+    call.response.setHeader(
+      ACTIVITY_HEADER,
+      Buffer.from(
+        JSON.stringify({
+          tool: "read_scope",
+          sources: [],
+          outcome: "failed",
+          count: null,
+          reason: "gateway_down",
+        }),
+      ).toString("base64url"),
+    );
+    answerJson(call, { jsonrpc: "2.0", id: 1, result: { isError: true } });
+  };
+  await (await client.call()).json();
+  expect(charges()).toEqual([1, -1]);
+  expect(await activity()).toMatchObject([{ outcome: "failed" }]);
+});
+
+it.each([false, true])(
+  "charges malformed JSON and returns a parse error without a sandbox (exhausted=%s)",
+  async (exhausted) => {
+    const { client, charges, counter } = await meteredClient();
+    if (exhausted) counter.mockResolvedValueOnce(null);
+    const response = await request("/mcp", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer " + client.token,
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+      },
+      body: "{",
+    });
+    expect.soft(response.status).toBe(400);
+    expect.soft(charges()).toEqual([1]);
+    expect(await response.json()).toMatchObject({
+      jsonrpc: "2.0",
+      id: null,
+      error: { code: -32700 },
+    });
+    expect(calls).toHaveLength(0);
+  },
+);
+
+it("refunds a delayed charge when the deadline precedes a disconnect", async () => {
+  const { client, counter, charges } = await meteredClient();
+  const caller = new AbortController();
+  const started = deferred<void>();
+  const release = deferred<number>();
+  counter.mockImplementationOnce(() => {
+    started.resolve();
+    return release.promise;
+  });
+  const response = request("/mcp", {
+    method: "POST",
+    signal: caller.signal,
+    headers: {
+      authorization: "Bearer " + client.token,
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "read_scope", arguments: { scope: "github.profile" } },
+    }),
+  });
+  await started.promise;
+  await clock.advance(55_000);
+  expect((await response).status).toBe(503);
+  caller.abort();
+  release.resolve(1);
+  await clock.advance(0);
+  expect(charges()).toEqual([1, -1]);
+});
+
+it("keeps the charge when the client cancels before the first byte", async () => {
+  const { client, charges } = await meteredClient();
+  const caller = new AbortController();
+  answer = () => caller.abort();
+  await request("/mcp", {
+    method: "POST",
+    signal: caller.signal,
+    headers: {
+      authorization: "Bearer " + client.token,
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "read_scope", arguments: { scope: "github.profile" } },
+    }),
+  });
+  expect(caller.signal.aborted).toBe(true);
+  expect(charges()).toEqual([1]);
+});
+
+it.each(["ungranted", "revoked"])(
+  "refuses %s scopes before quota and placement",
+  async (mode) => {
+    const revoked = mode === "revoked";
+    const { client, charges, counter } = await meteredClient(
+      revoked ? ["github.profile", "spotify.profile"] : undefined,
+    );
+    if (revoked) {
+      await gateway.revoke(client.grants[1]!.grantId, owner);
+      counter.mockResolvedValue(null);
+    }
+    const response = await client.call("spotify.profile");
+    const { result } = await response.json();
+    expect.soft(charges()).toEqual([]);
+    expect.soft(calls).toHaveLength(0);
+    expect(result.isError).toBe(true);
+    expect(JSON.parse(result.content[0].text)).toMatchObject(
+      revoked
+        ? {
+            error: "scope_revoked",
+            scopes: ["spotify.profile"],
+          }
+        : {
+            error: "scope_not_granted",
+            message:
+              "Scope 'spotify.profile' is not covered by any grant on this MCP connection.",
+            grantedScopes: ["github.profile"],
+          },
+    );
+  },
+);
+
+async function sandboxAnswer(
+  message: unknown,
+  connection: McpConnectionRecord,
+) {
+  const logger = pino({ level: "silent" });
+  const reads = createHostedStreamReads({
+    ...HOSTED_SOURCE_NAMES,
+    logger,
+    waitMs: 1000,
+    async open() {
+      throw new Error("A refusal should not open storage");
+    },
+  });
+  try {
+    const deps = {
+      serverOrigin: origin,
+      gateway: createGateway(settings.gatewayUrl, gateway.fetch).client,
+    };
+    const opened = await createPersonAccess({
+      ...deps,
+      gatewayConfig,
+      owner: owner.address,
+      chainId: gatewayConfig.chainId,
+    })(connection);
+    const execute = createPersonMcpExecutor({
+      ...deps,
+      logger,
+      profile: READ_ONLY_MCP_PROFILE,
+      accessLogWriter: { write: async () => {} },
+      accountStorageMode: { owner: owner.address, read: () => "switched" },
+      streamSyncRead: hostedStreamSyncRead(reads),
+    });
+    const response = await execute(
+      new Request(origin + "/mcp", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify(message),
+      }),
+      opened.connection,
+      opened.access,
+    );
+    return await response.json();
+  } finally {
+    await reads.close();
+  }
+}
+
+it.each([
+  "read_scope",
+  "list_scope_blocks",
+  "get_scope_file",
+  "search_personal_context",
+])("matches the sandbox refusal for ungranted %s", async (name) => {
+  const { client, table, charges } = await meteredClient();
+  const stored = await openFrontDoor(table).getConnection(client.connectionId);
+  const scope = "spotify.profile";
+  const args =
+    name === "search_personal_context"
+      ? { query: "music", scopes: [scope] }
+      : { scope };
+  const message = {
+    jsonrpc: "2.0",
+    id: 2,
+    method: "tools/call",
+    params: { name, arguments: args },
+  };
+  // Compare the entire reply, including the search's elapsedMs.
+  vi.spyOn(Date, "now").mockReturnValue(Date.now());
+  const expected = await sandboxAnswer(message, stored!.connection);
+  const response = await request("/mcp", {
+    method: "POST",
+    headers: {
+      authorization: "Bearer " + client.token,
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+    },
+    body: JSON.stringify(message),
+  });
+  expect(await response.json()).toEqual(expected);
+  expect(calls).toHaveLength(0);
+  expect(charges()).toEqual([]);
+});
+
+it("lets the sandbox validate a fractional request ID before refusing a scope", async () => {
+  const { client, table, charges } = await meteredClient();
+  const stored = await openFrontDoor(table).getConnection(client.connectionId);
+  answer = async (call) => {
+    answerJson(
+      call,
+      await sandboxAnswer(call.body.message, stored!.connection),
+    );
+  };
+  const response = await request("/mcp", {
+    method: "POST",
+    headers: {
+      authorization: "Bearer " + client.token,
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 2.5,
+      method: "tools/call",
+      params: { name: "read_scope", arguments: { scope: "spotify.profile" } },
+    }),
+  });
+  expect(await response.json()).toMatchObject({
+    jsonrpc: "2.0",
+    id: null,
+    error: { code: -32700 },
+  });
+  expect(charges()).toEqual([1]);
+});
+
+it("records scope denials without charging an empty search", async () => {
+  const { client, activity, charges } = await meteredClient();
+  await (await client.call("spotify.profile")).text();
+  const response = await request("/mcp", {
+    method: "POST",
+    headers: {
+      authorization: "Bearer " + client.token,
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: {
+        name: "search_personal_context",
+        arguments: { query: "music", scopes: ["spotify.profile"] },
+      },
+    }),
+  });
+  const { result } = await response.json();
+  expect(JSON.parse(result.content[0].text)).toMatchObject({
+    errors: [{ scope: "spotify.profile", error: "scope_not_granted" }],
+  });
+  expect(charges()).toEqual([]);
+  expect(calls).toHaveLength(0);
+  expect(await activity()).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        tool: "read_scope",
+        outcome: "refused",
+        sources: [],
+      }),
+    ]),
+  );
+});
+
+it("lists the active connection before 100 revoked connections with higher IDs", async () => {
+  const { client, table } = await meteredClient();
+  const other = openFrontDoor(table);
+  const ids = [client.connectionId];
+  for (let i = 0; i < 100; i++) {
+    const { authorizationId, connectionId } = await startSignIn(other);
+    await other.approve(approval(authorizationId, owner.address));
+    ids.push(connectionId);
+  }
+  ids.sort();
+  for (const id of ids.slice(1)) await other.revoke(id);
+
+  const response = await ownerConnections();
+  const { connections } = await response.json();
+  expect(connections).toHaveLength(100);
+  expect(connections[0]).toMatchObject({ id: ids[0], status: "approved" });
+  expect(
+    connections.slice(1).map((row: { status: string }) => row.status),
+  ).toEqual(Array(99).fill("revoked"));
+  expect(response.headers.get("x-vana-connections-truncated")).toBe("true");
+});
+
+it("bounds owner connection reads and signals a truncated list", async () => {
+  const { table } = await meteredClient();
+  const other = openFrontDoor(table);
+  for (let i = 0; i < 100; i++) {
+    const { authorizationId } = await startSignIn(other);
+    await other.approve(approval(authorizationId, owner.address));
+  }
+  let active = 0,
+    peak = 0,
+    count = 0;
+  const get = table.get;
+  table.get = async (key) => {
+    if (key.sk !== "conn") return get(key);
+    count++;
+    peak = Math.max(peak, ++active);
+    const row = await get(key);
+    active--;
+    return row;
+  };
+  const response = await ownerConnections();
+  expect.soft(peak).toBeLessThanOrEqual(8);
+  expect.soft(count).toBe(100);
+  expect.soft((await response.json()).connections).toHaveLength(100);
+  expect(response.headers.get("x-vana-connections-truncated")).toBe("true");
+});
+
+it("stops reading owner links after 1,024 and signals a truncated list", async () => {
+  const { table } = await meteredClient();
+  const other = openFrontDoor(table);
+  const ids: string[] = [];
+  for (let i = 0; i < 32; i++) {
+    const { authorizationId, connectionId } = await startSignIn(other);
+    await other.approve(approval(authorizationId, owner.address));
+    ids.push(connectionId);
+  }
+  for (const id of ids) await other.revoke(id);
+  // The client's own connection stays active; the rest repeat without end.
+  const query = table.query.bind(table);
+  const [pk, page] = await (async () => {
+    let seen: [string, Awaited<ReturnType<typeof table.query>>] | undefined;
+    const spy = vi.spyOn(table, "query").mockImplementation(async (...args) => {
+      const rows = await query(...args);
+      if (args[1] === "C#") seen ??= [args[0], rows];
+      return rows;
+    });
+    await ownerConnections();
+    spy.mockRestore();
+    return seen!;
+  })();
+  let pages = 0;
+  vi.spyOn(table, "query").mockImplementation(async (...args) => {
+    if (args[0] !== pk || args[1] !== "C#") return query(...args);
+    pages++;
+    return page;
+  });
+  const response = await ownerConnections();
+  expect(pages).toBe(32);
+  expect(response.headers.get("x-vana-connections-truncated")).toBe("true");
+});
+
+it("waits for activity capacity before dispatch and drops expired waiters", async () => {
+  const { client, table, counter } = await meteredClient();
+  counter.mockResolvedValue(1); // Isolate host capacity from the daily owner limit.
+  const resume = deferred<void>();
+  const write = table.write;
+  let pending = 0;
+  vi.spyOn(table, "write").mockImplementation(async (ops) => {
+    const [op] = ops;
+    if (op?.op === "put" && op.item.sk.startsWith("L#")) {
+      pending++;
+      await resume.promise;
+      pending--;
+    }
+    await write(ops);
+  });
+  answer = ({ response }) => {
+    response.writeHead(200, {
+      [ACTIVITY_HEADER]: Buffer.from(
+        JSON.stringify({
+          tool: "read_scope",
+          sources: ["github"],
+          outcome: "ok",
+          count: 1,
+        }),
+      ).toString("base64url"),
+    });
+    response.end("{}");
+  };
+  try {
+    for (let i = 0; i < 200; i++) await (await client.call()).text();
+    expect(pending).toBe(200);
+    const expired = client.call();
+    await clock.advance(55_000);
+    expect.soft((await expired).status).toBe(503);
+    const waiting = client.call();
+    await clock.advance(1000);
+    expect.soft(calls).toHaveLength(200);
+    expect.soft(pending).toBe(200);
+    resume.resolve();
+    expect(await (await waiting).text()).toBe("{}");
+    expect(calls).toHaveLength(201);
+    expect(calls.at(-1)!.deadlineMs).toBe(54_000);
+  } finally {
+    resume.resolve();
+  }
+}, 30_000);
+
+it("closes a completed stream at 54s while drain waits for activity", async () => {
+  const { client, table, charges, activity } = await meteredClient();
+  answer = ({ response }) => {
+    response.writeHead(200, {
+      [ACTIVITY_HEADER]: Buffer.from(
+        JSON.stringify({
+          tool: "read_scope",
+          sources: ["github"],
+          outcome: "ok",
+          count: 1,
+        }),
+      ).toString("base64url"),
+    });
+    response.write("{}");
+  };
+  const reader = (await client.call()).body!.getReader();
+  await reader.read();
+  await clock.advance(54000);
+  const writing = deferred<void>(),
+    resume = deferred<void>();
+  const write = table.write;
+  vi.spyOn(table, "write").mockImplementationOnce(async (ops) => {
+    writing.resolve();
+    await resume.promise;
+    await write(ops);
+  });
+  let closed = false,
+    drained = false;
+  const eof = reader.read().then((chunk) => {
+    closed = chunk.done;
+  });
+  void service.drain(5000).then(() => {
+    drained = true;
+  });
+  calls[0]!.response.end();
+  await writing.promise;
+  await clock.advance(1);
+  expect.soft(closed).toBe(true);
+  await clock.advance(1999);
+  expect.soft(drained).toBe(false);
+  resume.resolve();
+  await eof;
+  await service.drained;
+  expect(charges()).toEqual([1]);
+  expect(await activity()).toMatchObject([{ outcome: "ok", count: 1 }]);
+});
+
+it("releases a grant version after another host revokes the connection", async () => {
+  const { client, table } = await meteredClient();
+  const grant = client.grants[0]!;
+  const builder = [...gateway.builders.values()][0]!;
+  gateway.grants.set(
+    grant.grantId,
+    await signedGrant(1, owner, builder, grant.scopes, 0n, 2n),
+  );
+  const reading = await client.call();
+  await openFrontDoor(table).revoke(client.connectionId);
+  await clock.advance(30000);
+  // A remote revoke does not tear down this host's in-flight stream.
+  expect(await reading.text()).toContain(owner.address);
+  await clock.advance(30000);
+
+  // Reusing the ID at version 1 only works once both pins are gone.
+  gateway.grants.clear();
+  const fresh = await signIn(local, gateway, owner);
+  expect(fresh.grants[0]!.grantId).toBe(grant.grantId);
+  expect(await (await fresh.call()).text()).toContain(owner.address);
+});
+
+it("checks shared grant pins in bounded batches and retries unavailable reads", async () => {
+  const { table, client } = await meteredClient();
+  for (let i = 0; i < 8; i++) await signIn(local, gateway, owner);
+  const checked: string[] = [];
+  let active = 0,
+    peak = 0;
+  const get = table.get;
+  table.get = async (key) => {
+    if (key.sk !== "conn") return get(key);
+    checked.push(key.pk);
+    peak = Math.max(peak, ++active);
+    const row = await get(key);
+    active--;
+    if (key.pk === "C#" + client.connectionId) throw Error("Unavailable");
+    return row;
+  };
+  await clock.advance(60000);
+  expect(peak).toBeLessThanOrEqual(8);
+  expect(new Set(checked).size).toBe(9);
+  expect(
+    checked.filter((pk) => pk === "C#" + client.connectionId),
+  ).toHaveLength(2);
 });

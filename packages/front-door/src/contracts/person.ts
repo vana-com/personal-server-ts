@@ -1,6 +1,5 @@
 /** Front door <-> person sandbox: HTTP/2 inside the encrypted channel. */
 
-import type { HostedSourcePosition } from "@opendatalabs/personal-server-ts-core/hosted-stream-reader";
 import type { McpConnectionGrant } from "@opendatalabs/personal-server-ts-core/mcp";
 import type { Address, Hex } from "viem";
 
@@ -55,8 +54,4 @@ export interface PersonCallbacks {
     uri: string;
   }): Promise<{ authorization: string }>; // POST /v1/storage-reads/sign
   signCutoverRead(r: { requestId: string }): Promise<{ authorization: string }>; // POST /v1/cutover-reads/sign
-  savePosition(r: {
-    requestId: string;
-    position: HostedSourcePosition;
-  }): Promise<void>; // PUT /v1/positions, the position as the body
 }

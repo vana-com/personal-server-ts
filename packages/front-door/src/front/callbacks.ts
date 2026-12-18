@@ -1,6 +1,5 @@
 /**
- * What one person sandbox may ask of the front door: a signature for one read,
- * and to remember how far it read. Every call names a request that is under way
+ * A sandbox may ask for a signature for one read. Every call names a live request
  * in this sandbox. The front door decides from the grants it checked for that
  * request, and never from what the sandbox says about itself.
  */
@@ -11,7 +10,6 @@ import type {
   IncomingHttpHeaders,
 } from "node:http2";
 import type { HostedReadAccess } from "@opendatalabs/personal-server-ts-core/hosted-read-access";
-import type { HostedSourcePosition } from "@opendatalabs/personal-server-ts-core/hosted-stream-reader";
 import { REQUEST_ID_HEADER } from "../contracts/index.js";
 import {
   CutoverReadRefused,
@@ -21,7 +19,6 @@ import {
   type KeyDeriver,
   type ReadSession,
 } from "../keys/index.js";
-import { parsePosition } from "./positions.js";
 import type { Report } from "./report.js";
 
 const MAX_BODY_BYTES = 16 * 1024;
@@ -32,7 +29,6 @@ export interface CallbacksOptions {
   gatewayUrl: string;
   /** Whose sandbox this is. Fixed when it was assigned. */
   person: Omit<ReadSession, "isLive">;
-  savePosition(position: HostedSourcePosition): void;
   report: Report;
 }
 
@@ -89,18 +85,6 @@ export function createCallbacks(options: CallbacksOptions): Callbacks {
           isLive: session.isLive,
           body: await signCutoverRead({ keys, gatewayUrl }, session),
         };
-      case "PUT /v1/positions": {
-        const position = parsePosition(body);
-        if (!position) return { status: 400 };
-        const { sources } = access;
-        if (
-          !session.isLive() ||
-          (sources !== "all" && !sources.has(position.connector))
-        )
-          return { status: 403 };
-        options.savePosition(position);
-        return { status: 204 };
-      }
       default:
         return { status: 404 };
     }

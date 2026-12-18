@@ -1,7 +1,6 @@
 /**
- * The requests the front door waits for now. A signature, a saved position and a
- * read all need one: without a request that may read a path, nothing of it is
- * asked for, and what is under way ends.
+ * The requests the front door waits for now. Signatures and reads
+ * require a live request with access to the path.
  */
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { HostedReadAccess } from "@opendatalabs/personal-server-ts-core/hosted-read-access";

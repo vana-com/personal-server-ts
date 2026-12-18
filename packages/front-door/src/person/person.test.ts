@@ -85,8 +85,6 @@ async function sandbox() {
   cleanup.push(() => rm(root, { recursive: true, force: true }));
   const { account, grants } = await hostedAccount();
   const state = {
-    refusePosition: false,
-    holdPosition: false,
     down: false,
     remainingGrantLookups: Infinity,
     refuse: false,
@@ -249,7 +247,6 @@ async function sandbox() {
         if (!allowed) late.push(id);
         const storage = path === "/v1/storage-reads/sign";
         if (
-          (state.refusePosition && path === "/v1/positions") ||
           !allowed ||
           (storage && (state.refuse || !allowed.mayReadPath(body.uri)))
         ) {
@@ -257,19 +254,12 @@ async function sandbox() {
           stream.end();
           return;
         }
-        if (
-          (storage && state.holdSigning) ||
-          (state.holdPosition && path === "/v1/positions")
-        ) {
+        if (storage && state.holdSigning) {
           held.push(stream);
           return;
         }
         stream.respond({ ":status": 200 });
-        stream.end(
-          path === "/v1/positions"
-            ? undefined
-            : JSON.stringify({ authorization: "Web3Signed " + TOKEN }),
-        );
+        stream.end(JSON.stringify({ authorization: "Web3Signed " + TOKEN }));
       });
     });
     const socket = net.connect(session.callbacksSocket);
@@ -364,7 +354,7 @@ const tool = (name: string, args: unknown) => ({
   params: { name, arguments: args },
 });
 
-it("waits for its owner, serves a signed read and saves its position on the callbacks socket", async () => {
+it("waits for its owner and uses the callbacks socket only for signatures", async () => {
   const s = await sandbox();
   expect(s.operations).toEqual(["assignment"]);
   await s.account.collect("chatgpt", {
@@ -383,12 +373,8 @@ it("waits for its owner, serves a signed read and saves its position on the call
     sources: ["ChatGPT"],
   });
   expect(s.callbacks.every((c) => c.id === id)).toBe(true);
-  expect(s.callbacks.map((c) => c.path)).toEqual(
-    expect.arrayContaining([
-      "/v1/storage-reads/sign",
-      "/v1/cutover-reads/sign",
-      "/v1/positions",
-    ]),
+  expect(new Set(s.callbacks.map((c) => c.path))).toEqual(
+    new Set(["/v1/storage-reads/sign", "/v1/cutover-reads/sign"]),
   );
   expect(new Set(s.tokens)).toEqual(new Set(["Web3Signed " + TOKEN]));
   expect(s.account.remote.writes).toEqual([]);
@@ -683,156 +669,6 @@ it("resets outstanding callbacks and ignores a signature after cancellation", as
   );
   expect(s.tokens).toEqual([]);
   expect(s.late).toEqual([]);
-});
-
-async function pendingPosition() {
-  const s = await sandbox();
-  await s.account.collect("chatgpt", {
-    conversations: [{ id: "1", title: DATA }],
-  });
-  s.state.holdPosition = true;
-  const { call } = await s.assign();
-  const request = call();
-  await vi.waitFor(() => expect(s.held.length).toBeGreaterThan(0), {
-    timeout: 4000,
-  });
-  s.state.holdPosition = false;
-  const revoke = () => {
-    s.grants[0] = { ...s.grants[0]!, revokedAt: "2026-01-01T00:00:00.000Z" };
-  };
-  const release = (status: number) => {
-    for (const stream of s.held) {
-      if (stream.closed || stream.headersSent) continue;
-      stream.respond({ ":status": status });
-      stream.end();
-    }
-  };
-  return { s, call, request, revoke, release };
-}
-
-it("withholds the answer when a grant ends during a position save", async () => {
-  const { request, revoke, release } = await pendingPosition();
-  revoke();
-  release(204);
-  const reply = await request.answer;
-  expect(reply.body).not.toContain(DATA);
-  expect(reply.activity?.outcome).toBe("refused");
-});
-
-it.each(["success", "failure"])(
-  "starts the last grant lookup after local save cancellation and late %s",
-  async (result) => {
-    const { createPersonServer } = await import("./person-server.js");
-    const { createCountingLogger } = await import("./log.js");
-    const { createLiveRequests } = await import("./live-requests.js");
-    const { account, grants } = await hostedAccount();
-    await account.collect("chatgpt", {
-      conversations: [{ id: "1", title: DATA }],
-    });
-    const requests = createLiveRequests();
-    const grant = grants[0]!;
-    const events: string[] = [];
-    const sign = async () => ({ authorization: "Web3Signed " + TOKEN });
-    const server = createPersonServer({
-      settings: {
-        gateway: { ...gatewayConfig, url: GATEWAY },
-        storageUrl: STORAGE,
-      },
-      secret,
-      requests,
-      logger: createCountingLogger(),
-      fetch: async (input, init) => {
-        const url = new URL(String(input));
-        if (url.pathname.startsWith("/v1/builders/"))
-          return Response.json({ data: builder });
-        if (url.pathname.startsWith("/v1/grants/")) {
-          events.push("lookup");
-          return Response.json({ data: grant });
-        }
-        return account.fetch(input, init);
-      },
-      callbacks: {
-        signCutoverRead: sign,
-        signStorageRead: sign,
-        async savePosition(_, signal) {
-          events.push("save");
-          await once(signal, "abort");
-          events.push("cancel");
-          // Completion need not be synchronous with abort.
-          await new Promise<void>((resolve) => setImmediate(resolve));
-          events.push("settled");
-          if (result === "failure") throw new Error("late refusal");
-        },
-      },
-    });
-    cleanup.push(() => server.close());
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    try {
-      const answer = requests.run(
-        { id: "request-1", signal: new AbortController().signal },
-        (live) =>
-          server.answer(
-            {
-              connection: {
-                id: TOKEN,
-                granteeAddress: app.address,
-                granteePublicKey: app.publicKey,
-                grants: [{ grantId: grant.id, scopes: grant.scopes }],
-              },
-              message: tool("read_scope", { scope: CHAT }),
-            },
-            live,
-          ),
-      );
-      await vi.waitFor(() => expect(events).toContain("save"), {
-        timeout: 4000,
-      });
-      await vi.advanceTimersByTimeAsync(2000);
-      expect(JSON.stringify((await answer).body)).toContain(DATA);
-      expect(events.slice(events.indexOf("save"))).toEqual([
-        "save",
-        "cancel",
-        "settled",
-        "lookup",
-      ]);
-    } finally {
-      vi.useRealTimers();
-      requests.close();
-    }
-  },
-);
-
-it("drops data deleted by another request during a position save", async () => {
-  const { s, call, request, release } = await pendingPosition();
-  await new Promise((resolve) => setTimeout(resolve, 200));
-  await s.account.deleteSource("chatgpt");
-  const newer = await call().answer;
-  expect(newer.status).toBe(200);
-  expect(newer.body).not.toContain(DATA);
-  expect(s.held[0]!.closed).toBe(false);
-  release(204);
-  expect((await request.answer).body).not.toContain(DATA);
-});
-
-it("retries an unsaved position only on a request granted that source", async () => {
-  const s = await sandbox();
-  await s.account.collect("chatgpt", {
-    conversations: [{ id: "1", title: DATA }],
-  });
-  await s.account.collect("spotify", {
-    saved_tracks: [{ id: "t1", name: "Blue in Green" }],
-  });
-  const { call } = await s.assign();
-  s.state.refusePosition = true;
-  expect((await call().answer).body).toContain(DATA);
-  s.state.refusePosition = false;
-  const music = call(1);
-  expect((await music.answer).body).toContain("Blue in Green");
-  const retry = call();
-  expect((await retry.answer).body).toContain(DATA);
-  const saved = s.callbacks.filter((c) => c.body.connector === "chatgpt");
-  expect(saved.some((c) => c.id === music.id)).toBe(false);
-  expect(saved.some((c) => c.id === retry.id)).toBe(true);
 });
 
 const position = {

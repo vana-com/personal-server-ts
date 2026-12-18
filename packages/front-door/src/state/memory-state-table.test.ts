@@ -1,3 +1,4 @@
+import { describeSharedState } from "./shared-contract.test-utils.js";
 import { describe, expect, it } from "vitest";
 import {
   createMemoryStateTable,
@@ -103,3 +104,4 @@ describe("when full", () => {
     await table.write([create("new")]);
   });
 });
+describeSharedState("memory", async () => createMemoryStateTable());
