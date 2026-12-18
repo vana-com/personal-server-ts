@@ -80,7 +80,11 @@ export function createReads(options: {
   const key = (g: McpConnectionGrant) => g.grantId.toLowerCase();
   // Pin lookup IDs through the entire owner transaction or streaming read.
   // Committed connections keep only IDs, never another copy of the facts.
-  const owner = new AsyncLocalStorage<{ connectionId?: string }>();
+  interface OwnerRequest {
+    connectionId?: string;
+    truncated?: boolean;
+  }
+  const owner = new AsyncLocalStorage<OwnerRequest>();
   const references = new Map<string | object, string[]>();
   const latest = (g: McpConnectionGrant) => facts.get(key(g))!;
   async function check(
@@ -169,12 +173,25 @@ export function createReads(options: {
   return {
     current: () => context.getStore(),
     async ownerRequest(serve: () => Promise<Response>) {
-      const holder = {};
+      const holder: OwnerRequest = {};
       try {
-        return await owner.run(holder, serve);
+        const response = await owner.run(holder, serve);
+        if (holder.truncated && response.ok) {
+          response.headers.set("X-Vana-Connections-Truncated", "true");
+          response.headers.append(
+            "Access-Control-Expose-Headers",
+            "X-Vana-Connections-Truncated",
+          );
+        }
+        return response;
       } finally {
         references.delete(holder);
       }
+    },
+    ownerConnections(address: McpOwnerBinding["owner"]) {
+      return signIn.ownerConnections(address, () => {
+        owner.getStore()!.truncated = true;
+      });
     },
     async commitApproval(input: Parameters<HostedSignIn["approve"]>[0]) {
       const result = await signIn.approve(input);

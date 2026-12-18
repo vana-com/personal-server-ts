@@ -20,6 +20,8 @@ import {
   type WriteOp,
 } from "./state-table.js";
 
+const QUERY_PAGE_SIZE = 32;
+
 type Row = Record<string, AttributeValue>;
 const keyOf = ({ pk, sk }: Key): Row => ({ pk: { S: pk }, sk: { S: sk } });
 const number = (n: number) => ({ N: String(n) });
@@ -118,7 +120,9 @@ export function createDynamoStateTable(
             ConsistentRead: true,
             ExclusiveStartKey: cursor,
             ScanIndexForward: !last,
-            Limit: last ? last - items.length : undefined,
+            Limit: last
+              ? Math.min(QUERY_PAGE_SIZE, last - items.length)
+              : QUERY_PAGE_SIZE,
             KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
             ExpressionAttributeValues: {
               ":pk": { S: pk },

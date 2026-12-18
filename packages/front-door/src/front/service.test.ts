@@ -2,6 +2,9 @@ import { ACTIVITY_HEADER } from "../contracts/index.js";
 import { createActivity } from "../state/activity.js";
 import { createMemoryStateTable } from "../state/memory-state-table.js";
 import {
+  approval,
+  openFrontDoor,
+  startSignIn,
   CODEC,
   KEYS,
   TABLE_NAME,
@@ -1487,6 +1490,7 @@ async function meteredClient(scopes?: string[]) {
   );
   const history = createActivity(table, CODEC, KEYS.lookup);
   return {
+    table,
     client: await signIn(local, gateway, owner, scopes),
     counter,
     charges: () => counter.mock.calls.map(([, by]) => by),
@@ -1733,4 +1737,30 @@ it("records scope denials without charging an empty search", async () => {
       }),
     ]),
   );
+});
+
+it("bounds owner connection reads and signals a truncated list", async () => {
+  const { table } = await meteredClient();
+  const other = openFrontDoor(table);
+  for (let i = 0; i < 100; i++) {
+    const { authorizationId } = await startSignIn(other);
+    await other.approve(approval(authorizationId, owner.address));
+  }
+  let active = 0,
+    peak = 0,
+    count = 0;
+  const get = table.get;
+  table.get = async (key) => {
+    if (key.sk !== "conn") return get(key);
+    count++;
+    peak = Math.max(peak, ++active);
+    const row = await get(key);
+    active--;
+    return row;
+  };
+  const response = await ownerConnections();
+  expect.soft(peak).toBeLessThanOrEqual(8);
+  expect.soft(count).toBe(100);
+  expect.soft((await response.json()).connections).toHaveLength(100);
+  expect(response.headers.get("x-vana-connections-truncated")).toBe("true");
 });

@@ -278,6 +278,7 @@ export async function createFrontDoor(
     transactions: {
       ...signIn,
       revoke: reads.revoke,
+      ownerConnections: reads.ownerConnections,
       approve: reads.commitApproval,
       widen: reads.widen,
       async requestAccess(input) {

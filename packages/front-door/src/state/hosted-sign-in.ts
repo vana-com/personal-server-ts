@@ -47,6 +47,8 @@ const KEEP_CLIENT_MS = DAY_MS;
 
 const MAX_REFRESH_GRACE_SECONDS = 60;
 const MAX_ATTEMPTS = 25;
+const MAX_OWNER_CONNECTIONS = 100;
+const CONNECTION_LOOKUPS = 8;
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const CLIENT_ID = /^mcp-client-[0-9a-f-]{36}$/;
 
@@ -67,6 +69,10 @@ export interface HostedSignInOptions {
 }
 
 export interface HostedSignIn extends McpOAuthTransactions {
+  ownerConnections(
+    owner: McpConnectionBinding["owner"],
+    onTruncated?: () => void,
+  ): Promise<McpConnectionRecord[]>;
   /** Throws `SignInUnavailableError` while this table must not be served. */
   assertServable(): Promise<void>;
   /** Only an authentic token from the current era can name a revoked connection. */
@@ -554,20 +560,32 @@ export function createHostedSignIn(options: HostedSignInOptions): HostedSignIn {
       );
     },
 
-    async ownerConnections(owner) {
+    async ownerConnections(owner, onTruncated) {
       await currentEra();
-      const links = await table.query(ownerPk(lookupKey, owner), "C#");
-      for (const link of links) codec.open(link);
-      const loaded = await Promise.all(
-        links.map((link) => loadConnection(link.sk.slice("C#".length))),
+      // One extra link detects truncation without reading another connection.
+      const links = await table.query(
+        ownerPk(lookupKey, owner),
+        "C#",
+        MAX_OWNER_CONNECTIONS + 1,
       );
-      return loaded
-        .flatMap((stored) =>
-          stored?.value.binding?.owner.toLowerCase() === owner.toLowerCase()
-            ? [stored.value.connection]
-            : [],
-        )
-        .sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1));
+      for (const link of links) codec.open(link);
+      if (links.length > MAX_OWNER_CONNECTIONS) {
+        links.shift();
+        onTruncated?.();
+      }
+      const connections: McpConnectionRecord[] = [];
+      for (let i = 0; i < links.length; i += CONNECTION_LOOKUPS) {
+        const batch = links.slice(i, i + CONNECTION_LOOKUPS);
+        const loaded = await Promise.all(
+          batch.map((link) => loadConnection(link.sk.slice("C#".length))),
+        );
+        for (const stored of loaded)
+          if (
+            stored?.value.binding?.owner.toLowerCase() === owner.toLowerCase()
+          )
+            connections.push(stored.value.connection);
+      }
+      return connections.sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1));
     },
 
     clients: {
