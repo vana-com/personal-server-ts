@@ -58,6 +58,53 @@ and the hop limit of one.
    sees TLS traffic and can interrupt it. No AWS profile or metadata is used.
    A missing key, a refused blob or an unreadable era prevents startup.
 
+## Initialize a new table once
+
+Use this only for a verified **new, empty** table with string partition key
+`pk` and string sort key `sk`. Enable TTL on `ttl`. A missing era on a used
+table can indicate deletion or a restore. Stop and investigate. Never use
+this operation for recovery, restarts or key rotation.
+
+1. Set `minimumEra` to 1 in the measured settings. Build the serving image
+   and a separate initializer with the same seed commitment, table, sealed
+   credentials and minimum. Only in the initializer's `release/keeper.json`,
+   append `--initialize-era` to `frontCommand`.
+
+   ```json
+   {
+     "frontCommand": [
+       "/usr/bin/node",
+       "/app/front.mjs",
+       "/app/settings.json",
+       "--initialize-era"
+     ]
+   }
+   ```
+
+2. Verify both builds. Temporarily approve the initializer PCR0 in the
+   seed reader policy. With the normal service stopped, point the launcher's
+   `image` at the initializer. Use the verified seed blob and matching
+   `dynamoRegion`. Run once outside any automatic restart loop.
+
+   ```sh
+   node launcher.mjs /etc/front-door/launcher.json --initialize-era
+   ```
+
+   The launcher flag supervises one boot. Only the measured guest command
+   selects initialization. The guest waits for the seed, unseals the IAM key,
+   derives the state key and seals `minimumEra` at revision 1. It conditionally
+   puts the `era` / `era` item and exits without opening HTTPS. An existing
+   item always wins, even if unreadable or below the minimum.
+
+3. Expect exit zero and the `era_initialized` metric. A repeat reports
+   `era_exists` and exits nonzero. A lost reply can hide a committed write.
+   Treat launcher output as a hint and verify the row independently with
+   a consistent read. Never delete or replace it to retry.
+4. Stop the initializer, remove its PCR0 from the seed policy and approve
+   the serving PCR0. Switch the launcher back to the serving image and run
+   without the flag. Confirm HTTPS readiness. Normal startup must decrypt
+   the era and check the minimum before serving. It never creates the row.
+
 ## Rotate without downtime
 
 1. Keep the current IAM key enabled. Create the second key and seal it with

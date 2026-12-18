@@ -60,11 +60,25 @@ Use only the verified output. Stop the signer and bake the commitment into
 the keeper image. Replace the key policy with the result of
 `python3 scripts/seed_policy.py read < read.json`. Replace the maker fields
 with `images`, the approved reader PCR0 list. Only the host role with those
-images can decrypt. Nobody can generate. Start the keeper with the verified
-blob and check that its seed status is ready.
+images can decrypt. Nobody can generate. Supply the verified seed blob
+to the launcher for each approved image.
 
 Save the verified `dynamoPublicKey` with the commitment for
 [offline sealing and rotation](../README.md). It is bound by the same
 document as the encrypted seed. The verifier rejects older authenticated
 outputs without this field. An attested way to publish the key again for
 an existing seed remains future work.
+
+## First deployment
+
+After sealing the IAM key, follow the [new table runbook](../README.md#initialize-a-new-table-once)
+before starting the serving fleet. For a new empty table only, build a
+separate reader image with `--initialize-era` appended to `frontCommand`.
+Use the serving seed commitment, sealed table settings and `minimumEra`.
+Temporarily include that PCR0 in `images` under the same front role conditions.
+Point the launcher at it and run `node launcher.mjs CONFIG --initialize-era`
+once without automatic restarts. The guest seals the initial era with the
+seed-derived state key and writes only if absent. Verify the row, stop the
+guest and remove that PCR0. Start the approved serving image without either
+flag and check HTTPS readiness. Never repeat this step to repair missing
+state or rotate credentials.

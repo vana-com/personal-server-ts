@@ -83,6 +83,8 @@ export interface Launcher extends Omit<HostControl, "drained"> {
   kill(slotId: string): Promise<void>;
   /** Network, then `listen`, then the front door. */
   open(listen: () => Promise<void>): Promise<void>;
+  /** Supervise a measured initializer once, without restarting the guest. */
+  initializeEra(listen: () => Promise<void>): Promise<void>;
   /** Called each time the front door is gone, to drop its connections. */
   onFrontGone(callback: () => void): void;
   /** Ask the front to finish, then close on exit or at the deadline. */
@@ -136,6 +138,7 @@ export function createLauncher(
   if (forward) bus.on("frontGone", forward.dropConnections);
   const closing = new AbortController();
   let acknowledged = false;
+  let initialization: { created: boolean } | undefined;
   let drainEnds: number | undefined;
   let unlock: (() => Promise<void>) | undefined;
   let owned = false;
@@ -319,6 +322,7 @@ export function createLauncher(
       const deaths = Array.from(people.values(), (p) => remove(p).dead);
       people.clear();
       await Promise.all([remove(g).clean, ...deaths]);
+      if (initialization) return;
       if (drainEnds !== undefined) {
         // Places left over from an earlier front may still need cleaning.
         const cleanup = Array.from(guests, (p) => remove(p).clean);
@@ -356,6 +360,22 @@ export function createLauncher(
         closing.signal.throwIfAborted();
         front = runFront();
       })());
+    },
+    async initializeEra(listen) {
+      if (opening || closed) throw new Error("already opened or closed");
+      initialization = { created: false };
+      try {
+        await launcher.open(listen);
+        // A serving image or a stalled relay must not leave this command running.
+        const exited = await Promise.race([
+          front.then(() => true),
+          pause(config.startTimeoutMs + 90_000),
+        ]);
+        if (!exited || !initialization.created)
+          throw new Error("Era creation unconfirmed");
+      } finally {
+        await launcher.close();
+      }
     },
     onFrontGone: (callback) => void bus.on("frontGone", callback),
     start,
@@ -419,6 +439,8 @@ export function createLauncher(
     },
     async metrics(values) {
       if (!isMetrics(values)) throw new HostError("bad-request");
+      if (initialization && values.era_initialized === 1)
+        initialization.created = true;
       log({ event: "metrics", values });
     },
     acknowledgeDrain() {

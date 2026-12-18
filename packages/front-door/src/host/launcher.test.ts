@@ -573,3 +573,27 @@ it("journals the confidential guest's event stream even with no serial console",
   );
   expect(JSON.stringify(host.logs)).not.toContain("serving");
 });
+
+it("runs the initializer image just once and requires a creation acknowledgement", async () => {
+  host = await createTestHost();
+  const { launcher } = host;
+  const result = launcher.initializeEra(async () => undefined);
+  await frontReady();
+  await launcher.metrics({ era_initialized: 1 });
+  process.kill(host.pid("tap1"), "SIGTERM");
+  await result;
+  expect(host.journal().filter((entry) => entry.started)).toHaveLength(1);
+  expect(host.logs.at(-1)).toEqual({ event: "closed" });
+});
+
+it("refuses an existing era without restarting the initializer", async () => {
+  host = await createTestHost();
+  const { launcher } = host;
+  const result = launcher.initializeEra(async () => undefined);
+  await frontReady();
+  await launcher.metrics({ era_exists: 1 });
+  process.kill(host.pid("tap1"), "SIGTERM");
+  await expect(result).rejects.toThrow("Era creation unconfirmed");
+  expect(host.journal().filter((entry) => entry.started)).toHaveLength(1);
+  expect(host.logs.at(-1)).toEqual({ event: "closed" });
+});

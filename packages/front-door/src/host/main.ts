@@ -12,8 +12,12 @@ import { linux } from "./system.js";
 /** Open requests may take this long to finish when the host is told to stop. */
 const DRAIN_MS = 60_000;
 
-async function main(configPath: string | undefined) {
-  if (!configPath) throw new Error("usage: launcher.mjs CONFIG");
+async function main(configPath: string | undefined, ...args: string[]) {
+  if (
+    !configPath ||
+    (args.length && (args.length !== 1 || args[0] !== "--initialize-era"))
+  )
+    throw new Error("usage: launcher.mjs CONFIG [--initialize-era]");
   const config = await readConfig(configPath);
   const launcher = createLauncher(config, {
     system: linux,
@@ -21,6 +25,20 @@ async function main(configPath: string | undefined) {
   });
   const control = createControlServer(launcher, log);
   launcher.onFrontGone(() => control.dropConnections());
+
+  if (args[0] === "--initialize-era") {
+    const cancel = () => void launcher.close().catch(fatal);
+    process.on("SIGTERM", cancel);
+    process.on("SIGINT", cancel);
+    try {
+      await launcher.initializeEra(async () => {
+        await control.listen(CONTROL_PORT, gatewayAddress(FRONT_PLACE));
+      });
+    } finally {
+      await control.close();
+    }
+    return;
+  }
 
   let stopping = false;
   const stop = () => {
@@ -57,7 +75,7 @@ function fatal() {
 }
 process.on("uncaughtException", fatal);
 process.on("unhandledRejection", fatal);
-main(process.argv[2]).catch((error) =>
+main(process.argv[2], ...process.argv.slice(3)).catch((error) =>
   exit(
     error instanceof UnverifiedGuest
       ? "guest-executable-unverified"

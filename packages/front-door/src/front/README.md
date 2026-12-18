@@ -73,6 +73,8 @@ in settings. The keeper opens the selected blob at startup. The SDK signs
 with only those credentials and runs TLS to the regional endpoint through
 the launcher on 10.9.1.1 port 443. Startup requires a readable
 era at or above `minimumEra` and never initializes a shared table.
+For a new empty table, run the [separate guest initializer](../../README.md#initialize-a-new-table-once)
+before starting any serving image.
 
 A whole old record can still authenticate. Before serving a restored table,
 raise its era offline above every previously issued era with `raiseSignInEra`

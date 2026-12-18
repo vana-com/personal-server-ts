@@ -69,6 +69,12 @@ and HTTPS on the host. There is no state API, signing or TLS key on the
 host. The forward drops connections when the front dies. Never grant the
 machine role any table permissions.
 
+For a [new table](../../README.md#initialize-a-new-table-once), run
+`node launcher.mjs CONFIG --initialize-era` outside systemd with the
+separate initializer image. This suppresses restarts and waits for the
+guest's creation acknowledgement. It cannot enable initialization in a
+serving image.
+
 ## Recovery
 
 Only `/run/front-door` is accepted. A kernel-held abstract socket excludes a

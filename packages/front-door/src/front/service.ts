@@ -26,7 +26,8 @@ import type {
 import type { KeyDeriver } from "../keys/index.js";
 import { createStoredPositions, type Positions } from "../state/positions.js";
 import { createMemoryStateTable } from "../state/memory-state-table.js";
-import { openDynamo } from "../state/dynamo.js";
+import { openState, trustedKeeper } from "./startup.js";
+import type { openDynamo } from "../state/dynamo.js";
 import { createDailyLimit } from "../state/limits.js";
 import { createActivity } from "../state/activity.js";
 import { failure, parseError, scopeRefusal } from "./mcp-answers.js";
@@ -109,17 +110,6 @@ export function unavailable(): Response {
   );
 }
 
-export function trustedKeeper(
-  status: Awaited<ReturnType<FrontKeeper["status"]>>,
-) {
-  return (
-    status.role === "front" &&
-    status.seed !== "refused" &&
-    status.refusal === undefined &&
-    Math.abs(status.clockDriftMs) <= 5000
-  );
-}
-
 export async function createFrontDoor(
   settings: FrontSettings,
   ports: FrontPorts,
@@ -158,30 +148,10 @@ export async function createFrontDoor(
   const keys: KeyDeriver = keeper;
   const gateway = createGateway(gatewayUrl, ports.requestFetch);
   const signInKeys = await deriveSignInKeys(keeper);
-  async function openState({
-    region,
-    tableName,
-    current,
-    next,
-  }: NonNullable<FrontSettings["dynamo"]>) {
-    if (
-      !current ||
-      typeof current !== "string" ||
-      (next !== undefined && (!next || typeof next !== "string"))
-    )
-      throw new Error("Missing sealed DynamoDB credentials");
-    // Never retry a write under a second key. A bad rollout fails before serving.
-    const credentials = await keeper.openDynamo({
-      region,
-      tableName,
-      blob: next ?? current,
-    });
-    return (ports.openDynamo ?? openDynamo)(region, tableName, credentials);
-  }
   const shared =
     settings.dynamo === undefined
       ? undefined
-      : await openState(settings.dynamo);
+      : await openState(settings.dynamo, keeper, ports.openDynamo);
   const tableName = settings.dynamo?.tableName ?? "memory";
   const signIn = shared
     ? createHostedSignIn({
