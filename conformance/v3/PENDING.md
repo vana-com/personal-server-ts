@@ -42,3 +42,9 @@ The items below are written as the contract says but do not work yet. Each names
     relies on (PUT of a `conn_`-shaped handle, which the server requires) is in `parts/res.json`. It relies on
     `ownerTokenMint` and `ingest` above, so items 3 and 4 close it too: the owner credential must be accepted on the
     connection route, and the source names sent must be the ones the server wants.
+
+11. **Disclosure statements (`disclosure`, `parts/pages.json`).** The `show` task captures Account's held-data and onward
+    disclosure regions in `content` mode and the kit says which wording states which facet. The suite reads `disclosure`
+    and the `content` capture mode from branch `conf/r1-evidence-1218` (commits 7a2f98d57e and 640be80ed2) or later; the
+    suite pin (`parameters.base.json`, `suite.env`) must move to a commit that holds them, or intake refuses the kit. Closes
+    when the pin moves.
