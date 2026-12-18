@@ -11,8 +11,29 @@ interface Saving {
   done: Promise<void>;
 }
 
-export function createPositionWriter(callbacks: CancellableCallbacks) {
-  const unsaved = new Map<string, HostedSourcePosition>();
+export function createPositionWriter(
+  callbacks: CancellableCallbacks,
+  invalidate: (position: HostedSourcePosition) => void = () => {},
+) {
+  const unsaved = new Map<
+    string,
+    HostedSourcePosition & { previousLogHash?: string }
+  >();
+  function queue(
+    key: string,
+    position: HostedSourcePosition,
+    previousLogHash?: string,
+  ) {
+    // Several verified advances may coalesce while a save is unavailable.
+    const pending = unsaved.get(key);
+    if (
+      pending &&
+      pending.controlVersion === position.controlVersion &&
+      pending.logHash === previousLogHash
+    )
+      previousLogHash = pending.previousLogHash;
+    unsaved.set(key, { ...position, previousLogHash });
+  }
   // The reader publishes one object per advance. A deletion or newer log
   // can be saved while the old callback is still outstanding. The front
   // door keeps the furthest position, regardless of completion order.
@@ -72,6 +93,17 @@ export function createPositionWriter(callbacks: CancellableCallbacks) {
       )
         .then(() => {
           if (unsaved.get(key) === position) unsaved.delete(key);
+        })
+        .catch((error: unknown) => {
+          if (
+            error instanceof CallbackFailed &&
+            error.status === 412 &&
+            unsaved.get(key) === position
+          ) {
+            unsaved.delete(key);
+            invalidate(position);
+          }
+          throw error;
         })
         .finally(() => saving.delete(position));
       saving.set(position, { signal, done });
@@ -147,5 +179,5 @@ export function createPositionWriter(callbacks: CancellableCallbacks) {
     input,
     signal,
   ) => run(signal, () => callbacks.listPositions(input, signal));
-  return { unsaved, savePositions, loadPosition, listPositions };
+  return { queue, unsaved, savePositions, loadPosition, listPositions };
 }

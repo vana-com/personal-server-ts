@@ -26,10 +26,14 @@ import {
 } from "../keys/index.js";
 import {
   type PositionPage,
-  parsePosition,
+  parsePositionSave,
   parseSource,
 } from "../contracts/person.js";
-import { PositionLimit } from "./positions.js";
+import {
+  PositionLimit,
+  PositionConflict,
+  type PositionSave,
+} from "./positions.js";
 import type { Report } from "./report.js";
 
 const MAX_BODY_BYTES = 16 * 1024;
@@ -42,7 +46,10 @@ export interface CallbacksOptions {
   person: Omit<ReadSession, "isLive">;
   listPositions(cursor: string | null): Promise<PositionPage>;
   loadPosition(source: HostedSourceId): Promise<HostedSourcePosition | null>;
-  savePosition(position: HostedSourcePosition): void | Promise<void>;
+  savePosition(
+    position: HostedSourcePosition,
+    options: PositionSave,
+  ): void | Promise<void>;
   report: Report;
 }
 
@@ -119,18 +126,21 @@ export function createCallbacks(options: CallbacksOptions): Callbacks {
       }
       case "POST /v1/positions/load":
       case "PUT /v1/positions": {
-        const position = request.method === "PUT" ? parsePosition(body) : null;
-        const source = request.method === "PUT" ? position : parseSource(body);
+        const save = request.method === "PUT" ? parsePositionSave(body) : null;
+        const source =
+          request.method === "PUT" ? save?.position : parseSource(body);
         if (!source) return { status: 400 };
         if (!session.isLive() || !access.mayReadSource(source.connector))
           return { status: 403 };
-        if (!position)
+        if (!save)
           return {
             status: 200,
             body: await options.loadPosition(source),
             isLive: session.isLive,
           };
-        await options.savePosition(position);
+        await options.savePosition(save.position, {
+          previousLogHash: save.previousLogHash,
+        });
         return { status: 204 };
       }
       default:
@@ -185,6 +195,7 @@ function statusOf(error: unknown): number {
     error instanceof CutoverReadRefused
   )
     return 403;
+  if (error instanceof PositionConflict) return 412;
   if (error instanceof PositionLimit) return 409;
   return error instanceof BadBody ? 400 : 503;
 }

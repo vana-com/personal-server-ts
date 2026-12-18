@@ -202,7 +202,10 @@ it("remembers a position of a granted source only", async () => {
   const save = (value: unknown, id = REQUEST) =>
     call("PUT", "/v1/positions", value, id);
   expect((await save(position)).status).toBe(204);
-  expect(savePosition).toHaveBeenCalledExactlyOnceWith(position);
+  expect(savePosition).toHaveBeenCalledExactlyOnceWith(
+    position,
+    expect.any(Object),
+  );
   expect((await save({ ...position, connector: "spotify" })).status).toBe(403);
   expect((await save({ ...position, extra: 1 })).status).toBe(400);
   expect((await save(position, OTHERS_REQUEST)).status).toBe(403);

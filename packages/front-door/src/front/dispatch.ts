@@ -71,7 +71,8 @@ export function personPool(
         report,
         listPositions: (cursor) => positions.list(keyOf(person), cursor),
         loadPosition: async (source) => positions.load(keyOf(person), source),
-        savePosition: (position) => positions.save(keyOf(person), position),
+        savePosition: (position, options) =>
+          positions.save(keyOf(person), position, options),
       });
       const link = connectPerson({
         session,

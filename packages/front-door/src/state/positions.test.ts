@@ -32,3 +32,26 @@ it("refuses excess sources without losing or freezing any previous position", as
   await other.save("id:1", next);
   expect(await positions.load("id:1", at(0))).toEqual(next);
 });
+
+it("requires the checked ancestor when advancing a stored hash", async () => {
+  const positions = createStoredPositions(
+    createMemoryStateTable(),
+    CODEC,
+    KEYS.lookup,
+  );
+  const first = {
+    connector: "chat",
+    namespace: "",
+    controlVersion: 1,
+    logPosition: 1,
+    logHash: "0x" + "a".repeat(64),
+  };
+  const next = { ...first, logPosition: 2, logHash: "0x" + "b".repeat(64) };
+  await positions.save("id:1", first);
+  await expect(
+    positions.save("id:1", next, { previousLogHash: next.logHash }),
+  ).rejects.toThrow("Conflicting source histories");
+  expect(await positions.load("id:1", first)).toEqual(first);
+  await positions.save("id:1", next, { previousLogHash: first.logHash });
+  expect(await positions.load("id:1", first)).toEqual(next);
+});

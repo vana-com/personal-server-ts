@@ -38,7 +38,7 @@ export interface HostedPositionStore {
   onFailure?(): void;
   used?(position: HostedSourcePosition): void;
   loadSource?(source: HostedSourceId): Promise<HostedSourcePosition | null>;
-  save(position: HostedSourcePosition): Promise<void>;
+  save(position: HostedSourcePosition, previousLogHash?: string): Promise<void>;
 }
 
 const NO_POSITION_STORE: HostedPositionStore = {
@@ -59,7 +59,10 @@ export interface HostedStreamReadsOptions extends SourceNames {
    */
   readonly open: (
     knownPositions: readonly HostedSourcePosition[],
-    onPosition: (position: HostedSourcePosition) => void,
+    onPosition: (
+      position: HostedSourcePosition,
+      previousLogHash?: string,
+    ) => void,
     positions: HostedPositionStore,
   ) => Promise<HostedStreamReader>;
   readonly positions?: HostedPositionStore;
@@ -72,6 +75,7 @@ export interface HostedStreamReadsOptions extends SourceNames {
 }
 
 export interface HostedStreamReads extends OnDemandStreamReads {
+  invalidatePosition(source: HostedSourceId): void;
   /** Drops all loaded data. Every later read is refused. */
   close(): Promise<void>;
 }
@@ -205,10 +209,13 @@ export function createHostedStreamReads(
     newest.set(id, position);
     return true;
   }
-  function onPosition(position: HostedSourcePosition): void {
+  function onPosition(
+    position: HostedSourcePosition,
+    previousLogHash?: string,
+  ): void {
     if (!keepNewest(position)) return;
     void positions
-      .save(position)
+      .save(position, previousLogHash)
       .catch((error: unknown) =>
         options.logger.warn(
           { error: String(error) },
@@ -663,6 +670,10 @@ export function createHostedStreamReads(
     takeTurn,
     forRequest: () => forRequest(fromNow(), true),
     since: (startedAt) => forRequest(startedAt + options.waitMs, false),
+    invalidatePosition(source) {
+      newest.delete(controlScope(source.connector, source.namespace));
+      lastOpened?.invalidatePosition(source);
+    },
     async close() {
       closed = true;
       const open = await opening?.catch(() => undefined);

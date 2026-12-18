@@ -227,7 +227,10 @@ export interface HostedStreamReaderOptions {
    * Called when a source was read further than before: at once when its newest
    * segment is checked, also if the rest then does not load, and on a delete.
    */
-  readonly onPosition?: (position: HostedSourcePosition) => void;
+  readonly onPosition?: (
+    position: HostedSourcePosition,
+    previousLogHash?: string,
+  ) => void;
   readonly streamScopeDeclarations?: readonly SourceStreamDeclaration[];
   readonly aliasScopes?: AliasScopes;
   readonly aliasTargets?: AliasTargets;
@@ -280,6 +283,8 @@ export interface HostedGrantReader {
 }
 
 export interface HostedStreamReader {
+  /** Discard a rejected history and reload the durable position on next use. */
+  invalidatePosition(source: HostedSourceId): void;
   forGrant(grant: HostedGrant): HostedGrantReader;
   /**
    * Has this reader seen nothing newer of these sources since? With `within`,
@@ -372,6 +377,7 @@ interface Listing {
 
 interface Source extends HostedSourceId {
   positionLoaded?: boolean;
+  invalidatedAt?: number;
   readonly id: string;
   /** The newest listing whose rows `status` answers for. */
   order: number;
@@ -770,6 +776,7 @@ export async function createHostedStreamReader(
     order: number,
   ): void {
     let known = seen.get(id);
+    if (order <= (sources.get(id)?.invalidatedAt ?? 0)) return;
     const isLate = known !== undefined && order < known.at;
     if (!known) {
       if (!control && !log) return;
@@ -850,6 +857,7 @@ export async function createHostedStreamReader(
       readonly hash?: string;
     },
   ): void {
+    if (source.positionLoaded === false) throw new AnotherHistory();
     const known = seen.get(source.id);
     // A newer lifetime was listed meanwhile; the next read loads that.
     if (known?.control?.version !== controlVersion) return;
@@ -859,6 +867,15 @@ export async function createHostedStreamReader(
     if (known.unlisted !== undefined && known.unlisted > log.base)
       throw new AnotherHistory();
     const shown: [number, string][] = [...known.listed];
+    // A compacted log no longer names the old segment. Never attest to
+    // ancestry we cannot check when updating a durable checkpoint.
+    if (
+      options.loadPosition &&
+      head?.hash &&
+      head.position <= log.base &&
+      head.position < log.position
+    )
+      throw new AnotherHistory();
     if (head?.hash) shown.push([head.position, head.hash]);
     for (const [position, before] of shown.sort(([x], [y]) => x - y)) {
       // Rows listed after this log was are for the read that loads them.
@@ -896,17 +913,23 @@ export async function createHostedStreamReader(
       known.log = log.position;
       known.at = ++clock;
     }
-    report({
-      ...sourceOf(source),
-      controlVersion,
-      logPosition: log.position,
-      logHash: hash,
-    });
+    report(
+      {
+        ...sourceOf(source),
+        controlVersion,
+        logPosition: log.position,
+        logHash: hash,
+      },
+      head?.hash,
+    );
   }
 
-  function report(position: HostedSourcePosition): void {
+  function report(
+    position: HostedSourcePosition,
+    previousLogHash?: string,
+  ): void {
     try {
-      options.onPosition?.(position);
+      options.onPosition?.(position, previousLogHash);
     } catch (error) {
       options.logger.warn(
         { connector: position.connector, error: String(error) },
@@ -918,6 +941,7 @@ export async function createHostedStreamReader(
   /** Is this answer about a source still the newest this reader knows? */
   function isNewestState(id: string, state: HostedSourceState): boolean {
     const known = seen.get(id);
+    if (sources.get(id)?.positionLoaded === false) return false;
     if (!known) return true;
     if (state.state === "absent") return false;
     if (state.state !== "ready" && state.state !== "deleted") return true;
@@ -970,7 +994,8 @@ export async function createHostedStreamReader(
       if (source.state !== "ready") return true;
       const id = controlScope(source.connector, source.namespace);
       if (isNewestState(id, source)) return true;
-      const known = seen.get(id)!;
+      const known = seen.get(id);
+      if (!known || sources.get(id)?.positionLoaded === false) return false;
       const { controlVersion, logPosition, logHash } = source.position;
       const { head } = known;
       if (
@@ -1440,7 +1465,7 @@ export async function createHostedStreamReader(
       source.control = control;
       // The engine removed the rows with the install of this control row.
       forget(source);
-      if (isNews) report(position(0));
+      if (isNews && source.positionLoaded !== false) report(position(0));
       return { state: "deleted", position: position(0) };
     }
     if (
@@ -1660,6 +1685,7 @@ export async function createHostedStreamReader(
     const caller = options.requestSignal?.();
     for (;;) {
       if (stop.signal.aborted) throw closedError();
+      if (listing.order <= (source.invalidatedAt ?? 0)) throw changedError();
       // The call ended, or has another answer for this source.
       if (caller?.aborted || !read.wanted.has(source))
         return { state: { state: "loading" }, changes: 0 };
@@ -2029,7 +2055,11 @@ export async function createHostedStreamReader(
       for (const source of queue) {
         if (stopped) return;
         if (source.positionLoaded) continue;
+        const generation = source.invalidatedAt;
+        if (generation !== undefined && source.flight) await source.flight.done;
         const saved = await load!(sourceOf(source));
+        if (generation !== source.invalidatedAt) throw changedError();
+        if (source.positionLoaded) continue;
         if (saved !== null) {
           if (
             saved.connector !== source.connector ||
@@ -2377,6 +2407,22 @@ export async function createHostedStreamReader(
   let closing: Promise<void> | undefined;
   return {
     forGrant,
+    invalidatePosition({ connector, namespace }) {
+      const source = sourceFor(connector, namespace);
+      source.invalidatedAt = ++clock;
+      source.positionLoaded = false;
+      seen.delete(source.id);
+      source.changes++;
+      // An in-flight apply may still finish. Purge its rows before reuse.
+      const invalidate = () => {
+        source.key = undefined;
+        source.status = undefined;
+        source.control = undefined;
+        source.stale = true;
+      };
+      if (source.flight) void source.flight.done.then(invalidate, invalidate);
+      else invalidate();
+    },
     isNewest: isNewestOf,
     isStillHeld,
     close() {

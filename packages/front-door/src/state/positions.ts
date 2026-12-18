@@ -59,14 +59,17 @@ export function createStoredPositions(
       const row = await table.get(keyOf(identity, source));
       return row ? (codec.open(row) as HostedSourcePosition) : null;
     },
-    async save(identity, position) {
+    async save(identity, position, options) {
       // Strict field and length limits keep even escaped JSON below 2 KiB.
       const value = parsePosition(position);
       if (!value) throw new Error("Invalid source position");
       const key = keyOf(identity, value);
       for (;;) {
         const old = await table.get(key);
-        if (old && !isFurther(value, codec.open(old) as HostedSourcePosition))
+        if (
+          old &&
+          !isFurther(value, codec.open(old) as HostedSourcePosition, options)
+        )
           return;
         const ops: WriteOp[] = [
           {

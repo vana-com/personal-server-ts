@@ -85,6 +85,7 @@ async function sandbox() {
   cleanup.push(() => rm(root, { recursive: true, force: true }));
   const { account, grants } = await hostedAccount();
   const state = {
+    savedPosition: null as Record<string, unknown> | null,
     refusePosition: false,
     refuseLoad: false,
     refuseChatLoad: false,
@@ -287,7 +288,7 @@ async function sandbox() {
           path === "/v1/positions/list"
             ? JSON.stringify({ sources: [], next: null })
             : path === "/v1/positions/load"
-              ? "null"
+              ? JSON.stringify(state.savedPosition)
               : path === "/v1/positions"
                 ? undefined
                 : JSON.stringify({ authorization: "Web3Signed " + TOKEN }),
@@ -736,6 +737,38 @@ async function pendingPosition() {
   };
   return { s, call, request, revoke, release };
 }
+
+it.each([true, false])(
+  "reloads a competing checkpoint before answering from a longer log (fork=%s)",
+  async (fork) => {
+    const { s, call, request, release } = await pendingPosition();
+    const rejected = s.callbacks.find((c) => c.path === "/v1/positions")!.body;
+    expect(rejected.logPosition).toBe(1);
+    s.state.savedPosition = fork
+      ? { ...rejected, logHash: "0x" + "a".repeat(64) }
+      : rejected;
+    release(412);
+    expect((await request.answer).body).not.toContain(DATA);
+    await s.account.collect("chatgpt", {
+      conversations: [{ id: "2", title: DATA + " next" }],
+    });
+    const next = await call().answer;
+    expect(
+      s.callbacks.filter((c) => c.path === "/v1/positions/load"),
+    ).toHaveLength(2);
+    const saves = s.callbacks.filter((c) => c.path === "/v1/positions");
+    if (fork) {
+      expect(next.body).not.toContain(DATA);
+      expect(saves).toHaveLength(1);
+    } else {
+      expect(next.body).toContain(DATA);
+      expect(saves[1]?.body).toMatchObject({
+        logPosition: 2,
+        previousLogHash: rejected.logHash,
+      });
+    }
+  },
+);
 
 it("withholds the answer and reports a full position store", async () => {
   const { request, release } = await pendingPosition();

@@ -12,6 +12,17 @@ import { POSITION_PAGE_SIZE, type PositionPage } from "../contracts/person.js";
 
 const MAX_PEOPLE = 10_000;
 const MAX_SOURCES = 500;
+export interface PositionSave {
+  /** Hash the reader checked in the new log, never persisted with the head. */
+  previousLogHash?: string;
+}
+
+export class PositionConflict extends Error {
+  constructor() {
+    super("Conflicting source histories");
+  }
+}
+
 export interface Positions {
   list(key: string, cursor: string | null): Promise<PositionPage>;
   load(
@@ -19,7 +30,11 @@ export interface Positions {
     source: HostedSourceId,
   ): HostedSourcePosition | null | Promise<HostedSourcePosition | null>;
   /** Keeps the furthest one. */
-  save(key: string, position: HostedSourcePosition): void | Promise<void>;
+  save(
+    key: string,
+    position: HostedSourcePosition,
+    options?: PositionSave,
+  ): void | Promise<void>;
 }
 
 export class PositionLimit extends Error {
@@ -46,11 +61,11 @@ export function createPositions(): Positions {
     },
     load: (key, { connector, namespace }) =>
       people.get(key)?.get(JSON.stringify([connector, namespace])) ?? null,
-    save(key, position) {
+    save(key, position, options) {
       const sources = people.get(key) ?? new Map();
       const source = JSON.stringify([position.connector, position.namespace]);
       const known = sources.get(source);
-      if (known && !isFurther(position, known)) return;
+      if (known && !isFurther(position, known, options)) return;
       if (
         (!known && sources.size >= MAX_SOURCES) ||
         (!people.has(key) && people.size >= MAX_PEOPLE)
@@ -66,12 +81,20 @@ export function createPositions(): Positions {
 export function isFurther(
   next: HostedSourcePosition,
   known: HostedSourcePosition,
+  options?: PositionSave,
 ): boolean {
   if (next.controlVersion !== known.controlVersion)
     return next.controlVersion > known.controlVersion;
-  if (next.logPosition !== known.logPosition)
-    return next.logPosition > known.logPosition;
+  if (next.logPosition < known.logPosition) return false;
+  if (next.logPosition > known.logPosition) {
+    if (
+      known.logHash &&
+      (!next.logHash || options?.previousLogHash !== known.logHash)
+    )
+      throw new PositionConflict();
+    return true;
+  }
   if (known.logHash && next.logHash && known.logHash !== next.logHash)
-    throw new Error("Conflicting source histories");
+    throw new PositionConflict();
   return known.logHash === undefined && next.logHash !== undefined;
 }

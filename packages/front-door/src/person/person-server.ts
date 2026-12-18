@@ -202,8 +202,10 @@ export function createPersonServer(options: {
       logger,
     });
 
-  const { unsaved, savePositions, loadPosition, listPositions } =
-    createPositionWriter(callbacks);
+  const { queue, savePositions, loadPosition, listPositions } =
+    createPositionWriter(callbacks, (position) =>
+      reads.invalidatePosition(position),
+    );
 
   async function savedSources(request: LiveRequest) {
     const result: HostedSourceId[] = [];
@@ -262,10 +264,11 @@ export function createPersonServer(options: {
             request.signal,
           );
         },
-        async save(position) {
-          unsaved.set(
+        async save(position, previousLogHash) {
+          queue(
             controlScope(position.connector, position.namespace),
             position,
+            previousLogHash,
           );
         },
       },
@@ -420,7 +423,7 @@ export function createPersonServer(options: {
       {
         ...opened.access,
         async beforeReleaseChecks() {
-          saveFailure = await savePositions(live);
+          saveFailure ??= await savePositions(live);
         },
       },
     );
