@@ -1323,6 +1323,45 @@ describe("hosted reader: a gateway that went back", () => {
     expect(reported).toEqual([head, head]);
   });
 
+  it("releases idle permits and bounds rollback evidence after 42 failed batches of listed sources", async () => {
+    const { w } = await published(["first"]);
+    const permits = new Set<string>();
+    let names: string[] = [];
+    const { reader } = await hosted(w, {
+      wrapList: (list) => async () => {
+        const control = (await list()).find(
+          (row) => row.scope === CONNECTION_ID,
+        )!;
+        return names.map((name) => ({
+          ...control,
+          scope: controlScope(name, ""),
+        }));
+      },
+      async loadPosition({ connector }) {
+        permits.add(connector);
+        if (connector.endsWith("-99")) throw new Error("lookup failed");
+        return null;
+      },
+      onPositionForgotten({ connector }) {
+        permits.delete(connector);
+      },
+    });
+    const errors = [];
+    for (let i = 0; i < 42; i++) {
+      names = Array.from({ length: 100 }, (_, j) => `listed-${i}-${j}`);
+      const error = await refused(reader.forGrant(grant(...names)).sources());
+      errors.push(error.errorCode);
+    }
+    names = [];
+    await reader.forGrant(grant("absent")).sources();
+    expect(permits.size).toBe(0);
+    expect(errors.slice(0, 40)).toEqual(Array(40).fill("GATEWAY_UNAVAILABLE"));
+    expect(errors.slice(40)).toEqual([
+      "REQUEST_TOO_LARGE",
+      "REQUEST_TOO_LARGE",
+    ]);
+  });
+
   it("releases lookup state for 4200 distinct absent sources", async () => {
     const w = await world({ streams: 1 });
     const held = new Set<string>();

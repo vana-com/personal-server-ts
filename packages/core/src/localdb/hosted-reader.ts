@@ -218,7 +218,7 @@ export interface HostedStreamReaderOptions {
   readonly knownPositions?: readonly HostedSourcePosition[];
   /** Refuse even a partial answer if a checkpoint cannot be verified. */
   readonly onPositionFailure?: () => void;
-  /** Release any host resources associated with a transient, absent source. */
+  /** Release idle lookup resources. Reacquire them before further reports. */
   readonly onPositionForgotten?: (source: HostedSourceId) => void;
   readonly listPositionSources?: () => Promise<readonly HostedSourceId[]>;
   /** Fetched once per granted source, before even an absent result can be served. */
@@ -631,9 +631,22 @@ export async function createHostedStreamReader(
   const { registry, blobs, keys } = options;
   let clock = 0;
   const seen = new Map<string, Seen>();
+  // Match the durable store's per-identity, per-epoch limit. Evicting real
+  // observations could make an omitted source appear never to have existed.
+  function checkCapacity(size: number) {
+    if (!options.loadPosition || size < 4096) return;
+    options.onPositionFailure?.();
+    throw new HostedReadError(
+      413,
+      "REQUEST_TOO_LARGE",
+      "Too many hosted sources",
+      false,
+    );
+  }
   function remember(known: HostedSourcePosition) {
     const id = controlScope(known.connector, known.namespace);
     const held = seen.get(id);
+    if (!held) checkCapacity(seen.size);
     const version = held?.control?.version ?? 0;
     if (version > known.controlVersion) return;
     // A listing can already have arrived. Preserve its observations and
@@ -713,6 +726,7 @@ export async function createHostedStreamReader(
     const id = controlScope(connector, namespace);
     let source = sources.get(id);
     if (!source) {
+      checkCapacity(sources.size);
       source = {
         id,
         connector,
@@ -794,6 +808,7 @@ export async function createHostedStreamReader(
     const isLate = known !== undefined && order < known.at;
     if (!known) {
       if (!control && !log) return;
+      checkCapacity(seen.size);
       seen.set(id, (known = { log: 0, listed: new Map(), at: ++clock }));
     }
     if (control) {
@@ -1868,7 +1883,14 @@ export async function createHostedStreamReader(
         );
         if (listing === "late") throw unreachable();
 
-        const wanted = sourcesOf(connectors, listing, grant.floors ?? []);
+        let wanted: readonly Source[];
+        try {
+          wanted = sourcesOf(connectors, listing, grant.floors ?? []);
+        } catch (error) {
+          // Admission may have stopped partway through a large grant.
+          for (const source of sources.values()) prune(source);
+          throw error;
+        }
         const previous = read.wanted;
         read.wanted = new Set(wanted);
         for (const source of previous)
@@ -2060,11 +2082,10 @@ export async function createHostedStreamReader(
     );
   }
 
-  // Absent names can be entirely caller supplied. Only real observations,
-  // active users and pending work need to survive a read.
+  // Rollback evidence lives in seen. A listing alone must never pin a
+  // lookup permit or the working state of a failed or absent source.
   function prune(source: Source) {
     if (
-      seen.has(source.id) ||
       source.flight ||
       source.lookup ||
       source.held ||
@@ -2074,8 +2095,18 @@ export async function createHostedStreamReader(
     )
       return;
     for (const read of reads) if (read.wanted.has(source)) return;
+    if (options.onPositionForgotten) {
+      options.onPositionForgotten(sourceOf(source));
+      if (source.positionLoaded) source.positionLoaded = undefined;
+    }
+    // Keep usable cached answers (including size refusals), and a completed
+    // lookup if the host did not have to relinquish its permit.
+    if (
+      seen.has(source.id) &&
+      (source.key !== undefined || source.positionLoaded)
+    )
+      return;
     sources.delete(source.id);
-    options.onPositionForgotten?.(sourceOf(source));
   }
 
   function resetPosition(source: Source) {
