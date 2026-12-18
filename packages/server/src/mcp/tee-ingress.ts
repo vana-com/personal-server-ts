@@ -117,24 +117,30 @@ function hostedRedirects(deps: TeeMcpIngressHooks) {
   const allowed = new Set(deps.allowedRedirectUris);
   // Match Claude Code and Codex literally. Normalization would admit aliases,
   // userinfo or extra paths. Client names are self-asserted.
-  function native(uri: string): boolean {
-    if (!deps.allowNativeCallbacks) return false;
+  function nativeCallback(uri: string): string | undefined {
+    if (!deps.allowNativeCallbacks) return;
     const match =
-      /^http:\/\/localhost:([1-9]\d{3,4})\/callback$/.exec(uri) ??
-      /^http:\/\/127\.0\.0\.1:([1-9]\d{3,4})\/callback\/[A-Za-z0-9_-]{12}$/.exec(
+      /^http:\/\/(localhost|127\.0\.0\.1|\[::1\]):([1-9]\d{0,4})(\/callback(?:\/[A-Za-z0-9_-]{12})?)$/.exec(
         uri,
       );
-    return !!match && Number(match[1]) >= 1024 && Number(match[1]) <= 65535;
+    if (!match || Number(match[2]) > 65535) return;
+    return match[1] + match[3]!;
   }
   return {
     registration(uris: string[]) {
-      if (uris.length === 1 && native(uris[0]!)) return true;
+      if (uris.length === 1 && nativeCallback(uris[0]!)) return true;
       return uris.length > 0 && uris.every((uri) => allowed.has(uri));
     },
     authorization(uri: string, registered: string[] | undefined) {
-      // Legacy clients can only use the measured HTTPS allowlist.
-      if (!registered) return allowed.has(uri);
-      return registered.includes(uri) && (allowed.has(uri) || native(uri));
+      if (allowed.has(uri)) return !registered || registered.includes(uri);
+      // RFC 8252 §7.3 permits a new listener port. Redemption still checks
+      // the complete URI from this authorization, including that port.
+      const callback = nativeCallback(uri);
+      return (
+        !!callback &&
+        registered?.length === 1 &&
+        nativeCallback(registered[0]!) === callback
+      );
     },
   };
 }

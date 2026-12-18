@@ -11,7 +11,7 @@ const dev = "https://mcp-dev.vana.org";
 const claude = "http://localhost:51520/callback";
 const codex = "http://127.0.0.1:54279/callback/B5_DOT-5cqsb";
 
-it("binds each dev CLI client to the exact callback it registered", async () => {
+it("allows only the port to change before authorization and pins it at redemption", async () => {
   const host = createFakeHost({ capacity: 1 });
   const keys = createFakeKeyDeriver();
   const gateway = createFakeGateway();
@@ -32,7 +32,7 @@ it("binds each dev CLI client to the exact callback it registered", async () => 
     for (const redirect_uris of [
       [claude, codex],
       [claude + "?query=1"],
-      [claude.replace(":51520", ":80")],
+      [claude.replace(":51520", ":65536")],
       [codex.replace("127.0.0.1", "127.1")],
       [codex.replace("127.0.0.1", "127.0.0.1@example.org")],
       [codex.replace("/callback/", "/other/")],
@@ -43,7 +43,7 @@ it("binds each dev CLI client to the exact callback it registered", async () => 
       });
       expect(rejected.status).toBe(400);
     }
-    for (const uri of [claude, codex]) {
+    for (const uri of [claude, codex, "http://[::1]:50123/callback"]) {
       const session = await signIn(
         local,
         gateway,
@@ -66,7 +66,35 @@ it("binds each dev CLI client to the exact callback it registered", async () => 
         expect(response.status).toBe(400);
         expect(response.headers.has("location")).toBe(false);
       };
-      await attempt(client!.client_id, uri.replace(/:\d+\//, ":55221/"));
+      await attempt(
+        client!.client_id,
+        uri.replace(
+          /http:\/\/[^/]+/,
+          uri === claude ? "http://127.0.0.1:51520" : "http://localhost:51520",
+        ),
+      );
+      await attempt(
+        client!.client_id,
+        uri === codex ? uri.slice(0, -1) + "Z" : uri + "/B5_DOT-5cqsb",
+      );
+      const newUri = uri.replace(/:\d+\//, uri === claude ? ":55221/" : ":80/");
+      let tested = false;
+      const reuse: typeof fetch = async (input, init) => {
+        const request = new Request(input, init);
+        if (request.url.endsWith("/token")) {
+          const body = new URLSearchParams(await request.clone().text());
+          expect(body.get("client_id")).toBe(client!.client_id);
+          expect(body.get("redirect_uri")).toBe(newUri);
+          body.set("redirect_uri", uri);
+          const wrong = await local(request.url, { method: "POST", body });
+          expect(wrong.status).toBe(400);
+          expect(await wrong.json()).toMatchObject({ error: "invalid_grant" });
+          tested = true;
+        }
+        return local(request);
+      };
+      await signIn(reuse, gateway, owner, undefined, 0n, dev, newUri, client);
+      expect(tested).toBe(true);
       await attempt("unregistered", uri);
     }
   } finally {

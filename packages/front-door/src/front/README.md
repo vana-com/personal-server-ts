@@ -24,9 +24,11 @@ network, trusted root or upstream URL.
 Only `https://mcp-dev.vana.org` on chain 14800 also accepts a single native
 callback at dynamic client registration. Claude Code uses
 `http://localhost:<port>/callback` and Codex uses
-`http://127.0.0.1:<port>/callback/<12 URL-safe characters>`. The port must be
-1024 through 65535. Authorization and PKCE redemption require the same exact
-callback, including the port and path. Legacy clients without a registered
+`http://127.0.0.1:<port>/callback/<12 URL-safe characters>`. The listener may
+choose a different port (1 through 65535) for each authorization. The host
+(`localhost`, `127.0.0.1` or `[::1]`) and full callback path must match the
+registration. PKCE redemption requires the exact URI used at authorization,
+including its port. Legacy clients without a registered
 callback list can only use the measured HTTPS allowlist.
 
 Omit `hostedMcpAccess` to run without plan checks. When enabled, the front

@@ -36,8 +36,9 @@ export async function signIn(
   expiresAt = 0n,
   serverOrigin = origin,
   callback = redirectUri,
+  savedClient?: OAuthClientInformationMixed,
 ) {
-  let client: OAuthClientInformationMixed | undefined;
+  let client = savedClient;
   let pair: OAuthTokens | undefined;
   let verifier: string;
   let location!: URL;
