@@ -237,8 +237,7 @@
             "source_id": "{authorizationDetails.0.source.id}",
             "code_challenge": "{codeChallenge}",
             "code_challenge_method": "{codeChallengeMethod}",
-            "authorization_details": "{authorizationDetails}",
-            "client_display": "{request.client_display?}"
+            "authorization_details": "{authorizationDetails}"
           }
         ]
       }
