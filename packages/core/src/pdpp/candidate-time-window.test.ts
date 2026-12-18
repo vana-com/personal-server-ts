@@ -235,5 +235,21 @@ describe("AS-28 retained time window", () => {
     expect(issued.consentEvidence.streams?.[0]).not.toHaveProperty(
       "required_fields",
     );
+    // The v0.2 review shows the declared format, but the grant carries none
+    // and the retained window follows the grant.
+    expect(issued.grant.streams[0]?.time_constraint).not.toHaveProperty("type");
+  });
+
+  it("shows a v0.2 reviewer the declared format of the time field", () => {
+    const { review } = approve(
+      request(PDPP_DATA_ACCESS_TYPE_V02, [
+        {
+          name: "days",
+          necessity: "required",
+          time_range: { since: "2025-02-03" },
+        },
+      ]),
+    );
+    expect(review.data.streams[0]?.time_constraint?.type).toBe("date");
   });
 });
