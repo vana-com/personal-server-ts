@@ -835,10 +835,9 @@ export async function createHostedStreamReader(
     } else if (known.control) return;
     if (!log) return;
     if (log.version <= known.log) return seeEarlier(known, log, isLate);
-    if (known.forked) return;
     known.log = log.version;
-    listRow(known, log.version, log.dataHash.toLowerCase());
     known.at = ++clock;
+    if (!known.forked) listRow(known, log.version, log.dataHash.toLowerCase());
   }
 
   /** Does the Gateway show less of this source than it did, or another one? */
@@ -917,7 +916,8 @@ export async function createHostedStreamReader(
         // What was listed beyond it may be of this other history.
         for (const later of known.listed.keys())
           if (later > position) known.listed.delete(later);
-        known.log = position;
+        // A fork disqualifies hashes on that branch, never the height we
+        // must reach. This also preserves floors supplied without a hash.
         known.forked = true;
         throw new AnotherHistory();
       }

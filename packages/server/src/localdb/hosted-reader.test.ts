@@ -964,9 +964,12 @@ describe("hosted reader: a gateway that went back", () => {
         // A read of another source lists that history too.
         expect(await keysOf(reader, s, OTHER)).toContain("o");
       }
-      // The longer history was not the owner's, so its length does not count.
+      // Restoring the original history must also reach the highest listing.
       log.splice(1, log.length, ...lost);
-      expect(await keysOf(reader)).toEqual(["x", "y"]);
+      expect(await refused(keysOf(reader))).toMatchObject(rolledBack);
+      await a.run("z", [{ stream: s, id: "z" }], { full: false });
+      await a.cycle();
+      expect(await keysOf(reader)).toEqual(["x", "y", "z"]);
     },
   );
 
@@ -997,7 +1000,10 @@ describe("hosted reader: a gateway that went back", () => {
     });
 
     w.gateway.versions.set(LOG, real);
-    expect(await keysOf(reader)).toEqual([]);
+    expect(await refused(keysOf(reader))).toMatchObject(rolledBack);
+    await a.run("fresh", [{ stream: s, id: "fresh" }], { full: false });
+    await a.cycle();
+    expect(await keysOf(reader)).toEqual(["fresh"]);
   });
 
   /**
@@ -1240,6 +1246,26 @@ describe("hosted reader: a gateway that went back", () => {
     expect(await keysOf(reader, s, OTHER)).toEqual(["o"]);
     open();
     expect(await late).toEqual(["kept", "more"]);
+  });
+
+  it("never lowers a hashless checkpoint after finding a fork below it", async () => {
+    const { w, real, another, show } = await twoHistories();
+    const { reader } = await hosted(w, {
+      knownPositions: [
+        {
+          connector: CONNECTOR,
+          namespace: "",
+          controlVersion: 1,
+          logPosition: 3,
+        },
+      ],
+    });
+    show(real);
+    await stateOf(reader, grant(OTHER));
+    show(another);
+    expect(await refused(keysOf(reader))).toMatchObject(rolledBack);
+    show(real);
+    expect(await refused(keysOf(reader))).toMatchObject(rolledBack);
   });
 
   it("does not publish an in-flight fork after a late behind reply", async () => {
