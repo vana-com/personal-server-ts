@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 const res = JSON.parse(readFileSync(new URL("../v3/parts/res.json", import.meta.url), "utf8")) as {
-  routes: Record<string, { method?: string; body?: { body?: Record<string, unknown> } }>;
+  routes: Record<string, { method?: string; body?: { body?: Record<string, unknown>; views?: unknown } }>;
 };
 
 const base = JSON.parse(readFileSync(new URL("../v3/parameters.base.json", import.meta.url), "utf8")) as {
@@ -39,4 +39,13 @@ test("the kit names the two clients the launcher registers in the registry's ide
 test("the kit's ingest passes a record's op through, so a delete the suite sends is not stored as an upsert", () => {
   // The suite's record writes carry `op` only when a record has one; `{record.op?}` drops the member otherwise.
   assert.equal(res.routes.ingest?.body?.body?.op, "{record.op?}");
+});
+
+test("the kit's declaration routes publish the suite's views at the source level, because Vana's owner metadata reads them there", () => {
+  // The product keeps a stream-level `views` list on the stream but answers owner stream metadata from the source-level
+  // list only (packages/core/src/pdpp-http/stream-declarations.ts reads `snapshot.views`, which declaration.ts fills from
+  // the document's top-level `views`). `{declaration.views?}` is the suite's own stream views as that list.
+  for (const name of ["declarationSubmit", "declarationWithdraw", "viewChange"]) {
+    assert.equal(res.routes[name]?.body?.views as unknown, "{declaration.views?}", name);
+  }
 });
