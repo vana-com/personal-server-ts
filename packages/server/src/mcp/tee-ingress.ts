@@ -389,7 +389,7 @@ export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
     }
     const refused = await deps.admitCall?.(binding, body, connection);
     if (refused) return refused;
-    // Count the attempt, but never dispatch a batch: authorization can
+    // Never dispatch a batch. Authorization can
     // change between calls while it buffers earlier reads.
     if (Array.isArray(body))
       return c.json(

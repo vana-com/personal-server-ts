@@ -237,11 +237,20 @@ export async function createFrontDoor(
     ownerActivity: activity?.list,
     async admitCall(binding, message, connection) {
       if (!daily) return;
+      if (Array.isArray(message)) {
+        await activity
+          ?.record(binding.owner, connection, {
+            tool: null,
+            sources: [],
+            outcome: "failed",
+            count: null,
+          })
+          .catch(() => report("activity-failed"));
+        return;
+      }
       const read = reads.current()!;
       const refund = await daily(binding.owner);
       if (!refund) {
-        // Ingress rejects the entire batch after metering, even at quota.
-        if (Array.isArray(message)) return;
         return failure(
           message,
           "Daily limit reached. Try again tomorrow (UTC).",
@@ -256,15 +265,6 @@ export async function createFrontDoor(
         await read.refund();
         return unavailable();
       }
-      if (Array.isArray(message))
-        await activity
-          ?.record(binding.owner, connection, {
-            tool: null,
-            sources: [],
-            outcome: "failed",
-            count: null,
-          })
-          .catch(() => report("activity-failed"));
     },
     gateway: gateway.client,
     transactions: {

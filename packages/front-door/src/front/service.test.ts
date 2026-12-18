@@ -1556,55 +1556,41 @@ it.each(["sandbox death", "deadline", "client cancellation"])(
   },
 );
 
-it("counts invalid JSON-RPC batches against the daily quota", async () => {
-  const { client, charges, activity } = await meteredClient();
-  const dispatched = vi.fn();
-  answer = dispatched;
-  const response = await request("/mcp", {
-    method: "POST",
-    headers: {
-      authorization: "Bearer " + client.token,
-      "content-type": "application/json",
-      accept: "application/json, text/event-stream",
-    },
-    body: JSON.stringify([{ jsonrpc: "2.0", id: 1, method: "tools/call" }]),
-  });
-  expect(response.status).toBe(400);
-  expect(dispatched).not.toHaveBeenCalled();
-  expect(await response.json()).toMatchObject({ error: { code: -32600 } });
-  expect(await activity()).toMatchObject([{ outcome: "failed" }]);
-  expect(charges()).toEqual([1]);
-});
-
-it("rejects empty and nonempty batches at and beyond the daily limit", async () => {
-  const { client, charges, counter } = await meteredClient();
-  counter.mockResolvedValueOnce(200).mockResolvedValue(null);
-  const dispatched = vi.fn();
-  answer = dispatched;
-  for (const batch of [
-    [],
-    [],
-    [{ jsonrpc: "2.0", id: 1, method: "tools/call" }],
-  ]) {
-    const response = await request("/mcp", {
-      method: "POST",
-      headers: {
-        authorization: "Bearer " + client.token,
-        "content-type": "application/json",
-        accept: "application/json, text/event-stream",
-      },
-      body: JSON.stringify(batch),
-    });
-    expect.soft(response.status).toBe(400);
-    expect.soft(await response.json()).toMatchObject({
-      jsonrpc: "2.0",
-      id: null,
-      error: { code: -32600 },
-    });
-  }
-  expect(charges()).toEqual([1, 1, 1]);
-  expect(dispatched).not.toHaveBeenCalled();
-});
+it.each([1, 200, null])(
+  "rejects batches without charging or dispatching (next charge=%s)",
+  async (next) => {
+    const { client, charges, counter, activity } = await meteredClient();
+    counter.mockResolvedValue(next);
+    const dispatched = vi.fn();
+    answer = dispatched;
+    for (const batch of [
+      [],
+      [{ jsonrpc: "2.0", id: 1, method: "tools/call" }],
+    ]) {
+      const response = await request("/mcp", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer " + client.token,
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify(batch),
+      });
+      expect.soft(response.status).toBe(400);
+      expect.soft(await response.json()).toMatchObject({
+        jsonrpc: "2.0",
+        id: null,
+        error: { code: -32600 },
+      });
+    }
+    expect(charges()).toEqual([]);
+    expect(dispatched).not.toHaveBeenCalled();
+    expect(await activity()).toMatchObject([
+      { outcome: "failed" },
+      { outcome: "failed" },
+    ]);
+  },
+);
 
 it("refunds a gateway failure reported in a completed tool response", async () => {
   const { client, charges, activity } = await meteredClient();
