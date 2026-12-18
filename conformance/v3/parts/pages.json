@@ -249,8 +249,14 @@
         [
           "wait",
           "css",
-          "[data-testid^=\"pdpp-grants-list-{sourceName}:\"]",
+          "[data-testid^=\"pdpp-grants-list-{sourceName}:\"], [data-testid^=\"pdpp-grants-show-{sourceName}:\"]",
           60
+        ],
+        [
+          "open",
+          "css",
+          "[data-testid^=\"pdpp-grants-show-{sourceName}:\"]",
+          "[data-testid^=\"pdpp-grants-list-{sourceName}:\"]"
         ],
         [
           "capture",
@@ -277,16 +283,10 @@
           60
         ],
         [
-          "click",
+          "open",
           "css",
           "[data-testid^=\"pdpp-grants-show-{sourceName}:\"]",
-          "if-offered"
-        ],
-        [
-          "wait",
-          "css",
-          "[data-testid^=\"pdpp-grants-list-{sourceName}:\"]",
-          60
+          "[data-testid^=\"pdpp-grants-list-{sourceName}:\"]"
         ],
         [
           "click",
@@ -328,16 +328,10 @@
           60
         ],
         [
-          "click",
+          "open",
           "css",
           "[data-testid^=\"pdpp-grants-show-{sourceName}:\"]",
-          "if-offered"
-        ],
-        [
-          "wait",
-          "css",
-          "[data-testid^=\"pdpp-grants-list-{sourceName}:\"]",
-          60
+          "[data-testid^=\"pdpp-grants-list-{sourceName}:\"]"
         ],
         [
           "click",
