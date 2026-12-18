@@ -195,7 +195,8 @@
       "url": "{as}/grants",
       "as": "owner",
       "returns": {
-        "grantIds": "$.grants[*].grant_id"
+        "grantIds": "$.grants[*].grant_id",
+        "grants": "$.grants[*]"
       }
     },
     "grantEnd": {
