@@ -84,6 +84,17 @@
       }
     }
   },
+  "envelopeConsent": {
+    "controlStream": "fixture_optional",
+    "controlField": "id",
+    "restrictedStream": "fixture_items",
+    "restrictedField": "id",
+    "identifierPatterns": ["record key", "stream name"],
+    "statementPatterns": [
+      "every record the app receives also carries its identifiers",
+      "leave a key field out of what you share, its value still arrives in the record key"
+    ]
+  },
   "clients": [
     {
       "name": "client",
