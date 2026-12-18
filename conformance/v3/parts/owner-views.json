@@ -74,6 +74,10 @@
           "exceptions": {
             "path": "lifecycle.erasure.stages.exceptions",
             "optional": true
+          },
+          "statements": {
+            "path": "lifecycle.erasure.statements",
+            "optional": true
           }
         }
       }

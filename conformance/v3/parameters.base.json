@@ -179,9 +179,11 @@
       "as": "owner",
       "body": {
         "action": "revoke",
-        "grant_ids": [
-          "{grantId}"
-        ],
+        "grant_ids": {
+          "$each": "grantIds",
+          "as": "one",
+          "body": "{one}"
+        },
         "disposition": "keep"
       }
     },
@@ -223,6 +225,17 @@
       },
       "returns": {
         "token": "$.access_token"
+      }
+    },
+    "tokenDisable": {
+      "method": "POST",
+      "url": "{as}/owner/lifecycle/disable-tokens",
+      "as": "owner",
+      "body": {
+        "client_id": "{clientId}",
+        "grant_ids": [
+          "{grantId}"
+        ]
       }
     }
   },
