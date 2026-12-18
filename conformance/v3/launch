@@ -95,6 +95,9 @@ park_all() {
 }
 
 stop_all() {
+  # What the server refused and why (its own warning lines, no credentials), kept beside the Account log the run keeps, so a
+  # refused request is read from the product's reason and not guessed from the page.
+  grep -h 'refused' "$PDPP_VANA_STATE_DIR/server.log" 2>/dev/null | tail -n 300 >"$PDPP_VANA_ACCOUNT_STATE_DIR/server-refusals.log" || true
   # The server first: the suite gives the launcher five seconds after SIGTERM before it kills the group, and the server runs
   # in its own session, so a kill that lands while Account is still stopping would leave the server answering.
   "$KIT/scripts/vana-target.sh" stop || true
