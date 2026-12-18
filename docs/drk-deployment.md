@@ -59,7 +59,7 @@ The server refuses, in this order, and stores and swaps nothing on a refusal:
 
 The three key_state checks run for a first stanza and for any stanza that brings a wrap or capsule the server does not already hold. The server reads `GET {gateway.url}/v1/key-state/{owner}` (public) and verifies the owner's EIP-712 `KeyState` signature itself under the configured gateway domain (`gateway.chainId`, `gateway.contracts`), so the gateway is not trusted. A re-send that changes only `active` needs no read.
 
-The gateway limits `GET /v1/key-state/{owner}` per client address. Hosted fleets whose servers share one egress address can meet that limit when many owners deliver stanzas at once. The server then answers 503 `KEY_STATE_UNAVAILABLE`, with the gateway's `Retry-After` header when the gateway sent one; nothing is stored, so the device can send the same stanza again after that delay.
+The gateway limits `GET /v1/key-state/{owner}` per client address. Servers sharing one egress address can reach that limit when many owners deliver stanzas at once. The server then answers 503 `KEY_STATE_UNAVAILABLE`, with the gateway's `Retry-After` header when the gateway sent one; nothing is stored, so the device can send the same stanza again after that delay.
 
 An accepted stanza is written to `<root>/drk-stanza.json` (never with the plaintext DRK) and swaps the live keys: readers and writers use the new keys from the next operation, and `active` flips the writer flag without a restart. `/health` reports `drk: { drkId, active, streamRoot, restartRequired }`.
 

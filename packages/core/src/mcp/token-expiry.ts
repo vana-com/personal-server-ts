@@ -1,6 +1,6 @@
 /**
  * Lifetime and lookup policy for the two MCP OAuth credentials — one policy,
- * shared by every store that resolves a token, so the fleet and local paths
+ * shared by every store that resolves a token, so hosted and local checks
  * cannot diverge.
  */
 

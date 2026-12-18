@@ -202,7 +202,7 @@ async function boot(scopes: string[], options: CreateServerOptions = {}) {
   const root = await mkdtemp(join(tmpdir(), "hosted-reads-"));
   directories.push(root);
   const grant: Grant = { scopes, revoked: false };
-  /** What the node agent was asked to sign, by kind. */
+  /** Read requests sent to the host for signing, by kind. */
   const signed: string[] = [];
   /** The storage paths that MCP calls asked for, and their grants open. */
   const allowed: string[] = [];

@@ -31,7 +31,7 @@ afterEach(async () => {
   );
 });
 describe("TEE MCP ingress", () => {
-  it("keeps OAuth unapproved when owner preparation fails and retries before any MCP call", async () => {
+  it("keeps OAuth pending until the owner identity and sealed secret are available", async () => {
     const dir = await mkdtemp(join(tmpdir(), "tee-ready-"));
     dirs.push(dir);
     const state = await openMcpDurableState({
@@ -76,7 +76,12 @@ describe("TEE MCP ingress", () => {
           }),
         },
       );
-    expect((await approve()).status).toBe(503);
+    const unavailable = await approve();
+    expect(unavailable.status).toBe(503);
+    expect(await unavailable.json()).toEqual({
+      error: "OWNER_NOT_READY",
+      message: "Owner access is unavailable. Try approving MCP again later.",
+    });
     const record = await state.authorizations.getById(
       authorization.authorizationId,
     );

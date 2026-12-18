@@ -29,9 +29,8 @@ const STORAGE_READ_SIGNING_PATH = "/agent/v1/storage/reads/sign";
 const AGENT_RPC_TIMEOUT_MS = 5_000;
 
 /**
- * Storage read claims from the node agent, which signs a GET or HEAD only for
- * a blob of the bound owner on the node's own storage origin. One local RPC
- * per read: a claim is bound to one path, so none is reused for another.
+ * The desktop fixture signs one GET or HEAD per request. Each claim is
+ * bound to the owner's blob path.
  */
 function createAgentStorageReadAuthorizer(input: {
   env: Pick<EnclaveEnv, "agentUrl" | "accessToken">;
@@ -82,7 +81,7 @@ function createAgentStorageReadAuthorizer(input: {
   };
 }
 
-/** Sandbox adapter: all signing stays behind the node's closed agent RPCs. */
+/** Desktop additions fixture. The loopback signer holds the signing keys. */
 export async function createEnclaveAdditionsPorts(
   config: ServerConfig,
   env: EnclaveEnv,
@@ -172,8 +171,7 @@ export async function createEnclaveAdditionsPorts(
       return result.authorization;
     },
   };
-  // This account cannot sign: reads are signed by the agent's read RPC and
-  // upload authorization uses the dedicated RPC below.
+  // The fixture uses separate RPCs to sign reads and authorize uploads.
   const readStorage = createVanaSyncStorageAdapter({
     config,
     serverOwner: ownerAddress,

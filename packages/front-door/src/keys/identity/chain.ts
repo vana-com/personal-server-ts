@@ -9,11 +9,10 @@ import {
   type Hex,
 } from "viem";
 
+// The SDK verifies this exact domain separator in the signature chain.
 const KMS_ISSUED_PREFIX = "dstack-kms-issued";
 const PREIMAGE_SEPARATOR = ":";
 const COMPRESSED = true;
-
-// dstack guest-agent rpc_service.rs:612-628 and kms/src/crypto.rs:23-40.
 
 export async function recoverAppRoot(
   purpose: string,

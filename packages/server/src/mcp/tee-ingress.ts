@@ -318,8 +318,9 @@ export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
       if (deps.ownerReady && !(await deps.ownerReady(binding)))
         return c.json(
           {
-            error: "OWNER_PREWARM_REQUIRED",
-            message: "Finish owner prewarm before approving MCP",
+            error: "OWNER_NOT_READY",
+            message:
+              "Owner access is unavailable. Try approving MCP again later.",
           },
           503,
         );

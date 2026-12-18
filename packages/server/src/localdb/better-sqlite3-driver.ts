@@ -87,7 +87,7 @@ function connect(
     resourceLimits: { maxYoungGenerationSizeMb: 2 },
   };
   // Keep the file URL directly in the constructor so bundle verification
-  // discovers and queries the worker beside the enclave entry point.
+  // discovers and queries the worker beside the bundled server entry point.
   const worker =
     typeof __SQLITE_WORKER_URL__ === "string"
       ? new Worker(new URL(__SQLITE_WORKER_URL__), {

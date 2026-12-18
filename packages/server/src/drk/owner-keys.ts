@@ -32,7 +32,7 @@ import {
   type StanzaCapsule,
 } from "./stanza.js";
 
-/** A DRK handed over in process (the enclave entry point reads it from env). */
+/** A DRK supplied directly by the host. */
 export interface OwnerDrkInput {
   /** 0x-prefixed 64 hex. */
   drk: Hex;

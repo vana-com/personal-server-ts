@@ -590,10 +590,9 @@ async function bootstrapServer(
   const logger = createLogger(config.logging);
   const startedAt = new Date();
   const isEnclave = options?.profile === "enclave";
-  // How this host's storage adapters sign reads. The enclave sandbox holds no
-  // key: the agent signs its reads, and a read the agent cannot sign goes
-  // unsigned (see `readClaims`). Elsewhere the server account is a key this
-  // host holds, so it also signs HEAD probes and bounded GETs.
+  // The enclave profile delegates signing to the host. If the host cannot
+  // sign a read, it goes unsigned (see `readClaims`). The standard profile
+  // signs HEAD probes and bounded GETs with the server account.
   const storageReads = isEnclave
     ? {
         readOnly: {

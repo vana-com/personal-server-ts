@@ -23,7 +23,6 @@ packages/server/bin/
 /HANDOFF-*.md
 /RESULT-*.md
 /REVIEW-*.md
-/PREWARM-*.md
 
 # Rust build output for packages/lite/rust/*
 packages/lite/rust/*/target/
