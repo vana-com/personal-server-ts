@@ -34,7 +34,7 @@ export function createStoredPositions(
     sk: "P#" + lookup(lookupKey, "source", connector, namespace),
   });
   return {
-    async list(identity, cursor) {
+    async list(identity, cursor, signal) {
       if (cursor !== null && !/^P#[A-Za-z0-9_-]{43}$/.test(cursor))
         throw new Error("Invalid cursor");
       const rows = await table.query(
@@ -42,6 +42,7 @@ export function createStoredPositions(
         "P#",
         POSITION_PAGE_SIZE,
         cursor ?? undefined,
+        signal,
       );
       return {
         sources: rows.map((row) => {
@@ -55,8 +56,8 @@ export function createStoredPositions(
         next: rows.length === POSITION_PAGE_SIZE ? rows[0]!.sk : null,
       };
     },
-    async load(identity, source) {
-      const row = await table.get(keyOf(identity, source));
+    async load(identity, source, signal) {
+      const row = await table.get(keyOf(identity, source), signal);
       return row ? (codec.open(row) as HostedSourcePosition) : null;
     },
     async save(identity, position, options) {

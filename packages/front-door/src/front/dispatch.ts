@@ -69,8 +69,10 @@ export function personPool(
         storageUrl: settings.storageUrl,
         gatewayUrl: settings.gatewayUrl,
         report,
-        listPositions: (cursor) => positions.list(keyOf(person), cursor),
-        loadPosition: async (source) => positions.load(keyOf(person), source),
+        listPositions: (cursor, signal) =>
+          positions.list(keyOf(person), cursor, signal),
+        loadPosition: async (source, signal) =>
+          positions.load(keyOf(person), source, signal),
         savePosition: (position, options) =>
           positions.save(keyOf(person), position, options),
       });

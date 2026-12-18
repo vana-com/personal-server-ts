@@ -1,3 +1,4 @@
+import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import http2 from "node:http2";
 import { createConnection, createServer, type AddressInfo } from "node:net";
 import { parseWeb3SignedHeader } from "@opendatalabs/vana-sdk/node";
@@ -10,7 +11,8 @@ import { createMemoryStateTable } from "../state/memory-state-table.js";
 import { createStoredPositions } from "../state/positions.js";
 import { CODEC, KEYS } from "../state/sign-in.test-utils.js";
 import { deferred } from "./clock.test-utils.js";
-import { createCallbacks } from "./callbacks.js";
+import { createDynamoStateTable } from "../state/dynamo.js";
+import { createCallbacks, type CallbacksOptions } from "./callbacks.js";
 
 const OWNER = `0x${"a1".repeat(20)}` as const;
 const OTHER = `0x${"b2".repeat(20)}` as const;
@@ -38,7 +40,10 @@ const slowKeys = {
   },
 };
 const savePosition = vi.fn();
-const loadPosition = vi.fn(async () => position);
+const loadPosition = vi.fn<CallbacksOptions["loadPosition"]>(
+  async () => position,
+);
+const listPositions = vi.fn<CallbacksOptions["listPositions"]>();
 const report = Object.assign(vi.fn(), { takeCounts: () => ({}) });
 let callbacks: ReturnType<typeof createCallbacks>;
 let client: http2.ClientHttp2Session;
@@ -48,6 +53,14 @@ let close: () => void;
 beforeEach(async () => {
   deriving = undefined;
   savePosition.mockClear();
+  loadPosition.mockClear();
+  listPositions.mockImplementation(async () => ({
+    sources: ["github", "spotify", "vana-system-x"].map((connector) => ({
+      connector,
+      namespace: "",
+    })),
+    next: null,
+  }));
   report.mockClear();
   callbacks = createCallbacks({
     keys: slowKeys,
@@ -55,13 +68,7 @@ beforeEach(async () => {
     gatewayUrl: "https://gateway.example",
     person,
     savePosition,
-    listPositions: async () => ({
-      sources: ["github", "spotify", "vana-system-x"].map((connector) => ({
-        connector,
-        namespace: "",
-      })),
-      next: null,
-    }),
+    listPositions,
     loadPosition,
     report,
   });
@@ -201,6 +208,46 @@ it("loads a position only for a live grant, including at delivery", async () => 
   });
   expect(await load("github")).toEqual({ status: 403, text: "" });
 });
+
+it.each(["load", "list"])(
+  "cancels every DynamoDB request for a position %s",
+  async (operation) => {
+    const client = new DynamoDBClient({ region: "local" });
+    const send = vi.spyOn(client, "send");
+    const store = createStoredPositions(
+      createDynamoStateTable(client, "test"),
+      CODEC,
+      KEYS.lookup,
+    );
+    const end = callbacks.begin(REQUEST, access("github.profile"));
+    if (operation === "list") {
+      send.mockResolvedValueOnce({
+        LastEvaluatedKey: { pk: { S: "p" }, sk: { S: "s" } },
+      });
+      listPositions.mockImplementationOnce((cursor, signal) =>
+        store.list("owner:3", cursor, signal),
+      );
+    } else {
+      loadPosition.mockImplementationOnce(async (source, signal) =>
+        store.load("owner:3", source, signal),
+      );
+    }
+    send.mockImplementationOnce(async () => {
+      end();
+      return {};
+    });
+    const body =
+      operation === "load"
+        ? { connector: "github", namespace: "" }
+        : { cursor: null };
+    const result = await call("POST", "/v1/positions/" + operation, body);
+    expect(result.status).toBe(403);
+    expect(send).toHaveBeenCalledTimes(operation === "list" ? 2 : 1);
+    for (const [, options] of send.mock.calls)
+      expect(options).toMatchObject({ abortSignal: { aborted: true } });
+    client.destroy();
+  },
+);
 
 it("remembers a position of a granted source only", async () => {
   callbacks.begin(REQUEST, access("github.profile"));

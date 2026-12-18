@@ -28,10 +28,15 @@ export class PositionConflict extends Error {
 }
 
 export interface Positions {
-  list(key: string, cursor: string | null): Promise<PositionPage>;
+  list(
+    key: string,
+    cursor: string | null,
+    signal?: AbortSignal,
+  ): Promise<PositionPage>;
   load(
     key: string,
     source: HostedSourceId,
+    signal?: AbortSignal,
   ): HostedSourcePosition | null | Promise<HostedSourcePosition | null>;
   /** Rejects stale or conflicting saves. Identical retries succeed. */
   save(

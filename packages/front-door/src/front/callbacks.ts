@@ -44,8 +44,14 @@ export interface CallbacksOptions {
   gatewayUrl: string;
   /** Whose sandbox this is. Fixed when it was assigned. */
   person: Omit<ReadSession, "isLive">;
-  listPositions(cursor: string | null): Promise<PositionPage>;
-  loadPosition(source: HostedSourceId): Promise<HostedSourcePosition | null>;
+  listPositions(
+    cursor: string | null,
+    signal: AbortSignal,
+  ): Promise<PositionPage>;
+  loadPosition(
+    source: HostedSourceId,
+    signal: AbortSignal,
+  ): Promise<HostedSourcePosition | null>;
   savePosition(
     position: HostedSourcePosition,
     options: PositionSave,
@@ -87,6 +93,12 @@ export function createCallbacks(options: CallbacksOptions): Callbacks {
       ...person,
       isLive: () => live.get(id) === asked && asked.allowed(),
     };
+    const positionSignal = () => {
+      const closed = new AbortController();
+      request.stream.once("close", () => closed.abort());
+      if (request.stream.closed || request.stream.destroyed) closed.abort();
+      return AbortSignal.any([asked.end.signal, closed.signal]);
+    };
     const body = await readJson(request);
     switch (`${request.method} ${request.url}`) {
       case "POST /v1/storage-reads/sign": {
@@ -115,7 +127,7 @@ export function createCallbacks(options: CallbacksOptions): Callbacks {
         )
           return { status: 400 };
         if (!session.isLive()) return { status: 403 };
-        const page = await options.listPositions(cursor);
+        const page = await options.listPositions(cursor, positionSignal());
         const sources = page.sources.filter((s) =>
           access.mayReadSource(s.connector),
         );
@@ -136,12 +148,10 @@ export function createCallbacks(options: CallbacksOptions): Callbacks {
         if (!save)
           return {
             status: 200,
-            body: await options.loadPosition(source),
+            body: await options.loadPosition(source, positionSignal()),
             isLive: session.isLive,
           };
-        const closed = new AbortController();
-        request.stream.once("close", () => closed.abort());
-        const signal = AbortSignal.any([asked.end.signal, closed.signal]);
+        const signal = positionSignal();
         await options.savePosition(save.position, {
           previousLogHash: save.previousLogHash,
           logBase: save.logBase,

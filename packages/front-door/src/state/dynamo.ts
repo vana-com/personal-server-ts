@@ -108,12 +108,13 @@ export function createDynamoStateTable(
 ): StateTable {
   return {
     ...records(client, TableName),
-    async query(pk, prefix, last, before) {
+    async query(pk, prefix, last, before, signal) {
       const items: Item[] = [];
       let cursor: Row | undefined = before
         ? keyOf({ pk, sk: before })
         : undefined;
       do {
+        signal?.throwIfAborted();
         const page = await client.send(
           new QueryCommand({
             TableName,
@@ -127,6 +128,7 @@ export function createDynamoStateTable(
               ":prefix": { S: prefix },
             },
           }),
+          { abortSignal: signal },
         );
         for (const row of page.Items ?? []) items.push(decode(row));
         cursor = page.LastEvaluatedKey;

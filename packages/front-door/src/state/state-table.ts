@@ -20,6 +20,7 @@ export interface StateTable {
     skPrefix: string,
     last?: number,
     before?: string,
+    signal?: AbortSignal,
   ): Promise<Item[]>;
   /**
    * All or nothing: 1 to MAX_WRITE_OPS operations, each on another key. Throws
