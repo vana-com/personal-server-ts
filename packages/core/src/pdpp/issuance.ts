@@ -64,6 +64,8 @@ export type IssuanceFailureCode =
 export interface IssuanceFailure {
   code: IssuanceFailureCode;
   message: string;
+  /** A well-formed request whose required minimum the final selection misses. */
+  terminalRefusal?: "required_minimum_unmet";
 }
 
 export type IssuanceResult =
@@ -243,6 +245,9 @@ export function issueGrant(input: IssueGrantInput): IssuanceResult {
       failure: {
         code: refused ? "access_denied" : "resolution_failed",
         message: resolution.failure.message,
+        ...(resolution.failure.code === "minimum_not_met" && {
+          terminalRefusal: "required_minimum_unmet" as const,
+        }),
       },
     };
   }
@@ -369,7 +374,12 @@ export function issueGrant(input: IssueGrantInput): IssuanceResult {
   const normalizedClaims = normalizeClientClaims(input.request.client_claims);
   const reviewedStreams = review.data.streams.flatMap(
     ({ name, required_fields, time_constraint }) => {
-      const { type, since, until } = time_constraint ?? {};
+      const { since, until } = time_constraint ?? {};
+      // The format comes from the issued grant, not the review: a v0.2 review
+      // shows the declared format so the surface can say whose day a date is,
+      // but a v0.2 grant carries none and its retained window must not either.
+      const type = resolution.streams.find((s) => s.name === name)
+        ?.time_constraint?.type;
       const hasWindow = since !== undefined || until !== undefined;
       if (required_fields === undefined && !hasWindow) return [];
       return [
