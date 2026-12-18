@@ -13,10 +13,18 @@ describe("cursor seal", () => {
     await expect(seal.open("sync", ["g1", "s"], token)).resolves.toBe(
       "inner-42",
     );
+    // Change a middle character: all six of its bits are data, so the
+    // decoded bytes always differ. The last characters can carry unused
+    // bits, so replacing them can leave a random token unchanged.
+    const at = Math.floor(token.length / 2);
+    const tampered =
+      token.slice(0, at) +
+      (token[at] === "A" ? "B" : "A") +
+      token.slice(at + 1);
     for (const [kind, context, value] of [
       ["sync", ["g2", "s"], token],
       ["page", ["g1", "s"], token],
-      ["sync", ["g1", "s"], token.slice(0, -2) + "AA"],
+      ["sync", ["g1", "s"], tampered],
       ["sync", ["g1", "s"], "cs_!!"],
     ] as const) {
       await expect(seal.open(kind, context, value)).rejects.toMatchObject({
