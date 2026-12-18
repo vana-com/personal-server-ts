@@ -30,7 +30,29 @@ with tempfile.TemporaryDirectory() as work:
     app_settings = tree / "app/settings.json"
     approved = "app\napp/settings.json\n"
     manifest.write_text(approved)
-    app_settings.write_text(json.dumps(application))
+
+    def preflight():
+        return subprocess.run(["python3", "release.py", "keeper", "app", settings],
+                              capture_output=True, text=True).returncode
+
+    source = root / "settings.json"
+    source.write_text(json.dumps(application))
+    assert preflight(), "release inputs must specify DynamoDB"
+    sealed = "v1." + "A"*196
+    dynamo = dict(region="us-east-1", tableName="state", current=sealed)
+    app_settings.write_text(source.read_text())
+    assert gate(), "staged settings must not fall back to memory"
+    application["dynamo"] = dynamo
+    source.write_text(json.dumps(application))
+    assert preflight() == 0
+    app_settings.write_text(source.read_text())
+    assert gate() == 0
+    for change in (dict(region=""), dict(tableName=None), dict(current=None),
+                   dict(current="plaintext"), dict(next="v1.truncated"), dict(next=None),
+                   dict(secretAccessKey="plaintext")):
+        app_settings.write_text(json.dumps(dict(application, dynamo={**dynamo, **change})))
+        assert gate(), change
+    app_settings.write_text(json.dumps(dict(application, dynamo={**dynamo, "next": sealed})))
     assert gate() == 0
     assert gate(keeper="stand-ins/keeper")
     assert gate(app="stand-ins/app")
@@ -85,5 +107,5 @@ with tempfile.TemporaryDirectory() as work:
     assert build("release").returncode != 0  # no file list
     (root / "release.files").write_text("init\n")
     assert "MODE=release" in build("release").stdout
-    (release / "settings.json").write_text('{"gateway":{"chainId":1},"testRoot":"fixture"}')
+    (release / "settings.json").write_text(json.dumps(dict(application, testRoot="fixture")))
     assert build("release").returncode != 0

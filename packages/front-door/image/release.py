@@ -26,7 +26,25 @@ if settings["seedCommitment"].lower() == hmac.digest(prk, info + b"\x01", "sha25
 # The container also runs the guest and keeper parsers on the staged files.
 # These release-only checks apply both before building and after staging.
 document = Path(tree[0]) / "app/settings.json" if tree else Path(config).with_name("settings.json")
+if not document.is_file():
+    sys.exit("release requires app/settings.json")
 application = json.loads(document.read_text())
+if not isinstance(application, dict) or not isinstance(application.get("dynamo"), dict):
+    sys.exit("release requires DynamoDB settings")
+dynamo = application["dynamo"]
+if dynamo.keys() - {"region", "tableName", "current", "next"}:
+    sys.exit("unexpected DynamoDB setting")
+# V1 encodes 32 bytes of encapsulation, 99 of compact IAM JSON and a 16-byte tag.
+# Only the keeper can authenticate the blob at startup.
+sealed = r"v1\.[A-Za-z0-9+/]{196}"
+fields = {"region": r"[a-z]{2}(-[a-z]+)+-[0-9]+", "tableName": r"[a-zA-Z0-9_.-]{3,255}",
+          "current": sealed}
+if "next" in dynamo:
+    fields["next"] = sealed
+for name, pattern in fields.items():
+    value = dynamo.get(name)
+    if not isinstance(value, str) or not re.fullmatch(pattern, value):
+        sys.exit(f"release requires valid dynamo.{name}")
 if "testRoot" in application or application.get("gateway", {}).get("chainId") != chain:
     sys.exit("release refuses a test authority or mismatched network")
 if tree:

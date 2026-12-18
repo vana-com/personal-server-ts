@@ -16,7 +16,7 @@ network, trusted root or upstream URL.
 | `approvalUrl`, `allowedRedirectUris`        | HTTPS approval page and exact HTTPS client callbacks.                                                           |
 | `gatewayUrl`, `gatewayConfig`, `storageUrl` | HTTPS upstream origins and the matching chain ID and contracts.                                                 |
 | `tokenSha256`                               | Lowercase SHA-256 hex digest of the Gateway's agent bearer.                                                     |
-| `dynamo`                                    | Object with `region`, `tableName`, sealed `current` and optional `next`. Omit for memory.                       |
+| `dynamo`                                    | Required in releases. Supply `region`, `tableName`, sealed `current` and optional sealed `next`.                |
 | `minimumEra`                                | Lowest accepted sign-in era (positive integer). Refresh grace is off.                                           |
 | `spare`                                     | Waiting sandboxes to keep while space permits. Use 2 for 10 places or 3 for 22. The launcher supplies capacity. |
 
@@ -53,7 +53,8 @@ as ready. Only version 1 is accepted. Ciphertext is cached for ten minutes.
 Identity and grants are checked on each data request and again on a cold
 retry. Revoking a connection stops its active calls and refresh. The grant
 itself is managed separately. Storage may cache registration for up to
-60 seconds. Without DynamoDB, restarting the front door loses all sign-ins.
+60 seconds. In experimental images and tests, omitting DynamoDB disables
+daily limits and restarting the front door loses all sign-ins.
 
 A tool call has 55 seconds including placement and at most one cold retry.
 The pool accepts 8 open calls per person and 200 total. The HTTPS body limit
