@@ -103,6 +103,10 @@
       "secret": "${CONFIDENTIAL_CLIENT_SECRET}"
     }
   ],
+  "recipientTerms": {
+    "id": "urn:pdpp:recipient-terms:selection-request",
+    "source": "The Personal Server keeps no standing recipient terms; it names the request's own terms with this id (packages/core/src/pdpp/commitments.ts, REQUEST_TERMS_ID)"
+  },
   "declarationAcceptance": {
     "scope": "owner",
     "source": "The Personal Server's declaration registry is per-owner state, and the server checks declaration acceptance in authenticated review, not on the authorization endpoint"
