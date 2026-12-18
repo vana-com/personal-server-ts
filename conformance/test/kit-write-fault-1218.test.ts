@@ -43,3 +43,9 @@ test("the launcher routes the write faults to the hook, and a fault it does not 
   const hook = new URL("../v3/hooks/life/write-fault.mjs", import.meta.url).pathname;
   assert.equal(spawnSync("node", [hook, "no-such-fault", "/nonexistent"]).status, 3);
 });
+
+test("the launcher's stop ends the server before Account, so the suite's five-second grace cannot leave the server answering", () => {
+  const launch = readFileSync(new URL("../v3/launch", import.meta.url), "utf8");
+  const body = launch.slice(launch.indexOf("stop_all() {"), launch.indexOf("case \"$verb\" in"));
+  assert.ok(body.indexOf("vana-target.sh\" stop") >= 0 && body.indexOf("vana-target.sh\" stop") < body.indexOf("vana-account.sh\" stop"));
+});

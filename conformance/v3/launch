@@ -76,8 +76,10 @@ export PDPP_VANA_ENTRY=account
 export PDPP_VANA_ACCOUNT_HOST=127.0.0.1
 
 stop_all() {
-  "$KIT/scripts/vana-account.sh" stop || true
+  # The server first: the suite gives the launcher five seconds after SIGTERM before it kills the group, and the server runs
+  # in its own session, so a kill that lands while Account is still stopping would leave the server answering.
   "$KIT/scripts/vana-target.sh" stop || true
+  "$KIT/scripts/vana-account.sh" stop || true
 }
 
 case "$verb" in
