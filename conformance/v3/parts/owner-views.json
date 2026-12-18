@@ -110,6 +110,19 @@
       }
     },
     {
+      "url": "{as}/owner/grants/end",
+      "top": {
+        "complete": "result.complete"
+      },
+      "grants": {
+        "path": "result.grants",
+        "facts": {
+          "grantId": "grant_id",
+          "stage": "state"
+        }
+      }
+    },
+    {
       "url": "{as}/owner/decommission",
       "grants": {
         "path": "grants",

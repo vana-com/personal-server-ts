@@ -215,7 +215,7 @@
       "body": {
         "action": "revoke",
         "grant_ids": "{grantIds}",
-        "disposition": "keep"
+        "disposition": "{disposition}"
       }
     },    "grantErase": {
       "method": "POST",
