@@ -341,7 +341,7 @@ interface Seen {
   /** `hash` is absent for a row of another key, and for a host's position. */
   control?: { readonly version: number; hash?: string };
   /** Authoritative throughout this control lifetime, even after head advances. */
-  saved?: { readonly position: number; readonly hash: string };
+  saved?: { readonly position: number; readonly hash?: string };
   /** The furthest log position shown in the lifetime of `control`. */
   log: number;
   /**
@@ -648,6 +648,16 @@ export async function createHostedStreamReader(
             at: 0,
           };
     current.log = Math.max(current.log, known.logPosition);
+    const saved = {
+      position: known.logPosition,
+      hash: known.logHash?.toLowerCase(),
+    };
+    if (
+      !current.saved ||
+      current.saved.position < saved.position ||
+      (current.saved.position === saved.position && saved.hash)
+    )
+      current.saved = saved;
     if (
       known.logHash &&
       (!current.head || current.head.position < known.logPosition)
@@ -657,11 +667,7 @@ export async function createHostedStreamReader(
       if (current.head?.hash)
         listRow(current, current.head.position, current.head.hash);
       current.listed.delete(known.logPosition);
-      current.saved = {
-        position: known.logPosition,
-        hash: known.logHash.toLowerCase(),
-      };
-      current.head = current.saved;
+      current.head = saved;
     }
     seen.set(id, current);
   }
@@ -756,7 +762,7 @@ export async function createHostedStreamReader(
     if (position <= (known.head?.base ?? 0)) return;
     // A saved hash settles a disagreement between concurrent listings.
     // Without it, both listings still count, even after one has loaded.
-    if (position === known.saved?.position) return;
+    if (known.saved?.hash && position === known.saved.position) return;
     if (checkedHash(known, position) === hash) return;
     const before = known.listed.get(position);
     if (before === undefined) listRow(known, position, hash);
@@ -834,9 +840,13 @@ export async function createHostedStreamReader(
           control.dataHash.toLowerCase() !== known.control.hash))
     )
       return true;
-    // Nothing of a deleted source's log is read.
+    // A tombstone has position zero. The listing can still include rows
+    // from the old log, but only a higher control version resets the floor.
     if (control && classifyControl(control, hashes).kind === "deleted")
-      return false;
+      return (
+        control.version === known.control?.version &&
+        (known.saved?.position ?? 0) > 0
+      );
     const { connector, ns } = parseScope(id)!;
     const log = found(rows, logScope(connector, ns));
     if (!log) return known.log > 0;

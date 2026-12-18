@@ -1035,13 +1035,24 @@ describe("hosted reader: a gateway that went back", () => {
     ["after the longer history loaded", 3, true],
     ["before one of the same length loaded", 2, false],
     ["after one of the same length loaded", 2, true],
+    ["after loading with a hashless checkpoint", 3, true, true],
   ])(
     "holds a log to a listing that came late, %s",
-    async (_name, position, loaded) => {
+    async (_name, position, loaded, hashless) => {
       const { w, real, another, show } = await twoHistories();
       const { open, wait } = gate();
       let lists = 0;
       const { reader } = await hosted(w, {
+        knownPositions: hashless
+          ? [
+              {
+                connector: CONNECTOR,
+                namespace: "",
+                controlVersion: 1,
+                logPosition: 2,
+              },
+            ]
+          : [],
         wrapList: (list) => async () => {
           const call = ++lists;
           const rows = await list();
@@ -1563,6 +1574,27 @@ describe("hosted reader: a gateway that went back", () => {
       w.gateway.versions.set(scope, rows);
       expect(await keysOf(reader)).toEqual(["x"]);
     }
+  });
+
+  it("refuses a tombstone below a saved log in the same control lifetime", async () => {
+    const { w, a } = await published(["one", "two"]);
+    const saved = {
+      connector: CONNECTOR,
+      namespace: "",
+      controlVersion: 1,
+      logPosition: 2,
+      logHash: w.gateway.versions.get(LOG)![1]!.dataHash,
+    };
+    await deleteSource(a);
+    const controls = w.gateway.versions.get(CONNECTION_ID)!;
+    const active = controls.shift()!;
+    const { reader } = await hosted(w, { loadPosition: async () => saved });
+    expect(await refused(stateOf(reader))).toMatchObject(rolledBack);
+    controls.unshift(active);
+    expect(await stateOf(reader)).toMatchObject({
+      state: "deleted",
+      position: { controlVersion: 2, logPosition: 0 },
+    });
   });
 
   it("does not bring back a deleted source", async () => {
