@@ -15,6 +15,13 @@
     {
       "name": "fixture_items",
       "semantics": "mutable_state",
+      "display": {
+        "fields": {
+          "event_date": {
+            "meaning": "The budget date you entered for the purchase."
+          }
+        }
+      },
       "selection": {
         "fields": true,
         "resources": true
@@ -86,6 +93,13 @@
     {
       "name": "fixture_events",
       "semantics": "mutable_state",
+      "display": {
+        "fields": {
+          "event_at": {
+            "meaning": "The instant the source recorded the event."
+          }
+        }
+      },
       "selection": {
         "fields": true,
         "resources": true
@@ -223,6 +237,14 @@
     {
       "name": "fixture_statements",
       "semantics": "mutable_state",
+      "display": {
+        "fields": {
+          "statement_day": {
+            "meaning": "The statement's posted day."
+          }
+        }
+      },
+      "consent_time_content_may_exceed": true,
       "selection": {
         "fields": true,
         "resources": true
@@ -245,17 +267,7 @@
           "id"
         ]
       },
-      "consent_time_field": "statement_day",
-      "display": {
-        "label": "fixture_statements",
-        "fields": {
-          "statement_day": {
-            "label": "Statement day",
-            "meaning": "The statement's posted day."
-          }
-        }
-      },
-      "consent_time_content_may_exceed": true
+      "consent_time_field": "statement_day"
     },
     {
       "name": "fixture_required_editions",
