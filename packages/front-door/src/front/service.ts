@@ -360,6 +360,7 @@ export async function createFrontDoor(
           if (!identities.isCurrent(read.checked!.person)) return unavailable();
           return await dispatch({
             record,
+            beginWork,
             pool,
             clock,
             report,
@@ -426,10 +427,16 @@ export async function createFrontDoor(
       return new Response(null, { status: 414 });
     return reads.ownerRequest(async () => ingress.fetch(request));
   }
-  // The pool knows about leases. Also count work before acquisition, including
-  // verification and owner routes, until the handler has produced its response.
+  // Track both the handler and any stream it hands off. Drain may start
+  // before EOF, when the stream's final activity write hasn't started yet.
   let admitted = 0;
   let handlersDone: (() => void) | undefined;
+  function beginWork() {
+    admitted++;
+    return () => {
+      if (--admitted === 0) handlersDone?.();
+    };
+  }
   async function drain(deadlineMs: number, fromLauncher = false) {
     if (draining) return void (await drained);
     draining = true;
@@ -503,12 +510,10 @@ export async function createFrontDoor(
     drain,
     async fetch(request, address) {
       const start = clock.now();
-      admitted++;
+      const done = beginWork();
       const response = await handle(request, address)
         .catch(unavailable)
-        .finally(() => {
-          if (--admitted === 0) handlersDone?.();
-        });
+        .finally(done);
       report("http-request", {
         status: response.status,
         ms: clock.now() - start,

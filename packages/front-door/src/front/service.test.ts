@@ -1764,3 +1764,50 @@ it("bounds owner connection reads and signals a truncated list", async () => {
   expect.soft((await response.json()).connections).toHaveLength(100);
   expect(response.headers.get("x-vana-connections-truncated")).toBe("true");
 });
+
+it("closes a completed stream at 54s while drain waits for activity", async () => {
+  const { client, table, charges, activity } = await meteredClient();
+  answer = ({ response }) => {
+    response.writeHead(200, {
+      [ACTIVITY_HEADER]: Buffer.from(
+        JSON.stringify({
+          tool: "read_scope",
+          sources: ["github"],
+          outcome: "ok",
+          count: 1,
+        }),
+      ).toString("base64url"),
+    });
+    response.write("{}");
+  };
+  const reader = (await client.call()).body!.getReader();
+  await reader.read();
+  await clock.advance(54000);
+  const writing = deferred<void>(),
+    resume = deferred<void>();
+  const write = table.write;
+  vi.spyOn(table, "write").mockImplementationOnce(async (ops) => {
+    writing.resolve();
+    await resume.promise;
+    await write(ops);
+  });
+  let closed = false,
+    drained = false;
+  const eof = reader.read().then((chunk) => {
+    closed = chunk.done;
+  });
+  void service.drain(5000).then(() => {
+    drained = true;
+  });
+  calls[0]!.response.end();
+  await writing.promise;
+  await clock.advance(1);
+  expect.soft(closed).toBe(true);
+  await clock.advance(1999);
+  expect.soft(drained).toBe(false);
+  resume.resolve();
+  await eof;
+  await service.drained;
+  expect(charges()).toEqual([1]);
+  expect(await activity()).toMatchObject([{ outcome: "ok", count: 1 }]);
+});

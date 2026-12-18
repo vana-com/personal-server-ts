@@ -81,15 +81,18 @@ export function describeTwoDoors(
       expect(await (await signed(path, other)).json()).toEqual({
         activity: [],
       });
-      const history = await (await signed(path)).json();
-      expect(history.activity).toEqual(
-        Array(2).fill({
-          ...result,
-          connectionId: client.connectionId,
-          appName: "client-marker",
-          time: expect.any(String),
-        }),
-      );
+      // The stream closes as soon as the answer is complete. Its activity
+      // may still be on the way to the shared table.
+      await expect
+        .poll(async () => (await (await signed(path)).json()).activity)
+        .toEqual(
+          Array(2).fill({
+            ...result,
+            connectionId: client.connectionId,
+            appName: "client-marker",
+            time: expect.any(String),
+          }),
+        );
       const refresh = await client.refresh();
       expect(refresh.status).toBe(200);
       const token = (await refresh.json()).access_token;

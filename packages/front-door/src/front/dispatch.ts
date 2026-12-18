@@ -92,6 +92,7 @@ export async function dispatch(options: {
   read: Read;
   connection: McpConnectionRecord;
   message: unknown;
+  beginWork(): () => void;
   record(result: ActivityResult): Promise<void>;
 }): Promise<Response> {
   const { pool, clock, report, connection, message, read } = options;
@@ -151,9 +152,13 @@ export async function dispatch(options: {
             : { ...answer.activity, outcome: "failed", count: null },
         );
     };
+    const settled = options.beginWork();
+    const finishInBackground = (end: StreamEnd) => {
+      void settle(end).finally(settled);
+    };
     if (!answer.body) {
       release();
-      await settle("complete");
+      finishInBackground("complete");
       return new Response(null, { status: answer.status });
     }
     const reader = answer.body.getReader();
@@ -167,11 +172,11 @@ export async function dispatch(options: {
       active.removeEventListener("abort", aborted);
       release();
       read.done();
-      return settle(end);
+      finishInBackground(end);
     };
     let controller: ReadableStreamDefaultController<Uint8Array>;
     const aborted = () => {
-      void done(
+      done(
         active.reason instanceof SandboxLost ||
           active.reason instanceof ReadDeadline
           ? "failed"
@@ -191,18 +196,18 @@ export async function dispatch(options: {
             const chunk = await reader.read();
             if (active.aborted || !read.mayContinue()) return;
             if (chunk.done) {
-              await done("complete");
+              done("complete");
               c.close();
             } else c.enqueue(chunk.value);
           } catch (error) {
             if (finished) return;
-            await done("failed");
+            done("failed");
             report("mcp-failed", { requestId });
             c.error(error);
           }
         },
         cancel() {
-          void done("cancelled");
+          done("cancelled");
           return reader.cancel();
         },
       },
