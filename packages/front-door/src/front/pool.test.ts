@@ -451,6 +451,34 @@ it("drains: lets open requests finish, takes nobody new, and leaves no sandbox",
   expect(await slots()).toEqual([]);
 });
 
+it("includes synchronous flush setup in the hard drain deadline", async () => {
+  const { pool, clock, visit } = await setUp({
+    capacity: 1,
+    host: { stop: () => new Promise(() => {}) },
+    async assign({ id }) {
+      const closed = deferred<void>();
+      return {
+        person: id,
+        closed: closed.promise,
+        close: () => closed.resolve(),
+        flush() {
+          clock.elapse(100);
+          return Promise.resolve();
+        },
+      };
+    },
+  });
+  await visit("idle");
+  const start = clock.now();
+  let elapsed: number | undefined;
+  const done = pool.drain(5000).then(() => {
+    elapsed = clock.now() - start;
+  });
+  await clock.advance(5000);
+  await done;
+  expect(elapsed).toBe(5000);
+});
+
 it("bounds a stalled flush by the budget left when the last request ends", async () => {
   const budgets: number[] = [];
   const { pool, clock } = await setUp({

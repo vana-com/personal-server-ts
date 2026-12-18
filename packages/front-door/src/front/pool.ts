@@ -464,10 +464,10 @@ export function createPool<P extends Person, Secret, L extends Link>(
       balance();
     };
     if (!flush) return close();
-    void bounded(clock, flush, { ms, signal: place.ended.signal }).then(
-      close,
-      close,
-    );
+    void bounded(clock, flush, {
+      ms: Math.max(0, flushUntil - clock.now()),
+      signal: place.ended.signal,
+    }).then(close, close);
   }
 
   /** The last request left: keep it warm for a while, or not while leaving. */
@@ -634,7 +634,8 @@ export function createPool<P extends Person, Secret, L extends Link>(
       draining = true;
       // Preserve time for stopping sandboxes and acknowledging the launcher.
       const remaining = Math.min(deadlineMs, POOL_LIMITS.drainMs);
-      flushUntil = clock.now() + remaining - Math.min(1000, remaining / 2);
+      const deadline = clock.now() + remaining;
+      flushUntil = deadline - Math.min(1000, remaining / 2);
       acknowledge = ack;
       report("draining", { count: open });
       closing.abort();
@@ -651,12 +652,11 @@ export function createPool<P extends Person, Secret, L extends Link>(
       for (const place of [...people.values()])
         if (!place.slot) end(place, new PoolBusy("Leaving"));
         else if (!place.open) drainPlace(place);
-      if (!deadlineMs) timeout();
+      // Synchronous teardown and flush setup share the original deadline.
+      const left = deadline - clock.now();
+      if (left <= 0) timeout();
       else {
-        cancelDrain = clock.after(
-          Math.min(deadlineMs, POOL_LIMITS.drainMs),
-          timeout,
-        );
+        cancelDrain = clock.after(left, timeout);
         balance();
       }
       return done;
