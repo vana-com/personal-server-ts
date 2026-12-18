@@ -51,3 +51,11 @@ test("the launcher's stop ends the server before Account, so the suite's five-se
   const park = launch.slice(launch.indexOf("park_all() {"), launch.indexOf("stop_all() {"));
   assert.ok(park.indexOf("vana-target.sh\" park") >= 0 && park.indexOf("vana-target.sh\" park") < park.indexOf("vana-account.sh\" stop"));
 });
+
+test("the record of an owner action failed once by the operating system reads from the tracer's log", async () => {
+  const file = "/s/server/pdpp-auth.db.pending-owner-actions.jsonl";
+  const { openFailedByOperator } = await import("../v3/hooks/life/write-fault.mjs");
+  assert.equal(openFailedByOperator(`41 openat(AT_FDCWD, "${file}", O_WRONLY|O_APPEND) = -1 EIO (Input/output error) (INJECTED)\n`, file), true);
+  assert.equal(openFailedByOperator(`41 openat(AT_FDCWD, "${file}", O_WRONLY|O_APPEND) = 7\n`, file), false);
+  assert.equal(openFailedByOperator(`41 openat(AT_FDCWD, "/s/other", O_RDONLY) = -1 EIO (INJECTED)\n`, file), false);
+});

@@ -228,6 +228,14 @@
         "label": "Conformance suite connection"
       }
     },
+    "ownerSources": {
+      "method": "GET",
+      "url": "{as}/owner/sources",
+      "as": "owner",
+      "returns": {
+        "sourceIds": "$.sources[*].source_id"
+      }
+    },
     "instanceList": {
       "method": "GET",
       "url": "{rs}/pdpp/connections?source_id={sourceAlias}",
