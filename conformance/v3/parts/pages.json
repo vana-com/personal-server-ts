@@ -83,7 +83,7 @@
         [
           "capture",
           "stream.{stream}.fields",
-          "[data-testid=\"pdpp-stream-fields-{stream}\"]",
+          "[data-testid=\"pdpp-stream-fields-{stream}\"], [data-testid=\"pdpp-resolved-fields-{stream}\"]",
           "text"
         ],
         [
@@ -95,7 +95,7 @@
         [
           "capture",
           "stream.{stream}.requiredFields",
-          "[data-testid=\"pdpp-field-minimum-{stream}\"]",
+          "[data-testid=\"pdpp-field-schema-floor-{stream}\"], [data-testid=\"pdpp-field-minimum-{stream}\"]",
           "text"
         ],
         [
@@ -110,6 +110,30 @@
       "task": "approve",
       "match": "{app}/pdpp/authorize*",
       "commands": [
+        [
+          "each",
+          "decision.pickInstances",
+          "p",
+          [
+            [
+              "check",
+              "css",
+              "[data-testid=\"pdpp-instance-{p.stream}-{p.instance}\"]"
+            ]
+          ]
+        ],
+        [
+          "each",
+          "decision.afterPicks",
+          "a",
+          [
+            [
+              "click",
+              "css",
+              "[data-testid=\"pdpp-instance-continue\"]"
+            ]
+          ]
+        ],
         [
           "click",
           "css",
@@ -225,13 +249,14 @@
         [
           "wait",
           "css",
-          "[data-testid=\"pdpp-grants-show-{sourceAlias}\"]",
+          "[data-testid=\"pdpp-grants-list-{sourceAlias}\"], [data-testid=\"pdpp-grants-show-{sourceAlias}\"]",
           60
         ],
         [
           "click",
           "css",
-          "[data-testid=\"pdpp-grants-show-{sourceAlias}\"]"
+          "[data-testid=\"pdpp-grants-show-{sourceAlias}\"]",
+          "if-offered"
         ],
         [
           "wait",
@@ -275,13 +300,14 @@
         [
           "wait",
           "css",
-          "[data-testid=\"pdpp-grants-show-{sourceAlias}\"]",
+          "[data-testid=\"pdpp-grants-list-{sourceAlias}\"], [data-testid=\"pdpp-grants-show-{sourceAlias}\"]",
           60
         ],
         [
           "click",
           "css",
-          "[data-testid=\"pdpp-grants-show-{sourceAlias}\"]"
+          "[data-testid=\"pdpp-grants-show-{sourceAlias}\"]",
+          "if-offered"
         ],
         [
           "wait",

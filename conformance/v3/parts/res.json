@@ -42,7 +42,7 @@
         "display": {
           "name": "{declaration.source.name}"
         },
-        "views": "{declaration.views?}",
+        "selection_presets": "{declaration.presets?}",
         "streams": {
           "$each": "streams",
           "as": "stream",
@@ -92,7 +92,7 @@
         "display": {
           "name": "{declaration.source.name}"
         },
-        "views": "{declaration.views?}",
+        "selection_presets": "{declaration.presets?}",
         "streams": {
           "$each": "streams",
           "as": "stream",
@@ -141,7 +141,7 @@
         "display": {
           "name": "{declaration.source.name}"
         },
-        "views": "{declaration.views?}",
+        "selection_presets": "{declaration.presets?}",
         "streams": {
           "$each": "streams",
           "as": "stream",
@@ -226,6 +226,14 @@
         "source_id": "{sourceAlias}",
         "method_id": "{sourceMethod}",
         "label": "Conformance suite connection"
+      }
+    },
+    "instanceList": {
+      "method": "GET",
+      "url": "{rs}/pdpp/connections?source_id={sourceAlias}",
+      "as": "owner",
+      "returns": {
+        "instanceIds": "$.connections[*].connection_id"
       }
     },
     "instanceDisconnect": {

@@ -5,10 +5,10 @@
   "subject": {
     "id": "personal-server",
     "pins": {
-      "suite": "9bb437fce5beb4e6a65fced0717e05b9746577df",
+      "suite": "9fca688bf46f4a71d7f52e097d128f1e3d75417a",
       "product": "05d57c8d6238e2ac7442d62b0a3da6037ab0f79e",
       "components": {
-        "account": "775db46c3507e60facc9595c27a3d69e647200a1"
+        "account": "d305241690a918993a26e8885cff2fe8dd96a032"
       }
     }
   },
@@ -22,7 +22,8 @@
     "verbs": [
       "up",
       "down",
-      "release"
+      "release",
+      "fault"
     ],
     "envNames": [
       "OWNER_TOKEN",
@@ -93,6 +94,13 @@
       "type": "public",
       "registration": "preregistered",
       "clientId": "music_recommendations_other"
+    },
+    {
+      "name": "confidential",
+      "type": "confidential",
+      "registration": "preregistered",
+      "clientId": "confidential_probe",
+      "secret": "${CONFIDENTIAL_CLIENT_SECRET}"
     }
   ],
   "declarationAcceptance": {
@@ -175,6 +183,15 @@
     },
     "grantEnd": {
       "method": "POST",
+      "url": "{as}/revoke",
+      "as": "owner",
+      "headers": {
+        "content-type": "application/x-www-form-urlencoded"
+      },
+      "body": "grant_id={grantId}&disposition=keep"
+    },
+    "grantsEnd": {
+      "method": "POST",
       "url": "{as}/owner/grants/end",
       "as": "owner",
       "body": {
@@ -182,8 +199,7 @@
         "grant_ids": "{grantIds}",
         "disposition": "keep"
       }
-    },
-    "grantErase": {
+    },    "grantErase": {
       "method": "POST",
       "url": "{as}/owner/grants/erasure",
       "as": "owner",
@@ -217,7 +233,7 @@
       "as": "owner",
       "body": {
         "source_id": "{sourceAlias}",
-        "instance_id": "{instance}"
+        "instance_id": "{instance?}"
       },
       "returns": {
         "token": "$.access_token"
@@ -233,6 +249,11 @@
           "{grantId}"
         ]
       }
+    },
+    "lookupTrace": {
+      "method": "GET",
+      "url": "{rs}/pdpp/operator/lookup-trace/{requestId}",
+      "as": "operator"
     }
   },
   "timings": {

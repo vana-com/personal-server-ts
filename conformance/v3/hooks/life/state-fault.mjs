@@ -19,6 +19,13 @@
 //   grant-version <grant> <v>      the stored grant under another version, integrity rewritten
 //   grant-text <grant> <text>      text where the grant document belongs, integrity rewritten
 //   grant-unsealed <grant>         the stored grant document changed with the integrity value left as issued (corruption)
+//   stored-change <change> <grant> [selector]
+//                                  one change of one stored grant of the suite's closed list (contract 6.4): kind-unknown,
+//                                  kind-case (the kind of the grant's access tokens), floor-not-array, floor-not-granted,
+//                                  floor-absent, floor-emptied, floor-non-string, floor-duplicate (the frozen required_fields
+//                                  of every stream, or of the selector's stream), declaration-revision, grant-major (the
+//                                  version the selector gives, 9000.1.0 without one). Grant documents are sealed again; prints
+//                                  {"before": <streams or kinds>, "after": ...} read from the file
 //   unsupported-version | malformed-shape   the store's version row names a version no build supports / holds text
 //   empty-store                    replace the authorization store with an empty one (database, sidecars, anchor, journal)
 //   db-copy <id> | db-restore <id> copy / restore the authorization database and its sidecars only
@@ -122,6 +129,97 @@ async function authorizationFiles() {
   return (await readdir(stateDir)).filter((file) => file === AUTH || file.startsWith(`${AUTH}-`) || file.startsWith(`${AUTH}.`));
 }
 
+const UNGRANTED_FIELD = "fixture_field_the_grant_does_not_list";
+const UNKNOWN_KIND = "https://fixture.invalid/unrecognized-kind";
+
+function readGrant(grantId) {
+  const db = new DatabaseSync(join(stateDir, AUTH), { readOnly: true });
+  try {
+    const row = db.prepare("SELECT grant_json FROM pdpp_grants WHERE grant_id = ?").get(grantId);
+    if (!row) throw new Error(`The stopped server's store holds no grant ${grantId}`);
+    const document = parse(row.grant_json);
+    if (!isObject(document)) throw new Error(`The stored grant ${grantId} is not a document`);
+    return document;
+  } finally {
+    db.close();
+  }
+}
+
+/** The stored kind of every access token of the grant, changed with the table's check switched off for this connection. */
+function setTokenKind(grantId, kind) {
+  const db = new DatabaseSync(join(stateDir, AUTH));
+  try {
+    db.exec("PRAGMA ignore_check_constraints = ON");
+    const before = db.prepare("SELECT token_kind FROM pdpp_access_tokens WHERE grant_id = ?").all(grantId).map((row) => row.token_kind);
+    const changed = db.prepare("UPDATE pdpp_access_tokens SET token_kind = ? WHERE grant_id = ?").run(kind, grantId).changes;
+    if (Number(changed) === 0) throw new Error(`The stopped server's store holds no access token of grant ${grantId}`);
+    const after = db.prepare("SELECT token_kind FROM pdpp_access_tokens WHERE grant_id = ?").all(grantId).map((row) => row.token_kind);
+    if (after.some((value) => value !== kind)) throw new Error("The stored token kind did not read back as written");
+    return { before, after };
+  } finally {
+    db.close();
+  }
+}
+
+/** Change `required_fields` of the selected streams (all without a selector); read back; returns the streams before and after. */
+function changeFloor(grantId, selector, floorOf, readsBack) {
+  const affected = (stream) => selector === undefined || stream.name === selector;
+  const before = readGrant(grantId).streams;
+  editGrant(grantId, (document) => ({
+    ...document,
+    streams: document.streams.map((stream) => {
+      if (!affected(stream)) return stream;
+      const { required_fields: floor, ...rest } = stream;
+      const next = floorOf(Array.isArray(floor) ? floor : [], Array.isArray(stream.fields) ? stream.fields : []);
+      return next === undefined ? rest : { ...rest, required_fields: next };
+    }),
+  }), "sealed");
+  const after = readGrant(grantId).streams;
+  const touched = after.filter(affected);
+  if (touched.length === 0 || !touched.every((stream) => readsBack(stream.required_fields))) throw new Error("The stored grant did not read back as written");
+  return { before, after };
+}
+
+function storedChange(change, grantId, selector) {
+  switch (change) {
+    case "kind-unknown":
+      return setTokenKind(grantId, UNKNOWN_KIND);
+    case "kind-case":
+      return setTokenKind(grantId, "Client");
+    case "floor-emptied":
+      return changeFloor(grantId, selector, () => [], (value) => Array.isArray(value) && value.length === 0);
+    case "floor-not-granted":
+      return changeFloor(grantId, selector, (floor) => [...floor, UNGRANTED_FIELD], (value) => Array.isArray(value) && value.includes(UNGRANTED_FIELD));
+    case "floor-not-array":
+      return changeFloor(grantId, selector, (floor) => floor[0] ?? "id", (value) => typeof value === "string");
+    case "floor-absent":
+      return changeFloor(grantId, selector, () => undefined, (value) => value === undefined);
+    case "floor-non-string":
+      return changeFloor(grantId, selector, (floor) => [...floor, 1], (value) => Array.isArray(value) && value.includes(1));
+    case "floor-duplicate":
+      return changeFloor(grantId, selector, (floor, fields) => [...floor, floor[0] ?? fields[0] ?? "id"], (value) => Array.isArray(value) && new Set(value).size < value.length);
+    case "declaration-revision": {
+      const version = selector ?? "9000.1.0";
+      const before = readGrant(grantId).source_declaration;
+      editGrant(grantId, (document) => ({ ...document, source_declaration: { ...document.source_declaration, version } }), "sealed");
+      const after = readGrant(grantId).source_declaration;
+      if (after?.version !== version) throw new Error("The stored grant did not read back as written");
+      return { before, after };
+    }
+    case "grant-major": {
+      const version = selector ?? "9000.1.0";
+      const before = readGrant(grantId).version;
+      editGrant(grantId, (document) => ({ ...document, version }), "sealed");
+      const after = readGrant(grantId).version;
+      if (after !== version) throw new Error("The stored grant did not read back as written");
+      return { before, after };
+    }
+    default:
+      process.stderr.write(`[state-fault] not offered: stored change ${change}\n`);
+      process.exit(3);
+  }
+}
+
 const copies = (id) => join(`${stateDir}.db-only-backup`, id);
 
 try {
@@ -181,6 +279,9 @@ try {
       }
       break;
     }
+    case "stored-change":
+      process.stdout.write(JSON.stringify(storedChange(rest[0], rest[1], rest[2])));
+      break;
     case "field-lookup":
     case "unsafe-projection":
     case "expired-checkpoint":

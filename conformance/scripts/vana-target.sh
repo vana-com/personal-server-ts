@@ -1443,6 +1443,21 @@ teardown_recorded_server() {
   rm -f -- "$PID_FILE" "$PID_IDENTITY"
 }
 
+# The owner wallet key this boot signs with. A restart of the same store keeps its owner (the stored connections and the
+# sync tokens sealed to the owner stay valid), so the key is kept in the state dir (owner.key, owner-only) beside the store
+# it belongs to, and `stop` does not remove it. A state dir that never booted gets a fresh key, which is then recorded.
+owner_key_for_boot() {
+  local file="$STATE_DIR/owner.key" key=""
+  if [ -f "$file" ] && [ ! -L "$file" ]; then
+    key=$(cat -- "$file")
+  fi
+  if ! [[ "$key" =~ ^0x[0-9a-f]{64}$ ]]; then
+    key="0x$(openssl rand -hex 32)"
+    printf '%s\n' "$key" | write_private "$file" || return 1
+  fi
+  printf '%s' "$key"
+}
+
 cmd_up() {
   require_checkout
   lock_state_dir
@@ -1456,14 +1471,14 @@ cmd_up() {
     return
   fi
 
+  PDPP_VANA_OWNER_KEY=$(owner_key_for_boot) || die "could not choose the owner wallet key."
   rm -f -- "$LAUNCH_FILE" "$ENV_FILE"
   cmd_compose
   cmd_build
   write_boot_file
   write_launch_manifest || die "could not record the launch manifest."
 
-  # The owner wallet of this boot: a fresh key the server signs the master-key message with (see the boot file).
-  PDPP_VANA_OWNER_KEY="0x$(openssl rand -hex 32)" || die "could not generate the owner wallet key."
+  # The owner wallet of this boot (owner_key_for_boot): the server signs the master-key message with it (see the boot file).
   export PDPP_VANA_OWNER_KEY
   # Before the server exists, so the address cannot have come from it.
   local derived_address
@@ -1700,7 +1715,10 @@ finally:
 PY
 }
 
+# `stop` ends the run and removes its state directory. `park` ends only the process and the build tree: the store, the cursor
+# key and the owner key stay, so a later `up` in the same directory boots on the same data (a stop-and-start of the product).
 cmd_stop() {
+  local keep_state="${1:-}"
   if [ -d "$STATE_DIR" ] && [ ! -L "$STATE_DIR" ]; then
     lock_state_dir nocreate || { log "state directory vanished while waiting; nothing to stop"; return 0; }
   fi
@@ -1723,7 +1741,7 @@ cmd_stop() {
   # server.log holds the per-boot dev token, so it goes even when the rest of a
   # caller-supplied directory is left in place.
   rm -f -- "$PID_FILE" "$PID_IDENTITY" "$PID_IDENTITY.tmp" "$LAUNCH_FILE" "$ENV_FILE" "$LOG_FILE"
-  if owns_dir "$STATE_DIR" "$STATE_DIR/.pdpp-state-owner"; then
+  if [ "$keep_state" != keep-state ] && owns_dir "$STATE_DIR" "$STATE_DIR/.pdpp-state-owner"; then
     rm -rf -- "$STATE_DIR"
   fi
 }
@@ -1738,6 +1756,7 @@ case "${1:-}" in
   env) cmd_env ;;
   status) cmd_status ;;
   stop) cmd_stop ;;
+  park) cmd_stop keep-state ;;
   halt) cmd_halt ;;
   reboot) cmd_reboot ;;
   # `compose` is the checkout step alone, with no install, build or boot. It is

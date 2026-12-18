@@ -419,6 +419,12 @@ export interface DeclaredView {
   name: string;
   /** Declaration-authored identifier (`streams[].views[].id`), when kept. */
   id?: string;
+  /**
+   * `streams[].views[].label` exactly as declared (a plain string or a
+   * language map). Core §5: "Each view has `id`, a localizable `label`, and
+   * `fields`".
+   */
+  label?: unknown;
   fields: string[];
 }
 
