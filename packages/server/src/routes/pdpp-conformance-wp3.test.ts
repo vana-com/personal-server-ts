@@ -268,7 +268,8 @@ describe.each<Backend>(["memory", "sqlite"])(
       const opened = Buffer.from(cursor.slice(3), "base64url").toString(
         "latin1",
       );
-      for (const leak of ["k3", "inst_b", "2026", "horizon", "sortValue"])
+      // Ciphertext contains a given two-byte string by chance, so check longer ones.
+      for (const leak of ["inst_b", "2026", "horizon", "sortValue"])
         expect(opened).not.toContain(leak);
       const c = encodeURIComponent(cursor);
       expect((await get(`/streams/s/records?limit=1&cursor=${c}`)).status).toBe(
