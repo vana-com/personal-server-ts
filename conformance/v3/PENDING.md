@@ -56,3 +56,11 @@ The items below are written as the contract says but do not work yet. Each names
     8.L2014b/c, 8.L2016e, 8.L2426a, RS-3c, RS-30a/b, 4.7-14b, the 60-second cache cases) need a cooperating authorization
     server or a product control that edits the stored grant context; Core 2008 binds a co-located RS too, so they are not
     not-applicable.
+
+13. **Owner review routes and decoders (`parts/owner-views.json`).** The part declares `ownerOffer` and `ownerDecommission`
+    (the owner's reads of one grant's disposition offer and of the decommission review) and the decoders for the grant
+    list, the offer and the decommission view. The suite reads both routes from commit d5828abc74 of `conf/r3-lifecycle2-1218`
+    or later; the suite pin (`parameters.base.json`, `suite.env`) must move to a commit that holds them, or intake refuses
+    the kit. The grant list carries no stored instruction ledger: no Personal Server route returns the report ledger
+    (`GET /pdpp/v1/owner/lifecycle/history` is history currency), so `ownerHistory.instruction` stays unserved and the cases
+    that need the ledger itself (retained-report corrections) stay `not-run`.
