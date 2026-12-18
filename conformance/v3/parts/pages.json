@@ -106,6 +106,12 @@
         ],
         [
           "capture",
+          "requesterLabel",
+          "[data-testid=\"pdpp-requester-name\"]",
+          "text"
+        ],
+        [
+          "capture",
           "timeExplanation",
           "[data-testid=\"pdpp-streams\"] [data-testid^=\"pdpp-stream-time-\"]",
           "text"
