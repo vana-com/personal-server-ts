@@ -1080,8 +1080,8 @@ const config = ServerConfigSchema.parse({
     enabled: true,
     // A disposable lifecycle server a case asked for with a short access-token lifetime (the launcher passes it only
     // then). The server's own setting; no other boot, and no other case, sees it.
-    ...(clockState && process.env.PDPP_CLOCK_ACCESS_TOKEN_SECONDS && {
-      accessTokenTtlSeconds: Number(process.env.PDPP_CLOCK_ACCESS_TOKEN_SECONDS),
+    ...((clockState ? process.env.PDPP_CLOCK_ACCESS_TOKEN_SECONDS : process.env.PDPP_VANA_ACCESS_TOKEN_SECONDS) && {
+      accessTokenTtlSeconds: Number(clockState ? process.env.PDPP_CLOCK_ACCESS_TOKEN_SECONDS : process.env.PDPP_VANA_ACCESS_TOKEN_SECONDS),
     }),
     // A disposable server a case asked to run with a small per-grant read budget (the launcher passes it only then): the
     // server's own setting (pdpp.recordReadRate), so the case can spend the budget in a few reads. The measured server keeps
@@ -1718,7 +1718,7 @@ try:
         sys.exit(1)
     poller = select.poll()
     poller.register(fd, select.POLLIN)
-    for signo, wait_ms in ((signal.SIGTERM, 10000), (signal.SIGKILL, 1000)):
+    for signo, wait_ms in ((signal.SIGTERM, int(os.environ.get("VANA_STOP_TERM_MS", "10000"))), (signal.SIGKILL, 1000)):
         try:
             signal.pidfd_send_signal(fd, signo)
         except ProcessLookupError:
@@ -1746,6 +1746,8 @@ cmd_stop() {
   if [ -f "$PID_FILE" ]; then
     local pid
     pid="$(cat -- "$PID_FILE")"
+    # A park answers the suite's SIGTERM, which gives the launcher five seconds: the server gets three to end on SIGTERM, then SIGKILL.
+    if [ "$keep_state" = keep-state ]; then export VANA_STOP_TERM_MS=3000; fi
     if ! [[ "$pid" =~ ^[0-9]+$ ]] ||
        [ ! -f "$PID_IDENTITY" ] || [ -L "$PID_IDENTITY" ] ||
        ! stop_owned_process "$pid" "$(cat -- "$PID_IDENTITY")"; then

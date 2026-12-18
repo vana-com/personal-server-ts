@@ -20,6 +20,11 @@ test("park ends the server and keeps the state folder", () => {
   execFileSync("bash", ["-n", `${here}scripts/vana-target.sh`]);
 });
 
+test("a park gives the server three seconds on SIGTERM, inside the suite's five-second stop window", () => {
+  assert.match(target, /if \[ "\$keep_state" = keep-state \]; then export VANA_STOP_TERM_MS=3000; fi/);
+  assert.match(target, /os\.environ\.get\("VANA_STOP_TERM_MS", "10000"\)/);
+});
+
 test("down names the Account database's container from the ports the suite passes", () => {
   assert.match(launch, /down\)[\s\S]*PDPP_VANA_ACCOUNT_DB_PORT="\$PDPP_LISTEN_ACCOUNT_DB"[\s\S]*stop_all/);
 });
