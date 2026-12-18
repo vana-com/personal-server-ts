@@ -18,7 +18,7 @@ import { HostError } from "../host/errors.js";
 import { bounded, type Clock } from "./clock.js";
 import type { EventName, Report } from "./report.js";
 
-const MAX_CHAIN_BYTES = 64 * 1024;
+export const MAX_CHAIN_BYTES = 64 * 1024;
 const MAX_CHAIN_LENGTH = 6;
 const FIRST_LOAD_RETRY_MS = 30_000;
 const RELOAD_MS = 3_600_000;
@@ -128,7 +128,11 @@ export function checkChain(options: {
   if (pem.trim() === "") throw new ChainRefused("chain-missing");
   const given = readCertificates(pem);
   const own = given[0]!;
-  if (!own.checkPrivateKey(key)) throw new ChainRefused("chain-wrong-key");
+  const matches =
+    key.type === "public"
+      ? own.publicKey.equals(key)
+      : own.checkPrivateKey(key);
+  if (!matches) throw new ChainRefused("chain-wrong-key");
   // A list of purposes that leaves out this one, or a name of somebody else.
   const purposes = own.keyUsage as string[] | undefined;
   if (

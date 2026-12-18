@@ -1,0 +1,147 @@
+import { Readable } from "node:stream";
+import { generateKeyPairSync } from "node:crypto";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createTestAuthority } from "../front/certificates.test-utils.js";
+import { signingRequest } from "../front/tls.js";
+import { createControlServer } from "./control.js";
+import { createTestHost, type TestHost } from "./launcher.test-utils.js";
+import { installChain, publishRequest } from "./certificates.js";
+
+const hostname = "mcp.example.org";
+const request = () =>
+  signingRequest(
+    generateKeyPairSync("ec", { namedCurve: "prime256v1" }).privateKey,
+    hostname,
+  );
+const bundle = { csr: request(), attestationDocument: "ab12" };
+const uri = "s3://example-bucket/dev/request.json";
+const authority = createTestAuthority();
+let host: TestHost;
+let control: ReturnType<typeof createControlServer>;
+let dir: string;
+let config: { runDir: string; tlsChainFile: string };
+
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), "exchange-"));
+  const tlsChainFile = join(dir, "chain.pem");
+  host = await createTestHost({ tlsChainFile });
+  config = { runDir: host.runDir, tlsChainFile };
+  control = createControlServer(host.launcher, () => {});
+  await host.launcher.open(async () => {
+    await control.listen(0, "127.0.0.1", join(host.runDir, "csr.sock"));
+  });
+});
+afterAll(() => authority.close());
+afterEach(async () => {
+  await control.close();
+  await host.cleanup();
+  await rm(dir, { recursive: true, force: true });
+});
+
+it("publishes only the launcher's current request and proof", async () => {
+  const putObject = vi.fn().mockResolvedValue({});
+  await expect(publishRequest(config, uri, { putObject })).rejects.toThrow();
+  expect(putObject).not.toHaveBeenCalled();
+  await host.launcher.publishCsr(bundle);
+  await publishRequest(config, uri, { putObject });
+  expect(putObject).toHaveBeenCalledExactlyOnceWith({
+    Bucket: "example-bucket",
+    Key: "dev/request.json",
+    ContentType: "application/json",
+    Body: JSON.stringify(bundle),
+  });
+});
+
+const chainUri = "s3://example-bucket/dev/chain.pem";
+const chain = (csr: string) =>
+  authority.issue(csr, [hostname]) + authority.intermediate;
+const download = (pem: string) => ({
+  getObject: vi.fn().mockResolvedValue({
+    Body: Readable.from([Buffer.from(pem)]),
+    ContentLength: Buffer.byteLength(pem),
+  }),
+});
+
+it("installs a trusted matching chain through the live launcher", async () => {
+  await host.launcher.publishCsr(bundle);
+  const pem = chain(bundle.csr);
+  const s3 = download(pem);
+  await installChain(config, chainUri, hostname, s3, [authority.root]);
+  expect(s3.getObject).toHaveBeenCalledExactlyOnceWith({
+    Bucket: "example-bucket",
+    Key: "dev/chain.pem",
+  });
+  expect(await host.launcher.tlsChain()).toBe(pem);
+});
+
+it("keeps the installed file when a new front publishes during download", async () => {
+  await host.launcher.publishCsr(bundle);
+  const previous = chain(bundle.csr);
+  await writeFile(config.tlsChainFile, previous);
+  const s3 = {
+    getObject: vi.fn(async () => {
+      await host.launcher.publishCsr({ ...bundle, csr: request() });
+      return download(previous).getObject();
+    }),
+  };
+  await expect(
+    installChain(config, chainUri, hostname, s3, [authority.root]),
+  ).rejects.toThrow("chain-wrong-key");
+  expect(await readdir(dir)).toEqual(["chain.pem"]);
+  expect(await host.launcher.tlsChain()).toBe(previous);
+});
+
+it("preserves the last chain on S3, content and trust failures", async () => {
+  await host.launcher.publishCsr(bundle);
+  const previous = chain(bundle.csr);
+  await writeFile(config.tlsChainFile, previous);
+  for (const s3 of [
+    { getObject: vi.fn().mockRejectedValue(new Error("S3 unavailable")) },
+    { getObject: vi.fn().mockResolvedValue({}) },
+    download("x".repeat(65537)),
+    download(previous + "garbage"),
+    download(chain(request())),
+    download(
+      authority.issue(bundle.csr, ["another.example.org"]) +
+        authority.intermediate,
+    ),
+  ]) {
+    await expect(
+      installChain(config, chainUri, hostname, s3, [authority.root]),
+    ).rejects.toThrow();
+    expect(await host.launcher.tlsChain()).toBe(previous);
+  }
+  await expect(
+    installChain(config, chainUri, hostname, download(previous)),
+  ).rejects.toThrow("chain-not-trusted");
+});
+
+it("refuses ambiguous destinations before calling S3", async () => {
+  const putObject = vi.fn();
+  await host.launcher.publishCsr(bundle);
+  for (const bad of [
+    "https://example.org/csr",
+    "s3://example-bucket/",
+    "s3://example-bucket/dev/../csr",
+    uri + "?versionId=1",
+  ])
+    await expect(publishRequest(config, bad, { putObject })).rejects.toThrow(
+      "S3 object URI",
+    );
+  expect(putObject).not.toHaveBeenCalled();
+});
+
+it("does not upload a malformed request", async () => {
+  const putObject = vi.fn();
+  await host.launcher.publishCsr({
+    ...bundle,
+    csr: "-----BEGIN CERTIFICATE REQUEST-----\nAAAA\n-----END CERTIFICATE REQUEST-----\n",
+  });
+  await expect(publishRequest(config, uri, { putObject })).rejects.toThrow(
+    "Invalid CSR",
+  );
+  expect(putObject).not.toHaveBeenCalled();
+});

@@ -133,7 +133,7 @@ share its memory.
 7. **Service.** `front-door-launcher.service` in `/etc/systemd/system`, then
    `systemctl enable --now front-door-launcher`.
 8. **Rights of the machine's role.** `kms:Decrypt` on the seed key, which the
-   key's policy ties to the approved image. Nothing else.
+   key's policy ties to the approved image. For automated certificates, add only the [two S3 object permissions](#automated-certificate-exchange) below.
 
 The number of sandbox slots (`pcie_slots`) is set by the launcher and only a
 reboot lowers it. A new image means a new host, not a restart.
@@ -141,6 +141,41 @@ reboot lowers it. A new image means a new host, not a restart.
 The rounds harness requires the stand-in front program for its connection
 counters. CI uses it only for the network check. For the real programs, use
 the [image instructions](../../image/README.md).
+
+## Automated certificate exchange
+
+Install `certificates.cjs` from the host bundle in `/opt/front-door` and
+make OpenSSL available on PATH. The Node 22 bundle includes the S3 SDK.
+Use the instance role and set `AWS_REGION` to the bucket region. Give the
+role `s3:PutObject` only on its request object and `s3:GetObject` only on
+its chain object. Use a separate prefix per deployment. Keep the chain
+writer and DNS permissions with the issuer. No bucket listing is required.
+
+Run these as separate systemd oneshot services with timers, for example
+every two minutes with `TimeoutStartSec=60`. Use the launcher service owner
+and a private directory writable by that owner for the absolute
+`tlsChainFile`. Substitute the exact S3 object URIs and measured hostname.
+
+```sh
+node-22 /opt/front-door/certificates.cjs publish /etc/front-door/launcher.json s3://example-bucket/dev/request.json
+node-22 /opt/front-door/certificates.cjs install /etc/front-door/launcher.json s3://example-bucket/dev/chain.pem mcp-dev.vana.org
+```
+
+`publish` reads the current pair over `csr.sock` and writes JSON with the
+exact PEM `csr` and hex `attestationDocument`. Treat the object as untrusted.
+The external issuer must perform steps 2 and 3 below on a trusted worker,
+including fresh Nitro verification against the independently approved PCR0
+and a single expected DNS name. Renew only when needed. Write the public
+PEM leaf followed by its intermediates in order, without the root, to the
+chain object. The private key stays in the guest.
+
+`install` limits the response to 64 KiB, verifies the current CSR signature
+and checks the leaf key, hostname, dates, purpose and path to a Node root.
+It rechecks the CSR before atomically replacing `tlsChainFile`. The guest
+independently checks the chain on its normal reload schedule. No restart
+is needed. Missing requests or objects, S3 errors and failed checks exit
+nonzero and leave the previous file in place. Retry on the next timer tick.
+Investigate persistent failures and monitor the served certificate's expiry.
 
 ## Certificate issuance and renewal
 

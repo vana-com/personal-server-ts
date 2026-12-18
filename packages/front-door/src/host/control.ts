@@ -11,6 +11,7 @@ import {
   type IncomingMessage,
   type ServerResponse,
 } from "node:http";
+import type { TlsCsr } from "../contracts/index.js";
 import { HOST_ERRORS, HostError } from "./errors.js";
 import type { Launcher } from "./launcher.js";
 import type { Log } from "./log.js";
@@ -83,19 +84,9 @@ export function createControlServer(
       );
     },
     async "POST /v1/tls-csr"(req, res, signal) {
-      const { csr, attestationDocument } = await readObject(req);
+      const bundle = await readCsr(req);
       if (signal.aborted) return;
-      if (
-        typeof csr !== "string" ||
-        csr.length > 4096 ||
-        !CSR.test(csr) ||
-        typeof attestationDocument !== "string" ||
-        attestationDocument.length > 32768 ||
-        attestationDocument.length % 2 ||
-        !/^[0-9a-f]+$/.test(attestationDocument)
-      )
-        throw new HostError("bad-request");
-      await launcher.publishCsr({ csr, attestationDocument });
+      await launcher.publishCsr(bundle);
       res.writeHead(204).end();
     },
     async "GET /v1/tls-csr"(_req, res) {
@@ -202,4 +193,19 @@ async function readObject(
     // Same answer as for any other body that is not an object.
   }
   throw new HostError("bad-request");
+}
+
+export async function readCsr(req: IncomingMessage): Promise<TlsCsr> {
+  const { csr, attestationDocument } = await readObject(req);
+  if (
+    typeof csr !== "string" ||
+    csr.length > 4096 ||
+    !CSR.test(csr) ||
+    typeof attestationDocument !== "string" ||
+    attestationDocument.length > 32768 ||
+    attestationDocument.length % 2 ||
+    !/^[0-9a-f]+$/.test(attestationDocument)
+  )
+    throw new HostError("bad-request");
+  return { csr, attestationDocument };
 }
