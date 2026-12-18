@@ -22,12 +22,14 @@
 //   unsupported-version | malformed-shape   the store's version row names a version no build supports / holds text
 //   empty-store                    replace the authorization store with an empty one (database, sidecars, anchor, journal)
 //   db-copy <id> | db-restore <id> copy / restore the authorization database and its sidecars only
+//   history-devices                print, as JSON, the device (st_dev) of each file the history is kept in (the server may be up)
 // The faults `field-lookup`, `unsafe-projection`, `expired-checkpoint` and `invalid-stored-time` are not offered (exit 3):
 // the server keeps no store of them that can be damaged, and the kit adds none.
 
 import { createHash } from "node:crypto";
 import { copyFile, mkdir, open, readdir, rm } from "node:fs/promises";
 import { existsSync } from "node:fs";
+import { stat } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
@@ -179,6 +181,20 @@ try {
         if (existsSync(join(saved, file))) await copyFile(join(saved, file), join(stateDir, file));
         else await rm(join(stateDir, file), { force: true });
       }
+      break;
+    }
+    case "history-devices": {
+      // Core 1828: whether the history is on one disk is a fact about the machine, read from outside the product. A file the
+      // product has not created yet is read as its directory, where the product creates it.
+      const files = [["database", AUTH], ["anchor", `${AUTH}.history-anchor.json`], ["pending-action journal", `${AUTH}.pending-owner-actions.jsonl`]];
+      const out = [];
+      for (const [label, file] of files) {
+        const path = join(stateDir, file);
+        const present = existsSync(path);
+        const at = await stat(present ? path : stateDir, { bigint: true });
+        out.push({ name: label, device: at.dev.toString(), read: present ? `st_dev of ${path}` : `st_dev of ${stateDir} (${path} is not created until its first record)` });
+      }
+      process.stdout.write(`${JSON.stringify({ files: out })}\n`);
       break;
     }
     case "field-lookup":

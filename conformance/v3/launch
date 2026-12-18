@@ -42,9 +42,16 @@ port() {
 verb="${1:-}"
 [ $# -gt 0 ] && shift
 config='{}'
+fault_name=""
+fault_arg=""
+if [ "$verb" = "fault" ]; then
+  fault_name="${1:?fault needs a name}"
+  shift
+fi
 while [ $# -gt 0 ]; do
   case "$1" in
   --config) config="${2:?--config needs a value}"; shift 2 ;;
+  --arg) fault_arg="${2:?--arg needs a value}"; shift 2 ;;
   *) die "unknown option $1" ;;
   esac
 done
@@ -161,6 +168,18 @@ print(json.dumps({n: os.environ[n] for n in names if os.environ.get(n)}))'
   die "the Personal Server (PID $pid) stopped"
   ;;
 down) stop_all ;;
+fault)
+  # Test-only faults (suite adapter contract section 4.12). The suite stops the instance first for the stored-state faults;
+  # history-devices may run either way. Names the kit does not offer exit 3.
+  state_fault="$HERE/hooks/life/state-fault.mjs"
+  case "$fault_name" in
+  history-loss) node "$state_fault" history-loss "$PDPP_STATE_DIR/server" >&2 ;;
+  database-copy) node "$state_fault" db-copy "$PDPP_STATE_DIR/server" "${fault_arg:?database-copy needs --arg <id>}" >&2 ;;
+  database-restore) node "$state_fault" db-restore "$PDPP_STATE_DIR/server" "${fault_arg:?database-restore needs --arg <id>}" >&2 ;;
+  history-devices) node "$state_fault" history-devices "$PDPP_STATE_DIR/server" ;;
+  *) not_offered "fault $fault_name" ;;
+  esac
+  ;;
 release) exit 0 ;;
 *) not_offered "verb ${verb:-<none>}" ;;
 esac

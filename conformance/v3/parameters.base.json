@@ -22,7 +22,8 @@
     "verbs": [
       "up",
       "down",
-      "release"
+      "release",
+      "fault"
     ],
     "envNames": [
       "OWNER_TOKEN",
@@ -224,9 +225,26 @@
       "returns": {
         "token": "$.access_token"
       }
+    },
+    "lifecycleHistory": {
+      "method": "GET",
+      "url": "{as}/owner/lifecycle/history",
+      "as": "owner"
+    },
+    "lifecycleReestablish": {
+      "method": "POST",
+      "url": "{as}/owner/lifecycle/reestablish",
+      "as": "owner",
+      "body": {
+        "disposition": "keep"
+      }
     }
   },
   "timings": {
     "startSeconds": 600
-  }
+  },
+  "detectedRestorePaths": [
+    "history-loss",
+    "database-only"
+  ]
 }
