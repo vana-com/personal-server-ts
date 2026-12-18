@@ -1109,6 +1109,35 @@ describe("hosted reader: a gateway that went back", () => {
     expect(fetched()).toEqual(before);
   });
 
+  it("refuses a log missing verification evidence at the shared history limit", async () => {
+    const { w, a } = await published(["first"]);
+    const others = Array.from({ length: 4095 }, (_, i) =>
+      logScope("other-" + i, ""),
+    );
+    let version = 0;
+    const { reader } = await hosted(w, {
+      wrapList: (list) => async () => {
+        const rows = await list();
+        const log = rows.find((row) => row.scope === LOG)!;
+        if (!log.read.found) throw new Error("log missing");
+        const read = { ...log.read, version: ++version };
+        return [...rows, ...others.map((scope) => ({ scope, read }))];
+      },
+      async loadPosition({ connector }) {
+        if (connector === OTHER) throw new Error("unavailable");
+        return null;
+      },
+    });
+    for (let i = 0; i < 17; i++) await refused(stateOf(reader, grant(OTHER)));
+    await a.run("second", [{ stream: s, id: "second" }], { full: false });
+    await a.cycle();
+    expect(await refused(keysOf(reader))).toMatchObject({
+      errorCode: "REQUEST_TOO_LARGE",
+    });
+    await deleteSource(a);
+    expect(await stateOf(reader)).toMatchObject({ state: "deleted" });
+  });
+
   it("forgets none of many saves that it listed and did not load", async () => {
     // Such small parts that no snapshot takes the place of the segments.
     const { w, b, real, another, show } = await twoHistories(1_000);

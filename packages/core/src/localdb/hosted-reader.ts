@@ -7,7 +7,6 @@ import {
   isBodyPieceBlobName,
   isLogStream,
   logScope,
-  maxSegmentRefs,
   parseScope,
   segmentBlobName,
   snapshotPartBlobName,
@@ -313,11 +312,12 @@ const DEFAULT_MAX_SOURCE_BYTES = 10_000_000;
 const DEFAULT_CONCURRENT_LOADS = 2;
 const DEFAULT_WAIT_MS = 20_000;
 const ATTEMPTS = 3;
-/**
- * More than a log has between its snapshot and its newest segment. A position
- * this far behind is covered by the snapshot, so its hash says nothing more.
- */
-const MAX_LISTED_ROWS = maxSegmentRefs(false) + 2;
+// A hash, position and Map slot or SegmentRef, including object overhead.
+// Charge conservatively for both kinds of history in the 160 MiB sandbox.
+// Fixed control, checkpoint and head fields are bounded by the source limit.
+const HISTORY_ENTRY_BYTES = 384;
+const MAX_HISTORY_BYTES = 24 * 1024 * 1024;
+const MAX_LISTED_ROWS = 256;
 /** Two histories were listed at one position. No log can be held to both. */
 const CONTRADICTED = "";
 
@@ -453,6 +453,7 @@ class NobodyWaits extends Error {}
 
 /** The log is of another history than the one this reader checked. */
 class AnotherHistory extends Error {}
+class HistoryFull extends Error {}
 
 // A device puts back history the log lost. This host has no history of its
 // own: it drops the copy and reads the log the Gateway shows.
@@ -631,6 +632,15 @@ export async function createHostedStreamReader(
   const { registry, blobs, keys } = options;
   let clock = 0;
   const seen = new Map<string, Seen>();
+  let historyBytes = 0;
+  function releaseHistory(known: Seen) {
+    historyBytes -=
+      HISTORY_ENTRY_BYTES *
+      (known.listed.size + (known.head?.refs?.length ?? 0));
+  }
+  function forgetListed(known: Seen, position: number) {
+    if (known.listed.delete(position)) historyBytes -= HISTORY_ENTRY_BYTES;
+  }
   // Match the durable store's per-identity, per-epoch limit. Evicting real
   // observations could make an omitted source appear never to have existed.
   function checkCapacity(size: number) {
@@ -660,6 +670,7 @@ export async function createHostedStreamReader(
             listed: new Map(),
             at: 0,
           };
+    if (held && held !== current) releaseHistory(held);
     current.log = Math.max(current.log, known.logPosition);
     const saved = {
       position: known.logPosition,
@@ -679,7 +690,8 @@ export async function createHostedStreamReader(
       // not pin a conflicting first listing after the Gateway corrects it.
       if (current.head?.hash)
         listRow(current, current.head.position, current.head.hash);
-      current.listed.delete(known.logPosition);
+      forgetListed(current, known.logPosition);
+      historyBytes -= HISTORY_ENTRY_BYTES * (current.head?.refs?.length ?? 0);
       current.head = saved;
     }
     seen.set(id, current);
@@ -785,12 +797,23 @@ export async function createHostedStreamReader(
   }
 
   function listRow(known: Seen, position: number, hash: string): void {
+    if (!known.listed.has(position)) {
+      if (
+        known.listed.size >= MAX_LISTED_ROWS ||
+        historyBytes + HISTORY_ENTRY_BYTES > MAX_HISTORY_BYTES
+      ) {
+        // Never treat an evicted hash as verified. Only a snapshot covering
+        // it (or a new control lifetime) can discharge this obligation.
+        let first = position;
+        for (const listed of known.listed.keys())
+          first = Math.min(first, listed);
+        known.unlisted = Math.max(known.unlisted ?? 0, first);
+        if (first === position) return;
+        forgetListed(known, first);
+      }
+      historyBytes += HISTORY_ENTRY_BYTES;
+    }
     known.listed.set(position, hash);
-    if (known.listed.size <= MAX_LISTED_ROWS) return;
-    let first = position;
-    for (const listed of known.listed.keys()) first = Math.min(first, listed);
-    known.listed.delete(first);
-    known.unlisted = Math.max(known.unlisted ?? 0, first);
   }
 
   /**
@@ -820,6 +843,7 @@ export async function createHostedStreamReader(
       if (control.version > version) {
         // Another lifetime, or the end of one: its log is counted anew.
         if (known.control) {
+          releaseHistory(known);
           known.log = 0;
           known.head = undefined;
           known.saved = undefined;
@@ -897,7 +921,7 @@ export async function createHostedStreamReader(
     const { head } = known;
     // Further back than the log names its segments, and it may not have them.
     if (known.unlisted !== undefined && known.unlisted > log.base)
-      throw new AnotherHistory();
+      throw new HistoryFull();
     const shown: [number, string][] = [...known.listed];
     // Saved and in-memory positions both trust the snapshot through base.
     // A fork within that compacted range is no longer detectable.
@@ -915,25 +939,30 @@ export async function createHostedStreamReader(
       ) {
         // What was listed beyond it may be of this other history.
         for (const later of known.listed.keys())
-          if (later > position) known.listed.delete(later);
+          if (later > position) forgetListed(known, later);
         // A fork disqualifies hashes on that branch, never the height we
         // must reach. This also preserves floors supplied without a hash.
         known.forked = true;
         throw new AnotherHistory();
       }
     }
+    const { position, base, refs } = log;
+    const verified = [...known.listed.keys()].filter((p) => p <= position);
+    // Reserve the checked tail before retiring any of the listing evidence.
+    if (hash || !head) {
+      const delta =
+        HISTORY_ENTRY_BYTES * (refs.length - (head?.refs?.length ?? 0));
+      if (
+        historyBytes + delta - verified.length * HISTORY_ENTRY_BYTES >
+        MAX_HISTORY_BYTES
+      )
+        throw new HistoryFull();
+      historyBytes += delta;
+      known.head = { position, hash, base, refs };
+    }
+    for (const p of verified) forgetListed(known, p);
     known.forked = false;
     known.unlisted = undefined;
-    for (const position of known.listed.keys())
-      if (position <= log.position) known.listed.delete(position);
-    const { position, base, refs } = log;
-    if (hash || !head)
-      known.head = {
-        position,
-        hash,
-        base,
-        refs,
-      };
     if (head?.position === position) return;
     if (log.position > known.log) {
       known.log = log.position;
@@ -980,6 +1009,7 @@ export async function createHostedStreamReader(
       return logPosition >= (known.saved?.position ?? 0);
     const { head } = known;
     return (
+      known.unlisted === undefined &&
       logPosition >= known.log &&
       // A row of that length or less came late, and this log does not have it.
       [...known.listed.keys()].every((position) => position > logPosition) &&
@@ -1030,6 +1060,7 @@ export async function createHostedStreamReader(
       const { head } = known;
       if (
         controlVersion !== known.control?.version ||
+        known.unlisted !== undefined ||
         known.forked ||
         known.listed.size > 0 ||
         !head?.hash ||
@@ -1616,6 +1647,7 @@ export async function createHostedStreamReader(
   ): Promise<Settled | undefined> {
     if (stop.signal.aborted) return failed("closed", false);
     if (error instanceof NobodyWaits) return undefined;
+    if (error instanceof HistoryFull) return failed("over_budget", false);
     if (error instanceof SourceTooLarge)
       return { state: "too_large", bytes: error.bytes, maxBytes };
     options.logger.warn(
@@ -2115,6 +2147,8 @@ export async function createHostedStreamReader(
     if (source.lookup) source.lookup.stale = true;
     source.invalidatedAt = ++clock;
     source.positionLoaded = false;
+    const known = seen.get(source.id);
+    if (known) releaseHistory(known);
     seen.delete(source.id);
     source.changes++;
     // An in-flight apply may still finish. Purge its rows before reuse.
@@ -2158,6 +2192,7 @@ export async function createHostedStreamReader(
     if (
       saved &&
       known?.control?.version === saved.controlVersion &&
+      known.unlisted === undefined &&
       head?.refs &&
       head.hash &&
       head.position > saved.logPosition
