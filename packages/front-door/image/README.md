@@ -131,9 +131,8 @@ are separate from package and Docker releases.
 
 ### Dev reader image
 
-Wait for hosted MCP access (#1057) and sealed DynamoDB credentials (#1060)
-on main. The dev build checks that the guest supports both fields. Confirm the
-dev Account service enforces access before tagging. Keep the measured origin
+Wait for hosted MCP access (#1057) on main. Confirm the dev Account
+service enforces access before tagging. Keep the measured origin
 `https://mcp-dev.vana.org`, `hostedMcpAccess: true` and chain 14800 in both
 network settings. Check the gateway contracts, upstream URLs, redirect allowlist
 and spare capacity against the intended dev deployment.

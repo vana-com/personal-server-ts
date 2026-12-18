@@ -64,18 +64,6 @@ if dev:
     if (not isinstance(token, str) or not re.fullmatch("[0-9a-f]{64}", token)
             or not isinstance(approval, str) or not approval.startswith("https://")):
         sys.exit("dev requires the agent token digest and HTTPS approval URL")
-    dynamo = application.get("dynamo")
-    if not isinstance(dynamo, dict) or dynamo.keys() - {"region", "tableName", "current", "next"}:
-        sys.exit("dev requires sealed DynamoDB settings")
-    sealed = r"v1\.[A-Za-z0-9+/]{196}"
-    fields = {"region": r"[a-z]{2}(-[a-z]+)+-[0-9]+",
-              "tableName": r"[a-zA-Z0-9_.-]{3,255}", "current": sealed}
-    if "next" in dynamo:
-        fields["next"] = sealed
-    for name, pattern in fields.items():
-        value = dynamo.get(name)
-        if not isinstance(value, str) or not re.fullmatch(pattern, value):
-            sys.exit(f"dev requires valid dynamo.{name}")
     if "REPLACE_" in json.dumps(application):
         sys.exit("dev refuses placeholder settings")
 if tree:
