@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { Readable } from "node:stream";
 import { generateKeyPairSync, X509Certificate } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +9,7 @@ import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createTestAuthority } from "../front/certificates.test-utils.js";
 import { signingRequest } from "../front/tls.js";
 import { createControlServer } from "./control.js";
+import { pendingChainFile } from "./launcher.js";
 import { createTestHost, type TestHost } from "./launcher.test-utils.js";
 import { installChain, publishRequest } from "./certificates.js";
 
@@ -247,6 +249,26 @@ it("refuses a replacement CSR immediately before the launcher commits", async ()
   expect(host.launcher.tlsCsr()).toEqual(replacement);
   expect(await host.launcher.tlsChain()).toBe(previous);
   expect(await readdir(dir)).toEqual(["chain.pem"]);
+});
+
+it("commits the chain before a queued CSR replacement can run", async () => {
+  await host.launcher.publishCsr(bundle);
+  const replacement = { ...bundle, csr: request() };
+  const id = "a".repeat(32);
+  const file = config.tlsChainFile;
+  await writeFile(file, "previous");
+  await writeFile(pendingChainFile(file, id), "renewed");
+
+  // Queue the next publisher before entering the commit. Even a single
+  // await between the CSR check and rename would let it see the old file.
+  const atReplacement = Promise.resolve().then(async () => {
+    const visible = readFileSync(file, "utf8");
+    await host.launcher.publishCsr(replacement);
+    return visible;
+  });
+  host.launcher.commitTlsChain(bundle.csr, id);
+  expect(await atReplacement).toBe("renewed");
+  expect(host.launcher.tlsCsr()).toEqual(replacement);
 });
 
 it("restricts the commit to a staged sibling of the configured chain", async () => {
