@@ -36,7 +36,8 @@
   "configurations": {
     "builds": [
       "durable",
-      "confidentialClient"
+      "confidentialClient",
+      "lifetimes"
     ]
   },
   "listeners": [
@@ -96,6 +97,12 @@
       "type": "public",
       "registration": "preregistered",
       "clientId": "music_recommendations_other"
+    },
+    {
+      "name": "expiry",
+      "type": "public",
+      "registration": "preregistered",
+      "clientId": "lifecycle_expiry"
     },
     {
       "name": "confidential",
