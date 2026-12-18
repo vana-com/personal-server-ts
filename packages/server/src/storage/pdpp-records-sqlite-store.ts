@@ -911,6 +911,12 @@ export function createSqliteRecordStore(
   const findBlobRefsStmt = db.prepare(
     `SELECT r.instance, r.stream, r.record_key FROM pdpp_records r WHERE r.blob_id = ? AND r.deleted = 0${unquarantined("r")}`,
   );
+  // A blob may be held by any top-level field shaped `{ blob_id }`, not only
+  // `blob_ref` (spec-core §8, found by shape). The indexed column covers
+  // `blob_ref`; this scan answers only when that finds nothing.
+  const findBlobRefsByShapeStmt = db.prepare(
+    `SELECT r.instance, r.stream, r.record_key FROM pdpp_records r WHERE r.deleted = 0 AND json_valid(r.data) AND EXISTS (SELECT 1 FROM json_each(r.data) f WHERE f.type = 'object' AND json_extract(f.value, '$.blob_id') = ?)${unquarantined("r")}`,
+  );
   const insertBlobBytesStmt = db.prepare(
     "INSERT INTO pdpp_blob_bytes (blob_id, bytes) VALUES (@blob_id, @bytes)",
   );
@@ -2689,11 +2695,12 @@ export function createSqliteRecordStore(
     getBlobBytes,
     getBlobRange,
     findBlobReferences: (blobId: string) => {
-      const rows = findBlobRefsStmt.all(blobId) as Array<{
-        instance: string;
-        stream: string;
-        record_key: string;
-      }>;
+      type Row = { instance: string; stream: string; record_key: string };
+      const indexed = findBlobRefsStmt.all(blobId) as Row[];
+      const rows =
+        indexed.length > 0
+          ? indexed
+          : (findBlobRefsByShapeStmt.all(blobId) as Row[]);
       return rows.map((row) => ({
         instance: row.instance,
         stream: row.stream,
