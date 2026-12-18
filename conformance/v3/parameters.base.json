@@ -5,7 +5,7 @@
   "subject": {
     "id": "personal-server",
     "pins": {
-      "suite": "087a70e2fba1f0227376040ff5998d990baf7bdb",
+      "suite": "e4a4038a2c4ebaf7b033654693ea868ee2661f69",
       "product": "05d57c8d6238e2ac7442d62b0a3da6037ab0f79e",
       "components": {
         "account": "775db46c3507e60facc9595c27a3d69e647200a1"
@@ -179,11 +179,7 @@
       "as": "owner",
       "body": {
         "action": "revoke",
-        "grant_ids": {
-          "$each": "grantIds",
-          "as": "one",
-          "body": "{one}"
-        },
+        "grant_ids": "{grantIds}",
         "disposition": "keep"
       }
     },
@@ -232,7 +228,7 @@
       "url": "{as}/owner/lifecycle/disable-tokens",
       "as": "owner",
       "body": {
-        "client_id": "{clientId}",
+        "client_id": "{client.id}",
         "grant_ids": [
           "{grantId}"
         ]
