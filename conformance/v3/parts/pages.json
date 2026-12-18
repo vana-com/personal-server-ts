@@ -95,7 +95,7 @@
         [
           "capture",
           "stream.{stream}.requiredFields",
-          "[data-testid=\"pdpp-field-minimum-{stream}\"]",
+          "[data-testid=\"pdpp-field-schema-floor-{stream}\"], [data-testid=\"pdpp-field-minimum-{stream}\"]",
           "text"
         ],
         [
