@@ -5,7 +5,7 @@
   "subject": {
     "id": "personal-server",
     "pins": {
-      "suite": "75762ca22e83e7be68cdce09215fdeb9a0a98aa0",
+      "suite": "449812488441c9c987d0de844839fa51573fc26b",
       "product": "05d57c8d6238e2ac7442d62b0a3da6037ab0f79e",
       "components": {
         "account": "d305241690a918993a26e8885cff2fe8dd96a032"
@@ -36,7 +36,8 @@
   "configurations": {
     "builds": [
       "durable",
-      "confidentialClient"
+      "confidentialClient",
+      "lifetimes"
     ]
   },
   "listeners": [
@@ -96,6 +97,12 @@
       "type": "public",
       "registration": "preregistered",
       "clientId": "music_recommendations_other"
+    },
+    {
+      "name": "expiry",
+      "type": "public",
+      "registration": "preregistered",
+      "clientId": "lifecycle_expiry"
     },
     {
       "name": "confidential",
