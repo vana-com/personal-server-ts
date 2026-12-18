@@ -69,6 +69,13 @@ export PDPP_VANA_ENTRY=account
 # so the server's metadata names the same origin.
 export PDPP_VANA_ACCOUNT_HOST=127.0.0.1
 
+# The suite stops the product (SIGTERM) to copy or restore its state folder and starts it again, so a stop in the middle of a
+# run only parks the product: its store and keys stay. `down` is the end of the run and removes everything.
+park_all() {
+  "$KIT/scripts/vana-account.sh" stop || true
+  "$KIT/scripts/vana-target.sh" park || true
+}
+
 stop_all() {
   "$KIT/scripts/vana-account.sh" stop || true
   "$KIT/scripts/vana-target.sh" stop || true
@@ -121,7 +128,11 @@ print("history-loss" if c.get("historyLoss") else f if isinstance(f, str) else "
   export PDPP_VANA_ACCOUNT_SLOT="p$PDPP_VANA_ACCOUNT_PORT"
   mkdir -p -- "$PDPP_VANA_STATE_DIR" "$PDPP_VANA_ACCOUNT_STATE_DIR"
 
-  trap 'stop_all; exit 0' TERM INT
+  trap 'park_all; exit 0' TERM INT
+  # A state folder the suite put back from its copy is a new folder: record it as this run's own before `up` checks.
+  if [ -f "$PDPP_VANA_STATE_DIR/.pdpp-state-owner" ] && [ ! -L "$PDPP_VANA_STATE_DIR/.pdpp-state-owner" ] && [ ! -L "$PDPP_VANA_STATE_DIR" ]; then
+    stat -c '%d:%i' -- "$PDPP_VANA_STATE_DIR" > "$PDPP_VANA_STATE_DIR/.pdpp-state-owner"
+  fi
   "$KIT/scripts/vana-target.sh" up >&2
   if [ -n "$fault" ]; then
     "$KIT/scripts/vana-target.sh" halt >&2

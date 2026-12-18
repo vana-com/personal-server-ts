@@ -1,0 +1,20 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+
+const here = new URL("..", import.meta.url).pathname;
+const launch = readFileSync(`${here}v3/launch`, "utf8");
+const target = readFileSync(`${here}scripts/vana-target.sh`, "utf8");
+
+test("the launcher parks the product on a signal and removes it only on down", () => {
+  assert.match(launch, /trap 'park_all; exit 0' TERM INT/);
+  assert.match(launch, /^down\) stop_all ;;$/m);
+  assert.match(launch, /vana-target\.sh" park/);
+});
+
+test("park ends the server and keeps the state folder", () => {
+  assert.match(target, /park\) cmd_stop keep-state ;;/);
+  assert.match(target, /\[ "\$keep_state" != keep-state \] && owns_dir/);
+  execFileSync("bash", ["-n", `${here}scripts/vana-target.sh`]);
+});
