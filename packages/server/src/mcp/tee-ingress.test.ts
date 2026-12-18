@@ -31,8 +31,8 @@ afterEach(async () => {
   );
 });
 describe("TEE MCP ingress", () => {
-  it("keeps OAuth unapproved when fleet membership fails and retries before any MCP call", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "tee-membership-"));
+  it("keeps OAuth pending until the owner identity and sealed secret are available", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "tee-ready-"));
     dirs.push(dir);
     const state = await openMcpDurableState({
       path: join(dir, "state"),
@@ -51,9 +51,7 @@ describe("TEE MCP ingress", () => {
         publicOrigin: "https://mcp-dev.vana.org",
       },
     );
-    const beforeOwnerApproval = vi
-      .fn()
-      .mockRejectedValue(new Error("membership unavailable"));
+    const ownerReady = vi.fn().mockResolvedValue(false);
     const app = createTeeMcpIngress({
       state,
       origin: "https://mcp-dev.vana.org",
@@ -63,8 +61,7 @@ describe("TEE MCP ingress", () => {
       verifyGrants: vi.fn(),
       registerGrantee: vi.fn(),
       dispatch: vi.fn(),
-      ownerReady: async () => true,
-      beforeOwnerApproval,
+      ownerReady,
     });
     const approve = () =>
       app.request(
@@ -79,15 +76,20 @@ describe("TEE MCP ingress", () => {
           }),
         },
       );
-    expect((await approve()).status).toBe(503);
+    const unavailable = await approve();
+    expect(unavailable.status).toBe(503);
+    expect(await unavailable.json()).toEqual({
+      error: "OWNER_NOT_READY",
+      message: "Owner access is unavailable. Try approving MCP again later.",
+    });
     const record = await state.authorizations.getById(
       authorization.authorizationId,
     );
     expect(record?.status).toBe("pending");
     expect(await state.getOwner(record!.connectionId)).toBeNull();
-    beforeOwnerApproval.mockResolvedValue(undefined);
+    ownerReady.mockResolvedValue(true);
     expect((await approve()).status).toBe(200);
-    expect(beforeOwnerApproval).toHaveBeenLastCalledWith({
+    expect(ownerReady).toHaveBeenLastCalledWith({
       owner: OWNER,
       chainId: 14800,
     });
@@ -95,142 +97,120 @@ describe("TEE MCP ingress", () => {
       (await state.connections.getById(record!.connectionId))?.status,
     ).toBe("approved");
   });
-  it.each(["restart", "migration"])(
-    "redeems PKCE once and keeps the bearer owner binding after %s",
-    async (mode) => {
-      const dir = await mkdtemp(join(tmpdir(), "tee-oauth-"));
-      dirs.push(dir);
-      const path = join(dir, "state");
-      const key = randomBytes(32);
-      let state = await openMcpDurableState({ path, key });
-      const redirectUri = "https://claude.ai/api/mcp/auth_callback";
-      const verifier = "v".repeat(48);
-      const authorization = await createMcpOAuthAuthorization(
-        {
-          clientId: "claude",
-          redirectUri,
-          codeChallenge: createHash("sha256")
-            .update(verifier)
-            .digest("base64url"),
-          codeChallengeMethod: "S256",
-        },
-        {
-          connectionStore: state.connections,
-          authorizationStore: state.authorizations,
-          publicOrigin: "https://mcp-dev.vana.org",
-        },
+  it("redeems PKCE once and keeps the bearer owner binding after restart", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "tee-oauth-"));
+    dirs.push(dir);
+    const path = join(dir, "state");
+    const key = randomBytes(32);
+    let state = await openMcpDurableState({ path, key });
+    const redirectUri = "https://claude.ai/api/mcp/auth_callback";
+    const verifier = "v".repeat(48);
+    const authorization = await createMcpOAuthAuthorization(
+      {
+        clientId: "claude",
+        redirectUri,
+        codeChallenge: createHash("sha256")
+          .update(verifier)
+          .digest("base64url"),
+        codeChallengeMethod: "S256",
+      },
+      {
+        connectionStore: state.connections,
+        authorizationStore: state.authorizations,
+        publicOrigin: "https://mcp-dev.vana.org",
+      },
+    );
+    const dispatch = vi
+      .fn()
+      .mockResolvedValue(
+        Response.json({ jsonrpc: "2.0", id: 1, result: { tools: [] } }),
       );
-      const dispatch = vi
-        .fn()
-        .mockResolvedValue(
-          Response.json({ jsonrpc: "2.0", id: 1, result: { tools: [] } }),
-        );
-      const verifyGrants = vi.fn().mockResolvedValue(undefined);
-      const create = () =>
-        createTeeMcpIngress({
-          state,
-          origin: "https://mcp-dev.vana.org",
-          approvalUrl: "https://vana.example/mcp",
-          allowedRedirectUris: [redirectUri],
-          gateway: {} as never,
-          verifyGrants,
-          registerGrantee: vi.fn(),
-          dispatch,
-        });
-      let app = create();
-      const approved = await app.request(
-        `/v1/mcp/oauth/authorizations/${authorization.authorizationId}/approve`,
-        {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            owner: OWNER,
-            chainId: 14800,
-            grants: [{ grantId: "0xabc", scopes: ["spotify.profile"] }],
-          }),
-        },
-      );
-      expect(approved.status).toBe(200);
-      const redirect = new URL((await approved.json()).redirectTo);
-      const tokenBody = new URLSearchParams({
-        grant_type: "authorization_code",
-        code: redirect.searchParams.get("code")!,
-        client_id: "claude",
-        redirect_uri: redirectUri,
-        code_verifier: verifier,
+    const verifyGrants = vi.fn().mockResolvedValue(undefined);
+    const create = () =>
+      createTeeMcpIngress({
+        state,
+        origin: "https://mcp-dev.vana.org",
+        approvalUrl: "https://vana.example/mcp",
+        allowedRedirectUris: [redirectUri],
+        gateway: {} as never,
+        verifyGrants,
+        registerGrantee: vi.fn(),
+        dispatch,
       });
-      const tokens = await Promise.all(
-        [0, 1].map(() =>
-          app.request("/mcp/oauth/token", {
-            method: "POST",
-            body: tokenBody.toString(),
-          }),
-        ),
-      );
-      expect(tokens.map((response) => response.status).sort()).toEqual([
-        200, 400,
-      ]);
-      const issued = await tokens
-        .find((response) => response.status === 200)!
-        .json();
-      expect(issued.expires_in).toBe(MCP_TOKEN_TTL_MS / 1000);
-      const token = issued.access_token;
-      if (mode === "migration") {
-        const snapshot = await state.fenceAndExport(
-          "oauth-migration",
-          "new-central-app",
-        );
-        const blocked = await app.request("/mcp", {
-          method: "POST",
-          headers: { authorization: `Bearer ${token}` },
-          body: "{}",
-        });
-        expect(blocked.status).toBe(503);
-        state = await openMcpDurableState({
-          path: join(dir, "central-state"),
-          key: randomBytes(32),
-        });
-        await state.importSnapshot(snapshot, "oauth-migration");
-        snapshot.fill(0);
-      } else {
-        state = await openMcpDurableState({ path, key });
-      }
-      app = create();
-      const response = await app.request("/mcp", {
+    let app = create();
+    const approved = await app.request(
+      `/v1/mcp/oauth/authorizations/${authorization.authorizationId}/approve`,
+      {
         method: "POST",
-        headers: {
-          authorization: `Bearer ${token}`,
-          "content-type": "application/json",
-        },
-        body: JSON.stringify({ jsonrpc: "2.0", method: "tools/call", id: 1 }),
-      });
-      expect(response.status).toBe(200);
-      expect(dispatch.mock.calls[0]?.[2]).toEqual({
-        owner: OWNER,
-        chainId: 14800,
-      });
-      const replay = await app.request("/mcp/oauth/token", {
-        method: "POST",
-        body: tokenBody.toString(),
-      });
-      expect(replay.status).toBe(400);
-      const callAgain = () =>
-        app.request("/mcp", {
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          owner: OWNER,
+          chainId: 14800,
+          grants: [{ grantId: "0xabc", scopes: ["spotify.profile"] }],
+        }),
+      },
+    );
+    expect(approved.status).toBe(200);
+    const redirect = new URL((await approved.json()).redirectTo);
+    const tokenBody = new URLSearchParams({
+      grant_type: "authorization_code",
+      code: redirect.searchParams.get("code")!,
+      client_id: "claude",
+      redirect_uri: redirectUri,
+      code_verifier: verifier,
+    });
+    const tokens = await Promise.all(
+      [0, 1].map(() =>
+        app.request("/mcp/oauth/token", {
           method: "POST",
-          headers: { authorization: `Bearer ${token}` },
-          body: "{}",
-        });
-      verifyGrants.mockRejectedValue(new Error("Gateway error: 503"));
-      const outage = await callAgain();
-      expect(outage.status).toBe(503);
-      expect(await outage.json()).toMatchObject({ retryable: true });
-      verifyGrants.mockRejectedValue(new McpGrantRejectedError("revoked"));
-      expect((await callAgain()).status).toBe(403);
-      expect(dispatch).toHaveBeenCalledTimes(1);
-    },
-  );
+          body: tokenBody.toString(),
+        }),
+      ),
+    );
+    expect(tokens.map((response) => response.status).sort()).toEqual([
+      200, 400,
+    ]);
+    const issued = await tokens
+      .find((response) => response.status === 200)!
+      .json();
+    expect(issued.expires_in).toBe(MCP_TOKEN_TTL_MS / 1000);
+    const token = issued.access_token;
+    state = await openMcpDurableState({ path, key });
+    app = create();
+    const response = await app.request("/mcp", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", method: "tools/call", id: 1 }),
+    });
+    expect(response.status).toBe(200);
+    expect(dispatch.mock.calls[0]?.[2]).toEqual({
+      owner: OWNER,
+      chainId: 14800,
+    });
+    const replay = await app.request("/mcp/oauth/token", {
+      method: "POST",
+      body: tokenBody.toString(),
+    });
+    expect(replay.status).toBe(400);
+    const callAgain = () =>
+      app.request("/mcp", {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}` },
+        body: "{}",
+      });
+    verifyGrants.mockRejectedValue(new Error("Gateway error: 503"));
+    const outage = await callAgain();
+    expect(outage.status).toBe(503);
+    expect(await outage.json()).toMatchObject({ retryable: true });
+    verifyGrants.mockRejectedValue(new McpGrantRejectedError("revoked"));
+    expect((await callAgain()).status).toBe(403);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  });
 
-  it("refreshes the bearer on the fleet path and keeps the owner binding", async () => {
+  it("refreshes the bearer at the hosted ingress and keeps the owner binding", async () => {
     const dir = await mkdtemp(join(tmpdir(), "tee-refresh-"));
     dirs.push(dir);
     const state = await openMcpDurableState({
@@ -452,7 +432,6 @@ describe("TEE MCP ingress", () => {
     const legacy = await seed("legacy", undefined);
     expect((await call(legacy)).status).toBe(401);
 
-    // Per-connection revoke is the kill switch the fleet still needs a route for.
     const revocable = await seed(
       "revocable",
       new Date(Date.now() + MCP_TOKEN_TTL_MS).toISOString(),
@@ -620,11 +599,11 @@ describe("TEE MCP ingress", () => {
       );
     }
 
-    // A batch qualifies only as a whole, and the bearer still gates everything.
+    // Reject batches even when every message is a handshake.
     const ping = { ...list, id: 3, method: "ping" };
-    expect((await app.fetch(post([ping, list]))).status).toBe(200);
+    expect((await app.fetch(post([ping, list]))).status).toBe(400);
     expect(dispatch).not.toHaveBeenCalled();
-    const fellThrough = [ping, { ...list, method: "tools/call" }];
+    const fellThrough = { ...list, method: "tools/call" };
     await app.fetch(post(fellThrough));
     expect(dispatch).toHaveBeenCalledTimes(1);
     // Reading the body to classify it must leave the dispatched one readable.
@@ -708,7 +687,7 @@ describe("TEE MCP ingress", () => {
     const owner = createTestWallet(1);
     const stranger = createTestWallet(2);
 
-    /** A worker CVM holds every owner's connections in one sealed store. */
+    /** The fixture keeps multiple owners in one sealed store. */
     async function sharedIngress() {
       const dir = await mkdtemp(join(tmpdir(), "tee-connections-"));
       dirs.push(dir);

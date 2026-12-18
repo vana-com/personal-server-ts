@@ -650,7 +650,7 @@ describe("resolveDataListGrantScopes", () => {
 /**
  * Review N2 (design 2): a gateway-paid read authorizes payment only. The
  * bytes of a legacy or stream-sync scope are released by this PS's
- * `/v1/data/:scope` (and MCP / job) read path, which requires the chain
+ * `/v1/data/:scope` (and MCP) read path, which requires the chain
  * slot to list the requested scope itself (or a wildcard covering it). A
  * PDPP fingerprint entry never covers a scope name, so a slot holding only
  * PDPP entries releases nothing on this path; PDPP data is served only by

@@ -37,46 +37,11 @@ export interface HostedStreamReadsSettings {
 
 const DEFAULT_MAX_SOURCE_BYTES = 10_000_000;
 const DEFAULT_WAIT_MS = 20_000;
-/** Below the 30 s an MCP tool call may take, so the reader answers first. */
-const MAX_WAIT_MS = 25_000;
 const REQUEST_TIMEOUT_MS = 30_000;
 /** One object, with its retries. A load outlives the read that began it. */
 const OBJECT_DEADLINE_MS = 60_000;
 /** Storage requests in flight before one has succeeded: see `initialWindow`. */
 const FIRST_REQUESTS = 4;
-
-/**
- * Read the settings from `HOSTED_STREAM_READS` ("true" turns reads on),
- * `HOSTED_STREAM_MAX_SOURCE_BYTES`, `HOSTED_STREAM_MAX_TOTAL_BYTES` and
- * `HOSTED_STREAM_WAIT_MS`.
- */
-export function readHostedStreamReadsEnv(
-  env: NodeJS.ProcessEnv,
-): HostedStreamReadsSettings | undefined {
-  const flag = env.HOSTED_STREAM_READS;
-  if (flag !== undefined && flag !== "" && flag !== "true" && flag !== "false")
-    throw new Error("HOSTED_STREAM_READS must be true or false");
-  const positive = (name: string, max: number) => {
-    const raw = env[name];
-    if (!raw) return undefined;
-    const value = Number(raw);
-    if (!Number.isSafeInteger(value) || value < 1 || value > max)
-      throw new Error(`${name} must be a whole number from 1 to ${max}`);
-    return value;
-  };
-  const maxSourceBytes = positive(
-    "HOSTED_STREAM_MAX_SOURCE_BYTES",
-    Number.MAX_SAFE_INTEGER,
-  );
-  const maxTotalBytes = positive(
-    "HOSTED_STREAM_MAX_TOTAL_BYTES",
-    Number.MAX_SAFE_INTEGER,
-  );
-  const waitMs = positive("HOSTED_STREAM_WAIT_MS", MAX_WAIT_MS);
-  return flag === "true"
-    ? { maxSourceBytes, maxTotalBytes, waitMs }
-    : undefined;
-}
 
 /** The limits in force, which also hold for an account that reads files. */
 export function hostedReadLimits(settings: HostedStreamReadsSettings) {

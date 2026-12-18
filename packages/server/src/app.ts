@@ -88,11 +88,8 @@ import {
 } from "./routes/mcp.js";
 import {
   createHostedMcpExecutor,
-  nameStreamSync,
   type LoadScopes,
 } from "./mcp/hosted-execute.js";
-import { enclaveMcpRoutes } from "./routes/enclave-mcp.js";
-import { enclaveFleetRoutes } from "./routes/enclave-fleet.js";
 import {
   McpActivityRecorder,
   createInMemoryMcpConnectionStore,
@@ -123,10 +120,7 @@ import type {
   SyncManager,
   ScopeLoad,
 } from "@opendatalabs/personal-server-ts-core/sync";
-import {
-  failedLoad,
-  scopePatternCovers,
-} from "@opendatalabs/personal-server-ts-core/sync";
+import { failedLoad } from "@opendatalabs/personal-server-ts-core/sync";
 import type { ServerSigner } from "@opendatalabs/personal-server-ts-core/signing";
 import type { LineageGatewayPort } from "@opendatalabs/personal-server-ts-core/lineage";
 import type {
@@ -139,9 +133,6 @@ import type {
 } from "@opendatalabs/personal-server-ts-core/ports";
 import type { TokenStore } from "./token-store.js";
 import type { Logger } from "pino";
-import { enclaveJobRoutes } from "./routes/enclave-jobs.js";
-import type { JobRequestEnvelope } from "@opendatalabs/vana-sdk/protocol/jobs";
-import type { JobExecuteResponse } from "./jobs/types.js";
 import {
   pdppRecordsRoutes,
   type PdppChainEnforcementPort,
@@ -381,7 +372,6 @@ export interface AppDeps {
    * scopes first, and every write is refused.
    */
   profile?: "standard" | "enclave";
-  jobWorker?: (envelope: JobRequestEnvelope) => Promise<JobExecuteResponse>;
   /**
    * PDPP §4/§8 record model + Resource Server query surface. Absent = the
    * PDPP routes are not mounted; existing deployments are unaffected. When
@@ -458,8 +448,13 @@ function streamSyncClosing(): ProtocolError {
   );
 }
 
-export function createApp(deps: AppDeps): Hono {
-  const app = new Hono();
+export type ServerApp = Hono & {
+  /** In-process only. The host supplies a connection it already authenticated. */
+  executeHostedMcp?: ReturnType<typeof createHostedMcpExecutor>;
+};
+
+export function createApp(deps: AppDeps): ServerApp {
+  const app: ServerApp = new Hono();
   // One mode for every read and legacy write this server serves, derived
   // from the account-mode module and nothing else; with no module, the mode
   // is unknown and legacy writes refuse. Bound to this server's owner once,
@@ -484,12 +479,6 @@ export function createApp(deps: AppDeps): Hono {
         }
       : undefined);
   const onDemand = localSync ? undefined : deps.streamSyncRead?.onDemand;
-  /**
-   * `mcpHydrateScopes` loads files. For an account that reads streams it says
-   * so, having checked the mode: then `onDemand` is what loads.
-   */
-  const loadsStreams = (loads: readonly ScopeLoad[]) =>
-    onDemand !== undefined && nameStreamSync(loads);
   // Absence is a missing host capability, not an unresolved connection.
   // Leave the query absent so switched routes use their typed refusal.
   const connectionLink = deps.pdpp?.connectionLink;
@@ -839,16 +828,6 @@ export function createApp(deps: AppDeps): Hono {
         resource: deps.pdpp.resource,
         coreQueryBase: "/v1",
         authorizationServers: deps.pdpp.authorizationServers,
-      }),
-    );
-  }
-
-  if (deps.profile === "enclave" && deps.jobWorker && deps.accessToken) {
-    app.route(
-      "/enclave/v1/jobs",
-      enclaveJobRoutes({
-        accessToken: deps.accessToken,
-        executeJob: deps.jobWorker,
       }),
     );
   }
@@ -1229,57 +1208,6 @@ export function createApp(deps: AppDeps): Hono {
   app.route("/v1/mcp/connections", mcpConnectionsRoutes(mcpRouteDeps));
   app.route("/v1/mcp/activity", mcpActivityRoutes(mcpRouteDeps));
   app.route("/mcp", mcpStreamableHttpRoutes(mcpRouteDeps));
-  if (deps.profile === "enclave" && deps.accessToken && deps.serverOwner) {
-    app.route(
-      "/enclave/v1/fleet",
-      enclaveFleetRoutes({
-        accessToken: deps.accessToken,
-        hydrate: async (scopes, signal) => {
-          const loads = await loadScopes(scopes, { signal });
-          // The read loads a switched account's sources, and it follows.
-          return loadsStreams(loads) ? [] : loads;
-        },
-        observe: async (scope, loads) => {
-          // A switched read asks the Gateway for the newest data itself, so
-          // no version of a local copy stands for it.
-          if (accountStorageMode.read() === "switched" && onDemand)
-            return { dataVersion: null, ready: true, current: true };
-          // The local legacy copy is not this account's data in any other mode.
-          if (accountStorageMode.read() !== "unswitched")
-            return { dataVersion: null, ready: false };
-          const files = loads.flatMap((load) =>
-            load.state === "loaded" &&
-            load.file &&
-            scopePatternCovers(scope, load.scope)
-              ? [load.file]
-              : [],
-          );
-          const storage = deps.loadedStorage?.(loads);
-          if (files.length === 0 || !storage?.hasScopeBlocks)
-            return { dataVersion: null, ready: false };
-          const ready = await Promise.all(
-            files.map((file) =>
-              storage.hasScopeBlocks!(file.scope, file.collectedAt),
-            ),
-          );
-          return {
-            // A pin on a pattern holds only if every scope under it meets it.
-            dataVersion: Math.min(...files.map((file) => file.version)),
-            ready: ready.every(Boolean),
-          };
-        },
-      }),
-    );
-    app.route(
-      "/enclave/v1/mcp",
-      enclaveMcpRoutes({
-        accessToken: deps.accessToken,
-        serverOwner: deps.serverOwner,
-        execute: createHostedMcpExecutor({ ...mcpRouteDeps, loadScopes }),
-      }),
-    );
-  }
-
   // Mount login flow v2 routes (self-hosted CLI auth, no auth required)
   if (deps.tokenStore) {
     app.route(
@@ -1439,5 +1367,11 @@ export function createApp(deps: AppDeps): Hono {
     );
   });
 
+  if (deps.profile === "enclave" && deps.serverOwner) {
+    app.executeHostedMcp = createHostedMcpExecutor({
+      ...mcpRouteDeps,
+      loadScopes,
+    });
+  }
   return app;
 }

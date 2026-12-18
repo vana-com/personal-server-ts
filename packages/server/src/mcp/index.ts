@@ -11,9 +11,6 @@ export {
   MCP_STATE_REQUIRED_MISSING_CODE,
   type McpDurableState,
   type McpOwnerBinding,
-  type McpWakeupIdentity,
-  type McpRollbackIdentity,
-  type McpRollbackReceipt,
 } from "./durable-state.js";
 export { McpGrantRejectedError, verifyTeeMcpGrants } from "./grants.js";
 export {

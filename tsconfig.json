@@ -7,7 +7,6 @@
     { "path": "packages/server" },
     { "path": "packages/cli" },
     { "path": "packages/front-door" },
-    { "path": "packages/enclave" },
     { "path": "scripts" }
   ],
   "files": []

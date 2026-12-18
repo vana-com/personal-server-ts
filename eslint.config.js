@@ -45,12 +45,6 @@ const cursorSelectors = [
   },
 ];
 
-// No slash in it: an ESLint selector's regular expression cannot hold one.
-const ENCLAVE_SPECIFIER =
-  "personal-server-ts-enclave|(?:[.]|packages).enclave\\b";
-const ENCLAVE_MESSAGE =
-  "packages/front-door must not import packages/enclave, which will be deleted.";
-
 export default tseslint.config(
   {
     ignores: [
@@ -152,25 +146,6 @@ export default tseslint.config(
             { group: ["node:*"], message: "Keep this module browser-safe." },
             legacyProjectionImport,
           ],
-        },
-      ],
-    },
-  },
-  {
-    // `packages/enclave` will be deleted; the front door must not need it.
-    files: ["packages/front-door/**/*.ts"],
-    rules: {
-      "no-restricted-imports": [
-        "error",
-        {
-          patterns: [{ regex: ENCLAVE_SPECIFIER, message: ENCLAVE_MESSAGE }],
-        },
-      ],
-      "no-restricted-syntax": [
-        "error",
-        {
-          selector: `ImportExpression > Literal.source[value=/${ENCLAVE_SPECIFIER}/], TSImportType Literal[value=/${ENCLAVE_SPECIFIER}/]`,
-          message: ENCLAVE_MESSAGE,
         },
       ],
     },
