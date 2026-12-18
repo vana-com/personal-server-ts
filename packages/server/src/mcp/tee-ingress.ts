@@ -78,6 +78,7 @@ export interface TeeMcpIngressHooks {
   origin: string;
   approvalUrl: string;
   allowedRedirectUris: string[];
+  allowNativeCallbacks?: boolean;
   gateway: GatewayClient;
   registerGrantee(
     connection: McpConnectionRecord,
@@ -101,6 +102,8 @@ export interface TeeMcpIngressHooks {
   /** What `dispatch` offers: the handshake is answered here. Default: all. */
   profile?: McpProfile;
   ownerActivity?(owner: Address): Promise<readonly unknown[]>;
+  /** After grant verification and before either approval commits. */
+  admitApproval?(binding: McpOwnerBinding): Promise<Response | undefined>;
   /** After grant verification and before a scope request can change state. */
   admitCall?(
     binding: McpOwnerBinding,
@@ -108,6 +111,38 @@ export interface TeeMcpIngressHooks {
     connection: McpConnectionRecord,
   ): Promise<Response | undefined>;
   ownerReady?(binding: McpOwnerBinding): Promise<boolean>;
+}
+
+function hostedRedirects(deps: TeeMcpIngressHooks) {
+  const allowed = new Set(deps.allowedRedirectUris);
+  // Match Claude Code and Codex literally. Normalization would admit aliases,
+  // userinfo or extra paths. Client names are self-asserted.
+  function nativeCallback(uri: string): string | undefined {
+    if (!deps.allowNativeCallbacks) return;
+    const match =
+      /^http:\/\/(localhost|127\.0\.0\.1|\[::1\]):([1-9]\d{0,4})(\/callback(?:\/[A-Za-z0-9_-]{12})?)$/.exec(
+        uri,
+      );
+    if (!match || Number(match[2]) > 65535) return;
+    return match[1] + match[3]!;
+  }
+  return {
+    registration(uris: string[]) {
+      if (uris.length === 1 && nativeCallback(uris[0]!)) return true;
+      return uris.length > 0 && uris.every((uri) => allowed.has(uri));
+    },
+    authorization(uri: string, registered: string[] | undefined) {
+      if (allowed.has(uri)) return !registered || registered.includes(uri);
+      // RFC 8252 §7.3 permits a new listener port. Redemption still checks
+      // the complete URI from this authorization, including that port.
+      const callback = nativeCallback(uri);
+      return (
+        !!callback &&
+        registered?.length === 1 &&
+        nativeCallback(registered[0]!) === callback
+      );
+    },
+  };
 }
 
 /** Public MCP ingress for the hosted front door. */
@@ -119,7 +154,6 @@ export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
   // its multi-step updates put one after another.
   const exclusive = <T>(operation: () => Promise<T>): Promise<T> =>
     deps.transactions ? operation() : deps.state.exclusive(operation);
-  const redirectUris = new Set(deps.allowedRedirectUris);
   app.use("*", createBodyLimit(256 * 1024));
   app.use(
     "*",
@@ -136,40 +170,7 @@ export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
     await next();
   });
   // One ingress writer serializes the core engine's multi-step OAuth updates.
-  app.use("/mcp/oauth/*", (c, next) =>
-    exclusive(async () => {
-      if (
-        c.req.path === "/mcp/oauth/authorize" &&
-        !redirectUris.has(c.req.query("redirect_uri") ?? "")
-      ) {
-        return c.json(
-          {
-            error: "invalid_request",
-            error_description: "Unregistered demo redirect URI",
-          },
-          400,
-        );
-      }
-      if (c.req.path === "/mcp/oauth/register") {
-        let body: { redirect_uris?: unknown };
-        try {
-          body = await c.req.raw.clone().json();
-        } catch {
-          return c.json({ error: "invalid_client_metadata" }, 400);
-        }
-        if (
-          !Array.isArray(body.redirect_uris) ||
-          body.redirect_uris.length === 0 ||
-          body.redirect_uris.some(
-            (uri) => typeof uri !== "string" || !redirectUris.has(uri),
-          )
-        ) {
-          return c.json({ error: "invalid_redirect_uri" }, 400);
-        }
-      }
-      await next();
-    }),
-  );
+  app.use("/mcp/oauth/*", (_, next) => exclusive(next));
   // The front door serves many owners. Scope each answer to the signer
   // and the connection's durable owner binding.
   if (deps.ownerActivity) {
@@ -229,6 +230,8 @@ export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
       } catch (err) {
         return grantCheckFailed(c, err, "Owner grant verification failed");
       }
+      const refused = await deps.admitApproval?.(binding);
+      if (refused) return refused;
       try {
         const approved = await store.widen({
           connectionId: id,
@@ -339,6 +342,8 @@ export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
           },
           503,
         );
+      const refused = await deps.admitApproval?.(binding);
+      if (refused) return refused;
       try {
         const approved = await store.approve({
           authorizationId: authorization.id,
@@ -425,9 +430,11 @@ export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
       gateway: deps.gateway,
       serverOrigin: deps.origin,
       oauthApprovalUrl: deps.approvalUrl,
+      redirectPolicy: hostedRedirects(deps),
       ...(deps.transactions
         ? { oauthTransactions: deps.transactions }
         : {
+            oauthClientStore: deps.state.clients,
             connectionStore: deps.state.connections,
             oauthAuthorizationStore: deps.state.authorizations,
           }),

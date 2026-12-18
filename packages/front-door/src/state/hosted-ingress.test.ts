@@ -81,6 +81,29 @@ function ingress(table: StateTable) {
   return { app, dispatch, signed, token, call };
 }
 
+it.each([CLIENT, "mcp-client-legacy"])(
+  "keeps invalid_grant on code replay for the legacy HTTPS client %s",
+  async (clientId) => {
+    const table = createMemoryStateTable();
+    await setEra(table, 1);
+    const door = openFrontDoor(table);
+    const { token } = ingress(table);
+    const { authorizationId } = await startSignIn(door, clientId);
+    const { authorizationCode } = await door.approve(approval(authorizationId));
+    const fields = {
+      grant_type: "authorization_code",
+      client_id: clientId,
+      redirect_uri: REDIRECT_URI,
+      code: authorizationCode,
+      code_verifier: VERIFIER,
+    };
+    expect((await token(fields)).status).toBe(200);
+    const replay = await token(fields);
+    expect(replay.status).toBe(400);
+    expect(await replay.json()).toMatchObject({ error: "invalid_grant" });
+  },
+);
+
 it("signs in, reads, widens, refreshes and revokes across two front doors, and logs nothing", async () => {
   const table = createMemoryStateTable();
   await setEra(table, 1);

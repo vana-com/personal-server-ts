@@ -60,6 +60,33 @@ const overwrite = (item: Item) =>
   table.write([{ op: "put", item, if: "always" }]);
 
 describe("signing in", () => {
+  it("keeps a used client for 90 days from issue or refresh, even before TTL cleanup", async () => {
+    const clientId = "mcp-client-" + crypto.randomUUID();
+    const record = { clientId, createdAt: new Date(now).toISOString() };
+    const key = { pk: "N#" + clientId, sk: "client" };
+    await door.clients.create(record);
+    const pending = await startSignIn(door, clientId);
+    const { authorizationCode } = await door.approve(
+      approval(pending.authorizationId),
+    );
+    const pair = await door.redeem({
+      ...redemption(authorizationCode),
+      clientId,
+    });
+    const expectExpiry = async () => {
+      expect((await table.get(key))?.ttl).toBe((now + 90 * DAY) / SECOND);
+    };
+    await expectExpiry();
+    now += 6 * DAY;
+    expect(await graceful.clients.getById(clientId)).toEqual(record);
+    await graceful.refresh({ ...renewal(pair), clientId });
+    await expectExpiry();
+    now += 90 * DAY - 1;
+    expect(await door.clients.getById(clientId)).toEqual(record);
+    now++;
+    expect(await door.clients.getById(clientId)).toBeNull();
+  });
+
   it("goes from pending to a working pair, on any front door", async () => {
     const pending = await startSignIn(door);
     expect(await graceful.getAuthorization(pending.authorizationId)).toEqual(

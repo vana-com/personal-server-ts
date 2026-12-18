@@ -25,7 +25,7 @@ export interface Limit {
 }
 
 /**
- * A registration is kept for 24 h and a sign-in, two records, for 70 minutes.
+ * An unused registration lasts 24 h and a pending sign-in lasts 70 minutes.
  * Both totals together stay below half of the sign-in table, in records and in
  * bytes; `limits.test.ts` does the sum with the largest ones. Claude registers
  * from a few addresses for all of its users, so one address may do much there.

@@ -17,8 +17,37 @@ network, trusted root or upstream URL.
 | `gatewayUrl`, `gatewayConfig`, `storageUrl` | HTTPS upstream origins and the matching chain ID and contracts.                                                 |
 | `tokenSha256`                               | Lowercase SHA-256 hex digest of the Gateway's agent bearer.                                                     |
 | `dynamo`                                    | Required in releases. Supply `region`, `tableName`, sealed `current` and optional sealed `next`.                |
+| `hostedMcpAccess`                           | Optional. Only `true` on `https://mcp-dev.vana.org` with chain ID `14800` enables the Account check.            |
 | `minimumEra`                                | Lowest accepted sign-in era (positive integer). Refresh grace is off.                                           |
 | `spare`                                     | Waiting sandboxes to keep while space permits. Use 2 for 10 places or 3 for 22. The launcher supplies capacity. |
+
+Only `https://mcp-dev.vana.org` on chain 14800 also accepts a single native
+callback at dynamic client registration. Claude Code uses
+`http://localhost:<port>/callback` and Codex uses
+`http://127.0.0.1:<port>/callback/<12 URL-safe characters>`. The listener may
+choose a different port (1 through 65535) for each authorization. The host
+(`localhost`, `127.0.0.1` or `[::1]`) and full callback path must match the
+registration. PKCE redemption requires the exact URI used at authorization,
+including its port. Legacy clients without a registered callback list can
+only use the measured HTTPS allowlist.
+
+Unused registrations expire after 24 hours. Token issue and refresh extend
+the registration for 90 days. This leaves token lifetimes unchanged. When
+the registration expires, the token endpoint returns HTTP 400 with
+`invalid_client` so clients can register again. If a client returns to
+authorization with an expired registration, the browser shows instructions
+for reconnecting without redirecting to the callback.
+
+Omit `hostedMcpAccess` to run without plan checks. When enabled, the front
+door needs HTTPS access to `https://account-dev.vana.org/api/v1/hosted/mcp-access`.
+It signs the owner address, chain ID, current epoch and timestamp with the
+enclave wallet. Account receives no tool arguments or records.
+
+The front door checks each approval, scope increase and tool call before
+it commits access or charges quota. A plan denial preserves the connection.
+The owner can still list or disconnect it. After renewal the same valid
+token works again. If Account fails to return a decision, the front door
+returns a retryable HTTP 503.
 
 The required ports are `FrontKeeper` and `HostControl`. Tests use
 `createFakeFrontKeeper` and `createFakeHost`. The image runs `front.mjs` with the

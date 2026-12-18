@@ -67,6 +67,7 @@ import {
   McpConnectionStateError,
   McpIngress,
   MCP_SCOPE_REQUEST_OPEN_CONNECTION_PARAM,
+  isDynamicMcpClientId,
   isMcpConnectionId,
   resolveMcpScopeRequestApprovalUrl,
   McpOAuthAuthorizationError,
@@ -404,6 +405,39 @@ function resolveApprovalUrl(
   const value = deps.oauthApprovalUrl;
   if (!value) return null;
   return typeof value === "function" ? value() : value;
+}
+
+function expiredMcpSignIn(c: Context): Response {
+  c.header("Cache-Control", "no-store");
+  c.header("Referrer-Policy", "no-referrer");
+  c.header(
+    "Content-Security-Policy",
+    "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+  );
+  return c.html(
+    `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sign-in link expired · Vana MCP</title>
+  <style>
+    :root { color-scheme: light dark; font: 1rem/1.5 system-ui, sans-serif }
+    main { margin: 12vh auto; max-width: 34rem; padding: 0 1.25rem }
+    h1 { font-size: 1.5rem; line-height: 1.25 }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>This sign-in link has expired.</h1>
+    <p>In your app, remove and re-add the Vana MCP server. Then sign in again.</p>
+    <p>In Claude Code, open <code>/mcp</code> and re-authenticate, or use
+    <code>claude mcp remove</code> followed by <code>claude mcp add</code>.</p>
+  </main>
+</body>
+</html>`,
+    400,
+  );
 }
 
 function redirectWithOAuthError(
@@ -891,7 +925,13 @@ export type McpOAuthRouteDeps = Pick<
   | "mcpGrantTtlSeconds"
   | "localApprovalPort"
   | "serverPort"
->;
+> & {
+  /** A hosted client must use a currently allowed redirect it registered. */
+  redirectPolicy?: {
+    registration(uris: string[]): boolean;
+    authorization(uri: string, registered: string[] | undefined): boolean;
+  };
+};
 
 export function mcpOAuthRoutes(deps: McpOAuthRouteDeps): Hono {
   const app = new Hono();
@@ -998,11 +1038,17 @@ export function mcpOAuthRoutes(deps: McpOAuthRouteDeps): Hono {
     try {
       body = (await c.req.json()) as typeof body;
     } catch {
+      if (deps.redirectPolicy)
+        return c.json({ error: "invalid_client_metadata" }, 400);
       body = {};
     }
+    const policy = deps.redirectPolicy;
+    const callbacks = Array.isArray(body?.redirect_uris)
+      ? body.redirect_uris
+      : [];
     if (
-      Array.isArray(body.redirect_uris) &&
-      !body.redirect_uris.every(isAllowedOAuthRedirectUri)
+      !callbacks.every(isAllowedOAuthRedirectUri) ||
+      (policy && !policy.registration(callbacks))
     ) {
       return c.json(
         {
@@ -1017,6 +1063,7 @@ export function mcpOAuthRoutes(deps: McpOAuthRouteDeps): Hono {
     const clientUri = cleanClientUri(body.client_uri);
     const client: McpOAuthClientRecord = {
       clientId: `mcp-client-${crypto.randomUUID()}`,
+      ...(policy ? { redirectUris: callbacks } : {}),
       ...(clientName ? { clientName } : {}),
       ...(clientUri ? { clientUri } : {}),
       createdAt: new Date().toISOString(),
@@ -1027,9 +1074,7 @@ export function mcpOAuthRoutes(deps: McpOAuthRouteDeps): Hono {
         client_id: client.clientId,
         ...(clientName ? { client_name: clientName } : {}),
         ...(clientUri ? { client_uri: clientUri } : {}),
-        redirect_uris: Array.isArray(body.redirect_uris)
-          ? body.redirect_uris
-          : [],
+        redirect_uris: callbacks,
         token_endpoint_auth_method: "none",
         grant_types: [...SUPPORTED_GRANT_TYPES],
         response_types: ["code"],
@@ -1060,6 +1105,23 @@ export function mcpOAuthRoutes(deps: McpOAuthRouteDeps): Hono {
     const state = url.searchParams.get("state");
     const scope = url.searchParams.get("scope") ?? "vana:read";
 
+    // Check the callback before sending even an OAuth error to it.
+    const client = clientId ? await clientStore.getById(clientId) : null;
+    // A missing dynamic registration must never fall back to the legacy HTTPS allowlist.
+    if (deps.redirectPolicy && !client && isDynamicMcpClientId(clientId))
+      return expiredMcpSignIn(c);
+    if (
+      deps.redirectPolicy &&
+      !deps.redirectPolicy.authorization(redirectUri, client?.redirectUris)
+    ) {
+      return c.json(
+        {
+          error: "invalid_request",
+          error_description: "Unregistered redirect URI",
+        },
+        400,
+      );
+    }
     if (responseType !== "code") {
       return redirectWithOAuthError(
         redirectUri,
@@ -1070,8 +1132,6 @@ export function mcpOAuthRoutes(deps: McpOAuthRouteDeps): Hono {
     }
 
     try {
-      // Unknown ids (registered elsewhere or before) get the default name.
-      const client = clientId ? await clientStore.getById(clientId) : null;
       const created = await createPending(
         {
           clientId,
@@ -1161,6 +1221,23 @@ export function mcpOAuthRoutes(deps: McpOAuthRouteDeps): Hono {
       });
     } catch (err) {
       if (isOutage(err)) throw err;
+      // The SDK clears the cached registration on invalid_client. Legacy
+      // HTTPS clients have no registration and keep the original grant error.
+      const missingClient =
+        transactions &&
+        err instanceof McpOAuthAuthorizationError &&
+        err.code === "invalid_grant" &&
+        isDynamicMcpClientId(clientId) &&
+        !(await clientStore.getById(clientId));
+      if (missingClient) {
+        return c.json(
+          {
+            error: "invalid_client",
+            error_description: "Unknown or expired MCP client",
+          },
+          400,
+        );
+      }
       return c.json(
         {
           error:

@@ -99,6 +99,16 @@ afterEach(async () => {
   await done;
 });
 
+it("keeps the HTTPS callback allowlist outside the dev fleet", async () => {
+  const response = await request("/mcp/oauth/register", {
+    method: "POST",
+    body: JSON.stringify({
+      redirect_uris: ["http://localhost:51520/callback"],
+    }),
+  });
+  expect(response.status).toBe(400);
+});
+
 it("requires a confirmed envelope again at each epoch", async () => {
   expect(await ready()).toEqual({ ready: true });
   await gateway.enrol(keys, owner, 2);
