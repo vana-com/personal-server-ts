@@ -62,7 +62,89 @@ directory. Run `build.sh OUT maker` from this directory. This produces
 `seed-maker.eif` with the maker alone as PID 1. Use the maker relay instead
 of the launcher.
 
-A release requires separate `release/keeper.json`, `release/settings.json`
-and a reviewed `release.files` list. None are supplied. The release gate
-rejects the experimental commitment, test authority, marker and Bash.
-The stand-in Node script is used only for the launcher's network checks.
+## Cut a reader image
+
+The [release workflow](../../../.github/workflows/front-door-release.yml)
+runs only when a new image tag is pushed. Before the first release, the
+repository owner must enable a tag ruleset for `front-door-v*`. Restrict
+creation to release operators and make the tags immutable by prohibiting
+updates and deletion, including bypasses. The workflow checks the remote
+tag and rejects an existing release before attestation and again before
+publication. The ruleset covers the interval between those checks and use.
+
+Keep the workflow, build inputs and guest changes under review. Image tags
+are separate from package and Docker releases.
+
+1. To get a candidate file list, push a unique check tag on the commit to test.
+   This works on a PR branch before the workflow lands on main.
+
+   ```sh
+   git push origin HEAD:refs/tags/front-door-check-$(git rev-parse --short HEAD)
+   ```
+
+   This builds the normal keeper twice with **test settings**, the test
+   authority and an experimental marker. It never attests or publishes.
+   Inspect `manifest.txt` and `candidate.files` in the `build-a` artifact
+   after comparison succeeds. The candidate omits only the marker path.
+   Never approve `experimental-not-deployable.eif` or its PCR0.
+
+2. In this directory, submit three files for review. All contents are public.
+   Keep credentials, the seed, encrypted seed material and private configuration out.
+
+   - `release.files` lists every approved guest path, including directories and
+     symlinks, relative to the guest root, one per line without a leading slash.
+     Check each candidate path against the staging scripts before accepting it.
+   - `release/keeper.json` follows the [keeper settings layout](test/keeper.json).
+     Supply the network, application ID and **verified** commitment from the
+     [seed ceremony](../keeper/SEED.md). Retain the Node user and both commands.
+     Staging sets the control port.
+   - `release/settings.json` follows the [guest layout](test/settings.json).
+     Supply the [front settings](../src/front/README.md#inputs) with the
+     matching network, contracts and URL under `gateway`. Replace all test
+     endpoints and the placeholder token digest. Omit `testRoot`.
+
+3. Review the pins in `inputs.env`, RPM checksums, Cargo locks, npm lock
+   and the tagged code together. After merge, tag the exact reviewed commit
+   on main. Use a fresh version each time.
+
+   ```sh
+   git push origin "${REVIEWED_SHA:?}:refs/tags/front-door-v1.0.0"
+   ```
+
+   Two clean runners execute `build.sh OUT release` with the pinned amd64
+   builder. They parse the staged JSON with the keeper and guest runtime
+   schemas, check the keeper against test and maker binaries, enforce the
+   approved tree and recalculate the measurements. Publication requires
+   identical manifests, PCR files and EIF bytes. The separate GitHub Release
+   contains `front-door.eif`, `pcr.json`, `manifest.txt` and the GitHub
+   build provenance bundle `provenance.json`. The host is still built separately.
+
+## Verify before approving PCR0
+
+**First release and every subsequent release** — run the real verifier on
+the downloaded assets before approving PCR0. The offline tests simulate
+subject digests and cannot validate a GitHub signature.
+
+From a trusted checkout at the reviewed commit, use Python 3 and a current
+GitHub CLI with [attestation verification](https://cli.github.com/manual/gh_attestation_verify).
+Obtain the expected tag and full commit SHA from the review record, independently
+of the download. From the repository root run the following in a clean directory.
+
+```sh
+tag=front-door-v1.0.0
+verifier="$PWD/packages/front-door/image/verify_release.py"
+download=$(mktemp -d)
+gh release download "$tag" -R vana-com/personal-server-ts -D "$download" &&
+  (cd "$download" && python3 "$verifier" "$tag" "${REVIEWED_SHA:?}")
+```
+
+The command checks the repository, workflow, hosted runner, tag and commit.
+It requires one verified statement listing exactly the EIF, PCR file and
+manifest, each with its expected filename and SHA-256 digest. It recomputes
+PCR0–PCR2 and PCR6 for the pinned single-ramdisk layout, including the PCIe
+flags in PCR0. Only a successful check prints the lowercase PCR0 to stdout.
+
+In the separate infrastructure repository, submit that PCR0 for the network's
+reader list in `infra-draft/keys/approved-images.json` with the commit, CI run
+ID, date and two independent approvers. Review the rendered KMS policy through
+the protected deployment process. Publication alone grants no access.

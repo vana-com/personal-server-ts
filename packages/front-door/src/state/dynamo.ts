@@ -1,3 +1,4 @@
+import { checkDynamoSettings } from "./settings.js";
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
@@ -89,7 +90,7 @@ function transactionItem(TableName: string, op: WriteOp): TransactWriteItem {
 
 /** Use a single attempt for counters: a timeout may already have counted. */
 export function openDynamo(region: string, tableName: string) {
-  if (!region || !tableName) throw new Error("Missing DynamoDB settings");
+  checkDynamoSettings(region, tableName);
   const client = new DynamoDBClient({
     region,
     maxAttempts: 1,
