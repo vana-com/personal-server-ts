@@ -77,10 +77,13 @@ For a new empty table, run the [separate guest initializer](../../README.md#init
 before starting any serving image.
 
 A whole old record can still authenticate. Before serving a restored table,
-raise its era offline above every previously issued era with `raiseSignInEra`
-and deploy that minimum on every front door. This ends all pending approvals,
-codes and token pairs. Revocation blocks subsequent requests across hosts.
-Cancellation of an already streaming response is local to the revoking host.
+choose an era above every previously issued era and deploy that minimum on
+every front door. Raise an existing row offline with `raiseSignInEra`.
+If the restore lost the era row, reinitialize it at that higher minimum in
+a new, separately approved initializer run. The serving image can never do this.
+Raising the era ends all pending approvals, codes and token pairs. Revocation
+blocks subsequent requests across hosts. Cancellation of an already streaming
+response is local to the revoking host.
 
 Roll out front and person images as matched pairs. The keeper requires
 identical PCR0 measurements and refuses mixed-image callback exchange.

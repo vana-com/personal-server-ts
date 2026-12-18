@@ -22,13 +22,16 @@ Bake in the key ARN at `/etc/seed-key-arn` and [Amazon Root CA 1–4](https://ww
 alone at `/etc/amazon-roots.pem`. The ARN fixes the region. The image's
 `chainId` fixes the decimal network string. The purpose is always `seed`.
 
-To grant creation access, run
-`python3 scripts/seed_policy.py create < create.json`. Both policies take
-separate `admin` and `host` role ARNs, `network`, and the [PCR](PROTOCOL.md)
-values `pcr3` for the host ARN and `pcr17` for `front`. Use lowercase hex.
+Run the policy commands from `keeper/`. Each prints a complete replacement
+policy. Review and install the output on the seed key as the same admin
+before proceeding. The commands do not change the key themselves.
 
-Creation also takes a separate signing role ARN `maker` and its image PCR0
-`makerImage`. Only that role and image can generate. Nobody can decrypt.
+For creation and reading, use separate `admin` and `host` role ARNs,
+`network`, and the [PCR](PROTOCOL.md) values `pcr3` for the host ARN and
+`pcr17` for `front`. Use lowercase hex. In `create.json`, also supply a
+separate signing role ARN `maker` and its image PCR0 `makerImage`. Install
+the output of `python3 scripts/seed_policy.py create < create.json`.
+Only that role and image can generate. Nobody can decrypt.
 
 ## Run and verify
 
@@ -56,29 +59,51 @@ The maker cannot detect an earlier run from fresh inputs alone.
 target/release/seed-verify "$MAKER_PCR0" < output.json
 ```
 
-Use only the verified output. Stop the signer and bake the commitment into
-the keeper image. Replace the key policy with the result of
-`python3 scripts/seed_policy.py read < read.json`. Replace the maker fields
-with `images`, the approved reader PCR0 list. Only the host role with those
-images can decrypt. Nobody can generate. Supply the verified seed blob
-to the launcher for each approved image.
-
-Save the verified `dynamoPublicKey` with the commitment for
-[offline sealing and rotation](../README.md). It is bound by the same
-document as the encrypted seed. The verifier rejects older authenticated
-outputs without this field. An attested way to publish the key again for
-an existing seed remains future work.
+Save the verified output, including `dynamoPublicKey` and the commitment.
+The same document binds the public key and the encrypted seed. The verifier
+rejects older authenticated outputs without this field. An attested way to
+publish the key again for an existing seed remains future work.
 
 ## First deployment
 
-After sealing the IAM key, follow the [new table runbook](../README.md#initialize-a-new-table-once)
-before starting the serving fleet. For a new empty table only, build a
-separate reader image with `--initialize-era` appended to `frontCommand`.
-Use the serving seed commitment, sealed table settings and `minimumEra`.
-Temporarily include that PCR0 in `images` under the same front role conditions.
-Point the launcher at it and run `node launcher.mjs CONFIG --initialize-era`
-once without automatic restarts. The guest seals the initial era with the
-seed-derived state key and writes only if absent. Verify the row, stop the
-guest and remove that PCR0. Start the approved serving image without either
-flag and check HTTPS readiness. Never repeat this step to repair missing
-state or rotate credentials.
+1. **Retire the maker.** Stop the signer. Immediately replace the creation
+   policy with the admin-only policy below. It grants only `kms:PutKeyPolicy`
+   to the original admin. No role can generate or decrypt. The `admin` mode
+   takes only the `admin` field. The `read` mode rejects an empty image list.
+
+   ```sh
+   jq '{admin}' create.json | python3 scripts/seed_policy.py admin
+   ```
+
+2. **Seal the DynamoDB credentials.** Use the verified `dynamoPublicKey`
+   and the [offline sealer](../README.md#seal-the-state-table-keys).
+   Put the sealed blob, region and table name in the measured settings.
+   Leave the admin-only policy in place through the builds.
+3. **Build and verify both images.** Follow the [new table runbook](../README.md#initialize-a-new-table-once).
+   Use the same verified seed commitment, sealed settings and `minimumEra`
+   in both. Only the initializer appends `--initialize-era` to `frontCommand`.
+   Record the two distinct, independently verified PCR0 values as
+   `INITIALIZER_PCR0` and `SERVING_PCR0`.
+4. **Approve only the initializer.** Install the following reader policy.
+   The host role can relay seed decrypt only for the approved front image.
+   The policy grants no generation access.
+
+   ```sh
+   jq --arg image "$INITIALIZER_PCR0" 'del(.maker, .makerImage) | .images = [$image]' create.json |
+     python3 scripts/seed_policy.py read
+   ```
+
+5. **Initialize and verify the new table.** Supply the verified seed blob
+   and matching `dynamoRegion` to the launcher. Point it at the initializer
+   and run `node launcher.mjs CONFIG --initialize-era` once outside automatic
+   restarts. Verify the encrypted era row with a consistent read and confirm
+   the initializer has stopped. Investigate an uncertain result before
+   proceeding. Never delete an existing row to retry.
+6. **Replace the initializer approval.** Install the following policy with
+   only the serving PCR0. Confirm the initializer PCR0 is absent. Switch to
+   the serving image, run without the flag and check HTTPS readiness.
+
+   ```sh
+   jq --arg image "$SERVING_PCR0" 'del(.maker, .makerImage) | .images = [$image]' create.json |
+     python3 scripts/seed_policy.py read
+   ```

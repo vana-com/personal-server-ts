@@ -14,8 +14,9 @@ DynamoDB access through its role, table policy or assumable roles. It needs
 only the attestation-conditioned seed decrypt for this path. Keep IMDSv2
 and the hop limit of one.
 
-1. This deployment is greenfield-only. Follow the [seed ceremony](keeper/SEED.md)
-   once and save the verified maker output. If an existing seed lacks a
+1. This deployment is greenfield-only. Run the [seed ceremony](keeper/SEED.md)
+   once. Save the verified maker output and [retire the maker](keeper/SEED.md#first-deployment)
+   with the admin-only policy before sealing. If an existing seed lacks a
    verified `dynamoPublicKey`, stop. Never generate a replacement seed.
    Match the verified chain and seed commitment to the release. Never
    accept a public key from a launcher. Anyone with the seed
@@ -62,8 +63,9 @@ and the hop limit of one.
 
 Use this only for a verified **new, empty** table with string partition key
 `pk` and string sort key `sk`. Enable TTL on `ttl`. A missing era on a used
-table can indicate deletion or a restore. Stop and investigate. Never use
-this operation for recovery, restarts or key rotation.
+table can indicate deletion or a restore. Stop and investigate. Follow the
+[restore procedure](src/front/README.md#shared-state) for a restored table.
+Never reset its era to 1 or initialize on restart or credential rotation.
 
 1. Set `minimumEra` to 1 in the measured settings. Build the serving image
    and a separate initializer with the same seed commitment, table, sealed
@@ -81,8 +83,9 @@ this operation for recovery, restarts or key rotation.
    }
    ```
 
-2. Verify both builds. Temporarily approve the initializer PCR0 in the
-   seed reader policy. With the normal service stopped, point the launcher's
+2. Verify both builds. Replace the admin-only policy with a
+   [reader policy](keeper/SEED.md#first-deployment) approving only the
+   initializer PCR0. With the normal service stopped, point the launcher's
    `image` at the initializer. Use the verified seed blob and matching
    `dynamoRegion`. Run once outside any automatic restart loop.
 
@@ -100,8 +103,8 @@ this operation for recovery, restarts or key rotation.
    `era_exists` and exits nonzero. A lost reply can hide a committed write.
    Treat launcher output as a hint and verify the row independently with
    a consistent read. Never delete or replace it to retry.
-4. Stop the initializer, remove its PCR0 from the seed policy and approve
-   the serving PCR0. Switch the launcher back to the serving image and run
+4. Stop the initializer and replace the reader policy with one approving
+   only the serving PCR0. Switch the launcher back to the serving image and run
    without the flag. Confirm HTTPS readiness. Normal startup must decrypt
    the era and check the minimum before serving. It never creates the row.
 

@@ -5,15 +5,36 @@ import re
 import sys
 
 
-def policy(mode, *, admin, host, images=None, pcr3, pcr17, network, maker=None, makerImage=None):
+def allow(role, action):
+    return {"Effect": "Allow", "Principal": {"AWS": role},
+            "Action": "kms:" + action, "Resource": "*"}
+
+
+def validate_roles(*roles):
+    if not all(
+        isinstance(r, str) and re.fullmatch(r"arn:aws:iam::[0-9]{12}:role/[\w+=,.@/-]+", r)
+        for r in roles
+    ) or len(set(roles)) != len(roles):
+        raise ValueError("use separate IAM roles")
+
+
+def policy(mode, *, admin, **settings):
+    statements = [allow(admin, "PutKeyPolicy")]
+    if mode == "admin":
+        if settings:
+            raise ValueError("admin mode takes only the admin role")
+        validate_roles(admin)
+    else:
+        statements.append(seed_access(mode, admin=admin, **settings))
+    return {"Version": "2012-10-17", "Statement": statements}
+
+
+def seed_access(mode, *, admin, host, images=None, pcr3, pcr17, network, maker=None, makerImage=None):
     def extend(text):
         return hashlib.sha384(bytes(48) + text.encode()).hexdigest()
 
     roles = [admin, host] + ([] if maker is None else [maker])
-    if len(set(roles)) != len(roles) or not all(
-        re.fullmatch(r"arn:aws:iam::[0-9]{12}:role/[\w+=,.@/-]+", r) for r in roles
-    ):
-        raise ValueError("use separate IAM roles")
+    validate_roles(*roles)
     if pcr3 != extend(host) or pcr17 != extend("front"):
         raise ValueError("wrong host or front measurement")
     if not re.fullmatch("[1-9][0-9]*", network):
@@ -29,10 +50,6 @@ def policy(mode, *, admin, host, images=None, pcr3, pcr17, network, maker=None, 
     ):
         raise ValueError("expected nonzero PCR0 values")
 
-    def allow(role, action):
-        return {"Effect": "Allow", "Principal": {"AWS": role},
-                "Action": "kms:" + action, "Resource": "*"}
-
     use = allow(role, action)
     use["Condition"] = {
         "StringEqualsIgnoreCase": {
@@ -46,7 +63,7 @@ def policy(mode, *, admin, host, images=None, pcr3, pcr17, network, maker=None, 
         "Null": {"kms:EncryptionContext:network": "false",
                  "kms:EncryptionContext:purpose": "false"},
     }
-    return {"Version": "2012-10-17", "Statement": [allow(admin, "PutKeyPolicy"), use]}
+    return use
 
 
 if __name__ == "__main__":
