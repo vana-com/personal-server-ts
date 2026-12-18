@@ -113,6 +113,9 @@
           "id": {
             "type": "string"
           },
+          "title": {
+            "type": "string"
+          },
           "event_at": {
             "type": "string",
             "format": "date-time"
