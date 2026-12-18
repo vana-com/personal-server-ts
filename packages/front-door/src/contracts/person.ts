@@ -21,6 +21,8 @@ export const ACTIVITY_HEADER = "x-vana-activity";
 
 /** Requests channel: POST. The answer is the MCP response body. */
 export const PERSON_MCP_PATH = "/v1/mcp";
+/** Final POST on the requests channel, with the remaining flush budget. */
+export const PERSON_DRAIN_PATH = "/v1/positions/drain";
 
 export interface PersonMcpRequest {
   /** The MCP JSON-RPC body. */

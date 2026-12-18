@@ -62,11 +62,14 @@ export function personPool(
         throw signal.reason;
       }
       const key = `${person.id}:${person.epoch}`;
+      let usedPositions = false;
       const callbacks = createCallbacks({
         listPositions: (cursor, signal) =>
           ports.positions.list(key, cursor, signal),
-        loadPosition: (source, signal) =>
-          ports.positions.load(key, source, signal),
+        loadPosition(source, signal) {
+          usedPositions = true;
+          return ports.positions.load(key, source, signal);
+        },
         savePosition: (position, signal) =>
           ports.positions.save(key, position, signal),
         person,
@@ -83,7 +86,11 @@ export function personPool(
       void link.closed
         .then(() => keeper.release(session.sessionId))
         .catch(() => report("handoff-refused"));
-      return { ...link, callbacks };
+      return {
+        ...link,
+        callbacks,
+        flush: (ms) => (usedPositions ? link.flushPositions(ms) : undefined),
+      };
     },
   });
 }

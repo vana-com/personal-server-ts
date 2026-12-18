@@ -30,6 +30,8 @@ export function createPositionWriter(
   const ready = new Set<string>();
   const stop = new AbortController();
   let active = 0;
+  let draining: Promise<void> | undefined;
+  let finish: (() => void) | undefined;
 
   function schedule(key: string, entry: Entry) {
     if (entry.saving || !entry.released || entry.timer || stop.signal.aborted)
@@ -78,12 +80,14 @@ export function createPositionWriter(
       entry.saving = false;
       if (pending.get(key) === entry) schedule(key, entry);
       pump();
+      if (!pending.size) finish?.();
     }
   }
 
   /** Stage during validation. The request calls the returned function after
    * sending its answer, outside the request's async context. */
   function stage(position: HostedSourcePosition, permit: string): () => void {
+    if (draining || stop.signal.aborted) return () => {};
     const key = controlScope(position.connector, position.namespace);
     let entry = pending.get(key);
     if (entry) {
@@ -99,7 +103,7 @@ export function createPositionWriter(
       entry.released = false;
       ready.delete(key);
     } else {
-      if (stop.signal.aborted || pending.size >= CAPACITY) return () => {};
+      if (pending.size >= CAPACITY) return () => {};
       entry = { position, permit, released: false, saving: false, failures: 0 };
       pending.set(key, entry);
     }
@@ -109,16 +113,45 @@ export function createPositionWriter(
       schedule(key, entry);
     };
   }
+  function stopNow() {
+    stop.abort();
+    for (const entry of pending.values()) clearTimeout(entry.timer);
+    pending.clear();
+    ready.clear();
+    finish?.();
+  }
+
+  // The front door leaves the callback socket open while draining. A lost
+  // session or expired budget makes any remaining progress unrecoverable.
+  function close(ms = 0): Promise<void> {
+    if (ms <= 0 || !pending.size) {
+      stopNow();
+      return Promise.resolve();
+    }
+    if (draining) return draining;
+    draining = new Promise<void>((resolve) => {
+      const timeout = setTimeout(stopNow, ms);
+      finish = () => {
+        clearTimeout(timeout);
+        finish = undefined;
+        resolve();
+      };
+    });
+    // Give delayed retries one immediate chance, under the usual limit.
+    for (const [key, entry] of pending) {
+      clearTimeout(entry.timer);
+      entry.timer = undefined;
+      entry.released = true;
+      schedule(key, entry);
+    }
+    return draining;
+  }
+
   return {
     stage,
+    close,
     get size() {
       return pending.size;
-    },
-    close() {
-      stop.abort();
-      for (const entry of pending.values()) clearTimeout(entry.timer);
-      pending.clear();
-      ready.clear();
     },
   };
 }

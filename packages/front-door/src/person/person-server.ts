@@ -69,6 +69,7 @@ export interface PersonAnswer {
 
 export interface PersonServer {
   answer(request: PersonMcpRequest, live: LiveRequest): Promise<PersonAnswer>;
+  drainPositions(ms: number): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -473,8 +474,9 @@ export function createPersonServer(options: {
       }
       return { activity, body: answer };
     },
+    drainPositions: writer.close,
     async close() {
-      writer.close();
+      await writer.close();
       permits.clear();
       await Promise.allSettled([mode.close(), reads.close(), oldFiles.close()]);
     },

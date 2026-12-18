@@ -82,3 +82,34 @@ it("retires staged work from a conflicting history and cancels in-flight saves o
   expect(signals[1]?.aborted).toBe(true);
   expect(writer.size).toBe(0);
 });
+
+it("flushes the queue four at a time on drain and aborts only at the deadline", async () => {
+  vi.useFakeTimers();
+  try {
+    const saves = Array.from({ length: 6 }, () => deferred<"ok">());
+    const calls: string[] = [];
+    const signals: AbortSignal[] = [];
+    const writer = createPositionWriter(async ({ position }, signal) => {
+      signals.push(signal);
+      calls.push(position.connector);
+      return saves[calls.length - 1]!.promise;
+    }, vi.fn());
+    for (let i = 0; i < saves.length; i++)
+      writer.stage(at(1, 1, "s" + i), "permit")();
+    const drained = writer.close(500);
+    writer.stage(at(1, 1, "late"), "permit")();
+    expect(writer.size).toBe(6);
+    expect(calls).toHaveLength(4);
+    saves[2]!.resolve("ok");
+    saves[3]!.resolve("ok");
+    await vi.advanceTimersByTimeAsync(499);
+    expect(calls).toEqual(["s0", "s1", "s2", "s3", "s4", "s5"]);
+    expect(signals.some((s) => s.aborted)).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await drained;
+    expect(signals.every((s) => s.aborted)).toBe(true);
+    expect(writer.size).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});

@@ -10,6 +10,7 @@ import { CODEC, KEYS } from "../state/sign-in.test-utils.js";
 import { seal } from "../keys/index.js";
 import { createFakeFrontKeeper, createFakeHost } from "../testing/fake-host.js";
 import { createFakeKeyDeriver } from "../testing/fake-keys.js";
+import { deferred, settle } from "./clock.test-utils.js";
 import { createFakeGateway } from "./gateway.test-utils.js";
 import { settings, signIn } from "./oauth.test-utils.js";
 import { createReport } from "./report.js";
@@ -19,9 +20,11 @@ import { createFrontDoor } from "./service.js";
 // another checkout, with its own server and native SQLite dependency.
 const root = resolve(process.env.PERSON_TEST_ROOT ?? ".");
 const entry = resolve(root, "packages/front-door/dist/person/run.js");
-it.runIf(!!process.env.PERSON_TEST_ROOT || existsSync(entry))(
-  "reads encrypted stream data through the person entry and signed callbacks",
-  async () => {
+it
+  .runIf(!!process.env.PERSON_TEST_ROOT || existsSync(entry))
+  .each(["restart", "drain"])(
+  "reads encrypted stream data through the person entry and signed callbacks on %s",
+  async (scenario) => {
     const { runPerson } = await import(entry);
     const { createHostedAccount, GATEWAY, STORAGE } = await import(
       resolve(root, "packages/server/src/localdb/hosted-account.test-utils.ts")
@@ -122,6 +125,33 @@ it.runIf(!!process.env.PERSON_TEST_ROOT || existsSync(entry))(
       expect(problem.result.content[0].text).toContain("ChatGPT");
       expect(problem.result.content[0].text).toContain("10 MB");
       oversized = false;
+      if (scenario === "drain") {
+        const held = deferred<void>();
+        const started = deferred<void>();
+        const save = stored.save;
+        vi.spyOn(stored, "save").mockImplementation(
+          async (key, position, signal) => {
+            if (position.connector === "spotify") {
+              started.resolve();
+              await held.promise;
+              signal?.throwIfAborted();
+            }
+            return save(key, position, signal);
+          },
+        );
+        expect(await (await client.call(music)).text()).toContain(
+          "Blue in Green",
+        );
+        await started.promise;
+        const draining = front.drain(5000);
+        await settle(50);
+        held.resolve();
+        await draining;
+        expect(
+          await stored.load(id + ":1", { connector: "spotify", namespace: "" }),
+        ).toMatchObject({ logPosition: 1 });
+        return;
+      }
       expect(await (await client.call(music)).text()).toContain(
         "Blue in Green",
       );

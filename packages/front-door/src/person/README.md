@@ -46,9 +46,14 @@ The reader checks the Gateway against [source checkpoints](../front/README.md#so
 After releasing an answer, the sandbox runs up to four saves concurrently.
 The queue holds the newest position for each of at most 4,096 sources.
 Transient failures back off and retry at the end of the queue. At capacity,
-a new source can go unsaved. A crash can lose unsaved progress, two hosts
-may briefly differ in freshness (PLAN §6.4), and snapshots can hide forks
-inside compacted history. No save result changes a released answer.
+a new source can go unsaved. On shutdown the front door sends a final POST
+to `/v1/positions/drain` and keeps the callback socket open while the sandbox
+flushes queued saves under the same limit of four. The front door reserves
+half the remaining time, up to one second, for stopping sandboxes and
+acknowledging shutdown. A crash, a lost session or expiry of the flush
+deadline can lose any saves that have not landed. Two hosts may briefly
+differ in freshness (PLAN §6.4), and snapshots can hide forks inside
+compacted history. No save result changes a released answer.
 
 The build checks contributing workspace modules and dependency packages
 against a reviewed list, and rejects known mutation calls in the output.
