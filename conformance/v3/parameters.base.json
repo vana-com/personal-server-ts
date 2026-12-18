@@ -22,7 +22,8 @@
     "verbs": [
       "up",
       "down",
-      "release"
+      "release",
+      "fault"
     ],
     "envNames": [
       "OWNER_TOKEN",
@@ -175,15 +176,12 @@
     },
     "grantEnd": {
       "method": "POST",
-      "url": "{as}/owner/grants/end",
+      "url": "{as}/revoke",
       "as": "owner",
-      "body": {
-        "action": "revoke",
-        "grant_ids": [
-          "{grantId}"
-        ],
-        "disposition": "keep"
-      }
+      "headers": {
+        "content-type": "application/x-www-form-urlencoded"
+      },
+      "body": "grant_id={grantId}&disposition=keep"
     },
     "grantErase": {
       "method": "POST",

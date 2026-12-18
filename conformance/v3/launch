@@ -42,9 +42,15 @@ port() {
 verb="${1:-}"
 [ $# -gt 0 ] && shift
 config='{}'
+fault_change=''
+fault_grant=''
+fault_selector=''
 while [ $# -gt 0 ]; do
   case "$1" in
   --config) config="${2:?--config needs a value}"; shift 2 ;;
+  --change) fault_change="${2:?--change needs a value}"; shift 2 ;;
+  --grant) fault_grant="${2:?--grant needs a value}"; shift 2 ;;
+  --selector) fault_selector="${2:?--selector needs a value}"; shift 2 ;;
   *) die "unknown option $1" ;;
   esac
 done
@@ -170,6 +176,48 @@ print(json.dumps({n: os.environ[n] for n in names if os.environ.get(n)}))'
     wait $! || true
   done
   die "the Personal Server (PID $pid) stopped"
+  ;;
+fault)
+  # A stored-grant change on the running instance (contract section 6.4): stop the server, change the stored record of one
+  # grant with hooks/life/state-fault.mjs, start the server again on the same state. Account keeps running: it holds no
+  # grant state. The hook prints {"before": ..., "after": ...} read from the file; that is this verb's whole stdout.
+  [ -n "$fault_change" ] && [ -n "$fault_grant" ] || die "fault takes --change and --grant"
+  PDPP_VANA_PORT="$(port HTTP)"
+  PDPP_VANA_ACCOUNT_PORT="$(port APP)"
+  PDPP_VANA_ACCOUNT_DB_PORT="$(port ACCOUNT_DB)"
+  PDPP_VANA_ACCOUNT_GATEWAY_PORT="$(port GATEWAY)"
+  export PDPP_VANA_PORT PDPP_VANA_ACCOUNT_PORT PDPP_VANA_ACCOUNT_DB_PORT PDPP_VANA_ACCOUNT_GATEWAY_PORT
+  export PDPP_VANA_ACCOUNT_SLOT="p$PDPP_VANA_ACCOUNT_PORT"
+  state_fault="$HERE/hooks/life/state-fault.mjs"
+  [ -f "$state_fault" ] || not_offered "stored-state fault $fault_change (no hooks/life/state-fault.mjs)"
+  "$KIT/scripts/vana-target.sh" halt >&2
+  fault_out="$(mktemp)"
+  fault_rc=0
+  node "$state_fault" stored-change "$PDPP_VANA_STATE_DIR" "$fault_change" "$fault_grant" ${fault_selector:+"$fault_selector"} >"$fault_out" || fault_rc=$?
+  "$KIT/scripts/vana-target.sh" reboot >&2 || die "the server did not start again after the stored-state fault $fault_change"
+  # The boot makes its owner and operator credentials again (reboot rewrites target.env). The suite gave this verb
+  # $PDPP_ENV_FILE: the two new values are written into it, every other name stays as `up` wrote it (contract section 4.1).
+  if [ -n "${PDPP_ENV_FILE:-}" ] && [ -f "$PDPP_ENV_FILE" ]; then
+    target_env="$("$KIT/scripts/vana-target.sh" env)"
+    (
+      eval "$target_env"
+      OWNER_TOKEN="$PDPP_VANA_OWNER_TOKEN" OPERATOR_TOKEN="$PDPP_VANA_OPERATOR_TOKEN" python3 -I -c '
+import json, os, sys
+path = sys.argv[1]
+held = json.load(open(path))
+for name in ("OWNER_TOKEN", "OPERATOR_TOKEN"):
+    if os.environ.get(name):
+        held[name] = os.environ[name]
+print(json.dumps(held))' "$PDPP_ENV_FILE"
+    ) > "$PDPP_ENV_FILE.tmp" || die "could not write the credentials made again at the boot after the stored-state fault $fault_change"
+    chmod 600 -- "$PDPP_ENV_FILE.tmp"
+    mv -- "$PDPP_ENV_FILE.tmp" "$PDPP_ENV_FILE"
+  fi
+  case "$fault_rc" in
+  0) cat -- "$fault_out"; rm -f -- "$fault_out" ;;
+  3) rm -f -- "$fault_out"; not_offered "stored-state fault $fault_change" ;;
+  *) rm -f -- "$fault_out"; die "the stored-state fault $fault_change failed (exit $fault_rc)" ;;
+  esac
   ;;
 down)
   # The Account database's container is named by its port and the app's directory by its slot: a `down` of its own (not the
