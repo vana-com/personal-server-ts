@@ -16,7 +16,10 @@ import {
   ensureMcpGranteeRegistered,
   READ_ONLY_MCP_PROFILE,
 } from "@opendatalabs/personal-server-ts-core/mcp";
-import { createTeeMcpIngress } from "@opendatalabs/personal-server-ts-server/mcp/tee";
+import {
+  createTeeMcpIngress,
+  type McpOwnerBinding,
+} from "@opendatalabs/personal-server-ts-server/mcp/tee";
 import type {
   ActivityResult,
   FrontKeeper,
@@ -41,6 +44,7 @@ import { createAgentRoutes, AGENT_PREFIX } from "./agent-routes.js";
 import { bounded, systemClock, type Clock } from "./clock.js";
 import { createEnvelopes } from "./envelope.js";
 import { createGateway } from "./gateway.js";
+import { checkHostedMcpAccess } from "./hosted-mcp-access.js";
 import { createIdentities } from "./identity.js";
 import {
   createLimiter,
@@ -59,6 +63,7 @@ export interface FrontSettings {
   storageUrl: string;
   tokenSha256: string;
   minimumEra: number;
+  hostedMcpAccess?: true;
   dynamo?: { region: string; tableName: string };
   spare: number;
 }
@@ -140,6 +145,7 @@ export async function createFrontDoor(
     gatewayUrl,
     gatewayConfig,
     minimumEra,
+    hostedMcpAccess,
     tokenSha256,
   } = settings;
   const { chainId } = gatewayConfig;
@@ -155,6 +161,13 @@ export async function createFrontDoor(
     ].some((u) => new URL(u).protocol !== "https:")
   )
     throw new Error("Expected HTTPS settings");
+  if (
+    hostedMcpAccess !== undefined &&
+    (hostedMcpAccess !== true ||
+      origin !== "https://mcp-dev.vana.org" ||
+      chainId !== 14800)
+  )
+    throw new Error("Invalid hostedMcpAccess setting");
   const initial = await keeper.status();
   if (!trustedKeeper(initial) || initial.seed !== "ready")
     throw new Error("Keeper unavailable");
@@ -249,12 +262,41 @@ export async function createFrontDoor(
         ?.record(owner, connection, result)
         .catch(() => report("activity-failed"));
     };
+  async function admitHostedAccess(
+    binding: McpOwnerBinding,
+    message?: unknown,
+  ) {
+    const read = reads.current();
+    const parent = read?.signal ?? signal;
+    try {
+      const person =
+        read?.checked?.person ?? (await identities.current(binding, parent));
+      const allowed = await checkHostedMcpAccess(
+        keys,
+        person,
+        parent,
+        ports.requestFetch,
+      );
+      if (!identities.isCurrent(person) || parent.aborted) return unavailable();
+      if (allowed) return;
+      const reason = "Hosted MCP requires a Hosted plan or an active trial.";
+      return read
+        ? failure(message, reason)
+        : Response.json(
+            { error: "HOSTED_MCP_PLAN_REQUIRED", message: reason },
+            { status: 403 },
+          );
+    } catch {
+      return unavailable();
+    }
+  }
   const ingress = createTeeMcpIngress({
     origin,
     approvalUrl,
     allowedRedirectUris,
     profile: READ_ONLY_MCP_PROFILE,
     ownerActivity: activity?.list,
+    admitApproval: hostedMcpAccess ? admitHostedAccess : undefined,
     async admitCall(binding, message, connection) {
       const read = reads.current()!;
       if (activity) {
@@ -272,6 +314,10 @@ export async function createFrontDoor(
           count: null,
         });
         return;
+      }
+      if (hostedMcpAccess) {
+        const denied = await admitHostedAccess(binding, message);
+        if (denied) return denied;
       }
       const refusal = await scopeRefusal(
         message,

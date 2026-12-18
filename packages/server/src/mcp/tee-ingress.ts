@@ -101,6 +101,8 @@ export interface TeeMcpIngressHooks {
   /** What `dispatch` offers: the handshake is answered here. Default: all. */
   profile?: McpProfile;
   ownerActivity?(owner: Address): Promise<readonly unknown[]>;
+  /** After grant verification and before either approval commits. */
+  admitApproval?(binding: McpOwnerBinding): Promise<Response | undefined>;
   /** After grant verification and before a scope request can change state. */
   admitCall?(
     binding: McpOwnerBinding,
@@ -229,6 +231,8 @@ export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
       } catch (err) {
         return grantCheckFailed(c, err, "Owner grant verification failed");
       }
+      const refused = await deps.admitApproval?.(binding);
+      if (refused) return refused;
       try {
         const approved = await store.widen({
           connectionId: id,
@@ -339,6 +343,8 @@ export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
           },
           503,
         );
+      const refused = await deps.admitApproval?.(binding);
+      if (refused) return refused;
       try {
         const approved = await store.approve({
           authorizationId: authorization.id,

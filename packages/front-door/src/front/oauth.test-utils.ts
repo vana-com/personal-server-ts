@@ -34,6 +34,7 @@ export async function signIn(
   owner: ReturnType<typeof privateKeyToAccount>,
   scopes = ["github.profile"],
   expiresAt = 0n,
+  serverOrigin = origin,
 ) {
   let client: OAuthClientInformationMixed | undefined;
   let pair: OAuthTokens | undefined;
@@ -64,14 +65,14 @@ export async function signIn(
     },
     codeVerifier: () => verifier,
   };
-  const params = { serverUrl: origin + "/mcp", fetchFn };
+  const params = { serverUrl: serverOrigin + "/mcp", fetchFn };
   expect(await auth(provider, params)).toBe("REDIRECT");
   const started = await fetchFn(location, { redirect: "manual" });
   expect(started.status).toBe(302);
   const id = new URL(started.headers.get("location")!).searchParams.get(
     "mcp_authorization",
   );
-  const path = origin + "/v1/mcp/oauth/authorizations/" + id;
+  const path = serverOrigin + "/v1/mcp/oauth/authorizations/" + id;
   const consent = await fetchFn(path);
   expect(consent.status).toBe(200);
   const { connectionId, granteeAddress } = await consent.json();
@@ -110,7 +111,7 @@ export async function signIn(
     token,
     grants,
     call: (scope = "github.profile") =>
-      fetchFn(origin + "/mcp", {
+      fetchFn(serverOrigin + "/mcp", {
         method: "POST",
         headers: {
           authorization: "Bearer " + token,
@@ -125,7 +126,7 @@ export async function signIn(
         }),
       }),
     refresh: () =>
-      fetchFn(origin + "/mcp/oauth/token", {
+      fetchFn(serverOrigin + "/mcp/oauth/token", {
         method: "POST",
         body: new URLSearchParams({
           grant_type: "refresh_token",
