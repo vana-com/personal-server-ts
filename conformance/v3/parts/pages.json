@@ -118,9 +118,57 @@
         ],
         [
           "capture",
+          "requesterMonogram",
+          "[data-testid=\"pdpp-requester-monogram\"]",
+          "text"
+        ],
+        [
+          "capture",
+          "declarationLabel",
+          "[data-testid=\"pdpp-source-name\"]",
+          "render"
+        ],
+        [
+          "capture",
+          "claimsSection",
+          "[data-category=\"client-claims\"]",
+          "render"
+        ],
+        [
+          "capture",
+          "claimsList",
+          "[data-testid=\"pdpp-claims-list\"]",
+          "render"
+        ],
+        [
+          "capture",
+          "claimsAttribution",
+          "[data-testid=\"pdpp-claims-attribution\"]",
+          "text"
+        ],
+        [
+          "capture",
+          "claimsDisclaimer",
+          "[data-testid=\"pdpp-claims-disclaimer\"]",
+          "text"
+        ],
+        [
+          "capture",
+          "purposeBlock",
+          "[data-testid=\"pdpp-purpose\"]",
+          "render"
+        ],
+        [
+          "capture",
+          "fieldsBlock",
+          "[data-testid^=\"pdpp-stream-fields-\"]",
+          "render"
+        ],
+        [
+          "capture",
           "timeExplanation",
           "[data-testid=\"pdpp-streams\"] [data-testid^=\"pdpp-stream-time-\"]",
-          "text"
+          "render"
         ],
         [
           "capture",
