@@ -581,7 +581,7 @@ function readPins(runDirs) {
   const allPins = runDirs.map((dir) => {
     const file = join(dir, "subject-pins.json");
     if (!existsSync(file)) {
-      throw new UsageError(`${dir} has no subject-pins.json. Only a run made by the earlier kit run.sh wrote one.`);
+      throw new UsageError(`${dir} has no subject-pins.json. The suite's run writes one; for an older run, compute the same file with the suite: pdpp-conformance pins --product conformance/v3 --pin product=COMMIT --out ${dir}/subject-pins.json`);
     }
     return { dir, pins: readJson(file) };
   });
@@ -616,7 +616,8 @@ function readRunSubject(runDirs, options) {
   const report = reportFile === undefined ? undefined : readJson(reportFile);
   const ids = new Set();
   for (const dir of runDirs) {
-    const file = join(dir, "assessment.json");
+    // The suite's own run puts the assessment under executor/; the earlier kit run wrote it beside the pins.
+    const file = existsSync(join(dir, "assessment.json")) ? join(dir, "assessment.json") : join(dir, "executor", "assessment.json");
     const id = existsSync(file) ? readJson(file).subject?.id : undefined;
     if (typeof id === "string" && id.length > 0) ids.add(id);
   }

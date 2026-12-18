@@ -2,7 +2,7 @@
 
 > The kit now runs through `v3/` and the suite's `run` command (README). The published-result check
 > (`scripts/published-result.mjs` and its workflow), the page data (`page-data.sh`), the parallel run (`measure-par.sh`) and
-> the statements screening (the suite's `run` with statements) were part of the earlier kit and are gone until the suite offers them;
+> were part of the earlier kit and are gone; the statements screening is now the suite's `run --statements-dir` (README);
 > the steps below that name them describe the earlier kit.
 
 The published result for the Personal Server is a measurement of one build, through one Account build, against one release
