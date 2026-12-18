@@ -65,7 +65,7 @@ export interface StreamDeclaration {
    * narrowed to those fields. Owner metadata reports them and owner reads
    * accept `view=<id>` (spec-core §8; RS item 14).
    */
-  views?: { id: string; fields: string[] }[];
+  views?: { id: string; label?: unknown; fields: string[] }[];
 }
 
 /**
