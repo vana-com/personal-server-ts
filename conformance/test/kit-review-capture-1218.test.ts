@@ -1,0 +1,38 @@
+// Copyright The PDP-Connect Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// What the kit lets the suite read of the owner's consent page. The suite reads the final review from the page's named
+// regions and from the review route, and compares them; a region the kit does not name is a term the suite cannot read.
+
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+
+type Command = readonly [string, ...string[]];
+const part = (name: string) => JSON.parse(readFileSync(new URL(`../v3/parts/${name}.json`, import.meta.url), "utf8"));
+const show = (part("pages") as { pages: { task: string; commands: Command[] }[] }).pages.find(({ task }) => task === "show");
+const captures = new Map((show?.commands ?? []).filter(([action]) => action === "capture").map(([, name, selector]) => [name, selector]));
+
+test("the consent page's show task names the regions the suite reads of the final review", () => {
+  for (const name of ["purposeDescription", "purposeCode", "accessMode", "expiresAt", "retention", "timeExplanation"]) {
+    assert.ok(captures.has(name), `no capture named ${name}`);
+  }
+  // One stream's row at a time: the suite fills {stream} for each stream the review route lists.
+  for (const name of ["fields", "instances", "requiredFields", "resources"]) {
+    const selector = captures.get(`stream.{stream}.${name}`);
+    assert.ok(selector?.includes("{stream}"), `no per-stream capture ${name}`);
+  }
+});
+
+test("the page states no client identifier, so the kit captures none and maps none from the review route", () => {
+  // Account shows the app's name. A client id mapped from the route and unread on the page would read as a difference.
+  assert.equal(captures.has("requesterLabel"), false);
+  const returns = (part("auth") as { routes: { reviewRead: { returns: Record<string, string> } } }).routes.reviewRead.returns;
+  assert.equal("clientId" in returns, false);
+  assert.equal(returns.retention, "$.review.policy.retention");
+});
+
+test("the show task also waits for Account's recovery review, which has its own root", () => {
+  const wait = (show?.commands ?? []).find(([action]) => action === "wait");
+  assert.ok(wait?.[2]?.includes('[data-testid="pdpp-recovery"]'));
+});

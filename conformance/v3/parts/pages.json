@@ -23,7 +23,7 @@
         [
           "wait",
           "css",
-          "[data-testid=\"pdpp-consent-review\"], [data-testid=\"pdpp-consent-fatal\"]",
+          "[data-testid=\"pdpp-consent-review\"], [data-testid=\"pdpp-consent-fatal\"], [data-testid=\"pdpp-recovery\"]",
           60
         ],
         [
@@ -43,6 +43,66 @@
           "onwardDisclosure",
           "[data-testid=\"pdpp-onward-disclosure\"]",
           "content"
+        ],
+        [
+          "capture",
+          "purposeDescription",
+          "[data-testid=\"pdpp-purpose\"] bdi",
+          "text"
+        ],
+        [
+          "capture",
+          "purposeCode",
+          "[data-testid=\"pdpp-purpose-code\"]",
+          "text"
+        ],
+        [
+          "capture",
+          "accessMode",
+          "[data-testid=\"pdpp-access-mode\"]",
+          "text"
+        ],
+        [
+          "capture",
+          "expiresAt",
+          "[data-testid=\"pdpp-expires-at\"]",
+          "text"
+        ],
+        [
+          "capture",
+          "retention",
+          "[data-testid=\"pdpp-retention\"]",
+          "text"
+        ],
+        [
+          "capture",
+          "timeExplanation",
+          "[data-testid=\"pdpp-streams\"] [data-testid^=\"pdpp-stream-time-\"]",
+          "text"
+        ],
+        [
+          "capture",
+          "stream.{stream}.fields",
+          "[data-testid=\"pdpp-stream-fields-{stream}\"]",
+          "text"
+        ],
+        [
+          "capture",
+          "stream.{stream}.instances",
+          "[data-testid=\"pdpp-stream-instances-{stream}\"]",
+          "text"
+        ],
+        [
+          "capture",
+          "stream.{stream}.requiredFields",
+          "[data-testid=\"pdpp-field-minimum-{stream}\"]",
+          "text"
+        ],
+        [
+          "capture",
+          "stream.{stream}.resources",
+          "[data-testid=\"pdpp-stream-resources-{stream}\"]",
+          "text"
         ]
       ]
     },
