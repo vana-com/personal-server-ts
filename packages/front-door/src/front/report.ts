@@ -18,6 +18,7 @@ const EVENTS = {
   serving: null,
   "seed-waiting": null,
   "seed-refused": null,
+  "csr-unavailable": null,
   "chain-loaded": null,
   "chain-missing": null,
   "chain-not-readable": null,

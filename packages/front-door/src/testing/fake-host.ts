@@ -239,6 +239,7 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
     kmsDecrypt:
       options.kmsDecrypt ??
       (() => Promise.reject(new Error("fake host has no KMS"))),
+    publishCsr: async () => {},
     tlsChain: async () => options.tlsChain ?? "",
     async metrics(values) {
       host.reported.push({ ...values });
@@ -330,6 +331,13 @@ export function createFakeFrontKeeper(
   return {
     status: async () => fakeStatus("front"),
     deriveKey: (path) => keys.deriveKey(path),
+    async attestCsr(reportData) {
+      if (reportData.length !== REPORT_DATA_BYTES)
+        throw new KeeperRefused("not-allowed");
+      return Buffer.from(
+        encodeParts("vana-fd/tls-csr/v1", reportData),
+      ).toString("hex");
+    },
     async info(reportData) {
       if (reportData.length !== REPORT_DATA_BYTES)
         throw new KeeperRefused("not-allowed");

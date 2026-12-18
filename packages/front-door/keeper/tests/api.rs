@@ -290,3 +290,73 @@ fn a_stalled_node_cannot_delay_clock_shutdown() {
     }
     disconnected.recv_timeout(Duration::from_secs(8)).expect("stalled Node still connected");
 }
+
+#[test]
+fn only_a_front_can_attest_a_csr_digest() {
+    let front = front();
+    let mut node = Node::connect(&front.api);
+    let args = json!({ "reportData": "ab".repeat(32) });
+    let doc = node.call("attestCsr", args.clone()).unwrap();
+    assert!(doc.as_str().unwrap().contains(&hex::encode("vana-fd/tls-csr/v1")));
+    assert_eq!(refused(node.call("attestCsr", json!({"reportData": "ab"}))), "not-allowed");
+    let person = person();
+    assert_eq!(refused(Node::connect(&person.inner.api).call("attestCsr", args)), "not-allowed");
+}
+
+#[test]
+fn csr_verifier_returns_only_the_exact_request_of_a_recent_approved_front() {
+    use keeper::attest::{csr_purpose, document, verify_csr};
+    use openssl::{hash::MessageDigest, x509::X509Req};
+    let mut req = X509Req::builder().unwrap();
+    req.set_pubkey(rsa_key()).unwrap();
+    req.sign(rsa_key(), MessageDigest::sha256()).unwrap();
+    let csr = String::from_utf8(req.build().to_pem().unwrap()).unwrap();
+    let digest = sha256(csr.as_bytes());
+    let front = front();
+    let proof = Node::connect(&front.api)
+        .call("attestCsr", json!({"reportData": hex::encode(digest)}))
+        .unwrap();
+    let bundle = |csr: &str, proof: &Value| {
+        serde_json::to_vec(&json!({"csr":csr, "attestationDocument":proof})).unwrap()
+    };
+    let input = bundle(&csr, &proof);
+    // Exercise stdin/stdout with the test root. No bytes reach stdout on failure.
+    let run = |image: &[u8]| {
+        use std::process::{Command, Stdio};
+        let mut command = Command::new(env!("CARGO_BIN_EXE_csr-verify"))
+            .arg(hex::encode(image))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        command.stdin.take().unwrap().write_all(&input).unwrap();
+        command.wait_with_output().unwrap()
+    };
+    let good = run(&TEST_IMAGE);
+    assert!(good.status.success());
+    assert_eq!(good.stdout, csr.as_bytes());
+    let bad = run(&OTHER_IMAGE);
+    assert!(!bad.status.success());
+    assert!(bad.stdout.is_empty());
+    assert_eq!(verify_csr(&input, &OTHER_IMAGE), Err(Refusal::ImageNotApproved));
+    assert_eq!(verify_csr(&bundle(csr.trim(), &proof), &TEST_IMAGE), Err(Refusal::WrongPurpose));
+    let signed = |nsm: &FakeNsm, purpose: &[u8]| {
+        let doc = document(nsm, purpose, None, None).unwrap();
+        bundle(&csr, &json!(hex::encode(doc)))
+    };
+    let purpose = csr_purpose(&digest);
+    let user = FakeNsm::with_role(TEST_IMAGE, PERSON);
+    assert_eq!(verify_csr(&signed(&user, &purpose), &TEST_IMAGE), Err(Refusal::WrongRole));
+    let mut old = FakeNsm::with_role(TEST_IMAGE, "front");
+    old.time_offset_ms = -601_000;
+    assert_eq!(verify_csr(&signed(&old, &purpose), &TEST_IMAGE), Err(Refusal::Clock));
+    let identity = keeper::attest::identity_purpose(&digest);
+    assert_eq!(verify_csr(&signed(&front.nsm, &identity), &TEST_IMAGE), Err(Refusal::WrongPurpose));
+    let mut corrupt = hex::decode(proof.as_str().unwrap()).unwrap();
+    *corrupt.last_mut().unwrap() ^= 1;
+    assert_eq!(
+        verify_csr(&bundle(&csr, &json!(hex::encode(corrupt))), &TEST_IMAGE),
+        Err(Refusal::CoseSignature)
+    );
+}

@@ -540,3 +540,17 @@ it("refuses an unrelated empty retirement directory before rename", async () => 
   expect(existsSync(host.runDir + "/.front-door-launcher")).toBe(true);
   expect(existsSync(other)).toBe(true);
 });
+
+it("keeps bounded console lines from both pipes separate from launcher events", async () => {
+  const lines: string[] = [];
+  host = await createTestHost({}, { journal: (line) => lines.push(line) });
+  await host.behave({ tap1: "console" });
+  await host.launcher.open(async () => undefined);
+  await frontReady();
+  await host.launcher.close();
+  expect(lines).toContain("guest front 1 stdout: guest console text");
+  expect(lines).toContain("guest front 1 stderr: warning");
+  expect(lines).toContain("guest front 1 stdout: " + "a".repeat(1024));
+  expect(lines).toHaveLength(3);
+  expect(JSON.stringify(host.logs)).not.toContain("guest console");
+});

@@ -39,8 +39,10 @@ again before releasing the reservation. Drain requires an empty list before
 promise resolves to false at timeout and the guest exits unsuccessfully.
 Local shutdown skips the launcher acknowledgement.
 
-The only free-form output at startup is the public certificate signing
-request. Configure DNS-only issuance, CAA tied to the issuer account, no
+The front publishes the public certificate signing request and its Nitro
+proof over the launcher control link before fetching the chain. Follow the
+[host runbook](../host/README.md#certificate-issuance-and-renewal) to retrieve
+and verify it. Configure DNS-only issuance, CAA tied to the issuer account, no
 wildcards, and certificate monitoring before using a public name. Return the
 leaf followed by its intermediates through `tlsChain()`. The listener waits
 for a verified chain, then checks hourly for renewal. A bad replacement leaves

@@ -2,7 +2,7 @@
 // A stand-in for Firecracker in the launcher's tests. It takes the same
 // arguments, speaks the guest's side of the boot line, and then just lives.
 // The "image" is a JSON file that says what each tap device's sandbox does:
-// "boot" (default), "exit", "refuse" or "silent". Every start and every line
+// "boot" (default), "exit", "refuse", "console" or "silent". Every start and every line
 // from the host is added to <image>.journal.
 import { appendFileSync, readFileSync } from "node:fs";
 import { connect } from "node:net";
@@ -31,6 +31,11 @@ if (mode !== "silent") {
   socket.write("init\n");
   createInterface({ input: socket }).on("line", (line) => {
     note({ line });
+    if (mode === "console") {
+      process.stderr.write("wa\x1br\rni\x00ng\u202e");
+      process.stdout.write("a".repeat(100_000));
+      console.log("tail");
+    }
     console.log("guest console text");
     socket.write(mode === "refuse" ? "err pcr17\n" : "ok\n");
   });

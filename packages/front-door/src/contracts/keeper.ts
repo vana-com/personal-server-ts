@@ -16,6 +16,8 @@ export interface FrontKeeper {
   status(): Promise<KeeperStatus>;
   /** The keeper fixes the purpose per path; vectors/README.md has the table. */
   deriveKey(path: KeyPath): Promise<DerivedKey>;
+  /** Attest SHA-256 of the exact CSR PEM under a separate purpose. Returns bare hex. */
+  attestCsr(reportData: Uint8Array): Promise<string>;
   /**
    * Attests one identity. `reportData` is keccak256(userPsId || wallet address),
    * exactly 32 bytes; any other length is refused with `not-allowed`. The
@@ -127,6 +129,7 @@ export class KeeperRefused extends Error {
 export type KeeperRequest =
   | { id: number; op: "status"; args: Record<string, never> }
   | { id: number; op: "deriveKey"; args: { path: KeyPath } }
+  | { id: number; op: "attestCsr"; args: { reportData: string } }
   | { id: number; op: "info"; args: { reportData: string } }
   | { id: number; op: "assign"; args: { slot: Slot; secret: OwnerHandoff } }
   | { id: number; op: "release"; args: { sessionId: string } }

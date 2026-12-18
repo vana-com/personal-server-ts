@@ -39,6 +39,10 @@ pub fn identity_purpose(report_data: &[u8; 32]) -> Vec<u8> {
     encode(&[b"vana-fd/identity/v1", report_data])
 }
 
+pub fn csr_purpose(digest: &[u8; 32]) -> Vec<u8> {
+    encode(&[b"vana-fd/tls-csr/v1", digest])
+}
+
 const MAX_CERTIFICATE: usize = 1024;
 const MAX_CHAIN: usize = 8;
 
@@ -291,4 +295,29 @@ fn check_chain(claims: &AttestationDoc, now_ms: i64) -> Result<X509, Refusal> {
         Ok((leaf, true)) => Ok(leaf),
         _ => Err(Refusal::Chain),
     }
+}
+
+/// Operator check. Authenticate the exact bytes we return, including PEM
+/// whitespace. The measured front chooses the key and the DNS name.
+pub fn verify_csr(input: &[u8], image: &[u8; 48]) -> Result<String, Refusal> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Bundle {
+        csr: String,
+        #[serde(with = "hex::serde")]
+        attestation_document: Vec<u8>,
+    }
+    let Bundle { csr, attestation_document } = serde_json::from_slice(input)?;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| Refusal::Clock)?;
+    let now = now.as_millis() as u64;
+    let claims = authenticated(&attestation_document, image, now as i64)?;
+    let role = claims.pcrs.get(&usize::from(ROLE_PCR)).map(|value| value.as_slice());
+    require(role == Some(&extended_once(b"front")), Refusal::WrongRole)?;
+    require(claims.timestamp.abs_diff(now) <= 600_000, Refusal::Clock)?;
+    let purpose = csr_purpose(&crate::wire::sha256(csr.as_bytes()));
+    require(is(&claims.user_data, &purpose), Refusal::WrongPurpose)?;
+    let req = openssl::x509::X509Req::from_pem(csr.as_bytes())?;
+    let key = req.public_key()?;
+    require(req.verify(&key)?, Refusal::AuthenticationFailed)?;
+    Ok(csr)
 }

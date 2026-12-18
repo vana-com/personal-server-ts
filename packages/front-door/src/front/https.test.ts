@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { encodeParts } from "../testing/encoding.js";
 import { spawnSync } from "node:child_process";
 import { connect } from "node:net";
 import { once } from "node:events";
@@ -50,6 +52,9 @@ it("runs OAuth and two MCP clients over verified TLS without crossing answers or
       });
     }),
   });
+  host.publishCsr = async ({ csr }) => {
+    chain = ca.issue(csr, [new URL(origin).hostname]) + ca.intermediate;
+  };
   host.tlsChain = async () => chain;
   const keeper = createFakeFrontKeeper({ host, keys });
   for (const owner of owners) await gateway.enrol(keys, owner);
@@ -65,9 +70,6 @@ it("runs OAuth and two MCP clients over verified TLS without crossing answers or
       port: 0,
       bind: "127.0.0.1",
       roots: [ca.root],
-      printRequest(csr) {
-        chain = ca.issue(csr, [new URL(origin).hostname]) + ca.intermediate;
-      },
     },
   );
   const connect = buildConnector({ ca: ca.root });
@@ -148,21 +150,20 @@ it("waits for the keeper before requesting a key and never serves a refused seed
   const keeper = createFakeFrontKeeper({ host });
   const status = await keeper.status();
   const events: string[] = [];
+  host.publishCsr = async () => {
+    events.push("csr");
+  };
   let tries = 0;
   keeper.status = async () => ({
     ...status,
     seed: ++tries === 1 ? "waiting" : "refused",
   });
-  const starting = startFrontDoor(
-    settings,
-    {
-      host,
-      keeper,
-      clock,
-      report: createReport((line) => events.push(JSON.parse(line).event)),
-    },
-    { printRequest: () => events.push("csr") },
-  );
+  const starting = startFrontDoor(settings, {
+    host,
+    keeper,
+    clock,
+    report: createReport((line) => events.push(JSON.parse(line).event)),
+  });
   const refused = expect(starting).rejects.toThrow("Keeper unavailable");
   await clock.advance(999);
   expect(events).toEqual(["seed-waiting"]);
@@ -189,11 +190,51 @@ it("rejects a keeper clock refusal before deriving TLS keys", async () => {
   );
 });
 
+it("publishes a proof of the exact PEM before fetching a chain and refreshes it until drain", async () => {
+  const clock = createFakeClock();
+  const host = createFakeHost();
+  const keeper = createFakeFrontKeeper({ host });
+  const publications: string[] = [];
+  host.publishCsr = async ({ csr, attestationDocument }) => {
+    const hash = createHash("sha256").update(csr).digest();
+    expect(attestationDocument).toBe(
+      Buffer.from(encodeParts("vana-fd/tls-csr/v1", hash)).toString("hex"),
+    );
+    publications.push(csr);
+    if (publications.length === 1) throw new Error("lost reply");
+  };
+  let firstFetch = -1;
+  host.tlsChain = async () => {
+    if (firstFetch < 0) firstFetch = publications.length;
+    return "";
+  };
+  const starting = startFrontDoor(settings, {
+    host,
+    keeper,
+    clock,
+    report: createReport(() => {}),
+  });
+  const stopped = expect(starting).rejects.toThrow();
+  await clock.advance(0);
+  expect(firstFetch).toBe(1);
+  expect(publications[0]).toContain("BEGIN CERTIFICATE REQUEST");
+  await clock.advance(30_000 + 300_000);
+  expect(publications).toEqual(Array(3).fill(publications[0]));
+  host.drain(1000);
+  await clock.advance(1000);
+  await stopped;
+  await clock.advance(300_000);
+  expect(publications).toHaveLength(3);
+});
+
 it("closes unfinished TLS handshakes at the drain deadline", async () => {
   const clock = createFakeClock();
   const ca = createTestAuthority();
   const host = createFakeHost();
   let chain = "";
+  host.publishCsr = async ({ csr }) => {
+    chain = ca.issue(csr, [new URL(origin).hostname]) + ca.intermediate;
+  };
   host.tlsChain = async () => chain;
   const server = await startFrontDoor(
     settings,
@@ -207,9 +248,6 @@ it("closes unfinished TLS handshakes at the drain deadline", async () => {
       port: 0,
       bind: "127.0.0.1",
       roots: [ca.root],
-      printRequest(csr) {
-        chain = ca.issue(csr, [new URL(origin).hostname]) + ca.intermediate;
-      },
     },
   );
   const tcp = connect(server.port, "127.0.0.1");
