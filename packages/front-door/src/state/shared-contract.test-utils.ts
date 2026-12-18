@@ -1,6 +1,7 @@
 import { LIMITS } from "../front/limits.js";
 import { createSharedLimiter } from "../front/shared-limits.js";
 import { createDailyLimit } from "./limits.js";
+import { createStoredPositions } from "./positions.js";
 import { createActivity } from "./activity.js";
 import { ownerPk } from "./lookup.js";
 import { describe, expect, it } from "vitest";
@@ -42,6 +43,73 @@ export function describeSharedState(
         );
         await table.write([{ op: "delete", key: changed }]);
       }
+    });
+
+    it("retains the furthest position across simultaneous saves, isolated by epoch", async () => {
+      const table = await open();
+      const a = createStoredPositions(table, CODEC, KEYS.lookup);
+      const b = createStoredPositions(table, CODEC, KEYS.lookup);
+      const at = (controlVersion: number, logPosition: number) => ({
+        connector: "github",
+        namespace: "",
+        controlVersion,
+        logPosition,
+      });
+      const results = await Promise.all([
+        a.save("id:1", at(1, 9)),
+        b.save("id:1", at(2, 4)),
+        a.save("id:1", at(2, 5)),
+      ]);
+      expect(results[2]).toEqual({ status: "ok" });
+      expect(results.map((r) => r.status)).not.toContain("conflict");
+      for (const lower of [at(2, 4), at(1, 9)])
+        expect(await b.save("id:1", lower)).toEqual({
+          status: "behind",
+          position: at(2, 5),
+        });
+      expect(await b.load("id:1", at(1, 1))).toEqual(at(2, 5));
+      expect(await a.load("id:2", at(1, 1))).toBeNull();
+    });
+
+    it("refuses a conflicting checkpoint and accepts an identical retry", async () => {
+      const table = await open();
+      const a = createStoredPositions(table, CODEC, KEYS.lookup);
+      const b = createStoredPositions(table, CODEC, KEYS.lookup);
+      const at = (digit: string) => ({
+        connector: "github",
+        namespace: "",
+        controlVersion: 1,
+        logPosition: 2,
+        logHash: "0x" + digit.repeat(64),
+      });
+      await a.save("id:1", at("1"));
+      expect(await b.save("id:1", at("1"))).toEqual({ status: "ok" });
+      expect(await b.save("id:1", at("2"))).toEqual({ status: "conflict" });
+      expect(await a.load("id:1", at("1"))).toEqual(at("1"));
+    });
+
+    it("pages every saved source exactly once across namespaces and isolates epochs", async () => {
+      const positions = createStoredPositions(await open(), CODEC, KEYS.lookup);
+      const names = Array.from({ length: 35 }, (_, i) => ({
+        connector: "github",
+        namespace: i.toString(16).padStart(16, "0"),
+      }));
+      for (const source of names)
+        await positions.save("id:1", {
+          ...source,
+          controlVersion: 1,
+          logPosition: 1,
+        });
+      const first = await positions.list("id:1", null);
+      expect(first.next).toBeTruthy();
+      const second = await positions.list("id:1", first.next);
+      expect(second.next).toBeNull();
+      expect(
+        [...first.sources, ...second.sources].sort((a, b) =>
+          a.namespace.localeCompare(b.namespace),
+        ),
+      ).toEqual(names);
+      expect((await positions.list("id:2", null)).sources).toEqual([]);
     });
 
     it("cannot spend a stale registration bucket after TTL deletion and recreation", async () => {

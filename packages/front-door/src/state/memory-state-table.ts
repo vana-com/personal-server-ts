@@ -89,25 +89,35 @@ export function createMemoryStateTable(
 
   // No `await` between check and change, so each call is one step.
   return {
-    async get(key) {
+    async advance(item, signal) {
+      signal?.throwIfAborted();
+      const old = items.get(idOf(item));
+      if (!old) return null;
+      if (!old.rank || old.rank >= item.rank) return copy(old);
+      set(item);
+    },
+    async get(key, signal) {
+      signal?.throwIfAborted();
       const item = items.get(idOf(key));
       return item ? copy(item) : null;
     },
 
-    async query(pk, skPrefix, last, beforeSk) {
+    async query(pk, skPrefix, last, before, signal) {
+      signal?.throwIfAborted();
       return [...items.values()]
         .filter(
           (item) =>
             item.pk === pk &&
             item.sk.startsWith(skPrefix) &&
-            (!beforeSk || item.sk < beforeSk),
+            (!before || item.sk < before),
         )
         .sort((a, b) => (a.sk < b.sk ? -1 : 1))
         .slice(last ? -last : 0)
         .map(copy);
     },
 
-    async write(ops) {
+    async write(ops, signal) {
+      signal?.throwIfAborted();
       validateWrite(ops);
       sweep();
       const failed = ops.findIndex((op) => !holds(op));
@@ -134,8 +144,13 @@ function idOf({ pk, sk }: Key): string {
   return JSON.stringify([pk, sk]);
 }
 
-function sizeOf({ pk, sk, body }: Item): number {
-  return Buffer.byteLength(pk) + Buffer.byteLength(sk) + body.length;
+function sizeOf({ pk, sk, body, rank }: Item): number {
+  return (
+    Buffer.byteLength(pk) +
+    Buffer.byteLength(sk) +
+    body.length +
+    (rank?.length ?? 0)
+  );
 }
 
 function copy(item: Item): Item {

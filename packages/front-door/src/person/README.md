@@ -42,11 +42,13 @@ Keep the request live for signing callbacks until completion or cancellation.
 Check the request's current access again before returning a signature.
 Storage may cache the server registration for up to 60 seconds.
 
-The reader keeps files, stream history, deletions and source positions in
-memory. It checks for rollback against what this sandbox has seen. Durable
-positions are deferred to a follow-up, so a Gateway rollback across a
-sandbox restart goes undetected. As with the two hosts in PLAN §6.4,
-each sandbox has its own view of the latest data.
+The reader checks the Gateway against [source checkpoints](../front/README.md#source-checkpoints).
+After releasing an answer, the sandbox runs up to four saves concurrently.
+The queue holds the newest position for each of at most 4,096 sources.
+Transient failures back off and retry at the end of the queue. At capacity,
+a new source can go unsaved. A crash can lose unsaved progress, two hosts
+may briefly differ in freshness (PLAN §6.4), and snapshots can hide forks
+inside compacted history. No save result changes a released answer.
 
 The build checks contributing workspace modules and dependency packages
 against a reviewed list, and rejects known mutation calls in the output.

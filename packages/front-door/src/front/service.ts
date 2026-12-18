@@ -23,6 +23,8 @@ import type {
   HostControl,
 } from "../contracts/index.js";
 import type { KeyDeriver } from "../keys/index.js";
+import { createStoredPositions, type Positions } from "../state/positions.js";
+import { createMemoryStateTable } from "../state/memory-state-table.js";
 import { openDynamo } from "../state/dynamo.js";
 import { createDailyLimit } from "../state/limits.js";
 import { createActivity } from "../state/activity.js";
@@ -67,6 +69,7 @@ export interface FrontPorts {
   clock?: Clock;
   requestFetch?: typeof fetch;
   report?: Report;
+  positions?: Positions;
   openDynamo?: typeof openDynamo;
   /** Transfer the startup subscription to the pool. */
   beforePoolOpen?(): void;
@@ -195,7 +198,17 @@ export async function createFrontDoor(
   });
   const pool = personPool(
     settings,
-    { ...ports, keeper },
+    {
+      ...ports,
+      keeper,
+      positions:
+        ports.positions ??
+        createStoredPositions(
+          shared?.table ?? createMemoryStateTable(),
+          codec,
+          signInKeys.lookup,
+        ),
+    },
     envelopes,
     clock,
     report,

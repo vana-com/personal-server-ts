@@ -78,11 +78,30 @@ Cancellation of an already streaming response is local to the revoking host.
 Roll out front and person images as matched pairs. The keeper requires
 identical PCR0 measurements and refuses mixed-image callback exchange.
 
-The handoff keeps its existing `positions` field and sends an empty array.
-Each sandbox checks reads against the source positions it has seen in memory.
-Durable positions are deferred to a follow-up. Until then, a Gateway rollback
-across a sandbox restart goes undetected, even with DynamoDB enabled. This is
-the same kind of gap PLAN §6.4 accepts when two hosts serve the same person.
+### Source checkpoints
+
+The handoff keeps its empty `positions` array. A sandbox pages through saved
+source IDs under a live grant, then loads each checkpoint on first use.
+Overlapping reads share that lookup. A failed lookup refuses the read and
+the next read retries. The reader rejects a missing source, a lower position
+or a different hash wherever the log still allows comparison.
+
+Each identity and epoch has room for 4,096 encrypted checkpoints of up to
+2 KiB each. A transaction reserves a slot on first insert. Later advances
+use one conditional write. The visible rank orders control version first
+and log position second, so a deletion or reconnection outranks every
+earlier log. Equal ranks preserve the original hash. Without DynamoDB,
+the front door keeps this state in memory until it exits.
+
+After release, the sandbox saves with a write-only permit issued during
+the lookup and bound to that source and sandbox. A save returns only a
+status. A higher stored position triggers a reload on the next read.
+A conflicting hash also discards the local copy.
+
+Saves are advisory. A crash before a write lands can lose the newest
+position. Two hosts may briefly differ in freshness (PLAN §6.4). The
+reader trusts a snapshot that covers a saved position, so a fork inside
+the compacted range can go undetected.
 
 Calls that name only ungranted scopes and calls refused for revoked scopes
 return before quota or sandbox placement. A search with granted and ungranted

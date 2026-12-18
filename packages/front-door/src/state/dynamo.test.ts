@@ -1,7 +1,12 @@
 import {
+  ConditionalCheckFailedException,
   DynamoDBClient,
+  TransactionConflictException,
+  UpdateItemCommand,
   TransactionCanceledException,
 } from "@aws-sdk/client-dynamodb";
+import { createStoredPositions } from "./positions.js";
+import { CODEC, KEYS } from "./sign-in.test-utils.js";
 import { expect, it, vi } from "vitest";
 import { createDynamoStateTable } from "./dynamo.js";
 import { ConditionFailed } from "./state-table.js";
@@ -45,4 +50,56 @@ it("pages bounded owner queries and stops after the lookahead link", async () =>
     { Limit: 32, ScanIndexForward: false },
     { Limit: 1, ExclusiveStartKey: key },
   ]);
+});
+it("retries a position update racing first insertion with the same signal", async () => {
+  const client = new DynamoDBClient({ region: "local", maxAttempts: 1 });
+  const send = vi
+    .spyOn(client, "send")
+    .mockRejectedValueOnce(
+      new TransactionConflictException({ $metadata: {}, message: "inserting" }),
+    )
+    .mockResolvedValueOnce({});
+  const table = createDynamoStateTable(client, "test");
+  const signal = new AbortController().signal;
+  await table.advance(
+    { pk: "owner", sk: "source", rev: 1, body: new Uint8Array([1]), rank: "2" },
+    signal,
+  );
+  expect(send).toHaveBeenCalledTimes(2);
+  for (const [command, options] of send.mock.calls) {
+    expect(command).toBeInstanceOf(UpdateItemCommand);
+    expect(options).toEqual({ abortSignal: signal });
+  }
+  client.destroy();
+});
+
+it("passes the same cancellation signal to every store call on first insert", async () => {
+  const client = new DynamoDBClient({ region: "local" });
+  const send = vi
+    .spyOn(client, "send")
+    .mockRejectedValueOnce(
+      new ConditionalCheckFailedException({ $metadata: {}, message: "absent" }),
+    )
+    .mockResolvedValueOnce({})
+    .mockResolvedValueOnce({});
+  const store = createStoredPositions(
+    createDynamoStateTable(client, "test"),
+    CODEC,
+    KEYS.lookup,
+  );
+  const cancel = new AbortController();
+  await store.save(
+    "id:1",
+    { connector: "chat", namespace: "", controlVersion: 1, logPosition: 0 },
+    cancel.signal,
+  );
+  expect(send.mock.calls.map(([command]) => command.constructor.name)).toEqual([
+    "UpdateItemCommand",
+    "GetItemCommand",
+    "TransactWriteItemsCommand",
+  ]);
+  cancel.abort();
+  for (const [, options] of send.mock.calls)
+    expect(options).toEqual({ abortSignal: cancel.signal });
+  client.destroy();
 });

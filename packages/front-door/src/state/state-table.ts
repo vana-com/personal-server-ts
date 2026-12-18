@@ -3,22 +3,30 @@
  * tokens and limits sit above it, written once for every implementation.
  * state-table-contract.test-utils.ts holds what an implementation must pass.
  *
- * A strongly consistent query sees every write finished before it. Its pages
- * and subsequent reads can reflect different points in time.
+ * - Snapshots. A strongly consistent query sees every write finished before
+ *   it, but is not a snapshot: its pages, and the reads that follow it, can
+ *   show different moments, and half of a transaction under way.
  */
 export interface StateTable {
+  /** Replace an existing ranked item only at a strictly higher rank.
+   * Return its prior value on refusal, null if absent, undefined on success. */
+  advance(
+    item: Item & { rank: string },
+    signal?: AbortSignal,
+  ): Promise<Item | null | undefined>;
   /** Strongly consistent. */
-  get(key: Key): Promise<Item | null>;
+  get(key: Key, signal?: AbortSignal): Promise<Item | null>;
   /**
    * Strongly consistent, every match, ordered by `sk`; not one snapshot.
    * `skPrefix` is not empty. Optional `last` keeps the final N matches
-   * strictly before `beforeSk` (or the end if omitted).
+   * before the exclusive sort key `before`.
    */
   query(
     pk: string,
     skPrefix: string,
     last?: number,
-    beforeSk?: string,
+    before?: string,
+    signal?: AbortSignal,
   ): Promise<Item[]>;
   /**
    * All or nothing: 1 to MAX_WRITE_OPS operations, each on another key. Throws
@@ -26,7 +34,7 @@ export interface StateTable {
    * Meeting another write under way is not that: the table waits or retries.
    * Any other error leaves open whether the write happened.
    */
-  write(ops: WriteOp[]): Promise<void>;
+  write(ops: WriteOp[], signal?: AbortSignal): Promise<void>;
   /**
    * Counts up or down in one step. Returns the new value, or null without a
    * change when that would be above `max` or below 0. After an error it may or
@@ -41,7 +49,9 @@ export interface Key {
 }
 
 export interface Item extends Key {
-  /** Set by the writer: 1 for a new item, one more for each change. */
+  /** Monotonic records use rank for ordering and a fixed codec revision. */
+  rank?: string;
+  /** For revisioned records: 1 for a new item, one more for each change. */
   rev: number;
   body: Uint8Array;
   /**
