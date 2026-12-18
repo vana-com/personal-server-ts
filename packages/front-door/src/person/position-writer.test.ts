@@ -36,7 +36,7 @@ function writer(
     signCutoverRead: unexpected,
   });
   for (const connector of ["chat", "music", "other"]) {
-    result.unsaved.set(connector, {
+    result.queue(connector, {
       connector,
       namespace: "",
       controlVersion: 1,
@@ -74,19 +74,42 @@ it("releases an answer while a granted background retry is still pending", async
 it("lets a newer checkpoint advance during an older save for the same source", async () => {
   const held = deferred<void>();
   const versions: number[] = [];
-  const { savePositions, unsaved } = writer(async ({ position }) => {
+  const { savePositions, queue, unsaved } = writer(async ({ position }) => {
     if (position.connector !== "chat") return;
     versions.push(position.logPosition);
     if (position.logPosition === 1) await held.promise;
   });
   const first = savePositions(request("one", "chat"));
-  unsaved.set("chat", { ...unsaved.get("chat")!, logPosition: 2 });
+  queue("chat", { ...unsaved.get("chat")!.position, logPosition: 2 });
   const second = savePositions(request("two", "chat"));
   expect(versions).toEqual([1, 2]);
   held.resolve();
   await Promise.all([first, second]);
   expect(versions).toEqual([1, 2]);
   expect(unsaved.has("chat")).toBe(false);
+});
+
+it("ignores a stale save failure without retiring the reloaded checkpoint", async () => {
+  const held = deferred<void>();
+  const attempts: string[] = [];
+  const { queue, unsaved, savePositions, setGeneration } = writer(
+    async ({ requestId, position }) => {
+      if (position.connector !== "chat") return;
+      attempts.push(requestId);
+      if (requestId === "old") {
+        await held.promise;
+        throw new CallbackFailed(409);
+      }
+    },
+  );
+  const checkpoint = unsaved.get("chat")!.position;
+  const old = savePositions(request("old", "chat"));
+  setGeneration("chat", 1);
+  queue("chat", checkpoint);
+  held.resolve();
+  expect(await old).toBeUndefined();
+  await savePositions(request("new", "chat"));
+  expect(attempts).toEqual(["old", "new"]);
 });
 
 it("gives a fast retry a turn across ten short requests despite a slow source", async () => {
@@ -112,17 +135,17 @@ it("gives a fast retry a turn across ten short requests despite a slow source", 
 
 it("keeps room for an answer when background retries stall", async () => {
   const held = deferred<void>();
-  const { savePositions, unsaved } = writer(async ({ position }) => {
+  const { savePositions, queue, unsaved } = writer(async ({ position }) => {
     if (position.connector === "chat") await held.promise;
   });
-  const chat = unsaved.get("chat")!;
+  const chat = unsaved.get("chat")!.position;
   unsaved.clear();
   for (let i = 0; i < 8; i++) {
     const namespace = i.toString().padStart(16, "0");
-    unsaved.set(namespace, { ...chat, namespace });
+    queue(namespace, { ...chat, namespace });
     await savePositions(request(String(i)));
   }
-  unsaved.set("music", { ...chat, connector: "music" });
+  queue("music", { ...chat, connector: "music" });
   try {
     await expect(
       savePositions(request("answer", "music")),
@@ -138,7 +161,7 @@ it("shares eight slots across foreground loads and stalled retries", async () =>
   let retries = 0,
     active = 0,
     peak = 0;
-  const { savePositions, loadPosition, unsaved } = writer(
+  const { savePositions, loadPosition, queue, unsaved } = writer(
     async () => {
       retries++;
       peak = Math.max(peak, ++active);
@@ -152,12 +175,12 @@ it("shares eight slots across foreground loads and stalled retries", async () =>
       return null;
     },
   );
-  const chat = unsaved.get("chat")!;
+  const chat = unsaved.get("chat")!.position;
   unsaved.clear();
   try {
     for (let i = 0; i < 8; i++) {
       const namespace = i.toString().padStart(16, "0");
-      unsaved.set(namespace, { ...chat, namespace });
+      queue(namespace, { ...chat, namespace });
       await savePositions(request(String(i)));
     }
     const foreground = request("foreground");

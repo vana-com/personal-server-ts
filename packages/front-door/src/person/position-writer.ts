@@ -7,6 +7,12 @@ const CONCURRENCY = 8;
 const BACKGROUND_CONCURRENCY = 2;
 
 type Failure = "full" | "unavailable";
+interface Pending {
+  readonly position: HostedSourcePosition;
+  readonly generation: number;
+  saving?: Saving;
+}
+
 interface Saving {
   signal: AbortSignal;
   done: Promise<void>;
@@ -19,13 +25,16 @@ export function createPositionWriter(
     reason: "behind" | "conflict",
   ) => void = () => {},
 ) {
-  // The reader publishes one object per advance. Only its own completion
-  // can retire that object. A newer checkpoint can proceed independently.
-  const unsaved = new Map<string, HostedSourcePosition>();
+  const generations = new Map<string, number>();
+  const generation = (key: string) => generations.get(key) ?? 0;
+  const unsaved = new Map<string, Pending>();
   function queue(key: string, position: HostedSourcePosition) {
-    unsaved.set(key, position);
+    unsaved.set(key, { position, generation: generation(key) });
   }
-  const saving = new Map<HostedSourcePosition, Saving>();
+  function setGeneration(key: string, value: number) {
+    generations.set(key, value);
+    unsaved.delete(key);
+  }
 
   let background = 0;
   // One foreground queue per sandbox. Transfer a released slot directly to the next
@@ -65,9 +74,9 @@ export function createPositionWriter(
   async function save(key: string, requestId: string, signal: AbortSignal) {
     for (;;) {
       signal.throwIfAborted();
-      const position = unsaved.get(key);
-      if (!position) return;
-      const other = saving.get(position);
+      const pending = unsaved.get(key);
+      if (!pending) return;
+      const { position, generation: started, saving: other } = pending;
       if (other) {
         try {
           return await other.done;
@@ -77,22 +86,30 @@ export function createPositionWriter(
         }
         continue;
       }
-      const done = run(signal, () =>
-        callbacks.savePosition({ requestId, position }, signal),
-      )
-        .then((behind) => {
-          if (unsaved.get(key) === position) unsaved.delete(key);
-          if (behind) invalidate(position, "behind");
-        })
-        .catch((error: unknown) => {
-          if (error instanceof CallbackFailed && error.status === 412) {
-            if (unsaved.get(key) === position) unsaved.delete(key);
-            invalidate(position, "conflict");
+      const done = run(signal, async () => {
+        // A reset can also happen while this attempt waits for a slot.
+        if (started !== generation(key)) return;
+        try {
+          const behind = await callbacks.savePosition(
+            { requestId, position },
+            signal,
+          );
+          if (behind) {
+            invalidate(position, "behind");
+          } else if (unsaved.get(key) === pending) {
+            unsaved.delete(key);
           }
+        } catch (error) {
+          // Even an old attempt can tell us the store rejected our history.
+          if (error instanceof CallbackFailed && error.status === 412) {
+            invalidate(position, "conflict");
+          } else if (started !== generation(key)) return;
           throw error;
-        })
-        .finally(() => saving.delete(position));
-      saving.set(position, { signal, done });
+        }
+      }).finally(() => {
+        pending.saving = undefined;
+      });
+      pending.saving = { signal, done };
       return done;
     }
   }
@@ -110,10 +127,10 @@ export function createPositionWriter(
     // workers, regardless of the number of pending checkpoints.
     const used: string[] = [];
     const pending: string[] = [];
-    for (const [key, position] of unsaved) {
+    for (const [key, { position, saving }] of unsaved) {
       if (!access.mayReadSource(position.connector)) continue;
       if (positionKeys.has(key)) used.push(key);
-      else if (!saving.has(position)) pending.push(key);
+      else if (!saving) pending.push(key);
     }
     const required = used.values();
     let failure: Failure | undefined;
@@ -151,12 +168,12 @@ export function createPositionWriter(
           background >= BACKGROUND_CONCURRENCY
         )
           return;
-        const position = unsaved.get(key);
-        if (!position || saving.has(position)) continue;
+        const entry = unsaved.get(key);
+        if (!entry || entry.saving) continue;
         // Move the attempted checkpoint to the tail before a short request
         // can cancel it. The next request starts with another source.
         unsaved.delete(key);
-        unsaved.set(key, position);
+        unsaved.set(key, entry);
         background++;
         try {
           await save(key, request.id, signal).catch(() => undefined);
@@ -179,5 +196,12 @@ export function createPositionWriter(
     input,
     signal,
   ) => run(signal, () => callbacks.listPositions(input, signal));
-  return { queue, unsaved, savePositions, loadPosition, listPositions };
+  return {
+    queue,
+    setGeneration,
+    unsaved,
+    savePositions,
+    loadPosition,
+    listPositions,
+  };
 }

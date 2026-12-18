@@ -202,7 +202,7 @@ export function createPersonServer(options: {
       logger,
     });
 
-  const { queue, savePositions, loadPosition, listPositions } =
+  const { queue, setGeneration, savePositions, loadPosition, listPositions } =
     createPositionWriter(callbacks, (position, reason) =>
       reads.invalidatePosition(position, reason),
     );
@@ -262,6 +262,12 @@ export function createPersonServer(options: {
           return loadPosition(
             { requestId: request.id, source },
             request.signal,
+          );
+        },
+        onGeneration(source, generation) {
+          setGeneration(
+            controlScope(source.connector, source.namespace),
+            generation,
           );
         },
         async save(position) {

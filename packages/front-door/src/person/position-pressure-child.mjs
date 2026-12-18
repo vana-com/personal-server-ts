@@ -22,7 +22,7 @@ async function block() {
   active--;
 }
 
-const { unsaved, savePositions, loadPosition } = createPositionWriter({
+const { queue, unsaved, savePositions, loadPosition } = createPositionWriter({
   async savePosition({ position }) {
     if (busy.has(position.connector)) duplicates++;
     busy.add(position.connector);
@@ -39,7 +39,7 @@ const { unsaved, savePositions, loadPosition } = createPositionWriter({
 
 for (let i = 0; i < 4096; i++) {
   const connector = "x".repeat(240) + i;
-  unsaved.set(connector, {
+  queue(connector, {
     connector,
     namespace: "",
     controlVersion: 1,

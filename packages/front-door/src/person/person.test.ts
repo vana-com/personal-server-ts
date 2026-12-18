@@ -803,6 +803,39 @@ it("refuses a fork and checks the winning hash before reading a longer log", asy
   expect(s.callbacks.filter((c) => c.path === "/v1/positions")).toHaveLength(1);
 });
 
+it("never retries a failed advance on a fork rejected by a late conflict", async () => {
+  const { s, call, request, release } = await pendingPosition();
+  for (const id of ["2", "3"])
+    await s.account.collect("chatgpt", {
+      conversations: [{ id, title: DATA + id }],
+    });
+  s.state.holdPosition = true;
+  const next = call();
+  await vi.waitFor(() => expect(s.held).toHaveLength(2));
+  s.state.holdPosition = false;
+  s.held[1]!.respond({ ":status": 503 });
+  s.held[1]!.end();
+  expect((await next.answer).body).not.toContain(DATA);
+  const first = s.callbacks.find((c) => c.path === "/v1/positions")!.body;
+  s.state.savedPosition = { ...first, logHash: "0x" + "a".repeat(64) };
+  release(412);
+  expect((await request.answer).body).not.toContain(DATA);
+
+  s.state.savedPosition = null;
+  await s.account.collect("spotify", {
+    saved_tracks: [{ id: "t", name: "Blue in Green" }],
+  });
+  const music = call(1, tool("read_scope", { scope: MUSIC }), 12000, true);
+  expect((await music.answer).body).toContain("Blue in Green");
+  expect(
+    s.callbacks
+      .filter(
+        (c) => c.path === "/v1/positions" && c.body.connector === "chatgpt",
+      )
+      .map((c) => c.body.logPosition),
+  ).toEqual([1, 3]);
+});
+
 it("releases a behind answer and reloads before the next read", async () => {
   const { s, call, request, release } = await pendingPosition();
   const first = s.callbacks.find((c) => c.path === "/v1/positions")!.body;
