@@ -444,5 +444,14 @@
       ],
       "label": "Basic selection"
     }
+  ],
+  "views": [
+    {
+      "id": "summary",
+      "label": "Fixture view summary",
+      "fields": [
+        "title"
+      ]
+    }
   ]
 }
