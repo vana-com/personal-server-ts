@@ -247,7 +247,7 @@ EXPIRY_GRANT_LIFETIME_SECONDS=3
 # product's real clock. Kept separate from expiring_widget (3 s), which AS-8 reads before expiry. Its lifetime is
 # fixed here at boot, and the case's observed ending is its deadline.
 LIFECYCLE_EXPIRY_CLIENT_ID="lifecycle_expiry"
-LIFECYCLE_EXPIRY_GRANT_LIFETIME_SECONDS=20
+LIFECYCLE_EXPIRY_GRANT_LIFETIME_SECONDS=150
 # TWO clients for the requester-identity cases, one per registry trust state, registered at boot through the
 # server's own client registry (pdpp.clients: client_name, app_approved; packages/core/src/schemas/server-config.ts).
 # The same client_name, so the cases compare the same requester with and without the registry's approval. The server

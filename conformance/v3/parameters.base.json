@@ -6,7 +6,7 @@
   "subject": {
     "id": "personal-server",
     "pins": {
-      "suite": "1e46fb4d5e69b85a6bf04370b8cc17278b6a1df4",
+      "suite": "d98ddb315aed5cee95ac017946bb692a827fa5b2",
       "product": "05d57c8d6238e2ac7442d62b0a3da6037ab0f79e",
       "components": {
         "account": "d305241690a918993a26e8885cff2fe8dd96a032"
@@ -235,6 +235,10 @@
       "body": {
         "grant_id": "{grantId}",
         "advance": "{advance}"
+      },
+      "returns": {
+        "instructionId": "$.erasure.instruction_id",
+        "instructionAcceptedAt": "$.erasure.requested_at"
       }
     },
     "pushedRequest": {
