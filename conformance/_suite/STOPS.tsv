@@ -1,0 +1,79 @@
+case	verdict	reason code	reason text
+family:6.1-7/authorization-family-observable-requester-presentation	not-run	control:owner-review	
+family:6.15-18/minimum-independent-of-captured-collection-state	not-run	control:selectionFixture.approvalLink	
+family:7-1720-0/token-family-lifecycle-answer-shape-and-first-ending	inconclusive	rerun	
+family:7.10-3/invalid-stored-time-operator-diagnostic	not-run	control:resources.openFailureProbe	
+family:7.12-1/authorization-family-owner-revokes-before-narrower-grant	not-run	fixture:issued-grant-observation	
+family:7.15-10/authorization-family-owner-ending-disposition-choice	not-run	product-answered:narrowing	
+family:7.15-4b/unrequested-ending-shows-owner-why-and-choice	not-run	control:kit.pages	
+family:7.15-9b/owner-ending-requires-per-grant-choices	not-run	control:kit.pages	
+family:7.2-13/authorization-family-earlier-consent-text-retained	inconclusive	rerun	
+family:8.L2236a/owner-current-read-context	not-run	fixture:seeded-owner-witness-differs-only	
+family:8.L2247a/page-cursor-binds-full-first-page-context	not-run	fixture:owner-credentials-varying-just-subject	
+family:8.L2259c/owner-current-expansion-scope	not-run	fixture:seeded-owner-witness-differs-only	
+family:8.L2432a/instrumented-internal-read-fault	not-run	control:resources.openFailureProbe	
+family:AS-11a/authorization-family-canonical-resource-keys	not-run	fixture:two-eligible-instances	
+family:AS-13c/authorization-family-client-read-refuses-current-view	not-run	control:openClientView	
+family:AS-15a/authorization-family-exact-review-and-stale-approval	fail	-	
+family:AS-25/token-family-retired-refresh-disposition-after-interruption	not-run	control:tokens.controls.crashAfterNextRevocation	
+family:AS-30a/authorization-family-field-and-time-minima	fail	input:owner-narrowing-is-the-subject	
+family:AS-34a/authorization-family-localized-display-binding	inconclusive	rerun	
+family:AS-3a/authorization-family-complete-grant-and-protected-delivery	not-run	fixture:callback-binding-observation	
+family:AS-44g/token-family-history-unavailable-owner-requests	not-run	control:owner-page.end	
+family:AS-50a/authorization-family-hosted-identity-and-policy	not-run	control:owner-review	
+family:AS-51a/authorization-family-required-fields-in-review-and-results	fail	control:review.retainedBindingAfterRestart	
+family:AS-51c/authorization-family-empty-required-floor-is-explicit	fail	-	
+family:AS-52a/authorization-family-owner-independent-entry-points	inconclusive	rerun	
+family:D1-1/token-family-restore-across-issuance-paths	not-run	control:lifecycleDeployment.open.read.client	
+family:P1-3/owner-disconnect-applies-distinct-dispositions	not-run	control:ownerClientEnd	
+family:P6-1/reads-and-processing-end-at-expiry	not-run	control:lifecycleDeployment.open.recover.client	
+family:RS-11a/version-selection-and-rejection	not-run	control:reviewReceipts.contractInventory.approved	
+legacy:5.10-8/client-authored-values-render-as-data-in-each-sink	not-run	control:selectionFixture.renderInert	Requires the disposable OAuth/RAR selectionFixture with this observation hook.
+legacy:7.2-13/earlier-step-declaration-text-is-retained-or-bound-on-final-review	not-run	fixture:earlier-review-and-retained-consent	Requires the rendered earlier steps and an independent retained-consent readback.
+legacy:8.12-29/owner-list-uses-current-cursor-field	?	unmeasured	Requires independent seed, declaration change, owner scope and historical grant evidence for the sort fixture.
+legacy:AS-18/introspection-requires-authentication	not-applicable	-	
+legacy:AS-2/dotted-nested-field-refused	fail	-	
+legacy:AS-21/upgrade-requires-fresh-consent-for-unlinked-family	not-run	fixture:writer-reader-upgrade-controls	No controlled writer-to-reader upgrade with ordinary refresh, read and introspection.
+legacy:AS-28/continuous-review-explains-fixed-start-and-movement	not-run	fixture:owner-temporal-explanation	The owner-facing temporal explanation was not captured.
+legacy:AS-28/instant-review-and-artifact-preserve-exact-boundaries	not-run	input:capability:live-passthrough	final review: Requires an observed English explanation for the controlled wording comparison.
+legacy:AS-28/period-review-explains-content-beyond-the-bound	not-run	fixture:owner-temporal-explanation	The owner-facing temporal explanation was not captured.
+legacy:AS-29/separated-grants-preserve-pairwise-and-cross-source-instance-scope	not-run	fixture:local-equivalent-capture	Skipped: the adapter has no capture of the co-located local-equivalent lookup (the RS resolving the token in process) that decides this duty. That lookup is not served over any HTTP endpoint; the verified co-located topology only rules out the separated introspection exchange, so no separated exchange or injected context is available.
+legacy:AS-30/minimum-refusal-withholds-private-identifiers	not-run	control:declare	Requires private source, instance, record and field fixtures and the complete OAuth refusal.
+legacy:AS-32/client-result-contains-only-approved-inventory	not-run	control:owner-review	Requires a captured successful synthetic consent result with an independently known approved subset.
+legacy:AS-32/grant-result-is-delivered-only-through-the-authenticated-exchange	inconclusive	rerun	The authenticated control exchange did not deliver a grant result.
+legacy:AS-34/chosen-declaration-label-bound-and-retained	not-run	control:renderLocalizedConsent	Requires the renderLocalizedConsent hook to read the review and its approval bindings.
+legacy:AS-34/localized-consent-selects-owner-request-or-default-language	not-run	control:renderLocalizedConsent	Requires the renderLocalizedConsent hook to read an actual final consent surface.
+legacy:AS-41/P1-owner-withdrawal-requires-each-disposition	fail	-	
+legacy:AS-43/D5-owner-stage-and-recorded-event-clocks	fail	-	The kit's credential or session was refused by the owner credential mint route (HTTP 401), so the product was not asked the question.
+legacy:AS-44/D1-ids-are-not-reused-after-restore	not-run	control:kit.pages	The kit's page tasks did not open the owner's review of the pushed request on the product's own page: Every task for this page ran and the page did not move on. (browser ended on http://127.0.0.1:43447).
+legacy:AS-44/D1a-no-second-code-redemption-or-single-use-window	not-run	fixture:usable-first-single-use-window	No first redemption and usable single-use window.
+legacy:AS-44/D4-history-loss-pends-owner-action-and-fails-closed	not-run	control:owner-page.end	The owner's "end" page task did not run to its end on http://127.0.0.1:46181/apps: The page offers nothing matching [data-testid="pdpp-end-grants-list"]. The page shows no control whose test id begins pdpp-end-. The wallet was asked: personal_sign signed. The page sent: POST http://127.0.0.1:34973/pdpp/v1/owner/token -> 200 {"access_token":"[redacted]","token_type":"[redacted]","expires_in":900}.
+legacy:AS-44/D4-owner-discloses-durability-and-cache-limits	not-run	input:review:durability-statement	Core 1814 and 1828: the product's published statement (sha256 b437c9c2b98d8861f2f3fb39924ea2b322d838dfe8c8fb5c68ab479c775751d7) has no reader's verdict. A reader other than the builder reads it against: names the restore and rollback paths its mechanism does not detect; states that after such a path it can act on history that omits an acknowledged event, so revoked grants can be revived and recorded deletions lost.
+legacy:AS-44/D4-owner-durability-makes-no-disk-loss-survival-claim	not-run	input:review:durability-statement	Core 1828: the product's published statement (sha256 b437c9c2b98d8861f2f3fb39924ea2b322d838dfe8c8fb5c68ab479c775751d7) has no reader's verdict. A reader other than the builder reads it against: states which disk or disks hold the history; makes no claim that the record survives loss of a single disk that holds it.
+legacy:AS-44/D4-owner-explains-read-propagation-while-history-unavailable	not-run	input:review:pending-history-statement	Core 1826: the product's published statement (sha256 14070079b26fd6e6df3b6f22b5633c3a7cff8d36bb1775bcabbcdaad561d731a) has no reader's verdict. A reader other than the builder reads it against: says read access ends within the bounded propagation period; says an existing cached introspection result permits reads only within its original cache lifetime and applicable read deadline.
+legacy:AS-44/D4-owner-notice-states-pending-and-no-authority	not-run	input:review:pending-history-statement	Core 1826: the product's published statement (sha256 14070079b26fd6e6df3b6f22b5633c3a7cff8d36bb1775bcabbcdaad561d731a) has no reader's verdict. A reader other than the builder reads it against: says the owner's action is recorded and pending; says the AS issues no tokens or processing authority for the affected grants meanwhile; says the AS returns no positive assessments for the affected grants meanwhile.
+legacy:AS-44/D4-pending-action-record-failure-is-not-acknowledged	not-run	control:owner-page.end	The owner's "end" page task did not run to its end on http://127.0.0.1:43487/apps: The page offers nothing matching [data-testid="pdpp-end-grants-list"]. The page shows no control whose test id begins pdpp-end-. The wallet was asked: personal_sign signed. The page sent: POST http://127.0.0.1:41259/pdpp/v1/owner/token -> 200 {"access_token":"[redacted]","token_type":"[redacted]","expires_in":900}.
+legacy:AS-44/P4-consumed-grant-delete-survives-in-request-kill	error	suite-error	Case AS-44/P4-consumed-grant-delete-survives-in-request-kill timed out after 400 s; the runner stopped it and went on to the next case.
+legacy:AS-44/P4-revocation-completes-after-durable-request-crash	error	suite-error	Case AS-44/P4-revocation-completes-after-durable-request-crash timed out after 400 s; the runner stopped it and went on to the next case.
+legacy:AS-44/terminal-record-omits-deleted-source-value	not-run	fixture:lifecycle-precondition	No synthetic source value read through a grant, and no complete terminal record read for the grant.
+legacy:AS-45/final-review-shows-held-data-statements-with-and-without-retention	not-run	input:capability:live-passthrough	Final review with-retention: Wording needs human review: the display carries untested wording or another language.
+legacy:AS-45/owner-narrowing-does-not-accept-new-recipient-terms	fail	-	
+legacy:AS-45/unrepresented-owner-condition-is-not-a-core-term	not-run	fixture:final-review-core-constraints	The actual Core constraints on the final review could not be observed.
+legacy:AS-47/recovery-review-states-lifecycle-only-operations	not-run	input:review:recovery-review-statement	Core 1804: the product's published statement (sha256 4f36188dd2defdbdef5931ddd2bdecc3cb0ed8868478ab8a63432e8e8484215c) has no reader's verdict. A reader other than the builder reads it against: states recovery permits lifecycle queries for those grants; states recovery permits erasure reports; states recovery permits client-conveyed erasure requests; states recovery gives no read authority; states recovery gives no processing authority.
+legacy:AS-47/rejects-malformed-and-unapproved-recovery-details	not-run	control:owner-review	the session the product's page opened for the recovery request, named by the page's location or by the recoveryReview address it fetched
+legacy:AS-49/declaration-label-renders-as-data-in-each-sink	not-run	control:selectionFixture.renderInert	Requires the disposable OAuth/RAR selectionFixture with this observation hook.
+legacy:AS-50/malformed-url-hosted-client-identity-refused	not-run	fixture:trusted-https-client-document	A valid client identity document fetched over HTTPS from its client_id URL.
+legacy:AS-50/valid-url-hosted-client-identity-accepted	not-run	fixture:trusted-https-client-document	A valid client identity document fetched over HTTPS from its client_id URL.
+legacy:AS-51/two-stream-floors-bind-owner-approval	not-run	fixture:independent-selection-readback	Requires an independent read of the persisted consent evidence.
+legacy:AS-52/owner-eligibility-explanation-withheld-from-client	not-run	control:owner-review	Requires paired chronological owner and client captures from ordinary synthetic interactive authorization.
+legacy:AS-52/private-review-finishes-before-client-denial	not-run	control:owner-review	Requires paired chronological owner and client captures from ordinary synthetic interactive authorization.
+legacy:AS-52/public-capability-decision-before-owner-entry	not-run	fixture:two-owner-eligibility-states	Two independently verified eligibility states are required.
+legacy:AS-53/declining-required-stream-issues-nothing	not-run	fixture:transaction-issuance-journal	The owner's grant listing for the client, read through an owner route before the client's request and again after the outcome, each read an exchange the suite recorded for the transaction. The inclusion control's reads must show the grant its approval returned.
+legacy:AS-53/minimum-ignores-collection-completeness	not-run	control:selectionFixture.recordStreamComplete	Requires the deployment's own receipt that fixture_events holds its complete collection of zero records.
+legacy:AS-53/optional-preview-choice-is-absent-from-final-approval	not-run	fixture:english-pre-choice-labels	Requires the captured English labels of the pre-choice consent step.
+legacy:AS-53/unmet-required-field-minimum-issues-nothing	not-run	fixture:transaction-issuance-journal	The owner's grant listing for the client, read through an owner route before the client's request and again after the outcome, each read an exchange the suite recorded for the transaction. The inclusion control's reads must show the grant its approval returned.
+legacy:AS-53/unmet-required-time-minimum-issues-nothing	not-run	fixture:transaction-issuance-journal	The owner's grant listing for the client, read through an owner route before the client's request and again after the outcome, each read an exchange the suite recorded for the transaction. The inclusion control's reads must show the grant its approval returned.
+legacy:AS-54/private-ineligibility-looks-like-owner-decline	not-run	control:owner-review	Requires captured client-visible transcripts for ordinary synthetic consent flows in authorizationPrivacyFixture.
+legacy:AS-7/consent-page-renders-client-logo-only-when-verified-or-proxied-and-approved	not-run	control:selectionFixture.logoRender	Requires the disposable OAuth/RAR selectionFixture with this observation hook.
+legacy:RS-21/owner-page-cursor-binds-subject-stream-fields-view-and-order	not-run	fixture:disposable-context-inputs	Owner page cursor walk observed the owner fields selection id; the opposite order; an added changes_since=beginning; another stream under the same owner scope; the owner view label. Requires a fixture for: another owner subject (no foreignSubjectOwnerToken, or no foreignSubjectRecordIds naming that subject's own records), kit-lacks-second-owner.
+legacy:RS-21/owner-sync-checkpoint-binds-subject-stream-fields-view-and-order	not-run	fixture:disposable-context-inputs	Owner changes_since token walk observed the owner fields selection id; the opposite order; another stream under the same owner scope; the owner view label. Requires a fixture for: another owner subject (no foreignSubjectOwnerToken, or no foreignSubjectRecordIds naming that subject's own records), kit-lacks-second-owner.

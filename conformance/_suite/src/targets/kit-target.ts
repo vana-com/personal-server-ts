@@ -1,0 +1,210 @@
+// Copyright The PDP-Connect Contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// The suite's own target for a version 3 kit. The run command's `suite` executor names this module when the operator gives
+// no `--target`: the case child builds the generic HTTP target from what intake checked (the declaration and parameters),
+// what the running instance gave ($PDPP_ENV_FILE values and the addresses the suite allocated), and the product's files at
+// its pin. Nothing here names a product, and nothing here is a verdict: the target only says where to send what.
+
+import { readFileSync } from "node:fs";
+import type { TargetCapabilities } from "../harness/adapter.ts";
+import { type KitParameters, type KitRun, secretOf, validateKit } from "../harness/kit/kit-config.ts";
+import { readSubjectPins } from "../report/subject.ts";
+import { CORE_ROLES, type Role } from "../requirements/catalog.ts";
+import { repoFileReader } from "../run/citations-3.ts";
+import { HttpTargetAdapter, type HttpTargetConfig } from "./http-target.ts";
+import { type LifecycleRouteParts, lifecycleMembersFromRoutes, stagedCodeMembers } from "../harness/families/flip-life-members.ts";
+import { ordinaryAuthorizationFromFamily, recoveryFromFamily } from "../harness/families/flip-life-recovery.ts";
+import { ownerReviewFromKit } from "../harness/families/flip-owner-lifecycle.ts";
+import { recoveryProbeFromKit } from "../harness/families/flip-life-recovery-probe.ts";
+import { AuthorizationJourney } from "../harness/journey/authorization-journey.ts";
+import { erasureEvidenceFromKit } from "../harness/families/flip-owner-evidence.ts";
+// flip:pages
+import { OwnerPages, ownerSignerEntry } from "../harness/browser/flip-pages-owner-browser.ts";
+import { withOwnerPages } from "../harness/families/flip-pages-owner-members.ts";
+import type { ProductLifecycleMembers } from "../harness/run-lifecycle-deployment.ts";
+
+type Json = Record<string, unknown>;
+const obj = (value: unknown): Json => (value && typeof value === "object" && !Array.isArray(value) ? (value as Json) : {});
+const str = (value: unknown): string | undefined => (typeof value === "string" && value !== "" ? value : undefined);
+
+/** What the `suite` executor hands its child about the kit: the two files as intake read them, and the product's checkout. */
+export interface KitHandoff {
+  readonly declaration: Json;
+  readonly parameters: Json;
+  /** The product's files at its pin, the root `repo:` citations are read under. */
+  readonly productRoot: string;
+  /** The signed subject the run screens statements for; present only when it carries this run's pins (run/subject-pins.ts). */
+  readonly subject?: unknown;
+}
+
+/** What the run command wrote for one instance (lifecycle.ts, `context-<n>.json`). */
+export interface RunContext {
+  /** Placeholder values: the suite's addresses (`as`, `rs`, `app`, `listener.*`) and the env file's values. */
+  readonly values: Readonly<Record<string, unknown>>;
+  /** The values `up` wrote to $PDPP_ENV_FILE that the kit's `envNames` allow. These are credentials. */
+  readonly env: Readonly<Record<string, string>>;
+}
+
+const answered = (declaration: Json, item: string): boolean => obj(obj(declaration.items)[item]).answer === true;
+
+/**
+ * Which cases the suite attempts. A flag here never decides a record: it only says whether a case is sent at all. A
+ * feature the declaration answers (`views`, `refresh-tokens`, topology) follows the answer, and a `false` answer is probed
+ * on the product before it excuses anything (http-target.ts setup()); a feature with no declaration item is attempted.
+ */
+export function capabilitiesOf(declaration: Json, parameters: KitParameters, roles: readonly Role[]): TargetCapabilities {
+  const as = roles.includes("authorization-server");
+  const rs = roles.includes("resource-server");
+  const owner = parameters.identities?.owner?.credential !== undefined;
+  return {
+    separatedDeployment: declaration.topology === "separated",
+    ownerTokens: owner,
+    selfExport: owner && rs,
+    incrementalSync: rs,
+    views: answered(declaration, "views"),
+    singleUseGrants: as,
+    ...(as && { refreshTokens: answered(declaration, "refresh-tokens") }),
+    ...(rs && { blobs: true }),
+  };
+}
+
+/** The generic HTTP target's configuration for one instance of a version 3 kit. */
+export function kitTargetConfig(kit: KitHandoff, context: RunContext): HttpTargetConfig {
+  const { declaration } = kit;
+  const parameters = kit.parameters as KitParameters & Json;
+  const roles = (Array.isArray(declaration.roles) ? declaration.roles : []).filter((role): role is Role =>
+    (CORE_ROLES as readonly unknown[]).includes(role)
+  );
+  const bases: Record<string, string> = {};
+  for (const name of ["as", "rs", "app"]) {
+    const value = str(context.values[name]);
+    if (value) bases[name] = value;
+  }
+  // The listener named CALLBACK is where the suite's own client listener binds, so the product can register its address before the run.
+  const callback = str(context.values["listener.CALLBACK"]);
+  if (callback) bases.callback = callback;
+  const baseUrl = bases.rs ?? bases.as ?? bases.app;
+  if (!baseUrl) {
+    throw new Error("the run gave no address for the product: name authorizationServer or resourceServer in `addresses`");
+  }
+  const run: KitRun = {
+    bases,
+    multiInstance: answered(declaration, "multi-instance"),
+    parameters,
+    secrets: { ...context.env },
+    // flip:pages — the owner's signer from identities.owner.signerKey (flip-pages-owner-browser.ts), before the lists are checked.
+    ...ownerSignerEntry(parameters, context.env),
+  };
+  // The closed lists again, before anything is sent: a name outside them is something the suite would silently not do.
+  validateKit(run);
+  const subject = obj(parameters.subject);
+  const ownerToken = secretOf(parameters.identities?.owner?.credential, run.secrets);
+  return {
+    targetId: str(subject.id) ?? str(obj(declaration.product).name) ?? "kit",
+    targetVersion: str(obj(subject.pins).product) ?? str(obj(declaration.product).version) ?? "unpinned",
+    baseUrl,
+    roles,
+    capabilities: capabilitiesOf(declaration, parameters, roles),
+    // The cast is the suite's own (the kit's `ingest` route loads it), so the operator seeds nothing.
+    streams: [],
+    kit: run,
+    declaration,
+    readRepoFile: repoFileReader(kit.productRoot),
+    ...(ownerToken && { ownerToken }),
+    ...(kit.subject !== undefined && { subject: readSubjectPins(kit.subject) }),
+  };
+}
+
+const readJson = (variable: string): Json => {
+  const path = process.env[variable];
+  if (!path) {
+    throw new Error(`${variable} is not set: this target is started by the run command's suite executor`);
+  }
+  return obj(JSON.parse(readFileSync(path, "utf8")));
+};
+
+/** The module the `suite` executor names as `--target` when the operator gives none. */
+export default function kitTarget(): HttpTargetAdapter {
+  const kit = readJson("PDPP_RUN_KIT") as unknown as KitHandoff;
+  const context = readJson("PDPP_RUN_CONTEXT");
+  return new LifecycleKitTarget(
+    kitTargetConfig(kit, { values: obj(context.values), env: obj(context.env) as Record<string, string> })
+  );
+}
+
+// flip:life
+/**
+ * The generic target with the lifecycle members the kit's routes give (issue, end, erase a grant); the run gives the rest.
+ * flip:pages puts the owner's page tasks in front of them, with a browser of their own opened on first use and closed at
+ * teardown.
+ */
+class LifecycleKitTarget extends HttpTargetAdapter {
+  readonly #kit: KitRun | undefined;
+  readonly #pages: OwnerPages | undefined;
+
+  constructor(config: HttpTargetConfig) {
+    super(config);
+    this.#kit = config.kit;
+    // flip:pages
+    this.#pages = config.kit && (config.kit.parameters.pages ?? []).length > 0 ? new OwnerPages(config.kit) : undefined;
+  }
+
+  protected override async lifecycleProductMembers(_time: number): Promise<ProductLifecycleMembers> {
+    const run = this.#kit;
+    const reviewed = run && ownerReviewFromKit({ run });
+    const evidence = run && erasureEvidenceFromKit(run);
+    const tokens = this.families?.tokens;
+    const recovery = tokens && recoveryFromFamily(tokens);
+    // The kit's `introspect` route asks the product about a credential the fixture holds; the answer is the product's.
+    const introspection = run?.parameters.routes?.introspect && tokens?.introspect;
+    // The owner's browser is the run's one authorization journey, opened on first use.
+    const journey = run && (run.parameters.routes?.recoveryReview ? (this.journey ??= AuthorizationJourney.open(run)) : undefined);
+    const probe = run && journey && recoveryProbeFromKit({ run, owner: () => journey });
+    const product: ProductLifecycleMembers = run
+      ? {
+          ...lifecycleMembersFromRoutes({
+            run,
+            issueGrant: (wanted) => this.issueGrant(wanted),
+            ...(this.confidentialClient && { confidentialClient: this.confidentialClient }),
+            ...this.protocolWhere(run),
+            ...(introspection && { introspect: introspection as NonNullable<LifecycleRouteParts["introspect"]> }),
+          }),
+          ...stagedCodeMembers(this.stageUnredeemed && ((request) => this.stageUnredeemed?.(request) ?? Promise.resolve(null))),
+          ...(reviewed && { ownerReview: reviewed }),
+          ...(evidence && { erasureEvidence: evidence }),
+          ...(probe && { recoveryProbe: probe }),
+          ...(recovery && { recover: recovery.recover }),
+          ...(tokens && ordinaryAuthorizationFromFamily(tokens)),
+        }
+      : {};
+    // flip:pages
+    if (this.#pages === undefined || run === undefined) return product;
+    const scope = async () => {
+      const source = await this.seededSourceIdFor(run);
+      const sourceAlias = run.parameters.sourceAliases?.[source] ?? source;
+      // The owner's pages name a source by the last part of its address ("conformance-notes"), then the owner's own address.
+      return { source, sourceAlias, sourceName: sourceAlias.replace(/\/+$/u, "").split("/").at(-1) ?? sourceAlias };
+    };
+    return withOwnerPages(product, { pages: this.#pages, scope });
+  }
+
+  /** The authorization server's discovery document and the records base, once the product's query base is known. */
+  private protocolWhere(run: KitRun): { readonly protocol?: { readonly metadataUrl: string; readonly queryBase: string } } {
+    if (this.queryBase === undefined || run.bases.as === undefined) return {};
+    const queryBase = new URL(this.queryBase, this.baseUrl).href.replace(/\/$/u, "");
+    return { protocol: { metadataUrl: `${run.bases.as.replace(/\/$/u, "")}/.well-known/oauth-authorization-server`, queryBase } };
+  }
+
+  // flip:pages
+  protected override async afterProductRestart(): Promise<void> {
+    await this.#pages?.close();
+    await super.afterProductRestart();
+  }
+
+  // flip:pages
+  override async teardown(): Promise<void> {
+    await this.#pages?.close();
+    await super.teardown();
+  }
+}
