@@ -1507,6 +1507,7 @@ cmd_up() {
   # building again (npm ci, the native rebuild, the core build) on every restart made a case that crashes the
   # product at several kill points spend its whole time limit rebuilding the same tree. A tree a park removed, or
   # one whose manifest does not match, is composed and built as before.
+  unpark_run_worktree
   local reuse_tree=""
   if launch_manifest_matches && owns_dir "$RUN_DIR" "$TREE_IDENTITY" &&
     [ -x "$RUN_DIR/node_modules/.bin/tsx" ] && [ -d "$RUN_DIR/packages/core/dist" ]; then
@@ -1726,6 +1727,33 @@ remove_run_worktree() {
   rm -f -- "$TREE_IDENTITY"
 }
 
+# A park keeps the built tree beside the state folder (PDPP_VANA_TREE_PARK, outside what the suite copies), with the
+# files that prove it is the tree this launch built, so the start after it reuses the build instead of composing and
+# building again. `stop` removes it.
+park_run_worktree() {
+  [ -n "${PDPP_VANA_TREE_PARK:-}" ] && [ -e "$RUN_DIR" ] || return 1
+  [ -n "${PDPP_VANA_PS:-}" ] && owns_dir "$RUN_DIR" "$TREE_IDENTITY" || return 1
+  remove_parked_worktree
+  git -C "$PDPP_VANA_PS" worktree move "$RUN_DIR" "$PDPP_VANA_TREE_PARK" >/dev/null 2>&1 || return 1
+  mv -- "$TREE_IDENTITY" "$PDPP_VANA_TREE_PARK.owner" || return 1
+  if [ -f "$LAUNCH_FILE" ] && [ ! -L "$LAUNCH_FILE" ]; then mv -- "$LAUNCH_FILE" "$PDPP_VANA_TREE_PARK.launch" || return 1; fi
+}
+
+unpark_run_worktree() {
+  [ -n "${PDPP_VANA_TREE_PARK:-}" ] && [ -d "$PDPP_VANA_TREE_PARK" ] && [ ! -e "$RUN_DIR" ] && [ -f "$PDPP_VANA_TREE_PARK.owner" ] || return 0
+  git -C "$PDPP_VANA_PS" worktree move "$PDPP_VANA_TREE_PARK" "$RUN_DIR" >/dev/null 2>&1 || return 0
+  mv -- "$PDPP_VANA_TREE_PARK.owner" "$TREE_IDENTITY"
+  if [ -f "$PDPP_VANA_TREE_PARK.launch" ]; then mv -- "$PDPP_VANA_TREE_PARK.launch" "$LAUNCH_FILE"; fi
+}
+
+remove_parked_worktree() {
+  [ -n "${PDPP_VANA_TREE_PARK:-}" ] || return 0
+  if [ -d "$PDPP_VANA_TREE_PARK" ] && [ -n "${PDPP_VANA_PS:-}" ]; then
+    git -C "$PDPP_VANA_PS" worktree remove --force "$PDPP_VANA_TREE_PARK" >/dev/null 2>&1 || true
+  fi
+  rm -f -- "$PDPP_VANA_TREE_PARK.owner" "$PDPP_VANA_TREE_PARK.launch"
+}
+
 # A PID alone is reusable, including across boots. Capture the kernel's start
 # tick and boot ID; stop opens a pidfd first and sends signals through it.
 process_identity() {
@@ -1802,7 +1830,12 @@ cmd_stop() {
       return 1
     fi
  fi
-  remove_run_worktree || { log "cannot remove the registered conformance worktree; leaving state intact"; return 1; }
+  if [ "$keep_state" = keep-state ] && park_run_worktree; then
+    log "kept the built tree for the next start"
+  else
+    remove_run_worktree || { log "cannot remove the registered conformance worktree; leaving state intact"; return 1; }
+    remove_parked_worktree
+  fi
   # server.log holds the per-boot dev token, so it goes even when the rest of a
   # caller-supplied directory is left in place.
   rm -f -- "$PID_FILE" "$PID_IDENTITY" "$PID_IDENTITY.tmp" "$LAUNCH_FILE" "$ENV_FILE" "$LOG_FILE"
