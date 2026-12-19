@@ -465,7 +465,11 @@ export async function createFrontDoor(
         }
       });
     await signIn.assertServable();
-    if (path === "/healthz") return Response.json({ ok: true });
+    if (path === "/healthz")
+      return Response.json(
+        { ok: true },
+        { headers: { "cache-control": "no-store" } },
+      );
     if (request.method !== "OPTIONS") {
       const wait = await limits.get(path)?.take(address);
       if (wait) {
