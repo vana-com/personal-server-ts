@@ -192,11 +192,7 @@
               },
               {
                 "name": "purpose",
-                "selector": "[data-testid=\"pdpp-purpose\"]",
-                "without": [
-                  { "selector": "[data-testid=\"pdpp-purpose-code\"]", "wrapper": true },
-                  { "selector": "[data-testid=\"pdpp-purpose-unregistered\"]" }
-                ]
+                "selector": "[data-testid=\"pdpp-purpose\"] bdi"
               },
               { "name": "claim", "selector": "[data-testid=\"pdpp-claims-list\"] li", "each": true }
             ]
