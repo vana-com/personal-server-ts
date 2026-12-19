@@ -309,19 +309,25 @@
         [
           "wait",
           "css",
-          "[data-testid=\"pdpp-grants-list-{sourceAlias}\"]",
+          "[data-testid^=\"pdpp-grants-list-\"][data-testid$=\"/{sourceName}\"], [data-testid^=\"pdpp-grants-show-\"][data-testid$=\"/{sourceName}\"]",
           60
+        ],
+        [
+          "open",
+          "css",
+          "[data-testid^=\"pdpp-grants-show-\"][data-testid$=\"/{sourceName}\"]",
+          "[data-testid^=\"pdpp-grants-list-\"][data-testid$=\"/{sourceName}\"]"
         ],
         [
           "capture",
           "durability",
-          "[data-testid=\"pdpp-grants-durability-{sourceAlias}\"]",
+          "[data-testid^=\"pdpp-grants-durability-\"][data-testid$=\"/{sourceName}\"]",
           "text"
         ],
         [
           "capture",
           "pending",
-          "[data-testid=\"pdpp-grants-history-{sourceAlias}\"]",
+          "[data-testid^=\"pdpp-grants-history-\"][data-testid$=\"/{sourceName}\"]",
           "text"
         ]
       ]
@@ -331,30 +337,16 @@
       "match": "{app}/apps*",
       "commands": [
         [
-          "ensure",
-          "css",
-          "[data-testid=\"pdpp-grants-source-{source}\"]",
-          "[data-testid=\"pdpp-grants-add-source\"]",
-          "{source}",
-          "[data-testid=\"pdpp-grants-add-source-submit\"]"
-        ],
-        [
           "wait",
           "css",
-          "[data-testid=\"pdpp-grants-list-{source}\"], [data-testid=\"pdpp-grants-show-{source}\"]",
+          "[data-testid^=\"pdpp-grants-list-\"][data-testid$=\"/{sourceName}\"], [data-testid^=\"pdpp-grants-show-\"][data-testid$=\"/{sourceName}\"]",
           60
         ],
         [
-          "click",
+          "open",
           "css",
-          "[data-testid=\"pdpp-grants-show-{source}\"]",
-          "if-offered"
-        ],
-        [
-          "wait",
-          "css",
-          "[data-testid=\"pdpp-grants-list-{source}\"]",
-          60
+          "[data-testid^=\"pdpp-grants-show-\"][data-testid$=\"/{sourceName}\"]",
+          "[data-testid^=\"pdpp-grants-list-\"][data-testid$=\"/{sourceName}\"]"
         ],
         [
           "click",
@@ -390,30 +382,16 @@
       "match": "{app}/apps*",
       "commands": [
         [
-          "ensure",
-          "css",
-          "[data-testid=\"pdpp-grants-source-{source}\"]",
-          "[data-testid=\"pdpp-grants-add-source\"]",
-          "{source}",
-          "[data-testid=\"pdpp-grants-add-source-submit\"]"
-        ],
-        [
           "wait",
           "css",
-          "[data-testid=\"pdpp-grants-list-{source}\"], [data-testid=\"pdpp-grants-show-{source}\"]",
+          "[data-testid^=\"pdpp-grants-list-\"][data-testid$=\"/{sourceName}\"], [data-testid^=\"pdpp-grants-show-\"][data-testid$=\"/{sourceName}\"]",
           60
         ],
         [
-          "click",
+          "open",
           "css",
-          "[data-testid=\"pdpp-grants-show-{source}\"]",
-          "if-offered"
-        ],
-        [
-          "wait",
-          "css",
-          "[data-testid=\"pdpp-grants-list-{source}\"]",
-          60
+          "[data-testid^=\"pdpp-grants-show-\"][data-testid$=\"/{sourceName}\"]",
+          "[data-testid^=\"pdpp-grants-list-\"][data-testid$=\"/{sourceName}\"]"
         ],
         [
           "click",

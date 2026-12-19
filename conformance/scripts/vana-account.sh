@@ -328,7 +328,7 @@ cmd_up() {
       PATH="$node_dir:$PATH" DATABASE_URL="$(db_url)" ACCOUNT_DB_DRIVER=postgres \
         ACCOUNT_PDPP_OWNER_AUTH_HEADER_SOURCE=owner-session NEXT_PUBLIC_ACCOUNT_E2E_OWNER_SIGNER=true \
         NEXT_PUBLIC_ACCOUNT_E2E_OWNER_ADDRESS="$OWNER_ADDRESS" \
-        PDPP_OWNER_GRANT_SOURCE_IDS="conformance-notes:$OWNER_ADDRESS,seed:$OWNER_ADDRESS,selection:$OWNER_ADDRESS" \
+        PDPP_OWNER_GRANT_SOURCE_IDS="https://registry.pdpp.dev/connectors/conformance-notes,https://pdpp-conformance.invalid/source/seed,https://pdpp-conformance.invalid/source/selection" \
         ACCOUNT_PDPP_PERSONAL_SERVER_URL="http://127.0.0.1:$PS_PORT" \
         DP_RPC_URL="http://127.0.0.1:$GATEWAY_PORT" ACCOUNT_OWNER_REQUEST_GATEWAY_URLS="http://127.0.0.1:$GATEWAY_PORT" \
         NEXT_TELEMETRY_DISABLED=1 \
