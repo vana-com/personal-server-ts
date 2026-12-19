@@ -1772,18 +1772,20 @@ cmd_stop() {
     pid="$(cat -- "$PID_FILE")"
     # A park answers the suite's SIGTERM, which gives the launcher five seconds: the server gets three to end on SIGTERM, then SIGKILL.
     if [ "$keep_state" = keep-state ]; then export VANA_STOP_TERM_MS=3000; fi
+    # A traced boot (traceConnects) records the strace parent, which leaves its server running when it ends on a signal. The
+    # server is in the same session, so while the recorded identity still names that parent the whole group goes with it.
+    if [[ "$pid" =~ ^[0-9]+$ ]] && [ -f "$PID_IDENTITY" ] && [ ! -L "$PID_IDENTITY" ] &&
+       [ "$(process_identity "$pid" 2>/dev/null)" = "$(cat -- "$PID_IDENTITY")" ] &&
+       tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q '^strace '; then
+      kill -KILL -- "-$pid" 2>/dev/null || true
+    fi
     if ! [[ "$pid" =~ ^[0-9]+$ ]] ||
        [ ! -f "$PID_IDENTITY" ] || [ -L "$PID_IDENTITY" ] ||
        ! stop_owned_process "$pid" "$(cat -- "$PID_IDENTITY")"; then
       log "cannot confirm the owned process stopped; leaving its files intact"
       return 1
     fi
-    # A traced boot (traceConnects) records the strace parent, which leaves its server running when it ends on a signal: the
-    # server runs in the same session, so the whole group goes with it.
-    if [ -s "$STATE_DIR/outbound-connects.trace" ] && [[ "$pid" =~ ^[0-9]+$ ]]; then
-      kill -KILL -- "-$pid" 2>/dev/null || true
-    fi
-  fi
+ fi
   remove_run_worktree || { log "cannot remove the registered conformance worktree; leaving state intact"; return 1; }
   # server.log holds the per-boot dev token, so it goes even when the rest of a
   # caller-supplied directory is left in place.
