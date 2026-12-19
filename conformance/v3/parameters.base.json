@@ -37,7 +37,8 @@
     "builds": [
       "durable",
       "confidentialClient",
-      "lifetimes"
+      "lifetimes",
+      "traceConnects"
     ]
   },
   "listeners": [
