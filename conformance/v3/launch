@@ -93,6 +93,10 @@ keep_server_log() {
   # end of the run removes it) leaves what a park kept.
   [ -s "$PDPP_VANA_STATE_DIR/server.log" ] || return 0
   tail -n 400 "$PDPP_VANA_STATE_DIR/server.log" | sed -E 's/[A-Za-z0-9_-]{24,}/<hidden>/g' >"$PDPP_VANA_ACCOUNT_STATE_DIR/server-refusals.log" || true
+  # Every boot's log, not only the last: a boot the run left (a restore, a clock move) keeps its refusals. The server's own
+  # owner address (an address, never a key) is kept unredacted in owners.log with the addresses the launcher gave this boot.
+  { printf '=== boot at %s\n' "$(date +%T)"; tail -n 400 "$PDPP_VANA_STATE_DIR/server.log" | sed -E 's/[A-Za-z0-9_-]{24,}/<hidden>/g'; } >>"$PDPP_VANA_ACCOUNT_STATE_DIR/server-refusals-all.log" || true
+  grep -A1 -E 'Server owner derived|Server account loaded' "$PDPP_VANA_STATE_DIR/server.log" | grep -E 'owner:|serverAddress:' | sed -E 's/^/server-log /' >>"$PDPP_VANA_ACCOUNT_STATE_DIR/owners.log" || true
 }
 
 # The suite stops the product (SIGTERM) to copy or restore its state folder and starts it again, so a stop in the middle of a
@@ -208,6 +212,7 @@ print("history-loss" if c.get("historyLoss") else f if isinstance(f, str) else "
   (
     eval "$target_env"
     eval "$account_env"
+    printf 'up %s owner=%s derived=%s account=%s\n' "$(date +%T)" "${PDPP_VANA_OWNER_ADDRESS:-}" "${PDPP_VANA_OWNER_ADDRESS_DERIVED:-}" "${PDPP_VANA_ACCOUNT_OWNER_ADDRESS:-}" >>"$PDPP_VANA_ACCOUNT_STATE_DIR/owners.log"
     # OWNER_ADDRESS: the server owner's address in lower case, the form the server's own connection handles use
     # (<source>:<owner>); connectionAliases in parts/res.json names it. ACCOUNT_SESSION: the owner's Account session
     # cookie value (vana_account_session) from vana-account.sh env; parts/pages.json signs the page tasks in with it.
