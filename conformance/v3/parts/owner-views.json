@@ -82,6 +82,10 @@
           "statements": {
             "path": "lifecycle.erasure.statements",
             "optional": true
+          },
+          "disposition": {
+            "path": "lifecycle.disposition",
+            "optional": true
           }
         }
       }
