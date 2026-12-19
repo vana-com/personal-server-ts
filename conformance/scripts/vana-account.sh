@@ -456,10 +456,16 @@ cmd_env() {
   printf 'export PDPP_VANA_ACCOUNT_URL=%q\n' "http://${PDPP_VANA_ACCOUNT_HOST:-localhost}:$ACCOUNT_PORT"
   printf 'export PDPP_VANA_ACCOUNT_SESSION=%q\n' "$(cat "$STATE_DIR/session-token")"
   printf 'export PDPP_VANA_GATEWAY_ORIGINS_FILE=%q\n' "$STATE_DIR/gateway-origins"
-  # The second owner (see cmd_up), when this Account was started with one.
+  # The second owner (see cmd_up), when this Account was started with one: their session, wallet key and the
+  # wallet address derived from that key, as the first owner's address is derived in vana-target.sh.
   if [ -s "$STATE_DIR/session-token-2" ] && [ -s "$STATE_DIR/owner2-key" ]; then
     printf 'export PDPP_VANA_ACCOUNT_SESSION2=%q\n' "$(cat "$STATE_DIR/session-token-2")"
     printf 'export PDPP_VANA_OWNER2_KEY=%q\n' "$(cat "$STATE_DIR/owner2-key")"
+    local address2
+    address2="$(owner_address_of "$(cat "$STATE_DIR/owner2-key")")"
+    if [[ "$address2" =~ ^0x[0-9a-f]{40}$ ]]; then
+      printf 'export PDPP_VANA_OWNER2_ADDRESS=%q\n' "$address2"
+    fi
   fi
 }
 

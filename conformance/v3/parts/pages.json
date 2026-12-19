@@ -2,7 +2,8 @@
   "launcher": {
     "envNames": [
       "ACCOUNT_SESSION",
-      "OWNER_SIGNER_KEY"
+      "OWNER_SIGNER_KEY",
+      "SECOND_OWNER_SIGNER_KEY"
     ]
   },
   "identities": {
@@ -13,6 +14,14 @@
         "at": "{app}/apps"
       },
       "signerKey": "${OWNER_SIGNER_KEY}"
+    },
+    "secondOwner": {
+      "pageSession": {
+        "name": "vana_account_session",
+        "credential": "${SECOND_OWNER_SESSION}",
+        "at": "{app}/apps"
+      },
+      "signerKey": "${SECOND_OWNER_SIGNER_KEY}"
     }
   },
   "pages": [

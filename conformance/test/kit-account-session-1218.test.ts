@@ -45,6 +45,43 @@ test("Account's stop keeps the seed and the second owner's key in a run's own st
   assert.doesNotMatch(text, /openssl rand 32/u, "no start mints a random session token");
 });
 
+test("the kit declares the second owner the launcher provisions, in the first owner's form", () => {
+  const base = JSON.parse(readFileSync(new URL("../v3/parameters.base.json", import.meta.url), "utf8")) as {
+    configurations: { builds: string[] };
+    identities: Record<string, { credential?: string; subject?: string; presentation?: { kind: string; name?: string } }>;
+    launcher: { envNames: string[] };
+  };
+  const pages = JSON.parse(readFileSync(new URL("../v3/parts/pages.json", import.meta.url), "utf8")) as {
+    identities: Record<string, { pageSession?: { name: string; credential: string; at?: string }; signerKey?: string }>;
+    launcher: { envNames: string[] };
+  };
+  const declaration = JSON.parse(readFileSync(new URL("../v3/declaration.json", import.meta.url), "utf8")) as {
+    notOffered: { action: string }[];
+  };
+  assert.ok(base.configurations.builds.includes("secondOwner"), "the launcher builds the secondOwner configuration");
+  assert.deepEqual(base.identities.secondOwner, {
+    credential: "${SECOND_OWNER_SESSION}",
+    subject: "${SECOND_OWNER_ADDRESS}",
+    presentation: { kind: "cookie", name: "vana_account_session" },
+  });
+  assert.deepEqual(pages.identities.secondOwner?.pageSession, {
+    name: "vana_account_session",
+    credential: "${SECOND_OWNER_SESSION}",
+    at: "{app}/apps",
+  });
+  assert.equal(pages.identities.secondOwner?.signerKey, "${SECOND_OWNER_SIGNER_KEY}");
+  for (const name of ["SECOND_OWNER_SESSION", "SECOND_OWNER_ADDRESS"]) assert.ok(base.launcher.envNames.includes(name), name);
+  assert.ok(pages.launcher.envNames.includes("SECOND_OWNER_SIGNER_KEY"));
+  assert.ok(!declaration.notOffered.some(({ action }) => action === "identities.secondOwner"), "secondOwner is offered, not listed as not offered");
+  const launch = readFileSync(new URL("../v3/launch", import.meta.url), "utf8");
+  for (const name of ["SECOND_OWNER_SESSION", "SECOND_OWNER_ADDRESS", "SECOND_OWNER_SIGNER_KEY"]) {
+    assert.match(launch, new RegExp(`"${name}"`, "u"), `launch writes ${name} to the env file`);
+  }
+  assert.match(launch, /"secondOwner"/u, "launch accepts the secondOwner configuration");
+  const account = readFileSync(script, "utf8");
+  assert.match(account, /PDPP_VANA_OWNER2_ADDRESS/u, "vana-account.sh env names the second owner's address");
+});
+
 test("writing a session's digest again, when Account's database kept the row, is not an error", () => {
   const text = readFileSync(script, "utf8");
   const inserts = text.match(/INSERT INTO vana_account_sessions[\s\S]*?>\/dev\/null/gu) ?? [];

@@ -65,7 +65,7 @@
     },
     "live-passthrough": {
       "answer": false,
-      "source": "repo:packages/server/src/pdpp/records-bootstrap.ts#L76-L81"
+      "source": "repo:packages/server/src/pdpp/records-bootstrap.ts#L656-L657"
     },
     "multiple-http-contracts": {
       "answer": false,
@@ -105,10 +105,6 @@
     }
   },
   "notOffered": [
-    {
-      "action": "identities.secondOwner",
-      "reason": "One Personal Server has one owner: the wallet it boots with. A second owner is a second server."
-    },
     {
       "action": "owner-review.set-language",
       "reason": "The consent page has no owner language preference; declaration text is chosen once per review."
