@@ -387,15 +387,10 @@
           "[data-testid=\"pdpp-grant-end-{decision.grantId}\"], [data-testid=\"pdpp-grant-choose-{decision.grantId}\"]"
         ],
         [
-          "click",
+          "open",
           "css",
-          "[data-testid=\"pdpp-grant-end-{decision.grantId}\"], [data-testid=\"pdpp-grant-choose-{decision.grantId}\"]"
-        ],
-        [
-          "wait",
-          "css",
-          "[data-testid=\"pdpp-end-grants-list\"]",
-          30
+          "[data-testid=\"pdpp-grant-end-{decision.grantId}\"], [data-testid=\"pdpp-grant-choose-{decision.grantId}\"]",
+          "[data-testid=\"pdpp-end-grants-list\"]"
         ],
         [
           "click",
