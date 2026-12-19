@@ -343,6 +343,11 @@ PY
     operator-receipt)
       # Typed, redacted operator receipt for one Request-Id; the hook matches the raw log line and emits no raw line.
       node "$HERE/hooks/res/operator-receipt.mjs" "$PDPP_STATE_DIR/server" "${fault_arg:?operator-receipt needs --arg <json>}" ;;
+    restart-server)
+      # The server stops and starts again on the state it kept (the owner's consent record read again after a restart). Account stays up.
+      PDPP_VANA_PORT="$(port HTTP)"; export PDPP_VANA_PORT
+      "$KIT/scripts/vana-target.sh" halt >&2
+      "$KIT/scripts/vana-target.sh" reboot >&2 || die "the server did not start again after restart-server" ;;
     record-store-fault | record-store-repair)
       # Damage/repair the record store on the stopped server (hooks/life/state-fault.mjs), then boot again.
       PDPP_VANA_PORT="$(port HTTP)"; export PDPP_VANA_PORT
