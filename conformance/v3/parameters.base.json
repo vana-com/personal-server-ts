@@ -341,5 +341,6 @@
   "detectedRestorePaths": [
     "history-loss",
     "database-only"
-  ]
+  ],
+  "sourceLevelViews": true
 }
