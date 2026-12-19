@@ -349,6 +349,11 @@
           "[data-testid^=\"pdpp-grants-list-\"][data-testid$=\"/{sourceName}\"]"
         ],
         [
+          "offered",
+          "css",
+          "[data-testid=\"pdpp-grant-end-{decision.grantId}\"], [data-testid=\"pdpp-grant-choose-{decision.grantId}\"]"
+        ],
+        [
           "click",
           "css",
           "[data-testid=\"pdpp-grant-end-{decision.grantId}\"], [data-testid=\"pdpp-grant-choose-{decision.grantId}\"]"
@@ -392,6 +397,11 @@
           "css",
           "[data-testid^=\"pdpp-grants-show-\"][data-testid$=\"/{sourceName}\"]",
           "[data-testid^=\"pdpp-grants-list-\"][data-testid$=\"/{sourceName}\"]"
+        ],
+        [
+          "offered",
+          "css",
+          "[data-testid=\"pdpp-grant-erase-{decision.grantId}\"]"
         ],
         [
           "click",
