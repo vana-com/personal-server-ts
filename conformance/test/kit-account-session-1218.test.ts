@@ -90,3 +90,10 @@ test("writing a session's digest again, when Account's database kept the row, is
     assert.match(insert, /ON CONFLICT DO NOTHING/u);
   }
 });
+
+test("an Account left running for another owner or Personal Server is started again, and the owner's wallet row takes the new address", () => {
+  const text = readFileSync(script, "utf8");
+  assert.match(text, /\[ "\$\(cat "\$STATE_DIR\/next\.owner" 2>\/dev\/null\)" != "\$OWNER_ADDRESS \$PS_PORT" \]/u);
+  assert.match(text, /printf '%s %s' "\$OWNER_ADDRESS" "\$PS_PORT" >"\$STATE_DIR\/next\.owner"/u);
+  assert.match(text, /'\$OWNER_ADDRESS', true, now\(\)\)\s+ON CONFLICT \(id\) DO UPDATE SET address = EXCLUDED\.address/u);
+});

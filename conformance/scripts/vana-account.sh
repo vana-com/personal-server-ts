@@ -331,9 +331,21 @@ cmd_up() {
     [ -n "$gw_ready" ] || die "the Gateway fake never answered; see $STATE_DIR/gateway.log"
   fi
 
+  # Account reads the owner's wallet address and the Personal Server's address when it starts. A Personal Server started
+  # again on a new store has a new owner, so an Account left running for the old one asks the page for a wallet the
+  # suite's signer does not hold ("the page asked for an account that is not the signer's"): that Account is stopped
+  # here and started again below (its compiled routes stay in the slot).
+  if [ -s "$STATE_DIR/next.pid" ] && kill -0 "$(cat "$STATE_DIR/next.pid")" 2>/dev/null &&
+    [ "$(cat "$STATE_DIR/next.owner" 2>/dev/null)" != "$OWNER_ADDRESS $PS_PORT" ]; then
+    log "Account was started for another owner or Personal Server; starting it again"
+    kill -- "-$(cat "$STATE_DIR/next.pid")" 2>/dev/null || true
+    rm -f "$STATE_DIR/next.pid"
+    sleep 2
+  fi
   if [ -s "$STATE_DIR/next.pid" ] && kill -0 "$(cat "$STATE_DIR/next.pid")" 2>/dev/null; then
     log "Account already running (pid $(cat "$STATE_DIR/next.pid"))"
   else
+    printf '%s %s' "$OWNER_ADDRESS" "$PS_PORT" >"$STATE_DIR/next.owner"
     app_dir="$(account_app_dir "$checkout")"
     log "starting Account on 127.0.0.1:$ACCOUNT_PORT (next dev, Node $("$node_dir/node" --version), no Doppler)"
     (
@@ -368,7 +380,7 @@ cmd_up() {
     -c "INSERT INTO vana_users (id) VALUES ('$OWNER_ID') ON CONFLICT DO NOTHING" \
     -c "INSERT INTO vana_linked_wallets (id, vana_user_id, provider, chain_type, address, is_primary, verified_at)
         VALUES ('vana_wallet_conformance', '$OWNER_ID', 'privy', 'evm', '$OWNER_ADDRESS', true, now())
-        ON CONFLICT DO NOTHING" \
+        ON CONFLICT (id) DO UPDATE SET address = EXCLUDED.address" \
     -c "INSERT INTO vana_account_sessions (vana_user_id, expires_at, family_id, revocation_epoch, token_hash)
         VALUES ('$OWNER_ID', now() + interval '1 day', gen_random_uuid(), 0, '$digest')
         ON CONFLICT DO NOTHING" >/dev/null ||
