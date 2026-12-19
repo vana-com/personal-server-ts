@@ -1119,7 +1119,8 @@ export class HttpTargetAdapter implements TargetAdapter {
       // BEGIN owner scopes: credentials limited to one instance each, minted again before every case (they expire).
       // flip:res: the credential limited to another source and the cross-source reference, from the kit's `seed.foreign`.
       const connectionExpansionId = cast.fixture.ownerQuery?.connectionExpansionId;
-      const scopes = withForeignSource(ownerScopes({ cast: cast.fixture.cast, queryBase, run: kit, session, sourceAlias: kit.parameters.sourceAliases?.[cast.fixture.sourceId] ?? cast.fixture.sourceId, sourceId: cast.fixture.sourceId, ...(connectionExpansionId && { connectionExpansionId }) }), { cast: cast.fixture.cast, queryBase, run: kit, session });
+      const expansionParentId = cast.fixture.ownerQuery?.expansion?.parent;
+      const scopes = withForeignSource(ownerScopes({ cast: cast.fixture.cast, queryBase, run: kit, session, sourceAlias: kit.parameters.sourceAliases?.[cast.fixture.sourceId] ?? cast.fixture.sourceId, sourceId: cast.fixture.sourceId, ...(connectionExpansionId && { connectionExpansionId }) }), { cast: cast.fixture.cast, queryBase, run: kit, session, ...(expansionParentId !== undefined && { expansionParentId }) });
       // flip:res: the owner ending a connection through the kit's routes, and putting it back before the next case.
       const ownerInstance = ownerInstanceControl({ wholeStore: () => this.wholeStore, originals: cast.originals, run: kit, session, sourceAlias: kit.parameters.sourceAliases?.[cast.fixture.sourceId] ?? cast.fixture.sourceId, sourceId: cast.fixture.sourceId });
       await scopes?.refresh();

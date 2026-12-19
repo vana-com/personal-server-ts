@@ -31,6 +31,7 @@ interface ForeignRecord {
   readonly data: Record<string, unknown>;
   readonly id: string;
   readonly stream: string;
+  readonly expansion?: { readonly stream: string; readonly id: string; readonly parentField: string; readonly data: Record<string, unknown> };
 }
 
 type Current = Pick<OwnerQueryFixture, "blobScope" | "crossSourceReference" | "scope">;
@@ -52,6 +53,7 @@ export function withForeignSource(
     readonly queryBase: string;
     readonly run: KitRun;
     readonly session?: RouteContext["session"];
+    readonly expansionParentId?: string;
   }
 ): OwnerScopesWithForeign | OwnerScopes | undefined {
   const { cast, queryBase, run, session } = options;
@@ -119,8 +121,28 @@ export function withForeignSource(
       return;
     }
     const identity = { subject: "owner", source: FOREIGN_SOURCE, connection: handle };
+    let expansionId: string | undefined;
+    const related = record.expansion;
+    const parent = options.expansionParentId;
+    // Keep the original foreign reference fixture. Only a newly observed record in the related stream may bind the expansion witness.
+    if (related && related.stream === cast.streams.related && typeof parent === "string" && parent.length > 0 &&
+        typeof related.id === "string" && related.id.length > 0 &&
+        typeof related.parentField === "string" && /^[A-Za-z][A-Za-z0-9_]*$/.test(related.parentField)) {
+      try {
+        const sentRelated = await callRoute(
+          ingest,
+          { ...values, stream: related.stream, records: [{ id: related.id, key: related.id, emittedAt: EMITTED,
+            data: { ...related.data, [related.parentField]: parent } }] },
+          writer
+        );
+        if (accepted(sentRelated.reply.status) && await read(related.stream, related.id, listedInstance)) expansionId = related.id;
+      } catch {
+        // A missing optional expansion observation stays missing. This does not invalidate the separately read reference.
+      }
+    }
     foreign = {
-      witness: sourceWitness({ id: record.id, stream: record.stream, relatedStream: cast.streams.related, token, identity }),
+      witness: { ...sourceWitness({ id: record.id, stream: record.stream, relatedStream: cast.streams.related, token, identity }),
+        ...(expansionId !== undefined && { expansionId }) },
       restriction: {
         dimension: "source",
         token,

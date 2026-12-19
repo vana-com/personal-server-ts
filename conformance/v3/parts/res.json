@@ -21,6 +21,12 @@
       "data": {
         "id": "xsrc-target-1",
         "label": "Cross-source target"
+      },
+      "expansion": {
+        "stream": "expansion_children",
+        "id": "xsrc-expansion-child-1",
+        "parentField": "parent",
+        "data": { "id": "xsrc-expansion-child-1" }
       }
     }
   },

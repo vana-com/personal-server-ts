@@ -210,7 +210,11 @@ export interface KitParameters {
   readonly routes?: Readonly<Partial<Record<KitRouteName, RouteTemplate>>>;
   /** Streams and rows the product needs beside the suite's cast; written through `ingest` and read back, never a verdict. */
   /** `foreign`: one record of another source the owner holds, written with that source's own credential (flip:res). */
-  readonly seed?: { readonly extra?: SeedExtra; readonly foreign?: { readonly stream: string; readonly id: string; readonly data: Readonly<Record<string, unknown>> } };
+  readonly seed?: { readonly extra?: SeedExtra; readonly foreign?: {
+    readonly stream: string; readonly id: string; readonly data: Readonly<Record<string, unknown>>;
+    /** Optional independently read related row; bind its configured join field to the current synthetic parent. */
+    readonly expansion?: { readonly stream: string; readonly id: string; readonly parentField: string; readonly data: Readonly<Record<string, unknown>> };
+  } };
   /** The companion Resource Server's view id when the stream metadata names none (AS-13c). */
   readonly clientView?: string;
   /** The product publishes owner views from a source-level list: the submitted selection document lists the stream views there too. */
