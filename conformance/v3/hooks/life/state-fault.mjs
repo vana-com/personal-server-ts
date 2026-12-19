@@ -155,6 +155,16 @@ function setTokenKind(grantId, kind) {
   const db = new DatabaseSync(join(stateDir, AUTH));
   try {
     db.exec("PRAGMA ignore_check_constraints = ON");
+    // `token:<sha256 hex>`: one stored token named by its digest (an owner's bearer has no grant, contract 6.4).
+    if (grantId.startsWith("token:")) {
+      const hash = grantId.slice("token:".length);
+      const before = db.prepare("SELECT token_kind FROM pdpp_access_tokens WHERE token_hash = ?").all(hash).map((row) => row.token_kind);
+      const changed = db.prepare("UPDATE pdpp_access_tokens SET token_kind = ? WHERE token_hash = ?").run(kind, hash).changes;
+      if (Number(changed) !== 1) throw new Error("The stopped server's store does not hold exactly one access token with that digest");
+      const after = db.prepare("SELECT token_kind FROM pdpp_access_tokens WHERE token_hash = ?").all(hash).map((row) => row.token_kind);
+      if (after.some((value) => value !== kind)) throw new Error("The stored token kind did not read back as written");
+      return { before, after };
+    }
     const before = db.prepare("SELECT token_kind FROM pdpp_access_tokens WHERE grant_id = ?").all(grantId).map((row) => row.token_kind);
     const changed = db.prepare("UPDATE pdpp_access_tokens SET token_kind = ? WHERE grant_id = ?").run(kind, grantId).changes;
     if (Number(changed) === 0) throw new Error(`The stopped server's store holds no access token of grant ${grantId}`);
