@@ -432,8 +432,9 @@ export function pushedSelectionMembers(parts: PushedSelectionParts) {
   // (consent-render.ts) from the page the pushed request opened. No product selector lives in suite code.
   const pageRenderOf = (outcome: OwnerOutcome): PageRender | undefined =>
     outcome.ran.find(({ task }) => task === "show")?.captured?.consentRender?.pageRender;
+  // The revision hooks publish the selection declaration, not the general seeded source.
   const renderDetail = async (changes: Readonly<Record<string, unknown>> = {}) => ({
-    ...selectionDetail({ streams: [{ name: SELECTION_FIXTURE.stream, fields: [SELECTION_FIXTURE.minimum] }] }, productSourceId(run, await parts.sourceId())),
+    ...selectionDetail({ streams: [{ name: SELECTION_FIXTURE.stream, fields: [SELECTION_FIXTURE.minimum] }] }, productSourceId(run, SELECTION_FIXTURE.source)),
     ...changes,
   });
   /** Push one synthetic request, open its review, and take the page render the `show` task captured. */
