@@ -705,6 +705,21 @@
         "statementPatterns": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }
       }
     },
+    "clientView": {
+      "description": "The id of the published current view the companion Resource Server serves for the fixture stream, for a product whose stream metadata names no view. The suite reads the view from the stream metadata first and uses this only when the metadata names none.",
+      "type": "string",
+      "minLength": 1
+    },
+    "refusalNotice": {
+      "description": "A CSS selector for the notice the product's own page shows when its server refused to open the owner's request (a page that does not carry the server's error code). A page that shows no review and shows this notice is read as the product's refusal of the request, with no error code.",
+      "type": "string",
+      "minLength": 1,
+      "not": { "pattern": "\\$\\{" }
+    },
+    "sourceLevelViews": {
+      "description": "True when the product publishes owner views from a source-level list. The suite then sends each declaration document it submits for the fixture source with the views its streams declare also listed at source level (one list, no view added).",
+      "type": "boolean"
+    },
     "sourceAliases": {
       "description": "The product's own name for each suite source id. Intake checks each alias appears in the product's discovery documents.",
       "type": "object",
@@ -1733,6 +1748,7 @@
               "erase",
               "recover",
               "show-ending",
+              "capture-render",
               "history",
               "pending-actions",
               "app-show",
@@ -1770,6 +1786,7 @@
                   "enum": [
                     "show",
                     "show-ending",
+                    "capture-render",
                     "history",
                     "pending-actions",
                     "app-show"
@@ -3634,6 +3651,12 @@
             "optional": {
               "const": true
             },
+            "mappedOnly": {
+              "const": true
+            },
+            "otherwise": {
+              "$ref": "#/$defs/viewPath"
+            },
             "map": {
               "type": "object",
               "maxProperties": 32,
@@ -3667,6 +3690,17 @@
         },
         "facts": {
           "$ref": "#/$defs/viewFacts"
+        },
+        "pendingIn": {
+          "description": "Requests the product lists beside the grants: the answer's list at `path` holds entries, each with an array `members` of objects whose `id` is a grant id. A grant named there has the stage `pending`.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["path", "members", "id"],
+          "properties": {
+            "path": { "$ref": "#/$defs/viewPath" },
+            "members": { "$ref": "#/$defs/viewPath" },
+            "id": { "$ref": "#/$defs/viewPath" }
+          }
         }
       }
     }

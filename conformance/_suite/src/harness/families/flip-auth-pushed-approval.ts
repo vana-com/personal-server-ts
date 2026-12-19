@@ -28,7 +28,7 @@ import { ProductAnswer } from "../product-answer.ts";
 import { type ApiApprovalMemberParts, type ApiApprovalMembers, approvalMembersOver } from "../journey/api-approval-members.ts";
 import { type ApiDecision, type DecideOptions, type ApiRequestTerms, type ApiStage, productSourceId, redeemCode, requestDetails, reviewDifference, unredeemed } from "../journey/api-approval.ts";
 import { sessionOfLocation } from "../journey/api-approval-entry.ts";
-import { grantedHandles, type OwnerPageChoice } from "../journey/authorization-journey.ts";
+import { grantedHandles, type InstancePick, type OwnerPageChoice } from "../journey/authorization-journey.ts";
 import { pushedStartUrl } from "../journey/pushed-request.ts";
 
 /**
@@ -42,7 +42,7 @@ export interface PushedOwner {
   /** The endpoint the product's metadata names; read only when the kit declares no `consentEntry`. */
   authorizationEndpoint(): string;
   ownerSession(): Promise<{ readonly cookie: string; readonly origin: string } | undefined>;
-  openReview(location: string): Promise<{ readonly outcome: OwnerOutcome; readonly arrivedBefore: number }>;
+  openReview(location: string, instancePicks?: readonly InstancePick[]): Promise<{ readonly outcome: OwnerOutcome; readonly arrivedBefore: number }>;
   decideOpenReview(decision: OwnerDecision | PageDecision, opened: { readonly outcome: OwnerOutcome; readonly arrivedBefore: number }, choice?: OwnerPageChoice): Promise<{ readonly outcome: OwnerOutcome; readonly arrival?: URLSearchParams }>;
   lastArrival(): URLSearchParams | undefined;
   shownRefusal(): Promise<Record<string, unknown> | undefined>;
@@ -108,13 +108,18 @@ export function clientByName(
 }
 
 /** The session the owner's page opened, by the kit's `reviewEntry` address: the newest address the page fetched, then its location. */
-export async function sessionOfPage(run: KitRun, owner: PushedOwner, location: string): Promise<string | undefined> {
-  const fetched = [...((await owner.pageAddresses?.()) ?? [])].reverse();
-  for (const address of [...fetched, location]) {
-    const found = sessionOfLocation(run, address, location);
-    if (found !== undefined) return found;
+export async function sessionOfPage(run: KitRun, owner: PushedOwner, location: string, patientMs = 0): Promise<string | undefined> {
+  // A page shows its first screen before it reads its review, so a caller that has just seen the screen may ask again for a while.
+  const until = Date.now() + patientMs;
+  for (;;) {
+    const fetched = [...((await owner.pageAddresses?.()) ?? [])].reverse();
+    for (const address of [...fetched, location]) {
+      const found = sessionOfLocation(run, address, location);
+      if (found !== undefined) return found;
+    }
+    if (Date.now() >= until) return undefined;
+    await new Promise((resolve) => setTimeout(resolve, 250));
   }
-  return undefined;
 }
 
 /** What the product showed instead of a review: its refusal of the request, or the kit's page tasks not reaching the review. */
@@ -192,7 +197,12 @@ async function stageByPushOnce(asked: readonly ResourceStreamSelection[], option
     run,
     state,
   });
-  const opened = await owner.openReview(startUrl);
+  // When the product holds several instances (instanceId given), its page may ask the owner to pick the
+  // accounts to share before showing the review, as the plain grant flow already handles via
+  // unnamedInstancePicks. Offer the instance each stream names (namingInstance filled the unnamed ones).
+  const instancePicks: readonly InstancePick[] | undefined =
+    options.instanceId === undefined ? undefined : selection.flatMap((stream) => stream.instanceIds.map((instance) => ({ stream: stream.name, instance })));
+  const opened = await owner.openReview(startUrl, instancePicks);
   if (opened.outcome.kind !== "awaiting-decision") {
     return notReviewed(owner, opened.outcome);
   }

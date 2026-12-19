@@ -310,6 +310,11 @@ export class AuthorizationJourney {
     return this.authorizeUrl;
   }
 
+  /** The exact token address observed from the product or its declared fixture. */
+  discoveredTokenAddress(): string {
+    return URL.parse(this.tokenUrl)?.href ?? "";
+  }
+
   /** The owner's signed-in session (opened once, kept for the run). */
   signedInOwner(): Promise<{ readonly cookie: string; readonly origin: string } | undefined> {
     return this.ownerSession();
@@ -338,10 +343,14 @@ export class AuthorizationJourney {
    * Take the owner to a request the suite already sent (the product's own reply named where the owner goes next):
    * sign in and open the product's review page, then stop before any decision. One owner at a time.
    */
-  openReview(location: string): Promise<OpenedReview> {
+  openReview(location: string, instancePicks?: readonly InstancePick[]): Promise<OpenedReview> {
     const next = this.queue.then(async () => {
       const arrivedBefore = this.arrivalLog.length;
-      const outcome = await this.playOwnerOn(declaredAddress(location, declaredOrigins(this.run), "owner review address"), "none", arrivedBefore);
+      // A product holding several instances may ask the owner to pick accounts before it shows the review, even
+      // when the request names an instance; without picks the choose-accounts task expands empty and is skipped,
+      // leaving the owner stuck on the picker. The kit task is if-offered, so picks are safe when no picker shows.
+      const choice = instancePicks && instancePicks.length > 0 ? { lists: instancePickLists(instancePicks), values: {} } : undefined;
+      const outcome = await this.playOwnerOn(declaredAddress(location, declaredOrigins(this.run), "owner review address"), "none", arrivedBefore, choice);
       return { outcome, arrivedBefore };
     });
     this.queue = next.catch(() => undefined);
@@ -408,7 +417,9 @@ export class AuthorizationJourney {
    */
   async pageAddresses(): Promise<readonly string[]> {
     const page = await this.page();
-    return await page.evaluate<string[]>("performance.getEntriesByType('resource').map((entry) => entry.name)").catch(() => []);
+    // The browser's network events, then its resource timing: the timing keeps only its first 250 entries, which a development page's script chunks can fill.
+    const timed = await page.evaluate<string[]>("performance.getEntriesByType('resource').map((entry) => entry.name)").catch(() => []);
+    return [...new Set([...timed, ...page.requests.addresses()])];
   }
 
   /**
@@ -729,6 +740,14 @@ export class AuthorizationJourney {
     return named ? undefined : `the page names neither the source ${alias} nor its id`;
   }
 
+  /** The product's refusal as its own page shows it: the kit's refusal notice is on the page, which carries no error code (refusalNotice). Answered with no body members. */
+  private async noticeShown(page: Awaited<ReturnType<AuthorizationJourney["page"]>>): Promise<Record<string, unknown> | undefined> {
+    const selector = this.run.parameters.refusalNotice;
+    if (selector === undefined) return undefined;
+    const present = await page.evaluate<boolean>(`document.querySelector(${JSON.stringify(selector)}) !== null`).catch(() => false);
+    return present ? {} : undefined;
+  }
+
   /** The OAuth error the product's authorization endpoint is showing in the browser, when it shows one. */
   private async refusalShown(): Promise<Record<string, unknown> | undefined> {
     const page = await this.page();
@@ -737,7 +756,7 @@ export class AuthorizationJourney {
       const shown = object(JSON.parse(text));
       return typeof shown.error === "string" ? shown : undefined;
     } catch {
-      return undefined;
+      return await this.noticeShown(page);
     }
   }
 

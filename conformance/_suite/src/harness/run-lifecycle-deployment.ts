@@ -43,6 +43,8 @@ export interface RunLifecycleOptions {
   readonly persistedGrantVersions?: readonly string[];
   /** The restore paths the kit declares its product's mechanism detects (Core 1814); left out, a restore case is not-run naming this input. */
   readonly detectedRestorePaths?: readonly RestorePath[];
+  /** Independently supplied readings, still bound to the captured text at judgment. */
+  readonly proseReadings?: LifecycleDeployment["proseReadings"];
   /** Features the product declares it does not offer, each with its own statement. */
   readonly absentCapabilities?: Readonly<Partial<Record<keyof NonNullable<LifecycleDeployment["capabilities"]>, { readonly source: string }>>>;
   /** The product's own members for a fixture opened at `time`. */
@@ -144,6 +146,7 @@ export function runLifecycleDeployment(options: RunLifecycleOptions): LifecycleD
   const { channel } = options;
   return {
     ...(options.detectedRestorePaths && { detectedRestorePaths: options.detectedRestorePaths }),
+    ...(options.proseReadings && { proseReadings: options.proseReadings }),
     ...(options.absentCapabilities && {
       capabilities: Object.fromEntries(
         Object.entries(options.absentCapabilities).map(([name, claim]) => [name, { supported: false, source: claim.source }])
@@ -175,6 +178,8 @@ export function runLifecycleDeployment(options: RunLifecycleOptions): LifecycleD
       // The armed child-write fault (`armed`) and what the ending that met it sent (`sent`), for the witness read afterwards.
       let childWrite: { armed?: string; sent?: ChildWriteSent } = {};
       let evidenceFaultArmed = false;
+      // AS-21: the families issued for the upgrade case and the linkage each is to have after it.
+      const legacyFamilies = new Map<string, "linked" | "unlinked">();
       let holding: HoldingProxy | undefined;
       // The armed crash of the next revocation (`crashDuringRevocation`: a kill `afterMs` after the request was sent;
       // `crashAfterRetainingRevocation`: a kill once the product acknowledged it, the answer dropped) and whether it happened.
@@ -294,6 +299,34 @@ export function runLifecycleDeployment(options: RunLifecycleOptions): LifecycleD
               };
               const [control, candidate] = [await read(controlId), await read(candidateId)];
               return control && candidate ? { inputs: [control, candidate], supportedVersions: options.persistedGrantVersions as readonly string[] } : null;
+            },
+          }),
+          // AS-21 upgrade controls: both families are issued through the ordinary routes; the upgrade is the
+          // stored-state fault that removes the unlinked family's bearer-to-family link on the stopped instance
+          // and brings the product back (the launcher's fault verb stops, changes and restarts), then each
+          // family's link is read back from the store the current reader opened.
+          ...(product.issue && channel.storedFault && {
+            issueLegacyFamily: async (linkage: "linked" | "unlinked") => {
+              const grant = await product.issue?.({ accessMode: "continuous", refresh: true });
+              if (grant) legacyFamilies.set(grant.grantId, linkage);
+              return grant ?? null;
+            },
+            upgradeFamilies: async () => {
+              if (legacyFamilies.size === 0 || !channel.storedFault) return null;
+              for (const [grantId, linkage] of legacyFamilies) {
+                if (linkage === "unlinked") await channel.storedFault("family-unlinked", grantId);
+              }
+              const families: { grantId: string; persistedBearerLink: boolean }[] = [];
+              for (const grantId of legacyFamilies.keys()) {
+                const links = (await channel.storedFault("family-link", grantId))?.after;
+                if (!Array.isArray(links) || links.length === 0) return null;
+                families.push({ grantId, persistedBearerLink: links.every((link) => typeof link === "string" && link.length > 0) });
+              }
+              return {
+                writerVersion: "stored rows with no bearer-to-family link",
+                readerVersion: "current reader",
+                families,
+              };
             },
           }),
           historyStorageDevices: async () => parseHistoryDevices(await channel.fault("history-devices")),

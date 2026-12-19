@@ -20,6 +20,7 @@ import { request } from "../http.ts";
 import { baseValues, connectionOf, type KitRun, routeContext } from "../kit/kit-config.ts";
 import { callRoute, expandTemplate, type RouteContext } from "../kit/route-template.ts";
 import { ProductAnswer } from "../product-answer.ts";
+import { withSourceViews } from "../kit/source-views.ts";
 import { declarationDocumentMember } from "./declaration-submit.ts";
 import { mintedOwner } from "./minted-owner.ts";
 import { sourceCredential } from "./source-connection.ts";
@@ -173,6 +174,11 @@ function recordFor(stream: Stream): { readonly data: Record<string, unknown>; re
   return { id, key, data };
 }
 
+/** The selection document as the product reads it: with the stream views also listed at source level when the kit says so (sourceLevelViews). */
+export function selectionDocumentFor(run: KitRun, document: Record<string, unknown>): Record<string, unknown> {
+  return run.parameters.sourceLevelViews === true ? withSourceViews({ ...document, streams: Array.isArray(document.streams) ? document.streams : [] }) : document;
+}
+
 export async function seedSelectionSource(options: {
   readonly queryBase: string;
   readonly run: KitRun;
@@ -208,7 +214,7 @@ export async function seedSelectionSource(options: {
     declaration: { source: { id: sourceId, name: "Conformance selection fixture", version: SELECTION_FIXTURE.revision }, streams },
   };
   if (declareDocument !== undefined) {
-    const declared = await declareDocument(document);
+    const declared = await declareDocument(selectionDocumentFor(run, document));
     if (declared === null) {
       throw stop.control("seed", "The declaration document route did not produce an admission answer");
     }

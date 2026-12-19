@@ -313,6 +313,7 @@ package generates this table from the selection expressions.
 | `authorizationEntry.parameters` | no name Core or OAuth defines; each value a literal with no case value | refusal (schema) |
 | `ownerReadScope` | values exactly `{source}` or `{sourceAlias}`; no name Core's query interface defines | refusal |
 | `ingestConflict` | status 400, 409, 412 or 422, a non-empty code, a key path; at run time the conjunction and the distinctness probe in section 4.5 | refusal (schema); at run time `fail` or `error` |
+| `clientView` | a non-empty string | refusal |
 | `sourceAliases` | each target is a source in the product's discovery; no two suite sources share a target | refusal |
 | `connectionAliases` | keyed by a suite source (an unknown key is refused at intake); each `${NAME}` a launcher value that is not an identity credential, password or client secret | refusal for an unknown key; otherwise the seed for that source stops before anything is sent |
 | `collect.runs` | one run for each `source-declaration` subject; `inputs` inside the kit; every declared stream collected at least once | refusal; empty coverage at run time leaves the claim `incomplete` |
@@ -714,6 +715,7 @@ product afterwards, by ordinary requests; a fault's own output decides nothing e
 | `store-binding-absent` `--arg <grant id>` | stopped | remove, from the stored record of that grant, the member that binds it to its client (the record stays intact in every other way) | none |
 | `database-copy` `--arg <id>` | stopped | keep a copy of the authorization database and its sidecars only, named `<id>` | none |
 | `database-restore` `--arg <id>` | stopped | put that copy back, leaving every other file as it is (the restore path `database-only`) | none |
+| `wall-clock-offset` `--arg <seconds>` | stopped | set the wall clock the product reads at every later start of this instance, as a whole number of seconds from the machine's (a negative number sets it back; `0` sets it right); the verb is not offered without the means to shift a process's clock | none |
 | `serving-instance` | running | read, from the machine, the identity of the process now answering | the identity, one line |
 | `child-write-arm` `--arg <n>` | running | make the product's `n`th write of the authorization anchor, counted from now, fail once with an I/O error (the suite sends one owner ending whose grants are written one by one, so the grant at index `i` is write `i+1`) | none |
 | `child-write-observe` `--arg <json>` | running | from the machine's own trace of that write and the store's records, read which grant's write failed and that the earlier grant's record was kept first; detach the fault. The argument is `{"grants":[...],"grantId","position"}` | `{"grantId","precedingGrantId","instanceId"}`, or none when the boundary was not seen |
@@ -851,7 +853,9 @@ reads the answer. `detectedRestorePaths` (top level) lists the restore paths the
 When the owner's lifecycle views (grant list, history currency, stored instruction) are not the suite's built-in
 shapes, `ownerLifecycleView` lists one decoder per view: its `url` on a checked base with no query string, and the
 member paths of its facts (`top`, or a `grants` or `reports` collection). A decoder is data the suite applies to an
-answer it captured itself; it never supplies a fact.
+answer it captured itself; it never supplies a fact. A fact with a `map` may also set `mappedOnly` and `otherwise`: a
+value the map does not name is then read from the `otherwise` path instead (for a stage the product marks in one member
+when pending and in another once reported). A `grants` collection may also set `pendingIn` (`path`, `members`, `id`): grants the answer lists as pending requests beside the grants, not on them, read as stage `pending`.
 Seeding as `operator` is allowed because it only arranges state, which the suite reads back as the owner (R4).
 
 ### 6.3 Case values and templates

@@ -58,6 +58,11 @@ export const STORED_CHANGES: ReadonlySet<string> = new Set([
   // What the stored record of a grant holds for its version, its client binding and its streams' required-fields lists (no change):
   // `{before, after}` are both `{version, bound, floor}`. The persisted-reader cases (AS-21) read the grants they damaged with it.
   "grant-shape",
+  // The upgrade premise (AS-21): a grant's client token rows lose the stored link to their refresh family
+  // (`family-unlinked`, the state an older writer that stored no link would leave), and the read of that link as
+  // stored (`family-link`, no change). Each prints `{before, after}`: the family ids of the client token rows.
+  "family-unlinked",
+  "family-link",
 ]);
 
 /** A second instance the run started. Its addresses and credentials are in its private context file. */
@@ -103,6 +108,45 @@ export interface CaseChannelClient {
   /** Version 3: the disposable second instance (PDPP_INSTANCE=2), optionally started from a saveState handle. */
   readonly secondInstance: (options?: { readonly configuration?: Readonly<Record<string, unknown>>; readonly restoreFrom?: string }) => Promise<SecondInstance>;
 }
+
+/** A typed, redacted operator receipt: the launcher matched the product log line by Request-Id inside its hook. */
+export interface OperatorReceipt {
+  readonly requestId: string;
+  readonly kind: "invalid-stored-time" | "internal-fault";
+  readonly interval: { readonly from: number | null; readonly to: number | null };
+  /** False when the launcher captured no product output at all: absence of a diagnostic then proves nothing. */
+  readonly captured: boolean;
+  readonly reports?: readonly { readonly stream: string; readonly id: string; readonly field: string }[];
+  readonly storageFault?: boolean;
+}
+
+/** Parse a receipt, refusing anything that is not exactly the typed shape (never raw log text). */
+export function parseOperatorReceipt(stdout: string, requestId: string, kind: OperatorReceipt["kind"]): OperatorReceipt | null {
+  let value: unknown;
+  try { value = JSON.parse(stdout); } catch { return null; }
+  if (typeof value !== "object" || value === null) return null;
+  const r = value as Record<string, unknown>;
+  const interval = r.interval as Record<string, unknown> | undefined;
+  if (r.requestId !== requestId || r.kind !== kind || typeof r.captured !== "boolean" || !interval) return null;
+  const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
+  const reports = Array.isArray(r.reports)
+    ? r.reports.filter((x): x is { stream: string; id: string; field: string } =>
+        typeof x === "object" && x !== null && ["stream", "id", "field"].every((k) => typeof (x as Record<string, unknown>)[k] === "string"))
+    : undefined;
+  return { requestId, kind, interval: { from: num(interval.from), to: num(interval.to) }, captured: r.captured,
+    ...(reports && { reports }), ...(typeof r.storageFault === "boolean" && { storageFault: r.storageFault }) };
+}
+
+/** The generic operator-diagnostic control over the case channel: declared fault injection plus receipt reads. */
+export function operatorDiagnosticControl(channel: CaseChannelClient) {
+  return {
+    receipt: async (kind: OperatorReceipt["kind"], requestId: string, from: number, to: number) =>
+      parseOperatorReceipt(await channel.fault("operator-receipt", JSON.stringify({ requestId, kind, from, to })), requestId, kind),
+    failNextRecordLookup: async () => { await channel.fault("record-store-fault"); },
+    repairRecordStore: async () => { await channel.fault("record-store-repair"); },
+  };
+}
+export type OperatorDiagnosticControl = ReturnType<typeof operatorDiagnosticControl>;
 
 export class CaseChannelError extends Error {
   readonly action: string;

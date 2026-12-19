@@ -29,9 +29,10 @@ import { callRoute, declaredAddress, expandAddress, type RouteReply } from "../k
 import { sentRequestOf } from "../journey/api-approval.ts";
 import { AuthorizationJourney } from "../journey/authorization-journey.ts";
 import { declarationDocumentMember } from "../seed/declaration-submit.ts";
-import { selectionDescriptors } from "../seed/selection-seed.ts";
+import { selectionDescriptors, selectionDocumentFor } from "../seed/selection-seed.ts";
 import { SELECTION_FIXTURE } from "../selection-fixture.ts";
 import { source as SELECTION_SOURCE } from "../standins/authorization.ts";
+import { openRecovering } from "../kit/history-recovery.ts";
 import { sessionOfPage, type PushedOwner } from "./flip-auth-pushed-approval.ts";
 import { decideOnRoute, pageCannotCarryChoice } from "./flip-auth-review-capture.ts";
 import { successfulOf } from "./privacy-successful.ts";
@@ -155,7 +156,7 @@ async function reviewFlow(run: KitRun, owner: PushedOwner, state: string, detail
     left(`the push was answered ${sent.reply.status} with no request_uri`);
     return { events, receipt };
   }
-  const opened = await owner.openReview(entryOf(run, values, requestUri));
+  const opened = await openRecovering(run, () => owner.openReview(entryOf(run, values, requestUri)));
   // The pushed receipt is already the product's answer: an ineligible page that explains/returns instead of
   // awaiting a decision still leaves the paired receipts to judge (AS-52 capability:par must not mask them).
   if (opened.outcome.kind !== "awaiting-decision") {
@@ -249,7 +250,7 @@ async function controlPair(run: KitRun, owner: PushedOwner, state: string, detai
 export async function declareSelectionSource(run: KitRun): Promise<{ readonly accepted: boolean; readonly status?: number; readonly body?: unknown }> {
   const { document, presets, streams } = selectionDescriptors();
   const byDocument = declarationDocumentMember({ run, session: async () => undefined });
-  if (byDocument) return (await byDocument(document)) ?? { accepted: false };
+  if (byDocument) return (await byDocument(selectionDocumentFor(run, document))) ?? { accepted: false };
   const route = run.parameters.routes?.declarationSubmit;
   if (route === undefined) throw stop.control("declare.submit", "A route that submits the suite's selection source declaration");
   const { reply } = await callRoute(

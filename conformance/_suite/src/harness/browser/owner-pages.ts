@@ -77,7 +77,7 @@ export interface CapturedRegion {
 }
 
 /** The tasks that only show the owner something; only they may carry a `capture`. */
-export const DISPLAY_TASKS: ReadonlySet<string> = new Set(["show", "history", "pending-actions", "show-ending", "app-show"]);
+export const DISPLAY_TASKS: ReadonlySet<string> = new Set(["show", "capture-render", "history", "pending-actions", "show-ending", "app-show"]);
 
 /** One page task of the contract's `pages`: a task name, the address it applies to, and its commands. */
 export interface PageTask {
@@ -360,7 +360,12 @@ const literal = (value: string) => JSON.stringify(value);
 export const REGION_READER = (selector: string, mode: string) => `(() => {
   const el = document.querySelector(${JSON.stringify(selector)});
   if (el === null) return { found: false };
-  if (${JSON.stringify(mode)} === "lines") return { found: true, text: Array.from(document.querySelectorAll(${JSON.stringify(selector)})).map((match) => (match.innerText || match.textContent || "").replace(/\\s+/g, " ").trim()).filter(Boolean).join("\\n"), ...(document.documentElement.getAttribute("lang") && { pageLang: document.documentElement.getAttribute("lang") }) };
+  if (${JSON.stringify(mode)} === "lines") {
+    const text = Array.from(document.querySelectorAll(${JSON.stringify(selector)})).map((match) => (match.innerText || match.textContent || "").replace(/\\s+/g, " ").trim()).filter(Boolean).join("\\n");
+    // The element can appear before its text; keep polling rather than sealing an empty observation.
+    if (text === "") return { found: false };
+    return { found: true, text, ...(document.documentElement.getAttribute("lang") && { pageLang: document.documentElement.getAttribute("lang") }) };
+  }
   const parts = [];
   if (${JSON.stringify(mode)} === "content") {
     const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
