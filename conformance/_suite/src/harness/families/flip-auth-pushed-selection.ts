@@ -623,8 +623,10 @@ export function pushedSelectionMembers(parts: PushedSelectionParts) {
       // The requester identity states the kit registered clients for: the same members `controls.identityClient` answers from.
       const identityClient = run.parameters.identityClients !== undefined ? identityClientMember(run.parameters.identityClients, main) : undefined;
       const entryOfOwner = await publicEntry();
-      const completion = await streamCompletionFromChannel(caseChannelFromEnv(), { source: productSourceId(run, await parts.sourceId()), instance: seeded.instanceId });
-      const approvalLink = approvalLinkFromKit(run, undefined, productSourceId(run, await parts.sourceId()));
+      // Completeness and retained consent belong to the seeded selection source, not the general grant fixture.
+      const selectionSourceAlias = productSourceId(run, SELECTION_FIXTURE.source);
+      const completion = await streamCompletionFromChannel(caseChannelFromEnv(), { source: selectionSourceAlias, instance: seeded.instanceId });
+      const approvalLink = approvalLinkFromKit(run, undefined, selectionSourceAlias);
       return { logoRender, renderInert, redirectValidation, resultDelivery, ...completion, ...(approvalLink && { approvalLink }), ...(entryOfOwner && { publicEntry: entryOfOwner }), ...(canary && { declarationActivity: canary.activity, unacceptedSource: canary.source }), clientId: main.id, ...(identityClient && { identityClient }), instanceId: seeded.instanceId, submit, ...(seeded.countRecords && { countRecords: seeded.countRecords }), ...(parts.revisionHooks?.()), ...(await seeded.declarationFacts?.()), ...(run.parameters.declarationAcceptance && { declarationAcceptance: run.parameters.declarationAcceptance }), ...(run.parameters.disclosureTemplate && { disclosureTemplate: run.parameters.disclosureTemplate }), ...(run.parameters.clientOffersDeletion && { clientOffersDeletion: run.parameters.clientOffersDeletion.offers }) };
     },
   };

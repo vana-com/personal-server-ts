@@ -209,8 +209,10 @@ export function selectionMembers(parts: SelectionMemberParts) {
     selectionFixture: async (): Promise<SelectionFixture | null> => {
       const seeded = await parts.selectionSource();
       if (seeded === undefined) return null;
-      const completion = await streamCompletionFromChannel(caseChannelFromEnv(), { source: productSourceId(run, await parts.sourceId()), instance: seeded.instanceId });
-      const approvalLink = approvalLinkFromKit(run, undefined, productSourceId(run, await parts.sourceId()));
+      // Completeness and retained consent belong to the seeded selection source, not the general grant fixture.
+      const selectionSourceAlias = productSourceId(run, SELECTION_FIXTURE.source);
+      const completion = await streamCompletionFromChannel(caseChannelFromEnv(), { source: selectionSourceAlias, instance: seeded.instanceId });
+      const approvalLink = approvalLinkFromKit(run, undefined, selectionSourceAlias);
       return { clientId: (await parts.client()).id, instanceId: seeded.instanceId, submit, ...completion, ...(approvalLink && { approvalLink }), ...(seeded.countRecords && { countRecords: seeded.countRecords }), ...(await seeded.declarationFacts?.()), ...(run.parameters.declarationAcceptance && { declarationAcceptance: run.parameters.declarationAcceptance }), ...(run.parameters.disclosureTemplate && { disclosureTemplate: run.parameters.disclosureTemplate }), ...(run.parameters.clientOffersDeletion && { clientOffersDeletion: run.parameters.clientOffersDeletion.offers }) };
     },
   };
