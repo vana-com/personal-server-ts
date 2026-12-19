@@ -75,6 +75,7 @@ done
 # shellcheck disable=SC1091
 . "$KIT/suite.env"
 export PDPP_VANA_PS="$REPO" PDPP_VANA_REF="${VANA_PS_COMMIT:-$PERSONAL_SERVER_COMMIT}"
+export PDPP_VANA_TREE_PARK="$PDPP_STATE_DIR.tree-park"
 export PDPP_VANA_STATE_DIR="$PDPP_STATE_DIR/server" PDPP_VANA_ACCOUNT_STATE_DIR="$PDPP_STATE_DIR/account"
 export PDPP_VANA_SEED=none
 FAKETIME_LIBRARY="${FAKETIME_LIBRARY:-/usr/lib/x86_64-linux-gnu/faketime/libfaketime.so.1}"
