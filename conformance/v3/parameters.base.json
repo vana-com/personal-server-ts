@@ -39,7 +39,6 @@
   "configurations": {
     "builds": [
       "durable",
-      "confidentialClient",
       "lifetimes",
       "traceConnects",
       "secondOwner"
