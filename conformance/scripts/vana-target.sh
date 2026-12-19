@@ -1778,6 +1778,11 @@ cmd_stop() {
       log "cannot confirm the owned process stopped; leaving its files intact"
       return 1
     fi
+    # A traced boot (traceConnects) records the strace parent, which leaves its server running when it ends on a signal: the
+    # server runs in the same session, so the whole group goes with it.
+    if [ -s "$STATE_DIR/outbound-connects.trace" ] && [[ "$pid" =~ ^[0-9]+$ ]]; then
+      kill -KILL -- "-$pid" 2>/dev/null || true
+    fi
   fi
   remove_run_worktree || { log "cannot remove the registered conformance worktree; leaving state intact"; return 1; }
   # server.log holds the per-boot dev token, so it goes even when the rest of a
