@@ -39,6 +39,13 @@ port() {
   if [ -n "${!name:-}" ]; then printf '%s' "${!name}"; else die "no port for listener $1"; fi
 }
 
+# The Account checkout every verb that starts or stops Account names the same way: `down` removes the instance's slot
+# inside it, so a `down` that did not know the checkout would leave the slot (about 2 GB) behind.
+account_checkout() {
+  PDPP_VANA_ACCOUNT_CHECKOUT="${PDPP_VANA_ACCOUNT_CHECKOUT:-${VANA_ACCOUNT_CHECKOUT:-$HOME/.cache/pdpp-conformance/unity-surfaces-$ACCOUNT_COMMIT}}"
+  export PDPP_VANA_ACCOUNT_CHECKOUT
+}
+
 verb="${1:-}"
 [ $# -gt 0 ] && shift
 # The suite's own client listener (the listener named CALLBACK): the product registers its address as a redirect URI of the
@@ -169,10 +176,9 @@ print("history-loss" if c.get("historyLoss") else f if isinstance(f, str) else "
   lifetimes:*) export PDPP_VANA_ACCESS_TOKEN_SECONDS="${applied#lifetimes:}" ;;
   confidential) ;;
   esac
-  PDPP_VANA_ACCOUNT_CHECKOUT="${PDPP_VANA_ACCOUNT_CHECKOUT:-${VANA_ACCOUNT_CHECKOUT:-$HOME/.cache/pdpp-conformance/unity-surfaces-$ACCOUNT_COMMIT}}"
+  account_checkout
   [ -f "$PDPP_VANA_ACCOUNT_CHECKOUT/apps/account/package.json" ] ||
     die "no installed Account checkout at $PDPP_VANA_ACCOUNT_CHECKOUT (conformance/scripts/vana-account.sh fetch installs one at ACCOUNT_COMMIT)"
-  export PDPP_VANA_ACCOUNT_CHECKOUT
   # A wall clock set back by the fault wall-clock-offset stays set for every start of this instance (libfaketime, server only).
   if [ -s "$PDPP_STATE_DIR/wall-clock-offset" ]; then
     PDPP_VANA_WALL_CLOCK_OFFSET="$(tr -dc '0-9-' < "$PDPP_STATE_DIR/wall-clock-offset")"
@@ -397,6 +403,7 @@ down)
     export PDPP_VANA_ACCOUNT_DB_PORT="$PDPP_LISTEN_ACCOUNT_DB" PDPP_VANA_ACCOUNT_PORT="$PDPP_LISTEN_APP"
     export PDPP_VANA_ACCOUNT_SLOT="p$PDPP_LISTEN_APP"
   fi
+  account_checkout
   stop_all
   ;;
 release) exit 0 ;;
