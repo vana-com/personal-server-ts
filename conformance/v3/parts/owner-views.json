@@ -19,6 +19,10 @@
         "facts": {
           "grantId": "grant_id",
           "readState": "lifecycle.read_state",
+          "status": {
+            "path": "status",
+            "optional": true
+          },
           "reason": {
             "path": "lifecycle.ending.reason",
             "optional": true
@@ -102,6 +106,19 @@
           "keep.purpose": "purpose_code",
           "keep.ordinarySurvivingUse": "options.keep.surviving_use",
           "keep.retention": "options.keep.retention_limit"
+        }
+      }
+    },
+    {
+      "url": "{as}/owner/grants/end",
+      "top": {
+        "complete": "result.complete"
+      },
+      "grants": {
+        "path": "result.grants",
+        "facts": {
+          "grantId": "grant_id",
+          "stage": "state"
         }
       }
     },

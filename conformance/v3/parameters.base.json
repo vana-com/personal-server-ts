@@ -5,7 +5,7 @@
   "subject": {
     "id": "personal-server",
     "pins": {
-      "suite": "bdedba0b8eceb2164e9e46a3ee26aedac1024884",
+      "suite": "fdd92d2057cc2b404d2a48587b70696703fb0ad6",
       "product": "05d57c8d6238e2ac7442d62b0a3da6037ab0f79e",
       "components": {
         "account": "d305241690a918993a26e8885cff2fe8dd96a032"
@@ -301,6 +301,7 @@
   "timings": {
     "startSeconds": 600
   },
+  "persistedGrantVersions": ["0.1.0", "0.1.0-candidate", "0.2.0"],
   "detectedRestorePaths": [
     "history-loss",
     "database-only"

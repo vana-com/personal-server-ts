@@ -219,6 +219,13 @@ function storedChange(change, grantId, selector) {
       const reading = storedGrantReading(grantId);
       return { before: reading, after: reading };
     }
+    case "grant-shape": {
+      // No change: what the file holds for the grant's version, its client binding and its streams' required-fields lists.
+      const document = readGrant(grantId);
+      const streams = Array.isArray(document.streams) ? document.streams : [];
+      const reading = { version: typeof document.version === "string" ? document.version : null, bound: document.client !== undefined && document.client !== null, floor: streams.length > 0 && streams.every((stream) => isObject(stream) && Array.isArray(stream.required_fields)) };
+      return { before: reading, after: reading };
+    }
     case "grant-widen": {
       // Corruption: every stream's field list becomes the selector's comma-separated list; the integrity value stays as issued.
       const fields = String(selector ?? "").split(",").filter(Boolean);
