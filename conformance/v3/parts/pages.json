@@ -200,7 +200,7 @@
         [
           "capture",
           "timeExplanation",
-          "[data-testid=\"pdpp-streams\"] [data-testid^=\"pdpp-stream-time-\"]",
+          "[data-testid^=\"pdpp-stream-time-\"]",
           "lines"
         ],
         [
@@ -208,6 +208,12 @@
           "stream.{stream}.fields",
           "[data-testid=\"pdpp-stream-fields-{stream}\"], [data-testid=\"pdpp-resolved-fields-{stream}\"]",
           "text"
+        ],
+        [
+          "capture",
+          "stream.{stream}.necessity",
+          "[data-testid=\"pdpp-stream-necessity-{stream}\"]",
+          "render"
         ],
         [
           "capture",
