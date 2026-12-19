@@ -12,11 +12,13 @@
 // self-test fixture would, never a grant of another kind.
 
 import { CaseStop, stop } from "../case-stop.ts";
+import { mayReadAs } from "./declared-client.ts";
 import type { GrantRequest, IssuedGrant, TargetAdapter } from "../adapter.ts";
 import { bodyDecided } from "../core-route-reads.ts";
 import { type PdppResponse, request, requestCore } from "../http.ts";
 import { baseValues, confidentialClientAuthorization, defaultOwnerSourceValues, type KitRun, routeContext } from "../kit/kit-config.ts";
 import { plainObject, text } from "../kit/reply-reading.ts";
+import { historyNotCurrent } from "../kit/history-recovery.ts";
 import { callRoute, type RouteTemplate } from "../kit/route-template.ts";
 import type { LifecycleDisposition } from "../lifecycle-deployment.ts";
 import type { ProductLifecycleMembers } from "../run-lifecycle-deployment.ts";
@@ -162,6 +164,13 @@ export function lifecycleMembersFromRoutes(parts: LifecycleRouteParts): ProductL
       ...(asking !== "client" && { client: asking }),
       ...(options.accessMode && { accessMode: options.accessMode }),
       ...(options.retentionDays !== undefined && { retention: { maxDuration: `P${options.retentionDays}D`, onExpiry: "delete" as const } }),
+    }).catch(async (error: unknown) => {
+      // A product that has not made its restored history current issues nothing: the owner's own pages are refused,
+      // which is the product's answer, not a fault of the pages. Only the owner's history read says so.
+      if (error instanceof CaseStop && (await historyNotCurrent(run))) {
+        return null;
+      }
+      throw error;
     });
     if (issued === null) {
       return null;
@@ -392,8 +401,12 @@ function protocolMembers(
 ): ProductLifecycleMembers {
   const stream = castStream().name;
   const read: NonNullable<ProductLifecycleMembers["read"]> = async (accessToken, clientId) => {
-    if (clientId !== undefined) {
-      throw stop.control("lifecycleDeployment.open.read.client", "A read as a second client: the suite's fixture holds one provisioned client (parameters.clients)");
+    // The read carries no client claim (the token names its client), so a read as any client the kit
+    // declares is this same ordinary read; only a client the kit does not declare stops the case.
+    // The product's own grant record can name a declared client by another id (a hosted client document's address): the
+    // token the suite itself issued to that client is its own, so it is one the kit declared.
+    if (clientId !== undefined && !mayReadAs(run.parameters.clients, clientOfToken.get(accessToken), clientId)) {
+      throw stop.control("lifecycleDeployment.open.read.client", "A read as a second client the kit does not declare (parameters.clients)");
     }
     const reply = await requestCore(where.queryBase, `${where.queryBase}/streams/${encodeURIComponent(stream)}/records`, { token: accessToken, query: { limit: "1" } });
     return reply.status;

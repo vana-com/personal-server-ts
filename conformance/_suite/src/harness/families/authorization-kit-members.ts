@@ -7,7 +7,7 @@
 
 import { randomUUID } from "node:crypto";
 import { stop } from "../case-stop.ts";
-import { baseValues, connectionOf, type KitIdentityClient, type KitRun, routeContext } from "../kit/kit-config.ts";
+import { baseValues, connectionOf, type KitRun, routeContext } from "../kit/kit-config.ts";
 import { callRoute, type RouteContext } from "../kit/route-template.ts";
 import { mintedOwner } from "../seed/minted-owner.ts";
 import { kitIntrospect } from "../seed/token-introspect.ts";
@@ -15,31 +15,11 @@ import { routeRefusal } from "../seed/record-writes.ts";
 import { declarationDocumentMember } from "../seed/declaration-submit.ts";
 import { connectSelectionInstance, SELECTION_CONNECTION, selectionDescriptors } from "../seed/selection-seed.ts";
 import { SELECTION_FIXTURE } from "../selection-fixture.ts";
-import type { IdentityClient, IdentityState, SelectionFixture } from "../selection-fixture.ts";
+import type { SelectionFixture } from "../selection-fixture.ts";
 import { source as SELECTION_SOURCE } from "../standins/authorization.ts";
 import type { AuthorizationControls, AuthorizationFamily, OwnerEligibility } from "./authorization.ts";
 
-const sameSources = (declared: readonly string[], asked: readonly string[]) =>
-  declared.length === asked.length && declared.every((source) => asked.includes(source));
-
-/**
- * `controls.identityClient`: the client the kit declares in the asked state. The state with no name source and no trust
- * is the kit's declared client for it, else the suite's own client, which carries no identity. A state the kit declares no client for answers null.
- */
-export function identityClientMember(
-  declared: readonly KitIdentityClient[] | undefined,
-  main: { readonly id: string; readonly redirectUri: string }
-): NonNullable<AuthorizationControls["identityClient"]> {
-  return (state: IdentityState): Promise<IdentityClient | null> => {
-    const entry = declared?.find((client) => client.trusted === state.trusted && sameSources(client.sources, state.sources));
-    if (entry === undefined && state.sources.length === 0 && !state.trusted) {
-      return Promise.resolve({ id: main.id, names: {}, redirectUri: main.redirectUri });
-    }
-    return Promise.resolve(
-      entry === undefined ? null : { id: entry.clientId, names: entry.names ?? {}, redirectUri: entry.redirectUri ?? main.redirectUri }
-    );
-  };
-}
+export { identityClientMember } from "./identity-client.ts";
 
 const accepted = (status: number) => status >= 200 && status < 300;
 
@@ -131,7 +111,12 @@ export function eligibilityFromKit(parts: EligibilityParts): EligibilityMembers 
 export type DeclarationVariant = Extract<OwnerEligibility, "declaration-acceptance" | "temporal-capability" | "view-availability">;
 
 export interface DeclarationRevisionMembers {
-  readonly controls: Pick<AuthorizationControls, "publishNextDeclaration" | "setDeclarationLabel" | "setLocalizedDeclarationName">;
+  readonly controls: Pick<AuthorizationControls, "publishNextDeclaration" | "setDeclarationLabel" | "setLocalizedDeclarationName"> & {
+    /** The fixture stream's display label as a language map, with the declaration's default language (AS-34). */
+    readonly setLocalizedStreamLabel: (values: Readonly<Record<string, string>>, defaultLanguage: string) => Promise<void>;
+    /** The fixture stream's own description, as its declaration states it (the claims sink's page, AS-49/5.10-8). */
+    readonly setStreamDescription: (description: string) => Promise<void>;
+  };
   /**
    * The selection fixture's own revision hook (Core 1405: the floor an issued grant froze does not change): the fixture stream's
    * floor gains its removable field, published as the fixture's `nextRevision`. The same revision record serves the family's
@@ -255,6 +240,25 @@ export function declarationRevisionsFromKit(parts: EligibilityParts): Declaratio
         changed = true;
         const display = { ...object(current.display), name: { ...names }, default_language: defaultLanguage };
         await publish("controls.setLocalizedDeclarationName", { ...current, declaration_version: nextVersion("selection-names"), display });
+      },
+      setLocalizedStreamLabel: async (values, defaultLanguage) => {
+        changed = true;
+        const display = { ...object(current.display), default_language: defaultLanguage };
+        const streams = (Array.isArray(current.streams) ? current.streams : []).map((row) => {
+          const stream = object(row);
+          return stream.name === SELECTION_FIXTURE.stream
+            ? { ...stream, display: { ...object(stream.display), label: { ...values } } }
+            : row;
+        });
+        await publish("controls.setLocalizedStreamLabel", { ...current, declaration_version: nextVersion("selection-stream-label"), display, streams });
+      },
+      setStreamDescription: async (description) => {
+        changed = true;
+        const streams = (Array.isArray(current.streams) ? current.streams : []).map((row) => {
+          const stream = object(row);
+          return stream.name === SELECTION_FIXTURE.stream ? { ...stream, description } : row;
+        });
+        await publish("controls.setStreamDescription", { ...current, declaration_version: nextVersion("selection-stream-description"), streams });
       },
     },
     restore: async () => {

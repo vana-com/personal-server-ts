@@ -31,6 +31,8 @@ import { type DeclarationRevisionMembers, type EligibilityMembers, identityClien
 import { declaredFieldsOfDeclaration, isUnplayable, planOwnerPageChoice } from "./owner-page-choice.ts";
 import { CLIENT_REQUEST_STATE } from "../client-selection.ts";
 import { arrivalFromRoute, decideOnRoute, pageOfferedNoDecision, readOpenReview } from "./flip-auth-review-capture.ts";
+import { sessionOfPage } from "./flip-auth-pushed-approval.ts";
+import { serialized } from "../serialized.ts";
 import { narrowingFromKit } from "./flip-owner-evidence.ts";
 
 const REQUEST_TIMEOUT_MS = 30_000;
@@ -75,6 +77,8 @@ export interface KitAuthorizationParts {
    * judge the request-language and default vectors and leave out the one that needs an owner preference (Core, Display language).
    */
   readonly ownerLanguageUnsupported?: boolean;
+  /** The co-located resource server's query base, when discovery named one: the client-view control reads there. */
+  readonly clientViewQueryBase?: string;
 }
 
 /** The source a pushed or direct client request names in its `authorization_details`, read from a copy of the request. */
@@ -124,6 +128,8 @@ export const reviewsByRoutes = (run: KitRun | undefined): run is KitRun =>
 /**
  * What the suite builds from parameters alone. A redirect to the client's address is the product's answer to the
  * owner's decision: the suite's listener received it, and the response handed to a case is that redirect as received.
+ * Reviews open and read one at a time (serialized), so a parallel review cannot make the read name
+ * another request's session; the decision navigates back to its own review.
  */
 export function authorizationFamilyFromKit(parts: KitAuthorizationParts): AuthorizationFamily {
   const { journey } = parts;
@@ -197,7 +203,10 @@ export function authorizationFamilyFromKit(parts: KitAuthorizationParts): Author
   };
   const kit0: KitRun | undefined = parts.run;
   const refusedReviews = new Map<string, { readonly sessionId: string | undefined; readonly sourceAlias: string | undefined }>();
-  const review = async (entered: string, choice?: AuthorizationOwnerChoice): Promise<AuthorizationReview | null> => {
+  const reviewChain: { current: Promise<unknown> } = { current: Promise.resolve() };
+  const review = (entered: string, choice?: AuthorizationOwnerChoice): Promise<AuthorizationReview | null> =>
+    serialized(reviewChain, () => reviewOnce(entered, choice));
+  const reviewOnce = async (entered: string, choice?: AuthorizationOwnerChoice): Promise<AuthorizationReview | null> => {
     const location = pageToReturnTo(entered);
     const kit: KitRun | undefined = parts.run;
     if (reviewsByRoutes(parts.run)) {
@@ -322,9 +331,11 @@ export function authorizationFamilyFromKit(parts: KitAuthorizationParts): Author
         // The owner's choice goes with an approval only: a decline needs no narrowing.
         const taking = decision === "approve" && plan !== undefined && !isUnplayable(plan) ? plan : undefined;
         const played = await journey.decideOpenReview(taking?.decision ?? (decision === "approve" ? "approve" : "deny"), opened, taking?.choice);
-        if (played.arrival === undefined && taking === undefined && kit && read && pageOfferedNoDecision(played.outcome)) {
+        if (played.arrival === undefined && taking === undefined && kit && pageOfferedNoDecision(played.outcome)) {
           // The page offered no way to take this decision: the owner's call goes to the product's decision route, which answers it.
-          const routed = await decideOnRoute(kit, journey, { sessionId: read.sessionId, revision: digest, sourceAlias: read.sourceAlias }, decision === "approve" ? "approve" : "deny");
+          // The session is the one the review read named, or the one the page's own addresses name now.
+          const sessionId = read?.sessionId ?? (opened.outcome.kind === "awaiting-decision" ? await sessionOfPage(kit, journey, opened.outcome.url).catch(() => undefined) : undefined);
+          const routed = sessionId === undefined ? undefined : await decideOnRoute(kit, journey, { sessionId, revision: digest, sourceAlias: read?.sourceAlias }, decision === "approve" ? "approve" : "deny");
           if (routed !== undefined) {
             return routed.arrival
               ? new Response(null, { status: 302, headers: { location: new URL(`${target.redirectUri}?${routed.arrival}`).href } })
@@ -392,9 +403,34 @@ export function authorizationFamilyFromKit(parts: KitAuthorizationParts): Author
           }),
         };
   const narrowing = parts.run ? narrowingFromKit(parts.run) : undefined;
+  // AS-13c: the companion resource server is the co-located query base; the view is the first current view the
+  // owner's own stream metadata names, and the owner credential is minted for the seeded source (the signed
+  // adapter's openClientView, ported generically: no product names, view read from the product, not declared).
+  const clientViewRun = parts.run;
+  const openClientView =
+    seeded && clientViewRun && parts.clientViewQueryBase
+      ? async () => {
+          const meta = await seeded.streamMetadata(SELECTION_FIXTURE.stream);
+          const views = Array.isArray(meta?.views) ? meta.views : [];
+          const view = views
+            .map((entry) => plainObjectOf(entry))
+            .find((entry) => typeof entry.id === "string" && Array.isArray(entry.fields) && entry.fields.length > 0)?.id;
+          const context = routeContext(clientViewRun);
+          const sourceAlias = clientViewRun.parameters.sourceAliases?.[seeded.sourceId];
+          const ownerToken = context.mintOwnerToken
+            ? await context.mintOwnerToken(sourceAlias ? { sourceAlias } : {})
+            : context.credentials.owner;
+          if (typeof view !== "string" || !ownerToken) {
+            const missing = typeof view === "string" ? "no owner token for the seeded source" : `no published current view with fields (${views.length} views in the stream metadata)`;
+            throw stop.control("openClientView", `A companion Resource Server that trusts the assessed issuer and serves a published current view: ${missing}`);
+          }
+          return { queryBase: parts.clientViewQueryBase as string, ownerToken, view, close: async () => {} };
+        }
+      : undefined;
   return {
     kind: "authorization",
     ...(narrowing && { narrowing }),
+    ...(openClientView && { openClientView }),
     limits: [
       "The suite sent each request itself and played the owner in its own browser on the product's pages. The redirect to the client is the one the suite's listener received.",
     ],

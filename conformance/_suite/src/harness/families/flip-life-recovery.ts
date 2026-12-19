@@ -20,24 +20,28 @@ export interface RecoveryMembers {
 
 /** `recover` and `recoverWithCapture` over the token family's own owner approval and the AS's discovered endpoints. */
 export function recoveryFromFamily(family: TokenLifecycleFamily): RecoveryMembers {
-  const holder = (clientId: string) => {
-    if (clientId !== family.client.id) {
-      throw stop.control("lifecycleDeployment.open.recover.client", "A recovery by a second separately provisioned client (parameters.clients)");
-    }
+  // The client that holds the grants: the family's own client, or its second client held under the id its grants
+  // name (for a hosted-document client, the document URL). The recovery is asked as that client, never as another.
+  const holder = (clientId: string): TokenLifecycleFamily["client"] => {
+    if (clientId === family.client.id) return family.client;
+    if (family.otherClient !== undefined && clientId === family.otherClient.id) return family.otherClient;
+    const held = family.otherClient === undefined ? "none" : family.otherClient.id;
+    if (family.expiryClient !== undefined && clientId === family.expiryClient.id) return family.expiryClient;
+    throw stop.control("lifecycleDeployment.open.recover.client", `A recovery by a second separately provisioned client (parameters.clients); asked as ${clientId}, the family's client is ${family.client.id}, its second client is ${held}`);
   };
-  const exchange = async (details: readonly unknown[]): Promise<PdppResponse> => {
-    const flow = await oauth({ ...family, capture: new TokenFamilyCapture() });
+  const exchange = async (details: readonly unknown[], client: TokenLifecycleFamily["client"]): Promise<PdppResponse> => {
+    const flow = await oauth({ ...family, capture: new TokenFamilyCapture() }, client);
     return (await flow.exchange(details)) as PdppResponse;
   };
   return {
     recover: async (clientId, grants, options) => {
-      holder(clientId);
-      const reply = await exchange([{ type: LIFECYCLE_RECOVERY, grant_ids: [...grants] }, ...(options?.mixed ? [family.ordinaryDetail] : [])]);
+      const client = holder(clientId);
+      const reply = await exchange([{ type: LIFECYCLE_RECOVERY, grant_ids: [...grants] }, ...(options?.mixed ? [family.ordinaryDetail] : [])], client);
       return { status: reply.status, body: reply.json, ...(reply.evidence?.request && { request: reply.evidence.request }) };
     },
     recoverWithCapture: async (clientId, grants) => {
-      holder(clientId);
-      return await exchange([{ type: LIFECYCLE_RECOVERY, grant_ids: [...grants] }]);
+      const client = holder(clientId);
+      return await exchange([{ type: LIFECYCLE_RECOVERY, grant_ids: [...grants] }], client);
     },
   };
 }

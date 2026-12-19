@@ -27,6 +27,7 @@ import { ProductAnswer } from "../product-answer.ts";
 import { DISPOSABLE_STREAMS, DISPOSABLE_VIEW, LEGACY_STREAMS } from "./legacy-extras.ts";
 import { holds, routeRefusal } from "./record-writes.ts";
 import { mintedOwner } from "./minted-owner.ts";
+import { confirmedConnectionExpansionId } from "./connection-expansion-witness.ts";
 import { DEFAULT_NAMES, type DeclaredCapabilities, resourceData } from "../standins/resources-data.ts";
 
 type Fixture = ResourcesFamily["fixture"];
@@ -510,7 +511,13 @@ export async function seedResourceCast(options: {
   });
   // A stream the suite declared and wrote no record to holds nothing for the owner to list: the product lists what the store holds.
   const storedStreams = new Set(records.filter((record) => present.has(itemKey(roleOf(record.instance_id), record.stream, record.id))).map((record) => record.stream));
+  const parentRelations = seeded.declared[seeded.expansion.stream]?.relationships ?? [];
+  const expansionTarget = parentRelations.find(({ name }) => name === seeded.expansion.many)?.stream;
+  const connectionExpansionId = confirmedConnectionExpansionId({
+    expansion: seeded.expansion, targetStream: expansionTarget, present, multiInstance: run.multiInstance,
+  });
   const internalSubject = internalSubjectOf(run);
+  const narrower = minted && run.multiInstance && handleOf.has("second") ? { token: await minted.instanceReader(first), excludedInstance: names.instances.second } : undefined;
   const fixture: Fixture = {
     ...(internalSubject !== undefined && { internalSubjectId: internalSubject, ownerSubjectId: internalSubject }),
     ...(Object.keys(authorized).length > 0 && { ownerAuthorizedInstances: authorized }),
@@ -545,12 +552,13 @@ export async function seedResourceCast(options: {
       view: seeded.ownerView,
       // The relations and related records the suite declared and wrote, so a product need not describe them.
       expansion: structuredClone(seeded.expansion),
+      ...(connectionExpansionId && { connectionExpansionId }),
       ...(declarationControls.changeView && { changeView: declarationControls.changeView }),
       // A product that mints an owner credential for one connection names no second subject: one more request to its own mint
       // route is the recorded exchange the cases cite for the subject leg that does not apply.
       ...(minted && { ownerSubjectExchange: async () => void (await minted.instanceReader(first)) }),
       // A product that mints an owner credential per connection gives a narrower owner session: the first connection's own.
-      ...(minted && run.multiInstance && handleOf.has("second") && { sessionScope: { token: await minted.instanceReader(first), excludedInstance: names.instances.second } }),
+      ...(narrower && { sessionScope: narrower, pageCursor: { equivalentView: seeded.equivalentView, narrowerScope: narrower } }),
     },
     // The instances the seed read back as held: both handles for a product that keeps two (confirmed above), else the one.
     storedInstances: run.multiInstance ? [names.instances.first, names.instances.second] : [handle],

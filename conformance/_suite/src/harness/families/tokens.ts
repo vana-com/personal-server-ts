@@ -389,6 +389,12 @@ export interface TokenLifecycleFamily extends ConformanceFamily<"tokens", TokenL
    * registers none.
    */
   readonly expiryClient?: TokenLifecycleFamily["client"];
+  /**
+   * The kit's second client (`client2`), held under the id its grants name: for a client registered by a hosted
+   * metadata document that id is the document's URL, and its redirect is the one the document lists. A recovery
+   * asked as this client is sent as it. Absent when the kit registers no second client the suite can act as.
+   */
+  readonly otherClient?: TokenLifecycleFamily["client"];
   /** RFC 7662 result or the actual co-located equivalent used by the RS. */
   introspect: (token: string) => Promise<unknown>;
   /**
