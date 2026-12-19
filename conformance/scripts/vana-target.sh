@@ -1241,9 +1241,23 @@ CLOCK_BOOT
 # Poll for the readiness line the boot file prints, rather than sleeping a fixed
 # interval: boot time varies with cold caches and machine load, so a fixed sleep
 # is either wasteful or flaky and reports nothing useful when it fails.
+# The product's own words about refusing its persisted state: only that line, for the suite (adapter contract 4.12).
+# Succeeds only when the line exists.
+report_state_refusal() {
+  local line
+  line="$(grep -m1 -o 'Persisted PDPP authorization state[^"\\]*' "$LOG_FILE" 2>/dev/null)" || return 1
+  [ -n "$line" ] || return 1
+  printf 'operator-diagnostic: %s\n' "$line" >&2
+}
+
 wait_until_ready() {
   local deadline=$((SECONDS + READY_TIMEOUT_SECONDS))
   while [ "$SECONDS" -lt "$deadline" ]; do
+    # A server that refuses damaged saved state can stay up without serving; do not wait out the timeout.
+    if report_state_refusal; then
+      log "server refused its saved state during startup; private diagnostic log: $LOG_FILE"
+      return 1
+    fi
     if recorded_process_alive && grep -q '"ready":true' "$LOG_FILE" 2>/dev/null &&
       curl -fsS -o /dev/null --connect-timeout 2 --max-time 3 \
         "$BASE_URL/.well-known/oauth-protected-resource" 2>/dev/null; then
@@ -1252,8 +1266,7 @@ wait_until_ready() {
     fi
     if [ -f "$PID_FILE" ] && ! kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
       log "server process exited during startup; private diagnostic log: $LOG_FILE"
-      # The product's own words about the persisted state, only that line, for the suite (adapter contract 4.12).
-      grep -m1 -o 'Persisted PDPP authorization state[^"\\]*' "$LOG_FILE" 2>/dev/null | sed 's/^/operator-diagnostic: /' >&2 || true
+      report_state_refusal || true
       return 1
     fi
     sleep 2
