@@ -287,6 +287,7 @@ fault)
     store-version-unsupported) node "$state_fault" unsupported-version "$PDPP_STATE_DIR/server" >&2 ;;
     store-shape-malformed) node "$state_fault" malformed-shape "$PDPP_STATE_DIR/server" >&2 ;;
     store-emptied) node "$state_fault" empty-store "$PDPP_STATE_DIR/server" >&2 ;;
+    store-binding-absent) node "$state_fault" stored-change "$PDPP_STATE_DIR/server" binding-absent "${fault_arg:?store-binding-absent needs --arg <grant id>}" >&2 ;;
     database-copy) node "$state_fault" db-copy "$PDPP_STATE_DIR/server" "${fault_arg:?database-copy needs --arg <id>}" >&2 ;;
     database-restore) node "$state_fault" db-restore "$PDPP_STATE_DIR/server" "${fault_arg:?database-restore needs --arg <id>}" >&2 ;;
     wall-clock-offset)
