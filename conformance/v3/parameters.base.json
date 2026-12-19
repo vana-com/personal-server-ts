@@ -3,10 +3,11 @@
   "kind": "parameters",
   "schemaVersion": 3,
   "approvalArtifactFormat": "consent-review-model-v1",
+  "clientView": "summary",
   "subject": {
     "id": "personal-server",
     "pins": {
-      "suite": "89f69b340ec1ecfaf0764662ac9a55a103479fcb",
+      "suite": "727753244fb4605afdc2413d64acd8d8b15e66df",
       "product": "05d57c8d6238e2ac7442d62b0a3da6037ab0f79e",
       "components": {
         "account": "d305241690a918993a26e8885cff2fe8dd96a032"
@@ -280,6 +281,7 @@
         "state": "{state}",
         "response_type": "{responseType}",
         "client_display": "{request.client_display?}",
+        "ui_locales": "{uiLocales?}",
         "requests": [
           {
             "source_id": "{authorizationDetails.0.source.id}",
@@ -339,5 +341,7 @@
   "detectedRestorePaths": [
     "history-loss",
     "database-only"
-  ]
+  ],
+  "refusalNotice": "[data-testid=\"pdpp-return-to-app\"]",
+  "sourceLevelViews": true
 }

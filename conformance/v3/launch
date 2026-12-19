@@ -75,6 +75,7 @@ done
 # shellcheck disable=SC1091
 . "$KIT/suite.env"
 export PDPP_VANA_PS="$REPO" PDPP_VANA_REF="${VANA_PS_COMMIT:-$PERSONAL_SERVER_COMMIT}"
+export PDPP_VANA_TREE_PARK="$PDPP_STATE_DIR.tree-park"
 export PDPP_VANA_STATE_DIR="$PDPP_STATE_DIR/server" PDPP_VANA_ACCOUNT_STATE_DIR="$PDPP_STATE_DIR/account"
 export PDPP_VANA_SEED=none
 FAKETIME_LIBRARY="${FAKETIME_LIBRARY:-/usr/lib/x86_64-linux-gnu/faketime/libfaketime.so.1}"
@@ -105,7 +106,8 @@ park_all() {
   keep_server_log
   # The server first, for the reason given in stop_all.
   "$KIT/scripts/vana-target.sh" park || true
-  "$KIT/scripts/vana-account.sh" stop || true
+  # Account stays up: the product's next start finds it running (vana-account.sh up reuses a live Account, its database and
+  # its Gateway fake), which keeps a restart inside the life of a single-use code. `down` stops it.
 }
 
 stop_all() {
@@ -306,7 +308,8 @@ fault)
       # The wall clock the server reads, as libfaketime shifts it (the library is the host's; without it the fault is not offered).
       [ -r "$FAKETIME_LIBRARY" ] || not_offered "fault wall-clock-offset (no libfaketime at $FAKETIME_LIBRARY)"
       case "${fault_arg:-}" in '' | *[!0-9-]* | *-*-* ) die "wall-clock-offset needs --arg <whole seconds>" ;; esac
-      printf '%s\n' "$fault_arg" > "$PDPP_STATE_DIR/wall-clock-offset" ;;
+      # 0 sets the clock right: no file, so the next start reads the machine's own clock (libfaketime rejects a bare 0s).
+      if [ "$fault_arg" = 0 ]; then rm -f -- "$PDPP_STATE_DIR/wall-clock-offset"; else printf '%s\n' "$fault_arg" > "$PDPP_STATE_DIR/wall-clock-offset"; fi ;;
     history-devices) node "$state_fault" history-devices "$PDPP_STATE_DIR/server" ;;
     outbound-mark | outbound-since)
       # The server's outbound internet connections, from the strace file a boot with traceConnects keeps (contract 4.12).
@@ -331,6 +334,16 @@ PY
       # Write faults made by the operating system from outside the running server (sudo -n strace / mount); exit 3 without sudo.
       node "$HERE/hooks/life/write-fault.mjs" "$fault_name" "$PDPP_STATE_DIR" ${fault_arg:+"$fault_arg"} || fault_rc=$?
       exit "${fault_rc:-0}" ;;
+    operator-receipt)
+      # Typed, redacted operator receipt for one Request-Id; the hook matches the raw log line and emits no raw line.
+      node "$HERE/hooks/res/operator-receipt.mjs" "$PDPP_STATE_DIR/server" "${fault_arg:?operator-receipt needs --arg <json>}" ;;
+    record-store-fault | record-store-repair)
+      # Damage/repair the record store on the stopped server (hooks/life/state-fault.mjs), then boot again.
+      PDPP_VANA_PORT="$(port HTTP)"; export PDPP_VANA_PORT
+      "$KIT/scripts/vana-target.sh" halt >&2
+      if [ "$fault_name" = record-store-fault ]; then node "$state_fault" internal-fault "$PDPP_STATE_DIR/server" >&2;
+      else node "$state_fault" internal-fault-repair "$PDPP_STATE_DIR/server" >&2; node "$state_fault" internal-fault-discard "$PDPP_STATE_DIR/server" >&2; fi
+      "$KIT/scripts/vana-target.sh" reboot >&2 || die "the server did not start again after $fault_name" ;;
     stream-completeness | stream-complete)
       # One stream's completion receipt, read from the store (read-only) or recorded through the owner route.
       verb_of="read"; [ "$fault_name" = stream-complete ] && verb_of="complete"

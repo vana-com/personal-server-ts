@@ -34,6 +34,8 @@
 //   unsupported-version | malformed-shape   the store's version row names a version no build supports / holds text
 //   empty-store                    replace the authorization store with an empty one (database, sidecars, anchor, journal)
 //   db-copy <id> | db-restore <id> copy / restore the authorization database and its sidecars only
+//   family-unlinked <grant>        the grant's client token rows lose their refresh-family link (family_id NULL),
+//                                  as an older writer that stored no link would leave them (AS-21 upgrade premise)
 //   history-devices                print, as JSON, the device (st_dev) of each file the history is kept in (the server may be up)
 // The faults `field-lookup`, `unsafe-projection`, `expired-checkpoint` and `invalid-stored-time` are not offered (exit 3):
 // the server keeps no store of them that can be damaged, and the kit adds none.
@@ -178,6 +180,23 @@ function setTokenKind(grantId, kind) {
   }
 }
 
+/** The grant's client token rows with the refresh-family link removed, read back; returns the links before and after. */
+function unlinkFamily(grantId) {
+  if (!grantId) throw new Error("family-unlinked needs the grant whose family link is removed");
+  const db = new DatabaseSync(join(stateDir, AUTH));
+  try {
+    const links = () => db.prepare("SELECT family_id FROM pdpp_access_tokens WHERE grant_id = ? AND token_kind = 'client'").all(grantId).map((row) => row.family_id);
+    const before = links();
+    if (before.length === 0) throw new Error(`The stopped server's store holds no client token of grant ${grantId}`);
+    db.prepare("UPDATE pdpp_access_tokens SET family_id = NULL WHERE grant_id = ? AND token_kind = 'client'").run(grantId);
+    const after = links();
+    if (after.some((value) => value !== null)) throw new Error("The stored family link did not read back as removed");
+    return { before, after };
+  } finally {
+    db.close();
+  }
+}
+
 /** Change `required_fields` of the selected streams (all without a selector); read back; returns the streams before and after. */
 function changeFloor(grantId, selector, floorOf, readsBack) {
   const affected = (stream) => selector === undefined || stream.name === selector;
@@ -237,6 +256,19 @@ function storedChange(change, grantId, selector) {
       const after = storedGrantReading(grantId);
       if (after.sha256 === before.sha256) throw new Error("The stored grant did not read back as widened");
       return { before, after };
+    }
+    case "family-unlinked":
+      return unlinkFamily(grantId);
+    case "family-link": {
+      // No change: the refresh-family link of the grant's client token rows as stored (AS-21 reads both families back).
+      const db = new DatabaseSync(join(stateDir, AUTH), { readOnly: true });
+      try {
+        const links = db.prepare("SELECT family_id FROM pdpp_access_tokens WHERE grant_id = ? AND token_kind = 'client'").all(grantId).map((row) => row.family_id);
+        if (links.length === 0) throw new Error(`The stopped server's store holds no client token of grant ${grantId}`);
+        return { before: links, after: links };
+      } finally {
+        db.close();
+      }
     }
     case "kind-unknown":
       return setTokenKind(grantId, UNKNOWN_KIND);
@@ -373,6 +405,9 @@ try {
       process.stdout.write(`${JSON.stringify({ files: out })}\n`);
       break;
     }
+    case "family-unlinked":
+      process.stdout.write(JSON.stringify(unlinkFamily(rest[0])));
+      break;
     case "stored-change":
       process.stdout.write(JSON.stringify(storedChange(rest[0], rest[1], rest[2])));
       break;

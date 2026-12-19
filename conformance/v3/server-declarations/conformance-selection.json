@@ -444,5 +444,21 @@
       ],
       "label": "Basic selection"
     }
+  ],
+  "views": [
+    {
+      "id": "summary",
+      "label": "Fixture view summary",
+      "fields": [
+        "title"
+      ]
+    },
+    {
+      "id": "chronological",
+      "label": "Fixture view chronological",
+      "fields": [
+        "edited_day"
+      ]
+    }
   ]
 }
