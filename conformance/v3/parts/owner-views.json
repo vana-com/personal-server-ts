@@ -97,6 +97,11 @@
             "path": "lifecycle.disposition",
             "optional": true
           }
+        },
+        "pendingIn": {
+          "path": "history.pending_actions",
+          "members": "grants",
+          "id": "grant_id"
         }
       }
     },

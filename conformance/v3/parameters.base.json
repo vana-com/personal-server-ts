@@ -3,6 +3,7 @@
   "kind": "parameters",
   "schemaVersion": 3,
   "approvalArtifactFormat": "consent-review-model-v1",
+  "clientView": "summary",
   "subject": {
     "id": "personal-server",
     "pins": {
