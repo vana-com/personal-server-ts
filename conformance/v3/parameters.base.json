@@ -235,6 +235,10 @@
       "body": {
         "grant_id": "{grantId}",
         "advance": "{advance}"
+      },
+      "returns": {
+        "instructionId": "$.erasure.instruction_id",
+        "instructionAcceptedAt": "$.erasure.requested_at"
       }
     },
     "pushedRequest": {
