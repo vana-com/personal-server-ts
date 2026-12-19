@@ -15,6 +15,8 @@
 //   internal-fault-repair          put the copy back; internal-fault-discard removes it
 //   legacy-authorization [grant]   the stored grant (every grant without an argument) loses its required-fields lists,
 //                                  with the integrity value rewritten to match (an intact record of an older writer)
+//   stored-change family-unlinked <grant>  the grant's client token rows lose the stored link to their refresh family
+//                                  (family_id null, as an older writer that stored no link left them; AS-21)
 //   missing-binding <grant>        the stored grant loses the member that binds it to its client, integrity rewritten
 //   grant-version <grant> <v>      the stored grant under another version, integrity rewritten
 //   grant-text <grant> <text>      text where the grant document belongs, integrity rewritten
@@ -274,6 +276,23 @@ function storedChange(change, grantId, selector) {
       const after = readGrant(grantId).version;
       if (after !== version) throw new Error("The stored grant did not read back as written");
       return { before, after };
+    }
+    case "family-unlinked": {
+      // AS-21: the stored rows an older writer left, with no link between the grant's client tokens and their
+      // refresh family. Read back from the file, with the store version the reader will open.
+      const db = new DatabaseSync(join(stateDir, AUTH));
+      try {
+        const rows = () => db.prepare("SELECT family_id FROM pdpp_access_tokens WHERE grant_id = ? AND token_kind = 'client'").all(grantId).map((row) => row.family_id);
+        const before = rows();
+        if (before.length === 0) throw new Error(`The stopped server's store holds no client token of grant ${grantId}`);
+        db.prepare("UPDATE pdpp_access_tokens SET family_id = NULL WHERE grant_id = ? AND token_kind = 'client'").run(grantId);
+        const after = rows();
+        if (after.some((value) => value !== null)) throw new Error("The stored family link did not read back as removed");
+        const version = db.prepare("SELECT version FROM pdpp_state_meta WHERE id = 1").get()?.version;
+        return { before, after, ...(typeof version === "number" && { version }) };
+      } finally {
+        db.close();
+      }
     }
     default:
       process.stderr.write(`[state-fault] not offered: stored change ${change}\n`);

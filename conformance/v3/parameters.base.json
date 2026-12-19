@@ -280,6 +280,7 @@
         "state": "{state}",
         "response_type": "{responseType}",
         "client_display": "{request.client_display?}",
+        "ui_locales": "{uiLocales?}",
         "requests": [
           {
             "source_id": "{authorizationDetails.0.source.id}",
