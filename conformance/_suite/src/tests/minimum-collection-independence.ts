@@ -215,9 +215,16 @@ export async function recordMinimumComparison(fixture: SelectionFixture): Promis
   order++;
   const after = await readAndApprove("after");
   if ("verdict" in after) return after;
-  if (before.approval.grantDigest === after.approval.grantDigest ||
-      before.approval.requestDigest !== after.approval.requestDigest)
-    return missing("selectionFixture.approvalLink", "Requires distinct observed grants linked to the same exact submitted request.");
+  const distinctGrants = before.approval.grantDigest !== after.approval.grantDigest;
+  const sameRequest = before.approval.requestDigest === after.approval.requestDigest;
+  if (!distinctGrants || !sameRequest) {
+    const failed = [
+      ...(!distinctGrants ? ["the two observed grants were not distinct"] : []),
+      ...(!sameRequest ? ["the retained request identities differed"] : []),
+    ];
+    return missing("selectionFixture.approvalLink",
+      `Requires distinct observed grants linked to the same exact submitted request: ${failed.join("; ")}.`);
+  }
   // Hash the ordered pre-envelope legs before inserting their common captureDigest; the hash cannot include itself.
   const ordered = [...before.legs, ...after.legs];
   const captureDigest = digest(ordered);
