@@ -776,6 +776,31 @@ describe("sqlite record store", () => {
       ]);
     });
 
+    it("finds a record that holds the blob in a field not named blob_ref", () => {
+      store.putBlobMeta({
+        blobId: "blob_hidden",
+        mimeType: "text/plain",
+        sizeBytes: 1,
+        sha256: "00",
+      });
+      store.ingestBatch(
+        [
+          {
+            instance: "inst_1",
+            stream: "media",
+            key: "media_2",
+            data: { id: "media_2", hidden_ref: { blob_id: "blob_hidden" } },
+            emitted_at: "2026-04-01T00:00:00.000Z",
+          },
+        ],
+        () => "append_only",
+        () => ["id"],
+      );
+      expect(store.findBlobReferences("blob_hidden")).toEqual([
+        { instance: "inst_1", stream: "media", recordKey: "media_2" },
+      ]);
+    });
+
     it("returns an empty array when no record references the blob_id", () => {
       expect(store.findBlobReferences("blob_nonexistent")).toEqual([]);
     });

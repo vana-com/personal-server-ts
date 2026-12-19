@@ -40,34 +40,11 @@ export function toStreamDeclarations(
     // the fields the stream declares, as at issuance (selection.ts).
     ...(stream.query && { query: stream.query }),
     ...(stream.relationships && { relationships: stream.relationships }),
-    views: servedViews(snapshot, stream),
+    views: (snapshot.views ?? [])
+      .map((view) => ({
+        id: view.name,
+        fields: view.fields.filter((field) => stream.fields.includes(field)),
+      }))
+      .filter((view) => view.fields.length > 0),
   }));
-}
-
-/**
- * Owner metadata `views` (spec-core §5: each view has `id`, a localizable
- * `label`, and `fields`). A view the stream declares itself comes first and is
- * served as declared, label included; a source-level view the stream does not
- * already declare follows, narrowed to the fields this stream declares.
- */
-function servedViews(
-  snapshot: DeclarationSnapshot,
-  stream: DeclarationSnapshot["streams"][number],
-): NonNullable<StreamDeclaration["views"]> {
-  const own = (stream.views ?? []).map((view) => ({
-    id: view.id ?? view.name,
-    ...(view.label !== undefined && { label: view.label }),
-    fields: view.fields,
-  }));
-  const inherited = (snapshot.views ?? [])
-    .map((view) => ({
-      id: view.id ?? view.name,
-      ...(view.label !== undefined && { label: view.label }),
-      fields: view.fields.filter((field) => stream.fields.includes(field)),
-    }))
-    .filter(
-      (view) =>
-        view.fields.length > 0 && !own.some((kept) => kept.id === view.id),
-    );
-  return [...own, ...inherited];
 }
