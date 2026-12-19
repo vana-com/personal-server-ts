@@ -126,7 +126,7 @@ up)
   applied="$(CONFIG="$config" python3 -I -c '
 import json, os, sys
 c = json.loads(os.environ["CONFIG"] or "{}")
-unknown = sorted(set(c) - {"durable", "confidentialClient", "lifetimes", "historyLoss", "storeFault", "traceConnects"})
+unknown = sorted(set(c) - {"durable", "confidentialClient", "lifetimes", "historyLoss", "storeFault", "traceConnects", "secondOwner"})
 if unknown: print("unknown:" + ",".join(unknown)); sys.exit()
 lt = c.get("lifetimes")
 if lt:
@@ -206,12 +206,19 @@ print("history-loss" if c.get("historyLoss") else f if isinstance(f, str) else "
     # OWNER_ADDRESS: the server owner's address in lower case, the form the server's own connection handles use
     # (<source>:<owner>); connectionAliases in parts/res.json names it. ACCOUNT_SESSION: the owner's Account session
     # cookie value (vana_account_session) from vana-account.sh env; parts/pages.json signs the page tasks in with it.
+    # The second owner is provisioned on every boot (vana-account.sh writes their wallet, user row and session beside
+    # the first owner's), so the secondOwner configuration needs no separate boot: SECOND_OWNER_SESSION is their
+    # Account session cookie value, SECOND_OWNER_ADDRESS their wallet address in lower case, and
+    # SECOND_OWNER_SIGNER_KEY their wallet key, as the first owner's three values are named.
     OWNER_TOKEN="$PDPP_VANA_OWNER_TOKEN" OPERATOR_TOKEN="$PDPP_VANA_OPERATOR_TOKEN" \
       CONFIDENTIAL_CLIENT_SECRET="$confidential_secret" OWNER_SIGNER_KEY="${PDPP_VANA_OWNER_KEY:-}" \
       ACCOUNT_SESSION="${PDPP_VANA_ACCOUNT_SESSION:-}" \
+      SECOND_OWNER_SESSION="${PDPP_VANA_ACCOUNT_SESSION2:-}" \
+      SECOND_OWNER_ADDRESS="$(printf '%s' "${PDPP_VANA_OWNER2_ADDRESS:-}" | tr '[:upper:]' '[:lower:]')" \
+      SECOND_OWNER_SIGNER_KEY="${PDPP_VANA_OWNER2_KEY:-}" \
       OWNER_ADDRESS="$(printf '%s' "${PDPP_VANA_OWNER_ADDRESS:-}" | tr '[:upper:]' '[:lower:]')" python3 -I -c '
 import json, os
-names = ["OWNER_TOKEN", "OPERATOR_TOKEN", "CONFIDENTIAL_CLIENT_SECRET", "OWNER_SIGNER_KEY", "OWNER_ADDRESS", "ACCOUNT_SESSION"]
+names = ["OWNER_TOKEN", "OPERATOR_TOKEN", "CONFIDENTIAL_CLIENT_SECRET", "OWNER_SIGNER_KEY", "OWNER_ADDRESS", "ACCOUNT_SESSION", "SECOND_OWNER_SESSION", "SECOND_OWNER_ADDRESS", "SECOND_OWNER_SIGNER_KEY"]
 print(json.dumps({n: os.environ[n] for n in names if os.environ.get(n)}))'
   ) > "$PDPP_ENV_FILE.tmp"
   chmod 600 -- "$PDPP_ENV_FILE.tmp"

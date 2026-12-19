@@ -6,7 +6,7 @@
   "subject": {
     "id": "personal-server",
     "pins": {
-      "suite": "1e46fb4d5e69b85a6bf04370b8cc17278b6a1df4",
+      "suite": "c2fde16abbe6a835a508e64157fad138f23799d9",
       "product": "05d57c8d6238e2ac7442d62b0a3da6037ab0f79e",
       "components": {
         "account": "d305241690a918993a26e8885cff2fe8dd96a032"
@@ -31,7 +31,9 @@
       "OWNER_TOKEN",
       "OPERATOR_TOKEN",
       "CONFIDENTIAL_CLIENT_SECRET",
-      "OWNER_ADDRESS"
+      "OWNER_ADDRESS",
+      "SECOND_OWNER_SESSION",
+      "SECOND_OWNER_ADDRESS"
     ]
   },
   "configurations": {
@@ -39,7 +41,8 @@
       "durable",
       "confidentialClient",
       "lifetimes",
-      "traceConnects"
+      "traceConnects",
+      "secondOwner"
     ]
   },
   "listeners": [
@@ -68,6 +71,14 @@
       "subject": "${OWNER_ADDRESS}",
       "presentation": {
         "kind": "bearer"
+      }
+    },
+    "secondOwner": {
+      "credential": "${SECOND_OWNER_SESSION}",
+      "subject": "${SECOND_OWNER_ADDRESS}",
+      "presentation": {
+        "kind": "cookie",
+        "name": "vana_account_session"
       }
     },
     "operator": {
@@ -228,13 +239,28 @@
         "grant_ids": "{grantIds}",
         "disposition": "{disposition}"
       }
-    },    "grantErase": {
+    },
+    "ownerClientEnd": {
+      "method": "POST",
+      "url": "{as}/owner/grants/end",
+      "as": "owner",
+      "body": {
+        "action": "disconnect_client",
+        "client_id": "{client.id}",
+        "dispositions": "{dispositions}"
+      }
+    },
+    "grantErase": {
       "method": "POST",
       "url": "{as}/owner/grants/erasure",
       "as": "owner",
       "body": {
         "grant_id": "{grantId}",
         "advance": "{advance}"
+      },
+      "returns": {
+        "instructionId": "$.erasure.instruction_id",
+        "instructionAcceptedAt": "$.erasure.requested_at"
       }
     },
     "pushedRequest": {

@@ -14,6 +14,7 @@ rewritten for another one; the files marked KEEP are suite fixtures and are copi
 | `parts/operator.json` | Where the Personal Server's reply to a submitted record states the producer's decision (accepted, unchanged, append-only conflict). | CHANGE |
 | `parts/hosted.json` | Clients registered by metadata document and the hosted-client offer. | CHANGE |
 | `parts/life.json` | The stored-state builds `historyLoss` and `storeFault`. | CHANGE |
+| `parts/owner-views.json` | The owner offer/decommission routes and the owner lifecycle view decoders (grant list, offer, decommission). | CHANGE |
 | `parts/pages.json` | The consent and grants page tasks the suite's browser runs, and the owner's page session and signer key. | CHANGE |
 | `parts/passive.json` | The connection-handle prefix the passive-record cases use. | CHANGE |
 | `parts/res.json` | Source and connection aliases, the foreign seed record and the resource routes. | CHANGE |
