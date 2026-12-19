@@ -1416,7 +1416,14 @@ launch_server() {
     if [ -n "${PDPP_VANA_WALL_CLOCK_OFFSET:-}" ]; then
       export LD_PRELOAD="${PDPP_VANA_FAKETIME_LIBRARY:?}" FAKETIME="${PDPP_VANA_WALL_CLOCK_OFFSET}s"
     fi
-    spawn_detached "$LOG_FILE" "$@"
+    if [ -n "${PDPP_VANA_TRACE_CONNECTS:-}" ]; then
+      # The server's connect calls are recorded from outside its process (the launcher's configuration traceConnects). strace
+      # is the parent, so the kernel allows it to trace the server; --kill-on-exit ends the server whenever strace ends, so the
+      # recorded PID (strace's) stops both.
+      spawn_detached "$LOG_FILE" strace -f -qq --kill-on-exit -e trace=connect -o "$PDPP_VANA_TRACE_CONNECTS" "$@"
+    else
+      spawn_detached "$LOG_FILE" "$@"
+    fi
     local pid=$! identity=""
     if identity="$(process_identity "$pid" 2>/dev/null)" && [ -n "$identity" ] &&
       printf '%s\n' "$pid" | write_private "$PID_FILE" &&

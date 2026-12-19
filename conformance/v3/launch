@@ -112,7 +112,7 @@ up)
   applied="$(CONFIG="$config" python3 -I -c '
 import json, os, sys
 c = json.loads(os.environ["CONFIG"] or "{}")
-unknown = sorted(set(c) - {"durable", "confidentialClient", "lifetimes", "historyLoss", "storeFault"})
+unknown = sorted(set(c) - {"durable", "confidentialClient", "lifetimes", "historyLoss", "storeFault", "traceConnects"})
 if unknown: print("unknown:" + ",".join(unknown)); sys.exit()
 lt = c.get("lifetimes")
 if lt:
@@ -121,6 +121,15 @@ if lt:
     if other: print("unknown:lifetimes." + ",".join(other)); sys.exit()
     print("lifetimes:%d" % int(lt["accessToken"])); sys.exit()
 print("confidential" if c.get("confidentialClient") else "default")')"
+  # traceConnects: the server runs under strace (vana-target.sh launch_server), which records every connect call it makes from
+  # outside the process; the faults outbound-mark and outbound-since read that file. A boot without it keeps no file.
+  if [ "$(CONFIG="$config" python3 -I -c 'import json, os; print("1" if json.loads(os.environ["CONFIG"] or "{}").get("traceConnects") else "")')" = 1 ]; then
+    command -v strace >/dev/null || not_offered "configuration traceConnects (no strace on this host)"
+    export PDPP_VANA_TRACE_CONNECTS="$PDPP_STATE_DIR/outbound-connects.trace"
+    : > "$PDPP_VANA_TRACE_CONNECTS"
+  else
+    rm -f -- "$PDPP_STATE_DIR/outbound-connects.trace"
+  fi
   # A stored-state build (historyLoss, storeFault): boot once, stop, make the fault on the stopped server's files with
   # hooks/life/state-fault.mjs, boot again on them. The fault name, or empty.
   fault="$(CONFIG="$config" python3 -I -c '
@@ -270,6 +279,25 @@ fault)
       case "${fault_arg:-}" in '' | *[!0-9-]* | *-*-* ) die "wall-clock-offset needs --arg <whole seconds>" ;; esac
       printf '%s\n' "$fault_arg" > "$PDPP_STATE_DIR/wall-clock-offset" ;;
     history-devices) node "$state_fault" history-devices "$PDPP_STATE_DIR/server" ;;
+    outbound-mark | outbound-since)
+      # The server's outbound internet connections, from the strace file a boot with traceConnects keeps (contract 4.12).
+      [ -f "$PDPP_STATE_DIR/outbound-connects.trace" ] || not_offered "fault $fault_name (the instance was not started with traceConnects)"
+      python3 -I - "$fault_name" "$PDPP_STATE_DIR/outbound-connects.trace" "${fault_arg:-0}" <<'PY'
+import json, re, sys
+name, path, arg = sys.argv[1:4]
+lines = open(path, errors="replace").read().split("\n")
+if name == "outbound-mark":
+    print(len(lines) - 1)
+    sys.exit()
+pattern = re.compile(r"connect\(\d+, \{sa_family=AF_(INET6?), sin6?_port=htons\((\d+)\)[^}]*?(?:inet_addr\(\"([^\"]+)\"\)|inet_pton\(AF_INET6, \"([^\"]+)\")")
+found = []
+for line in lines[int(arg):]:
+    hit = pattern.search(line)
+    if hit:
+        found.append({"family": "inet6" if hit.group(1) == "INET6" else "inet", "address": hit.group(3) or hit.group(4) or "", "port": int(hit.group(2))})
+print(json.dumps(found))
+PY
+      ;;
     child-write-arm | child-write-observe | pending-action-write-arm | pending-action-write-observe | evidence-write-arm | evidence-write-release | serving-instance)
       # Write faults made by the operating system from outside the running server (sudo -n strace / mount); exit 3 without sudo.
       node "$HERE/hooks/life/write-fault.mjs" "$fault_name" "$PDPP_STATE_DIR" ${fault_arg:+"$fault_arg"} || fault_rc=$?
