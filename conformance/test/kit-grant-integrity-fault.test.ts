@@ -71,3 +71,26 @@ test("grant-widen without a field list or for an unknown grant fails and changes
     assert.equal(JSON.parse(run(dir, "grant-read", "g1").stdout).after.sha256, sha(document));
   });
 });
+
+test("binding-absent drops the stored grant's client binding and seals the record again", () => {
+  const bound = JSON.stringify({ version: "1", client: { id: "c1" }, streams: [] });
+  mkdirSync(join(homedir(), ".tmp"), { recursive: true });
+  const dir = mkdtempSync(join(homedir(), ".tmp", "grant-binding-"));
+  try {
+    const db = new DatabaseSync(join(dir, "pdpp-auth.db"));
+    db.exec("CREATE TABLE pdpp_grants (grant_id TEXT PRIMARY KEY, grant_json TEXT); CREATE TABLE pdpp_grant_integrity (grant_id TEXT PRIMARY KEY, integrity TEXT)");
+    db.prepare("INSERT INTO pdpp_grants VALUES (?, ?)").run("g1", bound);
+    db.prepare("INSERT INTO pdpp_grant_integrity VALUES (?, ?)").run("g1", sha(bound));
+    db.close();
+    const done = run(dir, "binding-absent", "g1");
+    assert.equal(done.status, 0, done.stderr);
+    assert.deepEqual(JSON.parse(done.stdout), { before: { id: "c1" }, after: null });
+    const after = new DatabaseSync(join(dir, "pdpp-auth.db"));
+    const stored = (after.prepare("SELECT grant_json FROM pdpp_grants").get() as { grant_json: string }).grant_json;
+    assert.equal(JSON.parse(stored).client, undefined);
+    assert.equal((after.prepare("SELECT integrity FROM pdpp_grant_integrity").get() as { integrity: string }).integrity, sha(stored));
+    after.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

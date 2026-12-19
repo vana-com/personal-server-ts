@@ -86,15 +86,26 @@ export PDPP_VANA_ENTRY=account
 # so the server's metadata names the same origin.
 export PDPP_VANA_ACCOUNT_HOST=127.0.0.1
 
+keep_server_log() {
+  # The server's own log lines that carry no credential, kept beside the Account log the run keeps, so a refused request is
+  # read from the product's reason and not guessed from the page.
+  # Any run of 24 or more letters, digits, dashes or underscores (a token, a key) is replaced. A stop that finds no log (the
+  # end of the run removes it) leaves what a park kept.
+  [ -s "$PDPP_VANA_STATE_DIR/server.log" ] || return 0
+  tail -n 400 "$PDPP_VANA_STATE_DIR/server.log" | sed -E 's/[A-Za-z0-9_-]{24,}/<hidden>/g' >"$PDPP_VANA_ACCOUNT_STATE_DIR/server-refusals.log" || true
+}
+
 # The suite stops the product (SIGTERM) to copy or restore its state folder and starts it again, so a stop in the middle of a
 # run only parks the product: its store and keys stay. `down` is the end of the run and removes everything.
 park_all() {
+  keep_server_log
   # The server first, for the reason given in stop_all.
   "$KIT/scripts/vana-target.sh" park || true
   "$KIT/scripts/vana-account.sh" stop || true
 }
 
 stop_all() {
+  keep_server_log
   # The server first: the suite gives the launcher five seconds after SIGTERM before it kills the group, and the server runs
   # in its own session, so a kill that lands while Account is still stopping would leave the server answering.
   "$KIT/scripts/vana-target.sh" stop || true
@@ -108,11 +119,14 @@ up)
   # Builds: durable needs nothing, because every boot keeps its state under $PDPP_STATE_DIR/server and a stopped server
   # boots again on it (the stored-state builds below rely on that). lifetimes sets the access-token lifetime only. Any
   # other name is refused with exit 3 as unknown.
-  confidential_secret=""
+  # Every boot registers the confidential client with a fresh secret known to this run alone (as the signed adapter did),
+  # so a case that asks as the confidential client needs no build of its own.
+  confidential_secret="$(openssl rand -hex 32)"
+  export PDPP_VANA_CONFIDENTIAL_CLIENT_SECRET="$confidential_secret"
   applied="$(CONFIG="$config" python3 -I -c '
 import json, os, sys
 c = json.loads(os.environ["CONFIG"] or "{}")
-unknown = sorted(set(c) - {"durable", "confidentialClient", "lifetimes", "historyLoss", "storeFault"})
+unknown = sorted(set(c) - {"durable", "confidentialClient", "lifetimes", "historyLoss", "storeFault", "traceConnects"})
 if unknown: print("unknown:" + ",".join(unknown)); sys.exit()
 lt = c.get("lifetimes")
 if lt:
@@ -121,6 +135,15 @@ if lt:
     if other: print("unknown:lifetimes." + ",".join(other)); sys.exit()
     print("lifetimes:%d" % int(lt["accessToken"])); sys.exit()
 print("confidential" if c.get("confidentialClient") else "default")')"
+  # traceConnects: the server runs under strace (vana-target.sh launch_server), which records every connect call it makes from
+  # outside the process; the faults outbound-mark and outbound-since read that file. A boot without it keeps no file.
+  if [ "$(CONFIG="$config" python3 -I -c 'import json, os; print("1" if json.loads(os.environ["CONFIG"] or "{}").get("traceConnects") else "")')" = 1 ]; then
+    command -v strace >/dev/null || not_offered "configuration traceConnects (no strace on this host)"
+    export PDPP_VANA_TRACE_CONNECTS="$PDPP_STATE_DIR/outbound-connects.trace"
+    : > "$PDPP_VANA_TRACE_CONNECTS"
+  else
+    rm -f -- "$PDPP_STATE_DIR/outbound-connects.trace"
+  fi
   # A stored-state build (historyLoss, storeFault): boot once, stop, make the fault on the stopped server's files with
   # hooks/life/state-fault.mjs, boot again on them. The fault name, or empty.
   fault="$(CONFIG="$config" python3 -I -c '
@@ -133,10 +156,7 @@ print("history-loss" if c.get("historyLoss") else f if isinstance(f, str) else "
   case "$applied" in
   unknown:*) not_offered "configuration ${applied#unknown:}" ;;
   lifetimes:*) export PDPP_VANA_ACCESS_TOKEN_SECONDS="${applied#lifetimes:}" ;;
-  confidential)
-    confidential_secret="$(openssl rand -hex 32)"
-    export PDPP_VANA_CONFIDENTIAL_CLIENT_SECRET="$confidential_secret"
-    ;;
+  confidential) ;;
   esac
   PDPP_VANA_ACCOUNT_CHECKOUT="${PDPP_VANA_ACCOUNT_CHECKOUT:-${VANA_ACCOUNT_CHECKOUT:-$HOME/.cache/pdpp-conformance/unity-surfaces-$ACCOUNT_COMMIT}}"
   [ -f "$PDPP_VANA_ACCOUNT_CHECKOUT/apps/account/package.json" ] ||
@@ -259,6 +279,9 @@ fault)
     state_fault="$HERE/hooks/life/state-fault.mjs"
     case "$fault_name" in
     history-loss) node "$state_fault" history-loss "$PDPP_STATE_DIR/server" >&2 ;;
+    store-version-unsupported) node "$state_fault" unsupported-version "$PDPP_STATE_DIR/server" >&2 ;;
+    store-shape-malformed) node "$state_fault" malformed-shape "$PDPP_STATE_DIR/server" >&2 ;;
+    store-emptied) node "$state_fault" empty-store "$PDPP_STATE_DIR/server" >&2 ;;
     database-copy) node "$state_fault" db-copy "$PDPP_STATE_DIR/server" "${fault_arg:?database-copy needs --arg <id>}" >&2 ;;
     database-restore) node "$state_fault" db-restore "$PDPP_STATE_DIR/server" "${fault_arg:?database-restore needs --arg <id>}" >&2 ;;
     wall-clock-offset)
@@ -267,7 +290,26 @@ fault)
       case "${fault_arg:-}" in '' | *[!0-9-]* | *-*-* ) die "wall-clock-offset needs --arg <whole seconds>" ;; esac
       printf '%s\n' "$fault_arg" > "$PDPP_STATE_DIR/wall-clock-offset" ;;
     history-devices) node "$state_fault" history-devices "$PDPP_STATE_DIR/server" ;;
-    child-write-arm | child-write-observe | evidence-write-arm | evidence-write-release | serving-instance)
+    outbound-mark | outbound-since)
+      # The server's outbound internet connections, from the strace file a boot with traceConnects keeps (contract 4.12).
+      [ -f "$PDPP_STATE_DIR/outbound-connects.trace" ] || not_offered "fault $fault_name (the instance was not started with traceConnects)"
+      python3 -I - "$fault_name" "$PDPP_STATE_DIR/outbound-connects.trace" "${fault_arg:-0}" <<'PY'
+import json, re, sys
+name, path, arg = sys.argv[1:4]
+lines = open(path, errors="replace").read().split("\n")
+if name == "outbound-mark":
+    print(len(lines) - 1)
+    sys.exit()
+pattern = re.compile(r"connect\(\d+, \{sa_family=AF_(INET6?), sin6?_port=htons\((\d+)\)[^}]*?(?:inet_addr\(\"([^\"]+)\"\)|inet_pton\(AF_INET6, \"([^\"]+)\")")
+found = []
+for line in lines[int(arg):]:
+    hit = pattern.search(line)
+    if hit:
+        found.append({"family": "inet6" if hit.group(1) == "INET6" else "inet", "address": hit.group(3) or hit.group(4) or "", "port": int(hit.group(2))})
+print(json.dumps(found))
+PY
+      ;;
+    child-write-arm | child-write-observe | pending-action-write-arm | pending-action-write-observe | evidence-write-arm | evidence-write-release | serving-instance)
       # Write faults made by the operating system from outside the running server (sudo -n strace / mount); exit 3 without sudo.
       node "$HERE/hooks/life/write-fault.mjs" "$fault_name" "$PDPP_STATE_DIR" ${fault_arg:+"$fault_arg"} || fault_rc=$?
       exit "${fault_rc:-0}" ;;

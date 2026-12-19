@@ -6,7 +6,7 @@
   "subject": {
     "id": "personal-server",
     "pins": {
-      "suite": "4cd25de0a4620e522d1f5495054314034bee09e1",
+      "suite": "1e46fb4d5e69b85a6bf04370b8cc17278b6a1df4",
       "product": "05d57c8d6238e2ac7442d62b0a3da6037ab0f79e",
       "components": {
         "account": "d305241690a918993a26e8885cff2fe8dd96a032"
@@ -38,7 +38,8 @@
     "builds": [
       "durable",
       "confidentialClient",
-      "lifetimes"
+      "lifetimes",
+      "traceConnects"
     ]
   },
   "listeners": [
@@ -115,6 +116,14 @@
       "secret": "${CONFIDENTIAL_CLIENT_SECRET}"
     }
   ],
+  "revocationEndpoint": {
+    "url": "{as}/token/revoke",
+    "source": "The Personal Server advertises revocation_endpoint as the issuer plus /token/revoke (packages/core/src/pdpp-http/pdpp-auth.ts)"
+  },
+  "recipientTerms": {
+    "id": "urn:pdpp:recipient-terms:selection-request",
+    "source": "The Personal Server keeps no standing recipient terms (packages/core/src/pdpp-http/pdpp-auth.ts standingTermsFor is wired by no server), so Core 1274 resolves terms from the request and the server names them with REQUEST_TERMS_ID (packages/core/src/pdpp/commitments.ts)"
+  },
   "declarationAcceptance": {
     "scope": "owner",
     "source": "The Personal Server's declaration registry is per-owner state, and the server checks declaration acceptance in authenticated review, not on the authorization endpoint"
@@ -237,6 +246,7 @@
         "redirect_uri": "{redirectUri}",
         "state": "{state}",
         "response_type": "{responseType}",
+        "client_display": "{request.client_display?}",
         "requests": [
           {
             "source_id": "{authorizationDetails.0.source.id}",
@@ -292,6 +302,7 @@
   "timings": {
     "startSeconds": 600
   },
+  "persistedGrantVersions": ["0.1.0", "0.1.0-candidate", "0.2.0"],
   "detectedRestorePaths": [
     "history-loss",
     "database-only"
