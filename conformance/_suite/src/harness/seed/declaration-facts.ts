@@ -43,7 +43,10 @@ export function declarationControls(read: StreamMetadataRead): DeclarationContro
       const metadata = await read(stream);
       const required = object(metadata?.schema)?.required;
       if (Array.isArray(required) && required.length === 0 && propertyOf(metadata, field)?.type === "string") return { stream, field };
-      throw stop.control("controls.declareEmptyRequiredFloor", "Owner metadata with an explicit empty schema.required and a selectable fixture field");
+      const missing = metadata === undefined ? "No matching owner metadata was observed." :
+        !Array.isArray(required) ? "Observed metadata does not contain an explicit schema.required array." :
+        required.length !== 0 ? "Observed schema.required is not empty." : "Observed fixture field is not a string.";
+      throw stop.control("controls.declareEmptyRequiredFloor", `Owner metadata with an explicit empty schema.required and a selectable fixture field. ${missing}`);
     },
     declareFieldsOnlySelection: async () => {
       const { stream, field } = KIT_SELECTION_FIXTURE.fieldsOnly;

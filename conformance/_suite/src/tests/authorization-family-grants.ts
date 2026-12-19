@@ -3066,12 +3066,17 @@ export const AUTHORIZATION_GRANT_CASES = [
         "The expanded streams and fields shown in authenticated owner review."
       );
     }
+    const failedChecks = [
+      [c1, "wildcard stream inventory"], [c2, "wildcard fields and explicit instance count"],
+      [c3, "wildcard review versus grant"], [c4, "preset stream"],
+      [c5, "preset field floor and minimum"], [c6, "single-stream wildcard fields"],
+    ] as const;
     return withExchangeEvidence(
       observed(
         "Owner review and resulting grants for wildcard and declared preset",
         c1 && c2 && c3 && c4 && c5 && c6,
         "The wildcards and preset became explicit reviewed streams, fields and instance handles.",
-        "The approved wildcard or preset remained implicit or expanded differently in the grant."
+        `Wildcard or preset comparison failed: ${failedChecks.filter(([pass]) => !pass).map(([, label]) => label).join(", ")}. Review read: ${reviewRead ? "yes" : "no"}; single-stream review read: ${fieldWildcardRead ? "yes" : "no"}.`
       ),
       await exchangeEvidence(wildcard.response, preset.response)
     );

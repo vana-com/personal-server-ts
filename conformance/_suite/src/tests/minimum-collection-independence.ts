@@ -162,7 +162,7 @@ export async function recordMinimumComparison(fixture: SelectionFixture): Promis
     const state = await observed("readStreamCompleteness", () => readStreamCompleteness.call(fixture, STREAM.name));
     if (state == null || state !== (phase === "before" ? "not-complete" : "complete"))
       return missing("selectionFixture.readStreamCompleteness",
-        `Requires the deployment to serve ${FIXTURE.dateTime} as ${phase === "before" ? "not complete before" : "complete after"} the completion.`);
+        `Requires the deployment to serve ${FIXTURE.dateTime} as ${phase === "before" ? "not complete before" : "complete after"} the completion. ${state == null ? "No completeness state was observed." : state === "complete" ? "The fixture was already complete before this comparison; use a fresh disposable fixture." : "The owner recorded completion, but independent readback still says not complete."}`);
     const declaration = { ...legAt(phase, "declaration"), provenance: "independent-collection-declaration", state } as const;
 
     const accepted = await observed("selectionFixture.submit", () => approveMinimum(fixture, phase, { repeatKey }));
