@@ -7,7 +7,7 @@
   "subject": {
     "id": "personal-server",
     "pins": {
-      "suite": "8b394208af89ff6c56e250232e4312687bae5503",
+      "suite": "a7b3bfcb782f784e412e9cd01f916376972fac32",
       "product": "05d57c8d6238e2ac7442d62b0a3da6037ab0f79e",
       "components": {
         "account": "d305241690a918993a26e8885cff2fe8dd96a032"
