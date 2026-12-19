@@ -1,9 +1,9 @@
 {
   "origin": "https://mcp-dev.vana.org",
-  "approvalUrl": "REPLACE_DEV_APPROVAL_URL",
+  "approvalUrl": "https://app-dev.vana.org/mcp",
   "allowedRedirectUris": ["https://claude.ai/api/mcp/auth_callback"],
   "gateway": {
-    "url": "https://dp-rpc-dev.vana.org",
+    "url": "https://dp-rpc.moksha.vana.org",
     "chainId": 14800,
     "contracts": {
       "dataRegistry": "0x8f1eFCdff3d0d5BB535e32620721c7EBed151867",
@@ -15,13 +15,13 @@
     }
   },
   "storageUrl": "https://storage-dev.vana.org",
-  "tokenSha256": "REPLACE_AGENT_TOKEN_SHA256",
-  "minimumEra": "REPLACE_MINIMUM_ERA",
+  "tokenSha256": "80ac4fe3ef173629c85aeeeb4413f8b5811f26a1e92d5eb316f1b07033e49e3c",
+  "minimumEra": 1,
   "spare": 2,
   "hostedMcpAccess": true,
   "dynamo": {
-    "region": "REPLACE_REGION",
-    "tableName": "REPLACE_TABLE_NAME",
-    "current": "REPLACE_SEALED_CREDENTIALS"
+    "region": "us-east-2",
+    "tableName": "pst-dev-state",
+    "current": "v1.S7/n+hd07e8J3QZDDj0Ok359kwDRPxdTXFyGoM7cJgedWkHsw4bdvJs8jT/nDYaUoKReg/52xhcA7kLTRarDfDWhdzq4RuOG8VIG8JLNELWTlFGsdol6T7I8PMYWFEj4ba7n1zNcHXmjXT0VwOBv4dTvd31RDrLa12OKqbHXaS/5BY9JXwRoZ4Uvj/+goE+EBnvN"
   }
 }
