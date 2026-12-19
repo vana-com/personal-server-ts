@@ -206,9 +206,7 @@
           "key": "{record.key}",
           "emitted_at": "{record.emittedAt}",
           "op": "delete",
-          "data": {
-            "id": "{record.key}"
-          }
+          "data": "{record.data}"
         }
       }
     },
