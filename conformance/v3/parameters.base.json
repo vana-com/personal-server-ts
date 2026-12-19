@@ -343,5 +343,6 @@
     "database-only"
   ],
   "refusalNotice": "[data-testid=\"pdpp-return-to-app\"], [data-testid=\"pdpp-consent-fatal\"]",
+  "refusalCodeAttribute": "data-error-code",
   "sourceLevelViews": true
 }
