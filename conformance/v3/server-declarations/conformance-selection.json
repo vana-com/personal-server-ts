@@ -452,6 +452,13 @@
       "fields": [
         "title"
       ]
+    },
+    {
+      "id": "chronological",
+      "label": "Fixture view chronological",
+      "fields": [
+        "edited_day"
+      ]
     }
   ]
 }
