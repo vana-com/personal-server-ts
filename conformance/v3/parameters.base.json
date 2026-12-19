@@ -155,6 +155,8 @@
       "names": {
         "registration": "Registered Requester"
       },
+      "logoUri": "https://logo.example.com/registered-requester.png",
+      "proxiedLogoOrigin": "{app}",
       "redirectUri": "https://app.example.com/callback"
     },
     {
@@ -166,9 +168,15 @@
       "names": {
         "registration": "Registered Requester"
       },
+      "logoUri": "https://logo.example.com/registered-requester.png",
+      "proxiedLogoOrigin": "{app}",
       "redirectUri": "https://app.example.com/callback"
     }
   ],
+  "clientOffersDeletion": {
+    "offers": false,
+    "source": "The registered clients make no deletion offer in their registry entries (scripts/vana-target.sh, pdpp.clients) and the final-review wording is conditional ('If the app offers deletion', parts/pages.json disclosure facet offered-deletion-instruction)"
+  },
   "instanceRemoval": "retires-handle",
   "syncRetention": "unbounded",
   "authorizationEntry": {

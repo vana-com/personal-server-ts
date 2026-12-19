@@ -200,7 +200,7 @@
         [
           "capture",
           "timeExplanation",
-          "[data-testid^=\"pdpp-stream-time-\"]",
+          "[data-testid^=\"pdpp-stream-time-\"]:not([data-testid^=\"pdpp-stream-time-notice-\"]), [data-testid^=\"pdpp-stream-time-notice-\"] > p:first-of-type",
           "lines"
         ],
         [
@@ -238,6 +238,18 @@
           "envelopeIdentifiers",
           "[data-testid=\"pdpp-stream-envelope-fixture_items\"]",
           "text"
+        ],
+        [
+          "capture",
+          "coreConditions",
+          "[data-testid=\"pdpp-core-conditions\"]",
+          "lines"
+        ],
+        [
+          "capture",
+          "requesterLogo",
+          "[data-testid=\"pdpp-requester-logo\"]",
+          "render"
         ],
         [
           "capture",
