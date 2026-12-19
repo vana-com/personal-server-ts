@@ -157,6 +157,38 @@
           }
         }
       }
+    },
+    {
+      "url": "{as}/revoke",
+      "top": {
+        "complete": "result.complete"
+      },
+      "grants": {
+        "path": "result.grants",
+        "facts": {
+          "grantId": "grant_id",
+          "stage": "state"
+        }
+      }
+    },
+    {
+      "url": "{as}/owner/decommission/confirm",
+      "top": {
+        "complete": "result.complete"
+      },
+      "grants": {
+        "path": "result.grants",
+        "facts": {
+          "grantId": "grant_id",
+          "stage": "state"
+        }
+      }
+    },
+    {
+      "url": "{app}/api/pdpp-grants/end",
+      "top": {
+        "outcome": "outcome"
+      }
     }
   ]
 }
