@@ -121,7 +121,12 @@ up)
   # other name is refused with exit 3 as unknown.
   # Every boot registers the confidential client with a fresh secret known to this run alone (as the signed adapter did),
   # so a case that asks as the confidential client needs no build of its own.
-  confidential_secret="$(openssl rand -hex 32)"
+  # The secret stays the same each time this instance starts again, so a value the suite read at an earlier start still holds.
+  secret_file="$PDPP_STATE_DIR/confidential-client-secret"
+  if [ ! -s "$secret_file" ]; then
+    (umask 077 && openssl rand -hex 32 >"$secret_file.tmp" && mv -- "$secret_file.tmp" "$secret_file")
+  fi
+  confidential_secret="$(cat -- "$secret_file")"
   export PDPP_VANA_CONFIDENTIAL_CLIENT_SECRET="$confidential_secret"
   applied="$(CONFIG="$config" python3 -I -c '
 import json, os, sys
