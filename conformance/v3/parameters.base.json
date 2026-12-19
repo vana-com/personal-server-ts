@@ -342,6 +342,6 @@
     "history-loss",
     "database-only"
   ],
-  "refusalNotice": "[data-testid=\"pdpp-return-to-app\"]",
+  "refusalNotice": "[data-testid=\"pdpp-return-to-app\"], [data-testid=\"pdpp-consent-fatal\"]",
   "sourceLevelViews": true
 }
