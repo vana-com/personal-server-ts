@@ -333,6 +333,16 @@ PY
       # Write faults made by the operating system from outside the running server (sudo -n strace / mount); exit 3 without sudo.
       node "$HERE/hooks/life/write-fault.mjs" "$fault_name" "$PDPP_STATE_DIR" ${fault_arg:+"$fault_arg"} || fault_rc=$?
       exit "${fault_rc:-0}" ;;
+    operator-receipt)
+      # Typed, redacted operator receipt for one Request-Id; the hook matches the raw log line and emits no raw line.
+      node "$HERE/hooks/res/operator-receipt.mjs" "$PDPP_STATE_DIR/server" "${fault_arg:?operator-receipt needs --arg <json>}" ;;
+    record-store-fault | record-store-repair)
+      # Damage/repair the record store on the stopped server (hooks/life/state-fault.mjs), then boot again.
+      PDPP_VANA_PORT="$(port HTTP)"; export PDPP_VANA_PORT
+      "$KIT/scripts/vana-target.sh" halt >&2
+      if [ "$fault_name" = record-store-fault ]; then node "$state_fault" internal-fault "$PDPP_STATE_DIR/server" >&2;
+      else node "$state_fault" internal-fault-repair "$PDPP_STATE_DIR/server" >&2; node "$state_fault" internal-fault-discard "$PDPP_STATE_DIR/server" >&2; fi
+      "$KIT/scripts/vana-target.sh" reboot >&2 || die "the server did not start again after $fault_name" ;;
     stream-completeness | stream-complete)
       # One stream's completion receipt, read from the store (read-only) or recorded through the owner route.
       verb_of="read"; [ "$fault_name" = stream-complete ] && verb_of="complete"
