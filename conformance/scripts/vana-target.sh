@@ -1159,8 +1159,8 @@ const config = ServerConfigSchema.parse({
             },
           ]),
       // The requester-identity states (see IDENTITY_NAMED_CLIENT_ID above). Same lifetime as the main client.
-      { clientId: IDENTITY_NAMED_CLIENT_ID, redirectUris: [REDIRECT, ...SUITE_CALLBACKS], client_name: IDENTITY_REGISTERED_NAME, grantLifetimeSeconds: MAIN_GRANT_LIFETIME_SECONDS },
-      { clientId: IDENTITY_APPROVED_CLIENT_ID, redirectUris: [REDIRECT, ...SUITE_CALLBACKS], client_name: IDENTITY_REGISTERED_NAME, app_approved: true, grantLifetimeSeconds: MAIN_GRANT_LIFETIME_SECONDS },
+      { clientId: IDENTITY_NAMED_CLIENT_ID, redirectUris: [REDIRECT, ...SUITE_CALLBACKS], client_name: IDENTITY_REGISTERED_NAME, logo_uri: "https://logo.example.com/registered-requester.png", grantLifetimeSeconds: MAIN_GRANT_LIFETIME_SECONDS },
+      { clientId: IDENTITY_APPROVED_CLIENT_ID, redirectUris: [REDIRECT, ...SUITE_CALLBACKS], client_name: IDENTITY_REGISTERED_NAME, logo_uri: "https://logo.example.com/registered-requester.png", app_approved: true, grantLifetimeSeconds: MAIN_GRANT_LIFETIME_SECONDS },
       // A confidential client, registered only when the launch names its secret (PDPP_VANA_CONFIDENTIAL_CLIENT_SECRET).
       // The token endpoint then checks client_secret_basic and client_secret_post against it (pdpp-auth.ts).
       ...(process.env.PDPP_VANA_CONFIDENTIAL_CLIENT_SECRET
@@ -1501,9 +1501,25 @@ cmd_up() {
   fi
 
   PDPP_VANA_OWNER_KEY=$(owner_key_for_boot) || die "could not choose the owner wallet key."
-  rm -f -- "$LAUNCH_FILE" "$ENV_FILE"
-  cmd_compose
-  cmd_build
+  # A restart of this instance (the suite crashed the product and starts it again on the same state) reuses the tree
+  # the first boot built: the launch manifest already proves it is exactly the refs and commits now requested, and
+  # the boot file below is rewritten, so a changed port, entry or runtime setting still takes effect. Composing and
+  # building again (npm ci, the native rebuild, the core build) on every restart made a case that crashes the
+  # product at several kill points spend its whole time limit rebuilding the same tree. A tree a park removed, or
+  # one whose manifest does not match, is composed and built as before.
+  local reuse_tree=""
+  if launch_manifest_matches && owns_dir "$RUN_DIR" "$TREE_IDENTITY" &&
+    [ -x "$RUN_DIR/node_modules/.bin/tsx" ] && [ -d "$RUN_DIR/packages/core/dist" ]; then
+    reuse_tree=1
+    RUN_HEAD="$(sed -n 's/^head=//p' -- "$LAUNCH_FILE")"
+    log "reusing the built tree in $RUN_DIR for the same requested build"
+  fi
+  rm -f -- "$ENV_FILE"
+  if [ -z "$reuse_tree" ]; then
+    rm -f -- "$LAUNCH_FILE"
+    cmd_compose
+    cmd_build
+  fi
   write_boot_file
   write_launch_manifest || die "could not record the launch manifest."
 

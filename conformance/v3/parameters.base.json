@@ -6,7 +6,7 @@
   "subject": {
     "id": "personal-server",
     "pins": {
-      "suite": "4c8cdc5299f6564bc41059c3823554019bbe5d2c",
+      "suite": "89f69b340ec1ecfaf0764662ac9a55a103479fcb",
       "product": "05d57c8d6238e2ac7442d62b0a3da6037ab0f79e",
       "components": {
         "account": "d305241690a918993a26e8885cff2fe8dd96a032"
@@ -39,7 +39,6 @@
   "configurations": {
     "builds": [
       "durable",
-      "confidentialClient",
       "lifetimes",
       "traceConnects",
       "secondOwner"
@@ -155,6 +154,8 @@
       "names": {
         "registration": "Registered Requester"
       },
+      "logoUri": "https://logo.example.com/registered-requester.png",
+      "proxiedLogoOrigin": "{app}",
       "redirectUri": "https://app.example.com/callback"
     },
     {
@@ -166,9 +167,15 @@
       "names": {
         "registration": "Registered Requester"
       },
+      "logoUri": "https://logo.example.com/registered-requester.png",
+      "proxiedLogoOrigin": "{app}",
       "redirectUri": "https://app.example.com/callback"
     }
   ],
+  "clientOffersDeletion": {
+    "offers": false,
+    "source": "The registered clients make no deletion offer in their registry entries (scripts/vana-target.sh, pdpp.clients) and the final-review wording is conditional ('If the app offers deletion', parts/pages.json disclosure facet offered-deletion-instruction)"
+  },
   "instanceRemoval": "retires-handle",
   "syncRetention": "unbounded",
   "authorizationEntry": {

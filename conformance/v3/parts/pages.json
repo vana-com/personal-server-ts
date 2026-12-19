@@ -174,6 +174,33 @@
           "render"
         ],
         [
+          "capture-render",
+          "consentRender",
+          {
+            "images": "img",
+            "monogram": "[data-testid=\"pdpp-requester-monogram\"]",
+            "sinks": [
+              { "name": "requester-name", "selector": "[data-testid=\"pdpp-requester-name\"]" },
+              { "name": "source-name", "selector": "[data-testid=\"pdpp-source-name\"]" },
+              {
+                "name": "stream-label",
+                "selector": "[data-testid^=\"pdpp-stream-label-\"]",
+                "each": true,
+                "suffixFrom": { "attribute": "data-testid", "dropPrefix": "pdpp-stream-label-" }
+              },
+              {
+                "name": "purpose",
+                "selector": "[data-testid=\"pdpp-purpose\"]",
+                "without": [
+                  { "selector": "[data-testid=\"pdpp-purpose-code\"]", "wrapper": true },
+                  { "selector": "[data-testid=\"pdpp-purpose-unregistered\"]" }
+                ]
+              },
+              { "name": "claim", "selector": "[data-testid=\"pdpp-claims-list\"] li", "each": true }
+            ]
+          }
+        ],
+        [
           "capture",
           "claimsAttribution",
           "[data-testid=\"pdpp-claims-attribution\"]",
@@ -200,7 +227,7 @@
         [
           "capture",
           "timeExplanation",
-          "[data-testid=\"pdpp-streams\"] [data-testid^=\"pdpp-stream-time-\"]",
+          "[data-testid^=\"pdpp-stream-time-\"]:not([data-testid^=\"pdpp-stream-time-notice-\"]), [data-testid^=\"pdpp-stream-time-notice-\"] > p:first-of-type",
           "lines"
         ],
         [
@@ -208,6 +235,12 @@
           "stream.{stream}.fields",
           "[data-testid=\"pdpp-stream-fields-{stream}\"], [data-testid=\"pdpp-resolved-fields-{stream}\"]",
           "text"
+        ],
+        [
+          "capture",
+          "stream.{stream}.necessity",
+          "[data-testid=\"pdpp-stream-necessity-{stream}\"]",
+          "render"
         ],
         [
           "capture",
@@ -232,6 +265,18 @@
           "envelopeIdentifiers",
           "[data-testid=\"pdpp-stream-envelope-fixture_items\"]",
           "text"
+        ],
+        [
+          "capture",
+          "coreConditions",
+          "[data-testid=\"pdpp-core-conditions\"]",
+          "lines"
+        ],
+        [
+          "capture",
+          "requesterLogo",
+          "[data-testid=\"pdpp-requester-logo\"]",
+          "render"
         ],
         [
           "capture",
@@ -387,15 +432,10 @@
           "[data-testid=\"pdpp-grant-end-{decision.grantId}\"], [data-testid=\"pdpp-grant-choose-{decision.grantId}\"]"
         ],
         [
-          "click",
+          "open",
           "css",
-          "[data-testid=\"pdpp-grant-end-{decision.grantId}\"], [data-testid=\"pdpp-grant-choose-{decision.grantId}\"]"
-        ],
-        [
-          "wait",
-          "css",
-          "[data-testid=\"pdpp-end-grants-list\"]",
-          30
+          "[data-testid=\"pdpp-grant-end-{decision.grantId}\"], [data-testid=\"pdpp-grant-choose-{decision.grantId}\"]",
+          "[data-testid=\"pdpp-end-grants-list\"]"
         ],
         [
           "click",

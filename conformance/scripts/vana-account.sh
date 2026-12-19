@@ -146,18 +146,29 @@ authorize_probe() {
 # resolution and the workspace root stay the same) holding a real copy of apps/account's entries, with `node_modules`
 # linked and `.next` its own. The source must be a copy: Turbopack finds app routes by walking real directories, and
 # through a linked `src` it finds none, so every route answers 404 (seen on Next.js 16.3.4).
-# The slot is rebuilt from scratch on every start: a directory left or copied in from another checkout would keep a
-# `node_modules` link into that checkout (Turbopack then refuses it: "points out of the filesystem root") and stale
-# source copies from another commit. One slot number has one user at a time (the host's per-slot lock), and the
-# teardown in cmd_stop already removes the whole directory, so nothing is lost by removing it here.
+# The slot is rebuilt from scratch when its source is not the checkout now asked for: a directory left or copied in
+# from another checkout would keep a `node_modules` link into that checkout (Turbopack then refuses it: "points out
+# of the filesystem root") and stale source copies from another commit. A restart of the same instance (the suite
+# crashed the product and starts it again) keeps the slot and its `.next`: the marker names the checkout and commit
+# the copies came from, and the link must still point at that checkout's `node_modules`. Rebuilding the slot and
+# recompiling every route on every restart made a case that crashes the product at several kill points spend its
+# whole time limit on Account's cold start. One slot number has one user at a time (the host's per-slot lock), and
+# the teardown in cmd_stop still removes the whole directory.
 account_app_dir() {
-  local app="$1/apps/account" slot_dir entry name
+  local app="$1/apps/account" slot_dir entry name source_id
   if [ -z "$SLOT" ]; then
     printf '%s\n' "$app"
     return 0
   fi
   case "$SLOT" in *[!0-9A-Za-z_-]*) die "PDPP_VANA_ACCOUNT_SLOT must be letters, digits, _ or -." ;; esac
   slot_dir="$1/apps/account-slot-$SLOT"
+  source_id="$1 $(git -C "$1" rev-parse HEAD 2>/dev/null || cksum "$app/package.json" | cut -d' ' -f1)"
+  if [ -f "$slot_dir/.pdpp-slot-source" ] && [ "$(cat -- "$slot_dir/.pdpp-slot-source")" = "$source_id" ] &&
+    [ "$(readlink -- "$slot_dir/node_modules" 2>/dev/null)" = "$app/node_modules" ] && [ -f "$slot_dir/package.json" ]; then
+    log "reusing Account's slot $SLOT and its compiled routes"
+    printf '%s\n' "$slot_dir"
+    return 0
+  fi
   rm -rf "$slot_dir"
   mkdir -p "$slot_dir"
   for entry in "$app"/* "$app"/.[!.]*; do
@@ -171,6 +182,8 @@ account_app_dir() {
     mkdir -p "$PDPP_VANA_ACCOUNT_NEXT_DIR/pdpp-account-next-$SLOT"
     ln -s "$PDPP_VANA_ACCOUNT_NEXT_DIR/pdpp-account-next-$SLOT" "$slot_dir/.next"
   fi
+  # Last, so an interrupted copy is never mistaken for a complete slot.
+  printf '%s' "$source_id" > "$slot_dir/.pdpp-slot-source"
   printf '%s\n' "$slot_dir"
 }
 

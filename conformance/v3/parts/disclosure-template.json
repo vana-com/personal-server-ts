@@ -1,4 +1,8 @@
 {
+  "clientOffersDeletion": {
+    "offers": false,
+    "source": "Synthetic selection fixture: no in-client deletion operation (historical selection fixture at 7e15b1518, vana-ps-families.ts:2668)."
+  },
   "disclosureTemplate": {
     "language": "en",
     "accepted": {
@@ -41,6 +45,11 @@
       ]
     },
     "contradicting": {},
+    "omissionSafe": {
+      "retention-limit-bounds": [
+        "Any retention limit the app stated still applies to all of this."
+      ]
+    },
     "preventionClaims": [],
     "nonPreventionClaims": [
       "This is a rule the app must follow.",
