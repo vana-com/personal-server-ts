@@ -348,6 +348,11 @@ clock)
   : "${PDPP_ENV_FILE:?the suite sets PDPP_ENV_FILE}"
   PDPP_VANA_PORT="$(port HTTP)"
   export PDPP_VANA_PORT
+  # The server boots again with the confidential client's secret it was registered with at `up`, so grants held by that client still authenticate.
+  if [ -s "$PDPP_STATE_DIR/confidential-client-secret" ]; then
+    PDPP_VANA_CONFIDENTIAL_CLIENT_SECRET="$(cat -- "$PDPP_STATE_DIR/confidential-client-secret")"
+    export PDPP_VANA_CONFIDENTIAL_CLIENT_SECRET
+  fi
   touch -- "$PDPP_STATE_DIR/clock-moving"
   "$KIT/scripts/vana-target.sh" halt >&2
   PDPP_VANA_FAKETIME_OFFSET="$offset" "$KIT/scripts/vana-target.sh" reboot >&2
