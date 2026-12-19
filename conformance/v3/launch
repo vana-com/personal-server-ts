@@ -106,7 +106,8 @@ park_all() {
   keep_server_log
   # The server first, for the reason given in stop_all.
   "$KIT/scripts/vana-target.sh" park || true
-  "$KIT/scripts/vana-account.sh" stop || true
+  # Account stays up: the product's next start finds it running (vana-account.sh up reuses a live Account, its database and
+  # its Gateway fake), which keeps a restart inside the life of a single-use code. `down` stops it.
 }
 
 stop_all() {
