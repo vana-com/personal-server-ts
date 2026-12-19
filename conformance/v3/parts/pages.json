@@ -240,6 +240,24 @@
         ],
         [
           "capture",
+          "stream.{stream}.label",
+          "[data-testid=\"pdpp-stream-label-{stream}\"]",
+          "text"
+        ],
+        [
+          "capture",
+          "stream.{stream}.detail",
+          "[data-testid=\"pdpp-stream-detail-{stream}\"]",
+          "text"
+        ],
+        [
+          "capture",
+          "stream.{stream}.description",
+          "[data-testid=\"pdpp-stream-description-{stream}\"]",
+          "text"
+        ],
+        [
+          "capture",
           "stream.{stream}.necessity",
           "[data-testid=\"pdpp-stream-necessity-{stream}\"]",
           "render"
