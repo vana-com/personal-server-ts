@@ -37,7 +37,12 @@
             "optional": true
           },
           "stage": {
-            "path": "lifecycle.erasure.latest_stage",
+            "path": "lifecycle.evidence",
+            "map": {
+              "pending": "pending"
+            },
+            "mappedOnly": true,
+            "otherwise": "lifecycle.erasure.latest_stage",
             "optional": true
           },
           "instructionId": {
