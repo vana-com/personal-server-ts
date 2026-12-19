@@ -237,7 +237,7 @@
       "body": {
         "action": "revoke",
         "grant_ids": "{grantIds}",
-        "disposition": "{disposition}"
+        "disposition": "{disposition?}", "dispositions": "{dispositions?}"
       }
     },
     "ownerClientEnd": {
