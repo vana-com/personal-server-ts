@@ -119,7 +119,10 @@ up)
   # Builds: durable needs nothing, because every boot keeps its state under $PDPP_STATE_DIR/server and a stopped server
   # boots again on it (the stored-state builds below rely on that). lifetimes sets the access-token lifetime only. Any
   # other name is refused with exit 3 as unknown.
-  confidential_secret=""
+  # Every boot registers the confidential client with a fresh secret known to this run alone (as the signed adapter did),
+  # so a case that asks as the confidential client needs no build of its own.
+  confidential_secret="$(openssl rand -hex 32)"
+  export PDPP_VANA_CONFIDENTIAL_CLIENT_SECRET="$confidential_secret"
   applied="$(CONFIG="$config" python3 -I -c '
 import json, os, sys
 c = json.loads(os.environ["CONFIG"] or "{}")
@@ -153,10 +156,7 @@ print("history-loss" if c.get("historyLoss") else f if isinstance(f, str) else "
   case "$applied" in
   unknown:*) not_offered "configuration ${applied#unknown:}" ;;
   lifetimes:*) export PDPP_VANA_ACCESS_TOKEN_SECONDS="${applied#lifetimes:}" ;;
-  confidential)
-    confidential_secret="$(openssl rand -hex 32)"
-    export PDPP_VANA_CONFIDENTIAL_CLIENT_SECRET="$confidential_secret"
-    ;;
+  confidential) ;;
   esac
   PDPP_VANA_ACCOUNT_CHECKOUT="${PDPP_VANA_ACCOUNT_CHECKOUT:-${VANA_ACCOUNT_CHECKOUT:-$HOME/.cache/pdpp-conformance/unity-surfaces-$ACCOUNT_COMMIT}}"
   [ -f "$PDPP_VANA_ACCOUNT_CHECKOUT/apps/account/package.json" ] ||
