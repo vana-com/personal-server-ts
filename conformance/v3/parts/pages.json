@@ -37,7 +37,8 @@
             [
               "check",
               "css",
-              "[data-testid=\"pdpp-instance-{p.stream}-{p.instance}\"]"
+              "[data-testid=\"pdpp-instance-{p.stream}-{p.instance}\"]",
+              "if-offered"
             ]
           ]
         ],
@@ -49,7 +50,8 @@
             [
               "click",
               "css",
-              "[data-testid=\"pdpp-instance-continue\"]"
+              "[data-testid=\"pdpp-instance-continue\"]",
+              "if-offered"
             ]
           ]
         ]
@@ -283,6 +285,66 @@
           "envelopeStatement",
           "[data-testid=\"pdpp-envelope-disclosure\"]",
           "text"
+        ]
+      ]
+    },
+    {
+      "task": "capture-render",
+      "match": "{app}/pdpp/authorize*",
+      "commands": [
+        [
+          "wait",
+          "css",
+          "[data-testid=\"pdpp-consent-review\"], [data-testid=\"pdpp-consent-fatal\"], [data-testid=\"pdpp-recovery\"]",
+          60
+        ],
+        [
+          "capture",
+          "declarationLabel",
+          "[data-testid=\"pdpp-source-name\"]",
+          "render"
+        ],
+        [
+          "capture",
+          "requesterLabel",
+          "[data-testid=\"pdpp-requester-name\"]",
+          "text"
+        ],
+        [
+          "capture",
+          "requesterMonogram",
+          "[data-testid=\"pdpp-requester-monogram\"]",
+          "text"
+        ],
+        [
+          "capture",
+          "purposeDescription",
+          "[data-testid=\"pdpp-purpose\"] bdi",
+          "text"
+        ],
+        [
+          "capture",
+          "claimsList",
+          "[data-testid=\"pdpp-claims-list\"]",
+          "render"
+        ],
+        [
+          "capture",
+          "fieldsBlock",
+          "[data-testid^=\"pdpp-stream-fields-\"]",
+          "render"
+        ],
+        [
+          "capture",
+          "heldData",
+          "[data-testid=\"pdpp-held-data-statements\"]",
+          "render"
+        ],
+        [
+          "capture",
+          "stream.{stream}.label",
+          "[data-testid=\"pdpp-stream-label-{stream}\"]",
+          "render"
         ]
       ]
     },
