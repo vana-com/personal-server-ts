@@ -44,7 +44,10 @@
     }
   },
   "ownerEndings": {
-    "evidence": "conformance/test/kit-ending-inventory-1219.test.ts reads packages/core/src/pdpp-http/pdpp-auth.ts and every route file of packages/server/src/routes, and fails when a route that ends grants is in neither `interfaces` nor `separate`.",
+    "evidence": {
+      "test": "conformance/test/kit-ending-inventory-1219.test.ts",
+      "name": "every route in the server that can end grants is listed or classified as separate"
+    },
     "interfaces": [
       {
         "id": "ps-owner-grants-end",
@@ -79,7 +82,8 @@
         "kind": "programmatic",
         "route": "POST {app}/api/pdpp-grants/end",
         "source": "apps/account/src/app/api/pdpp-grants/end/route.ts",
-        "use": "account"
+        "use": "account",
+        "component": "account"
       }
     ],
     "separate": [

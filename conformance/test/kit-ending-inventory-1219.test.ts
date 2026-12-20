@@ -12,7 +12,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 
 interface Endings {
-  evidence: string;
+  evidence: { test: string; name: string };
   interfaces: { id: string; kind: string; route: string; source: string; use: string }[];
   separate: { route: string; source: string; why: string }[];
 }
@@ -87,4 +87,15 @@ test("each route a driven interface sends to is declared in the routes the kit g
   assert.match(routes.ownerRevoke?.url ?? "", /\/revoke$/u);
   assert.match(routes.decommissionConfirm?.url ?? "", /\/owner\/decommission\/confirm$/u);
   assert.match(routes.accountEnd?.url ?? "", /\/api\/pdpp-grants\/end$/u);
+});
+
+test("the evidence names this file and a test in it, and each route's source is a file here or a pinned component's", () => {
+  assert.equal(ownerEndings.evidence.test, "conformance/test/kit-ending-inventory-1219.test.ts");
+  assert.ok(readFileSync(new URL(import.meta.url), "utf8").includes(`test("${ownerEndings.evidence.name}"`));
+  const parameters = JSON.parse(readFileSync(new URL("../v3/parameters.base.json", import.meta.url), "utf8")) as { subject: { pins: { components: Record<string, string> } } };
+  for (const entry of [...ownerEndings.interfaces, ...ownerEndings.separate]) {
+    const component = "component" in entry ? (entry as { component: string }).component : undefined;
+    if (component !== undefined) assert.ok(component in parameters.subject.pins.components, `${component} is pinned`);
+    else assert.ok(readFileSync(new URL(`../../${entry.source}`, import.meta.url), "utf8").length > 0, `${entry.source} is here`);
+  }
 });

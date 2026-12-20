@@ -57,6 +57,7 @@
     "resourceServer": "{listener.HTTP}",
     "app": "{listener.APP}",
     "health": "{rs}/.well-known/oauth-protected-resource",
+    "streamRecords": "{rs}/v1/streams/{stream}/records",
     "consentEntry": "{app}/pdpp/authorize?client_id={clientId}&request_uri={requestUri}"
   },
   "peers": {
@@ -342,6 +343,7 @@
     "history-loss",
     "database-only"
   ],
+  "ownerTermRefusal": "not covered by the recipient'?s (?:applicable )?authority",
   "refusalNotice": "[data-testid=\"pdpp-return-to-app\"], [data-testid=\"pdpp-consent-fatal\"]",
   "refusalCodeAttribute": "data-error-code",
   "sourceLevelViews": true
