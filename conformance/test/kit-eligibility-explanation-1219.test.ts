@@ -19,7 +19,7 @@ test("AS-52 captures the explanation and client callback when the review is not 
   );
   assert.match(branch, /explanationOf\(opened\.outcome\)/u);
   assert.match(branch, /owner-eligibility-explained/u);
-  assert.match(branch, /decideOnRoute\(run, owner, \{ sessionId, revision: undefined \}, "deny"\)/u);
+  assert.match(branch, /decideOnRoute\(run, owner, \{ sessionId, revision: undefined \}, "deny", \{\}, run\.parameters\.routes\?\.privacyDecision \? "privacyDecision" : "reviewDecision"\)/u);
   assert.match(branch, /return \{ events, receipt, callback \}/u);
 });
 
