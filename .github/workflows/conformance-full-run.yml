@@ -26,6 +26,8 @@ on:
         description: "Show recent CI status lines only; private measurement logs are never printed"
         type: boolean
         default: false
+  push:
+    branches: [conf/ci-probe-1220]
   schedule:
     - cron: "23 5 * * 1"
 
