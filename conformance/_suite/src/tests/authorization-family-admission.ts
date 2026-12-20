@@ -1396,9 +1396,15 @@ export const AUTHORIZATION_ADMISSION_CASES = [
         family.hostedClients,
         reason.control("hostedClients", "Synthetic valid, malformed and policy-denied hosted client IDs")
       );
-      const valid = await oauth(family, identities.valid);
-      const mismatch = await oauth(family, identities.invalid);
-      const denied = await oauth(family, identities.policyDenied);
+      // Each attempt gets its own freshly published hosted identity (new client id and metadata document), as the
+      // signed run published a set per disposable run: reusing one valid id across entry points and cases lets a
+      // cached registration, grant or policy decision from an earlier attempt decide a later one, which is how two
+      // runs of this case disagreed (inconclusive/rerun). The mismatched document must name its own attempt's valid
+      // address, so invalid/policy-denied come from one fresh set of their own.
+      const freshSet = () => family.freshHostedClients?.() ?? identities;
+      const refusalSet = freshSet();
+      const mismatch = await oauth(family, refusalSet.invalid);
+      const denied = await oauth(family, refusalSet.policyDenied);
       // Without PAR, a 302 alone proves nothing: any redirect, even to an unrelated error page, has that
       // shape. Admission is shown only by the owner-interaction handoff of this same transaction.
       // The valid identity is accepted only when its request is finished with the owner approving it and a code correlated to
@@ -1408,7 +1414,11 @@ export const AUTHORIZATION_ADMISSION_CASES = [
       // back unanswered (a rerun) even though another entry issued a correlated code. Serial send-and-finish
       // judges the same entries to the same standard, deterministically.
       const admittedOutcomes: AssertionOutcome[] = [];
-      for (const entry of entryPointsOf(valid)) {
+      const attempts: string[] = [];
+      const entryProbe = await oauth(family, freshSet().valid);
+      for (const [index, entry] of entryPointsOf(entryProbe).entries()) {
+        const attempt = freshSet();
+        const valid = await oauth(family, attempt.valid);
         const sent = await sendOn(valid, entry, [selection()]);
         const judged = await acceptanceOutcome(
           family,
@@ -1416,17 +1426,32 @@ export const AUTHORIZATION_ADMISSION_CASES = [
           "Client ID metadata document, PAR and direct policy decisions",
           "a request from the valid hosted identity"
         );
+        // Record which step differed per attempt (entry, fresh document, outcome) so a rerun disagreement is
+        // attributable from the case evidence alone. Only the document path is recorded, never a credential.
+        attempts.push(
+          `attempt ${index + 1}: ${entry.name}, fresh hosted identity document ${new URL(attempt.valid.id).pathname}, outcome ${judged.outcome.outcome}`
+        );
         admittedOutcomes.push(judged.outcome);
       }
+      const decided =
+        admittedOutcomes.find((outcome) => outcome.outcome === "fail") ??
+        admittedOutcomes.find((outcome) => outcome.outcome === "inconclusive") ??
+        admittedOutcomes[0] ??
+        ({
+          outcome: "inconclusive",
+          reason: reason.rerun("A valid hosted-identity request on at least one entry point."),
+        } as AssertionOutcome);
       const admitted = {
-        outcome:
-          admittedOutcomes.find((outcome) => outcome.outcome === "fail") ??
-          admittedOutcomes.find((outcome) => outcome.outcome === "inconclusive") ??
-          admittedOutcomes[0] ??
-          ({
-            outcome: "inconclusive",
-            reason: reason.rerun("A valid hosted-identity request on at least one entry point."),
-          } as AssertionOutcome),
+        outcome: {
+          ...decided,
+          evidence: [
+            ...("evidence" in decided && decided.evidence ? decided.evidence : []),
+            {
+              source: "Client ID metadata document, PAR and direct policy decisions",
+              observation: `Per-attempt hosted-identity steps: ${attempts.join("; ") || "no entry point attempted"}.`,
+            },
+          ],
+        } as AssertionOutcome,
       };
       const mismatched = await mismatch.stage([selection()]);
       const invalid = mismatched.response;

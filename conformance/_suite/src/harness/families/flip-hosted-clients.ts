@@ -49,6 +49,8 @@ export interface HostedClients {
   readonly byName: ReadonlyMap<string, { readonly clientId: string; readonly redirectUri: string }>;
   /** The three hosted identities the hosted-identity cases judge (AS-50a, AS-50b, 6.R1033). */
   readonly identities: HostedIdentities;
+  /** A newly published set of the three identities on every call: no attempt reuses another attempt's client id or document. */
+  readonly freshIdentities: () => HostedIdentities;
   /** A client registered by a document of its own, in the sector `client2` sits in: a new id on every call, so no other case holds a grant on it. */
   readonly fresh: () => { readonly clientId: string; readonly redirectUri: string };
   readonly close: () => Promise<void>;
@@ -72,6 +74,24 @@ export const otherSectorRedirect = (redirectUri: string): string => {
 
 /** An address under a reserved domain, so it is never fetched and no host admits it. */
 const POLICY_DENIED_ID = "https://not-admitted.conformance.invalid/client-metadata.json";
+
+/**
+ * Publish one set of the three hosted identities: a valid document naming itself, a mismatched document naming that
+ * same valid address, and the policy-denied address. Every call publishes new documents at new addresses, the way the
+ * signed adapter published a set per disposable run (publishHostedClients), so a product's cached registration, grant
+ * or policy decision for one attempt's client id cannot decide the next attempt.
+ */
+export function publishHostedIdentities(host: Pick<DocumentHost, "publish">, redirectUri: string): HostedIdentities {
+  const valid = host.publish("");
+  const invalid = host.publish("");
+  valid.set(clientMetadataDocument(valid.url, [redirectUri], "Conformance hosted client"));
+  invalid.set(clientMetadataDocument(valid.url, [redirectUri], "Conformance hosted client"));
+  return {
+    valid: { id: valid.url, redirectUri },
+    invalid: { id: invalid.url, redirectUri },
+    policyDenied: { id: POLICY_DENIED_ID, redirectUri },
+  };
+}
 
 /**
  * Publish the document of every `clients` entry registered `metadata-document`. `redirectUri` is the suite's own redirect
@@ -108,15 +128,7 @@ export async function registerMetadataClients(run: KitRun, redirectUri: string):
     );
     byName.set(client.name, { clientId: document.url, redirectUri: redirect });
   }
-  const valid = host.publish("");
-  const invalid = host.publish("");
-  valid.set(clientMetadataDocument(valid.url, [redirectUri], "Conformance hosted client"));
-  invalid.set(clientMetadataDocument(valid.url, [redirectUri], "Conformance hosted client"));
-  const identities: HostedIdentities = {
-    valid: { id: valid.url, redirectUri },
-    invalid: { id: invalid.url, redirectUri },
-    policyDenied: { id: POLICY_DENIED_ID, redirectUri },
-  };
+  const identities = publishHostedIdentities(host, redirectUri);
   const fresh = () => {
     const document = host.publish("");
     const redirect = otherSectorRedirect(redirectUri);
@@ -125,7 +137,7 @@ export async function registerMetadataClients(run: KitRun, redirectUri: string):
     document.set(clientMetadataDocument(document.url, [redirect], "Conformance case-private client", sector.url));
     return { clientId: document.url, redirectUri: redirect };
   };
-  return { byName, identities, fresh, close: () => shared.close() };
+  return { byName, identities, freshIdentities: () => publishHostedIdentities(host, redirectUri), fresh, close: () => shared.close() };
 }
 
 /** What the offer needs of the run, from the parameters' `hostedClients` and the suite's seeded source. */

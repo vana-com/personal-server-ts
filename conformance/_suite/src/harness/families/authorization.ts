@@ -394,6 +394,8 @@ export interface AuthorizationFamily extends ConformanceFamily<"authorization", 
   readonly entryPoints?: readonly string[];
   /** Clients hosted on the synthetic HTTPS origin. No preregistration is performed. */
   readonly hostedClients?: Readonly<Record<"valid" | "invalid" | "policyDenied", AuthorizationFamily["client"]>>;
+  /** A newly published set of hosted identities per call, so each attempt uses a fresh client id and document. */
+  readonly freshHostedClients?: () => Readonly<Record<"valid" | "invalid" | "policyDenied", AuthorizationFamily["client"]>>;
   /**
    * How the suite proves that a client's instance handle is the connection the owner reviewed, where the review names
    * the owner's own id and the grant the client's handle. `client` reads a stream's records with the client's token;

@@ -358,6 +358,11 @@ export class AuthorizationJourney {
     return this.hosted?.identities;
   }
 
+  /** A fresh set of hosted identities for one attempt; undefined without a document host. */
+  freshHostedIdentities(): HostedClients["identities"] | undefined {
+    return this.hosted?.freshIdentities();
+  }
+
   /**
    * Take the owner to a request the suite already sent (the product's own reply named where the owner goes next):
    * sign in and open the product's review page, then stop before any decision. One owner at a time.
