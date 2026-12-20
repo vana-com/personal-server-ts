@@ -12,15 +12,5 @@
         "status": "unverified"
       }
     ]
-  },
-  "routes": {
-    "privacyDecision": {
-      "as": "owner",
-      "method": "POST",
-      "url": "{as}/authorize/{sessionId}/{decision}",
-      "headers": { "content-type": "application/json" },
-      "body": { "review_digest": "{reviewDigest?}" },
-      "returns": { "redirectUri": "$.redirect_uri" }
-    }
   }
 }
