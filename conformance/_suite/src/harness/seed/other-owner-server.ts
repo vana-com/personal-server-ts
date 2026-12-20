@@ -9,8 +9,32 @@
 import type { SecondInstance } from "../case-channel-client.ts";
 import type { OtherOwnerServer } from "../families/resources.ts";
 import type { GrantRequest, IssuedGrant } from "../adapter.ts";
-import type { KitRun } from "../kit/kit-config.ts";
+import { type KitRun, secretOf } from "../kit/kit-config.ts";
 import { secondRunOf } from "../families/flip-auth-privacy.ts";
+
+/** Reject a repeated endpoint or a reused declared owner before attempting to seed the second instance. */
+export function otherOwnerSetupProblem(primary: KitRun, secondary: KitRun): "endpoint" | "subject" | undefined {
+  const endpoints = ["as", "rs"] as const;
+  let checked = false;
+  for (const name of endpoints) {
+    const first = primary.bases[name];
+    if (!first) continue;
+    const second = secondary.bases[name];
+    const firstUrl = URL.parse(first);
+    const secondUrl = second ? URL.parse(second) : null;
+    if (!firstUrl || !secondUrl || firstUrl.origin === secondUrl.origin) return "endpoint";
+    checked = true;
+  }
+  if (!checked) return "endpoint";
+  const primarySubject = primary.parameters.identities?.owner?.subject;
+  const secondarySubject = secondary.parameters.identities?.owner?.subject;
+  if (primarySubject || secondarySubject) {
+    const a = secretOf(primarySubject, primary.secrets);
+    const b = secretOf(secondarySubject, secondary.secrets);
+    if (!(a && b) || a === b) return "subject";
+  }
+  return undefined;
+}
 
 /** What seeding the second server yields: a stream the second owner's read lists, and that owner's bearer. */
 export interface SeededOtherOwner {
