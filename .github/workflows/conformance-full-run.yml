@@ -12,9 +12,11 @@ on:
         type: string
         default: main
       slices:
+        # 32 is the shape the published result was measured in (about 35 tests per Account). With 16, about 70 tests
+        # shared one Account and later owner approvals failed in the same slices on every run.
         description: Number of independent measurement jobs
         type: number
-        default: 16
+        default: 32
     secrets:
       UNITY_SURFACES_DEPLOY_KEY:
         required: false
@@ -84,7 +86,7 @@ jobs:
         if: steps.admission.outputs.enabled == 'true'
         env:
           SUITE: ${{ steps.setup.outputs.suite }}
-          SLICES: ${{ inputs.slices || 16 }}
+          SLICES: ${{ inputs.slices || 32 }}
         run: |
           cd "$SUITE"
           node --import tsx --input-type=module <<'NODE'
