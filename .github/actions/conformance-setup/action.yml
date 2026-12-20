@@ -1,0 +1,114 @@
+name: Set up Vana conformance
+description: Prepare the pinned suite and, for a measurement only, Account and the document-host dependencies.
+inputs:
+  mode:
+    description: plan, measure, or join
+    required: true
+  account_ref:
+    description: Unity Surfaces revision for an Account caller
+    default: ""
+  deploy_key:
+    description: Read-only Unity Surfaces key for a pinned run
+    default: ""
+outputs:
+  suite:
+    description: Verified suite package directory
+    value: ${{ steps.suite.outputs.path }}
+  account:
+    description: Prepared Account checkout, only for a measurement
+    value: ${{ steps.account.outputs.path }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v6
+      with:
+        node-version: 24
+    - name: Fetch the exact suite
+      id: suite
+      shell: bash
+      working-directory: kit
+      env:
+        MODE: ${{ inputs.mode }}
+      run: |
+        . conformance/suite.env
+        case "$MODE" in
+          plan|measure) env_file="$PWD/conformance/suite.env" ;;
+          join)
+            env_file="$(mktemp "$RUNNER_TEMP/conformance-join-env.XXXXXX")"
+            printf 'PDPP_SUITE_REPO=%s\nPDPP_SUITE_COMMIT=%s\n' "$PDPP_SUITE_REPO" "$PDPP_SUITE_JOIN_COMMIT" > "$env_file"
+            PDPP_SUITE_COMMIT="$PDPP_SUITE_JOIN_COMMIT"
+            ;;
+          *) echo 'Unknown conformance setup mode' >&2; exit 64 ;;
+        esac
+        [[ "$PDPP_SUITE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+        if ! suite="$(curl -fsSL "https://raw.githubusercontent.com/PDP-Connect/pdpp/$PDPP_SUITE_COMMIT/packages/conformance-suite/scripts/fetch.sh" |
+          bash -s -- "$env_file" 2>>"$RUNNER_TEMP/conformance-setup.log")"; then
+          echo 'Could not fetch the pinned conformance suite' >&2
+          exit 70
+        fi
+        printf 'path=%s\n' "$suite" >> "$GITHUB_OUTPUT"
+    - uses: actions/checkout@v7
+      if: inputs.mode == 'measure' && inputs.account_ref != ''
+      with:
+        repository: vana-com/unity-surfaces
+        ref: ${{ inputs.account_ref }}
+        path: account
+        persist-credentials: false
+    - name: Prepare Account
+      id: account
+      if: inputs.mode == 'measure'
+      shell: bash
+      working-directory: kit
+      env:
+        ACCOUNT_REF: ${{ inputs.account_ref }}
+        KEY: ${{ inputs.deploy_key }}
+      run: |
+        set -euo pipefail
+        if [ -n "$ACCOUNT_REF" ]; then
+          path="$GITHUB_WORKSPACE/account"
+          unset KEY
+          if ! (cd "$path" && corepack pnpm install --frozen-lockfile --prefer-offline --filter '@opendatalabs/account...') \
+            >>"$RUNNER_TEMP/conformance-setup.log" 2>&1; then
+            echo 'Could not install Account dependencies' >&2
+            exit 70
+          fi
+        else
+          [ -n "$KEY" ] || { echo 'Account deploy key is unavailable' >&2; exit 70; }
+          key_path="$(mktemp "$RUNNER_TEMP/conformance-account-key.XXXXXX")"
+          trap 'rm -f -- "$key_path" "$key_path.known"' EXIT
+          printf '%s\n' "$KEY" > "$key_path"
+          unset KEY
+          # Fetch GitHub's advertised host key over HTTPS; never accept an unauthenticated SSH key scan.
+          curl -fsSL https://api.github.com/meta | node -e '
+            let input="";process.stdin.on("data", c=>input+=c);process.stdin.on("end",()=>{
+              const keys=JSON.parse(input).ssh_keys.filter(key=>key.startsWith("ssh-ed25519 "));
+              if(!keys.length) process.exit(1);
+              for(const key of keys) console.log("github.com "+key);
+            });' > "$key_path.known"
+          export GIT_CONFIG_COUNT=2
+          export GIT_CONFIG_KEY_0=core.sshCommand
+          export GIT_CONFIG_VALUE_0="ssh -i '$key_path' -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile='$key_path.known'"
+          export GIT_CONFIG_KEY_1='url.git@github.com:vana-com/unity-surfaces.git.insteadOf'
+          export GIT_CONFIG_VALUE_1=https://github.com/vana-com/unity-surfaces.git
+          if ! path="$(bash conformance/scripts/vana-account.sh fetch 2>>"$RUNNER_TEMP/conformance-setup.log")"; then
+            echo 'Could not fetch the pinned Account checkout' >&2
+            exit 70
+          fi
+        fi
+        printf 'path=%s\n' "$path" >> "$GITHUB_OUTPUT"
+    - name: Install measurement dependencies
+      if: inputs.mode == 'measure'
+      shell: bash
+      working-directory: kit
+      run: |
+        set -euo pipefail
+        # Cloudflare's stable apt repository, with its key restricted to this source.
+        {
+          sudo install -d -m 0755 /usr/share/keyrings
+          curl -fsSL https://pkg.cloudflare.com/cloudflare-main.gpg | sudo tee /usr/share/keyrings/cloudflare-main.gpg >/dev/null
+          echo 'deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.cloudflare.com/cloudflared any main' |
+            sudo tee /etc/apt/sources.list.d/cloudflared.list >/dev/null
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq faketime cloudflared
+          npx --yes playwright install-deps chromium
+        } >>"$RUNNER_TEMP/conformance-setup.log" 2>&1

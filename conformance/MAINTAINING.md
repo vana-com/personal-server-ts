@@ -25,6 +25,19 @@ independently before making any claim.
 A tag that `semantic-release` pushes using `GITHUB_TOKEN` does not start a tag workflow. If maintainers want to block
 that release path, they must add the strict check to the release job itself. This workflow does not change that job.
 
+## Continuous checks
+
+The scheduled and manually dispatched full run measure the pinned kit and Account in parallel. The reusable workflow
+also accepts an Account revision from Unity Surfaces and checks that checkout with the same suite. Each measurement
+starts a temporary public HTTPS host for synthetic client metadata and stops it afterward. The jobs are unsigned;
+only the staged reports are uploaded, never launcher logs, evidence packs, or screenshots.
+
+CI compares the joined result with `reports/assessment.json`. A known Fail is not a new regression, but a new Fail,
+a baseline pass that regresses, or a missing baseline pass needs attention. Every planned slice must finish before
+the workflow will compare results. At most 100 findings are rerun once: FLAKY means the targeted retry passed, and
+IMPROVED means a previously non-passing record now passes. Update the published result using the steps below after
+an intended change; CI does not update it for you.
+
 ## Re-measuring
 
 1. Check the three intended suite, Personal Server, and Account commits. See the README for the `suite.env` and v3 pins.

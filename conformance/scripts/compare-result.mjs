@@ -1,0 +1,148 @@
+#!/usr/bin/env node
+// Copyright The PDP-Connect Contributors
+// SPDX-License-Identifier: Apache-2.0
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { parseArgs } from "node:util";
+
+const token = /^[A-Za-z0-9][A-Za-z0-9._:~-]*$/u;
+const verdicts = new Set(["pass", "fail", "warning", "error", "inconclusive", "not-run"]);
+const measuredPass = (row) => row?.state === "selected" && row.verdict === "pass" && row.evidenceMode !== "attested";
+const failed = (row) => row?.state === "selected" && row.verdict === "fail";
+
+function readJson(file) {
+  return JSON.parse(readFileSync(file, "utf8"));
+}
+
+function rows(value, label) {
+  if (!Array.isArray(value?.records) || value.records.length === 0) throw new Error(`${label}: no assessment records`);
+  const map = new Map();
+  for (const row of value.records) {
+    const { id, role = "" } = row?.record ?? {};
+    if (
+      typeof id !== "string" || !token.test(id) || typeof role !== "string" || (role && !token.test(role)) ||
+      !["selected", "not-applicable", "uncovered"].includes(row.state) ||
+      (row.state === "selected" && (!verdicts.has(row.verdict) || !["observed", "judged:maker", "judged:programme", "attested"].includes(row.evidenceMode)))
+    ) {
+      throw new Error(`${label}: invalid assessment row`);
+    }
+    const key = `${role}\0${id}`;
+    if (map.has(key)) throw new Error(`${label}: duplicate record ` + id);
+    map.set(key, row);
+  }
+  return map;
+}
+
+export function compareResults(base, current, retry) {
+  const before = rows(base, "base");
+  const after = rows(current, "new");
+  const repeated = retry === undefined ? new Map() : rows(retry, "retry");
+  if (retry !== undefined) {
+    for (const [a, b] of [[current.suite?.revision, retry.suite?.revision], [current.spec?.sha256, retry.spec?.sha256], [current.subjectPinDigest, retry.subjectPinDigest]]) {
+      if (a !== b) throw new Error("retry assessment identity differs");
+    }
+  }
+  const findings = [];
+  const retryIds = new Set();
+  for (const key of [...new Set([...before.keys(), ...after.keys()])].sort()) {
+    const a = before.get(key);
+    const b = after.get(key);
+    const record = (a ?? b).record;
+    const prior = a?.verdict ?? a?.state ?? "missing";
+    const now = b?.verdict ?? b?.state ?? "missing";
+    let status;
+    if (!a) status = "NEW ONLY";
+    else if (!b) status = measuredPass(a) ? "LOST" : "BASE ONLY";
+    else if (measuredPass(a) && failed(b)) status = "REGRESSED";
+    else if (measuredPass(a) && !measuredPass(b)) status = "LOST";
+    else if (!measuredPass(a) && !failed(a) && failed(b)) status = "NEW FAIL";
+    else if (!measuredPass(a) && measuredPass(b)) status = "IMPROVED";
+    if (!status) continue;
+    if (["REGRESSED", "LOST", "NEW FAIL"].includes(status)) {
+      retryIds.add(record.id);
+      if (measuredPass(repeated.get(key))) status = "FLAKY";
+    }
+    findings.push({ id: record.id, role: record.role ?? "", prior, now, status });
+  }
+  const exit = findings.some(({ status }) => ["REGRESSED", "LOST", "NEW FAIL"].includes(status)) ? 1 : 0;
+  return { findings, retryIds: [...retryIds].sort(), exit };
+}
+
+function render({ findings }) {
+  return [
+    "\n### Regression comparison\n",
+    "| Record | Role | Baseline | New | Status |",
+    "| --- | --- | --- | --- | --- |",
+    ...findings.map(({ id, role, prior, now, status }) => `| ${id} | ${role || "-"} | ${prior} | ${now} | ${status} |`),
+    ...(findings.length ? [] : ["| — | — | — | — | No changed verdicts |"]),
+    "",
+  ].join("\n");
+}
+
+// Narrow the report artifacts at the boundary. The suite generates a public assessment projection, but its
+// human-readable provenance can still name the short-lived document host. Keep that locator out of CI artifacts.
+const tunnel = /(?:https?:\/\/)?[a-z0-9-]+\.trycloudflare\.com(?::\d+)?(?:\/[^\s"<>'\\\u0060]*)?/giu;
+const redact = (value) =>
+  typeof value === "string"
+    ? value.replace(tunnel, "[temporary document host withheld]")
+    : Array.isArray(value)
+      ? value.map(redact)
+      : value && typeof value === "object"
+        ? Object.fromEntries(Object.entries(value).map(([key, item]) => [key, redact(item)]))
+        : value;
+const put = (dir, name, value) => writeFileSync(join(dir, name), `${JSON.stringify(redact(value), null, 2)}\n`);
+
+export function stagePart(source, target, plannedFile) {
+  const run = readJson(join(source, "run.json"));
+  const assessment = readJson(join(source, "executor", "assessment.json"));
+  const records = readJson(join(source, "records.json"));
+  rows(assessment, "shard");
+  const planned = readFileSync(plannedFile, "utf8").trim().split(/\r?\n/u);
+  if (
+    run.format !== "pdpp-run/1" || run.executor !== "suite" || run.status !== "complete" ||
+    ![0, 1, 2].includes(run.exit) || run.cleanup?.ok !== true ||
+    !Array.isArray(run.select) ||
+    JSON.stringify([...run.select].sort()) !== JSON.stringify([...planned].sort()) ||
+    run.suite?.revision !== assessment.suite?.revision || records.format !== "pdpp-run-records/1"
+  ) {
+    throw new Error("shard did not give a complete receipt for its planned selection");
+  }
+  mkdirSync(join(target, "executor"), { recursive: true });
+  const { format, status, suite, subject, digests, executor, select, partial, started, finished, exit, counts, coverage } = run;
+  put(target, "run.json", { format, status, suite, subject, digests, executor, select, partial, started, finished, exit, counts, coverage, cleanup: { ok: true } });
+  put(target, "records.json", records);
+  put(join(target, "executor"), "assessment.json", assessment);
+}
+
+export function stageJoined(source, target) {
+  mkdirSync(target, { recursive: true });
+  for (const name of ["run.json", "records.json", "assessment.json"]) put(target, name, readJson(join(source, name)));
+  writeFileSync(join(target, "assessment.md"), redact(readFileSync(join(source, "assessment.md"), "utf8")));
+}
+
+export function main(args) {
+  try {
+    const { values } = parseArgs({
+      args,
+      options: {
+        base: { type: "string" },
+        new: { type: "string" },
+        retry: { type: "string" },
+        summary: { type: "string" },
+        "retry-ids": { type: "string" },
+      },
+    });
+    if (!values.base || !values.new) throw new Error("--base and --new are required");
+    const result = compareResults(readJson(values.base), readJson(values.new), values.retry ? readJson(values.retry) : undefined);
+    if (values["retry-ids"]) writeFileSync(values["retry-ids"], `${result.retryIds.join(",")}\n`);
+    const report = render(result);
+    if (values.summary) appendFileSync(values.summary, report);
+    else process.stdout.write(report);
+    return result.exit;
+  } catch {
+    console.error("Invalid conformance assessment or arguments; expected --base FILE --new FILE [--retry FILE] [--summary FILE] [--retry-ids FILE].");
+    return 2;
+  }
+}
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) process.exitCode = main(process.argv.slice(2));
