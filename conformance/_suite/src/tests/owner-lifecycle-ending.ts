@@ -392,6 +392,28 @@ const choices = {
   },
 };
 
+/** What the product answered when the complete submission was not accepted: its status, error code and the reason it gave. */
+export function refusalNote(reply: PdppResponse): string {
+  if (reply.status >= 200 && reply.status < 300) return "";
+  const { error, code, error_description: description, missing } = body(reply);
+  const named = typeof error === "string" ? error : typeof code === "string" ? code : undefined;
+  const said = typeof description === "string" ? `: ${description.slice(0, 240)}` : "";
+  const lacking = Array.isArray(missing) ? `; it lists ${missing.length} grant(s) without a choice: ${missing.join(", ")}` : "";
+  return ` (the complete submission was refused with HTTP ${reply.status}${named ? ` ${named}` : ""}${said}${lacking})`;
+}
+
+/** The grants in a client-wide ending's scope that the case did not issue, as the owner's own review shows them: how many, and in which read state. */
+export async function otherGrantsNote(
+  review: OwnerEndingSurface["review"],
+  scope: { readonly clientId: string },
+  own: readonly string[]
+): Promise<string> {
+  if (!review) return "";
+  const others = list(body(await review(scope)).grants).filter(({ grantId }) => typeof grantId === "string" && !own.includes(grantId));
+  if (others.length === 0) return "";
+  return ` The client's other ${others.length} grant(s) in scope: ${others.map(({ grantId, readState, effect }) => `${String(grantId)} ${String(readState)}/${String(effect)}`).join(", ")}.`;
+}
+
 const noDefault = ownerCase(
   "owner-ending-requires-per-grant-choices",
   ["7.15-9b", "AS-41a", "P1-2"],
@@ -466,13 +488,15 @@ const noDefault = ownerCase(
       // The submission that fills every choice uses the same scope and entry point as the rejection.
       const confirmed = await surface.submit(scope, complete);
       const ended = await Promise.all([query(first), query(second)]);
+      const confirmedOk = confirmed.status >= 200 && confirmed.status < 300;
+      const others = confirmedOk ? "" : await otherGrantsNote(surface.review, scope, [first.grantId, second.grantId]);
       const decided = observed(
         rejected &&
           confirmed.status >= 200 &&
           confirmed.status < 300 &&
           status(ended[0], first.grantId, "revoked", "permitted") &&
           status(ended[1], second.grantId, "revoked", "permitted"),
-        `The ${surface.kind} ending rejects empty, incomplete and invalid choices and accepts complete choices for the same grants`,
+        `The ${surface.kind} ending rejects empty, incomplete and invalid choices and accepts complete choices for the same grants${refusalNote(confirmed)}${others}`,
         [...baseline, ...attempts.flatMap(({ refusal, after }) => [refusal, ...after]), confirmed, ...ended]
       );
       decisions.push({ kind: surface.kind, decided });
@@ -573,7 +597,7 @@ const afterEnding = ownerCase(
           status(a, kept.grantId, "revoked", "permitted") &&
           status(b, deleted.grantId, "revoked", "erase"),
         windowObserved
-          ? "A mixed disconnect revokes both grants with each chosen held-data disposition"
+          ? `A mixed disconnect revokes both grants with each chosen held-data disposition${refusalNote(action)}`
           : "A mixed disconnect revokes a continuous grant and a consumed single-use grant with their chosen dispositions. Single-use window: not run (window not waited out).",
         [action, a, b],
         available(action) && decodedAnswer(a) && decodedAnswer(b)
