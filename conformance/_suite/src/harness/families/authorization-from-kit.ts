@@ -78,6 +78,7 @@ export interface KitAuthorizationParts {
   readonly otherClient?: { readonly id: string; readonly redirectUri: string } | undefined;
   /** The valid, malformed and policy-denied hosted client ids the run published. */
   readonly hostedClients?: AuthorizationFamily["hostedClients"] | undefined;
+  readonly freshHostedClients?: AuthorizationFamily["freshHostedClients"] | undefined;
   /** The persisted authorization state loaded through the launcher's stored-state faults (contract 4.12). */
   readonly persistedState?: AuthorizationControls["loadAuthorizationState"] | undefined;
   readonly missingBinding?: AuthorizationControls["loadStateMissingBindingFact"] | undefined;
@@ -522,6 +523,7 @@ export function authorizationFamilyFromKit(parts: KitAuthorizationParts): Author
     client: target,
     ...(parts.otherClient && { otherClient: parts.otherClient }),
     ...(parts.hostedClients && { hostedClients: parts.hostedClients }),
+    ...(parts.freshHostedClients && { freshHostedClients: parts.freshHostedClients }),
     ...((parts.eligibility || parts.revisions) && {
       beforeCase: async () => {
         await parts.revisions?.restore();

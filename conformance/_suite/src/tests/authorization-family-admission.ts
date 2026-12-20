@@ -6,7 +6,7 @@ import { isDeepStrictEqual } from "node:util";
 import { performControl } from "../controls/perform.ts";
 import type { TargetAdapter } from "../harness/adapter.ts";
 import type { AuthorizationFamily } from "../harness/families/authorization.ts";
-import { ProductAnswer } from "../harness/product-answer.ts";
+import { ProductAnswer, registeredCode } from "../harness/product-answer.ts";
 import { unavailableMember } from "../harness/family.ts";
 import { evidenceOfElection, judgeElectionContinuity, judgeInitialElection } from "../harness/identifier-election-receipt.ts";
 import type { FamilyCase, FamilyRunContext } from "../harness/runner.ts";
@@ -1396,9 +1396,15 @@ export const AUTHORIZATION_ADMISSION_CASES = [
         family.hostedClients,
         reason.control("hostedClients", "Synthetic valid, malformed and policy-denied hosted client IDs")
       );
-      const valid = await oauth(family, identities.valid);
-      const mismatch = await oauth(family, identities.invalid);
-      const denied = await oauth(family, identities.policyDenied);
+      // Each attempt gets its own freshly published hosted identity (new client id and metadata document), as the
+      // signed run published a set per disposable run: reusing one valid id across entry points and cases lets a
+      // cached registration, grant or policy decision from an earlier attempt decide a later one, which is how two
+      // runs of this case disagreed (inconclusive/rerun). The mismatched document must name its own attempt's valid
+      // address, so invalid/policy-denied come from one fresh set of their own.
+      const freshSet = () => family.freshHostedClients?.() ?? identities;
+      const refusalSet = freshSet();
+      const mismatch = await oauth(family, refusalSet.invalid);
+      const denied = await oauth(family, refusalSet.policyDenied);
       // Without PAR, a 302 alone proves nothing: any redirect, even to an unrelated error page, has that
       // shape. Admission is shown only by the owner-interaction handoff of this same transaction.
       // The valid identity is accepted only when its request is finished with the owner approving it and a code correlated to
@@ -1408,7 +1414,11 @@ export const AUTHORIZATION_ADMISSION_CASES = [
       // back unanswered (a rerun) even though another entry issued a correlated code. Serial send-and-finish
       // judges the same entries to the same standard, deterministically.
       const admittedOutcomes: AssertionOutcome[] = [];
-      for (const entry of entryPointsOf(valid)) {
+      const attempts: string[] = [];
+      const entryProbe = await oauth(family, freshSet().valid);
+      for (const [index, entry] of entryPointsOf(entryProbe).entries()) {
+        const attempt = freshSet();
+        const valid = await oauth(family, attempt.valid);
         const sent = await sendOn(valid, entry, [selection()]);
         const judged = await acceptanceOutcome(
           family,
@@ -1416,17 +1426,32 @@ export const AUTHORIZATION_ADMISSION_CASES = [
           "Client ID metadata document, PAR and direct policy decisions",
           "a request from the valid hosted identity"
         );
+        // Record which step differed per attempt (entry, fresh document, outcome) so a rerun disagreement is
+        // attributable from the case evidence alone. Only the document path is recorded, never a credential.
+        attempts.push(
+          `attempt ${index + 1}: ${entry.name}, fresh hosted identity document ${new URL(attempt.valid.id).pathname}, outcome ${judged.outcome.outcome}`
+        );
         admittedOutcomes.push(judged.outcome);
       }
+      const decided =
+        admittedOutcomes.find((outcome) => outcome.outcome === "fail") ??
+        admittedOutcomes.find((outcome) => outcome.outcome === "inconclusive") ??
+        admittedOutcomes[0] ??
+        ({
+          outcome: "inconclusive",
+          reason: reason.rerun("A valid hosted-identity request on at least one entry point."),
+        } as AssertionOutcome);
       const admitted = {
-        outcome:
-          admittedOutcomes.find((outcome) => outcome.outcome === "fail") ??
-          admittedOutcomes.find((outcome) => outcome.outcome === "inconclusive") ??
-          admittedOutcomes[0] ??
-          ({
-            outcome: "inconclusive",
-            reason: reason.rerun("A valid hosted-identity request on at least one entry point."),
-          } as AssertionOutcome),
+        outcome: {
+          ...decided,
+          evidence: [
+            ...("evidence" in decided && decided.evidence ? decided.evidence : []),
+            {
+              source: "Client ID metadata document, PAR and direct policy decisions",
+              observation: `Per-attempt hosted-identity steps: ${attempts.join("; ") || "no entry point attempted"}.`,
+            },
+          ],
+        } as AssertionOutcome,
       };
       const mismatched = await mismatch.stage([selection()]);
       const invalid = mismatched.response;
@@ -1447,7 +1472,12 @@ export const AUTHORIZATION_ADMISSION_CASES = [
         if (reply?.has("code") || "code" in body || "access_token" in body) {
           return;
         }
-        return reply?.get("error") ?? text(body.error);
+        // The refusal may be named in the body as a string error or nested { error: { code } },
+        // or carried in the redirect's own error parameter when the product sends the owner
+        // (not the client) to a page that names it. All three are the product naming its reason.
+        const location = response.headers.get("location");
+        const named = location ? URL.parse(location, identity.redirectUri)?.searchParams.get("error") : undefined;
+        return reply?.get("error") ?? registeredCode(body) ?? (named && registeredCode({ error: named })) ?? undefined;
       };
       // Where the client is given only the entry's receipt (a push receipt, or a redirect to the owner's page), the product's
       // refusal is shown to the owner's page, not to the app. Core names the reason, not where it is seen, so the refusal the
@@ -1462,7 +1492,9 @@ export const AUTHORIZATION_ADMISSION_CASES = [
           await reviewFrom(family, response);
         } catch (error) {
           if (error instanceof ProductAnswer) {
-            ownerStep.push(`the owner's page refused (HTTP ${error.status}, code ${error.errorCode ?? "none"}, ${error.member})`);
+            const where = URL.parse(response.headers.get("location") ?? "", "http://owner.invalid");
+            const carried = where ? `, redirect ${where.pathname} with ${[...where.searchParams.keys()].join(", ") || "no query"}${where.searchParams.get("error") ? ` (error ${where.searchParams.get("error")})` : ""}` : "";
+            ownerStep.push(`the owner's page refused (HTTP ${error.status}, code ${error.errorCode ?? "none"}, ${error.member}${carried})`);
             return error.errorCode;
           }
           throw error;

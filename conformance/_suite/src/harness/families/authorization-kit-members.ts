@@ -280,6 +280,7 @@ export async function authorizationKitMembers(
   journey: {
     readonly otherClient: () => { readonly id: string; readonly redirectUri: string } | undefined;
     readonly hostedIdentities: () => NonNullable<AuthorizationFamily["hostedClients"]> | undefined;
+    readonly freshHostedIdentities?: () => NonNullable<AuthorizationFamily["hostedClients"]> | undefined;
     readonly ownerSession: () => Promise<RouteContext["session"]>;
   },
   run: KitRun | undefined,
@@ -287,6 +288,9 @@ export async function authorizationKitMembers(
 ) {
   const otherClient = journey.otherClient();
   const hostedClients = journey.hostedIdentities();
+  const freshHostedClients = journey.freshHostedIdentities
+    ? () => journey.freshHostedIdentities?.() as NonNullable<AuthorizationFamily["hostedClients"]>
+    : undefined;
   const session = run && seeded ? await journey.ownerSession() : undefined;
   const revisions = run && seeded ? declarationRevisionsFromKit({ run, session }) : undefined;
   const ordinary = run && seeded ? eligibilityFromKit({ run, session }) : undefined;
@@ -329,6 +333,7 @@ export async function authorizationKitMembers(
   return {
     ...(otherClient && { otherClient }),
     ...(hostedClients && { hostedClients }),
+    ...(hostedClients && freshHostedClients && { freshHostedClients }),
     ...(eligibility && { eligibility }),
     ...(introspect && { introspect }),
     ...(revisions && { revisions }),

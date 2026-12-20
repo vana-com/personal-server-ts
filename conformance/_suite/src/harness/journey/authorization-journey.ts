@@ -24,7 +24,7 @@ import type { ResourceGrant, ResourceStreamSelection } from "../families/resourc
 import { request } from "../http.ts";
 import { baseValues, declaredOrigins, type KitRun, routeContext, secretOf, validateKit } from "../kit/kit-config.ts";
 import { callRoute, declaredAddress, declaredEndpoint, kitFault } from "../kit/route-template.ts";
-import { ProductAnswer, registeredCode } from "../product-answer.ts";
+import { ProductAnswer, refusalBodyOfPageText, registeredCode } from "../product-answer.ts";
 import { approveByApi } from "./api-approval.ts";
 import { reviewRefusalAfterPage, sessionOfRequestUrl } from "./review-refusal.ts";
 import { pushedStartUrl } from "./pushed-request.ts";
@@ -356,6 +356,11 @@ export class AuthorizationJourney {
   /** The valid, malformed and policy-denied hosted client ids, when the run has a document host. */
   hostedIdentities(): HostedClients["identities"] | undefined {
     return this.hosted?.identities;
+  }
+
+  /** A fresh set of hosted identities for one attempt; undefined without a document host. */
+  freshHostedIdentities(): HostedClients["identities"] | undefined {
+    return this.hosted?.freshIdentities();
   }
 
   /**
@@ -801,12 +806,9 @@ export class AuthorizationJourney {
   private async refusalShown(): Promise<Record<string, unknown> | undefined> {
     const page = await this.page();
     const text = await page.evaluate<string>("document.body ? document.body.innerText : ''").catch(() => "");
-    try {
-      const shown = object(JSON.parse(text));
-      return typeof shown.error === "string" ? shown : undefined;
-    } catch {
-      return await this.noticeShown(page);
-    }
+    // A page showing the refusal as JSON names it either as an OAuth string error or in the
+    // nested { error: { code } } shape; only a page naming neither falls to the kit notice.
+    return refusalBodyOfPageText(text) ?? (await this.noticeShown(page));
   }
 
   /**

@@ -33,6 +33,25 @@ export function registeredCode(body: unknown): string | undefined {
   return typeof code === "string" && REGISTERED_ERROR_CODE.test(code) ? code : undefined;
 }
 
+/**
+ * The refusal a page's own text shows as JSON: an OAuth string `error`, or the nested
+ * `{ error: { code } }` shape a product's review/authorize replies use. Anything else is
+ * not a refusal the page named, so the caller falls back to the kit's refusal notice.
+ */
+export function refusalBodyOfPageText(text: string): Record<string, unknown> | undefined {
+  let shown: unknown;
+  try {
+    shown = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  if (typeof shown !== "object" || shown === null) return undefined;
+  const body = shown as Record<string, unknown>;
+  if (typeof body.error === "string") return body;
+  const code = registeredCode(body);
+  return code === undefined ? undefined : { error: code };
+}
+
 /** What the product answered: the member that asked, the status, the registered code, the exchange. */
 /** Suite-owned provenance; carries no response body or credential values. */
 export interface AnswerAttributionReceipt {
