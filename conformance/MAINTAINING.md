@@ -1,84 +1,41 @@
 # Keeping the published conformance result true
 
-> The kit now runs through `v3/` and the suite's `run` command (README). The published-result check
-> (`scripts/published-result.mjs` and its workflow), the page data (`page-data.sh`), the parallel run (`measure-par.sh`) and
-> were part of the earlier kit and are gone; the statements screening is now the suite's `run --statements-dir` (README);
-> the steps below that name them describe the earlier kit.
+The published result measures one Personal Server build, through one Account build, against one PDPP suite release.
+A change in any of those pins requires a new measurement before making a conformance claim for the new build.
 
-The published result for the Personal Server is a measurement of one build, through one Account build, against one release
-of the PDPP suite, on one date. It stays true only while those four things stay the same. This page says when it must be
-redone, how to redo it, who may sign it, and how a rule moves between the four ways the report can treat it.
+## Check the published build
 
-## When the result must be redone
+Run `node conformance/scripts/published-result.mjs` from a Git checkout. It compares the checked-out commit to
+`subject.pins.product` in the suite's published `conformance/reports/run.json`. The full-run workflow reports the same
+field as the Personal Server commit. The script requires the companion `assessment.json`, a finished measurement
+status and confirmed cleanup. It does not fall back to `suite.env` or `v3/parameters.base.json`: those select inputs for a
+measurement, not what an already published result recorded.
 
-A change to anything the result names voids it. It is not "a little out of date": until it is measured again, the page may
-not say the new release conforms.
+Pull requests targeting `main` warn against the PR head. Pushes of `v*` tags are strict, and manual runs can select
+`strict`. Strict mode exits 1 for a missing, incomplete or mismatching result. No secrets, downloads, or local suite
+checkout are needed. Run the focused unit tests with `node --test conformance/test/published-result.test.mjs`.
 
-| Change | Why it voids the result | What shows it |
-|---|---|---|
-| A Personal Server release, or any change under `packages/`, `package.json`, `package-lock.json` or `tsconfig*.json` | The signed statements and the measurement describe one tree. The kit's signature covers exactly these paths (`PRODUCT_PATHS` in `scripts/subject-pins.mjs`). | `node conformance/scripts/published-result.mjs` lists the files that changed since the published commit |
-| A Vana Account release (the consent screen in front of the Personal Server) | The run measures the Personal Server through Account; a new Account build is a different subject. | The published `provenance.json` names the Account commit; compare it with the one in the release |
-| A new PDPP suite release, or a new Core version | New or changed tests can fail what passed before. The result names the suite commit in `suite.env`. | `published-result.mjs` reports "pins moved" when `suite.env` and the published result disagree |
-| The signed statements are older than their validity period | A statement is a person's word at a point in time. | `published-result.mjs` reports "expired" and gives the date |
+The current tracked `reports/provenance.json` is from the earlier, pre-v3 measurement. The check can name its older
+Personal Server commit, but cannot treat it as a current thin-kit result. An unreadable v3 result does not fall back to
+the old one. The check only compares recorded commit identity; it does not verify signature validity, the published
+page, the Account or suite pins, or whether the assessment passed. Review those independently before making any claim.
 
-The validity period is 90 days. That is the default of `sign-statements.sh --days` (the longest it allows is 365). Prior art
-sets no common number: OpenID Connect and FIDO certify one exact deployment and have no expiry, so a change voids the
-certificate rather than a date; Kubernetes conformance is per release and renewed yearly; the CNCF programme is per product
-version. The rule copied here is theirs: the result names the exact version and date, and a change to the tested
-implementation voids it. The 90 days is only a backstop for a result nobody has touched, and it is not part of the claim.
-
-Two things are checked for you, and only warn:
-
-- Pull requests that touch `conformance/` or `packages/` run the kit's own tests (`.github/workflows/conformance-kit.yml`).
-- Pull requests into `main` and release tags run `published-result.mjs` (`.github/workflows/conformance-published-result.yml`).
-  On a pull request it warns. On a release tag it fails when the verdict is anything but "the published result describes this
-  code". It reads repository files only, so it needs no secret.
-
-Release tags that `semantic-release` pushes with `GITHUB_TOKEN` do not start tag workflows. To block a release, add
-`node conformance/scripts/published-result.mjs --strict --annotate` to the release job before `npx semantic-release`.
-That change is not made here: the release workflow is the maintainers' to edit.
+A tag that `semantic-release` pushes using `GITHUB_TOKEN` does not start a tag workflow. If maintainers want to block
+that release path, they must add the strict check to the release job itself. This workflow does not change that job.
 
 ## Re-measuring
 
-1. Pin what you will measure. Set the three commits in `conformance/suite.env` (suite, Personal Server, Account). The Account
-   repository is private (`vana-com/unity-surfaces`), so this step needs someone with read access to it.
-2. Run the suite's `run --product conformance/v3` (README). It builds the Personal Server and Account at those commits, runs the suite and writes
-   `report.json`, `assessment.json`, `provenance.json` and `subject-pins.json`. A full run takes hours; the one-command form is
-   unsharded. `conformance/measure-par.sh` runs it in parallel groups on one machine.
-   `.github/workflows/conformance-full-run.yml` runs the same command on a hosted runner, by hand or weekly. It does not sign.
-   It needs one repository secret, `UNITY_SURFACES_READ_TOKEN`, a read-only token for the Account repository, and it states
-   plainly that it did not run when the secret is missing.
-3. Read the differences against the last published result before anything else. A rule that passed and now fails is a product
-   finding: fix the product or report it. It is never closed by a statement (see below).
-4. Sign what only a person can state: `conformance/sign-statements.sh --run RUNDIR`. See
-   [Who signs](#who-signs). Then run the suite's `run` again, or the assessment step alone, so the
-   report lists the verified statements as attested.
-5. Count and write the page data. The join of the shard packs and the count (`headline.json`: required rules, proven,
-   not proven and the cause of each) are still made by the maintainer's own tooling outside this repository. They are the
-   two inputs to the next command and are not in the kit.
+1. Check the three intended suite, Personal Server, and Account commits. See the README for the `suite.env` and v3 pins.
+2. Run the suite's `run --product conformance/v3` as documented in the README. It writes `run.json`, `assessment.json`,
+   evidence, and `subject-pins.json`. The hosted full-run workflow sends its report as an artifact and does not sign.
+3. Compare the new assessment with the previous one. A rule that passed before and now fails is a product finding,
+   not something to close with a signed statement.
+4. Sign the statements that require a person using `conformance/sign-statements.sh --run RUNDIR`, then use the suite's
+   `run --statements-dir DIR` to screen them for the same subject pins. See [Who signs](#who-signs).
+5. A maintainer explicitly publishing that measurement should place the unchanged `run.json` and `assessment.json`
+   from the same result folder in `conformance/reports/`. Do not copy launch credentials or private logs. Confirm the
+   reported product, Account, and suite commits against the intended release and run the identity check in strict mode.
 
-   ```sh
-   conformance/page-data.sh --run NAME --page page.json --headline headline.json \
-     --shards-glob DIR/NAME --out OUTDIR [--signed SIGNEDDIR] [--admit-out FILE]
-   ```
-
-   It writes `assessment.json`, `provenance.json` and `suite.env` into `OUTDIR` and stops, writing nothing the page can read,
-   if the shards disagree about the commits, a measured tree was dirty, no Account decision was recorded, or the count differs
-   from the records. For the run `final-12142151` its output is byte-identical to the data the page was published from.
-6. Publish. Copy `assessment.json` and `provenance.json` from `OUTDIR` into `conformance/reports/` and commit them with the
-   `suite.env` of step 1, so the repository states which result is current. `published-result.mjs` reads exactly these three
-   files (`conformance/reports/assessment.json`, `conformance/reports/provenance.json`, `conformance/suite.env`).
-   Then in the `vana-website` checkout run the command `page-data.sh` prints:
-
-   ```sh
-   pnpm pdpp:refresh --report-dir OUTDIR --version <release tag> --product-commit <Personal Server commit>
-   ```
-
-   The website step refuses a report whose suite revision is not the one in `suite.env`, or whose assessed commit is not the
-   `--product-commit` given.
-
-`conformance/reports/` today holds an older unsigned run at other pins, so `published-result.mjs` answers "unsigned" until
-step 6 is done with a signed run.
 
 ## Who signs
 
