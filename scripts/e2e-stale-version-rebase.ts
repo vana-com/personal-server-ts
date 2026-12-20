@@ -259,7 +259,7 @@ function uploadDeps(side: StoreSide, shared: SharedDeps) {
     storageAdapter: side.storageAdapter,
     gateway: shared.gateway,
     signer: side.signer,
-    masterKey: shared.masterKey,
+    keyring: { legacyMasterSig: shared.masterKey },
     serverOwner: shared.serverOwner,
     logger,
   };
@@ -447,7 +447,7 @@ async function main(): Promise<void> {
         storageAdapter: store4.storageAdapter,
         gateway,
         cursor,
-        masterKey,
+        keyring: { legacyMasterSig: masterKey },
         serverOwner,
         logger,
       });

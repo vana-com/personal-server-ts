@@ -61,6 +61,28 @@ describe("createGatewayDataPointFeed", () => {
     ]);
   });
 
+  it("stops a listing with its caller, and the SDK fallback ignores the signal", async () => {
+    const fetchImpl = vi.fn(async () =>
+      jsonResponse(200, { data: { dataPoints: [] } }),
+    );
+    const feed = createGatewayDataPointFeed({
+      gatewayUrl: GATEWAY,
+      fetch: fetchImpl as unknown as typeof fetch,
+    });
+    const { signal } = new AbortController();
+    await feed.listDataPointsByOwner(OWNER, null, { signal });
+    expect(fetchImpl.mock.calls[0]).toEqual([
+      expect.any(String),
+      expect.objectContaining({ signal }),
+    ]);
+    const list = vi.fn(async () => ({ dataPoints: [], cursor: null }));
+    await feedFromGatewayClient({
+      listDataPointsByOwner: list,
+      getDataPoint: async () => null,
+    }).listDataPointsByOwner(OWNER, null, { signal });
+    expect(list).toHaveBeenCalledWith(OWNER, null);
+  });
+
   it("looks up a single point by derived id and returns null on 404", async () => {
     const fetchImpl = vi.fn(async () => new Response(null, { status: 404 }));
     const feed = createGatewayDataPointFeed({

@@ -9,10 +9,15 @@ import { encodeAbiParameters, keccak256, stringToHex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import {
   createDataFileEnvelope,
+  createKeyring,
   decryptWithPassword,
   deriveMasterKey,
   deriveScopeKey,
+  encodeFrame,
   encryptWithPassword,
+  FRAME_LENGTH,
+  openObject,
+  scopeKeyFromDrk,
 } from "@opendatalabs/vana-sdk/browser";
 import { ServerConfigSchema } from "@opendatalabs/personal-server-ts-core/schemas";
 import { createPsLiteSyncManager } from "./sync.js";
@@ -27,7 +32,13 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function fixture() {
+/**
+ * `legacy`: the signature path as before. `drk-only`: a new owner whose
+ * keyring holds only a DRK; sources are framed. `migrated`: DRK plus the
+ * capsule signature; sources were written unframed under the signature.
+ * Both DRK modes boot with `{ ownerAddress, keyring, drkActive: true }`.
+ */
+async function fixture(mode: "legacy" | "drk-only" | "migrated" = "legacy") {
   vi.stubGlobal("indexedDB", new IDBFactory());
   vi.stubGlobal("navigator", {
     locks: {
@@ -78,10 +89,23 @@ async function fixture() {
   const owner = privateKeyToAccount(`0x${"12".repeat(32)}`);
   const signature = await owner.signMessage({ message: "vana-master-key-v1" });
   const masterKey = deriveMasterKey(signature);
+  const drk = new Uint8Array(32).fill(5);
+  const keyring =
+    mode === "legacy"
+      ? undefined
+      : createKeyring(
+          mode === "drk-only"
+            ? { drk }
+            : { drk, legacyMasterSig: masterKey, streamRoot: "legacy-v1" },
+        );
+  const hexOf = (bytes: Uint8Array) =>
+    Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
   const password = (scope: string) =>
-    Array.from(deriveScopeKey(masterKey, scope), (byte) =>
-      byte.toString(16).padStart(2, "0"),
-    ).join("");
+    hexOf(
+      mode === "drk-only"
+        ? scopeKeyFromDrk(drk, scope)
+        : deriveScopeKey(masterKey, scope),
+    );
   const idFor = (scope: string) =>
     keccak256(
       encodeAbiParameters(
@@ -125,7 +149,14 @@ async function fixture() {
           config: { preferredCompressionAlgorithm: enums.compression.zlib },
         })
       : await encryptWithPassword(plaintext, password(scope));
-    blobs.set(`${scope}/${version}`, encrypted);
+    const stored =
+      mode === "drk-only"
+        ? encodeFrame(
+            { payloadKind: "openpgp", drkId: keyring!.drkId! },
+            encrypted,
+          )
+        : encrypted;
+    blobs.set(`${scope}/${version}`, stored);
     register(scope, {
       expectedVersion: version,
       dataHash: keccak256(plaintext),
@@ -134,7 +165,7 @@ async function fixture() {
           JSON.stringify({
             scope,
             collectedAt,
-            sizeBytes: encrypted.byteLength,
+            sizeBytes: stored.byteLength,
           }),
         ),
       ),
@@ -142,7 +173,7 @@ async function fixture() {
       addedAt: collectedAt,
       isTombstone: false,
     });
-    return encrypted.byteLength;
+    return stored.byteLength;
   }
   vi.stubGlobal(
     "fetch",
@@ -259,7 +290,9 @@ async function fixture() {
       }),
       storage: createMemoryPsLiteStorage(),
       stateStore: createIndexedDbPsLiteStateStore({ dbName }),
-      ownerSignature: signature,
+      ...(keyring
+        ? { keyring, ownerAddress: owner.address, drkActive: true }
+        : { ownerSignature: signature }),
       serverAccount: owner,
       ownerSyncSigner: {
         address: owner.address,
@@ -286,6 +319,15 @@ async function fixture() {
     const version = slots.get(scope)?.at(-1)?.expectedVersion;
     const encrypted = blobs.get(`${scope}/${version}`);
     if (!encrypted) throw new Error("Missing committed checkpoint");
+    if (keyring) {
+      // Reader rule through the SDK: DRK modes write framed checkpoints.
+      const opened = openObject(keyring, scope, encrypted);
+      return JSON.parse(
+        new TextDecoder().decode(
+          await decryptWithPassword(opened.inner, hexOf(opened.key!)),
+        ),
+      ).data;
+    }
     return JSON.parse(
       new TextDecoder().decode(
         await decryptWithPassword(encrypted, password(scope)),
@@ -293,6 +335,7 @@ async function fixture() {
     ).data;
   }
   return {
+    keyring,
     source,
     session,
     document,
@@ -532,3 +575,57 @@ it("returns verified cold history when portable publication is fenced without re
     expect.objectContaining({ detail: "additions:publication_blocked" }),
   );
 });
+
+it.each(["drk-only", "migrated"] as const)(
+  "reads sources and writes framed checkpoints under the DRK for a %s keyring",
+  async (mode) => {
+    const f = await fixture(mode);
+    await f.source("github.events", "1", {
+      events: [{ id: "a" }, { id: "b" }],
+    });
+    if (mode === "drk-only")
+      expect(f.blobs.get("github.events/1")!.subarray(0, 4)).toEqual(
+        Uint8Array.from([0x56, 0x44, 0x4b, 0x01]),
+      );
+    expect(
+      await (await f.session(32 * 1024 * 1024)).summarize(f.query),
+    ).toMatchObject({ coverage: "complete", total: 2 });
+    const checkpoint = f.blobs.get("vana.system.additions.github.events/1")!;
+    // Writer rule: frame(openpgp, drkId) || OpenPGP message.
+    expect(checkpoint.subarray(0, FRAME_LENGTH)).toEqual(
+      encodeFrame(
+        { payloadKind: "openpgp", drkId: f.keyring!.drkId! },
+        new Uint8Array(0),
+      ),
+    );
+    expect(checkpoint[FRAME_LENGTH]! & 0x80).toBe(0x80);
+    expect(
+      await f.document("vana.system.additions.github.events"),
+    ).toMatchObject({ through: "1", currentTotal: 2 });
+    // Cold read of the framed checkpoints once the source is gone.
+    f.blobs.delete("github.events/1");
+    expect(
+      await (await f.session(32 * 1024 * 1024)).summarize(f.query),
+    ).toMatchObject({ coverage: "complete", total: 2 });
+  },
+  60_000,
+);
+
+it("reconciles an interrupted framed checkpoint through the reader rule", async () => {
+  const f = await fixture("drk-only");
+  const scope = "vana.system.additions.github.events";
+  await f.source("github.events", "1", { events: [{ id: "a" }] });
+  f.interruptRegistration.add(scope);
+  await (await f.session(256 * 1024 * 1024)).summarize(f.query);
+  expect(f.slots.get(scope)).toHaveLength(1);
+  const checkpoint = f.blobs.get(`${scope}/1`);
+  expect(checkpoint!.subarray(0, 4)).toEqual(
+    Uint8Array.from([0x56, 0x44, 0x4b, 0x01]),
+  );
+  // The pending intent is verified by downloading and opening the framed bytes.
+  expect(
+    await (await f.session(256 * 1024 * 1024)).summarize(f.query),
+  ).toMatchObject({ coverage: "complete", total: 1 });
+  expect(f.slots.get(scope)).toHaveLength(1);
+  expect(f.blobs.get(`${scope}/1`)).toEqual(checkpoint);
+}, 60_000);

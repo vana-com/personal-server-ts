@@ -1,3 +1,4 @@
+import { createOwnerKeyring } from "@opendatalabs/personal-server-ts-core/keys";
 import { createHash, randomBytes } from "node:crypto";
 import type * as NodeCrypto from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
@@ -160,8 +161,13 @@ describe("the node stream-crypto port", () => {
 
   it("gives key ports that seal with the native port and open with the default", async () => {
     const signature = `0x${"ab".repeat(64)}1b`;
-    const native = createStreamSyncKeyPorts(signature, nodeStreamCrypto);
-    const plain = createStreamSyncKeyPorts(signature);
+    const native = createStreamSyncKeyPorts(
+      createOwnerKeyring({ legacySignature: signature }),
+      nodeStreamCrypto,
+    );
+    const plain = createStreamSyncKeyPorts(
+      createOwnerKeyring({ legacySignature: signature }),
+    );
     const clear = bytesOf(2 * STREAM_CHUNK_BYTES + 3);
     const sealed = await native.encryptPart("scope-a", clear);
     expect(Buffer.compare(await plain.decrypt("scope-a", sealed), clear)).toBe(

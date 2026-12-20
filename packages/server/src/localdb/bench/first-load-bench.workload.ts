@@ -1,3 +1,4 @@
+import { createOwnerKeyring } from "@opendatalabs/personal-server-ts-core/keys";
 import {
   connectorKey,
   connectorStreamReadName,
@@ -93,7 +94,7 @@ const GET_MS = Number(arg("get-ms", "0"));
 const DIR = arg("dir", "") || mkdtempSync(join(tmpdir(), "first-load-bench-"));
 const realKeys = REAL_CRYPTO
   ? createStreamSyncKeyPorts(
-      `0x${"ab".repeat(64)}1b`,
+      createOwnerKeyring({ legacySignature: `0x${"ab".repeat(64)}1b` }),
       ...(NODE_CRYPTO ? [nodeStreamCrypto] : []),
     )
   : null;

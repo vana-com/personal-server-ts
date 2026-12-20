@@ -100,6 +100,71 @@ describe("buildDataBlocks", () => {
     );
   });
 
+  it.each([
+    ["an array", (items: unknown[]) => items],
+    [
+      "an object",
+      (items: unknown[]) =>
+        Object.fromEntries(items.map((item, i) => [`k${1_000 + i}`, item])),
+    ],
+  ])("fills each block of %s as far as its size allows", (_, shape) => {
+    const items = Array.from({ length: 300 }, (_, i) =>
+      i % 7 === 0
+        ? null
+        : i % 11 === 0
+          ? undefined
+          : { i, text: "é\n😀".repeat(i % 9) },
+    );
+    const target = 400;
+    const { blocks } = buildDataBlocks({
+      scope: "test.filled",
+      collectedAt: "2026-06-05T00:00:00.000Z",
+      content: shape(items),
+      blockTargetBytes: target,
+      maxBlockBytes: target,
+    });
+    const bytes = (value: unknown) =>
+      Buffer.byteLength(JSON.stringify(value) ?? "");
+    for (const [index, { value, sizeBytes }] of blocks.entries()) {
+      expect(sizeBytes).toBe(bytes(value));
+      expect(sizeBytes).toBeLessThanOrEqual(target);
+      const next = blocks[index + 1]?.value;
+      if (next === undefined) continue;
+      const [key, first] = Object.entries(next as object)[0]!;
+      const grown = Array.isArray(value)
+        ? [...value, first]
+        : { ...(value as object), [key]: first };
+      expect(bytes(grown)).toBeGreaterThan(target);
+    }
+    expect(
+      blocks.flatMap(({ value }) => Object.values(value as object)),
+    ).toHaveLength(300);
+  });
+
+  it.each([
+    ["an array", (items: unknown[]) => items],
+    ["an object", (items: unknown[]) => ({ ...items })],
+  ])("serializes %s of many items about once", (_, shape) => {
+    const records = shape(
+      Array.from({ length: 4_000 }, (_, i) => ({ i, text: "x".repeat(80) })),
+    );
+    const content = { scope: "s", collectedAt: "c", data: { records } };
+    const size = JSON.stringify(content).length;
+    const { stringify } = JSON;
+    let written = 0;
+    vi.spyOn(JSON, "stringify").mockImplementation(((value: unknown) => {
+      const text = stringify(value);
+      written += text?.length ?? 0;
+      return text;
+    }) as typeof JSON.stringify);
+    try {
+      buildDataBlocks({ scope: "s", collectedAt: "c", content });
+    } finally {
+      vi.mocked(JSON.stringify).mockRestore();
+    }
+    expect(written).toBeLessThan(2 * size);
+  });
+
   it("recursively chunks a single large object property by the target byte limit", () => {
     const value = {
       profile: Object.fromEntries(

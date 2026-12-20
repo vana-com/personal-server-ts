@@ -358,6 +358,19 @@ export class RegistryRefusedError extends Error {
 }
 
 /**
+ * The gateway answered 401 or 403 to a read. Apart from
+ * `RegistryRefusedError`, which says that a write was not accepted.
+ */
+export class RegistryReadRefusedError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
+
+/**
  * The gateway serves no batch contract: `POST /v1/data/batch` answered 404 or
  * 405, or the route advertises no `Batch-Policy`. Stream sync needs it: a
  * connection delete and a log publish each commit in one batch, and there is
@@ -491,6 +504,15 @@ export interface StreamSyncRegistry {
   ): Promise<RegistryChangeAnswer>;
 }
 
+/**
+ * The registry as a reader sees it. A host that only reads takes this type, so
+ * it has no write to call.
+ */
+export type StreamSyncRegistryReader = Pick<
+  StreamSyncRegistry,
+  "observedHead" | "read" | "listOwnerRows" | "waitForChange"
+>;
+
 /** Encrypted blob storage, keyed `<physical scope>/<blob name>`. */
 export interface StreamSyncBlobs {
   /**
@@ -520,6 +542,45 @@ export interface StreamSyncBlobs {
    * present or absent.
    */
   exists(key: string): Promise<boolean>;
+}
+
+/** Blob storage as a reader sees it: the GET and the memory budget. */
+export type StreamSyncBlobReader = Pick<StreamSyncBlobs, "governor" | "get">;
+
+/** The room one download has. It may change while the bytes arrive. */
+export interface DownloadRoom {
+  /** The most this whole object may take, as of now. */
+  limit(): number;
+  /** This many of its bytes have arrived. A download that starts over says 0. */
+  took(bytes: number): void;
+}
+
+/** A download stopped because its object is larger than the room it has. */
+export class BlobOverLimitError extends Error {
+  constructor(
+    /** The length storage declared, or what had arrived. */
+    readonly bytes: number,
+  ) {
+    super(`the stored object takes ${bytes} bytes or more, above the limit`);
+    this.name = "BlobOverLimitError";
+  }
+}
+
+/** Blob storage for a reader with a limit on what it holds. */
+export interface BoundedStreamSyncBlobReader extends Pick<
+  StreamSyncBlobs,
+  "governor"
+> {
+  /**
+   * As `get`, within `room`. Rejects with `BlobOverLimitError` before it reads
+   * the body when the declared length is above the limit, and otherwise ends
+   * the transfer at the first bytes that are. Both count encrypted bytes.
+   */
+  getBounded(
+    key: string,
+    room: DownloadRoom,
+    signal?: AbortSignal,
+  ): Promise<Uint8Array | null>;
 }
 
 /**
@@ -566,6 +627,12 @@ export interface StreamSyncKeyPorts {
   /** Opens a head, a format-1 part (OpenPGP) or a format-2 part (STREAM). */
   decrypt(scope: string, cipher: Uint8Array): Promise<Uint8Array>;
 }
+
+/** The owner's key as a reader sees it: nothing here encrypts or signs. */
+export type StreamSyncKeyReader = Pick<
+  StreamSyncKeyPorts,
+  "namespaceHmac" | "decrypt"
+>;
 
 export interface StreamSyncSigner {
   signAddData(message: {

@@ -10,9 +10,15 @@ import {
   createDataFileEnvelope,
   DataFileEnvelopeSchema,
   decryptWithPassword,
-  deriveScopeKey,
   type GatewayClient,
+  type Keyring,
 } from "@opendatalabs/vana-sdk/browser";
+import {
+  assertDrkWriter,
+  openpgpReadKey,
+  type DrkActive,
+} from "../keys/owner-keyring.js";
+import { isKeyUnavailableError } from "../sync/issues.js";
 import type { StorageAdapter } from "../storage/adapters/interface.js";
 import {
   publishVersion,
@@ -116,7 +122,17 @@ export interface DurableAdditionsOptions {
   network: string;
   inventory: VersionInventoryClient;
   storageAdapter: StorageAdapter;
-  masterKey: Uint8Array;
+  /** The owner's keys; every read follows the blob-marker reader rule. */
+  keyring: Keyring;
+  /**
+   * Publish ledgers and summaries under the DRK, framed. The host sets it
+   * from its stanza or the enclave env. True with no `keyring.drk` throws
+   * `DrkWriterConfigError` at construction (a function: at each write, where
+   * it is read). Default false.
+   */
+  drkActive?: DrkActive;
+  /** Answer reads and publish nothing, neither ledgers nor the summary. */
+  readOnly?: boolean;
   signer: Pick<ServerSigner, "signAddData">;
   gateway: Pick<GatewayClient, "registerDataPoint">;
   fencedPublication?: FencedPublicationPort;
@@ -132,6 +148,10 @@ export interface DurableAdditionsOptions {
   boundedWork?: {
     /** Clear an interrupted-publication intent only after commitment verification. */
     confirmed?(scope: string, budget: ByteBudget): Promise<void>;
+    /**
+     * Receives the OpenPGP message only: a DRK frame is already stripped and
+     * `password` is the hex scope key of the key the object names.
+     */
     decrypt(
       encrypted: Uint8Array,
       password: string,
@@ -217,11 +237,6 @@ class ReadBudget extends AdditionsBudget {
   }
 }
 
-function hex(bytes: Uint8Array): string {
-  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join(
-    "",
-  );
-}
 function sameCommitment(a: InventoryVersion, b: InventoryVersion): boolean {
   return (
     a.expectedVersion === b.expectedVersion &&
@@ -295,6 +310,7 @@ function sourceData(data: unknown): Record<string, unknown> | null {
 export function createDurableAdditions(
   options: DurableAdditionsOptions,
 ): DurableAdditionsService {
+  assertDrkWriter(options.keyring, options.drkActive);
   const owner = options.ownerAddress.toLowerCase();
   const { inventory, storageAdapter } = options;
 
@@ -317,15 +333,22 @@ export function createDurableAdditions(
         ? await storageAdapter.downloadBounded(url, budget)
         : await storageAdapter.download(url);
     if (!budget.limited) budget.check(encrypted.byteLength);
-    const password = hex(deriveScopeKey(options.masterKey, scope));
     let plaintext: Uint8Array;
     try {
+      // Frame → the DRK it names; unframed → the capsule signature.
+      const { inner, password } = openpgpReadKey(
+        options.keyring,
+        scope,
+        encrypted,
+      );
       plaintext =
         budget.limited && options.boundedWork
-          ? await options.boundedWork.decrypt(encrypted, password, budget)
-          : await decryptWithPassword(encrypted, password);
+          ? await options.boundedWork.decrypt(inner, password, budget)
+          : await decryptWithPassword(inner, password);
     } catch (error) {
+      // A missing key is not a bad object: it stays retryable as is.
       if (
+        isKeyUnavailableError(error) ||
         error instanceof AdditionsRecoveryError ||
         error instanceof BudgetExceeded ||
         budget.signal?.aborted
@@ -508,6 +531,7 @@ export function createDurableAdditions(
     data: Record<string, unknown>,
     budget: ReadBudget,
   ): Promise<void> {
+    if (options.readOnly) return;
     budget.check();
     if (budget.limited) {
       if (!options.boundedWork)
@@ -544,7 +568,8 @@ export function createDurableAdditions(
       envelope: createDataFileEnvelope(scope, new Date().toISOString(), data),
       preferredVersion:
         BigInt(snapshot.versions.at(-1)?.expectedVersion ?? "0") + 1n,
-      masterKey: options.masterKey,
+      keyring: options.keyring,
+      drkActive: options.drkActive,
       storageAdapter,
       signer: options.signer,
       gateway: options.gateway,
@@ -1020,7 +1045,10 @@ export function createDurableAdditions(
         inventory: provenance,
       });
       // Publish one portable UTC summary on reads, never on every source upload.
-      if (coverage === "complete" || coverage === "partial") {
+      if (
+        !options.readOnly &&
+        (coverage === "complete" || coverage === "partial")
+      ) {
         try {
           const portable = await summarizeAdditions({
             ...input,
@@ -1087,7 +1115,7 @@ export function createDurableAdditions(
     async recordUpload(
       ...[version, proof]: Parameters<DurableAdditionsService["recordUpload"]>
     ) {
-      if (isSystemScope(version.scope)) return;
+      if (options.readOnly || isSystemScope(version.scope)) return;
       // Optional optimization only. Correctness always comes from read recovery.
       try {
         const budget = new ReadBudget(options);
@@ -1147,6 +1175,7 @@ export function createDurableAdditions(
       deletion?.signal?.throwIfAborted();
       options.signal?.throwIfAborted();
       if (isSystemScope(scope)) return;
+      if (options.readOnly) throw new Error("This server is read-only");
       // Lite owns a separate bounded registry/journal deleter. This core host
       // only has ordinary cleanup and must not silently use it for durableOnly.
       if (deletion?.durableOnly)

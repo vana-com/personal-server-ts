@@ -1,3 +1,4 @@
+import { createOwnerKeyring } from "@opendatalabs/personal-server-ts-core/keys";
 import { testStampClock } from "../../core/src/test-utils/stamp-clock.js";
 /**
  * A switched owner reads a source whose data arrived from another device, on a
@@ -52,7 +53,9 @@ async function otherDevices(
   held: Record<string, string[]>,
   media: Media = {},
 ): Promise<Session["remote"]> {
-  const keys = createStreamSyncKeyPorts(signature);
+  const keys = createStreamSyncKeyPorts(
+    createOwnerKeyring({ legacySignature: signature }),
+  );
   const fixtures: Remote[] = [];
   for (const [connector, ids] of Object.entries(held)) {
     const fixture = await remoteFixture(keys, connector);

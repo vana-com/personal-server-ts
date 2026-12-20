@@ -17,6 +17,7 @@ export {
 } from "./sdk.js";
 export {
   createVanaSyncStorageAdapter,
+  createVanaReadOnlyStorageAdapter,
   resolveVanaStorageEndpoint,
   type StorageReadSigning,
 } from "./vana.js";
@@ -32,3 +33,4 @@ export {
   vanaBlobRequests,
   type StorageReadAuthorizer,
 } from "./vana-audience.js";
+export { StorageReadNotSignedError } from "./vana-read-claims.js";

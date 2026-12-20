@@ -1,5 +1,10 @@
 import { expect, it } from "vitest";
-import { encryptWithPassword } from "@opendatalabs/vana-sdk/browser";
+import {
+  encodeFrame,
+  encryptWithPassword,
+  FRAME_LENGTH,
+} from "@opendatalabs/vana-sdk/browser";
+import core from "../keys/__fixtures__/drk-v1.core.json";
 import { replicaOpenPgpCiphertextByteLength } from "./dpv2.js";
 import { replicaDigest } from "./transport.js";
 import {
@@ -21,6 +26,22 @@ it("A5c exact OpenPGP sizing matches SDK ciphertext at both packet-length bounda
     );
     expect(replicaOpenPgpCiphertextByteLength(n), `plaintext bytes=${n}`).toBe(
       ciphertext.length,
+    );
+  }
+});
+
+it("A5c exact OpenPGP sizing counts the 24-byte DRK frame when writing framed", async () => {
+  for (const n of [0, 185, 186, 8384, 65536]) {
+    const framed = encodeFrame(
+      { payloadKind: "openpgp", drkId: core.drkId.value },
+      await encryptWithPassword(new Uint8Array(n).fill(37), "size-oracle"),
+    );
+    expect(
+      replicaOpenPgpCiphertextByteLength(n, true),
+      `plaintext bytes=${n}`,
+    ).toBe(framed.length);
+    expect(replicaOpenPgpCiphertextByteLength(n, true)).toBe(
+      replicaOpenPgpCiphertextByteLength(n) + FRAME_LENGTH,
     );
   }
 });

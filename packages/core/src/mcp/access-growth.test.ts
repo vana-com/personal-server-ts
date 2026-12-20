@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { alwaysLive, liveOnly } from "../test-utils/live-grants.js";
-import { MCP_TOOLS, type McpToolContext } from "./tools.js";
+import { MCP_TOOLS } from "./memory-tools.js";
+import type { McpToolContext } from "./tools.js";
 import {
   handleMcpStreamableHttpRequest,
   MCP_SERVER_INSTRUCTIONS,

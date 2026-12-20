@@ -374,7 +374,7 @@ export function network(
   };
   const adapter = createDpv2ReplicaTransport({
     owner,
-    masterKey: new Uint8Array(32).fill(5),
+    keyring: { legacyMasterSig: new Uint8Array(32).fill(5) },
     storage,
     signer: { signAddData: async () => "0x1234" as const },
     gateway: {

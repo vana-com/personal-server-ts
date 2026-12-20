@@ -1,10 +1,18 @@
 import type { ReplicaFinalityHints } from "./finality.js";
 export { createReplicaFinalityHints } from "./finality.js";
 import {
-  deriveScopeKey,
   encryptWithPassword,
+  FRAME_LENGTH,
   type GatewayClient,
+  type Keyring,
 } from "@opendatalabs/vana-sdk/browser";
+import {
+  assertDrkWriter,
+  openpgpReadKey,
+  openpgpWriteKey,
+  resolveDrkActive,
+  type DrkActive,
+} from "../keys/owner-keyring.js";
 import {
   CompressedDataPacket,
   decrypt,
@@ -13,13 +21,7 @@ import {
   SymEncryptedIntegrityProtectedDataPacket,
   SymEncryptedSessionKeyPacket,
 } from "openpgp";
-import {
-  bytesToHex,
-  encodeAbiParameters,
-  keccak256,
-  stringToHex,
-  type Hex,
-} from "viem";
+import { encodeAbiParameters, keccak256, stringToHex, type Hex } from "viem";
 import type { BoundedStorageAdapter } from "../storage/adapters/interface.js";
 import { isDefinitiveNotFound } from "../storage/adapters/sdk.js";
 import { abortable } from "./coordinator.js";
@@ -158,9 +160,14 @@ export interface ReplicaTransportPort {
   }>;
 }
 
-/** SDK binary literal + AES-256 SKESKv4 / SEIPDv1, without compression or AEAD. */
+/**
+ * SDK binary literal + AES-256 SKESKv4 / SEIPDv1, without compression or AEAD.
+ * `framed`: the object is written under the DRK and carries the 24-byte frame
+ * (blob-marker spec 3); unframed lengths are unchanged.
+ */
 export function replicaOpenPgpCiphertextByteLength(
   plaintextBytes: number,
+  framed = false,
 ): number {
   if (
     !Number.isSafeInteger(plaintextBytes) ||
@@ -173,14 +180,24 @@ export function replicaOpenPgpCiphertextByteLength(
     1 + (body < 192 ? 1 : body < 8384 ? 2 : 5) + body;
   // 48-byte encrypted session-key packet; binary literal has a six-byte
   // header; SEIPDv1 has version(1), CFB prefix(18), MDC header/hash(22).
-  return 48 + packet(41 + packet(6 + plaintextBytes));
+  return (
+    (framed ? FRAME_LENGTH : 0) + 48 + packet(41 + packet(6 + plaintextBytes))
+  );
 }
 
 /** Uses existing DPv2 crypto, storage keying, AddData signing and owner feed. No file-head rebase. */
 export function createDpv2ReplicaTransport(deps: {
   finality?: ReplicaFinalityHints;
   owner: `0x${string}`;
-  masterKey: Uint8Array;
+  /** The owner's keys; reads follow the blob-marker reader rule. */
+  keyring: Keyring;
+  /**
+   * Write manifests and fragments under the DRK, framed (24 bytes more,
+   * included in `encryptedByteLength`). True with no `keyring.drk` throws
+   * `DrkWriterConfigError` here (a function: at each write, where it is
+   * read). Default false: legacy key, bytes as before.
+   */
+  drkActive?: DrkActive;
   /** Every read is bounded, so an adapter without bounded reads is refused. */
   storage: BoundedStorageAdapter;
   gateway: Pick<GatewayClient, "registerDataPoint">;
@@ -197,8 +214,7 @@ export function createDpv2ReplicaTransport(deps: {
     throw new TypeError(
       "replication needs a storage adapter with bounded reads",
     );
-  const password = (scope: string) =>
-    bytesToHex(deriveScopeKey(deps.masterKey, scope)).slice(2);
+  assertDrkWriter(deps.keyring, deps.drkActive);
   const fragmentUrl = (scope: string, digest: string) =>
     deps.storage.urlForKey(replicaFragmentKey(scope, digest));
   async function download(url: string, read: ReplicaRead) {
@@ -228,9 +244,20 @@ export function createDpv2ReplicaTransport(deps: {
   return {
     owner: deps.owner,
     finality: deps.finality,
-    encrypt: (scope, bytes) => encryptWithPassword(bytes, password(scope)),
-    encryptedByteLength: replicaOpenPgpCiphertextByteLength,
-    decrypt: (scope, bytes) => decryptUncompressed(bytes, password(scope)),
+    async encrypt(scope, bytes) {
+      const write = openpgpWriteKey(
+        deps.keyring,
+        scope,
+        resolveDrkActive(deps),
+      );
+      return write.store(await encryptWithPassword(bytes, write.password));
+    },
+    encryptedByteLength: (plaintextBytes) =>
+      replicaOpenPgpCiphertextByteLength(
+        plaintextBytes,
+        resolveDrkActive(deps),
+      ),
+    decrypt: (scope, bytes) => decryptUncompressed(deps.keyring, scope, bytes),
     evidence: deps.evidence,
     async putFragment(fragment, signal) {
       await deps.storage.upload(
@@ -374,8 +401,18 @@ function hashS2kOnWebCrypto(session: SymEncryptedSessionKeyPacket) {
  * compression before it inflates anything. OpenPGP 6.3 constructs the allowed
  * class for tag 8 before it reads the packet, and wraps what `read` throws,
  * so the refusal is a flag.
+ *
+ * The key follows the blob-marker reader rule: a frame is stripped and names
+ * the DRK, an unframed message uses the capsule signature. A key the keyring
+ * lacks throws the SDK's retryable key error before any packet is read; the
+ * profile checks run on the inner message.
  */
-async function decryptUncompressed(encrypted: Uint8Array, password: string) {
+async function decryptUncompressed(
+  keyring: Keyring,
+  scope: string,
+  stored: Uint8Array,
+) {
+  const { inner: encrypted, password } = openpgpReadKey(keyring, scope, stored);
   let compressed = false;
   class RefusedCompressedPacket extends CompressedDataPacket {
     override async read(): Promise<void> {

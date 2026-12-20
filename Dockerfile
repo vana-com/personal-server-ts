@@ -8,11 +8,12 @@ WORKDIR /app
 
 # Copy dependency manifests first for layer caching
 COPY package.json package-lock.json ./
+COPY packages/stream-sync/package.json packages/stream-sync/
 COPY packages/core/package.json packages/core/
 COPY packages/lite/package.json packages/lite/
 COPY packages/server/package.json packages/server/
 COPY packages/cli/package.json packages/cli/
-COPY packages/enclave/package.json packages/enclave/
+COPY packages/front-door/package.json packages/front-door/
 
 RUN npm ci
 
@@ -60,9 +61,9 @@ COPY --from=build --chown=vana:vana /app/packages/server/dist/package.json packa
 COPY --from=build --chown=vana:vana /app/packages/server/dist/bundle/ packages/server/dist/bundle/
 COPY --from=build --chown=vana:vana /app/packages/server/dist/ui/ packages/server/dist/ui/
 
-# Preserve the established non-enclave invocation while resolving import.meta
+# Preserve the established invocation while resolving import.meta
 # from the bundle's real path. The image's default CMD uses the bundle directly.
-RUN ln -s bundle/enclave-main.mjs packages/server/dist/index.js
+RUN ln -s bundle/server.mjs packages/server/dist/index.js
 
 # Data directory for SQLite DB, keys, logs
 RUN mkdir -p /data && chown vana:vana /data
@@ -86,4 +87,4 @@ USER vana
 # handles this (runs as root before docker run). For local dev, run with:
 #   docker run --user root -e ... vana/personal-server
 # or pre-chown the host directory.
-CMD ["node", "packages/server/dist/bundle/enclave-main.mjs"]
+CMD ["node", "packages/server/dist/bundle/server.mjs"]

@@ -63,6 +63,8 @@ interface Connection {
   abort(error: Error): Promise<void>;
 }
 
+// The single-file sandbox build supplies a data URL for this worker.
+declare const __SQLITE_WORKER_URL__: string | undefined;
 function connect(
   path: string,
   role: "writer" | "reader",
@@ -74,19 +76,31 @@ function connect(
     readonly onFailure?: (error: Error) => void;
   } = {},
 ): Connection {
-  const worker = new Worker(
-    new URL("./better-sqlite3-worker.cjs", import.meta.url),
-    {
-      workerData: {
-        path,
-        role,
-        lockTimeoutMs: options.lockTimeoutMs,
-        identity: options.identity,
-      },
-      // A small young generation makes V8 reclaim received messages early.
-      resourceLimits: { maxYoungGenerationSizeMb: 2 },
+  const workerOptions = {
+    workerData: {
+      path,
+      role,
+      lockTimeoutMs: options.lockTimeoutMs,
+      identity: options.identity,
     },
-  );
+    // A small young generation makes V8 reclaim received messages early.
+    resourceLimits: { maxYoungGenerationSizeMb: 2 },
+  };
+  // Keep the file URL directly in the constructor so bundle verification
+  // discovers and queries the worker beside the bundled server entry point.
+  const worker =
+    typeof __SQLITE_WORKER_URL__ === "string"
+      ? new Worker(new URL(__SQLITE_WORKER_URL__), {
+          ...workerOptions,
+          workerData: {
+            ...workerOptions.workerData,
+            moduleUrl: import.meta.url,
+          },
+        })
+      : new Worker(
+          new URL("./better-sqlite3-worker.cjs", import.meta.url),
+          workerOptions,
+        );
   // An idle worker must not keep the process alive; pending calls re-ref it.
   worker.unref();
   const pending = new Map<

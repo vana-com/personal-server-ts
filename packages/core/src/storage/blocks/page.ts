@@ -124,6 +124,13 @@ function pageBlock(
   offsetBytes: number,
   maxBytes: number,
 ): { block: DataScopeBlock; nextOffset?: number } {
+  // The size of a block is that of its JSON, so what fits needs no encoding.
+  if (
+    offsetBytes <= 0 &&
+    typeof block.value !== "string" &&
+    block.sizeBytes <= maxBytes
+  )
+    return { block };
   const text =
     typeof block.value === "string" ? block.value : JSON.stringify(block.value);
   const bytes = textEncoder.encode(text);

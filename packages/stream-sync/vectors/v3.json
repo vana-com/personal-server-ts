@@ -1,0 +1,49 @@
+{
+  "format": "pdpp-stream-sync-vectors",
+  "version": 3,
+  "design": "DRK Minimum, sections 4.2, 4.3 and 7.1 (stream-sync keys)",
+  "notes": [
+    "v3 adds only the DRK-rooted key set; every v2 case still holds and lives in v2.json.",
+    "Hex is lowercase without 0x except registry hashes, which are 0x-prefixed.",
+    "Root R = the DRK (streamRoot = drk). K_ns = HKDF-SHA256(R, salt 'vana', info 'scope:pdpp-stream-sync/namespace/v1', 32); ns and keyCheck are the first 8 bytes of HMAC-SHA256(K_ns, utf8(message)); content key = HKDF-SHA256(R, 'vana', 'scope:' + physical scope, 32).",
+    "drkId = first 16 bytes of SHA-256(utf8('vana-drk-id/v1') || DRK). Frame = 56 44 4b 01 || flags (bit 0: 0 OpenPGP, 1 STREAM) || drkId || 00 00 00, then the unchanged ciphertext.",
+    "The head is an OpenPGP password message (password = hex of the content key) with fixed S2K salt and CFB prefix; the part is a STREAM blob with a fixed header nonce. A reader strips the 24-byte frame and opens the rest; it must never trial-decrypt."
+  ],
+  "drkRoot": {
+    "drkHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "drkId": "edef8e05fe21929a19b6476e76d4be60",
+    "kNsHex": "07ba7a9f98ddcfc2c45c9f001e98a964631d5043b1ea9808becc3f2d78ca8318",
+    "keyCheck": "e892e3d433502ab5",
+    "controlHashes": {
+      "activeData": "0x3d6d5571e670f90698656ad90079c11eb2a1ea3b57108baa8d1b183dd3386a56",
+      "activeMetadata": "0xafa8b31cfb00809840b3b21d2f492fa5c4de03e6eb33e5a2abb62fa617731ea2",
+      "tombstoneData": "0x30c45ee72fe56d1927701316925ab7ceacd3b6f9267061735d59396f075c6222",
+      "tombstoneMetadata": "0xc5255a141acd6a2ae55971b62c0a85977c2511989dc114ad2abc2b7644f57d90"
+    },
+    "ns": {
+      "connector": "chatgpt",
+      "accountId": "user-123",
+      "ns": "eb60f5be00c0e6a5"
+    },
+    "frames": {
+      "openpgp": "56444b0100edef8e05fe21929a19b6476e76d4be60000000",
+      "stream": "56444b0101edef8e05fe21929a19b6476e76d4be60000000"
+    },
+    "head": {
+      "scope": "pdpp.chatgpt~eb60f5be00c0e6a5.conversations",
+      "contentKeyHex": "8083ed54245c5d1d832ada1b1be673921e6215bdaceeeceab75acf4c86e65cf0",
+      "clearText": "{\"complete\":true,\"connector\":\"chatgpt\",\"format\":5,\"generation\":\"3\",\"keyCheck\":\"e892e3d433502ab5\",\"lastDeleteVersion\":2,\"ns\":\"eb60f5be00c0e6a5\",\"observedAt\":1700000000000,\"parts\":[{\"bytes\":120,\"count\":2,\"hash\":\"169b5b823c62b64ca7e5f8456a13c8d5d06f4ece522a58bc2b8a784dcf3609b0\",\"prefix\":\"0\"},{\"bytes\":64,\"count\":1,\"hash\":\"f64551fcd6f07823cb87971cfb91446425da18286b3ab1ef935e0cbd7a69f68a\",\"prefix\":\"10\"}],\"primaryKey\":[\"id\"],\"profile\":{\"key\":\"conversations\",\"version\":\"1.4.0\"},\"recordCount\":3,\"replacedAt\":1699999999000,\"stream\":\"conversations\"}",
+      "s2kSaltHex": "0102030405060708",
+      "s2kCountByte": 224,
+      "prefixHex": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+      "bytesHex": "56444b0100edef8e05fe21929a19b6476e76d4be60000000c30d040903080102030405060708e0d2c19001a2a892c1fcb196083e95f7ca597f5d26541618c7b8d6552efe12d060f46cb9b4ac1d71b8654539234871551f56d5f929693955e5b94af5e9b25234770549169cbafd75a285a02c23e2d1bde4d765390d18313785493eb3e6edbffaa31016a4a044acdd8290eb1c7af90164b6c925ecd6a7744a9e8e91ad0c9b8a993035d933f8c44d9f700c0aba8b1fe84a8f18b78235366901de968b386a1704f47c91d5c94d4d13c17de8e98dc7e8509da70e3718c5a73acf83e454fe16de118c4f389c648ba9a64ff210a3fb9b23fdfc32c2c578a0ff2ecaef88eee6b5bfb155c6146050a8038ac8ffdac9338e092f76031ce9b84653461c7dd26991a3e92b02bc8977e104531e96948950af2c32e056344f0d6b07d67279b8a874d47ff2fbf8ddf6a2009d707a2cb5c983797a6536e3cd3357385c0866188929297f22cc2c763bac21a3cdf9a504b95dd7d9c87d6c4cd6c1ab58ef5f8c2f4745d7b0b0e0cfded0d731ebe7cd4c94d2efe63e95b26b9f8fec3d6d9de621f03f577783181e5e36d85a05f3e5c3bca294145ed59ce27ae00418455a14196d84a47d4ae627f4364e596c0827bd655a2a2e23307d26feb9f9a95508bf9840fb44416cc9cf482f4058d94d8fbd1c3f336d83554587646f016a3b05f959c05b7d0d7ec2f99f451811e60fbd7815042c712aaa8d06c3e27961548be9a42dcca3249362077636f71ab47695ec409a01d50101e691b3e334826f114932cc12372b952f988990d40aff40275e6c7c8815af3c07b97217f2c840348ab4fa16c216c7385f8af9f42c3c6f94c8ac83f7f04cc733183cc48b0a2c5f02e49d7e5ef5"
+    },
+    "part": {
+      "scope": "pdpp.chatgpt~eb60f5be00c0e6a5.conversations",
+      "contentKeyHex": "8083ed54245c5d1d832ada1b1be673921e6215bdaceeeceab75acf4c86e65cf0",
+      "clearText": "{\"f\":null,\"h\":\"709e86674171c242f279aa714a62d71346d6c785505b108149cb548405c1e435\",\"k\":\"0b657be394b1d432f8d1942406ed09c213604cbcd87b299641cf994bcaf84b11\",\"n\":27,\"o\":5,\"r\":\"r\"}\n{\"id\":\"é\",\"t\":\"日本語\"}\n{\"f\":1699999990000,\"h\":\"6511b6213cd8003d68b52a49f42a68900679578cc248952fc936cfe83717f778\",\"k\":\"0eb5b8d6f81bc677da8a08567cc4fa9a06a57e9ec8da85ed73a7f62727996002\",\"n\":19,\"o\":1700000000000,\"r\":\"run-1\"}\n{\"body\":1,\"id\":\"a\"}\n{\"f\":0,\"h\":\"2e6c6b7e3652ea85c432e0cfcff6dc1409948f6efe93177553c1899c7d0772a7\",\"k\":\"9ca894e6afeeab81977088382cb4b4657275cb44206d9105a5c5f0c135b81eb3\",\"n\":24,\"o\":0,\"r\":\"run-2\"}\n{\"a\":\"x\",\"b\":2,\"c\":true}\n",
+      "nonceHex": "f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff",
+      "bytesHex": "56444b0101edef8e05fe21929a19b6476e76d4be6000000056534101f0f1f2f3f4f5f6f7f8f9fafbfcfdfeffec6a103af7729d454f97a30dd24f5bd1b84ed18be61b4ebcc5d023bc04617c1ac891eef876c5cccb550331c3f6f85add62c395447190e47e302faff77a7f80d28b7b58fe7d78cc9eee5a89a87b289fa2987d9d8dc117ef6aa83db8dcb4ecfa4ca33436d58b2c1d84a7220cbe5c9fa9df67ed129b469323421da04a0afa30fd7e4251928a4666e785f315608bf9beb6fd23b90cb7b7eab0a286736080e142d8e14cc1be5bf642fad1f005ec1beb90d4d5ece952057fffb3ec68d1993a99d1f2e197e27cfd758744c10d580f129f1c43d9a11bf4f6e958456ef4a4d1ae6e955dabffbee0b3344c07df88277fb4204b39714b7fb40dda24bb62dba6a97a661ed4b0e4054eb48c34013a58ab002b76d315eb35fb79b325ab701564789d6d2449bbb6850ed78dfd2c3a8edd3048d0c6a71fe0247d3dad740ce01e74b5e0395922f3ff509a49f0ae760a2fb31567341ed9760b9b4a45e8d2ca029e4c3b2d737306b75a61cda5a72b88d75594bacfb5cf02b2052d6c3bd71fa0df5403059335ce16e96a8ae397dd1d08b0a4d50383b64236a2ee8ff0f57d5d273478c8ef33b2959710dc63ad64cb75d51aea147e77eb7ee225424f669177edecd31708514472c3ca497d028b0d37d08911fb9a2bf241b1d57069e7b0a055c0e3a26bb71bfe331c3c166c1cf1a71b3e3c78666d47ad83bce8dde59e2fdbfd82be1c8418b4bb8364b5f0c21f0f0ec291dca2e7906aed1270cd02d7a96df1819e658181a490f58f67fff7380e35c266425a32312ffbee1946f17114d7ebfba2f51d50a2eeebea152e38b6908a6d7e29e9e21ebcf9a07c12768b5504f7b87b2386c69d8300b8550b1d9e3eecd571386adf14269943c26059f5665ec2b0ced91307d0776cb17a4b594b"
+    }
+  }
+}

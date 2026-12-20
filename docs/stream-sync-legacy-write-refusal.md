@@ -32,6 +32,78 @@ feeds it the Account's answers. Nothing else keeps a copy of the answer.
 - **The authority is built first.** `createServer` loads the account-mode
   records before it opens any index. The seal is made before boot recovery runs.
 
+## An always-on server
+
+An always-on (enclave-profile) server has no signed-in host to post evidence. It
+asks the Gateway for its owner's switch receipt itself
+(`GET /v1/data/stream-cutover/status`) and puts the answer in the same record.
+
+| The Gateway answers                                                    | Mode         | Asked again                   |
+| ---------------------------------------------------------------------- | ------------ | ----------------------------- |
+| A receipt whose signature, owner, chain, registry and policy check out | switched     | Never: a receipt is permanent |
+| "No receipt", and the owner has no stream rows                         | not switched | Before every read and sync    |
+| "No receipt", but stream rows exist                                    | unknown      | Before every read and sync    |
+| An error, a timeout, or anything that does not check out               | unknown      | Before every read and sync    |
+
+- **A check is never older than the request it serves.** A tool call or a data
+  read makes one check, after the caller is authenticated, and one more before
+  an answer from old files leaves (see below). A request that
+  arrives during a check waits for the next one, and all waiting requests share
+  it. Nobody waits longer than 5 seconds. `initialize`, `tools/list` and
+  `GET /v1/sync/status` make no check.
+- **A saved Off is not enough.** It counts only after a check by this process,
+  and only until the next check. An Off that a host posts only causes a check.
+- **Stream rows never mean "switched".** They only contradict "no receipt":
+  Account turned some internal accounts on before receipts existed.
+- **An answer is checked again before it leaves.** The mode is read before old
+  files are opened. Before an answer made from them is released, the Gateway is
+  asked again, with the same 3-second limit as the grant check beside it. If
+  the account switched in between, or the Gateway does not answer in time, the
+  answer is dropped and the caller gets a retryable 503. This costs one more
+  signed Gateway request for each answer from old files. Answers from streams
+  make no such request.
+- **The server stays read-only.** It downloads and never uploads, so it refuses
+  a client write or delete with `409 READ_ONLY_SERVER`, also when sync is off or
+  the host wired no signer. Reads are then retryable errors. A read publishes
+  nothing either: its Gateway client has no write calls, and an additions read
+  answers without saving a summary.
+- **It loads only what is asked for.** While the account is not switched, each
+  read looks its own scopes up and downloads what changed. The server never
+  copies the whole account. All patterns (`chatgpt.*`) of one call share one
+  registry listing, and a search downloads at most `maxScopes` of what they
+  cover. It names the others as skipped.
+- **It serves only the version the registry names.** A read sees the files that
+  were looked up for that request (`core/src/sync/loaded-storage.ts`). A cached
+  copy of another version, or of a scope that is gone, is in no read and no
+  listing. A registry that answers with an older version than before is a failed
+  load. A read for a time (`at`) before the current version was collected finds
+  nothing: older versions are not downloaded.
+- **One slow download does not hold up the rest.** Reads of different scopes do
+  not wait for each other. Waiting, lookup and download together have 20
+  seconds, and then the scope is `failed`. The work ends with the call that
+  asked for it, stores nothing after that, and is over before a stop is.
+- **The grant is checked first.** A tool call checks the live grant before it
+  names a scope, even when every load failed. If the check cannot be made, the
+  caller gets a retryable error without details, never an empty result. Tool
+  calls, resources and `/v1/data` reads check it once more just before the
+  answer leaves, and drop an answer whose grant changed meanwhile. The
+  public MCP endpoint answers 503 then, and 403 only for a confirmed rejection.
+- **Every look at a grant has 3 seconds.** One that fails or runs out is the same
+  retryable `503 ACCESS_NOT_CONFIRMED` wherever it happens, for reads and for
+  listings (`server/src/access-lookups.ts`). A search lists a scope in
+  `searchedScopes` only after a page of it was read, and names the rest. If it
+  could read nothing, it is a retryable error.
+- **A start loads nothing for a tool call.** The request that woke the server
+  loads its own scopes, within its own limits.
+- **A load that failed is named, never "no data".** Each scope comes to
+  `loaded`, `absent`, `deleted` or `failed` (`core/src/sync/scope-load.ts`). A
+  tool call names the failed scope and still serves the others. `GET /v1/data`
+  and `GET /v1/data/:scope` answer 503.
+- **A refusal counts as ready.** `GET /v1/sync/status` reports an unknown mode
+  as `blocked`, so the host hands the sandbox over and the read gives the reason.
+- **The host signs.** `CreateServerOptions.cutoverReadAuthorizer` returns the
+  proof for this one GET. The host builds and signs the request for the owner. Without the option the mode stays unknown, as before.
+
 ## Answers
 
 | Account                  | Legacy write                                              | Client `DELETE` route      | Pure removal |

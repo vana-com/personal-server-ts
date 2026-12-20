@@ -272,7 +272,7 @@ export interface ApproveMcpConnectionInput {
 }
 
 export interface ApproveMcpConnectionOptions {
-  store: McpConnectionStore;
+  store: Pick<McpConnectionStore, "mutate">;
   now?: () => Date;
 }
 
@@ -413,7 +413,7 @@ export async function requestMcpScopeAccess(
     /** Grants live now; filters the request instead of the stored grants. */
     liveGrants?: McpConnectionRecord["grants"];
   },
-  options: { store: McpConnectionStore; now?: () => Date },
+  options: { store: Pick<McpConnectionStore, "mutate">; now?: () => Date },
 ): Promise<RequestMcpScopeAccessOutput> {
   const requestedAt = nowIso(options.now);
   const readToken = randomToken();
@@ -1039,32 +1039,37 @@ export async function liveMcpGrants(
   gateway: Pick<GatewayClient, "getGrant"> | undefined,
   now: () => Date = () => new Date(),
 ): Promise<LiveGrant[]> {
+  // No gateway means no authority to say a grant still stands: no grants.
+  if (!gateway) return [];
+  return lookUpLiveMcpGrants(connection, gateway, now).catch(() => []);
+}
+
+/** `liveMcpGrants` that rejects when a lookup fails. */
+export async function lookUpLiveMcpGrants(
+  connection: McpConnectionRecord,
+  gateway: Pick<GatewayClient, "getGrant">,
+  now: () => Date = () => new Date(),
+): Promise<LiveGrant[]> {
   const grantIds = sortedUnique(
     connection.grants.map((grant) => grant.grantId),
   );
   if (connection.status !== "approved") return [];
-  // No gateway means no authority to say a grant still stands: no grants.
-  if (!gateway) return [];
-  try {
-    const looked = await Promise.all(
-      grantIds.map(async (grantId) => ({
-        grantId,
-        live: await gateway.getGrant(grantId),
-      })),
-    );
-    // One clock reading after ALL the lookups: a grant that expired while a
-    // later lookup ran is not live.
-    const checkedAt = now().getTime();
-    return looked.flatMap(({ grantId, live }) => {
-      if (!live) return [];
-      assertGatewayGrantShape(live);
-      return gatewayGrantLiveness(live, checkedAt).status === "live"
-        ? [{ grantId, scopes: [...live.scopes] }]
-        : [];
-    });
-  } catch {
-    return [];
-  }
+  const looked = await Promise.all(
+    grantIds.map(async (grantId) => ({
+      grantId,
+      live: await gateway.getGrant(grantId),
+    })),
+  );
+  // One clock reading after ALL the lookups: a grant that expired while a
+  // later lookup ran is not live.
+  const checkedAt = now().getTime();
+  return looked.flatMap(({ grantId, live }) => {
+    if (!live) return [];
+    assertGatewayGrantShape(live);
+    return gatewayGrantLiveness(live, checkedAt).status === "live"
+      ? [{ grantId, scopes: [...live.scopes] }]
+      : [];
+  });
 }
 
 /** True when the connection has grants and every one is live. */
@@ -1245,10 +1250,14 @@ export function assertStorableScopes(scopes: readonly unknown[]): void {
   }
 }
 
-export async function createMcpOAuthAuthorization(
+/** Checks an authorize request and builds its pending records. Stores nothing. */
+export async function buildMcpOAuthAuthorization(
   input: CreateMcpOAuthAuthorizationInput,
-  options: CreateMcpOAuthAuthorizationOptions,
-): Promise<CreateMcpOAuthAuthorizationOutput> {
+  options: Pick<CreateMcpOAuthAuthorizationOptions, "publicOrigin" | "now">,
+): Promise<{
+  connection: McpConnectionRecord;
+  authorization: McpOAuthAuthorizationRecord;
+}> {
   if (!input.clientId.trim()) {
     throw new McpOAuthAuthorizationError(
       "invalid_client",
@@ -1295,15 +1304,8 @@ export async function createMcpOAuthAuthorization(
       now: () => now,
     },
   );
-  await replacePendingOAuthConnections(
-    options.connectionStore,
-    input.clientId,
-    now.getTime() - OAUTH_AUTHORIZATION_TTL_MS,
-    connection,
-  );
-  const authorizationId = randomId();
-  const record: McpOAuthAuthorizationRecord = {
-    id: authorizationId,
+  const authorization: McpOAuthAuthorizationRecord = {
+    id: randomId(),
     clientId: input.clientId,
     ...(input.clientName ? { clientName: input.clientName } : {}),
     ...(input.clientUri ? { clientUri: input.clientUri } : {}),
@@ -1318,13 +1320,31 @@ export async function createMcpOAuthAuthorization(
     createdAt: now.toISOString(),
     expiresAt,
   };
-  await options.authorizationStore.create(record);
+
+  return { connection, authorization };
+}
+
+export async function createMcpOAuthAuthorization(
+  input: CreateMcpOAuthAuthorizationInput,
+  options: CreateMcpOAuthAuthorizationOptions,
+): Promise<CreateMcpOAuthAuthorizationOutput> {
+  const { connection, authorization } = await buildMcpOAuthAuthorization(
+    input,
+    options,
+  );
+  await replacePendingOAuthConnections(
+    options.connectionStore,
+    input.clientId,
+    Date.parse(authorization.createdAt) - OAUTH_AUTHORIZATION_TTL_MS,
+    connection,
+  );
+  await options.authorizationStore.create(authorization);
 
   return {
-    authorizationId,
-    connectionId: created.connectionId,
-    granteeAddress: created.granteeAddress,
-    expiresAt,
+    authorizationId: authorization.id,
+    connectionId: authorization.connectionId,
+    granteeAddress: authorization.granteeAddress,
+    expiresAt: authorization.expiresAt,
   };
 }
 
@@ -1847,7 +1867,7 @@ async function hashMcpOAuthAuthorizationCode(code: string): Promise<string> {
   return hashConnectionToken(`mcp-oauth-code:${code}`);
 }
 
-async function verifyPkceS256(input: {
+export async function verifyPkceS256(input: {
   codeVerifier: string;
   expectedChallenge: string;
 }): Promise<boolean> {

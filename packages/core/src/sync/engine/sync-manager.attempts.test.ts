@@ -91,7 +91,7 @@ function buildManager(
     storageAdapter: {} as StorageAdapter,
     gateway: {} as GatewayClient,
     signer: {} as ServerSigner,
-    masterKey: new Uint8Array(65).fill(0xaa),
+    keyring: { legacyMasterSig: new Uint8Array(65).fill(0xaa) },
     serverOwner: OWNER,
     logger,
     ...(uploadAttempts ? { uploadAttempts } : {}),
@@ -101,7 +101,7 @@ function buildManager(
     storageAdapter: {},
     gateway: {},
     cursor: { read: vi.fn(), write: vi.fn() },
-    masterKey: new Uint8Array(65).fill(0xaa),
+    keyring: { legacyMasterSig: new Uint8Array(65).fill(0xaa) },
     serverOwner: OWNER,
     logger,
   } as unknown as DownloadWorkerDeps;

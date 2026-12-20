@@ -4,13 +4,13 @@ import {
   controlHashes,
   deriveKeyCheck,
 } from "@opendatalabs/personal-server-ts-stream-sync";
-import { applyLog } from "../../../core/src/localdb/log-apply.js";
+import { applyLog } from "../../../core/src/localdb/device-log-apply.js";
 import {
   observeLogGeneration,
   readCurrentLog,
 } from "../../../core/src/localdb/log-observation.js";
 import type { SqlDriver } from "../../../core/src/localdb/driver.js";
-import { applyConnection } from "../../../core/src/localdb/apply.js";
+import { applyConnection } from "../../../core/src/localdb/device-apply.js";
 import { bootstrapConnections } from "../../../core/src/localdb/bootstrap.js";
 import { applyRegistryDelta } from "../../../core/src/localdb/delta-apply.js";
 import { createGatewayStreamSyncRegistry } from "../../../core/src/stream-sync/registry.js";

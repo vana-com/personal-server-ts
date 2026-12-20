@@ -37,10 +37,8 @@ import {
   type RecordQuery,
 } from "../../../core/src/localdb/query.js";
 import { connectionQueue } from "../../../core/src/localdb/queue.js";
-import {
-  createLocalResolver,
-  type LocalAliasTarget,
-} from "../../../core/src/localdb/resolve.js";
+import { createLocalResolver } from "../../../core/src/localdb/device-resolve.js";
+import type { LocalAliasTarget } from "../../../core/src/localdb/resolve.js";
 import type {
   ReadDecision,
   StreamedReadDecision,
@@ -56,7 +54,7 @@ import { openBetterSqlite3 } from "./better-sqlite3-driver.js";
 
 // The resolver applies registry heads before it reads; the rows below are
 // already installed, so there is nothing to fetch.
-vi.mock("../../../core/src/localdb/apply.js", () => ({
+vi.mock("../../../core/src/localdb/device-apply.js", () => ({
   applyConnection: vi.fn(async () => []),
 }));
 

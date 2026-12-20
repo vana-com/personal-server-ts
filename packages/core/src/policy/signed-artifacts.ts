@@ -48,6 +48,23 @@ export async function verifySignedArtifacts(
   if (input.grant.revokedAt !== null) {
     throw new GrantRevokedError({ grantId: input.grant.id });
   }
+  return verifySignatures(input);
+}
+
+/** For classifying historical grants only. Does not establish live access. */
+export async function verifyHistoricalGrantSignatures(
+  input: SignedArtifactInput,
+): Promise<void> {
+  assertGatewayGrantShape(input.grant);
+  // The SDK checks the clock after checking the signature. Verify as of
+  // epoch zero so that a valid past deadline can be distinguished from a forgery.
+  return verifySignatures(input, 0);
+}
+
+async function verifySignatures(
+  input: SignedArtifactInput,
+  nowSeconds?: number,
+): Promise<void> {
   if (!input.grant.signature || !input.builder.signature) {
     throw new SignedArtifactMissingError();
   }
@@ -59,6 +76,7 @@ export async function verifySignedArtifacts(
       throw new SignedArtifactInvalidError({ artifact: "grant" });
     grant = await verifyGrantRegistration({
       gatewayConfig: input.gatewayConfig,
+      nowSeconds,
       grantorAddress: input.grant.grantorAddress as Address,
       granteeId: input.grant.granteeId as `0x${string}`,
       scopes: input.grant.scopes,

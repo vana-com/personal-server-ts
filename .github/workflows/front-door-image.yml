@@ -1,0 +1,102 @@
+name: Front door image
+
+# Builds the front-door image twice, on different machines, and fails if the
+# two differ. Also runs the launcher with real Linux networking and a fake
+# Firecracker. Runs only when the files it tests change; not a required check.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - packages/front-door/**
+      - package-lock.json
+      - .github/workflows/front-door-image.yml
+  push:
+    branches: [main]
+    paths:
+      - packages/front-door/**
+      - package-lock.json
+      - .github/workflows/front-door-image.yml
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # Another system, another Docker, another folder.
+        include:
+          - { name: a, os: ubuntu-24.04, path: . }
+          - { name: b, os: ubuntu-22.04, path: some/other/folder }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: ${{ matrix.path }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - working-directory: ${{ matrix.path }}/packages/front-door/image
+        run: |
+          python3 release_test.py
+          python3 verify_release_test.py
+      - run: bash ${{ matrix.path }}/packages/front-door/image/check-inputs.test.sh
+      - run: ${{ matrix.path }}/packages/front-door/image/build.sh out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: front-door-experimental-${{ matrix.name }}
+          path: out
+          retention-days: 14
+          if-no-files-found: error
+
+  compare:
+    permissions: {}
+    name: The two builds are the same
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          pattern: front-door-experimental-*
+      - run: |
+          cat front-door-experimental-a/{sha256.txt,pcr.json}
+          diff front-door-experimental-a/manifest.txt front-door-experimental-b/manifest.txt
+          diff front-door-experimental-a/pcr.json front-door-experimental-b/pcr.json
+          cmp front-door-experimental-a/experimental-not-deployable.eif front-door-experimental-b/experimental-not-deployable.eif
+          {
+            echo "PCR0 \`$(jq -r .PCR0 front-door-experimental-a/pcr.json)\`"
+            echo "Both builds are byte-for-byte the same."
+          } >>"$GITHUB_STEP_SUMMARY"
+
+  host:
+    name: Launcher on Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build -w packages/front-door
+      - name: Build the software keeper and test KMS
+        working-directory: packages/front-door/keeper
+        run: |
+          rustup toolchain install
+          cargo build --locked --features fake-nsm --bin keeper --example fake-kms
+      - run: sudo apt-get install -y -q conntrack nftables
+      - run: packages/front-door/src/host/bundle.sh "$RUNNER_TEMP/bundles"
+      - name: Serve reads through the launcher, both keepers and both Node programs
+        run: sudo env "PATH=$PATH" packages/front-door/src/host/linux-check/check.sh "$RUNNER_TEMP/bundles" guest
+      - run: sudo env "PATH=$PATH" packages/front-door/src/host/linux-check/check.sh "$RUNNER_TEMP/bundles" 50
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: front-door-host
+          path: ${{ runner.temp }}/bundles
+          retention-days: 14

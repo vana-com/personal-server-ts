@@ -358,12 +358,19 @@ describe.each<Backend>(["memory", "sqlite"])(
       expect(cursor).toMatch(/^pc_/);
       // Fresh per issue: the same position seals to a different cursor.
       expect(cursor).not.toBe(again.next_cursor);
+<<<<<<< HEAD
       const bytes = Buffer.from(cursor.slice(3), "base64url");
       const opened = bytes.toString("latin1");
       for (const row of marked) {
         expect(cursor).not.toContain(row.id);
         expect(opened).not.toContain(row.id);
       }
+=======
+      const opened = Buffer.from(cursor.slice(3), "base64url").toString(
+        "latin1",
+      );
+      // Ciphertext contains a given two-byte string by chance, so check longer ones.
+>>>>>>> origin/main
       for (const leak of ["inst_b", "2026", "horizon", "sortValue"])
         expect(opened).not.toContain(leak);
       // Not an unsealed document: the body does not decode to a JSON object.
