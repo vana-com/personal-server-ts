@@ -22,3 +22,14 @@ test("AS-52 captures the explanation and client callback when the review is not 
   assert.match(branch, /decideOnRoute\(run, owner, \{ sessionId, revision: undefined \}, "deny"\)/u);
   assert.match(branch, /return \{ events, receipt, callback \}/u);
 });
+
+test("AS-52 falls back to the refused review route's error body when the page captured no explanation", () => {
+  // The signed adapter read error_description (else message) from the refused review read (403; Account 400),
+  // pushed owner-eligibility-explained, then denied. Both reviewFlow branches use that fallback.
+  assert.match(privacy, /async function reviewExplanation\(run: KitRun, owner: PushedOwner, url: string\)/u);
+  assert.match(privacy, /run\.parameters\.routes\?\.reviewRead/u);
+  assert.match(privacy, /read\.reply\.status !== 403 && read\.reply\.status !== 400/u);
+  assert.match(privacy, /text\(body\.error_description\) \?\? text\(body\.message\)/u);
+  const fallbacks = privacy.match(/explanationOf\(opened\.outcome\) \?\? \(await reviewExplanation\(run, owner, opened\.outcome\.url\)\)/gu) ?? [];
+  assert.equal(fallbacks.length, 2);
+});

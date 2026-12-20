@@ -20,4 +20,12 @@ describe("second-owner grant threading", () => {
     expect(read("../_suite/src/harness/journey/api-approval-members.ts")).toContain("owner: wanted.owner");
     expect(read("../_suite/src/harness/families/flip-auth-pushed-approval.ts")).toContain("ownerIdentity");
   });
+  it("declares the second owner's session credential in pages launcher envNames", () => {
+    const pages = JSON.parse(read("../v3/parts/pages.json")) as {
+      launcher: { envNames: string[] };
+      identities: { secondOwner: { pageSession: { credential: string } } };
+    };
+    expect(pages.identities.secondOwner.pageSession.credential).toBe("${SECOND_OWNER_SESSION}");
+    expect(pages.launcher.envNames).toContain("SECOND_OWNER_SESSION");
+  });
 });
