@@ -45,3 +45,26 @@ test("AS-52 delivers the callback through the recorder and names the delivered r
   const calls = privacy.match(/const callback = await callbackOf\(/gu) ?? [];
   assert.equal(calls.length, 3);
 });
+
+test("AS-52 ineligible flow pushes the signed adapter's undeclared-stream request", () => {
+  // Signed adapter: vana-ps-privacy.ts UNDECLARED_STREAM/refusedFlow -- a stream the source's retained declaration
+  // does not declare, fields [floor], same source/purpose/mode; the review then refuses with the explanation.
+  // A second instance with no connection was ordinary/reviewable live (par49), so no explanation existed.
+  assert.match(privacy, /export const UNDECLARED_STREAM = "fixture_undeclared_stream";/u);
+  const body = privacy.slice(privacy.indexOf("export function ineligibleRequest()"), privacy.indexOf("/** Push the request"));
+  assert.match(body, /source: \{ id: SELECTION_SOURCE\.id \}/u);
+  assert.match(body, /purpose_code: "https:\/\/pdpp\.dev\/purpose\/export"/u);
+  assert.match(body, /access_mode: "continuous"/u);
+  assert.match(body, /streams: \[\{ name: UNDECLARED_STREAM, fields: \[SELECTION_FIXTURE\.floor\] \}\]/u);
+  assert.match(privacy, /const ineligible = await reviewFlow\(ineligibleRun, journey, state, ineligibleRequest\(\)\);/u);
+  assert.match(privacy, /const eligible = await reviewFlow\(run, owner, state, details\);/u);
+});
+
+test("AS-52 owner review/decision routes carry the selection source for the owner credential", () => {
+  // Without sourceAlias the {ownerToken} mint is for the default source and the decision address answers 401
+  // first try (live par49); the pushed-selection family passes the request's source the same way.
+  const decisions = privacy.match(/decideOnRoute\(run, owner, \{ sessionId, revision: undefined, sourceAlias: SELECTION_SOURCE\.id \}, "deny"\)/gu) ?? [];
+  assert.equal(decisions.length, 2);
+  const reads = privacy.match(/sessionId, sourceAlias: SELECTION_SOURCE\.id \}, routeContext\(run, await owner\.ownerSession\(\)\)/gu) ?? [];
+  assert.equal(reads.length, 2);
+});
