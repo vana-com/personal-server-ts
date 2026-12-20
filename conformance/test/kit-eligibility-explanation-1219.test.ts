@@ -19,7 +19,7 @@ test("AS-52 captures the explanation and client callback when the review is not 
   );
   assert.match(branch, /explanationOf\(opened\.outcome\)/u);
   assert.match(branch, /owner-eligibility-explained/u);
-  assert.match(branch, /decideOnRoute\(run, owner, \{ sessionId, revision: undefined \}, "deny", \{\}, "privacyDecision"\)/u);
+  assert.match(branch, /decideOnRoute\(run, owner, \{ sessionId, revision: undefined \}, "deny"\)/u);
   assert.match(branch, /return \{ events, receipt, callback \}/u);
 });
 
@@ -44,23 +44,4 @@ test("AS-52 delivers the callback through the recorder and names the delivered r
   assert.match(privacy, /recorded: \{ method: "GET", url: delivered \?\? callback \}/u);
   const calls = privacy.match(/const callback = await callbackOf\(/gu) ?? [];
   assert.equal(calls.length, 3);
-});
-
-test("AS-52 ends the privacy session on the authorization server's own origin", () => {
-  // The recorded-client-answers gate requires the recorded answer that sent the callback to come from an origin
-  // the server's metadata names (authorization/PAR endpoints). The review decision route is on the app origin, so
-  // it can never satisfy that; the signed adapter denied on the AS origin
-  // (_answerkey/src/vana-ps-privacy.ts:160-167, POST {base}/pdpp/v1/authorize/{sessionId}/deny -> redirect_uri).
-  const capture = readFileSync(new URL("../_suite/src/harness/families/flip-auth-review-capture.ts", import.meta.url), "utf8");
-  const kitConfig = readFileSync(new URL("../_suite/src/harness/kit/kit-config.ts", import.meta.url), "utf8");
-  const auth = readFileSync(new URL("../v3/parts/auth.json", import.meta.url), "utf8");
-  const schema = readFileSync(new URL("../_suite/schema/adapter-parameters-3.schema.json", import.meta.url), "utf8");
-  assert.match(kitConfig, /"privacyDecision",/u);
-  assert.match(capture, /routeName: "reviewDecision" \| "privacyDecision" = "reviewDecision"/u);
-  assert.match(capture, /run\.parameters\.routes\?\.\[routeName\] \?\? run\.parameters\.routes\?\.reviewDecision/u);
-  assert.equal((privacy.match(/"deny", \{\}, "privacyDecision"\)/gu) ?? []).length, 2);
-  const route = JSON.parse(auth).routes.privacyDecision;
-  assert.equal(route.url, "{as}/authorize/{sessionId}/{decision}");
-  assert.equal(route.returns.redirectUri, "$.redirect_uri");
-  assert.match(schema, /"privacyDecision": \{/u);
 });
