@@ -581,6 +581,18 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 const MAIN_STATE = $STATE_JSON;
 const ACCOUNT_ENTRY_ORIGIN: string | null = $ACCOUNT_ENTRY_JSON;
 const clockState = process.argv[2] === "--disposable-clock" ? process.argv[3] : undefined;
+// The host of this machine's document host for client metadata documents (v3/parts/hosted.json), read from the state
+// file PDPP_RUN_DOCUMENT_HOST names; undefined when the machine has none.
+function documentHostName(): string | undefined {
+  const file = process.env.PDPP_RUN_DOCUMENT_HOST;
+  if (!file || !existsSync(file)) return undefined;
+  try {
+    return new URL(JSON.parse(readFileSync(file, "utf8")).origin).hostname;
+  } catch {
+    return undefined;
+  }
+}
+const DOCUMENT_HOST_NAME = documentHostName();
 if (
   process.argv[2] === "--disposable-clock" &&
   (!clockState || !process.send || resolve(clockState) === resolve(MAIN_STATE))
@@ -1100,6 +1112,10 @@ const config = ServerConfigSchema.parse({
     ...(clockState && process.env.PDPP_CLOCK_URL_HOSTED_CLIENT_HOSTS && {
       urlHostedClientHosts: process.env.PDPP_CLOCK_URL_HOSTED_CLIENT_HOSTS.split(",").filter(Boolean),
     }),
+    // The measured server's local admission policy for URL-hosted clients (pdpp.urlHostedClientHosts), as an operator
+    // sets it: the run's hosted clients are published only on this machine's document host, so that host is admitted
+    // and a client document on any other host is denied by policy before a fetch (AS item 50). No document host, no policy.
+    ...(!clockState && DOCUMENT_HOST_NAME && { urlHostedClientHosts: [DOCUMENT_HOST_NAME] }),
     declarationPaths: [declarationPath, resourcesDeclarationPath, selectionDeclarationPath, operatorDeclarationPath, seedDeclarationPath, blobhttpDeclarationPath],
     // A write names the method it goes through, and the server refuses one the
     // operator never configured for the source (method_inactive).

@@ -349,7 +349,7 @@
     "source": "https://registry.pdpp.dev/connectors/spotify",
     "record": "r1"
   },
-  "refusalNotice": "[data-testid=\"pdpp-return-to-app\"], [data-testid=\"pdpp-consent-fatal\"]",
+  "refusalNotice": "[data-testid=\"pdpp-return-to-app\"], [data-testid=\"pdpp-consent-fatal\"], [data-testid=\"pdpp-consent-error\"]",
   "refusalCodeAttribute": "data-error-code",
   "sourceLevelViews": true
 }
