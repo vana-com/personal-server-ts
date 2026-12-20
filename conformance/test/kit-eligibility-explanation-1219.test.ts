@@ -33,3 +33,15 @@ test("AS-52 falls back to the refused review route's error body when the page ca
   const fallbacks = privacy.match(/explanationOf\(opened\.outcome\) \?\? \(await reviewExplanation\(run, owner, opened\.outcome\.url\)\)/gu) ?? [];
   assert.equal(fallbacks.length, 2);
 });
+
+test("AS-52 delivers the callback through the recorder and names the delivered request", () => {
+  // Signed adapter: deliverCallback GETs the callback path+query on a 127.0.0.1 loopback listener via the
+  // process fetch so the recorder keeps it, and denialTranscript names that delivered URL. An arrival parsed
+  // from a decision reply was never a recorded request, so naming redirectUri?arrival fails the gate.
+  assert.match(privacy, /export async function deliverCallback\(callback: string, http: typeof fetch = fetch\)/u);
+  assert.match(privacy, /server\.listen\(0, "127\.0\.0\.1", resolve\)/u);
+  assert.match(privacy, /`http:\/\/127\.0\.0\.1:\$\{address\.port\}\$\{parsed\.pathname\}\$\{parsed\.search\}`/u);
+  assert.match(privacy, /recorded: \{ method: "GET", url: delivered \?\? callback \}/u);
+  const calls = privacy.match(/const callback = await callbackOf\(/gu) ?? [];
+  assert.equal(calls.length, 3);
+});

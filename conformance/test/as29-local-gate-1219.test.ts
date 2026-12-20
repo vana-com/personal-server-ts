@@ -73,4 +73,6 @@ test("AS-29 itself takes the local route and judges the four captures", async ()
   // No captures were supplied, so the shared judge stops naming them: the local route ran, the gate did not stop it.
   assert.equal(verdict.outcome, "not-run");
   assert.match(JSON.stringify(verdict), /separated-client-source-grants/u);
+  // The stop names every missing capture, so a live round shows which input the kit could not arrange.
+  assert.match(JSON.stringify(verdict), /missing capture\(s\): client, repeatedClient, otherClient, otherSource/u);
 });
