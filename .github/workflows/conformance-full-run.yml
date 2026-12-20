@@ -160,11 +160,16 @@ jobs:
           part="$RUNNER_TEMP/conformance-part"
           rc=0
           (cd "$SUITE" && node --import tsx src/cli.ts run --product "$GITHUB_WORKSPACE/kit/conformance/v3" \
-            --executor suite --suite-arg=--assessment-public --pass-env VANA_ACCOUNT_CHECKOUT --pass-env PDPP_RUN_DOCUMENT_HOST \
+            --executor suite --suite-arg=--assessment-public --pass-env VANA_ACCOUNT_CHECKOUT \
             --group "$plan" --out "$part") >"$RUNNER_TEMP/conformance-run.log" 2>&1 || rc=$?
           printf 'Slice %s measurement exit: %s\n' "$INDEX" "$rc" >> "$GITHUB_STEP_SUMMARY"
           if [ "$SHOW_TAIL" = true ]; then printf 'Slice %s measurement exit: %s (private log withheld)\n' "$INDEX" "$rc"; fi
-          [ "$rc" -le 2 ] || { echo 'Slice measurement did not finish' >&2; exit 1; }
+          if [ "$rc" -gt 2 ]; then
+            # Only the suite's own refusal lines; the rest of the log can carry private Account output.
+            grep -E '^Refused |^--[a-z-]+ .* is refused|^  - ' "$RUNNER_TEMP/conformance-run.log" | head -n 20 >> "$GITHUB_STEP_SUMMARY" || true
+            echo "Slice measurement did not finish (exit $rc)" >&2
+            exit 1
+          fi
           node --input-type=module - "$part" "$RUNNER_TEMP/conformance-public" "$plan" <<'NODE'
           import { stagePart } from "./kit/conformance/scripts/compare-result.mjs";
           try { stagePart(...process.argv.slice(2)); }
@@ -317,7 +322,7 @@ jobs:
           [ -n "$ids" ]
           rc=0
           (cd "$SUITE" && node --import tsx src/cli.ts run --product "$GITHUB_WORKSPACE/kit/conformance/v3" \
-            --executor suite --suite-arg=--assessment-public --pass-env VANA_ACCOUNT_CHECKOUT --pass-env PDPP_RUN_DOCUMENT_HOST \
+            --executor suite --suite-arg=--assessment-public --pass-env VANA_ACCOUNT_CHECKOUT \
             --select "$ids" --out "$RUNNER_TEMP/conformance-retry") >"$RUNNER_TEMP/conformance-retry.log" 2>&1 || rc=$?
           if [ "$rc" -gt 2 ] || ! node -e '
             const run=JSON.parse(require("node:fs").readFileSync(process.argv[1]));
