@@ -21,10 +21,12 @@ export function productDigest(root, commit) {
       .map((line) => line.replace(/#.*/u, "").replace(/[ \t\r]/gu, "")).filter(Boolean);
     if (paths.length === 0) return undefined;
     const listing = execFileSync("git", ["-C", root, "ls-tree", "-r", "-z", commit, "--", ...paths], { stdio: ["ignore", "pipe", "ignore"] });
-    const lines = listing.toString("latin1").split("\0").filter(Boolean).map((line) => Buffer.from(line + "\n", "latin1"));
-    if (lines.length === 0) return undefined;
-    lines.sort(Buffer.compare);
-    return "sha256:" + createHash("sha256").update(Buffer.concat(lines)).digest("hex");
+    // launch prepare turns the NUL-separated listing into lines and sorts them with LC_ALL=C sort: bytewise on each
+    // line's content. A path with a newline in it would split there, so such a tree has no digest here.
+    const entries = listing.toString("latin1").split("\0").filter(Boolean);
+    if (entries.length === 0 || entries.some((entry) => entry.includes("\n"))) return undefined;
+    const lines = entries.map((entry) => Buffer.from(entry, "latin1")).sort(Buffer.compare);
+    return "sha256:" + createHash("sha256").update(Buffer.concat(lines.flatMap((line) => [line, Buffer.from("\n")]))).digest("hex");
   } catch {
     return undefined;
   }

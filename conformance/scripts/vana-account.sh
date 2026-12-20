@@ -541,8 +541,22 @@ stop) cmd_stop ;;
 fetch)
   . "$HERE/../suite.env"
   root="${PDPP_SUITE_CACHE:-$HOME/.cache/pdpp-conformance}/unity-surfaces-$ACCOUNT_COMMIT"
+  # One install per seed at a time: two runs that start together on a cold cache must not delete and reinstall a seed
+  # the other has just marked ready (`launch prepare` names Account only for a ready seed). A fetch that finds the seed
+  # ready while it waits uses it and takes no lock, so it never waits behind a running Account's shared lock.
+  fetch_locked=""
   if [ ! -e "$root.ready" ]; then
     mkdir -p "$(dirname "$root")"
+    if command -v flock >/dev/null 2>&1; then
+      exec 8>"$root.lock"
+      while [ ! -e "$root.ready" ]; do
+        if flock -x -w 5 8; then fetch_locked=1; break; fi
+      done
+    else
+      fetch_locked=1
+    fi
+  fi
+  if [ -n "$fetch_locked" ] && [ ! -e "$root.ready" ]; then
     rm -rf "$root"
     git init -q "$root"
     git -C "$root" fetch -q --depth 1 "$ACCOUNT_REPO" "$ACCOUNT_COMMIT"
@@ -552,6 +566,7 @@ fetch)
     (cd "$root" && PATH="$(node24_dir || die "Node 24 is required for Account"):$PATH" corepack pnpm install --frozen-lockfile --prefer-offline --filter '@opendatalabs/account...' >&2)
     : > "$root.ready"
   fi
+  [ -z "$fetch_locked" ] || exec 8>&-
   prune_seed_cache "$(dirname "$root")" "$ACCOUNT_COMMIT"
   printf '%s\n' "$root"
   ;;

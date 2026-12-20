@@ -82,12 +82,19 @@ test("a product digest is current while only the kit changes, and stale once the
   mkdirSync(path.join(root, "packages"), { recursive: true });
   writeFileSync(path.join(root, "conformance", "v3", "product-paths"), "# the product\npackages\npackage.json\n");
   writeFileSync(path.join(root, "packages", "server.ts"), "export {};\n");
+  // Two entries alike up to the end of the shorter path, then a tab: where sorting lines and sorting
+  // newline-terminated buffers would disagree.
+  writeFileSync(path.join(root, "packages", "a"), "x\n");
+  writeFileSync(path.join(root, "packages", "a\tb"), "x\n");
   writeFileSync(path.join(root, "package.json"), "{}\n");
   git("init", "-q");
   git("add", ".");
   commit("product");
   const measured = productDigest(root, git("rev-parse", "HEAD"));
   assert.match(measured, /^sha256:[0-9a-f]{64}$/u);
+  // The same bytes launch prepare digests: the listing as lines, sorted with LC_ALL=C sort.
+  const shell = execFileSync("bash", ["-c", "git -C \"$1\" ls-tree -r -z HEAD -- packages package.json | tr '\\0' '\\n' | LC_ALL=C sort | sha256sum | cut -d' ' -f1", "-", root], { encoding: "utf8" }).trim();
+  assert.equal(measured, "sha256:" + shell);
 
   run(measured);
   save("assessment.json", {});
