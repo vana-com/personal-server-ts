@@ -536,7 +536,6 @@ export function callbackBoundVerdict(
   });
   const row = recordedCallbackQuery(recorded, registeredRedirect);
   if (!row) {
-    process.stderr.write(`[callback-record] extra ${JSON.stringify([...front.keys()].filter((name) => isExtra([name, ""])))}; rows ${JSON.stringify(recorded.map((entry) => [entry.wire?.request.target?.slice(0, 80), entry.wire?.response.body?.slice(0, 80)]).slice(-8))}\n`);
     return notRun("A recorded exchange for the callback the browser landed on, with its extra parameters");
   }
   const extra = [...row.entries()].filter(isExtra);
@@ -2080,6 +2079,39 @@ const unshownInstanceChoice = (error: unknown) =>
   (error instanceof ProductAnswer && error.status >= 400 && error.status < 500);
 
 /**
+ * The handle the AS issues this client for the owner's other instance of the fixture source: the owner's second
+ * connection (setSecondInstance) picked alone, read back from the grant's stream. AS-11b counts handles in one request,
+ * so a second well-formed handle the AS issued is enough; it need not be eligible. Undefined when the target cannot
+ * arrange a second instance or the grant for it is not issued.
+ */
+export async function secondInstanceHandle(
+  family: AuthorizationFamily,
+  stream: string,
+  fields: readonly string[],
+  own: string | undefined
+): Promise<string | undefined> {
+  const arrange = family.controls?.setSecondInstance;
+  if (!(arrange && own)) return undefined;
+  try {
+    const listed = await arrange();
+    const raw = Array.isArray(listed) ? [...new Set(listed.filter((handle): handle is string => typeof handle === "string"))] : [];
+    for (const handle of raw.reverse()) {
+      // biome-ignore lint/performance/noAwaitInLoops: one owner transaction at a time on the same target.
+      const result = await attempt(family, selection({ streams: [{ name: stream, fields: [...fields] }] }), {
+        streams: { [stream]: { instanceIds: [handle] } },
+      });
+      const row = (Array.isArray(result.grant.streams) ? result.grant.streams : []).map(record).find((entry) => entry.name === stream);
+      const ids = Array.isArray(row?.instance_ids) ? (row.instance_ids as unknown[]) : [];
+      const issued = ids.map(text).find((id) => id !== undefined && id !== own);
+      if (result.issued && issued) return issued;
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+/**
  * 7-1398-4 beyond the ordinary grant's one handle. The target gives the owner a second eligible instance of the fixture
  * source (setSecondInstance answers the source's instance handles as the owner's own routes list them) and the owner
  * picks both. An issued grant is judged on that stream's handles. A refusal is kept as measured: when the AS refuses the
@@ -3086,7 +3118,6 @@ export const AUTHORIZATION_GRANT_CASES = [
         "The expanded streams and fields shown in authenticated owner review."
       );
     }
-    process.stderr.write(`[wildcard] c1=${c1} c2=${c2} c3=${c3} c4=${c4} c5=${c5} c6=${c6}; expected ${JSON.stringify(expectedNames)}; grant rows ${JSON.stringify(rows.map((row) => ({ name: row.name, instances: row.instance_ids, fields: row.fields })))}; review ${JSON.stringify(wildcard.review.shown?.streams?.map((row) => ({ name: row.name, fields: row.fields })))}; preset ${JSON.stringify(presetRows.map((row) => ({ name: row.name, fields: row.fields })))}; field wildcard ${JSON.stringify(fieldWildcardRow && { name: fieldWildcardRow.name, fields: fieldWildcardRow.fields })}\n`);
     return withExchangeEvidence(
       observed(
         "Owner review and resulting grants for wildcard and declared preset",
@@ -3145,7 +3176,10 @@ export const AUTHORIZATION_GRANT_CASES = [
       const ownHandle = text(
         (Array.isArray(stream(ordinary.grant).instance_ids) ? (stream(ordinary.grant).instance_ids as unknown[]) : [])[0]
       );
-      const otherHandle = await family.controls?.otherSourceInstance?.(family.client.id);
+      const otherHandle =
+        (await family.controls?.otherSourceInstance?.(family.client.id)) ??
+        (await secondInstanceHandle(family, name, fields, ownHandle));
+      const releaseSecond = async () => family.controls?.dropSecondInstance?.().catch(() => undefined);
       const twoHandles =
         ownHandle !== undefined && otherHandle && otherHandle !== ownHandle
           ? await sendEach([
@@ -3154,6 +3188,8 @@ export const AUTHORIZATION_GRANT_CASES = [
               }),
             ])
           : undefined;
+      // The owner's one connection is the only choice again for every review that follows.
+      await releaseSecond();
       const TWO_HANDLES_PROBE = badKeys.length;
       // Core 1190 and 1222: a check against the declaration's primary_key is declaration-dependent only for a declaration
       // that is accepted for the owner alone. One request with no credential settles whether the declaration can be had.
@@ -5382,7 +5418,6 @@ export const AUTHORIZATION_GRANT_CASES = [
       // A row that states a wrong floor fails the record whatever else is missing; only a clean set is gated.
       const present = surfaces.filter((row) => row !== undefined);
       const matches = present.every(explicitlyEmpty);
-      process.stderr.write(`[empty-floor] ${surfaceNames.map((surface, index) => `${surface}: ${surfaces[index] === undefined ? "unstated" : JSON.stringify(record(surfaces[index]).required_fields)}`).join("; ")}\n`);
       const all = observed(
         "Reviewed, retained, client-visible and RS-visible required fields of a stream that requires none",
         matches,

@@ -678,7 +678,6 @@ export class AuthorizationJourney {
       // That is the product's answer to the request, which the suite judges; it is not a failure of the owner's pages.
       const refusal = await this.refusalShown();
       if (refusal !== undefined) {
-        process.stderr.write(`[issue-refusal] ${JSON.stringify(refusal).slice(0, 400)}\n`);
         throw new ProductAnswer("issueGrant", { status: 400, body: refusal });
       }
       // A request the product refused by name that its page could only show generically is read back through the kit's review route.
@@ -757,7 +756,7 @@ export class AuthorizationJourney {
     return named ? undefined : `the page names neither the source ${alias} nor its id`;
   }
 
-  /** The product's refusal as its own page shows it: the kit's refusal notice is on the page, which carries no error code (refusalNotice). Answered with no body members. */
+  /** The product's refusal as its own page shows it: the kit's refusal notice is on the page, (refusalNotice). Answered with the error code the notice carries in the kit's `refusalCodeAttribute`, else with no body members. The selector is a comma list of selectors; each is given the attribute. */
   private async noticeShown(page: Awaited<ReturnType<AuthorizationJourney["page"]>>): Promise<Record<string, unknown> | undefined> {
     const selector = this.run.parameters.refusalNotice;
     if (selector === undefined) return undefined;

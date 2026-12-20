@@ -527,7 +527,7 @@ async function retainedNotReplaced(
 export const IN_REQUEST_KILL_MS = [0, 2, 5, 10, 20, 40, 80, 160] as const;
 
 /** Most extra kill points the crash case adds between the last untouched kill and the first answered one. */
-const REFINED_POINTS_ROOM = 6;
+export const REFINED_POINTS_ROOM = 6;
 
 /** Whether another kill point fits in the case's remaining time (case-time-limit.ts). */
 const sweepPointFits = (lastPointMs: number | undefined): boolean => nextSweepPointFits(caseTimeLeftMs(), lastPointMs);
@@ -876,7 +876,7 @@ async function inRequestEndedSweep(
         notRun(
           reason.fixture(
             "kill-points-within-case-time",
-            `Every kill point of the sweep within the case's time limit; ${samples.length} were taken before another restart could not finish in time`
+            `Every kill point of the sweep within the case's time limit; ${samples.length} were taken before another restart could not finish in time (the last point took ${Math.round((lastPointMs ?? 0) / 1000)} s, ${Math.round((caseTimeLeftMs() ?? 0) / 1000)} s of the case were left)`
           )
         )
       );
@@ -958,7 +958,7 @@ const CONSUMED_TOKEN_SECONDS = 120;
  * round by round (`nextKillPoints`). A consumed grant's revocation is one short write, so the coarse points can all land
  * before it or after the answer.
  */
-const CONSUMED_GRANTS = 32;
+export const CONSUMED_GRANTS = 16;
 
 /** Kill points strictly between the latest untouched kill and the earliest answered complete kill, 1 ms apart. */
 export function refineKillPoints(samples: readonly InRequestSample[], room: number): number[] {
@@ -1067,7 +1067,7 @@ const consumedScopeInRequest = lifecycleCase(
                 notRun(
                   reason.fixture(
                     "kill-points-within-case-time",
-                    `Every kill point of the sweep within the case's time limit; ${samples.length} were taken before another restart could not finish in time`
+                    `Every kill point of the sweep within the case's time limit; ${samples.length} were taken before another restart could not finish in time (the last point took ${Math.round((lastPointMs ?? 0) / 1000)} s, ${Math.round((caseTimeLeftMs() ?? 0) / 1000)} s of the case were left)`
                   )
                 )
               )

@@ -19,8 +19,8 @@ import { checkRouteRules } from "./route-rules.ts";
 import { type Actor, callRoute, kitFault, type RouteContext, type RouteTemplate } from "./route-template.ts";
 
 /** Adapter contract /3 section 1.6, with round 5's consent and contract document addresses: the only address names. */
-/** `reviewEntry`: the owner's review of one pending request in the api-approval flow, with {sessionId} (journey/api-approval-entry.ts). */
-export const KIT_ADDRESS_NAMES = ["authorizationServer", "resourceServer", "app", "health", "signIn", "consentEntry", "contractDocument", "reviewEntry"] as const;
+/** `streamRecords`: one stream's records served to a bearer, with {stream}. `reviewEntry`: the owner's review of one pending request in the api-approval flow, with {sessionId} (journey/api-approval-entry.ts). */
+export const KIT_ADDRESS_NAMES = ["authorizationServer", "resourceServer", "app", "health", "signIn", "consentEntry", "contractDocument", "reviewEntry", "streamRecords"] as const;
 export type KitAddressName = (typeof KIT_ADDRESS_NAMES)[number];
 /** The base addresses. On a throwaway instance each is a suite-allocated listener; on a hosted one a fixed https origin. */
 const BASE_ADDRESS_NAMES: ReadonlySet<string> = new Set(["authorizationServer", "resourceServer", "app"]);
@@ -205,19 +205,19 @@ export interface KitParameters {
     readonly outcome: string;
   };
   /**
-   * What the product's operator states about its own HTTP deployment, which no response under test can show (Core 2494):
-   * the cross-origin policy its browser clients meet. The browser origin is the kit's `{app}` base.
-   */
-  /**
    * The deployment's owner-ending interfaces (Core 1576): each interface the owner ends a grant through, the ones the kit's
    * routes drive (`use`), those the product serves elsewhere that no owner chooses on (`separate`), and what pins the list to
    * the product's code (`evidence`, the unit test that fails when a route that ends grants is in neither list).
    */
   readonly ownerEndings?: {
-    readonly evidence: string;
-    readonly interfaces: readonly { readonly id: string; readonly kind: "interactive" | "programmatic"; readonly route: string; readonly source: string; readonly use: "builtin-programmatic" | "builtin-interactive" | "revoke" | "decommission" | "account" }[];
+    readonly evidence: { readonly test: string; readonly name: string };
+    readonly interfaces: readonly { readonly id: string; readonly kind: "interactive" | "programmatic"; readonly route: string; readonly source: string; readonly component?: string; readonly use: "builtin-programmatic" | "builtin-interactive" | "revoke" | "decommission" | "account" }[];
     readonly separate: readonly { readonly route: string; readonly source: string; readonly why: string }[];
   };
+  /**
+   * What the product's operator states about its own HTTP deployment, which no response under test can show (Core 2494):
+   * the cross-origin policy its browser clients meet. The browser origin is the kit's `{app}` base.
+   */
   readonly operatorHttp?: { readonly browser?: { readonly credentialed: boolean; readonly policyAllowsAnyOrigin: boolean }; readonly retainedRevision?: Readonly<Record<string, unknown>> };
   /** The prefix the product gives the instance ids the suite's passive records open (flip:passive). */
   readonly passive?: { readonly instanceIdPrefix?: string };
@@ -233,6 +233,8 @@ export interface KitParameters {
   readonly refusalNotice?: string;
   /** The attribute of the notice element that carries the OAuth error code the product refused with; the refusal is then answered with that `error`. */
   readonly refusalCodeAttribute?: string;
+  /** A pattern for the words of the product's 409 stale_review error description when it refuses the owner's proposed term (the product has no code of its own for it). */
+  readonly ownerTermRefusal?: string;
   readonly sourceAliases?: Readonly<Record<string, string>>;
   /**
    * The product's handle for the connection the suite writes for a suite source; `${NAME}` names a launcher value. A
