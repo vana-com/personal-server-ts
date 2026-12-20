@@ -8,7 +8,7 @@
 // the run's instance the suite has seeded its selection source and the owner holds one instance of it (eligible), and
 // the request names a stream its declaration declares. On a second instance the run starts for the case, the suite
 // declares the same source, and the request names a stream that declaration does not declare (ineligible): the signed
-// adapter's private ineligibility (vana-ps-privacy.ts `UNDECLARED_STREAM`/`refusedFlow`), which the product opens
+// adapter's private ineligibility (the resource server's undeclared-stream refusal), which the product opens
 // exactly as an eligible request and explains only in the owner's review. A second instance with no connection is not
 // ineligible on a product whose launch provisions the owner's connection on every boot: its review is an ordinary
 // reviewable request and no explanation exists to capture. How the product ends that review is its
@@ -210,11 +210,19 @@ const explanationOf = (outcome: OwnerOutcome): string | undefined =>
  * review is not one, so an eligible flow gains nothing here.
  */
 async function reviewExplanation(run: KitRun, owner: PushedOwner, url: string): Promise<string | undefined> {
-  const route = run.parameters.routes?.reviewRead;
-  if (route === undefined) return undefined;
   const sessionId = await sessionOfPage(run, owner, url).catch(() => undefined);
   if (sessionId === undefined) return undefined;
-  const read = await callRoute(route, { ...baseValues(run), sessionId, sourceAlias: selectionSourceAlias(run) }, routeContext(run, await owner.ownerSession())).catch(() => undefined);
+  const values = { ...baseValues(run), sessionId, sourceAlias: selectionSourceAlias(run) };
+  // The signed run read the review on the authorization server itself (the declared owner-decision base plus
+  // the session's review suffix, as the deny below is built), and the ineligible review answered 403 with the
+  // explanation. That recorded read is the capture; the kit's reviewRead route is the product's consent page
+  // route, which an ineligible flow may never record. Prefer the server review when the kit declares the base.
+  const serverReview = ownerDecisionReviewUrl(run.parameters.addresses?.ownerDecision, values, sessionId);
+  const route = serverReview !== undefined
+    ? { as: "owner" as const, method: "GET", url: serverReview }
+    : run.parameters.routes?.reviewRead;
+  if (route === undefined) return undefined;
+  const read = await callRoute(route, values, { ...routeContext(run, await owner.ownerSession()), scopedOwnerFirst: true }).catch(() => undefined);
   if (read === undefined || (read.reply.status !== 403 && read.reply.status !== 400)) return undefined;
   const body = plainObject(read.reply.json);
   const value = text(body.error_description) ?? text(body.message);
@@ -234,6 +242,12 @@ export function ownerDecisionDenyUrl(address: string | undefined, bases: Readonl
   return `${expandAddress(address, bases, {})}/${encodeURIComponent(sessionId)}/deny`;
 }
 
+/** The owner's review on the authorization server itself, from the same declared base as the deny. */
+export function ownerDecisionReviewUrl(address: string | undefined, bases: Readonly<Record<string, string>>, sessionId: string): string | undefined {
+  if (address === undefined) return undefined;
+  return `${expandAddress(address, bases, {})}/${encodeURIComponent(sessionId)}/review`;
+}
+
 async function denyOnOwnerDecision(
   run: KitRun,
   owner: Pick<PushedOwner, "ownerSession">,
@@ -245,7 +259,7 @@ async function denyOnOwnerDecision(
   const reply = await callRoute(
     { as: "owner", method: "POST", url, headers: { "content-type": "application/json" }, body: {}, returns: { redirectUri: "$.redirect_uri" } },
     values,
-    routeContext(run, await owner.ownerSession())
+    { ...routeContext(run, await owner.ownerSession()), scopedOwnerFirst: true }
   );
   const redirect = text(reply.returned.redirectUri);
   return { reply, ...(redirect !== undefined && reply.reply.status >= 200 && reply.reply.status < 300 && { arrival: new URL(redirect).searchParams }) };
@@ -280,8 +294,8 @@ async function reviewFlow(run: KitRun, owner: PushedOwner, state: string, detail
   if (opened.outcome.kind !== "awaiting-decision") {
     // An already-returned outcome has captured page observations, but no current review URL.
     const reviewUrl = opened.outcome.kind === "stuck" ? opened.outcome.url : undefined;
-    const explainedEarly = explanationOf(opened.outcome) ??
-      (reviewUrl === undefined ? undefined : await reviewExplanation(run, owner, reviewUrl));
+    const explainedEarly = (reviewUrl === undefined ? undefined : await reviewExplanation(run, owner, reviewUrl)) ??
+      explanationOf(opened.outcome);
     if (explainedEarly !== undefined) {
       events.push({ kind: "owner-authenticated" });
       events.push({ kind: "owner-eligibility-explained", text: explainedEarly });
@@ -297,10 +311,10 @@ async function reviewFlow(run: KitRun, owner: PushedOwner, state: string, detail
     return { events, receipt };
   }
   events.push({ kind: "owner-authenticated" });
-  const explained = explanationOf(opened.outcome) ?? (await reviewExplanation(run, owner, opened.outcome.url));
+  const explained = (await reviewExplanation(run, owner, opened.outcome.url)) ?? explanationOf(opened.outcome);
   if (explained !== undefined) events.push({ kind: "owner-eligibility-explained", text: explained });
   // The denial goes on the kit's decision route first, through the suite's recorder (the signed adapter denied
-  // on the product's route, vana-ps-privacy.ts Flow.deny): a page return control navigates the browser straight
+  // on the product's route, the resource server's denial flow): a page return control navigates the browser straight
   // to the callback, leaving no recorded answer that sent the client there (fixture:recorded-client-answers).
   // The page's own deny task is the fallback when the route names no callback.
   const routedSession = await sessionOfPage(run, owner, opened.outcome.url).catch(() => undefined);

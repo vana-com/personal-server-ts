@@ -46,6 +46,8 @@ export interface RouteContext {
   /** The origins the product declared (`as`, `rs`, `app`, `peer.*`). A route to any other origin is never sent. */
   readonly origins: ReadonlySet<string>;
   readonly secrets: Readonly<Record<string, string>>;
+  /** Mint the source-scoped owner credential before the first send, for an owner route that names `sourceAlias`. */
+  readonly scopedOwnerFirst?: boolean;
   /**
    * Get the actor a fresh credential, when the kit says how (an identity that signs in by route). True when it did.
    * The suite calls it when it holds no credential for the actor, and once when the product answers 401 to one it sent.
@@ -368,6 +370,19 @@ export async function callRoute(
   // A product whose owner credential only mints scoped ones answers 401 to it on its owner routes: the route is asked once
   // more under the credential minted for the case's source (`ownerTokenMint`), the way `introspect` is (contract 6.2).
   let scoped: string | undefined;
+  // A caller that records the owner's exchange as evidence (AS-52 deny/review) asks for the source-scoped credential
+  // first (`scopedOwnerFirst`), so one exchange is recorded instead of a 401 to the bootstrap credential and then the
+  // real one. Other routes, the seed's among them, keep the bootstrap credential and the 401 retry below.
+  if (
+    context.scopedOwnerFirst === true &&
+    route.as === "owner" &&
+    context.mintOwnerToken &&
+    typeof values.sourceAlias === "string" &&
+    values.sourceAlias !== "" &&
+    !JSON.stringify(route.headers ?? {}).includes("{ownerToken}")
+  ) {
+    scoped = await context.mintOwnerToken(values).catch(() => undefined);
+  }
   const send = () => {
     const token = route.as === "none" ? undefined : (scoped ?? context.credentials[route.as]);
     return request(url, "", {
@@ -382,7 +397,7 @@ export async function callRoute(
   if (reply.status === 401 && renew && route.as !== "none" && (await renew(route.as))) {
     reply = await send();
   }
-  if (reply.status === 401 && route.as === "owner" && context.mintOwnerToken && !JSON.stringify(route.headers ?? {}).includes("{ownerToken}")) {
+  if (reply.status === 401 && scoped === undefined && route.as === "owner" && context.mintOwnerToken && !JSON.stringify(route.headers ?? {}).includes("{ownerToken}")) {
     scoped = await context.mintOwnerToken(values).catch(() => undefined);
     if (scoped !== undefined) reply = await send();
   }
