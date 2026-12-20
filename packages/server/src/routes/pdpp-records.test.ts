@@ -1957,7 +1957,9 @@ describe("pdpp records routes: record ingest ownership", () => {
         { index: 2, outcome: "rejected" },
       ],
     });
-    expect(store.getRecord("inst_1", "playlists", "pl_1")?.data).toEqual(envelope.data);
+    expect(store.getRecord("inst_1", "playlists", "pl_1")?.data).toEqual(
+      envelope.data,
+    );
     expect(store.getRecord("inst_1", "playlists", "")).toBeUndefined();
     const deleted = await ingest({ ...envelope, op: "delete" });
     expect(deleted.status).toBe(200);

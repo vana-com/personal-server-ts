@@ -1,7 +1,4 @@
-import type {
-  AccessLogEntry,
-  AccessLogWriter,
-} from "../logging/access-log.js";
+import type { AccessLogEntry, AccessLogWriter } from "../logging/access-log.js";
 import type { PdppAccessLogPort } from "./pdpp-records.js";
 
 /**

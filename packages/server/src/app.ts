@@ -40,7 +40,10 @@ import type {
   DataPortabilityGatewayConfig,
   GatewayClient,
 } from "@opendatalabs/vana-sdk/node";
-import { DEFAULTS, type ServerConfig } from "@opendatalabs/personal-server-ts-core/schemas";
+import {
+  DEFAULTS,
+  type ServerConfig,
+} from "@opendatalabs/personal-server-ts-core/schemas";
 import type { AccessLogWriter } from "@opendatalabs/personal-server-ts-core/logging/access-log";
 import type { AccessLogReader } from "@opendatalabs/personal-server-ts-core/logging/access-reader";
 import type {

@@ -1814,7 +1814,10 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
     });
 
     if (!result.ok) {
-      if (session && result.failure.terminalRefusal === "required_minimum_unmet") {
+      if (
+        session &&
+        result.failure.terminalRefusal === "required_minimum_unmet"
+      ) {
         // The current owner made a final decision that cannot satisfy the
         // request. End it through the same authenticated transition as Deny.
         const denied = denyAuthorization({
@@ -1838,7 +1841,10 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
         // The requester sees a generic refusal, never the rejected selection
         // or its owner-dependent reason. Nothing has reached the issuance path.
         return c.json(
-          { error: "access_denied", ...(redirect && { redirect_uri: redirect }) },
+          {
+            error: "access_denied",
+            ...(redirect && { redirect_uri: redirect }),
+          },
           403,
           NO_STORE,
         );

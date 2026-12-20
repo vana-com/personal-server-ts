@@ -302,7 +302,7 @@ describe("AS item 29: pairwise instance handles", () => {
       expect(clientHandles[0]).not.toBe(expected);
       expect(
         clientHandles.map((handle) =>
-          store.instanceForHandle(OWNER, CLIENT_A, handle)
+          store.instanceForHandle(OWNER, CLIENT_A, handle),
         ),
       ).toEqual(reviewed.data.streams[0].instance_ids);
       expect(

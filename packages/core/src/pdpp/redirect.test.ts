@@ -186,7 +186,9 @@ describe("authorization refusal callback", () => {
     const uri = authorizationRefusalRedirect(callback, "state + kept");
     expect(uri).not.toBeNull();
     const url = new URL(uri!);
-    expect(`${url.origin}${url.pathname}`).toBe("https://app.example.com/callback");
+    expect(`${url.origin}${url.pathname}`).toBe(
+      "https://app.example.com/callback",
+    );
     expect([...url.searchParams]).toEqual([
       ["keep", "value"],
       ["error", "access_denied"],

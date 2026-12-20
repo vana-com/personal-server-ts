@@ -198,7 +198,10 @@ beforeEach(() => {
       currentSubjectId: (_c: Context) => OWNER,
       registeredClient: (clientId) =>
         clientId === "budget_example"
-          ? { client_id: clientId, redirect_uris: [REDIRECT, MINIMUM_REFUSAL_REDIRECT] }
+          ? {
+              client_id: clientId,
+              redirect_uris: [REDIRECT, MINIMUM_REFUSAL_REDIRECT],
+            }
           : null,
       standingTermsFor: () => standingTerms,
     }),
@@ -389,59 +392,74 @@ describe("the owner's narrowing survives the wire", () => {
 describe("a final approval below a required minimum", () => {
   it.each([
     ["fields", { fields: { transactions: ["date"] } }],
-    ["window", {
-      time_ranges: {
-        transactions: { since: "2025-12-01T00:00:00Z", until: Q4.until },
+    [
+      "window",
+      {
+        time_ranges: {
+          transactions: { since: "2025-12-01T00:00:00Z", until: Q4.until },
+        },
       },
-    }],
-  ] as const)("returns a terminal OAuth refusal for narrower %s", async (_kind, ownerChoices) => {
-    const state = "original state + preserved";
-    const { sessionId, ownerToken, response } = await review("", {
-      ...v02Body(),
-      redirect_uri: MINIMUM_REFUSAL_REDIRECT,
-      state,
-    });
-    expect(response.status).toBe(200);
-    const { review: reviewBody } = (await response.json()) as {
-      review: { review_digest: string };
-    };
-    const saveGrantAndCode = vi.spyOn(store, "insertGrantWithAuthCode");
-    const approvalPath = `/pdpp/v1/authorize/${sessionId}/approve`;
+    ],
+  ] as const)(
+    "returns a terminal OAuth refusal for narrower %s",
+    async (_kind, ownerChoices) => {
+      const state = "original state + preserved";
+      const { sessionId, ownerToken, response } = await review("", {
+        ...v02Body(),
+        redirect_uri: MINIMUM_REFUSAL_REDIRECT,
+        state,
+      });
+      expect(response.status).toBe(200);
+      const { review: reviewBody } = (await response.json()) as {
+        review: { review_digest: string };
+      };
+      const saveGrantAndCode = vi.spyOn(store, "insertGrantWithAuthCode");
+      const approvalPath = `/pdpp/v1/authorize/${sessionId}/approve`;
 
-    const denied = await post(
-      approvalPath,
-      { review_digest: reviewBody.review_digest, owner_choices: ownerChoices },
-      ownerAuth(ownerToken),
-    );
-    expect(denied.status).toBe(403);
-    expect(denied.headers.get("location")).toBeNull();
-    expect(denied.headers.get("cache-control")).toBe("no-store");
-    const failure = (await denied.json()) as { error: string; redirect_uri: string };
-    expect(failure).toEqual({ error: "access_denied", redirect_uri: expect.any(String) });
-    const callback = new URL(failure.redirect_uri);
-    expect(`${callback.origin}${callback.pathname}`).toBe(REDIRECT);
-    expect([...callback.searchParams]).toEqual([
-      ["keep", "fixture"],
-      ["error", "access_denied"],
-      ["state", state],
-    ]);
-    expect(sessions.get(sessionId)?.status).toBe("denied");
-    expect(sessions.get(sessionId)?.denial_reason).toBeUndefined();
+      const denied = await post(
+        approvalPath,
+        {
+          review_digest: reviewBody.review_digest,
+          owner_choices: ownerChoices,
+        },
+        ownerAuth(ownerToken),
+      );
+      expect(denied.status).toBe(403);
+      expect(denied.headers.get("location")).toBeNull();
+      expect(denied.headers.get("cache-control")).toBe("no-store");
+      const failure = (await denied.json()) as {
+        error: string;
+        redirect_uri: string;
+      };
+      expect(failure).toEqual({
+        error: "access_denied",
+        redirect_uri: expect.any(String),
+      });
+      const callback = new URL(failure.redirect_uri);
+      expect(`${callback.origin}${callback.pathname}`).toBe(REDIRECT);
+      expect([...callback.searchParams]).toEqual([
+        ["keep", "fixture"],
+        ["error", "access_denied"],
+        ["state", state],
+      ]);
+      expect(sessions.get(sessionId)?.status).toBe("denied");
+      expect(sessions.get(sessionId)?.denial_reason).toBeUndefined();
 
-    // The original review would have met the minimum. Even that decision
-    // can no longer approve this terminally denied session.
-    const retry = await post(
-      approvalPath,
-      { review_digest: reviewBody.review_digest },
-      ownerAuth(ownerToken),
-    );
-    expect(retry.status).toBe(400);
-    const retryBody = await retry.json();
-    expect(retryBody).toMatchObject({ error: "access_denied" });
-    expect(retryBody).not.toHaveProperty("redirect_uri");
-    expect(saveGrantAndCode).not.toHaveBeenCalled();
-    expect(store.listGrantsForSubject(OWNER)).toEqual([]);
-  });
+      // The original review would have met the minimum. Even that decision
+      // can no longer approve this terminally denied session.
+      const retry = await post(
+        approvalPath,
+        { review_digest: reviewBody.review_digest },
+        ownerAuth(ownerToken),
+      );
+      expect(retry.status).toBe(400);
+      const retryBody = await retry.json();
+      expect(retryBody).toMatchObject({ error: "access_denied" });
+      expect(retryBody).not.toHaveProperty("redirect_uri");
+      expect(saveGrantAndCode).not.toHaveBeenCalled();
+      expect(store.listGrantsForSubject(OWNER)).toEqual([]);
+    },
+  );
 });
 
 describe("the narrowed grant reaches the client", () => {

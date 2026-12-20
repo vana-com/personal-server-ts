@@ -5,7 +5,10 @@ import {
   PDPP_DATA_ACCESS_TYPE_CANDIDATE,
 } from "./types.js";
 
-function detail(fields: readonly string[], type: string = PDPP_DATA_ACCESS_TYPE) {
+function detail(
+  fields: readonly string[],
+  type: string = PDPP_DATA_ACCESS_TYPE,
+) {
   return {
     type,
     source: { id: "https://fixture.invalid/source" },
