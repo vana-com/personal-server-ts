@@ -16,6 +16,7 @@
       "name": "fixture_items",
       "semantics": "mutable_state",
       "display": {
+        "label": "fixture_items",
         "fields": {
           "event_date": {
             "meaning": "The budget date you entered for the purchase."
@@ -88,12 +89,16 @@
         "required": [
           "id"
         ]
+      },
+      "display": {
+        "label": "fixture_optional"
       }
     },
     {
       "name": "fixture_events",
       "semantics": "mutable_state",
       "display": {
+        "label": "fixture_events",
         "fields": {
           "event_at": {
             "meaning": "The instant the source recorded the event."
@@ -164,7 +169,10 @@
             "edited_day"
           ]
         }
-      ]
+      ],
+      "display": {
+        "label": "fixture_sort_dates"
+      }
     },
     {
       "name": "fixture_sort_instants",
@@ -205,7 +213,10 @@
             "edited_at"
           ]
         }
-      ]
+      ],
+      "display": {
+        "label": "fixture_sort_instants"
+      }
     },
     {
       "name": "fixture_editions",
@@ -232,12 +243,16 @@
           "id",
           "edition"
         ]
+      },
+      "display": {
+        "label": "fixture_editions"
       }
     },
     {
       "name": "fixture_statements",
       "semantics": "mutable_state",
       "display": {
+        "label": "fixture_statements",
         "fields": {
           "statement_day": {
             "meaning": "The statement's posted day."
