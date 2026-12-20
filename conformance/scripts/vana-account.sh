@@ -226,8 +226,10 @@ prune_one_seed() {
   (
     flock -n -x 9 || exit 1
     freed_kb="$(du -sk "$seed" 2>/dev/null | cut -f1)"
+    # .ready goes first, so no reader sees it over a half-deleted seed. The lock file stays: a fetch may already wait on
+    # this inode, and a new one opened under the same name would let a second fetch install beside it.
+    rm -f -- "$seed.ready"
     rm -rf -- "$seed"
-    rm -f -- "$seed.ready" "$seed.lock"
     log "pruned seed $(basename "$seed") ($why), freed ${freed_kb:-?} KiB"
   ) 9>"$seed.lock"
 }

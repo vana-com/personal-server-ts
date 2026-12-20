@@ -14552,7 +14552,7 @@
           "observation": "The case captured HTTP 401."
         }
       ],
-      "provenanceNote": "The adapter declares one stored approval row as both the approval artifact and the retained consent evidence; there is no second, independent retained capture. The token route read that row back: the approving client https://networking-chapter-associates-tool.trycloudflare.com/r/doc-kUL8TD/client-metadata-1.json redeemed the code and authorization_details named exactly the approved grants grt_19046fcce5d6781761670f73, grt_d8559bf4b10dc0313f734abc; a fresh code from the same review, redeemed as client https://networking-chapter-associates-tool.trycloudflare.com/r/doc-kUL8TD/client-metadata-2.json with the same redirect URI and verifier, was refused (HTTP 400 invalid_grant).",
+      "provenanceNote": "The adapter declares one stored approval row as both the approval artifact and the retained consent evidence; there is no second, independent retained capture. The token route read that row back: the approving client https://document-host.invalid/r/doc-kUL8TD/client-metadata-1.json redeemed the code and authorization_details named exactly the approved grants grt_19046fcce5d6781761670f73, grt_d8559bf4b10dc0313f734abc; a fresh code from the same review, redeemed as client https://document-host.invalid/r/doc-kUL8TD/client-metadata-2.json with the same redirect URI and verifier, was refused (HTTP 400 invalid_grant).",
       "requirement": {
         "id": "7.22-8",
         "coreLine": 1806,
