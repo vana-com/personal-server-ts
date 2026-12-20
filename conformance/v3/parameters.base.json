@@ -57,7 +57,7 @@
     "authorizationServer": "{listener.HTTP}/pdpp/v1",
     "resourceServer": "{listener.HTTP}",
     "app": "{listener.APP}",
-    "health": "{rs}/.well-known/oauth-protected-resource",
+    "health": "{rs}/health",
     "streamRecords": "{rs}/v1/streams/{stream}/records",
     "consentEntry": "{app}/pdpp/authorize?client_id={clientId}&request_uri={requestUri}"
   },
