@@ -22,6 +22,15 @@
         "id": "xsrc-target-1",
         "label": "Cross-source target"
       }
+    },
+    "foreignExpansion": {
+      "stream": "folders",
+      "id": "xsrc-folder-1",
+      "data": {
+        "id": "xsrc-folder-1",
+        "name": "Other source fixture folder",
+        "note_id": "n2"
+      }
     }
   },
   "routes": {

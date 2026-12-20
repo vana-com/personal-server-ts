@@ -160,6 +160,31 @@
       }
     },
     {
+      "name": "folders",
+      "description": "A folder owned by the alternate fixture source.",
+      "display": {
+        "label": "folders"
+      },
+      "semantics": "mutable_state",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "note_id": { "type": "string" },
+          "single_note_id": { "type": "string" }
+        },
+        "required": ["id"],
+        "additionalProperties": false
+      },
+      "primary_key": ["id"],
+      "selection": {
+        "fields": true,
+        "resources": false
+      }
+    },
+    {
       "name": "seed_ref_targets",
       "description": "Records the seed stream's `ref` field points at, in another stream of the same source.",
       "display": {
