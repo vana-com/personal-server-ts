@@ -3,7 +3,8 @@
     "envNames": [
       "ACCOUNT_SESSION",
       "OWNER_SIGNER_KEY",
-      "SECOND_OWNER_SIGNER_KEY"
+      "SECOND_OWNER_SIGNER_KEY",
+      "SECOND_OWNER_SESSION"
     ]
   },
   "identities": {
