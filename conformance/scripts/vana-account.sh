@@ -162,7 +162,9 @@ account_app_dir() {
   fi
   case "$SLOT" in *[!0-9A-Za-z_-]*) die "PDPP_VANA_ACCOUNT_SLOT must be letters, digits, _ or -." ;; esac
   slot_dir="$1/apps/account-slot-$SLOT"
+  # The commit and the checkout's local changes: a slot copied from changed files is never reused as that commit's.
   source_id="$1 $(git -C "$1" rev-parse HEAD 2>/dev/null || cksum "$app/package.json" | cut -d' ' -f1)"
+  source_id="$source_id $({ git -C "$1" status --porcelain --untracked-files=no; git -C "$1" status --porcelain --untracked-files=all -- apps/account; } 2>/dev/null | cksum | cut -d' ' -f1)"
   if [ -f "$slot_dir/.pdpp-slot-source" ] && [ "$(cat -- "$slot_dir/.pdpp-slot-source")" = "$source_id" ] &&
     [ "$(readlink -- "$slot_dir/node_modules" 2>/dev/null)" = "$app/node_modules" ] && [ -f "$slot_dir/package.json" ]; then
     log "reusing Account's slot $SLOT and its compiled routes"

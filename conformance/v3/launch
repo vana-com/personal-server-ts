@@ -137,6 +137,11 @@ prepare)
     exit 0
   fi
   ref="$(git -C "$REPO" rev-parse --verify "$PDPP_VANA_REF^{commit}")" || die "the commit to build, $PDPP_VANA_REF, is not in $REPO"
+  # A branch or tag can move between this report and the build, so only a full commit id is named.
+  if ! printf '%s' "$PDPP_VANA_REF" | grep -Eq '^[0-9a-f]{40}$'; then
+    printf '[launch] prepare: %s is not a full commit id, so the build may not be that commit; nothing to report\n' "$PDPP_VANA_REF" >&2
+    exit 0
+  fi
   paths=()
   while IFS= read -r line; do
     line="${line%%#*}"
@@ -150,6 +155,13 @@ prepare)
   account_checkout
   if ! account="$(git -C "$PDPP_VANA_ACCOUNT_CHECKOUT" rev-parse --verify 'HEAD^{commit}' 2>/dev/null)"; then
     printf '[launch] prepare: no Account checkout at %s; nothing to report\n' "$PDPP_VANA_ACCOUNT_CHECKOUT" >&2
+    exit 0
+  fi
+  # `up` runs Account from the checkout's files, not from its commit: a changed tracked file anywhere in the checkout,
+  # or a new file in apps/account (copied into the slot), means the code that runs is not that commit.
+  if [ -n "$(git -C "$PDPP_VANA_ACCOUNT_CHECKOUT" status --porcelain --untracked-files=no)" ] ||
+    [ -n "$(git -C "$PDPP_VANA_ACCOUNT_CHECKOUT" status --porcelain --untracked-files=all -- apps/account)" ]; then
+    printf '[launch] prepare: the Account checkout at %s has local changes, so it does not run commit %s; nothing to report\n' "$PDPP_VANA_ACCOUNT_CHECKOUT" "$account" >&2
     exit 0
   fi
   printf '{"built":{"product":"%s","components":{"account":"%s"}}}\n' "$product" "$account"
