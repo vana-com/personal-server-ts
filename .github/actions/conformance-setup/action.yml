@@ -62,6 +62,8 @@ runs:
       env:
         ACCOUNT_REF: ${{ inputs.account_ref }}
         KEY: ${{ inputs.deploy_key }}
+        # The unauthenticated API limit is shared by every job on a runner address; 32 slices exceed it.
+        GH_TOKEN: ${{ github.token }}
       run: |
         set -euo pipefail
         path="$GITHUB_WORKSPACE/account"
@@ -75,7 +77,7 @@ runs:
           printf '%s\n' "$KEY" > "$key_path"
           unset KEY
           # Fetch GitHub's advertised host key over HTTPS; never accept an unauthenticated SSH key scan.
-          curl -fsSL https://api.github.com/meta | node -e '
+          curl -fsSL --retry 4 --retry-all-errors -H "Authorization: Bearer $GH_TOKEN" https://api.github.com/meta | node -e '
             let input="";process.stdin.on("data", c=>input+=c);process.stdin.on("end",()=>{
               const keys=JSON.parse(input).ssh_keys.filter(key=>key.startsWith("ssh-ed25519 "));
               if(!keys.length) process.exit(1);
