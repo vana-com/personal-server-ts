@@ -5,7 +5,8 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { publishedResult, exitCode } from "../scripts/published-result.mjs";
+import { execFileSync } from "node:child_process";
+import { publishedResult, exitCode, productDigest } from "../scripts/published-result.mjs";
 
 const head = "1".repeat(40);
 const old = "2".repeat(40);
@@ -71,4 +72,33 @@ test("unknown or incomplete v3 data never inherits legacy provenance", (t) => {
   assert.equal(publishedResult(root, head).code, "incomplete");
   run(head, { status: "refused" });
   assert.equal(publishedResult(root, head).code, "incomplete");
+});
+
+test("a product digest is current while only the kit changes, and stale once the product changes", (t) => {
+  const { root, save, run } = fixture(t);
+  const git = (...args) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim();
+  const commit = (message) => git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", message);
+  mkdirSync(path.join(root, "conformance", "v3"), { recursive: true });
+  mkdirSync(path.join(root, "packages"), { recursive: true });
+  writeFileSync(path.join(root, "conformance", "v3", "product-paths"), "# the product\npackages\npackage.json\n");
+  writeFileSync(path.join(root, "packages", "server.ts"), "export {};\n");
+  writeFileSync(path.join(root, "package.json"), "{}\n");
+  git("init", "-q");
+  git("add", ".");
+  commit("product");
+  const measured = productDigest(root, git("rev-parse", "HEAD"));
+  assert.match(measured, /^sha256:[0-9a-f]{64}$/u);
+
+  run(measured);
+  save("assessment.json", {});
+  git("add", ".");
+  commit("publish the result");
+  assert.equal(publishedResult(root, git("rev-parse", "HEAD")).code, "current");
+
+  writeFileSync(path.join(root, "packages", "server.ts"), "export const changed = 1;\n");
+  git("add", ".");
+  commit("change the product");
+  const stale = publishedResult(root, git("rev-parse", "HEAD"));
+  assert.equal(stale.code, "stale");
+  assert.ok(stale.message.includes(measured));
 });

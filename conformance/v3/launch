@@ -157,11 +157,25 @@ prepare)
     printf '[launch] prepare: no Account checkout at %s; nothing to report\n' "$PDPP_VANA_ACCOUNT_CHECKOUT" >&2
     exit 0
   fi
-  # `up` runs Account from the checkout's files, not from its commit: a changed tracked file anywhere in the checkout,
-  # or a new file in apps/account (copied into the slot), means the code that runs is not that commit.
-  if [ -n "$(git -C "$PDPP_VANA_ACCOUNT_CHECKOUT" status --porcelain --untracked-files=no)" ] ||
-    [ -n "$(git -C "$PDPP_VANA_ACCOUNT_CHECKOUT" status --porcelain --untracked-files=all -- apps/account)" ]; then
-    printf '[launch] prepare: the Account checkout at %s has local changes, so it does not run commit %s; nothing to report\n' "$PDPP_VANA_ACCOUNT_CHECKOUT" "$account" >&2
+  # Only a checkout that `scripts/vana-account.sh fetch` made names a build: fetch checked out exactly this commit,
+  # installed its dependencies from the commit's lockfile (--frozen-lockfile) and only then wrote <checkout>.ready.
+  # Another checkout (a developer's, or CI's checkout of a pull request) may hold dependencies installed for other code.
+  account_dir="${PDPP_VANA_ACCOUNT_CHECKOUT%/}"
+  if [ "$(basename "$account_dir")" != "unity-surfaces-$account" ] || [ ! -e "$account_dir.ready" ]; then
+    printf '[launch] prepare: %s is not a checkout that fetch installed at commit %s; nothing to report\n' "$account_dir" "$account" >&2
+    exit 0
+  fi
+  # `up` runs Account from the checkout's files, not from its commit: a changed tracked file anywhere in the checkout
+  # (Account builds on the workspace's packages), or a new or ignored file in apps/account (copied into the slot), means
+  # the code that runs is not that commit. Only what `next dev` and tsc write there themselves is allowed.
+  if ! tracked="$(git -C "$account_dir" status --porcelain --untracked-files=no)" ||
+    ! own="$(git -C "$account_dir" status --porcelain --ignored=matching --untracked-files=all -- apps/account)"; then
+    printf '[launch] prepare: git could not read the state of the Account checkout at %s; nothing to report\n' "$account_dir" >&2
+    exit 0
+  fi
+  own="$(printf '%s\n' "$own" | grep -Ev '^!! apps/account/(node_modules/|\.next/|next-env\.d\.ts$|tsconfig\.tsbuildinfo$)' || true)"
+  if [ -n "$tracked" ] || [ -n "$own" ]; then
+    printf '[launch] prepare: the Account checkout at %s has local changes, so it does not run commit %s; nothing to report\n' "$account_dir" "$account" >&2
     exit 0
   fi
   printf '{"built":{"product":"%s","components":{"account":"%s"}}}\n' "$product" "$account"

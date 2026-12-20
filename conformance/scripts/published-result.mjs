@@ -2,11 +2,33 @@
 // Copyright The PDP-Connect Contributors
 // SPDX-License-Identifier: Apache-2.0
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const isCommit = (value) => typeof value === "string" && /^[0-9a-f]{40}$/u.test(value);
+const isDigest = (value) => typeof value === "string" && /^sha256:[0-9a-f]{64}$/u.test(value);
+
+/**
+ * The product pin of a commit, as the suite's scripts/product-pin.sh and `launch prepare` compute it: the sha256 of the
+ * sorted `git ls-tree -r` listing of conformance/v3/product-paths at that commit. A commit that changes only the kit (a
+ * published result, for one) keeps it, so a result published in a commit can name that commit's product.
+ */
+export function productDigest(root, commit) {
+  try {
+    const paths = readFileSync(path.join(root, "conformance", "v3", "product-paths"), "utf8").split("\n")
+      .map((line) => line.replace(/#.*/u, "").replace(/[ \t\r]/gu, "")).filter(Boolean);
+    if (paths.length === 0) return undefined;
+    const listing = execFileSync("git", ["-C", root, "ls-tree", "-r", "-z", commit, "--", ...paths], { stdio: ["ignore", "pipe", "ignore"] });
+    const lines = listing.toString("latin1").split("\0").filter(Boolean).map((line) => Buffer.from(line + "\n", "latin1"));
+    if (lines.length === 0) return undefined;
+    lines.sort(Buffer.compare);
+    return "sha256:" + createHash("sha256").update(Buffer.concat(lines)).digest("hex");
+  } catch {
+    return undefined;
+  }
+}
 
 function readJson(file) {
   try { return { value: JSON.parse(readFileSync(file, "utf8")) }; }
@@ -28,8 +50,8 @@ export function publishedResult(root, head) {
           ": conformance/reports/run.json is missing." };
   }
   const published = run.value?.subject?.pins?.product;
-  if (!isCommit(published)) {
-    return { code: "unknown", message: "The published run.json does not name an exact Personal Server commit; code under check " + head + "." };
+  if (!isCommit(published) && !isDigest(published)) {
+    return { code: "unknown", message: "The published run.json does not name an exact Personal Server commit or product digest; code under check " + head + "." };
   }
   const assessment = readJson(path.join(reports, "assessment.json"));
   if (!["complete", "failed"].includes(run.value.status) || ![0, 1, 2].includes(run.value.exit) ||
@@ -37,6 +59,15 @@ export function publishedResult(root, head) {
       !assessment.value || typeof assessment.value !== "object" || Array.isArray(assessment.value)) {
     return { code: "incomplete", message: "Published result " + published + " is incomplete or has unconfirmed cleanup; code under check " +
       head + ". Publish run.json and assessment.json from the same finished run." };
+  }
+  if (isDigest(published)) {
+    const current = productDigest(root, head);
+    if (published !== current) {
+      return { code: "stale", message: "Published conformance result describes Personal Server product " + published +
+        "; code under check " + head + " is product " + (current ?? "(could not compute)") +
+        ". Re-measure and publish before claiming conformance for this commit." };
+    }
+    return { code: "current", message: "Published conformance result names this Personal Server's product: " + published + " (commit " + head + ")." };
   }
   if (published !== head) {
     return { code: "stale", message: "Published conformance result describes Personal Server " + published +

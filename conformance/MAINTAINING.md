@@ -5,9 +5,11 @@ A change in any of those pins requires a new measurement before making a conform
 
 ## Check the published build
 
-Run `node conformance/scripts/published-result.mjs` from a Git checkout. It compares the checked-out commit to
-`subject.pins.product` in the suite's published `conformance/reports/run.json`. The full-run workflow reports the same
-field as the Personal Server commit. The script requires the companion `assessment.json`, a finished measurement
+Run `node conformance/scripts/published-result.mjs` from a Git checkout. It compares `subject.pins.product` in the
+suite's published `conformance/reports/run.json` with the checked-out commit's product: the sha256 digest of the files
+`v3/product-paths` names, as `launch prepare` computes it. A commit that changes only the kit keeps that digest, so a
+result can be published in a commit of its own. An older result that names a commit is compared with the commit. The
+script requires the companion `assessment.json`, a finished measurement
 status and confirmed cleanup. It does not fall back to `suite.env` or `v3/parameters.base.json`: those select inputs for a
 measurement, not what an already published result recorded.
 
@@ -30,6 +32,8 @@ that release path, they must add the strict check to the release job itself. Thi
    evidence, and `subject-pins.json`. The hosted full-run workflow sends its report as an artifact and does not sign.
 3. Compare the new assessment with the previous one. A rule that passed before and now fails is a product finding,
    not something to close with a signed statement.
+   Signed statements count only when `launch prepare` names the build: the Personal Server pin is a full commit id and
+   Account runs from the clean checkout that `scripts/vana-account.sh fetch` installed (the default).
 4. Sign the statements that require a person using `conformance/sign-statements.sh --run RUNDIR`, then use the suite's
    `run --statements-dir DIR` to screen them for the same subject pins. See [Who signs](#who-signs).
 5. A maintainer explicitly publishing that measurement should place the unchanged `run.json` and `assessment.json`
