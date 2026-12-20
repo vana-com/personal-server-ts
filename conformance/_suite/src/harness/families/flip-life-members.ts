@@ -93,6 +93,12 @@ export const DEDICATED_CLIENT_PREFIX = "dedicated-";
 /** Each fixture a run opens takes the next number, so a client of a case's own is never handed to another case. */
 let fixtureSerial = 0;
 
+/** Which fixture issue step issued each grant this run, so a case can name the step behind a grant it did not issue. */
+const issuedGrantSteps = new Map<string, string>();
+export function issuingStepOfGrant(grantId: string): string | undefined {
+  return issuedGrantSteps.get(grantId);
+}
+
 export function clientRoster(run: KitRun, fixtureSerial = 0) {
   const declared = run.parameters.clients ?? [];
   const taken = new Map<string, string>();
@@ -144,7 +150,8 @@ export function lifecycleMembersFromRoutes(parts: LifecycleRouteParts): ProductL
   const { run } = parts;
   const { grantEnd, grantErase } = run.parameters.routes ?? {};
   const owners = new Set<string>();
-  const roster = clientRoster(run, ++fixtureSerial);
+  const serial = ++fixtureSerial;
+  const roster = clientRoster(run, serial);
   /** The client each credential the fixture issued belongs to: a revocation names its own client. */
   const clientOfToken = new Map<string, string>();
   const send = async (route: RouteTemplate, values: Readonly<Record<string, unknown>>) => {
@@ -170,12 +177,19 @@ export function lifecycleMembersFromRoutes(parts: LifecycleRouteParts): ProductL
     if (asking === undefined) {
       throw stop.control("lifecycleDeployment.issue.identity", "A second separately provisioned client in this fixture (parameters.clients)");
     }
+    let owner: "owner" | "secondOwner" | undefined;
     if (options.ownerId !== undefined) {
-      // One owner is provisioned. A second label is a second owner, which the kit's identities do not give this fixture.
+      // The first label is the run's owner; a second distinct label is the kit's second separately provisioned
+      // owner (`parameters.identities.secondOwner`), whose own session decides. Without that identity, or for a
+      // third label, this fixture cannot issue the grant the case asked for.
+      const before = owners.size;
       owners.add(options.ownerId);
-      if (owners.size > 1) {
+      if (owners.size > 2 || (owners.size > 1 && run.parameters.identities?.secondOwner === undefined)) {
         throw stop.control("lifecycleDeployment.issue.identity", "A second separately provisioned owner in this fixture (parameters.identities.secondOwner)");
       }
+      owner = owners.size > 1 && before === 1 ? "secondOwner" : undefined;
+      // A repeat of the second label stays the second owner.
+      if (owner === undefined && owners.size > 1 && [...owners][1] === options.ownerId) owner = "secondOwner";
     }
     if (options.refresh === false && options.accessMode !== "single_use") {
       throw stop.control("lifecycleDeployment.issue.refresh", "A continuous client configuration that does not issue refresh tokens");
@@ -185,6 +199,7 @@ export function lifecycleMembersFromRoutes(parts: LifecycleRouteParts): ProductL
     const issued = await parts.issueGrant({
       streams: [{ name: stream.name, fields: options.fields ?? stream.fields }],
       ...(asking !== "client" && { client: asking }),
+      ...(owner !== undefined && { owner }),
       ...(options.accessMode && { accessMode: options.accessMode }),
       ...(options.retentionDays !== undefined && { retention: { maxDuration: `P${options.retentionDays}D`, onExpiry: "delete" as const } }),
     }).catch(async (error: unknown) => {
@@ -250,6 +265,7 @@ export function lifecycleMembersFromRoutes(parts: LifecycleRouteParts): ProductL
     if (options.refresh === true && options.accessMode !== "single_use" && refreshToken === undefined) {
       throw stop.fixture("disposable-lifecycle-refresh", "The observed response did not issue a refresh token for this fixture");
     }
+    issuedGrantSteps.set(issued.grantId, `fixture issue (client label ${options.client ?? "client"}, as ${asking}, fixture ${serial})`);
     roster.bind(asking, clientId);
     clientOfToken.set(issued.accessToken, clientId);
     grantOfToken.set(issued.accessToken, issued.grantId);
