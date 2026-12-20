@@ -1,18 +1,20 @@
-# Reading the Vana report
+# Reading the Vana result
 
-Report: `assessment.json` and `assessment.md` (per record), `report.json` and `report.md` (per case), from one run of
-`conformance/run.sh` on 2026-12-09 at the pins in `provenance.json`: the Vana Personal Server (`scripts/vana-target.sh`,
-personal-server-ts `fe4271e1a44edadb50b884a32acab82abb21f056`, v1.53.1) as authorization server and resource server, with
-Vana Account (`scripts/vana-account.sh`, unity-surfaces `main` at `0e717e0465`) as the owner's consent surface in front of it,
-assessed with suite `d8681679ed4256398b2bf2665d38b09a034efb35` (PDP-Connect/pdpp, result model, report v3).
-`assessment.json`, `report.json` and `report.md` come from the run's public evidence pack; the private exchanges stay with the operator.
+Result: `run.json` (the run) and `assessment.json` / `assessment.md` (per Core record), from one run of the suite's
+`run --product conformance/v3 --executor suite` on 2026-12-20, split into 32 parts
+by case and joined with `run join`. Signed statements and declarations were screened into the run with
+`--statements-dir` (see MAINTAINING.md, "Who signs").
 
-PDPP has no reference implementation. A Fail is a result about this product at this commit, not about PDPP.
+Pins: suite `4824ab8decfe714c1b7f06896aaeb69110580346` (PDP-Connect/pdpp), Personal Server product `sha256:8430afea23361f513589309507abae8f32bfcb8c23143fa07117c01f3d17b665` (the digest of the files
+`v3/product-paths` names), Vana Account `af6dbe21e2ac9a0cd82bb3af35ebd34259b8b3d7` (vana-com/unity-surfaces). The private
+exchanges stay with the operator.
 
-Counts, selected records (1175): pass 223; warning 1; fail 2; inconclusive 48; not run 835; error 66. Not applicable 383
-(capability 32, role 351). Uncovered 71. Exit code 1.
+PDPP has no reference implementation. A Fail is a result about this product at these pins, not about PDPP.
 
-What to do about each is in `../WORKLIST.md`, grouped by who acts: the product, this adapter, or the suite.
-The two Fails are 5.R879-1 (Account's consent page omits the declared meaning of the time field) and 8.0-1 (owner sparse
-projection drops schema-required fields, 8.L2223e; an unknown field on an owner-current read answers 200, 8.L2416a).
-The Warning is 8.L2052a (no `resource_name` in resource metadata).
+Counts, 1530 records in the catalogue: pass 745, warning 0, fail 18,
+inconclusive 14, not run 243, error 6. Not applicable
+504 (capability 125, role 379). Run exit 1.
+
+Fail: 5.8-2, 5.8-4, 6.12-12, 6.12-13, 6.12-7, 6.12-8, 6.16-10, 6.16-12, 8.12-7, 8.L2109a, AS-29d, AS-31a, AS-3a, AS-3b, AS-51a, AS-51b, AS-7a, RS-14.
+
+Error: 4.4-11, 7.23-16b, 7.23-8, 8.4-4b, RS-20b, S10-token-security-5.

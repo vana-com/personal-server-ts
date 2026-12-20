@@ -17,10 +17,10 @@ Pull requests targeting `main` warn against the PR head. Pushes of `v*` tags are
 `strict`. Strict mode exits 1 for a missing, incomplete or mismatching result. No secrets, downloads, or local suite
 checkout are needed. Run the focused unit tests with `node --test conformance/test/published-result.test.mjs`.
 
-The current tracked `reports/provenance.json` is from the earlier, pre-v3 measurement. The check can name its older
-Personal Server commit, but cannot treat it as a current thin-kit result. An unreadable v3 result does not fall back to
-the old one. The check only compares recorded commit identity; it does not verify signature validity, the published
-page, the Account or suite pins, or whether the assessment passed. Review those independently before making any claim.
+A result that names its Personal Server only in an older `reports/provenance.json` (the pre-v3 form) is reported as
+legacy, never as a current thin-kit result. The check only compares the recorded product identity; it does not verify
+signature validity, the published page, the Account or suite pins, or whether the assessment passed. Review those
+independently before making any claim.
 
 A tag that `semantic-release` pushes using `GITHUB_TOKEN` does not start a tag workflow. If maintainers want to block
 that release path, they must add the strict check to the release job itself. This workflow does not change that job.
@@ -37,8 +37,10 @@ that release path, they must add the strict check to the release job itself. Thi
 4. Sign the statements that require a person using `conformance/sign-statements.sh --run RUNDIR`, then use the suite's
    `run --statements-dir DIR` to screen them for the same subject pins. See [Who signs](#who-signs).
 5. A maintainer explicitly publishing that measurement should place the unchanged `run.json` and `assessment.json`
-   from the same result folder in `conformance/reports/`. Do not copy launch credentials or private logs. Confirm the
-   reported product, Account, and suite commits against the intended release and run the identity check in strict mode.
+   from the same result folder in `conformance/reports/`. A run split into parts (`--instances`, or slices run on
+   several machines) is one result folder after the suite's `run join --out DIR PART...`. Do not copy launch
+   credentials or private logs. Confirm the reported product, Account, and suite commits against the intended release
+   and run the identity check in strict mode.
 
 
 ## Who signs
