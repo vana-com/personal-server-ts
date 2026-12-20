@@ -7,7 +7,7 @@
   "subject": {
     "id": "personal-server",
     "pins": {
-      "suite": "eb36d3d6a246857aa6b56547479c508c97527414",
+      "suite": "f59d8cf38da42978b75419b157e787a612ec88f1",
       "product": "05d57c8d6238e2ac7442d62b0a3da6037ab0f79e",
       "components": {
         "account": "af6dbe21e2ac9a0cd82bb3af35ebd34259b8b3d7"
@@ -22,6 +22,7 @@
       "./launch"
     ],
     "verbs": [
+      "prepare",
       "up",
       "down",
       "release",

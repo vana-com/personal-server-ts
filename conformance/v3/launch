@@ -5,6 +5,7 @@
 # The launcher of the Personal Server's version 3 conformance kit (adapter contract, section 6.4): the Personal Server
 # as authorization and resource server, with Account in front of it as the owner's consent page.
 #
+#   launch prepare                print what `up` builds: the product digest and the Account commit (section 6.4)
 #   launch up [--config <json>]   build and boot both, write $PDPP_ENV_FILE once ready, stay in the foreground
 #   launch down                   stop both
 #   launch release                nothing left to remove after down; exits 0
@@ -126,6 +127,33 @@ stop_all() {
 }
 
 case "$verb" in
+prepare)
+  # Section 6.4: the last stdout line names what `up` builds. The product is the Personal Server's own files (product-paths)
+  # at the commit vana-target.sh checks out, digested as the suite's scripts/product-pin.sh digests a pin; Account is the
+  # commit of the checkout `up` runs. A build this cannot name exactly (a second ref merged in, no Account checkout) reports
+  # nothing, and the run then accepts no signed item.
+  if [ -n "${PDPP_VANA_RS_REF:-}" ]; then
+    printf '[launch] prepare: PDPP_VANA_RS_REF merges a second ref into the build; no single commit to report\n' >&2
+    exit 0
+  fi
+  ref="$(git -C "$REPO" rev-parse --verify "$PDPP_VANA_REF^{commit}")" || die "the commit to build, $PDPP_VANA_REF, is not in $REPO"
+  paths=()
+  while IFS= read -r line; do
+    line="${line%%#*}"
+    line="$(printf '%s' "$line" | tr -d ' \t\r')"
+    [ -z "$line" ] || paths+=("$line")
+  done <"$HERE/product-paths"
+  [ "${#paths[@]}" -gt 0 ] || die "product-paths names no path"
+  listing="$(git -C "$REPO" ls-tree -r -z "$ref" -- "${paths[@]}" | tr '\0' '\n')"
+  [ -n "$listing" ] || die "no file of product-paths is committed at $ref"
+  product="sha256:$(printf '%s\n' "$listing" | LC_ALL=C sort | sha256sum | cut -d' ' -f1)"
+  account_checkout
+  if ! account="$(git -C "$PDPP_VANA_ACCOUNT_CHECKOUT" rev-parse --verify 'HEAD^{commit}' 2>/dev/null)"; then
+    printf '[launch] prepare: no Account checkout at %s; nothing to report\n' "$PDPP_VANA_ACCOUNT_CHECKOUT" >&2
+    exit 0
+  fi
+  printf '{"built":{"product":"%s","components":{"account":"%s"}}}\n' "$product" "$account"
+  ;;
 up)
   : "${PDPP_ENV_FILE:?the suite sets PDPP_ENV_FILE}"
   # The configuration the case needs (contract section 4.1), as typed values. The default is {}.
