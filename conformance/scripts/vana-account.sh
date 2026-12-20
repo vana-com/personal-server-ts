@@ -494,23 +494,37 @@ cmd_env() {
   fi
 }
 
+# Remove a folder a stopping process may still write into (next writes .next/dev/_events_*.json as it exits): one retry,
+# and a failure is reported, never fatal, so the rest of the stop still runs.
+remove_dir() {
+  rm -rf -- "$1" 2>/dev/null || { sleep 1; rm -rf -- "$1"; } || log "WARN: could not remove $1"
+}
+
 cmd_stop() {
   # Each leads its own process group (setsid); only groups this script started are touched.
-  local name
+  local name pgid groups=() i
   for name in next gateway; do
     if [ -s "$STATE_DIR/$name.pid" ]; then
-      kill -- "-$(cat "$STATE_DIR/$name.pid")" 2>/dev/null || true
+      pgid="$(cat "$STATE_DIR/$name.pid")"
+      kill -- "-$pgid" 2>/dev/null && groups+=("$pgid")
       rm -f "$STATE_DIR/$name.pid"
     fi
   done
+  # The database goes first: it needs none of the folders below, and a run's cleanup counts its port as still bound.
+  docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
+  # Wait (at most 10 s) for the groups to end before removing what they write into.
+  for ((i = 0; i < 100 && ${#groups[@]} > 0; i++)); do
+    for pgid in "${groups[@]}"; do kill -0 -- "-$pgid" 2>/dev/null && break; pgid=""; done
+    [ -n "$pgid" ] || break
+    sleep 0.1
+  done
   # The slot's directory holds copies, one link (node_modules) and its own .next; rm -rf removes a link, not its target.
   if [ -n "$SLOT" ] && [ -n "${PDPP_VANA_ACCOUNT_CHECKOUT:-}" ] && [ -d "$PDPP_VANA_ACCOUNT_CHECKOUT/apps/account-slot-$SLOT" ]; then
-    rm -rf "$PDPP_VANA_ACCOUNT_CHECKOUT/apps/account-slot-$SLOT"
+    remove_dir "$PDPP_VANA_ACCOUNT_CHECKOUT/apps/account-slot-$SLOT"
   fi
   if [ -n "$SLOT" ] && [ -n "${PDPP_VANA_ACCOUNT_NEXT_DIR:-}" ]; then
-    rm -rf "${PDPP_VANA_ACCOUNT_NEXT_DIR:?}/pdpp-account-next-$SLOT"
+    remove_dir "${PDPP_VANA_ACCOUNT_NEXT_DIR:?}/pdpp-account-next-$SLOT"
   fi
-  docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
   # In a run's own state folder (PDPP_VANA_ACCOUNT_STATE_DIR) the seed and the second owner's key stay, so a restart of the
   # product gives the browser's cookie the same session again; the folder goes with the run. Elsewhere nothing is kept.
   rm -f "$STATE_DIR/session-token" "$STATE_DIR/session-token-2" "$STATE_DIR/gateway-origins"
