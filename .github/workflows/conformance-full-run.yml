@@ -168,7 +168,7 @@ jobs:
           if [ "$rc" -gt 2 ]; then
             # Only the suite's own refusal lines; the rest of the log can carry private Account output.
             # A "Refused ..." header and the indented reasons directly under it, or a refused option line; nothing else.
-            awk '/^--[a-z-]+ .* is refused/ { print; next }
+            awk '/^--[a-z-]+ .* is refused/ { block = 0; print; next }
               /^Refused / { block = 1; print; next }
               block && /^  - / { print; next }
               { block = 0 }' "$RUNNER_TEMP/conformance-run.log" | head -n 20 >> "$GITHUB_STEP_SUMMARY" || true
