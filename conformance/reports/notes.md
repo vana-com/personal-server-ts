@@ -9,6 +9,8 @@ Pins: suite `4824ab8decfe714c1b7f06896aaeb69110580346` (PDP-Connect/pdpp), Perso
 `v3/product-paths` names), Vana Account `af6dbe21e2ac9a0cd82bb3af35ebd34259b8b3d7` (vana-com/unity-surfaces). The private
 exchanges stay with the operator.
 
+See the [Vana worklist](../WORKLIST.md) for what to do about each result, grouped by who acts.
+
 PDPP has no reference implementation. A Fail is a result about this product at these pins, not about PDPP.
 
 Counts, 1530 records in the catalogue: pass 745, warning 0, fail 18,
