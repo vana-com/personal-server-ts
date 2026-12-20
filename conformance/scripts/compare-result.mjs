@@ -109,7 +109,8 @@ export function stagePart(source, target, plannedFile) {
     ![0, 1, 2].includes(run.exit) || run.cleanup?.ok !== true ||
     !Array.isArray(run.select) ||
     JSON.stringify([...run.select].sort()) !== JSON.stringify([...planned].sort()) ||
-    run.suite?.revision !== assessment.suite?.revision || records.format !== "pdpp-run-records/1"
+    typeof run.suite?.revision !== "string" || !run.suite.revision || run.suite.revision !== assessment.suite?.revision ||
+    records.format !== "pdpp-run-records/1"
   ) {
     throw new Error("shard did not give a complete receipt for its planned selection");
   }

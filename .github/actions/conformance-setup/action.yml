@@ -68,10 +68,10 @@ runs:
         if [ -z "$ACCOUNT_REF" ]; then
           # The pinned Account, fetched with the read-only deploy key. The key lives only for the fetch: it is deleted,
           # and the git settings that name it are unset, before any dependency install script can run.
-          [ -n "$KEY" ] || { echo 'Account deploy key is unavailable' >&2; exit 70; }
           . conformance/suite.env
           key_path="$(mktemp "$RUNNER_TEMP/conformance-account-key.XXXXXX")"
           trap 'rm -f -- "$key_path" "$key_path.known"' EXIT
+          [ -n "$KEY" ] || { echo 'Account deploy key is unavailable' >&2; exit 70; }
           printf '%s\n' "$KEY" > "$key_path"
           unset KEY
           # Fetch GitHub's advertised host key over HTTPS; never accept an unauthenticated SSH key scan.
