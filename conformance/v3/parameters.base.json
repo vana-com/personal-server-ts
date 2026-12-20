@@ -29,6 +29,7 @@
       "fault"
     ],
     "envNames": [
+      "PRODUCT_BUILD_COMMIT",
       "OWNER_TOKEN",
       "OPERATOR_TOKEN",
       "CONFIDENTIAL_CLIENT_SECRET",
