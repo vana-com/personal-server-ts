@@ -38,9 +38,14 @@ export function compareResults(base, current, retry) {
   const before = rows(base, "base");
   const after = rows(current, "new");
   const repeated = retry === undefined ? new Map() : rows(retry, "retry");
+  const same = (a, b) => typeof a === "string" && a.length > 0 && a === b;
+  // A baseline from another suite revision or Core text has another record set: regenerate it with the pin change.
+  if (!same(base.suite?.revision, current.suite?.revision) || !same(base.spec?.sha256, current.spec?.sha256)) {
+    throw new Error("baseline and new assessment come from different suite revisions or Core texts");
+  }
   if (retry !== undefined) {
     for (const [a, b] of [[current.suite?.revision, retry.suite?.revision], [current.spec?.sha256, retry.spec?.sha256], [current.subjectPinDigest, retry.subjectPinDigest]]) {
-      if (a !== b) throw new Error("retry assessment identity differs");
+      if (!same(a, b)) throw new Error("retry assessment identity differs");
     }
   }
   const findings = [];
@@ -52,7 +57,7 @@ export function compareResults(base, current, retry) {
     const prior = a?.verdict ?? a?.state ?? "missing";
     const now = b?.verdict ?? b?.state ?? "missing";
     let status;
-    if (!a) status = "NEW ONLY";
+    if (!a) status = failed(b) ? "NEW FAIL" : "NEW ONLY";
     else if (!b) status = measuredPass(a) ? "LOST" : "BASE ONLY";
     else if (measuredPass(a) && failed(b)) status = "REGRESSED";
     else if (measuredPass(a) && !measuredPass(b)) status = "LOST";

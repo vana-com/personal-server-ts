@@ -59,8 +59,8 @@ jobs:
             echo 'enabled=false' >> "$GITHUB_OUTPUT"
             msg='NOT RUN: no Account checkout or read-only UNITY_SURFACES_DEPLOY_KEY was provided.'
             printf '%s\n' "$msg" >> "$GITHUB_STEP_SUMMARY"
-            echo "::warning::$msg"
-            if [ "$GITHUB_EVENT_NAME" != schedule ]; then exit 1; fi
+            echo "::error::$msg"
+            exit 1
           fi
       - uses: actions/checkout@v7
         if: steps.admission.outputs.enabled == 'true'
@@ -113,6 +113,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: steps.admission.outputs.enabled == 'true'
         with:
+          overwrite: true
           name: conformance-plan
           path: ${{ runner.temp }}/conformance-plan/
           if-no-files-found: error
@@ -180,6 +181,7 @@ jobs:
         run: bash kit/conformance/scripts/document-host.sh stop "$RUNNER_TEMP/conformance-host"
       - uses: actions/upload-artifact@v4
         with:
+          overwrite: true
           name: conformance-part-${{ matrix.slice }}
           path: |
             ${{ runner.temp }}/conformance-public/run.json
@@ -254,7 +256,11 @@ jobs:
           rc=0
           (cd "$SUITE" && node --import tsx src/cli.ts run join --out "$RUNNER_TEMP/conformance-joined" "${parts[@]}") \
             >"$RUNNER_TEMP/conformance-join.log" 2>&1 || rc=$?
-          if [ "$rc" -gt 2 ] || [ ! -s "$RUNNER_TEMP/conformance-joined/assessment.json" ]; then
+          # The join must be whole (every planned test, so no record can vanish), finished, and cleaned up.
+          if [ "$rc" -gt 2 ] || [ ! -s "$RUNNER_TEMP/conformance-joined/assessment.json" ] || ! node -e '
+            const run=JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+            if (run.partial!==false || run.status!=="complete" || run.cleanup?.ok!==true) process.exit(1);
+          ' "$RUNNER_TEMP/conformance-joined/run.json" 2>/dev/null; then
             echo 'Measurement incomplete: the suite refused the joined result.' >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
@@ -272,6 +278,7 @@ jobs:
           NODE
       - uses: actions/upload-artifact@v4
         with:
+          overwrite: true
           name: conformance-joined
           path: |
             ${{ runner.temp }}/conformance-joined-public/run.json

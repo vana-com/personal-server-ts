@@ -13,7 +13,8 @@ const row = (id, verdict, evidenceMode = "observed") => ({
   verdict,
   evidenceMode,
 });
-const assessment = (...records) => ({ records });
+const identity = { suite: { revision: "r1" }, spec: { sha256: "s1" }, subjectPinDigest: "p1" };
+const assessment = (...records) => ({ ...identity, records });
 const result = (base, next, retry) => compareResults(assessment(...base), assessment(...next), retry && assessment(...retry));
 const byId = (findings) => Object.fromEntries(findings.map(({ id, status }) => [id, status]));
 
@@ -22,7 +23,7 @@ test("the regression gate separates known failures, losses, new failures and imp
   const after = [row("a", "fail"), row("b", "inconclusive"), row("c", "fail"), row("d", "fail"), row("e", "pass"), row("h", "fail")];
   const comparison = result(before, after);
   assert.equal(comparison.exit, 1);
-  assert.deepEqual(comparison.retryIds, ["a", "b", "c", "g"]);
+  assert.deepEqual(comparison.retryIds, ["a", "b", "c", "g", "h"]);
   assert.deepEqual(byId(comparison.findings), {
     a: "REGRESSED",
     b: "LOST",
@@ -30,8 +31,10 @@ test("the regression gate separates known failures, losses, new failures and imp
     e: "IMPROVED",
     f: "BASE ONLY",
     g: "LOST",
-    h: "NEW ONLY",
+    h: "NEW FAIL",
   });
+  assert.equal(byId(result([row("a", "pass")], [row("a", "pass"), row("i", "not-run")]).findings).i, "NEW ONLY");
+  assert.equal(result([row("a", "pass")], [row("a", "pass"), row("i", "not-run")]).exit, 0);
 });
 
 test("a captured retry pass can clear a regression, an attestation cannot", () => {
@@ -52,6 +55,11 @@ test("invalid assessments fail rather than silently supplying an empty baseline"
     () => compareResults(assessment(row("a", "pass")), { ...assessment(row("a", "fail")), subjectPinDigest: "one" }, { ...assessment(row("a", "pass")), subjectPinDigest: "two" }),
     /retry assessment identity/u,
   );
+  assert.throws(
+    () => compareResults(assessment(row("a", "pass")), { ...assessment(row("a", "pass")), suite: { revision: "r2" } }),
+    /different suite revisions/u,
+  );
+  assert.throws(() => compareResults({ records: [row("a", "pass")] }, { records: [row("a", "pass")] }), /different suite revisions/u);
 });
 
 test("a finished shard must match the plan; staging omits private files and transient origins", (t) => {

@@ -64,16 +64,12 @@ runs:
         KEY: ${{ inputs.deploy_key }}
       run: |
         set -euo pipefail
-        if [ -n "$ACCOUNT_REF" ]; then
-          path="$GITHUB_WORKSPACE/account"
-          unset KEY
-          if ! (cd "$path" && corepack pnpm install --frozen-lockfile --prefer-offline --filter '@opendatalabs/account...') \
-            >>"$RUNNER_TEMP/conformance-setup.log" 2>&1; then
-            echo 'Could not install Account dependencies' >&2
-            exit 70
-          fi
-        else
+        path="$GITHUB_WORKSPACE/account"
+        if [ -z "$ACCOUNT_REF" ]; then
+          # The pinned Account, fetched with the read-only deploy key. The key lives only for the fetch: it is deleted,
+          # and the git settings that name it are unset, before any dependency install script can run.
           [ -n "$KEY" ] || { echo 'Account deploy key is unavailable' >&2; exit 70; }
+          . conformance/suite.env
           key_path="$(mktemp "$RUNNER_TEMP/conformance-account-key.XXXXXX")"
           trap 'rm -f -- "$key_path" "$key_path.known"' EXIT
           printf '%s\n' "$KEY" > "$key_path"
@@ -85,15 +81,24 @@ runs:
               if(!keys.length) process.exit(1);
               for(const key of keys) console.log("github.com "+key);
             });' > "$key_path.known"
-          export GIT_CONFIG_COUNT=2
-          export GIT_CONFIG_KEY_0=core.sshCommand
-          export GIT_CONFIG_VALUE_0="ssh -i '$key_path' -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile='$key_path.known'"
-          export GIT_CONFIG_KEY_1='url.git@github.com:vana-com/unity-surfaces.git.insteadOf'
-          export GIT_CONFIG_VALUE_1=https://github.com/vana-com/unity-surfaces.git
-          if ! path="$(bash conformance/scripts/vana-account.sh fetch 2>>"$RUNNER_TEMP/conformance-setup.log")"; then
+          ssh_command="ssh -i '$key_path' -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile='$key_path.known'"
+          if ! {
+            git init -q "$path" &&
+              GIT_SSH_COMMAND="$ssh_command" git -C "$path" fetch -q --depth 1 git@github.com:vana-com/unity-surfaces.git "$ACCOUNT_COMMIT" &&
+              git -C "$path" -c advice.detachedHead=false checkout -q FETCH_HEAD &&
+              [ "$(git -C "$path" rev-parse HEAD)" = "$ACCOUNT_COMMIT" ]
+          } >>"$RUNNER_TEMP/conformance-setup.log" 2>&1; then
+            rm -f -- "$key_path" "$key_path.known"
             echo 'Could not fetch the pinned Account checkout' >&2
             exit 70
           fi
+          rm -f -- "$key_path" "$key_path.known"
+          unset ssh_command
+        fi
+        if ! (cd "$path" && corepack pnpm install --frozen-lockfile --prefer-offline --filter '@opendatalabs/account...') \
+          >>"$RUNNER_TEMP/conformance-setup.log" 2>&1; then
+          echo 'Could not install Account dependencies' >&2
+          exit 70
         fi
         printf 'path=%s\n' "$path" >> "$GITHUB_OUTPUT"
     - name: Install measurement dependencies
