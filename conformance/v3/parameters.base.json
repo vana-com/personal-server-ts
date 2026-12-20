@@ -7,7 +7,7 @@
   "subject": {
     "id": "personal-server",
     "pins": {
-      "suite": "d3f081c7af40783259c05ec7064be0cc866f3af6",
+      "suite": "a86c6da27c9aafdc3b706a1b10c469f4f7591c0d",
       "product": "05d57c8d6238e2ac7442d62b0a3da6037ab0f79e",
       "components": {
         "account": "d305241690a918993a26e8885cff2fe8dd96a032"
@@ -57,6 +57,7 @@
     "resourceServer": "{listener.HTTP}",
     "app": "{listener.APP}",
     "health": "{rs}/.well-known/oauth-protected-resource",
+    "streamRecords": "{rs}/v1/streams/{stream}/records",
     "consentEntry": "{app}/pdpp/authorize?client_id={clientId}&request_uri={requestUri}"
   },
   "peers": {
@@ -342,6 +343,7 @@
     "history-loss",
     "database-only"
   ],
+  "ownerTermRefusal": "not covered by the recipient'?s (?:applicable )?authority",
   "refusalNotice": "[data-testid=\"pdpp-return-to-app\"], [data-testid=\"pdpp-consent-fatal\"]",
   "refusalCodeAttribute": "data-error-code",
   "sourceLevelViews": true
