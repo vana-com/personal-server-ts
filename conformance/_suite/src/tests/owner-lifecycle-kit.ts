@@ -93,10 +93,12 @@ export const successfulRead = (reply: PdppResponse) =>
 export const refusedRead = (reply: PdppResponse) => reply.status === 401 && !!reply.headers.get("www-authenticate");
 export const decodedOwner = (reply: PdppResponse) =>
   reply.status === 200 && Array.isArray(body(reply).grants) && !decodeProblems.get(reply)?.missing.length;
+/** What an owner answer's declared decoder could not find, for a diagnostic. */
+export const decodeProblemsOf = (reply: PdppResponse) => decodeProblems.get(reply);
 export const decodedAnswer = (reply: PdppResponse) =>
   available(reply) && (Array.isArray(body(reply).grants) || typeof body(reply).error === "string");
 
-const ownerSources = new WeakMap<PdppResponse, { label: string; bound: boolean }>();
+const ownerSources = new WeakMap<PdppResponse, { label: string; bound: boolean; expected?: string | undefined; reused?: boolean }>();
 
 function matchesEndpoint(reply: PdppResponse, endpoint: string | undefined) {
   const actual = URL.parse(requestUrlOnWire(reply.evidence) ?? "");
@@ -180,10 +182,12 @@ function bindOwnerCapture(history: OwnerLifecycleHistory): OwnerLifecycleHistory
         requestHeaderOnWire(reply.evidence, "authorization") === `Bearer ${binding.bearer}`) &&
       (binding?.grantId === undefined || reply.status !== 200 || body(snapshot).grantId === binding.grantId) &&
       (binding?.matches?.(reply) ?? true);
+    const reused = reply.evidence ? used.has(reply.evidence) : false;
     if (reply.evidence) {
       used.add(reply.evidence);
     }
-    ownerSources.set(snapshot, { label, bound });
+    if (!bound) process.stderr.write(`[unbound-capture] ${label} ${JSON.stringify({ expected: endpoint, wire: requestUrlOnWire(reply.evidence), status: reply.status, matches: matchesCapturedResponse(reply, method), reused })}\n`);
+    ownerSources.set(snapshot, { label, bound, expected: endpoint, reused });
     return snapshot;
   }
   const inventory = captures?.endingInventory;
@@ -288,6 +292,9 @@ export function undeclaredView(replies: readonly PdppResponse[], description: st
       } as const)
     : undefined;
 }
+
+/** Where a reply's exchange went on the wire and whether it is bound to its declared address, for a diagnostic. */
+export const captureFacts = (reply: PdppResponse) => ({ wire: requestUrlOnWire(reply.evidence), unbound: unboundCapture(reply) ?? null, matches: matchesCapturedResponse(reply), expected: ownerSources.get(reply)?.expected ?? null, reused: ownerSources.get(reply)?.reused ?? null });
 
 export function unboundCapture(reply: PdppResponse): string | undefined {
   const source = ownerSources.get(reply);

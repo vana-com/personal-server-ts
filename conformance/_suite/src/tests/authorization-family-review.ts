@@ -30,6 +30,7 @@ import { INPUT, reason } from "../report/verdict.ts";
 import {
   ACCEPTANCE_INPUT,
   callback,
+  callbackNote,
   decideSentRefusals,
   defineAuthorizationCase,
   discovery,
@@ -2587,8 +2588,8 @@ export const AUTHORIZATION_REVIEW_CASES = [
     const applicable = vectors.filter(
       ({ language }) => !(language && family.ownerLanguagePreference === "unsupported")
     );
-    const results = await Promise.all(
-      applicable.map(async (vector) => {
+    // One vector at a time: the owner's browser and the client's one callback listener serve a single request at once.
+    const readVector = async (vector: (typeof applicable)[number]) => {
         const result = await client.direct([selection()], { ui_locales: vector.locale });
         // The entry answers are part of what this vector's verdict rests on, so they are marked as deciding.
         const review = await decidingRun(() =>
@@ -2597,15 +2598,20 @@ export const AUTHORIZATION_REVIEW_CASES = [
         const expected = { member: "display.name", language: vector.tag, text: vector.label };
         const finished = await review.finish("approve", review.revision);
         const accepted = !!callback(finished, family.client)?.get("code");
+        const approvalNote = accepted ? undefined : callbackNote(finished, family.client);
+        // The owner's record of an approval is kept for the grant its code issues: redeem the code so the record can be read.
+        const approvalCode = accepted ? callback(finished, family.client)?.get("code") : null;
+        if (approvalCode && review.retainedDisplay) await client.redeem(approvalCode).catch(() => undefined);
         const surfaces = accepted
           ? {
               shown: review.shown?.declarationLabel,
               artifact: review.artifact?.declarationLabel,
-              retained: (await review.retained())?.declarationLabel,
+              retained: (await review.retained())?.declarationLabel ?? (await review.retainedDisplay?.())?.find(({ member }) => member === "display.name"),
             }
           : undefined;
         return {
           accepted,
+          approvalNote,
           ownerLanguage: vector.language,
           renderedHtml: review.renderedHtml,
           revision: review.revision,
@@ -2620,8 +2626,9 @@ export const AUTHORIZATION_REVIEW_CASES = [
               ? undefined
               : hasPopulatedDeclarationDirection(review.renderedHtml, expected.text),
         };
-      })
-    );
+    };
+    const results: Awaited<ReturnType<typeof readVector>>[] = [];
+    for (const vector of applicable) results.push(await readVector(vector));
     const sameLabel = (surface: "shown" | "artifact" | "retained", value: unknown, expected: { member: string; language: string; text: string }) =>
       surface === "shown" ? shownLabelMatches(value, expected) : isDeepStrictEqual(value, expected);
     const showing = (surface: "shown" | "artifact" | "retained") =>
@@ -2687,7 +2694,7 @@ export const AUTHORIZATION_REVIEW_CASES = [
           : {
               outcome: "inconclusive" as const,
               reason: reason.rerun(
-                "An accepted approval with a shown and bound label is needed to compare the chosen version."
+                `An accepted approval with a shown and bound label is needed to compare the chosen version${results.map(({ locale, accepted, approvalNote, surfaces, expected }) => ` (ui_locales "${locale}": ${accepted ? `shown ${surfaces?.shown ? `${surfaces.shown.language}:${surfaces.shown.text}` : "none"}, artifact ${surfaces?.artifact ? `${surfaces.artifact.language}:${surfaces.artifact.text}` : "none"}, retained ${surfaces?.retained ? `${surfaces.retained.language}:${surfaces.retained.text}` : "none"}; expected ${expected.language}:${expected.text}` : `the approval ${approvalNote}`})`).join("").slice(0, 900)}.`
               ),
             };
     };

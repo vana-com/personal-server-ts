@@ -19,6 +19,8 @@ import {
   body,
   decodedAnswer,
   decodedOwner,
+  decodeProblemsOf,
+  captureFacts,
   hasChoices,
   immediateClocks,
   instruction,
@@ -399,8 +401,8 @@ const noDefault = ownerCase(
     // Every surface is judged on grants of its own: a surface that confirms ends them, so a later surface judged on the
     // same grants would be confirmed on grants already ended and its positive control would show nothing.
     const pair = async () => {
-      const first = await issue(fixture);
-      const second = await issue(fixture, { accessMode: "single_use" });
+      const first = await issue(fixture, { client: APP_ENDING_CLIENT });
+      const second = await issue(fixture, { client: APP_ENDING_CLIENT, accessMode: "single_use" });
       needOwnerEvidence(
         successfulRead(await fixture.ownerHistory.read(second)),
         reason.fixture(
@@ -517,12 +519,19 @@ const noDefault = ownerCase(
   }
 );
 
+/**
+ * Ending a whole app asks for a choice on every grant of that client, so a case that ends one judges only the two grants it
+ * issued when no other case's active grant sits on the client. These cases issue on the second client, which the cases that
+ * leave grants active do not use.
+ */
+const APP_ENDING_CLIENT = "dedicated-app-ending";
+
 const afterEnding = ownerCase(
   "owner-disconnect-applies-distinct-dispositions",
   ["P1-3", "P1-5"],
   async (fixture, query) => {
-    const kept = await issue(fixture);
-    const deleted = await issue(fixture, { accessMode: "single_use" });
+    const kept = await issue(fixture, { client: APP_ENDING_CLIENT });
+    const deleted = await issue(fixture, { client: APP_ENDING_CLIENT, accessMode: "single_use" });
     needOwnerEvidence(
       successfulRead(await fixture.ownerHistory.read(deleted)),
       reason.fixture(
@@ -556,6 +565,7 @@ const afterEnding = ownerCase(
       )
     );
     const [a, b] = await decidingRun(() => Promise.all([query(kept), query(deleted)]));
+    process.stderr.write(`[disconnect] ending answered ${action.status} ${JSON.stringify(action.json ?? action.text ?? null).slice(0, 500)}; kept ${JSON.stringify(status(a, kept.grantId, "revoked", "permitted"))} ${JSON.stringify(answer(a, kept.grantId))}; deleted ${JSON.stringify(status(b, deleted.grantId, "revoked", "erase"))} ${JSON.stringify(answer(b, deleted.grantId))}\n`);
     const sentAt = fixture.now();
     await decidingRun(() => fixture.ownerErase(kept.grantId, "now"));
     const erasureWindow = { sentAt, receivedAt: fixture.now() };
@@ -689,6 +699,7 @@ const unrequestedEnding = ownerCase(
     const review = await fixture.ownerHistory.view("offer", grant.grantId);
     const shown = ownerRow(display, grant.grantId);
     const offered = ownerRow(review, grant.grantId);
+    process.stderr.write(`[unrequested-ending] ended ${ended.status} shown ${JSON.stringify(shown)} offered ${JSON.stringify(offered)} display decoded ${decodedOwner(display)} review decoded ${decodedOwner(review)} available ${available(ended)} problems ${JSON.stringify([decodeProblemsOf(display), decodeProblemsOf(review)])} statuses ${display.status} ${review.status} facts ${JSON.stringify([captureFacts(ended), captureFacts(display), captureFacts(review)])}\n`);
     return {
       "7.15-4b": observed(
         ended.status === 200 &&

@@ -23,6 +23,7 @@ import { streamCompletionFromChannel } from "../seed/stream-completion.ts";
 import { coreConditionsOf, ownerGrantsListing, retainedDisplayFromKit } from "../seed/consent-readback.ts";
 import { productSourceId, sentRequestOf } from "./api-approval.ts";
 import { reviewBySession } from "./api-approval-review.ts";
+import { routeCarries } from "./api-approval-members.ts";
 
 const PURPOSE_EXPORT = "https://pdpp.dev/purpose/export";
 
@@ -106,6 +107,7 @@ export function choiceOf(selection: OwnerSelection, requested: readonly string[]
   const kept = new Map(selection.streams.map((stream) => [stream.name, stream]));
   return {
     ...(selection.proposedCondition !== undefined && { condition: selection.proposedCondition }),
+    ...(selection.proposedRetention !== undefined && { retention: selection.proposedRetention }),
     streams: Object.fromEntries(
       requested.map((name) => {
         const stream = kept.get(name);
@@ -144,7 +146,7 @@ export function selectionMembers(parts: SelectionMemberParts) {
 
   const submit: SelectionFixture["submit"] = async (details, options): Promise<SelectionSubmission | null> => {
     // The owner's grant listing before the request, for the transaction's issuance journal (AS-53).
-    const issuedBefore = await ownerGrantsListing(run, await parts.session());
+    const issuedBefore = await ownerGrantsListing(run, await parts.session(), productSourceId(run, SELECTION_FIXTURE.source));
     const { sent, verifier, values } = await send(details, options?.clientId);
     const outcome = outcomeOf(sent);
     const sessionId = sent.reply.status >= 200 && sent.reply.status < 300 ? text(sent.returned.sessionId) : undefined;
@@ -153,7 +155,7 @@ export function selectionMembers(parts: SelectionMemberParts) {
     const choose = async (selection?: OwnerSelection) => {
       // A proposed retention has no route to travel on here: that choice was not exercised. A proposed condition
       // travels on the review/decision routes when they carry `{ownerCondition}` (ownerChoiceValues stops naming it).
-      if (selection?.proposedRetention !== undefined) return null;
+      if (selection?.proposedRetention !== undefined && !routeCarries(reviewDecision, "ownerConditions")) return null;
       const named = plainObject(plainObject(details[0]).source).id;
       const review = await reviewBySession({ run, sessionId, session: await parts.session(), ...(typeof named === "string" && { sourceAlias: named }), ...(selection && { choice: choiceOf(selection, requested) }) });
       if (review.shown === null) return null;
@@ -170,7 +172,7 @@ export function selectionMembers(parts: SelectionMemberParts) {
             if (code === null) {
               const body = await finished.json().catch(() => undefined);
               const errorCode = text(plainObject(body).error);
-              const refusedAfter = issuedBefore && (await ownerGrantsListing(run, await parts.session()));
+              const refusedAfter = issuedBefore && (await ownerGrantsListing(run, await parts.session(), productSourceId(run, SELECTION_FIXTURE.source)));
               const refusalConditions = coreConditionsOf(body);
               return {
                 outcome: { status: finished.status, body, ...(errorCode !== undefined && { errorCode }) },
@@ -182,7 +184,7 @@ export function selectionMembers(parts: SelectionMemberParts) {
             const details = plainObject(redeemed.reply.json).authorization_details;
             const grant = (Array.isArray(details) ? details : []).map((detail) => plainObject(detail).grant).find((value) => Object.keys(plainObject(value)).length > 0);
             const bindings = await instanceBindingsOf(parts.introspectToken, redeemed.reply.json, grant, options?.clientId ?? (await parts.client()).id);
-            const issuedAfter = issuedBefore && (await ownerGrantsListing(run, await parts.session()));
+            const issuedAfter = issuedBefore && (await ownerGrantsListing(run, await parts.session(), productSourceId(run, SELECTION_FIXTURE.source)));
             const retainedDisplay = await retainedDisplayFromKit(
               run,
               text(plainObject(redeemed.reply.json).grant_id),

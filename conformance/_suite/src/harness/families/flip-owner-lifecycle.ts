@@ -8,13 +8,13 @@
 
 import { randomBytes } from "node:crypto";
 import { stop } from "../case-stop.ts";
-import { type PdppResponse, requestCore } from "../http.ts";
+import { type PdppResponse, request, requestCore } from "../http.ts";
 import { baseValues, defaultOwnerSourceValues, type KitRun, ownerLifecycleViewsOf, routeContext } from "../kit/kit-config.ts";
 import { callRoute, expandAddress, type RouteTemplate } from "../kit/route-template.ts";
 import { requestUrlOnWire } from "../http.ts";
 import type { LifecycleFixture, LifecycleOwnerView } from "../lifecycle-deployment.ts";
 import { declarationFor, decodeOwnerView } from "../owner-view-decoder.ts";
-import { DATABASE_ONLY_RESTORE, type DatabaseOnlyRestore, type DatabaseOnlyStep, type OwnerHistoryView, type OwnerLifecycleFixture, type OwnerLifecycleHistory } from "../owner-lifecycle.ts";
+import { DATABASE_ONLY_RESTORE, type DatabaseOnlyRestore, type DatabaseOnlyStep, type OwnerEndingSurface, type OwnerHistoryView, type OwnerLifecycleFixture, type OwnerLifecycleHistory } from "../owner-lifecycle.ts";
 import { ownerEndingsFromKit } from "../seed/owner-ending-routes.ts";
 import { DEFAULT_NAMES } from "../standins/resources-data.ts";
 import { clientRevocation } from "./flip-life-members.ts";
@@ -32,6 +32,9 @@ export interface OwnerLifecycleParts {
   readonly clients?: readonly [string, string];
 }
 
+/** The kit's own name for its inventory. `.invalid` is reserved (RFC 6761): no server answers it, the suite does, in-process. */
+export const ENDING_INVENTORY_URL = "http://ending-inventory.kit.invalid/ending-inventory";
+
 const control = (member: string, text: string) => stop.control(`tokens.openOwnerLifecycle.ownerHistory.${member}`, text);
 
 /** A route's address on the product's bases, with no query: the exact URL a capture of that route is bound to. */
@@ -40,7 +43,8 @@ function endpointOf(run: KitRun, route: RouteTemplate | undefined): string | und
     return undefined;
   }
   try {
-    const url = new URL(expandAddress(route.url, { ...baseValues(run), ...defaultOwnerSourceValues(run) }, run.secrets));
+    // Its query names the grant or client a read is about, which the address does not: the bound address is the path.
+    const url = new URL(expandAddress(route.url.split("?")[0] as string, { ...baseValues(run), ...defaultOwnerSourceValues(run) }, run.secrets));
     return `${url.origin}${url.pathname}`;
   } catch {
     return undefined;
@@ -74,6 +78,7 @@ export function ownerHistoryFromKit(parts: OwnerLifecycleParts, fixture: Pick<Li
     historyCurrency: endpointOf(run, routes.lifecycleHistory),
     // The kit's introspect route: the capture of a token question is bound to the address it was asked at.
     introspection: endpointOf(run, routes.introspect),
+    ...(run.parameters.ownerEndings && { inventory: ENDING_INVENTORY_URL }),
   };
   const submitUrl = endpointOf(run, routes.grantsEnd);
   const submitBinding = submitUrl === undefined ? {} : { submitEndpoint: submitUrl };
@@ -81,6 +86,32 @@ export function ownerHistoryFromKit(parts: OwnerLifecycleParts, fixture: Pick<Li
   const clients = registeredClients(run) ?? (parts.clients && parts.clients[0] !== parts.clients[1] ? parts.clients : undefined);
   const history = routes.lifecycleHistory;
   const restore = history && databaseOnlyRestoreFromKit(run, history, fixture);
+  // Without a declared inventory the two built-in surfaces stand alone. With one, every declared interface is a surface of its own
+  // identity, and the inventory the deployment is judged by is exactly that list.
+  const declared = run.parameters.ownerEndings;
+  const surfaceFor = (entry: NonNullable<typeof declared>["interfaces"][number]): OwnerEndingSurface | undefined => {
+    const endpoint = endpointOf(run, entry.use === "revoke" ? routes.ownerRevoke : entry.use === "decommission" ? routes.decommissionConfirm : entry.use === "account" ? routes.accountEnd : undefined);
+    // The built-in programmatic surface ends a whole client on the client-ending route (the case's scope), one grant on `grantEnd`.
+    if (entry.use === "builtin-programmatic") {
+      const ending = endpointOf(run, routes.ownerClientEnd) ?? endpointOf(run, routes.grantEnd);
+      return endings.programmatic && { ...endings.programmatic, id: entry.id, ...(ending !== undefined && { endpoint: ending }) };
+    }
+    if (entry.use === "builtin-interactive") return endings.interactive && { ...endings.interactive, ...submitBinding, id: entry.id };
+    return endings.driven?.(entry.use, endpoint);
+  };
+  const listed = declared?.interfaces.map((entry) => ({ entry, surface: surfaceFor(entry) }));
+  const endingSurfaces: readonly OwnerEndingSurface[] = listed
+    ? listed.flatMap(({ surface }) => (surface ? [surface] : []))
+    : [endings.programmatic, endings.interactive && { ...endings.interactive, ...submitBinding }].filter((surface): surface is NonNullable<typeof surface> => surface !== undefined);
+  // The inventory names only the interfaces the kit's routes drive: one it declares but cannot drive is left out of the list, and the
+  // case then finds the inventory does not match what it was given to exercise.
+  const inventoryBody = declared && listed && JSON.stringify({
+    served_by: "the conformance kit, from the product's routes at its pinned revision",
+    evidence: declared.evidence,
+    interfaces: listed.map(({ entry }) => ({ id: entry.id, kind: entry.kind, route: entry.route, source: entry.source })),
+    separate: declared.separate,
+  });
+  const inventoryFetch: typeof fetch = async () => new Response(inventoryBody, { status: 200, headers: { "content-type": "application/json" } });
   return {
     ...(clients && { clients }),
     // The owner's own read of whether the history is current (the kit's `lifecycleHistory` route): the product's answer, as it came.
@@ -88,11 +119,12 @@ export function ownerHistoryFromKit(parts: OwnerLifecycleParts, fixture: Pick<Li
     ...(parts.introspect && { introspect: parts.introspect }),
     ...(restore && { databaseOnlyRestore: restore }),
     captures: {
+      ...(inventoryBody !== undefined && { endingInventory: () => request(ENDING_INVENTORY_URL, "", { fetch: inventoryFetch }) }),
       endpoints: Object.fromEntries(Object.entries(endpoints).filter(([, url]) => url !== undefined)) as Record<string, string>,
       ...(views && { ownerLifecycleView: views }),
     },
     // The expected POST derives from the declared route, never from the returned capture.
-    endingSurfaces: [endings.programmatic, endings.interactive && { ...endings.interactive, ...submitBinding }].filter((surface): surface is NonNullable<typeof surface> => surface !== undefined),
+    endingSurfaces,
     instruction: () => {
       throw control("instruction", "The stored instruction and report ledger as { grantId, instruction, firstReturnedAt, reports } from one configured route: the kit declares none");
     },
@@ -238,7 +270,8 @@ export function ownerReviewFromKit(parts: Pick<OwnerLifecycleParts, "run">): Non
       .filter((row): row is ReviewRow => row !== undefined && grantIds.includes(row.grantId));
     // An ending the owner did not ask for is shown with the choice on offer: the grant list's row, and the offer the product
     // makes for that grant (its choices and any choice already made), as the signed adapter read the two together.
-    if (action !== "ending" || !run.parameters.routes?.ownerOffer) return { grants: listed };
+    // A disconnect is offered the same way: the affected set for ending the grant carries its choices (the signed adapter read it so).
+    if (!(action === "ending" || action === "disconnect") || !run.parameters.routes?.ownerOffer) return { grants: listed };
     const grants: ReviewRow[] = [];
     for (const row of listed) {
       // biome-ignore lint/performance/noAwaitInLoops: one grant's offer after another.

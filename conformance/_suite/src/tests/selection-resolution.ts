@@ -299,7 +299,7 @@ export async function finish(observed: Awaited<ReturnType<typeof select>>, optio
       ),
     };
   }
-  if (decision?.outcome.status === 409 && decision.outcome.errorCode === "stale_review") {
+  if (decision?.outcome.status === 409 && decision.outcome.errorCode === "stale_review" && !refusesOwnerTerm(decision.outcome.body)) {
     // The approval carries the revision of the review just opened for it, so this answer decides neither a grant nor a denial.
     return {
       verdict: inconclusive(
@@ -311,6 +311,15 @@ export async function finish(observed: Awaited<ReturnType<typeof select>>, optio
   return decision
     ? { decision, review: observed.review }
     : { verdict: inconclusive("Approval returned no observed client result.") };
+}
+
+/**
+ * A 409 stale_review whose own words say the owner's proposed term is not covered by the recipient's authority refuses that
+ * term; it is not the digest of the review having moved on, so the refusal is the answer the case judges.
+ */
+export function refusesOwnerTerm(body: unknown): boolean {
+  const description = (typeof body === "object" && body !== null ? (body as { error_description?: unknown }).error_description : undefined);
+  return typeof description === "string" && /not covered by the recipient'?s (?:applicable )?authority/iu.test(description);
 }
 
 export function object(value: unknown): Record<string, unknown> | undefined {
@@ -760,10 +769,14 @@ export function recordedIssuance(decision: SelectionDecision, recorded: readonly
   const request = recorded.findIndex(
     (row, index) => index > before && row.wire?.request.body?.includes("authorization_details") === true
   );
-  const lastWrite = recorded.findLastIndex((row) => row.request.method !== "GET");
+  // Minting the owner's own read credential and asking the product what a token is (introspection) change no grant: they are
+  // POSTs that only read, not writes to the grant history.
+  const onlyReads = (row: Evidence) => /\/(?:owner\/token|introspect)$/u.test(row.wire?.request.target.split("?")[0] ?? "");
+  const lastWrite = recorded.findLastIndex((row) => row.request.method !== "GET" && !onlyReads(row));
   const beforeIds = listedGrantIds(reads.before.body);
   const afterIds = listedGrantIds(reads.after.body);
   if (!(before >= 0 && request > before && after > request && after > lastWrite && beforeIds && afterIds)) {
+    process.stderr.write(`[issuance-reads] before ${before}, request ${request}, after ${after}, last write ${lastWrite} of ${recorded.length} recorded; ids read ${beforeIds ? beforeIds.size : "none"}/${afterIds ? afterIds.size : "none"}; last write ${recorded[lastWrite]?.request.method} ${recorded[lastWrite]?.wire?.request.target}\n`);
     return;
   }
   return [...afterIds].filter((id) => !beforeIds.has(id));
@@ -2905,6 +2918,7 @@ export const SELECTION_RESOLUTION_CASES = [
         return fail("The revised final review has terms the recipient did not authorize.");
       }
       const completed = await finish(result);
+      process.stderr.write(`[unaccepted-terms] review retention ${JSON.stringify(result.review.shown?.retention)}; finish ${JSON.stringify("verdict" in completed ? completed.verdict : { status: (completed.decision as { status?: unknown }).status, keys: Object.keys(completed.decision as object) })}\n`);
       if ("verdict" in completed) {
         return completed.verdict;
       }

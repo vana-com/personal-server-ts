@@ -12,9 +12,11 @@
 import { openRecovering } from "../kit/history-recovery.ts";
 import { disclosureStatementsOf } from "./flip-auth-disclosure.ts";
 import { stop } from "../case-stop.ts";
+import { caseChannelFromEnv } from "../case-channel-client.ts";
 import type { AuthorizationJourney } from "../journey/authorization-journey.ts";
 import { enterByApi, sessionOfLocation } from "../journey/api-approval-entry.ts";
-import { stageByApi } from "../journey/api-approval.ts";
+import { productSourceId, stageByApi } from "../journey/api-approval.ts";
+import { mintedOwner } from "../seed/minted-owner.ts";
 import { nextRequestOrder, sourceOfPushedRequest } from "../journey/pushed-request.ts";
 import { narrowingByKind, ownerReviewQuery, reviewBySession } from "../journey/api-approval-review.ts";
 import { routeCarries } from "../journey/api-approval-members.ts";
@@ -32,10 +34,22 @@ import { type DeclarationRevisionMembers, type EligibilityMembers, identityClien
 import { declaredFieldsOfDeclaration, isUnplayable, planOwnerPageChoice } from "./owner-page-choice.ts";
 import { CLIENT_REQUEST_STATE } from "../client-selection.ts";
 import { arrivalFromRoute, decideOnRoute, grantOfToken, pageOfferedNoDecision, readOpenReview } from "./flip-auth-review-capture.ts";
+import { ownerGrantsListing } from "../seed/consent-readback.ts";
 import { sessionOfPage } from "./flip-auth-pushed-approval.ts";
 import { serialized } from "../serialized.ts";
+import { refusedReviewNote } from "./flip-auth-pushed-approval.ts";
 import { narrowingFromKit } from "./flip-owner-evidence.ts";
+import { retainedTermsOf } from "./retained-terms.ts";
 import { bindRetainedOwnerFloor } from "./retained-owner-floor.ts";
+
+/** The address a decision route answered, as the client receives it: the route may leave the client's state off, so the request's own is put on (arrivalFromRoute). */
+function withClientState(address: string): string {
+  const url = new URL(address);
+  const arrival = arrivalFromRoute(url.searchParams, CLIENT_REQUEST_STATE);
+  if (arrival !== undefined) url.search = arrival.toString();
+  return url.href;
+}
+
 
 const REQUEST_TIMEOUT_MS = 30_000;
 
@@ -155,7 +169,30 @@ export function authorizationFamilyFromKit(parts: KitAuthorizationParts): Author
     const route = kit?.parameters.routes?.grantConsent;
     if (kit === undefined || route === undefined) return null;
     const { reply } = await callRoute(route, { ...baseValues(kit), grantId, ...(source !== undefined && { sourceAlias: source }) }, routeContext(kit, await journey.signedInOwner()));
+    if (reply.status !== 200) process.stderr.write(`[retained-grant] the consent route answered HTTP ${reply.status} for ${grantId.slice(0, 12)} (source ${source ?? "default"}): ${reply.text.slice(0, 160)}\n`);
     return reply.status === 200 ? plainObject(reply.json) : null;
+  };
+  /** The grant an approval issued when the client never exchanged its code: the owner's grant listing holds the one whose retained record names this review's digest. */
+  const grantOfReview = async (code: string | undefined, revision: string | undefined, source: string | undefined): Promise<string | undefined> => {
+    const known = code === undefined ? undefined : grantByApprovalCode.get(code);
+    if (known) return known;
+    const kit = parts.run;
+    if (code === undefined || !revision || kit === undefined) {
+      process.stderr.write(`[retained-grant] not looked up: ${code === undefined ? "no approval code" : !revision ? "no review digest" : "no kit"}\n`);
+      return undefined;
+    }
+    const listing = await ownerGrantsListing(kit, await journey.signedInOwner()).catch(() => undefined);
+    const listed = plainObject(listing === undefined ? undefined : (() => { try { return JSON.parse(listing.body); } catch { return undefined; } })()).grants;
+    const ids = (Array.isArray(listed) ? listed : []).flatMap((row) => { const id = text(plainObject(row).grant_id); return id ? [id] : []; });
+    const seen: string[] = [];
+    for (const id of ids.slice(-40).reverse()) {
+      const record = await retainedRecord(id, source).catch(() => null);
+      const digest = plainObject(plainObject(record).evidence).review_digest;
+      if (digest === revision) return id;
+      if (seen.length < 3) seen.push(`${id.slice(0, 12)}:${record === null ? "unread" : typeof digest === "string" ? digest.slice(0, 10) : "no digest"}`);
+    }
+    process.stderr.write(`[retained-grant] no listed grant of ${ids.length} names review ${revision.slice(0, 10)}; newest: ${seen.join(", ") || "none"}\n`);
+    return undefined;
   };
   const request = async (outbound: Request): Promise<Response> => {
     const namedNow = await sourceNamedBy(outbound);
@@ -235,7 +272,10 @@ export function authorizationFamilyFromKit(parts: KitAuthorizationParts): Author
     if (plan !== undefined && isUnplayable(plan) && !narrowsOnRoute) {
       throw stop.control(plan.control, plan.needs);
     }
-    const opened = kit === undefined ? await journey.openReview(location) : await openRecovering(kit, () => journey.openReview(location));
+    // Accounts the owner picks are picked on the page's own account step, which comes before the review is shown.
+    const picked = plan !== undefined && !isUnplayable(plan) ? (plan.choice.lists["decision.pickInstances"] ?? []).map(({ stream, instance }) => ({ stream: stream ?? "", instance: instance ?? "" })) : [];
+    const picks = picked.length > 0 ? picked : undefined;
+    const opened = kit === undefined ? await journey.openReview(location, picks) : await openRecovering(kit, () => journey.openReview(location, picks));
     if (opened.outcome.kind === "returned") {
       // The product sent the owner straight back to the client: that redirect is the product's answer to the request.
       const arrival = journey.lastArrival();
@@ -248,6 +288,8 @@ export function authorizationFamilyFromKit(parts: KitAuthorizationParts): Author
     if (opened.outcome.kind === "stuck") {
       const refusal = await journey.shownRefusal();
       if (refusal !== undefined) {
+        // The page shows only that the request was not approved; the review route says why. Kept for a reader of the run's log.
+        if (kit !== undefined) process.stderr.write(`[owner-review] the page refused the request; the review route says ${(await refusedReviewNote(kit, journey, opened.outcome.url).catch(() => "")) || "nothing"}\n`);
         throw new ProductAnswer("authorization.review", {
           status: 400,
           body: refusal,
@@ -277,31 +319,59 @@ export function authorizationFamilyFromKit(parts: KitAuthorizationParts): Author
     if (read?.sourceKind !== undefined) lastReviewedDeclaration = { kind: read.sourceKind, ...(read.declarationVersion !== undefined && { version: read.declarationVersion }) };
     const decideByRoute = kit?.parameters.routes?.reviewDecision;
     let approvedCode: string | undefined;
+    const retainedBinding = async () => {
+      const grantId = await grantOfReview(approvedCode, digest, read?.sourceAlias);
+      if (!grantId || read?.sourceAlias === undefined || !digest) return null;
+      const scoped = bindRetainedOwnerFloor(await retainedRecord(grantId, read.sourceAlias), grantId, digest);
+      return scoped === null ? null : {
+        provenance: "independent-owner-readback" as const,
+        grantId,
+        subjectAlias: "owner",
+        revision: digest,
+        floor: scoped.floor,
+        terms: null,
+      };
+    };
     return {
       artifact: read?.artifact ?? null,
       revision: digest ?? "",
       shown: read?.shown ?? null,
       ...(statements !== undefined && { disclosureStatements: statements }),
+      // Declaration wording the owner's steps before this review showed, from their own captures.
+      ...(read !== undefined && read.earlierSteps.length > 0 && { earlierSteps: read.earlierSteps }),
       ...(shown !== undefined && { renderedHtml: shown }),
-      retained: () => Promise.resolve(null),
+      // The terms the owner's retained consent record keeps for this approval, found through the owner's own routes.
+      retained: async () => {
+        if (kit?.parameters.routes?.grantConsent === undefined || !digest || !read?.shown) return null;
+        const grantId = await grantOfReview(approvedCode, digest, read.sourceAlias);
+        if (!grantId) return null;
+        return retainedTermsOf(plainObject(plainObject(await retainedRecord(grantId, read.sourceAlias)).evidence), digest, read.shown);
+      },
       ...(kit?.parameters.routes?.grantConsent !== undefined && {
-        retainedBinding: async () => {
-          const grantId = approvedCode === undefined ? undefined : grantByApprovalCode.get(approvedCode);
-          if (!grantId || read?.sourceAlias === undefined || !digest) return null;
-          const scoped = bindRetainedOwnerFloor(await retainedRecord(grantId, read.sourceAlias), grantId, digest);
-          return scoped === null ? null : {
-            provenance: "independent-owner-readback" as const,
-            grantId,
-            subjectAlias: "owner",
-            revision: digest,
-            floor: scoped.floor,
-            terms: null,
-          };
+        retainedBinding,
+        // The same readback after the authorization server stopped and started again on its own stored state: the launcher's
+        // `restart-server` fault. A launcher that offers no such fault, or a run with no case channel, leaves the case Not run.
+        retainedBindingAfterRestart: async () => {
+          const channel = caseChannelFromEnv();
+          if (channel === undefined) {
+            process.stderr.write("[restart-readback] no case channel\n");
+            return null;
+          }
+          try {
+            await channel.stopProduct();
+            await channel.startAgain();
+          } catch (error) {
+            process.stderr.write(`[restart-readback] restart refused: ${String(error instanceof Error ? error.message : error).slice(0, 300)}\n`);
+            return null;
+          }
+          const again = await retainedBinding();
+          process.stderr.write(`[restart-readback] after restart ${again === null ? "no record" : "record read"}\n`);
+          return again;
         },
         retainedDisplay: async () => {
-          const grantId = approvedCode === undefined ? undefined : grantByApprovalCode.get(approvedCode);
-          if (!grantId || read?.sourceAlias === undefined || !digest) return null;
-          const record = await retainedRecord(grantId, read.sourceAlias);
+          const grantId = await grantOfReview(approvedCode, digest, read?.sourceAlias);
+          if (!grantId || !digest) return null;
+          const record = await retainedRecord(grantId, read?.sourceAlias);
           if (bindRetainedOwnerFloor(record, grantId, digest) === null) return null;
           const values = record?.display_values;
           if (!Array.isArray(values)) return null;
@@ -324,7 +394,7 @@ export function authorizationFamilyFromKit(parts: KitAuthorizationParts): Author
         if (decided !== undefined) {
           const redirect = text(decided.returned.redirectUri);
           return redirect !== undefined && decided.reply.status >= 200 && decided.reply.status < 300
-            ? new Response(null, { status: 302, headers: { location: redirect } })
+            ? new Response(null, { status: 302, headers: { location: withClientState(redirect) } })
             : new Response(decided.reply.text === "" ? null : decided.reply.text, { status: decided.reply.status, headers: decided.reply.headers });
         }
         // A narrowing the decision route declares it carries is the owner's call on that route, with the digest the review showed
@@ -337,8 +407,11 @@ export function authorizationFamilyFromKit(parts: KitAuthorizationParts): Author
             routeContext(kit, await journey.signedInOwner())
           );
           const redirect = text(routed.returned.redirectUri);
+          // An approval the route took binds its code to this review's digest, like one taken on the page.
+          const routedCode = redirect === undefined ? null : URL.parse(redirect)?.searchParams.get("code") ?? null;
+          if (routedCode && !URL.parse(redirect as string)?.searchParams.has("error") && routed.reply.status >= 200 && routed.reply.status < 300) approvedCode = routedCode;
           return redirect !== undefined && routed.reply.status >= 200 && routed.reply.status < 300
-            ? new Response(null, { status: 302, headers: { location: redirect } })
+            ? new Response(null, { status: 302, headers: { location: withClientState(redirect) } })
             : new Response(routed.reply.text === "" ? null : routed.reply.text, { status: routed.reply.status, headers: routed.reply.headers });
         }
         // The owner's choice goes with an approval only: a decline needs no narrowing.
@@ -350,13 +423,20 @@ export function authorizationFamilyFromKit(parts: KitAuthorizationParts): Author
           const sessionId = read?.sessionId ?? (opened.outcome.kind === "awaiting-decision" ? await sessionOfPage(kit, journey, opened.outcome.url).catch(() => undefined) : undefined);
           const routed = sessionId === undefined ? undefined : await decideOnRoute(kit, journey, { sessionId, revision: digest, sourceAlias: read?.sourceAlias }, decision === "approve" ? "approve" : "deny");
           if (routed !== undefined) {
+            const routedCode = routed.arrival?.get("code");
+            if (decision === "approve" && routedCode && !routed.arrival?.has("error") && digest !== undefined && digest !== "" && revision === digest) approvedCode = routedCode;
             return routed.arrival
-              ? new Response(null, { status: 302, headers: { location: new URL(`${target.redirectUri}?${routed.arrival}`).href } })
+              ? new Response(null, { status: 302, headers: { location: new URL(`${target.redirectUri}?${arrivalFromRoute(routed.arrival, CLIENT_REQUEST_STATE)}`).href } })
               : new Response(routed.reply.reply.text === "" ? null : routed.reply.reply.text, { status: routed.reply.reply.status, headers: routed.reply.reply.headers });
           }
         }
         if (played.arrival === undefined) {
           const reason = played.outcome.kind === "stuck" ? played.outcome.reason : "The owner was never sent back to the client";
+          // Several accounts picked, and the product's page then refuses the request: that refusal is the product's answer to the pick.
+          if (picks !== undefined && picks.length > 1 && played.outcome.kind === "stuck") {
+            const refusal = await journey.shownRefusal();
+            if (refusal !== undefined) throw new ProductAnswer("authorization.review", { status: 400, body: refusal, request: { method: "GET", url: location } });
+          }
           if (taking !== undefined) {
             throw stop.control(`owner-review.${taking.decision === "narrow" ? "narrow" : taking.decision}`, `The product's own pages did not take this owner choice: ${reason}`);
           }
@@ -490,6 +570,20 @@ export function authorizationFamilyFromKit(parts: KitAuthorizationParts): Author
         const arrival = arrivalFromRoute(routed?.arrival, CLIENT_REQUEST_STATE);
         if (arrival === undefined) return null;
         return new Response(null, { status: 302, headers: { location: new URL(`${target.redirectUri}?${arrival}`).href } });
+      },
+    }),
+    // A client's token and the owner's source-wide credential each read the fixture stream's records on the product's resource
+    // address, so the review's connection and the grant's client handle for it can be compared by what they read.
+    ...(parts.run?.bases.rs !== undefined && parts.run.parameters.routes?.ownerTokenMint !== undefined && {
+      instanceRecords: {
+        client: (token: string, stream: string) =>
+          fetch(`${(parts.run as KitRun).bases.rs?.replace(/\/$/u, "")}/v1/streams/${encodeURIComponent(stream)}/records`, { headers: { authorization: `Bearer ${token}` } }),
+        owner: async (stream: string) => {
+          const run = parts.run as KitRun;
+          const alias = productSourceId(run, SELECTION_FIXTURE.source);
+          const token = await mintedOwner(run, routeContext(run, await journey.signedInOwner()), { ...baseValues(run), source: SELECTION_FIXTURE.source, sourceAlias: alias })?.reader();
+          return fetch(`${run.bases.rs?.replace(/\/$/u, "")}/v1/streams/${encodeURIComponent(stream)}/records`, { headers: { authorization: `Bearer ${token ?? ""}` } });
+        },
       },
     }),
     ...(parts.run?.parameters.routes?.grantConsent !== undefined && {

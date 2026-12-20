@@ -33,8 +33,19 @@ const listOf = (words: string | undefined): string[] | undefined => {
   return words !== undefined && colon > 0 ? words.slice(colon + 1).split(",").map((item) => item.trim()).filter(Boolean) : undefined;
 };
 
+/** The fields a page's floor line names. A line that words the floor as "none" is the explicit empty floor, not a field named none. */
+export const floorOf = (words: string | undefined): string[] | undefined => {
+  const named = listOf(words);
+  return named?.length === 1 && named[0]?.toLowerCase() === "none" ? [] : named;
+};
+
 /** Only the final display task supplies shown terms. The route supplies the separate artifact and the stream names
  * to look for. An uncaptured field stays unread even when the artifact states it. */
+/** The digest the owner approves with: the narrowed read's when the owner narrows (the product digests the narrowed selection), else the plain read's. */
+export function approvalDigest(plain: Readonly<Record<string, unknown>>, narrowed: Readonly<Record<string, unknown>> | undefined): string | undefined {
+  return text(narrowed?.reviewDigest) ?? text(plain.reviewDigest);
+}
+
 export async function readOpenReview(
   run: KitRun,
   owner: PushedOwner,
@@ -134,7 +145,7 @@ export async function readOpenReview(
   const streams = artifact?.streams.map(({ name }) => {
     const fields = listOf(get(`stream.${name}.fields`));
     const instanceIds = listOf(get(`stream.${name}.instances`));
-    const required = listOf(get(`stream.${name}.requiredFields`));
+    const required = floorOf(get(`stream.${name}.requiredFields`));
     const resources = listOf(get(`stream.${name}.resources`));
     if (!fields || !instanceIds) return undefined;
     // The page states a stream's window in the owner's own wording ("From January 1, 2026 (included)"), which carries no
@@ -224,16 +235,26 @@ export async function readOpenReview(
   const streamChoices = necessity.length > 0
     ? { language: (necessityLanguage ?? "").toLowerCase().split("-")[0] as string, labels: necessity.map(({ stream, text }) => ({ stream, text })) }
     : undefined;
+  if (onePage !== undefined && ownerReviewQuery !== undefined) {
+    // What the earlier-step read had to work with, for a run where no earlier wording was found.
+    const wording = (artifact?.streams ?? []).map(({ name }) => `${name}: ${(["label", "detail", "description"] as const).map((part) => `${part}=${JSON.stringify(regions?.[`stream.${name}.${part}`]?.found === true ? regions[`stream.${name}.${part}`]?.text ?? null : null)}`).join(" ")}`);
+    const ids = Array.isArray(returned.displayValues) ? (returned.displayValues as Array<Record<string, unknown>>).map((row) => String(row?.id)) : [];
+    process.stderr.write(`[earlier-step] page wording ${wording.join("; ") || "none"}; review display values ${ids.join(", ") || "none"}\n`);
+  }
   return {
     artifact,
     ...(streamChoices && { streamChoices }),
     // Declaration text the steps before this final review showed, from their own captures.
-    earlierSteps: earlierStepsOf(outcome.ran),
+    earlierSteps: [
+      ...earlierStepsOf(outcome.ran),
+      ...earlierStreamWording(artifact?.streams?.map(({ name }) => name) ?? [], regions, returned.displayValues, ownerReviewQuery !== undefined && ownerReviewQuery !== "", before?.html),
+    ],
     terms,
     // A kit that names the region holding the link to an explanation: a read page that does not draw it offers none.
     offersNoExplanation: run.parameters.disclosure?.explanation !== undefined && onePage !== undefined && statements !== undefined && absent(run.parameters.disclosure.explanation),
     shown: reviewTermsOf({ ...terms, accessMode }),
-    revision: text(returned.reviewDigest),
+    // The digest the owner approves with is the one of the review as narrowed (a product digests the narrowed selection).
+    revision: approvalDigest(returned, narrowedRead?.reply.status === 200 ? narrowedRead.returned : undefined),
     // The display values the review route says it chose, with their languages: what the approval binds (AS-34).
     ...(Array.isArray(returned.displayValues) && { displayValues: returned.displayValues as readonly Record<string, unknown>[] }),
     sessionId,
@@ -320,4 +341,31 @@ export async function decideOnRoute(
   );
   const redirect = text(reply.returned.redirectUri);
   return { reply, ...(redirect !== undefined && reply.reply.status >= 200 && reply.reply.status < 300 && { arrival: new URL(redirect).searchParams }) };
+}
+
+/**
+ * The wording the page drew beside each stream before any choice (kit regions `stream.{stream}.label|detail|description`) counts
+ * as declaration text only when it is exactly the display value the review bound for it (`streams[stream].display.label`, `.detail`,
+ * `.description`): a label the page derives from the stream's name is not the declaration's. The step affected the choice when the
+ * owner then narrowed the request. The page it was read from is the page as the owner saw it before that choice.
+ */
+export function earlierStreamWording(
+  streams: readonly string[],
+  regions: Readonly<Record<string, CapturedRegion>> | undefined,
+  displayValues: unknown,
+  narrowed: boolean,
+  page: string | undefined
+): { readonly affectedChoice: boolean; readonly label: { readonly member: string; readonly language: string | null; readonly text: string }; readonly page?: string }[] {
+  if (regions === undefined || !Array.isArray(displayValues)) return [];
+  const same = (left: string, right: string) => left.replace(/\s+/gu, " ").trim() === right.replace(/\s+/gu, " ").trim();
+  return streams.flatMap((stream) =>
+    (["label", "detail", "description"] as const).flatMap((part) => {
+      const shown = regions[`stream.${stream}.${part}`];
+      const id = part === "description" ? `streams[${stream}].description` : `streams[${stream}].display.${part}`;
+      const bound = (displayValues as Array<Record<string, unknown>>).find((row) => row?.id === id && typeof row.value === "string" && shown?.found === true && typeof shown.text === "string" && same(row.value, shown.text));
+      return bound === undefined
+        ? []
+        : [{ affectedChoice: narrowed, label: { member: id, language: typeof bound.language === "string" ? bound.language : null, text: bound.value as string }, ...(page && { page }) }];
+    })
+  );
 }

@@ -90,6 +90,8 @@ const recordedStages = lifecycleCase(
       return inconclusive("The first lifecycle response did not contain a decoded answer.");
     }
     const first = entry(firstReply, grant);
+    const firstAnsweredAt = time(first.assessed_at);
+    process.stderr.write(`[first-return] first answer assessed_at ${JSON.stringify(first.assessed_at)} window ${beforeFirst}-${afterFirst}\n`);
     const instructionId = object(first.erasure).instruction_id;
     if (
       !matches(first, "revoked", "erase", time(first.ended_at)) ||
@@ -148,10 +150,13 @@ const recordedStages = lifecycleCase(
       return inconclusive("Completion report returned no decoded lifecycle answer.");
     }
     const after = await decidingRun(() => evidence.instruction(grant.grantId));
+    process.stderr.write(`[erasure-instruction] expected accepted ${acceptedAt} receipt ${receiptAt} completed ${completedAt} exception ${exceptionAt}; first return between ${beforeFirst} and ${afterFirst}; read ${JSON.stringify(after)}; owner stage ${JSON.stringify((await ownerRow())?.stage)}\n`);
     return complete.status === 200 &&
       (await ownerRow())?.stage === "completed" &&
       after?.acceptedAt === acceptedAt &&
-      isBetween(after.firstReturnedAt, beforeFirst, afterFirst) &&
+      // The first return is the instant the AS answered, which its own answer states (the product clock may sit ahead of real time after the move above).
+      firstAnsweredAt !== undefined &&
+      after.firstReturnedAt === firstAnsweredAt &&
       after.firstReturnedAt > acceptedAt &&
       after.receiptAt === receiptAt &&
       after.completedAt === completedAt &&

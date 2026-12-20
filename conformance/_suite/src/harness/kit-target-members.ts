@@ -15,7 +15,8 @@ import { kitOperatorHttpFixture } from "./seed/operator-http-fixture.ts";
 import { kitProjectionMeaning } from "./seed/projection-meaning.ts";
 import { kitOwnerReads } from "./families/tokens-owner-controls.ts";
 import { kitIntrospect } from "./seed/token-introspect.ts";
-import { connectionOf } from "./kit/kit-config.ts";
+import { baseValues, connectionOf, defaultOwnerSourceValues, routeContext } from "./kit/kit-config.ts";
+import { mintedOwner } from "./seed/minted-owner.ts";
 import { SELECTION_CONNECTION } from "./seed/selection-seed.ts";
 import { source as SELECTION_SOURCE } from "./standins/authorization.ts";
 import { productSourceId } from "./journey/api-approval.ts";
@@ -23,7 +24,7 @@ import { type ApiApprovalMemberParts, type ApiApprovalMembers, apiApprovalMember
 import { type SelectionMemberParts, selectionMembers } from "./journey/selection-members.ts";
 import { declarationDocumentMember, declarationSubmitMember } from "./seed/declaration-submit.ts";
 import type { WholeStoreBackup } from "./whole-store-backup.ts";
-import { kitRecordOperatorFixture } from "./seed/operator-fixture.ts";
+import { kitRecordOperatorFixture, OPERATOR_SOURCE } from "./seed/operator-fixture.ts";
 import { type PushedOwner, pushedApprovalMembers } from "./families/flip-auth-pushed-approval.ts";
 import { pushedSelectionMembers, type RenderRevisionHooks } from "./families/flip-auth-pushed-selection.ts";
 import { pushedPrivacyFixture } from "./families/flip-auth-privacy.ts";
@@ -68,7 +69,7 @@ const FIXTURE_MEMBERS = [
   "sparseProjectionFixture",
 ] as const;
 
-export type KitTargetMemberName = (typeof GRANT_MEMBERS)[number] | (typeof SELECTION_MEMBERS)[number] | "submitDeclaration" | "submitDeclarationDocument" | "recordOperatorFixture" | "operatorHttpFixture" | "projectionMeaningFixture" | "issueMultiInstanceGrant" | "fanInSelectionAttempt" | (typeof FIXTURE_MEMBERS)[number] | "envelopeConsentFixture" | "offerUrlHostedClientIdentity" | "openUrlHostedClientDocument" | "passiveOperatorEvidence" | (typeof FLIP_AUTH_MEMBERS)[number];
+export type KitTargetMemberName = (typeof GRANT_MEMBERS)[number] | (typeof SELECTION_MEMBERS)[number] | "submitDeclaration" | "submitDeclarationDocument" | "recordOperatorFixture" | "operatorHttpFixture" | "projectionMeaningFixture" | "issueMultiInstanceGrant" | "fanInSelectionAttempt" | (typeof FIXTURE_MEMBERS)[number] | "envelopeConsentFixture" | "offerUrlHostedClientIdentity" | "openUrlHostedClientDocument" | "passiveOperatorEvidence" | "ownerSubjectExchange" | (typeof FLIP_AUTH_MEMBERS)[number];
 export type KitTargetMembers = { readonly [Name in KitTargetMemberName]?: NonNullable<TargetAdapter[Name]> };
 
 /** The record fixtures from the seed. A fixture the seed cannot support is null, as a target without the member answers. */
@@ -115,7 +116,7 @@ export function kitTargetMembers(parts: KitTargetMemberParts): KitTargetMembers 
   const recordOperatorFixture = kitRecordOperatorFixture({ run, session: parts.session, ...(parts.grant && { grant: parts.grant }), ...(parts.wholeStore && { wholeStore: parts.wholeStore }) });
   const operatorHttpFixture =
     recordOperatorFixture && parts.grant && parts.queryBase
-      ? kitOperatorHttpFixture({ run, open: recordOperatorFixture, grant: parts.grant, queryBase: () => parts.queryBase?.() ?? "/v1", ...(submitDeclarationDocument && { publish: submitDeclarationDocument }), ...(introspect && { introspect: (token: string, asOwner?: string) => introspect(token, asOwner) }) })
+      ? kitOperatorHttpFixture({ run, open: recordOperatorFixture, grant: parts.grant, queryBase: () => parts.queryBase?.() ?? "/v1", ...(submitDeclarationDocument && { publish: submitDeclarationDocument }), ...(introspect && { introspect: (token: string, asOwner?: string) => introspect(token, asOwner) }), ownerReader: async () => { const alias = run.parameters.sourceAliases?.[OPERATOR_SOURCE.id]; return alias === undefined ? undefined : mintedOwner(run, routeContext(run, await parts.session()), { ...baseValues(run), source: OPERATOR_SOURCE.id, sourceAlias: alias })?.reader(); } })
       : undefined;
   const projectionMeaningFixture =
     recordOperatorFixture && parts.grant ? kitProjectionMeaning({ open: recordOperatorFixture, grant: parts.grant }) : undefined;
@@ -142,8 +143,13 @@ export function kitTargetMembers(parts: KitTargetMemberParts): KitTargetMembers 
     ...(submitDeclaration && { submitDeclaration }),
     ...(submitDeclarationDocument && { submitDeclarationDocument }),
     ...(parts.legacy && fixtureMembers(parts.legacy)),
+    // A product that mints the owner's credential for one source names no second owner subject: one more request to its own mint
+    // route is the exchange a second-subject leg that does not apply cites.
+    ...(run.parameters.routes?.ownerTokenMint && run.parameters.routes.instanceRegister && {
+      ownerSubjectExchange: async () => void (await mintedOwner(run, routeContext(run, await parts.session()), { ...baseValues(run), ...defaultOwnerSourceValues(run) })?.reader()),
+    }),
     // flip:hosted
-    ...hostedClientMembers({ run, sourceId: parts.sourceId }),
+    ...hostedClientMembers({ run, sourceId: parts.sourceId, ...(parts.pushedOwner && { owner: parts.pushedOwner }) }),
     // flip:passive: the suite sends the setup requests of the passive operator records itself (M6), from the kit's routes.
     ...(parts.legacy && kitPassiveEvidence({ legacy: parts.legacy, run, session: parts.session, sourceId: parts.sourceId, ...(parts.queryBase && { queryBase: parts.queryBase }), ...(parts.storedFault && { storedFault: parts.storedFault }), ...(parts.introspect && { introspect: parts.introspect }) })),
     ...flip,

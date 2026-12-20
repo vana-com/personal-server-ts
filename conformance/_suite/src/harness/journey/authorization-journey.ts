@@ -8,6 +8,7 @@
 // There is no approval shortcut inside the product, and a product whose pages cannot be driven gets "not run", never
 // a verdict.
 
+import { recordProductExchange } from "../case-exchanges.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -379,7 +380,12 @@ export class AuthorizationJourney {
       // Redirects that came back since the review was opened answered other requests, not this one.
       const arrivedBefore = this.arrivalLog.length;
       const outcome = await this.playOwnerOn(reviewUrl !== undefined && here !== reviewUrl ? reviewUrl : undefined, decision, arrivedBefore, choice);
-      return { outcome, ...(this.arrivalLog.length > arrivedBefore && { arrival: this.arrivalLog.at(-1) as URLSearchParams }) };
+      const landed = this.arrivalLog.length > arrivedBefore ? (this.arrivalLog.at(-1) as URLSearchParams) : undefined;
+      if (landed !== undefined) {
+        // What the owner's browser landed on is a request the suite's own listener received, kept like any other exchange.
+        recordProductExchange({ method: "GET", url: `http://127.0.0.1:${(this.listener.address() as AddressInfo).port}/callback?${landed.toString()}`, status: 200 });
+      }
+      return { outcome, ...(landed !== undefined && { arrival: landed }) };
     });
     this.queue = next.catch(() => undefined);
     return next;
@@ -420,6 +426,11 @@ export class AuthorizationJourney {
     // The browser's network events, then its resource timing: the timing keeps only its first 250 entries, which a development page's script chunks can fill.
     const timed = await page.evaluate<string[]>("performance.getEntriesByType('resource').map((entry) => entry.name)").catch(() => []);
     return [...new Set([...timed, ...page.requests.addresses()])];
+  }
+
+  async pageWords(): Promise<string> {
+    const page = await this.page();
+    return await page.evaluate<string>("(document.body?.innerText ?? '').replace(/\\s+/g, ' ').trim().slice(0, 700)").catch(() => "");
   }
 
   /**
@@ -657,11 +668,17 @@ export class AuthorizationJourney {
     });
     const arrival = this.arrivals.get(state);
     this.arrivals.delete(state);
+    // The suite's own listener is what the owner's browser landed on: that request is an exchange the suite observed itself, kept
+    // so a case that judges the callback's parameters has the recorded exchange (the browser, not the product, made it).
+    if (arrival !== undefined) {
+      recordProductExchange({ method: "GET", url: `${origin}/callback?${arrival.toString()}`, status: 200 });
+    }
     if (outcome.kind !== "returned" || arrival === undefined) {
       // A product that refuses the request itself answers with an OAuth error, not a page the owner can act on.
       // That is the product's answer to the request, which the suite judges; it is not a failure of the owner's pages.
       const refusal = await this.refusalShown();
       if (refusal !== undefined) {
+        process.stderr.write(`[issue-refusal] ${JSON.stringify(refusal).slice(0, 400)}\n`);
         throw new ProductAnswer("issueGrant", { status: 400, body: refusal });
       }
       // A request the product refused by name that its page could only show generically is read back through the kit's review route.
@@ -745,7 +762,13 @@ export class AuthorizationJourney {
     const selector = this.run.parameters.refusalNotice;
     if (selector === undefined) return undefined;
     const present = await page.evaluate<boolean>(`document.querySelector(${JSON.stringify(selector)}) !== null`).catch(() => false);
-    return present ? {} : undefined;
+    if (!present) return undefined;
+    const attribute = this.run.parameters.refusalCodeAttribute;
+    if (attribute === undefined) return {};
+    const code = await page
+      .evaluate<string | null>(`(document.querySelector(${JSON.stringify(selector)}.split(",").map((part) => part.trim() + "[" + ${JSON.stringify(attribute)} + "]").join(",")) ?? document.createElement("i")).getAttribute(${JSON.stringify(attribute)})`)
+      .catch(() => null);
+    return typeof code === "string" && code.length > 0 ? { error: code } : {};
   }
 
   /** The OAuth error the product's authorization endpoint is showing in the browser, when it shows one. */

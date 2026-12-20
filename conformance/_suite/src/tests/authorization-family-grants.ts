@@ -39,6 +39,7 @@ import { joinWithReadings, maskedText, readingPending } from "./reading-statemen
 import {
   affirmsDisclosure,
   callback,
+  callbackNote,
   decideSentRefusals,
   discovery,
   defineAuthorizationCase,
@@ -485,8 +486,26 @@ function recordedCallbackQuery(rows: readonly Evidence[], registeredRedirect: st
     if (parsed?.pathname === redirectPath) {
       return parsed.searchParams;
     }
+    // A decision route that answers with the address the owner is sent back to (`redirect_uri` in its body, or a Location
+    // header) records that callback in its own reply.
+    const landed = redirectOfReply(row);
+    const landedUrl = landed === undefined ? undefined : URL.parse(landed, "https://recorded.invalid");
+    if (landedUrl?.pathname === redirectPath) {
+      return landedUrl.searchParams;
+    }
   }
   return undefined;
+}
+
+function redirectOfReply(row: Evidence): string | undefined {
+  const location = Object.entries(row.wire?.response.headers ?? {}).find(([name]) => name.toLowerCase() === "location")?.[1];
+  if (location !== undefined) return location;
+  try {
+    const body = JSON.parse(row.wire?.response.body ?? "") as { redirect_uri?: unknown } | null;
+    return typeof body?.redirect_uri === "string" ? body.redirect_uri : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -517,6 +536,7 @@ export function callbackBoundVerdict(
   });
   const row = recordedCallbackQuery(recorded, registeredRedirect);
   if (!row) {
+    process.stderr.write(`[callback-record] extra ${JSON.stringify([...front.keys()].filter((name) => isExtra([name, ""])))}; rows ${JSON.stringify(recorded.map((entry) => [entry.wire?.request.target?.slice(0, 80), entry.wire?.response.body?.slice(0, 80)]).slice(-8))}\n`);
     return notRun("A recorded exchange for the callback the browser landed on, with its extra parameters");
   }
   const extra = [...row.entries()].filter(isExtra);
@@ -3066,6 +3086,7 @@ export const AUTHORIZATION_GRANT_CASES = [
         "The expanded streams and fields shown in authenticated owner review."
       );
     }
+    process.stderr.write(`[wildcard] c1=${c1} c2=${c2} c3=${c3} c4=${c4} c5=${c5} c6=${c6}; expected ${JSON.stringify(expectedNames)}; grant rows ${JSON.stringify(rows.map((row) => ({ name: row.name, instances: row.instance_ids, fields: row.fields })))}; review ${JSON.stringify(wildcard.review.shown?.streams?.map((row) => ({ name: row.name, fields: row.fields })))}; preset ${JSON.stringify(presetRows.map((row) => ({ name: row.name, fields: row.fields })))}; field wildcard ${JSON.stringify(fieldWildcardRow && { name: fieldWildcardRow.name, fields: fieldWildcardRow.fields })}\n`);
     return withExchangeEvidence(
       observed(
         "Owner review and resulting grants for wildcard and declared preset",
@@ -5361,6 +5382,7 @@ export const AUTHORIZATION_GRANT_CASES = [
       // A row that states a wrong floor fails the record whatever else is missing; only a clean set is gated.
       const present = surfaces.filter((row) => row !== undefined);
       const matches = present.every(explicitlyEmpty);
+      process.stderr.write(`[empty-floor] ${surfaceNames.map((surface, index) => `${surface}: ${surfaces[index] === undefined ? "unstated" : JSON.stringify(record(surfaces[index]).required_fields)}`).join("; ")}\n`);
       const all = observed(
         "Reviewed, retained, client-visible and RS-visible required fields of a stream that requires none",
         matches,
@@ -5556,7 +5578,7 @@ export const AUTHORIZATION_GRANT_CASES = [
     const issued = await issue(family, selection(), {
       streams: { [FIXTURE.stream]: { fields: [FIXTURE.floor, FIXTURE.minimum] } },
     });
-    requireDecision(issued.issued, "A successful exchange for the earlier approval");
+    requireDecision(issued.issued, `A successful exchange for the earlier approval (the approval ${callbackNote(issued.approval, family.client)}${issued.response ? `; the exchange answered HTTP ${issued.response.status}` : ""})`);
     const earlier = requiredObservation(
       issued.review.earlierSteps,
       reason.fixture("earlier-review-and-retained-consent", "Earlier consent display observation")
