@@ -6,6 +6,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+// @ts-expect-error a plain module of the kit
 import { privacyRecordPart } from "../scripts/privacy-record.mjs";
 
 const record = readFileSync(new URL("../../packages/server/src/routes/pdpp-auth-privacy.md", import.meta.url), "utf8");

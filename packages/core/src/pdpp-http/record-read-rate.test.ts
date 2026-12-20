@@ -34,7 +34,7 @@ describe("per-grant record read limiter", () => {
   });
 
   it("keeps the map bounded and never resets a depleted grant", () => {
-    let now = 0;
+    const now = 0;
     const take = recordReadGrantLimiter(
       { burstRequests: 2, requestsPerSecond: 1, maxGrants: 2 },
       () => now,
@@ -108,7 +108,7 @@ describe("per-grant record read limiter", () => {
   });
 
   it("forgives a new grant's admission only the smallest debt in the table", () => {
-    let now = 0;
+    const now = 0;
     const take = recordReadGrantLimiter(
       { burstRequests: 10, requestsPerSecond: 1, maxGrants: 2 },
       () => now,

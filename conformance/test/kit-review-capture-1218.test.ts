@@ -24,11 +24,11 @@ test("the consent page's show task names the regions the suite reads of the fina
   }
 });
 
-test("the page states no client identifier, so the kit captures none and maps none from the review route", () => {
-  // Account shows the app's name. A client id mapped from the route and unread on the page would read as a difference.
-  assert.equal(captures.has("requesterLabel"), false);
+test("the page names the requester, so the kit captures that name and maps the requester from the review route", () => {
+  // Account shows the app's name in its own region; the review route answers with the requester the owner reviews.
+  assert.equal(captures.get("requesterLabel"), '[data-testid="pdpp-requester-name"]');
   const returns = (part("auth") as { routes: { reviewRead: { returns: Record<string, string> } } }).routes.reviewRead.returns;
-  assert.equal("clientId" in returns, false);
+  assert.equal(returns.clientId, "$.review.requester.client_id");
   assert.equal(returns.retention, "$.review.policy.retention");
 });
 

@@ -34,7 +34,10 @@ test("complete: mints an owner token and posts the digest of the empty live set"
     req.on("end", () => {
       const body = JSON.parse(Buffer.concat(chunks).toString() || "{}");
       res.setHeader("content-type", "application/json");
-      if (req.url === "/pdpp/v1/owner/token") return res.end(JSON.stringify({ access_token: "tok" }));
+      if (req.url === "/pdpp/v1/owner/token") {
+        res.end(JSON.stringify({ access_token: "tok" }));
+        return;
+      }
       posted = { auth: req.headers.authorization, url: req.url, body };
       res.end(JSON.stringify({ receipts: [{ stream: "empty", live_count: 0 }] }));
     });

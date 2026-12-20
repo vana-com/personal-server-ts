@@ -34,7 +34,7 @@ test("every region the kit reads is one the show task captures", () => {
 });
 
 test("each held-data sentence the Personal Server writes is tagged with the facet it states", () => {
-  const tagged = [...HELD, ONWARD.split(". ")[0] + ".", ONWARD.split(". ")[1]].map((text) =>
+  const tagged = [...HELD, ONWARD.split(". ")[0] + ".", ONWARD.split(". ")[1] ?? ""].map((text) =>
     Object.entries(pages.disclosure.facets).find(([, sources]) => sources.some((source) => new RegExp(source, "iu").test(text)))?.[0]
   );
   assert.deepEqual(tagged, [

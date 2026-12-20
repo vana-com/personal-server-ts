@@ -13,7 +13,7 @@ import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const SUITE = path.join(realpathSync(fileURLToPath(new URL("../node_modules/@pdpp/conformance-suite", import.meta.url))));
-const decoder = (await import(pathToFileURL(path.join(SUITE, "src/harness/owner-view-decoder.ts")).href)) as typeof import("@pdpp/conformance-suite/src/harness/owner-view-decoder.ts");
+const decoder = (await import(pathToFileURL(path.join(SUITE, "src/harness/owner-view-decoder.ts")).href)) as typeof import("../node_modules/@pdpp/conformance-suite/src/harness/owner-view-decoder.ts");
 
 const part = JSON.parse(readFileSync(new URL("../v3/parts/owner-views.json", import.meta.url), "utf8")) as {
   ownerLifecycleView: Parameters<typeof decoder.decodeOwnerView>[0][];
@@ -80,7 +80,9 @@ test("the grant list decoder finds every fact it declares, so none is reported m
   assert.equal(ended?.processingStopsBy, "2026-12-19T10:01:00.000Z");
   assert.equal((ended?.exceptions as unknown[]).length, 1);
   // A grant with no instruction has none of the erasure facts: absent, as the cases that check "no receipt yet" read it.
-  assert.deepEqual(Object.keys(live ?? {}).sort(), ["grantId", "readState"]);
+  // Its disposition is still stated ("not_applicable"), because the owner's grant list states it for every grant.
+  assert.deepEqual(Object.keys(live ?? {}).sort(), ["disposition", "grantId", "readState"]);
+  assert.equal(live?.disposition, "not_applicable");
 });
 
 // The affected set and decommission view the owner's offer reads (AffectedGrant and decommissionView, lifecycle.ts).

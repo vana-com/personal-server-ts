@@ -25,11 +25,13 @@ test("the kit offers connection removal and says it retires the handle, because 
   assert.equal(base.instanceRemoval, "retires-handle");
 });
 
-test("the kit names the two clients the launcher registers in the registry's identity states", () => {
-  // scripts/vana-target.sh registers identity_named (client_name) and identity_approved (client_name, app_approved).
+test("the kit names the clients the launcher registers in the registry's identity states", () => {
+  // music_recommendations is the app that asks with no name and no trust. scripts/vana-target.sh registers
+  // identity_named (client_name) and identity_approved (client_name, app_approved).
   assert.deepEqual(
     base.identityClients?.map(({ clientId, sources, trusted }) => ({ clientId, sources, trusted })),
     [
+      { clientId: "music_recommendations", sources: [], trusted: false },
       { clientId: "identity_named", sources: ["registration"], trusted: false },
       { clientId: "identity_approved", sources: ["registration"], trusted: true },
     ]
@@ -41,13 +43,13 @@ test("the kit's ingest passes a record's op through, so a delete the suite sends
   assert.equal(res.routes.ingest?.body?.body?.op, "{record.op?}");
 });
 
-test("the kit's declaration routes publish views only on the stream that declares them, as Core 5 says", () => {
+test("the kit's declaration routes pass the suite's views through, on the stream and at the source as the suite sends them", () => {
   // Core publishes a view on its stream (`streams[].views`, each with `id`, `label` and `fields`). The product serves
-  // that list in owner stream metadata, so the kit adds no source-level list: such a list would also show the view on
-  // every other stream that declares its fields.
+  // the declaration's views in owner stream metadata, so the kit passes the suite's own lists through unchanged and
+  // adds none: `{...?}` drops a list the suite does not send.
   for (const name of ["declarationSubmit", "declarationWithdraw", "viewChange"]) {
-    assert.equal(res.routes[name]?.body?.views as unknown, undefined, name);
-    const streams = res.routes[name]?.body?.streams as { body?: { views?: unknown } } | undefined;
+    assert.equal(res.routes[name]?.body?.views as unknown, "{declaration.views?}", name);
+    const streams = (res.routes[name]?.body as Record<string, unknown> | undefined)?.["streams"] as { body?: { views?: unknown } } | undefined;
     assert.equal(streams?.body?.views, "{stream.views?}", name);
   }
 });

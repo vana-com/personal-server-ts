@@ -38,5 +38,9 @@ test("the server's own start reads the offset: the launcher exports it and vana-
   const launcher = readFileSync(launch, "utf8");
   const target = readFileSync(new URL("../scripts/vana-target.sh", import.meta.url), "utf8");
   assert.match(launcher, /PDPP_VANA_WALL_CLOCK_OFFSET/u);
-  assert.match(target, /if \[ -n "\$\{PDPP_VANA_WALL_CLOCK_OFFSET:-\}" \]; then\n\s+export LD_PRELOAD="[^"]+" FAKETIME="[^"]+"\n\s+fi\n\s+spawn_detached/u);
+  // The offset is exported in the server's start, before its spawn; the connect tracer may wrap the same spawn.
+  const offset = target.search(/if \[ -n "\$\{PDPP_VANA_WALL_CLOCK_OFFSET:-\}" \]; then\n\s+export LD_PRELOAD="[^"]+" FAKETIME="[^"]+"\n\s+fi\n/u);
+  assert.ok(offset >= 0);
+  const spawn = target.indexOf("spawn_detached", offset);
+  assert.ok(spawn > offset && !target.slice(offset, spawn).includes("\n}\n"));
 });
