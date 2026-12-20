@@ -51,7 +51,9 @@ an intended change; CI does not update it for you.
    `run --statements-dir DIR` to screen them for the same subject pins. See [Who signs](#who-signs).
 5. A maintainer explicitly publishing that measurement should place the unchanged `run.json` and `assessment.json`
    from the same result folder in `conformance/reports/`. A run split into parts (`--instances`, or slices run on
-   several machines) is one result folder after the suite's `run join --out DIR PART...`. Do not copy launch
+   several machines) is one result folder after the suite's `run join --out DIR PART...`. For a split run, also write
+   `conformance/reports/groups.json`: the suite revision and each part's `select` list from its `run.json`, in part
+   order. CI measures in those groups, so a changed record means a changed product, not a changed grouping. Do not copy launch
    credentials or private logs. Confirm the reported product, Account, and suite commits against the intended release
    and run the identity check in strict mode.
 

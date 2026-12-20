@@ -88,9 +88,11 @@ jobs:
           SUITE: ${{ steps.setup.outputs.suite }}
           SLICES: ${{ inputs.slices || 32 }}
         run: |
+          . kit/conformance/suite.env
+          export SUITE_COMMIT="$PDPP_SUITE_COMMIT"
           cd "$SUITE"
           node --import tsx --input-type=module <<'NODE'
-          import { mkdirSync, writeFileSync, appendFileSync } from "node:fs";
+          import { mkdirSync, readFileSync, writeFileSync, appendFileSync } from "node:fs";
           import { join } from "node:path";
           import { everyTestId } from "./src/run/flip-runtool-parallel.ts";
           import { splitGroup } from "./src/run/flip-runtool-group.ts";
@@ -101,7 +103,21 @@ jobs:
           mkdirSync(dir);
           // As in an ordinary run, confirmation-only cases (the one-hour quota wait) are not planned.
           const ids = (await everyTestId()).filter((id) => !CONFIRMATION_ONLY_CASES.has(id.replace(/^family:/u, "")));
-          const { slots } = splitGroup(ids, count);
+          // The published result's own groups when it was measured with this suite: the tests of one group share one
+          // Account, so the same groups make a difference a product change rather than a change of grouping. Tests the
+          // groups do not name are added to the groups by the usual split.
+          const published = JSON.parse(readFileSync(join(process.env.GITHUB_WORKSPACE, "kit/conformance/reports/groups.json"), "utf8"));
+          let slots;
+          if (published.suite === process.env.SUITE_COMMIT && Array.isArray(published.groups) && published.groups.length) {
+            const known = new Set(ids);
+            const placed = published.groups.map((group) => group.filter((id) => known.has(id)));
+            const seen = new Set(placed.flat());
+            const rest = splitGroup(ids.filter((id) => !seen.has(id)), placed.length).slots;
+            slots = placed.map((group, i) => [...group, ...rest[i]]);
+          } else {
+            appendFileSync(process.env.GITHUB_STEP_SUMMARY, "The published groups name another suite revision; slices use the usual split.\n");
+            slots = splitGroup(ids, count).slots;
+          }
           const slices = [];
           for (const ids of slots.filter((slot) => slot.length)) {
             const index = slices.length;
