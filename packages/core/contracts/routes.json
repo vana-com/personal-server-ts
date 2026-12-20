@@ -42,29 +42,6 @@
       "methods": ["DELETE", "POST"]
     },
     {
-      "path": "/enclave/v1/fleet",
-      "hosts": ["server"]
-    },
-    {
-      "path": "/enclave/v1/fleet/readiness",
-      "hosts": ["server"],
-      "methods": ["POST"]
-    },
-    {
-      "path": "/enclave/v1/jobs",
-      "hosts": ["server"]
-    },
-    {
-      "path": "/enclave/v1/jobs/execute",
-      "hosts": ["server"],
-      "methods": ["POST"]
-    },
-    {
-      "path": "/enclave/v1/mcp",
-      "hosts": ["server"],
-      "methods": ["POST"]
-    },
-    {
       "path": "/health",
       "hosts": ["lite", "server"],
       "methods": ["GET"]
@@ -358,6 +335,11 @@
       "path": "/v1/owner/connectors",
       "hosts": ["server"],
       "methods": ["ALL", "DELETE", "GET"]
+    },
+    {
+      "path": "/v1/owner/drk-stanza",
+      "hosts": ["server"],
+      "methods": ["ALL", "PUT"]
     },
     {
       "path": "/v1/records",

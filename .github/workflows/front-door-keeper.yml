@@ -1,0 +1,109 @@
+name: Front door keeper
+
+# The Rust keeper of the front door. Runs only when it, or the key derivation and
+# names it shares with TypeScript, change. Not a required check: a required check
+# that is skipped would block every other pull request.
+on:
+  pull_request:
+    paths:
+      - packages/front-door/keeper/**
+      - packages/front-door/vectors/**
+      - packages/front-door/src/contracts/keeper.ts
+      - packages/front-door/src/testing/fake-host.ts
+      - .github/workflows/front-door-keeper.yml
+  push:
+    branches: [main, develop]
+    paths:
+      - packages/front-door/keeper/**
+      - packages/front-door/vectors/**
+      - packages/front-door/src/contracts/keeper.ts
+      - packages/front-door/src/testing/fake-host.ts
+      - .github/workflows/front-door-keeper.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: front-door-keeper-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: packages/front-door/keeper
+
+jobs:
+  test:
+    name: Keeper tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "22.23.0"
+      - name: Exercise the shared keeper cases against the TypeScript fake
+        run: |
+          (cd ../../.. && npm ci --ignore-scripts --no-audit --no-fund)
+          node --import tsx --test tests/person-answers.test.ts
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+      - name: Vectors match their own generator
+        run: node vectors/generate.mjs --check
+      - name: Seed relay and policy
+        run: python3 -B -m unittest discover -s scripts
+      - name: Format
+        run: cargo fmt --check
+      - name: Clippy, tests and test code
+        run: cargo clippy --locked --all-targets --features fake-nsm,seed-maker -- -D warnings
+      - name: Staged keeper settings
+        run: cargo test --locked --example check-settings
+      - name: Experimental counters
+        run: cargo test --locked --features measure --lib measure::tests
+      - name: Build the tests
+        run: cargo test --locked --features fake-nsm,seed-maker --no-run
+      - name: Attacks, seed, API, vectors, two keepers
+        run: |
+          NODE="$(command -v node)"
+          export NODE
+          cargo test --locked --features fake-nsm,seed-maker --no-fail-fast \
+            --lib --test maker --test attacks --test seed --test api --test vectors
+          cargo test --locked --features fake-nsm --test two_keepers -- --nocapture
+      - name: Fuzz every parser, 20 seconds each
+        env:
+          FUZZ_SECONDS: 20
+        run: cargo test --locked --features fake-nsm --test fuzz -- --nocapture
+
+  release:
+    name: Keeper release binary
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+      - name: Check that the release dependencies enable key wiping
+        run: |
+          for crate in aes polyval x25519-dalek; do
+            cargo tree --locked -e normal -i "$crate" --depth 0 -f '{p} {f}' | grep -w zeroize
+          done
+      - name: Clippy without the test feature
+        run: cargo clippy --locked --release -- -D warnings
+      - name: Build
+        run: |
+          cargo build --locked --release
+          test ! -e target/release/seed-maker
+          cargo build --locked --release --features seed-maker --bin seed-maker --bin seed-verify
+          cargo build --locked --features fake-nsm
+      - name: The test root cannot be built into a release
+        run: |
+          if cargo check --locked --release --features fake-nsm 2> error.txt; then
+            echo "a release build accepted fake-nsm" >&2
+            exit 1
+          fi
+          grep -q "must never be in a release build" error.txt
+      - name: The release binary trusts only the AWS root
+        run: scripts/check-release-binary.sh target/release/keeper target/debug/keeper
+      - name: Outside a sandbox it refuses to run
+        run: |
+          if target/release/keeper > out.txt; then exit 1; fi
+          grep -qx "keeper stopped not-allowed" out.txt

@@ -13,8 +13,14 @@
 
 import { deriveMasterKey } from "@opendatalabs/vana-sdk/browser";
 import { bytesToHex, hexToBytes, type Hex } from "viem";
+import { privateKeyToAccount } from "viem/accounts";
 import { describe, expect, it } from "vitest";
-import { legacyMasterKey, streamMasterKey } from "./owner-master-key.js";
+import {
+  isOwnerMasterKeySignature,
+  legacyMasterKey,
+  signOwnerMasterKey,
+  streamMasterKey,
+} from "./owner-master-key.js";
 
 /** Canonical: v = 0x1b (27), low s. Legacy and stream keys are equal. */
 const CANONICAL_V1B =
@@ -86,5 +92,41 @@ describe("streamMasterKey", () => {
     expect(bytesToHex(streamMasterKey(NON_CANONICAL_HIGH_S as Hex))).toBe(
       GOLDEN_STREAM_KEY_HIGH_S,
     );
+  });
+});
+
+describe("isOwnerMasterKeySignature", () => {
+  const wallet = (n: number) =>
+    privateKeyToAccount(`0x${n.toString(16).padStart(64, "0")}`);
+  const owner = wallet(1);
+
+  it("accepts the owner's signature over the master-key message", async () => {
+    const signature = hexToBytes(await signOwnerMasterKey(owner));
+    expect(await isOwnerMasterKeySignature(signature, owner.address)).toBe(
+      true,
+    );
+    expect(
+      await isOwnerMasterKeySignature(signature, owner.address.toLowerCase()),
+    ).toBe(true);
+  });
+
+  it("refuses another wallet's signature", async () => {
+    const signature = hexToBytes(await signOwnerMasterKey(wallet(2)));
+    expect(await isOwnerMasterKeySignature(signature, owner.address)).toBe(
+      false,
+    );
+  });
+
+  it("refuses 65 random bytes and a wrong length without throwing", async () => {
+    expect(
+      await isOwnerMasterKeySignature(
+        new Uint8Array(65).fill(0x42),
+        owner.address,
+      ),
+    ).toBe(false);
+    const signature = hexToBytes(await signOwnerMasterKey(owner));
+    expect(
+      await isOwnerMasterKeySignature(signature.subarray(0, 64), owner.address),
+    ).toBe(false);
   });
 });

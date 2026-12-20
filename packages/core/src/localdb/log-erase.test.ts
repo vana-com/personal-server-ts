@@ -23,7 +23,8 @@ import {
   type LogErasureDeps,
 } from "./log-erase.js";
 
-import { applyLog, readLogState } from "./log-apply.js";
+import { applyLog } from "./device-log-apply.js";
+import { readLogState } from "./log-apply.js";
 import {
   world as logWorld,
   closeWorldDrivers,

@@ -6,7 +6,7 @@ import {
   type Segment,
   type SegmentRef,
 } from "@opendatalabs/personal-server-ts-stream-sync";
-import type { LocalSyncDeps } from "./deps.js";
+import type { LocalReadDeps } from "./deps.js";
 import { fenceApply } from "./delete-epoch.js";
 import type { SqlStatement } from "./driver.js";
 import type { LogState } from "./log-state.js";
@@ -76,7 +76,7 @@ const delMeta = `-rowid seq,connection_id,stream,pk_hash,'d' kind,rank,stamp_o,s
 
 /** One disk-backed first image. Only keys and row pointers survive a segment. */
 async function runBootstrap(input: {
-  deps: LocalSyncDeps;
+  deps: LocalReadDeps;
   connectionId: string;
   generation: number;
   base: number;
@@ -560,7 +560,7 @@ export function loadBootstrap(
 
 /** A snapshot, new lifetime or divergent head cannot inherit an old heap. */
 export async function discardBootstrap(
-  deps: LocalSyncDeps,
+  deps: LocalReadDeps,
   connectionId: string,
 ) {
   const [owned] = await deps.db.query(

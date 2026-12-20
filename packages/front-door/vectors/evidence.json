@@ -1,0 +1,29 @@
+{
+  "evidence": {
+    "v": 1,
+    "userPsId": "0x507e785ea2d5bbabb2bf49bbc11c046a9659dac150361bb6e800263af4b62555",
+    "chainId": 14800,
+    "ownerAddress": "0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A",
+    "epoch": 1,
+    "address": "0x48E3EE1d319a6BB91aC9dA5673fE97aa0f089848",
+    "publicKey": "0x04808b0c2d8389c1feada011204582e943812bb67755f20bce57f374582d49e494e04e44c4c54721ea00eedfa2c77af2c1ca8dfd3c5925c0fd686bdfadc63c4945",
+    "appId": "0xfd00000000000000000000000000000000000001",
+    "composeHash": "0xeaa127dff9f9bbfa1dff5275a99464123998e95bf11dd579f2ffcab301bc7350",
+    "purpose": "vana.ps-enclave.wallet.v1",
+    "signatureChain": [
+      "0xbc4128a9c25d5382d23b4ea88aad68c381daf73f585081bc6d929d9f59d8ec817b54c2c5415c6c6450955f16211a440a1247c2f4e7eecbf2a55ad99931a9e6c400",
+      "0xb109b0baac51738efd4b772ed0042a294113ff9bf7187ed2d7cbfe55cfc930344a8b529c432c6fb0f8f314f9f1d5b1bc23afd15ba86491c8ba783e640ca3c0d801"
+    ],
+    "quote": "0x0000001376616e612d66642f6964656e746974792f763100000020669254286a20e646d9bfd9fbf0866f89df802e7d3040ddc38950a6e1a0088e1b",
+    "kmsRootFingerprint": "0xcfcac65a3864ba9ba9c19e3c1937a55995b29c7fb0f7dacef6bd3ce468502818"
+  },
+  "anchors": {
+    "kmsRootPubkey": "0x04908c4eefbd80ef8cfdc89ef052f24ee929e9f3a6cac58786f01c49f0dca511d9db79c16f71e1e95ca661448dcf572520ca4e07a120dec9ed86a5e1b17a137285",
+    "appIds": ["0xfd00000000000000000000000000000000000001"]
+  },
+  "expected": {
+    "ownerAddress": "0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A",
+    "chainId": 14800,
+    "epoch": 1
+  }
+}

@@ -5,8 +5,9 @@ import { sha256 } from "@noble/hashes/sha2";
 import { bytesToHex } from "@noble/hashes/utils";
 import { streamScope } from "@opendatalabs/personal-server-ts-stream-sync";
 import type { LocalSyncDeps } from "./deps.js";
-import type { SqlDriver, SqlStatement } from "./driver.js";
+import type { SqlStatement } from "./driver.js";
 import { meteredBlobs, type PublishMeter } from "./publish-meter.js";
+import { uploadedBlobs } from "./uploaded-blobs.js";
 
 /**
  * E.1: run blobs (at most 32 MiB). `PUT /v1/stream-sync/runs/:runId/blobs/:sha256`
@@ -281,22 +282,6 @@ export function createBlobStore(deps: LocalSyncDeps): BlobStore {
       return deps.sourceAdmission?.write({ allSources: true }, fill) ?? fill();
     },
   };
-}
-
-// Remote object keys are immutable. Avoid downloading a 32 MiB object every
-// idle cycle just to test existence; restart safely probes the durable cache.
-const uploadedBlobs = new WeakMap<SqlDriver, Set<string>>();
-
-/**
- * Forget what this process uploaded. A name carries its lifetime
- * (`g<generation>`), so a later lifetime never meets an earlier one's entries;
- * this also removes them when a lifetime ends (a purge), so the cache never
- * vouches for objects a connection delete may have removed. Not called on a
- * routine apply: a foreign head says nothing about the remote store, and
- * probing again after each one would cost a request per attachment.
- */
-export function forgetUploadedBlobs(db: SqlDriver): void {
-  uploadedBlobs.delete(db);
 }
 
 /** One attachment a stream's records name, and where it is published. */

@@ -5,9 +5,12 @@ import type { SqlDriver } from "./driver.js";
 import type { SaveWorkAdmission } from "./save-work-admission.js";
 import type { connectionQueue } from "./queue.js";
 import type {
+  StreamSyncBlobReader,
   StreamSyncBlobs,
   StreamSyncKeyPorts,
+  StreamSyncKeyReader,
   StreamSyncRegistry,
+  StreamSyncRegistryReader,
   StreamSyncSigner,
 } from "../stream-sync/ports.js";
 import type { StreamCryptoPort } from "../stream-sync/crypto-port.js";
@@ -99,6 +102,27 @@ export interface LocalSyncDeps {
    */
   readonly keyedFirstLoad?: boolean;
 }
+
+/**
+ * What loading and reading need: `LocalSyncDeps` without the signer and with
+ * ports that cannot write to the gateway or storage. The modules that only
+ * load or read take this type, so a write added to one does not compile.
+ */
+export type LocalReadDeps = Omit<
+  LocalSyncDeps,
+  | "registry"
+  | "blobs"
+  | "keys"
+  | "signer"
+  | "stampClock"
+  | "recordsCommitted"
+  | "publishWhileCollecting"
+  | "partTargetBytes"
+> & {
+  readonly registry: StreamSyncRegistryReader;
+  readonly blobs: StreamSyncBlobReader;
+  readonly keys: StreamSyncKeyReader;
+};
 
 /** The one call every commit of local rows makes (run end, import). */
 export function announceRecordsCommitted(deps: LocalSyncDeps): void {

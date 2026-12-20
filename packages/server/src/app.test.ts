@@ -222,44 +222,6 @@ describe("createApp", () => {
     expect(indexManager.countByScope("test.scope")).toBe(0);
   });
 
-  it("mounts enclave jobs only for the enclave profile", async () => {
-    const common = {
-      logger: pino({ level: "silent" }),
-      version: "0.0.1",
-      startedAt: new Date(),
-      indexManager,
-      hierarchyOptions: { dataDir: join(tempDir, "data") },
-      serverOrigin: SERVER_ORIGIN,
-      serverOwner: ownerWallet.address,
-      gateway: createMockGateway(),
-      accessLogWriter: createMockAccessLogWriter(),
-      accessLogReader: createMockAccessLogReader(),
-      accessToken: CONTROL_PLANE_TOKEN,
-      jobWorker: vi.fn(),
-    };
-    const standard = createApp({
-      accountModeAuthority: fixedModeAuthority("unswitched"),
-      ...common,
-      profile: "standard",
-    });
-    const enclave = createApp({
-      accountModeAuthority: fixedModeAuthority("unswitched"),
-      ...common,
-      profile: "enclave",
-    });
-
-    const standardResponse = await standard.request(
-      "/enclave/v1/jobs/execute",
-      { method: "POST" },
-    );
-    const enclaveResponse = await enclave.request("/enclave/v1/jobs/execute", {
-      method: "POST",
-    });
-
-    expect(standardResponse.status).toBe(404);
-    expect(enclaveResponse.status).toBe(401);
-  });
-
   it("mounts the stream-sync run intake only when an intake is passed", async () => {
     const common = {
       logger: pino({ level: "silent" }),

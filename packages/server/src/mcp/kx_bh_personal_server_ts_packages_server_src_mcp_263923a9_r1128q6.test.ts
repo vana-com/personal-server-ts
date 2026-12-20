@@ -20,7 +20,7 @@ it("keeps saved MCP connections in place after a temporary read failure", async 
     .mockResolvedValueOnce(savedState);
   const state = await openLocalMcpState({
     path: "/fixture/connections.json",
-    masterKey: new Uint8Array(32),
+    keyring: { drk: new Uint8Array(32) },
   });
   await expect(state.connections.list()).resolves.toEqual([savedConnection]);
   expect(rename).not.toHaveBeenCalled();

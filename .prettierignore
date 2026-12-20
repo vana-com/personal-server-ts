@@ -1,6 +1,7 @@
 dist
 node_modules
 coverage
+packages/front-door/keeper/target
 *.d.ts
 *.tsbuildinfo
 package-lock.json

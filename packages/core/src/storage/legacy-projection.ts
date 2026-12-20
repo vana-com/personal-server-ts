@@ -11,7 +11,7 @@
  * and the sync-facing methods pass through.
  *
  * Give the wrapped ("served") port to every reader of data: the HTTP data
- * route, MCP, derivatives and the job worker. Give the raw port to sync
+ * route, MCP and derivatives. Give the raw port to sync
  * upload/download, so canonical bytes (and their hashes) never change.
  */
 

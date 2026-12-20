@@ -148,6 +148,13 @@ export function createInMemoryMcpConnectionStore(): McpConnectionStore {
   };
 }
 
+/** Dynamic registration issues mcp-client- followed by a random UUID. */
+export function isDynamicMcpClientId(id: string): boolean {
+  return /^mcp-client-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
+    id,
+  );
+}
+
 /** Registration is unauthenticated; past this, the oldest client is evicted. */
 export const MAX_MCP_OAUTH_CLIENTS = 500;
 

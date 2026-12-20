@@ -1,9 +1,4 @@
-import {
-  createCipheriv,
-  createDecipheriv,
-  createHash,
-  randomBytes,
-} from "node:crypto";
+import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { mkdir, open, readFile, rename, rm } from "node:fs/promises";
 import { dirname } from "node:path";
@@ -20,17 +15,13 @@ import {
   type McpOAuthClientStore,
 } from "@opendatalabs/personal-server-ts-core/mcp";
 import type { Address } from "viem";
-import type { ClaimResponse } from "@opendatalabs/vana-sdk/protocol/jobs";
-import { userPsId } from "@opendatalabs/vana-sdk/protocol/identity";
 import { fsyncDirectory } from "../storage/fsync.js";
-
-export type McpWakeupIdentity = ClaimResponse["identity"];
 
 const AAD = Buffer.from("vana.mcp.tee-state.v1");
 
 /** Whether a missing or unreadable sealed state file is a genuine first boot
  * (`Optional`, today's default) or a lost durable volume (`Required`, set
- * from the signed `MCP_STATE_REQUIRED=1`). */
+ * by the caller). */
 export enum McpStateRequirement {
   Optional = "optional",
   Required = "required",
@@ -43,10 +34,9 @@ export const MCP_STATE_REQUIRED_MISSING_CODE = "MCP_STATE_REQUIRED_MISSING";
 
 export class McpStateRequiredError extends Error {
   constructor(cause: unknown) {
-    super(
-      "MCP durable state file is required (MCP_STATE_REQUIRED=1) but missing or unreadable",
-      { cause },
-    );
+    super("MCP durable state file is required but missing or unreadable", {
+      cause,
+    });
     this.name = "McpStateRequiredError";
   }
 }
@@ -56,76 +46,21 @@ export interface McpOwnerBinding {
   chainId: number;
 }
 
-export interface McpRollbackIdentity {
-  identity: McpWakeupIdentity;
-  generation: number;
-}
-export interface McpRollbackReceipt {
-  migrationId: string;
-  digest: string;
-  owners: number;
-  connections: number;
-}
-interface RollbackPreparation {
-  importedDigest: string;
-  ownersDigest: string;
-  identities: Record<string, { digest: string; generation: number }>;
-  receipt: McpRollbackReceipt;
-}
-
 interface State {
-  writer?: {
-    fenced: boolean;
-    migrationId?: string;
-    target?: string;
-    importedId?: string;
-    importedDigest?: string;
-    rollback?: RollbackPreparation;
-    rollbackActivated?: {
-      migrationId: string;
-      importedDigest: string;
-      receiptDigest: string;
-    };
-  };
+  // Never resume a sealed file whose previous writer was fenced.
+  writer?: { fenced: boolean };
   connections: Record<string, McpConnectionRecord>;
   authorizations: Record<string, McpOAuthAuthorizationRecord>;
   /** Absent in files and snapshots written before clients were kept. */
   clients: Record<string, McpOAuthClientRecord>;
   owners: Record<string, McpOwnerBinding>;
-  identities: Record<string, McpWakeupIdentity>;
 }
 
 export interface McpDurableState {
-  /** These methods are exposed only through an attested encrypted migration peer. */
-  fenceAndExport(migrationId: string, target: string): Promise<Uint8Array>;
-  importSnapshot(
-    snapshot: Uint8Array,
-    migrationId: string,
-  ): Promise<{ connections: number; digest: string }>;
-  migrationStatus(): Promise<{
-    fenced: boolean;
-    importedId?: string;
-    rollbackActivated?: boolean;
-  }>;
-  activateRollback(receipt: McpRollbackReceipt): Promise<void>;
-  prepareRollback(
-    migrationId: string,
-    resolve: (binding: McpOwnerBinding) => Promise<McpRollbackIdentity>,
-  ): Promise<McpRollbackReceipt>;
-  getRollbackPreparation(): Promise<{
-    receipt: McpRollbackReceipt;
-    owners: {
-      binding: McpOwnerBinding;
-      identity: McpWakeupIdentity;
-      generation: number;
-    }[];
-  }>;
-  approvedOwnerBindings(): Promise<McpOwnerBinding[]>;
   connections: McpConnectionStore;
   /**
    * Connections bound to one owner, out of one snapshot. Scoped here rather
-   * than by filtering `connections.list()`: this store is shared by every
-   * owner on the CVM, and a caller-side filter would first copy all of them,
+   * than by filtering `connections.list()`: a caller-side filter would first copy all of them,
    * private keys included.
    */
   ownerConnections(owner: Address): Promise<McpConnectionRecord[]>;
@@ -133,8 +68,6 @@ export interface McpDurableState {
   clients: McpOAuthClientStore;
   bindOwner(connectionId: string, binding: McpOwnerBinding): Promise<void>;
   getOwner(connectionId: string): Promise<McpOwnerBinding | null>;
-  rememberIdentity(identity: McpWakeupIdentity): Promise<void>;
-  getIdentity(userPsId: string): Promise<McpWakeupIdentity | null>;
   /** Serializes multi-step OAuth mutations in the single ingress process. */
   exclusive<T>(operation: () => Promise<T>): Promise<T>;
   /**
@@ -145,11 +78,7 @@ export interface McpDurableState {
   close(): Promise<void>;
 }
 
-/**
- * Single-CVM, single-writer store. Only ciphertext is written to its durable
- * volume; the caller obtains its 32-byte key from the TEE key agent. This is
- * deliberately not a multi-process or fleet database.
- */
+/** One writer per sealed file. Keep the original AAD for existing servers. */
 export async function openMcpDurableState(options: {
   path: string;
   key: Uint8Array;
@@ -164,7 +93,6 @@ export async function openMcpDurableState(options: {
     authorizations: {},
     clients: {},
     owners: {},
-    identities: {},
   };
   try {
     const envelope = JSON.parse(await readFile(options.path, "utf8")) as {
@@ -187,7 +115,6 @@ export async function openMcpDurableState(options: {
     ]);
     try {
       state = JSON.parse(plaintext.toString("utf8")) as State;
-      state.identities ??= {};
       state.clients ??= {};
       if (!state.connections || !state.authorizations || !state.owners) {
         throw new Error("Invalid MCP state");
@@ -252,231 +179,6 @@ export async function openMcpDurableState(options: {
   };
 
   return {
-    // Read-only membership reconciliation remains possible after writer fencing;
-    // it never exposes connection keys or permits an OAuth mutation.
-    approvedOwnerBindings: async () => {
-      await writes;
-      return structuredClone(rollbackOwners(state).bindings);
-    },
-    prepareRollback(migrationId, resolve) {
-      if (closed) return refused();
-      const operation = operations.then(() =>
-        scoped(() => {
-          const prepared = writes.then(async () => {
-            assertActive();
-            if (
-              !migrationId ||
-              state.writer?.importedId !== migrationId ||
-              !state.writer.importedDigest
-            )
-              throw new Error("Rollback requires the exact imported migration");
-            // A failed refresh must not leave an earlier receipt usable at boot.
-            const pending = structuredClone(state);
-            delete pending.writer!.rollback;
-            delete pending.writer!.rollbackActivated;
-            await persist(options.path, key, pending);
-            state = pending;
-            const required = rollbackOwners(state);
-            const draft = structuredClone(state);
-            const identities: RollbackPreparation["identities"] = {};
-            // Resolve one owner at a time on the small source TEE, without writing
-            // a partial cache or exposing owner bindings to the operator.
-            for (const binding of required.bindings) {
-              const resolved = await resolve(binding);
-              const id = userPsId(binding.chainId, binding.owner);
-              if (
-                resolved.identity.userPsId !== id ||
-                !Number.isSafeInteger(resolved.identity.epoch) ||
-                resolved.identity.epoch < 1 ||
-                !Number.isSafeInteger(resolved.generation) ||
-                resolved.generation < 0
-              )
-                throw new Error("Rollback identity does not match its owner");
-              draft.identities[id] = structuredClone(resolved.identity);
-              identities[id] = {
-                digest: rollbackDigest(resolved.identity),
-                generation: resolved.generation,
-              };
-            }
-            const receipt = {
-              migrationId,
-              digest: rollbackDigest({
-                migrationId,
-                importedDigest: state.writer!.importedDigest,
-                ownersDigest: required.digest,
-                identities,
-              }),
-              owners: required.bindings.length,
-              connections: required.connections,
-            };
-            draft.writer!.rollback = {
-              importedDigest: state.writer!.importedDigest!,
-              ownersDigest: required.digest,
-              identities,
-              receipt,
-            };
-            await persist(options.path, key, draft);
-            state = draft;
-            return structuredClone(receipt);
-          });
-          writes = prepared.catch(() => undefined);
-          return prepared;
-        }),
-      );
-      operations = operation.catch(() => undefined);
-      return operation;
-    },
-    getRollbackPreparation: () =>
-      read((current) => {
-        const prepared = current.writer?.rollback;
-        const required = rollbackOwners(current);
-        if (
-          !prepared ||
-          prepared.receipt.migrationId !== current.writer?.importedId ||
-          prepared.importedDigest !== current.writer.importedDigest ||
-          prepared.ownersDigest !== required.digest ||
-          Object.keys(prepared.identities).length !== required.bindings.length
-        )
-          throw new Error(
-            "Rollback identities are not prepared for this imported state",
-          );
-        const owners = required.bindings.map((binding) => {
-          const id = userPsId(binding.chainId, binding.owner);
-          const identity = current.identities[id];
-          if (
-            !identity ||
-            prepared.identities[id]?.digest !== rollbackDigest(identity)
-          )
-            throw new Error("Rollback identity changed after preparation");
-          return {
-            binding,
-            identity,
-            generation: prepared.identities[id]!.generation,
-          };
-        });
-        return { receipt: prepared.receipt, owners };
-      }),
-    activateRollback: (receipt) =>
-      mutate((draft) => {
-        const prepared = draft.writer?.rollback;
-        if (
-          !prepared ||
-          receipt.migrationId !== draft.writer?.importedId ||
-          receipt.digest !== prepared.receipt.digest ||
-          prepared.importedDigest !== draft.writer.importedDigest ||
-          prepared.ownersDigest !== rollbackOwners(draft).digest ||
-          Object.entries(prepared.identities).some(
-            ([id, value]) =>
-              value.digest !== rollbackDigest(draft.identities[id]),
-          )
-        )
-          throw new Error("Rollback preparation changed before activation");
-        draft.writer.rollbackActivated = {
-          migrationId: receipt.migrationId,
-          importedDigest: prepared.importedDigest,
-          receiptDigest: receipt.digest,
-        };
-      }),
-    migrationStatus: async () => {
-      await writes;
-      return {
-        fenced: state.writer?.fenced ?? false,
-        ...(state.writer?.rollbackActivated
-          ? {
-              rollbackActivated:
-                state.writer.rollbackActivated.migrationId ===
-                  state.writer.importedId &&
-                state.writer.rollbackActivated.importedDigest ===
-                  state.writer.importedDigest &&
-                state.writer.rollbackActivated.receiptDigest ===
-                  state.writer.rollback?.receipt.digest,
-            }
-          : {}),
-        ...(state.writer?.importedId
-          ? { importedId: state.writer.importedId }
-          : {}),
-      };
-    },
-    fenceAndExport(migrationId, target): Promise<Uint8Array> {
-      if (closed) return refused();
-      if (!migrationId || !target)
-        return Promise.reject(new Error("Migration identity required"));
-      const result = operations.then(async () => {
-        const exported = writes.then(async () => {
-          if (
-            state.writer?.fenced &&
-            (state.writer.migrationId !== migrationId ||
-              state.writer.target !== target)
-          )
-            throw new Error("MCP writer already fenced for another migration");
-          const draft = structuredClone(state);
-          draft.writer = { ...draft.writer, fenced: true, migrationId, target };
-          await persist(options.path, key, draft);
-          state = draft;
-          return Buffer.from(
-            JSON.stringify({ v: 1, migrationId, state: draft }),
-          );
-        });
-        writes = exported.catch(() => undefined);
-        return exported;
-      });
-      operations = result.catch(() => undefined);
-      return result;
-    },
-    importSnapshot(
-      snapshot,
-      migrationId,
-    ): Promise<{ connections: number; digest: string }> {
-      if (closed) return refused();
-      const result = operations.then(async () => {
-        const imported = writes.then(async () => {
-          const digest = createHash("sha256").update(snapshot).digest("hex");
-          if (
-            state.writer?.importedId === migrationId &&
-            state.writer.importedDigest === digest &&
-            !state.writer.fenced
-          )
-            return {
-              connections: Object.keys(state.connections).length,
-              digest,
-            };
-          if (
-            !state.writer?.fenced &&
-            (Object.keys(state.connections).length ||
-              Object.keys(state.authorizations).length)
-          )
-            throw new Error("Cannot replace active MCP writer");
-          const incoming = JSON.parse(
-            Buffer.from(snapshot).toString("utf8"),
-          ) as { v: number; migrationId: string; state: State };
-          if (
-            incoming.v !== 1 ||
-            incoming.migrationId !== migrationId ||
-            !incoming.state?.writer?.fenced ||
-            incoming.state.writer.migrationId !== migrationId ||
-            !incoming.state.connections ||
-            !incoming.state.authorizations ||
-            !incoming.state.owners ||
-            !incoming.state.identities
-          )
-            throw new Error("Invalid fenced MCP snapshot");
-          const draft = incoming.state;
-          draft.clients ??= {};
-          draft.writer = {
-            fenced: false,
-            importedId: migrationId,
-            importedDigest: digest,
-          };
-          await persist(options.path, key, draft);
-          state = draft;
-          return { connections: Object.keys(draft.connections).length, digest };
-        });
-        writes = imported.catch(() => undefined);
-        return imported;
-      });
-      operations = result.catch(() => undefined);
-      return result;
-    },
     connections: {
       create: (record) =>
         mutate((draft) => {
@@ -610,14 +312,6 @@ export async function openMcpDurableState(options: {
         ),
       );
     },
-    rememberIdentity: (identity) =>
-      mutate((draft) => {
-        const previous = draft.identities[identity.userPsId];
-        if (!previous || identity.epoch >= previous.epoch) {
-          draft.identities[identity.userPsId] = structuredClone(identity);
-        }
-      }),
-    getIdentity: (id) => read((current) => current.identities[id] ?? null),
     exclusive<T>(operation: () => Promise<T>): Promise<T> {
       if (closed) return refused();
       const result = operations.then(() => scoped(operation));
@@ -642,44 +336,6 @@ export async function openMcpDurableState(options: {
         await writes;
       })());
     },
-  };
-}
-
-function rollbackDigest(value: unknown): string {
-  const canonical = JSON.stringify(value, (_key, item: unknown) => {
-    if (item && typeof item === "object" && !Array.isArray(item))
-      return Object.fromEntries(
-        Object.entries(item).sort(([a], [b]) => a.localeCompare(b)),
-      );
-    return item;
-  });
-  return createHash("sha256").update(canonical).digest("hex");
-}
-
-function rollbackOwners(state: State): {
-  bindings: McpOwnerBinding[];
-  digest: string;
-  connections: number;
-} {
-  const connections = Object.values(state.connections)
-    .filter((connection) => connection.status === "approved")
-    .sort((a, b) => a.id.localeCompare(b.id));
-  const bindings = new Map<string, McpOwnerBinding>();
-  const entries = connections.map((connection) => {
-    const binding = state.owners[connection.id];
-    if (!binding) throw new Error("Approved rollback connection has no owner");
-    const id = userPsId(binding.chainId, binding.owner);
-    bindings.set(id, binding);
-    return {
-      connectionId: connection.id,
-      owner: binding.owner.toLowerCase(),
-      chainId: binding.chainId,
-    };
-  });
-  return {
-    bindings: [...bindings.values()],
-    digest: rollbackDigest(entries),
-    connections: connections.length,
   };
 }
 

@@ -89,6 +89,10 @@ describe("createVanaSyncStorageAdapter — chain-scoped storage", () => {
     await expect(adapter.upload("scope.name/v1", body)).rejects.toBeInstanceOf(
       ServerSigningUnavailableError,
     );
+    const cancelled = AbortSignal.abort();
+    await expect(adapter.upload("scope.name/v1", body, cancelled)).rejects.toBe(
+      cancelled.reason,
+    );
     await expect(adapter.delete(url)).rejects.toBeInstanceOf(
       ServerSigningUnavailableError,
     );

@@ -25,7 +25,10 @@ export type {
   GrantListItem,
 } from "@opendatalabs/vana-sdk/browser";
 
-export { gatewayGrantLiveness } from "./gateway-grant.js";
+export {
+  gatewayGrantLiveness,
+  parseGatewayGrantDeadline,
+} from "./gateway-grant.js";
 
 // §6 — the PDPP↔chain grant binding. Keyed by existing chain permission
 // identity; adds no field to any signed struct.
