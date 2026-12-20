@@ -230,13 +230,14 @@ print("history-loss" if c.get("historyLoss") else f if isinstance(f, str) else "
     # SECOND_OWNER_SIGNER_KEY their wallet key, as the first owner's three values are named.
     OWNER_TOKEN="$PDPP_VANA_OWNER_TOKEN" OPERATOR_TOKEN="$PDPP_VANA_OPERATOR_TOKEN" \
       CONFIDENTIAL_CLIENT_SECRET="$confidential_secret" OWNER_SIGNER_KEY="${PDPP_VANA_OWNER_KEY:-}" \
+      PRODUCT_BUILD_COMMIT="${PDPP_VANA_TARGET_COMMIT:-}" \
       ACCOUNT_SESSION="${PDPP_VANA_ACCOUNT_SESSION:-}" \
       SECOND_OWNER_SESSION="${PDPP_VANA_ACCOUNT_SESSION2:-}" \
       SECOND_OWNER_ADDRESS="$(printf '%s' "${PDPP_VANA_OWNER2_ADDRESS:-}" | tr '[:upper:]' '[:lower:]')" \
       SECOND_OWNER_SIGNER_KEY="${PDPP_VANA_OWNER2_KEY:-}" \
       OWNER_ADDRESS="$(printf '%s' "${PDPP_VANA_OWNER_ADDRESS:-}" | tr '[:upper:]' '[:lower:]')" python3 -I -c '
 import json, os
-names = ["OWNER_TOKEN", "OPERATOR_TOKEN", "CONFIDENTIAL_CLIENT_SECRET", "OWNER_SIGNER_KEY", "OWNER_ADDRESS", "ACCOUNT_SESSION", "SECOND_OWNER_SESSION", "SECOND_OWNER_ADDRESS", "SECOND_OWNER_SIGNER_KEY"]
+names = ["PRODUCT_BUILD_COMMIT", "OWNER_TOKEN", "OPERATOR_TOKEN", "CONFIDENTIAL_CLIENT_SECRET", "OWNER_SIGNER_KEY", "OWNER_ADDRESS", "ACCOUNT_SESSION", "SECOND_OWNER_SESSION", "SECOND_OWNER_ADDRESS", "SECOND_OWNER_SIGNER_KEY"]
 print(json.dumps({n: os.environ[n] for n in names if os.environ.get(n)}))'
   ) > "$PDPP_ENV_FILE.tmp"
   chmod 600 -- "$PDPP_ENV_FILE.tmp"
