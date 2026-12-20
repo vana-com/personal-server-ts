@@ -21,3 +21,15 @@ test("the review read and the decision both carry the owner's token for Account"
 test("the kit holds no token value of its own: the header is the suite's placeholder", () => {
   assert.doesNotMatch(readFileSync(new URL("../v3/parts/auth.json", import.meta.url), "utf8"), /\$\{[A-Z_]+\}/u);
 });
+
+test("the public-entry instance list is read under the minted source-wide owner credential", () => {
+  // AS-52 public-capability: the signed run listed connections with a source-scoped owner token. The boot owner
+  // credential alone may read none, so eligibleInstances must mint through mintedOwner().reader() (contract 6.3),
+  // as eligibility removal already does, instead of sending instanceList under the plain route context.
+  const selection = readFileSync(
+    new URL("../_suite/src/harness/families/flip-auth-pushed-selection.ts", import.meta.url),
+    "utf8"
+  );
+  assert.match(selection, /mintedOwner\(run, context, values\)/u);
+  assert.match(selection, /await minted\.reader\(\)/u);
+});
