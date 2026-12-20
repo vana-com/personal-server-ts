@@ -1,0 +1,43 @@
+name: Published conformance result
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      strict:
+        description: "Fail when no complete published result names this commit"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: conformance-published-result-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  published-result:
+    name: Published result describes this code
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # Reports bind an actual product commit, not GitHub's synthetic PR merge.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - run: node --test conformance/test/published-result.test.mjs
+      - name: Check
+        env:
+          STRICT_INPUT: ${{ inputs.strict }}
+        run: |
+          strict=()
+          if [ "$GITHUB_EVENT_NAME" = push ] || [ "$STRICT_INPUT" = true ]; then strict=(--strict); fi
+          node conformance/scripts/published-result.mjs --annotate "${strict[@]}"
