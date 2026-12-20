@@ -345,6 +345,10 @@
     "database-only"
   ],
   "ownerTermRefusal": "not covered by the recipient'?s (?:applicable )?authority",
+  "minimumRefusal": {
+    "source": "https://registry.pdpp.dev/connectors/spotify",
+    "record": "r1"
+  },
   "refusalNotice": "[data-testid=\"pdpp-return-to-app\"], [data-testid=\"pdpp-consent-fatal\"]",
   "refusalCodeAttribute": "data-error-code",
   "sourceLevelViews": true
