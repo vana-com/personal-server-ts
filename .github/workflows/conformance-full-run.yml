@@ -4,8 +4,8 @@ name: Conformance full run (unsigned)
 # is never started by a pull request: by hand, or weekly. The report goes up as an artifact for a person to read and
 # compare with the published result (conformance/MAINTAINING.md).
 #
-# It needs ONE repository secret, UNITY_SURFACES_READ_TOKEN: a token that can read vana-com/unity-surfaces (Contents,
-# read-only, that repository only). Vana Account is fetched from that private repository. Without the secret the run
+# It needs ONE repository secret, UNITY_SURFACES_DEPLOY_KEY: the private half of a read-only deploy key on
+# vana-com/unity-surfaces (that repository only, no write). Vana Account is fetched from that private repository. Without the secret the run
 # does not happen, and the workflow says so: a manual start fails, the weekly run ends with a notice and no result.
 #
 # This repository is public, so workflow logs are public. The run's output goes to a file, never to the log (Account's
@@ -38,11 +38,11 @@ jobs:
     steps:
       - id: check
         env:
-          TOKEN: ${{ secrets.UNITY_SURFACES_READ_TOKEN }}
+          KEY: ${{ secrets.UNITY_SURFACES_DEPLOY_KEY }}
         run: |
-          if [ -n "$TOKEN" ]; then echo "present=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          if [ -n "$KEY" ]; then echo "present=true" >> "$GITHUB_OUTPUT"; exit 0; fi
           echo "present=false" >> "$GITHUB_OUTPUT"
-          msg="NOT RUN. The repository secret UNITY_SURFACES_READ_TOKEN (read-only on vana-com/unity-surfaces) is missing, so Vana Account cannot be fetched and no conformance result was produced."
+          msg="NOT RUN. The repository secret UNITY_SURFACES_DEPLOY_KEY (read-only deploy key on vana-com/unity-surfaces) is missing, so Vana Account cannot be fetched and no conformance result was produced."
           echo "::warning title=No conformance run happened::$msg"
           echo "$msg" >> "$GITHUB_STEP_SUMMARY"
           # A person who started it by hand must see a failure; the weekly run only says so.
@@ -66,11 +66,16 @@ jobs:
           node-version: 24
       - name: Let git read Vana Account's repository
         env:
-          TOKEN: ${{ secrets.UNITY_SURFACES_READ_TOKEN }}
+          KEY: ${{ secrets.UNITY_SURFACES_DEPLOY_KEY }}
         run: |
-          header=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
-          echo "::add-mask::$header"
-          git config --global "http.https://github.com/vana-com/unity-surfaces.git.extraheader" "AUTHORIZATION: basic $header"
+          # suite.env names Account by its https URL; only that URL is sent over SSH with the deploy key.
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$KEY" > ~/.ssh/unity_surfaces
+          chmod 600 ~/.ssh/unity_surfaces
+          ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts 2> /dev/null
+          git config --global core.sshCommand "ssh -i ~/.ssh/unity_surfaces -o IdentitiesOnly=yes"
+          git config --global "url.git@github.com:vana-com/unity-surfaces.git.insteadOf" "https://github.com/vana-com/unity-surfaces.git"
+          git ls-remote --exit-code git@github.com:vana-com/unity-surfaces.git HEAD > /dev/null
       - name: Install what the target needs on the runner
         run: |
           sudo apt-get update -qq
