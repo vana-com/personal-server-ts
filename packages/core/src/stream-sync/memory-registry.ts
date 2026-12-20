@@ -25,6 +25,7 @@ import {
 import { gatewayBatchRefusal } from "../localdb/batch-contract.js";
 import { streamSyncHashes } from "./crypto.js";
 import {
+  BlobOverLimitError,
   RegistryBatchRouteMissingError,
   RegistryRefusedError,
   type RegistryBatchPolicy,
@@ -35,6 +36,7 @@ import {
   type RegistryRequirementFailure,
   type SignedRegistryBatch,
   type SignedRegistryPost,
+  type BoundedStreamSyncBlobReader,
   type StreamSyncBlobs,
   type StreamSyncRegistry,
 } from "./ports.js";
@@ -348,7 +350,7 @@ export function createMemoryStreamSyncRegistry(): StreamSyncRegistry {
  */
 export function createMemoryStreamSyncBlobs(
   policy: Partial<StorageAccessPolicy> = {},
-): StreamSyncBlobs {
+): StreamSyncBlobs & BoundedStreamSyncBlobReader {
   const blobs = new Map<string, Uint8Array>();
   return {
     governor: createStorageAccess({
@@ -361,6 +363,16 @@ export function createMemoryStreamSyncBlobs(
     async get(key, signal) {
       signal?.throwIfAborted();
       return blobs.get(key) ?? null;
+    },
+    async getBounded(key, room, signal) {
+      signal?.throwIfAborted();
+      room.took(0);
+      const bytes = blobs.get(key);
+      if (!bytes) return null;
+      if (bytes.length > room.limit())
+        throw new BlobOverLimitError(bytes.length);
+      room.took(bytes.length);
+      return bytes;
     },
     async exists(key) {
       return blobs.has(key);

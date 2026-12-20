@@ -29,7 +29,8 @@ import {
   type ResolveArtifact,
   type RunIntake,
 } from "../stream-sync/intake.js";
-import { applyConnection, type ApplyOutcome } from "./apply.js";
+import { applyConnection } from "./device-apply.js";
+import type { ApplyOutcome } from "./apply.js";
 import {
   LogObservationChanged,
   outcomesAreCurrent,
@@ -66,12 +67,8 @@ import { readerOf } from "./driver.js";
 import { createLocalHistory, type LocalHistory } from "./history.js";
 import { createLocalListing, type LocalListing } from "./listing.js";
 import { createRecordQuery, type RecordQuery } from "./query.js";
-import {
-  createLocalResolver,
-  type LocalResolver,
-  type AliasScopes,
-  type AliasTargets,
-} from "./resolve.js";
+import { createLocalResolver } from "./device-resolve.js";
+import type { LocalResolver, AliasScopes, AliasTargets } from "./resolve.js";
 import type { LegacyDeletePorts } from "./legacy-delete.js";
 import {
   createLegacyRetirer,

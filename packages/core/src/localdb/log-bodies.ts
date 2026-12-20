@@ -27,7 +27,7 @@ import {
 } from "@opendatalabs/personal-server-ts-stream-sync";
 import { keccakOf } from "../stream-sync/crypto-port.js";
 import { PARTS_IN_FLIGHT } from "../stream-sync/storage-retry.js";
-import type { LocalSyncDeps } from "./deps.js";
+import type { LocalReadDeps, LocalSyncDeps } from "./deps.js";
 
 /** One piece of an out-of-line body, encrypted, by its blob name in the log scope. */
 export interface BodyPiece {
@@ -102,7 +102,7 @@ const decoder = new TextDecoder("utf-8", { fatal: true });
  * is missing or any check fails: the object that names it is not applied.
  */
 export async function resolveBodies<T extends { readonly kind: string }>(
-  deps: Pick<LocalSyncDeps, "blobs" | "keys" | "streamCrypto">,
+  deps: Pick<LocalReadDeps, "blobs" | "keys" | "streamCrypto">,
   scope: string,
   ops: readonly T[],
 ): Promise<Exclude<T, LogUpsertByRef>[]> {
@@ -124,7 +124,7 @@ export async function resolveBodies<T extends { readonly kind: string }>(
 }
 
 async function fetchBody(
-  deps: Pick<LocalSyncDeps, "blobs" | "keys" | "streamCrypto">,
+  deps: Pick<LocalReadDeps, "blobs" | "keys" | "streamCrypto">,
   scope: string,
   body: LogBodyRef,
 ): Promise<JsonObject> {

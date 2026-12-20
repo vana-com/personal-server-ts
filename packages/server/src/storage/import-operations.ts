@@ -328,6 +328,7 @@ export function createImportOperations(
     try {
       return await commitLegacyScope(seal, command.envelope.scope, (hold) =>
         immediate(() => {
+          if (command.kind === "replica") command.signal?.throwIfAborted();
           // A replica cannot reuse a path still owned by failed import cleanup.
           recover(
             hold,

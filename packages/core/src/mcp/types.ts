@@ -207,6 +207,8 @@ export type McpOAuthAuthorizationStatus =
  */
 export interface McpOAuthClientRecord {
   clientId: string;
+  /** Hosted DCR pins the redirect list. Absent for legacy and local clients. */
+  redirectUris?: string[];
   clientName?: string;
   clientUri?: string;
   createdAt: string;

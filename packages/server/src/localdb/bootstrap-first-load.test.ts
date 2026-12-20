@@ -8,7 +8,7 @@ import {
   type LocalSyncDeps,
 } from "../../../core/src/localdb/index.js";
 import { createLocalListing } from "../../../core/src/localdb/listing.js";
-import { createLocalResolver } from "../../../core/src/localdb/resolve.js";
+import { createLocalResolver } from "../../../core/src/localdb/device-resolve.js";
 import { createRecordQuery } from "../../../core/src/localdb/query.js";
 import { connectionQueue } from "../../../core/src/localdb/queue.js";
 import {

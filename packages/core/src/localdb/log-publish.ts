@@ -110,7 +110,7 @@ import { sameHead, type PlanHead } from "../stream-sync/publish-plan.js";
 import { keccakOf } from "../stream-sync/crypto-port.js";
 import { putBodiesOutOfLine } from "./log-bodies.js";
 import { seedFromRecords } from "./log-seed.js";
-import { applyConnection } from "./apply.js";
+import { applyConnection } from "./device-apply.js";
 import {
   listStreamBlobs,
   streamsWithLocalBlobs,

@@ -63,6 +63,8 @@ export interface SendGatePolicy {
    * can take; the window earns its way up to it.
    */
   readonly maxWindow: number;
+  /** The window before any answer, never above `maxWindow`. Default 1. */
+  readonly initialWindow?: number;
   /**
    * How many requests must be in flight to use a published `put` quota of
    * `perSecond` requests a second. When set, the first quota the gate learns
@@ -158,7 +160,10 @@ export function createSendGate(
   // Congestion state. The window doubles while it is below `ssthresh` (slow
   // start) and grows by one from there (congestion avoidance). The threshold
   // is unset until the first throttle answer.
-  let window = 1;
+  let window = Math.max(
+    1,
+    Math.min(policy.maxWindow, policy.initialWindow ?? 1),
+  );
   let ssthresh = Infinity;
   let epoch = 0;
   let streak = 0;

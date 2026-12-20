@@ -1,3 +1,4 @@
+import { createMcpConnection } from "@opendatalabs/personal-server-ts-core/mcp";
 import { createHash, randomBytes } from "node:crypto";
 import type * as Fs from "node:fs";
 import type * as FsPromises from "node:fs/promises";
@@ -216,10 +217,10 @@ describe("Windows boot and storage fsync compatibility (simulated win32)", () =>
       requirement: McpStateRequirement.Optional,
     });
     try {
-      await mcp.rememberIdentity({
-        userId: "user-1",
-        owner: "0x1111111111111111111111111111111111111111",
-      });
+      await createMcpConnection(
+        { displayName: "Test" },
+        { store: mcp.connections, publicOrigin: "https://mcp.example" },
+      );
       expect(win32SyncGuard.readOnlySyncs).toEqual([]);
     } finally {
       await mcp.close();

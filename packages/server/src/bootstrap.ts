@@ -33,7 +33,13 @@ import { accountStorageModeOf } from "@opendatalabs/personal-server-ts-core/sync
 import { createServerLocalSync } from "./localdb/sync.js";
 import { localDatabaseFile as localDatabaseFileAt } from "./localdb/database-file.js";
 import { createSwitchedSourceDeleteHold } from "./localdb/switched-source-delete.js";
+import { withGatewayDeadlines } from "./gateway-deadlines.js";
+import { withAccessLookups } from "./access-lookups.js";
 import { createKeepAliveFetch } from "./outbound-fetch.js";
+import {
+  readOnlyGateway,
+  withCancellableServerLookup,
+} from "./read-only-gateway.js";
 import {
   createLegacyStoreRunner,
   type LegacyStoreRunner,
@@ -43,6 +49,13 @@ import { createSeedStaging } from "./stream-sync/seed-staging.js";
 import { createFsStreamSyncFiles } from "./stream-sync/fs-files.js";
 import { openAliasSpool } from "./localdb/alias-spool.js";
 import { openBetterSqlite3 } from "./localdb/better-sqlite3-driver.js";
+import {
+  createServerHostedStreamReads,
+  hostedReadLimits,
+  hostedStreamSyncRead,
+  withRequestTimeout,
+  type HostedStreamReadsSettings,
+} from "./hosted-stream-reads.js";
 import type { DurableAdditionsOptions } from "@opendatalabs/personal-server-ts-core/additions";
 import {
   createDurableAdditions,
@@ -101,8 +114,12 @@ function takeoverLimit(name: string, fallback: number): number {
 import type { ServerConfig } from "@opendatalabs/personal-server-ts-core/schemas";
 import { type PersonalServerReadFulfillmentReporter } from "@opendatalabs/personal-server-ts-core/api";
 import {
+  createCutoverReader,
+  createHostedModeAuthority,
   createImportWaker,
   createModeAuthority,
+  MODE_CHECK_LIMIT_MS,
+  type CutoverReadAuthorizer,
   type ImportWaker,
   type ModeAuthority,
   type ModeRecordStore,
@@ -133,10 +150,7 @@ import {
   manifestSourceStreams,
 } from "@opendatalabs/personal-server-ts-core/stream-sync-read";
 import { withLegacyProjection } from "@opendatalabs/personal-server-ts-core/storage/legacy-projection";
-import {
-  createGatewayClient,
-  NodeECIESProvider,
-} from "@opendatalabs/vana-sdk/node";
+import { createGatewayClient } from "@opendatalabs/vana-sdk/node";
 import type { GatewayClient } from "@opendatalabs/vana-sdk/node";
 import {
   createAccessLogWriter,
@@ -146,10 +160,21 @@ import { createAccessLogReader } from "./logging/access-reader.js";
 import type { AccessLogReader } from "@opendatalabs/personal-server-ts-core/logging/access-reader";
 import { buildWeb3SignedHeader } from "@opendatalabs/vana-sdk/node";
 import {
-  legacyMasterKey,
-  recoverOwnerAddress,
-} from "@opendatalabs/personal-server-ts-core/keys";
-import { loadOrCreateServerAccount } from "./keys/server-account.js";
+  loadOrCreateServerAccount,
+  openDelegateWrapWithKeyFile,
+} from "./keys/server-account.js";
+import { createKeyring, type Keyring } from "@opendatalabs/vana-sdk/node";
+import { resolveOwnerKeys, type OwnerDrkInput } from "./drk/owner-keys.js";
+import {
+  createLiveOwnerKeys,
+  type LiveOwnerKeys,
+} from "./drk/live-owner-keys.js";
+import {
+  DRK_STANZA_FILE,
+  createDrkStanzaService,
+  type OpenDelegateWrap,
+} from "./drk/stanza.js";
+import { createGatewayKeyStateFetch } from "./drk/key-state-source.js";
 import type { ServerAccount } from "@opendatalabs/personal-server-ts-core/keys";
 import {
   createRequestSigner,
@@ -168,8 +193,12 @@ import {
   createRegistryChangeProbe,
   createScopeDeletionTracker,
   createSyncManager,
+  failedLoad,
+  loadedScopesStorage,
+  unlessAborted,
   withCancellableRegistration,
   type PdppImporter,
+  type ScopeLoad,
   type SyncManager,
 } from "@opendatalabs/personal-server-ts-core/sync";
 import type {
@@ -184,8 +213,7 @@ import {
 } from "@opendatalabs/personal-server-ts-core/storage/adapters";
 import { createFilePendingBlobDeletionStore } from "./pending-blob-deletions.js";
 import { createFileUploadAttemptStore } from "./upload-attempts.js";
-import type { Hono } from "hono";
-import { createApp, type IdentityInfo } from "./app.js";
+import { createApp, type IdentityInfo, type ServerApp } from "./app.js";
 import {
   cleanupExpiredScopeImports,
   eraseScopeImportSessions,
@@ -238,6 +266,7 @@ import {
 import { createSqliteQuestionStore } from "./storage/question-store.js";
 import {
   type RunIntake,
+  type BoundedStreamSyncBlobReader,
   type StreamSyncBlobs,
   type StreamSyncRegistry,
   type StampClock,
@@ -265,13 +294,10 @@ import {
   type InferenceProvider,
   type RecomputeScheduler,
 } from "@opendatalabs/personal-server-ts-core/derivatives";
-import { executeJob, type JobWorkerDeps } from "./jobs/worker.js";
 import { openLocalMcpState } from "./mcp/local-state.js";
 
-const TRAILING_SLASHES = /\/+$/;
-
 export interface ServerContext {
-  app: Hono;
+  app: ServerApp;
   logger: Logger;
   config: ServerConfig;
   startedAt: Date;
@@ -325,7 +351,38 @@ export interface ServerContext {
   serverOwner?: string;
 }
 
+/** Ends with the caller, or at the limit, also when the client ignores it. */
+async function lookUpHostedServer(
+  gateway: GatewayClient,
+  address: string,
+  caller?: AbortSignal,
+): ReturnType<GatewayClient["getServer"]> {
+  const limit = AbortSignal.timeout(MODE_CHECK_LIMIT_MS);
+  const signal = caller ? AbortSignal.any([caller, limit]) : limit;
+  const client = gateway as {
+    getServer(
+      address: string,
+      options: { signal: AbortSignal },
+    ): ReturnType<GatewayClient["getServer"]>;
+  };
+  return unlessAborted(client.getServer(address, { signal }), signal);
+}
+
+function requireBounded(
+  blobs: StreamSyncBlobs & Partial<BoundedStreamSyncBlobReader>,
+): BoundedStreamSyncBlobReader {
+  const { governor, getBounded } = blobs;
+  if (!getBounded)
+    throw new Error("hosted stream reads need a blob store with getBounded");
+  return { governor, getBounded: getBounded.bind(blobs) };
+}
+
 export interface CreateServerOptions {
+  /**
+   * `false` keeps no list of recent MCP calls in memory. The list holds part
+   * of each text that was searched for. Default: kept.
+   */
+  mcpActivityRecording?: boolean;
   /**
    * Where the account-mode module keeps its per-owner records. Default: files
    * under the storage root, outside the data database. Tests inject a store.
@@ -356,7 +413,11 @@ export interface CreateServerOptions {
   serverDir?: string;
   dataDir?: string;
   ownerSignature?: `0x${string}`;
-  jobResultUpload?: JobWorkerDeps["resultUpload"];
+  /**
+   * The owner's DRK handed over by the host. Wins over the
+   * `VANA_DRK` environment variable (DRK Minimum spec 4.9 boot order).
+   */
+  ownerDrk?: OwnerDrkInput;
   gatewayClient?: GatewayClient;
   /**
    * Deletion-aware gateway feed (`includeDeleted=true` listings + tombstone
@@ -436,9 +497,9 @@ export interface CreateServerOptions {
   /**
    * The stream-sync blob store. Default: the storage service at `gateway.url`.
    * A test with no storage service passes its own (for example
-   * `createMemoryStreamSyncBlobs()`).
+   * `createMemoryStreamSyncBlobs()`). Hosted stream reads need `getBounded`.
    */
-  streamSyncBlobs?: StreamSyncBlobs;
+  streamSyncBlobs?: StreamSyncBlobs & Partial<BoundedStreamSyncBlobReader>;
   /**
    * Target size, in bytes, of one published log segment. Default: 4 MiB. A test
    * lowers it to get a log of many segments from a small fixture.
@@ -480,6 +541,17 @@ export interface CreateServerOptions {
    * its behalf, as the sandbox holds no key. Absent, enclave reads are refused.
    */
   storageReadAuthorizer?: StorageReadAuthorizer;
+  /**
+   * Enclave profile only: signs this server's read of its owner's switch
+   * receipt. With it the server establishes the account mode itself, at start
+   * and before each read. Absent, the mode stays unknown until a host posts it.
+   */
+  cutoverReadAuthorizer?: CutoverReadAuthorizer;
+  /**
+   * Enclave profile only: read a switched account's stream data into memory
+   * when a request needs it. Absent, those reads are refused.
+   */
+  hostedStreamReads?: HostedStreamReadsSettings;
 }
 
 const DEFAULT_LOCAL_APPROVAL_PORT = 34127;
@@ -522,10 +594,9 @@ async function bootstrapServer(
   // Which build this is, read once at start-up: embedded, else git, else none.
   const buildIdentity = readBuildIdentity();
   const isEnclave = options?.profile === "enclave";
-  // How this host's storage adapters sign reads. The enclave sandbox holds no
-  // key: the agent signs its reads, and a read the agent cannot sign goes
-  // unsigned (see `readClaims`). Elsewhere the server account is a key this
-  // host holds, so it also signs HEAD probes and bounded GETs.
+  // The enclave profile delegates signing to the host. If the host cannot
+  // sign a read, it goes unsigned (see `readClaims`). The standard profile
+  // signs HEAD probes and bounded GETs with the server account.
   const storageReads = isEnclave
     ? {
         readOnly: {
@@ -614,12 +685,35 @@ async function bootstrapServer(
     await fsyncDirectory(parent);
   }
 
-  const masterKeySignature =
-    options?.ownerSignature ??
-    (process.env.VANA_MASTER_KEY_SIGNATURE as `0x${string}` | undefined);
-  const serverOwner: `0x${string}` | undefined = masterKeySignature
-    ? await recoverOwnerAddress(masterKeySignature)
+  // Owner and keys (DRK Minimum spec 4.9): VANA_DRK, then the stored stanza,
+  // then VANA_MASTER_KEY_SIGNATURE. The stanza's wrap opens with key.json.
+  const keyPath = join(storageRoot, "key.json");
+  const openStanzaWrap: OpenDelegateWrap = (wrap, ct, expected) =>
+    openDelegateWrapWithKeyFile(keyPath, wrap, ct, expected);
+  const stanzaPath = join(storageRoot, DRK_STANZA_FILE);
+  const ownerKeys = await resolveOwnerKeys({
+    env: process.env,
+    ownerSignature: options?.ownerSignature,
+    ownerDrk: options?.ownerDrk,
+    stanzaPath,
+    openWrap: openStanzaWrap,
+  });
+  /** The raw signature, when the server was given one (dev UI only). */
+  const masterKeySignature = ownerKeys.signature;
+  const serverOwner: `0x${string}` | undefined = ownerKeys.owner;
+  // One live keyring for every reader and writer; a stanza swaps its keys.
+  const liveOwnerKeys: LiveOwnerKeys | undefined = serverOwner
+    ? createLiveOwnerKeys(
+        ownerKeys.keyring ?? createKeyring({}),
+        ownerKeys.drkActive,
+        // A keyless (OWNER_ADDRESS-only) boot builds none of the key-dependent
+        // services; a stanza it takes needs a restart to be used.
+        { servicesStarted: ownerKeys.keyring !== undefined },
+      )
     : undefined;
+  /** Set when the server booted with keys; the key-dependent services need it. */
+  const ownerKeyring: Keyring | undefined =
+    ownerKeys.keyring && liveOwnerKeys?.keyring;
   // One mode per runtime, from one place: the shared account-mode module. The
   // write gate, the read selector, the PDPP importer and every MCP engine
   // consume the bound view of this one authority. Hosts feed it the Account's
@@ -644,16 +738,38 @@ async function bootstrapServer(
   // makes it known re-runs that recovery (see `recoverLegacyFiles`). Every
   // consumer still sees one authority.
   let modeHeard: () => Promise<void> = async () => {};
-  const accountModeAuthority: ModeAuthority = {
+  const recoverOnceHeard = () =>
+    modeHeard().catch((err: unknown) => {
+      logger.warn(
+        { err },
+        "legacy file recovery after the mode was heard failed",
+      );
+    });
+  // An always-on server has no signed-in host to feed it: it reads the owner's
+  // switch receipt itself, into the same record.
+  const hostedMode =
+    isEnclave && serverOwner && options?.cutoverReadAuthorizer
+      ? createHostedModeAuthority({
+          authority: rawModeAuthority,
+          owner: serverOwner,
+          readCutover: createCutoverReader({
+            gatewayUrl: config.gateway.url,
+            ownerAddress: serverOwner,
+            chainId: config.gateway.chainId,
+            registryAddress: config.gateway.contracts
+              .dataRegistry as `0x${string}`,
+            authorize: options.cutoverReadAuthorizer,
+            fetch: outboundFetch,
+          }),
+          onAnswer: recoverOnceHeard,
+          onWarning: (message, err) => logger.warn({ err }, message),
+        })
+      : undefined;
+  const accountModeAuthority: ModeAuthority = hostedMode ?? {
     ...rawModeAuthority,
     submitEvidence: async (input) => {
       const decision = await rawModeAuthority.submitEvidence(input);
-      await modeHeard().catch((err: unknown) => {
-        logger.warn(
-          { err },
-          "legacy file recovery after the mode was heard failed",
-        );
-      });
+      await recoverOnceHeard();
       return decision;
     },
   };
@@ -860,15 +976,42 @@ async function bootstrapServer(
     sourceAdmission: sourceDeletes.admission,
   };
   const rawDataStorage = createNodeDataStorage(storageDeps);
-  const dataStorage = withLegacyProjection(rawDataStorage, {
-    onIssue: (issue) =>
-      issue.kind === "projection_failed"
-        ? logger.warn(issue, "Legacy scope served read refused")
-        : logger.info(issue, "Legacy scope projection left rows out"),
-  });
+  const accountStorageMode = accountStorageModeFor(
+    accountStorageModeOf(accountModeAuthority),
+    serverOwner,
+  );
+  const served = (storage: DataStoragePort) =>
+    withLegacyProjection(storage, {
+      onIssue: (issue) =>
+        issue.kind === "projection_failed"
+          ? logger.warn(issue, "Legacy scope served read refused")
+          : logger.info(issue, "Legacy scope projection left rows out"),
+    });
+  // An enclave server's files are old downloads. A request reads only what its
+  // own load matched with the registry, and everything else reads nothing.
+  const loadedStorage = isEnclave
+    ? (loads: readonly ScopeLoad[]) =>
+        served(loadedScopesStorage(rawDataStorage, loads, accountStorageMode))
+    : undefined;
+  const dataStorage = loadedStorage
+    ? loadedStorage([failedLoad("*", "gateway_unavailable")])
+    : served(rawDataStorage);
 
-  const gatewayClient =
+  const givenGateway =
     options?.gatewayClient ?? createGatewayClient(config.gateway.url);
+  const gatewayClient = isEnclave
+    ? readOnlyGateway(
+        withGatewayDeadlines(
+          options?.gatewayClient
+            ? givenGateway
+            : withCancellableServerLookup(
+                givenGateway,
+                config.gateway.url,
+                outboundFetch,
+              ),
+        ),
+      )
+    : givenGateway;
 
   // X402 payment enforcement on data reads. When config.payment.enabled is
   // true, GET /v1/data/:scope requires builders to supply a signed X-PAYMENT
@@ -897,22 +1040,27 @@ async function bootstrapServer(
   // Startup and tunnel identity lookups cannot grant retirement authority.
   let retirementRegistrationReady = false;
 
-  if (masterKeySignature && serverOwner) {
+  if (serverOwner) {
     const recoveredServerOwner = serverOwner;
-    legacyMasterKey(masterKeySignature); // validate signature format
-    logger.info({ owner: serverOwner }, "Server owner derived from master key");
+    logger.info(
+      { owner: serverOwner, keys: ownerKeys.source },
+      ownerKeys.source === "signature"
+        ? "Server owner derived from master key"
+        : "Server owner configured",
+    );
     if (
       ownerTunnelSigner &&
       ownerTunnelSigner.address.toLowerCase() !==
         recoveredServerOwner.toLowerCase()
     ) {
       throw new Error(
-        "VANA_OWNER_PRIVATE_KEY does not match VANA_MASTER_KEY_SIGNATURE owner",
+        ownerKeys.source === "signature"
+          ? "VANA_OWNER_PRIVATE_KEY does not match VANA_MASTER_KEY_SIGNATURE owner"
+          : "VANA_OWNER_PRIVATE_KEY does not match the server owner",
       );
     }
 
     // Enclaves receive public identity only; standard mode owns its key file.
-    const keyPath = join(storageRoot, "key.json");
     serverAccount =
       options?.serverAccount ?? loadOrCreateServerAccount(keyPath);
     logger.info(
@@ -933,7 +1081,7 @@ async function bootstrapServer(
     };
   } else {
     logger.warn(
-      "VANA_MASTER_KEY_SIGNATURE not set — owner-restricted endpoints will return 500",
+      "Neither VANA_DRK, a DRK stanza, VANA_MASTER_KEY_SIGNATURE nor OWNER_ADDRESS set — owner-restricted endpoints will return 500",
     );
   }
 
@@ -1028,10 +1176,6 @@ async function bootstrapServer(
   let sourceDeleteRetry: ReturnType<typeof setTimeout> | undefined;
   let sourceDeleteDelay = 250;
   let resumeSourceDeletes = async (): Promise<void> => {};
-  const accountStorageMode = accountStorageModeFor(
-    accountStorageModeOf(accountModeAuthority),
-    serverOwner,
-  );
   function requireStreamMode() {
     if (backgroundClosed)
       throw new ProtocolError(
@@ -1054,7 +1198,7 @@ async function bootstrapServer(
       );
     if (
       isEnclave ||
-      !masterKeySignature ||
+      !ownerKeyring ||
       !serverOwner ||
       !serverAccount ||
       !serverSigner
@@ -1153,7 +1297,7 @@ async function bootstrapServer(
           registry: streamSyncRegistry(),
           blobs:
             options?.streamSyncBlobs ?? createStorageStreamSyncBlobs(storage),
-          keys: createStreamSyncKeyPorts(masterKeySignature!, nodeStreamCrypto),
+          keys: createStreamSyncKeyPorts(ownerKeyring!, nodeStreamCrypto),
           streamCrypto: nodeStreamCrypto,
           signer: serverSigner!,
           logger,
@@ -1238,8 +1382,43 @@ async function bootstrapServer(
     requireStreamMode();
     return result;
   }
+  // The requests and the storage adapter are its own: they carry timeouts the
+  // legacy file path does not have.
+  const hostedFetch = withRequestTimeout((input, init) =>
+    (outboundFetch ?? fetch)(input, init),
+  );
+  const hostedStreamReads =
+    isEnclave &&
+    options?.hostedStreamReads &&
+    serverOwner &&
+    serverAccount &&
+    ownerKeyring
+      ? createServerHostedStreamReads({
+          settings: options.hostedStreamReads,
+          owner: serverOwner,
+          network: streamSyncNetwork(config.gateway),
+          keyring: ownerKeyring,
+          registry:
+            options.streamSyncRegistry ??
+            createGatewayStreamSyncRegistry({
+              gatewayUrl: config.gateway.url,
+              ownerAddress: serverOwner,
+              fetch: hostedFetch,
+            }),
+          storage: options.streamSyncBlobs
+            ? { blobs: requireBounded(options.streamSyncBlobs) }
+            : createSyncStorageAdapter({
+                config,
+                serverOwner,
+                serverAccount,
+                ...storageReads,
+                fetch: hostedFetch,
+              }),
+          logger,
+        })
+      : undefined;
   const localSyncSource =
-    !isEnclave && serverOwner && masterKeySignature ? getLocalSync : undefined;
+    !isEnclave && serverOwner && ownerKeyring ? getLocalSync : undefined;
   const switchedSourceDelete = createSwitchedSourceDeleteHold({
     mode: accountStorageMode.read,
     modeGeneration: () => rawModeAuthority.generation(accountStorageMode.owner),
@@ -1372,7 +1551,8 @@ async function bootstrapServer(
   if (
     additionsInventorySigner &&
     (!isEnclave || options?.additionsWriter) &&
-    masterKeySignature &&
+    ownerKeyring &&
+    liveOwnerKeys &&
     serverOwner &&
     serverAccount &&
     serverSigner
@@ -1411,7 +1591,10 @@ async function bootstrapServer(
           storageCredentials: options?.storageCredentials,
           fallbackReadToVana: config.storage.backend === "gdrive",
         }),
-      masterKey: legacyMasterKey(masterKeySignature),
+      keyring: ownerKeyring,
+      // Resolved per write: a stanza with active = true flips it while running.
+      drkActive: () => liveOwnerKeys.drkActive,
+      readOnly: isEnclave,
       signer: options?.additionsWriter?.signer ?? serverSigner,
       gateway: options?.additionsWriter?.gateway ?? gatewayClient,
     });
@@ -1419,12 +1602,14 @@ async function bootstrapServer(
 
   if (
     config.sync.enabled &&
-    masterKeySignature &&
+    ownerKeyring &&
+    liveOwnerKeys &&
     serverOwner &&
     serverAccount &&
     serverSigner
   ) {
-    const masterKey = legacyMasterKey(masterKeySignature);
+    const keyring = ownerKeyring;
+    const ownerKeysForWriters = liveOwnerKeys;
 
     const storageAdapter = createSyncStorageAdapter({
       config,
@@ -1450,7 +1635,9 @@ async function bootstrapServer(
         ? gatewayClient
         : withCancellableRegistration(gatewayClient, config.gateway.url),
       signer: serverSigner,
-      masterKey,
+      keyring,
+      // Resolved per write: a stanza with active = true flips it while running.
+      drkActive: () => ownerKeysForWriters.drkActive,
       serverOwner,
       logger,
       lineageGateway,
@@ -1536,7 +1723,7 @@ async function bootstrapServer(
       storageAdapter,
       gateway: gatewayClient,
       cursor,
-      masterKey,
+      keyring,
       serverOwner,
       logger,
       dataPointFeed,
@@ -1561,6 +1748,10 @@ async function bootstrapServer(
         push: { enabled: config.streamSync.changePush },
       });
 
+    const fileLimits =
+      isEnclave && options?.hostedStreamReads
+        ? hostedReadLimits(options.hostedStreamReads)
+        : undefined;
     syncManager = createSyncManager(uploadDeps, downloadDeps, {
       accountStorageMode,
       ...(changeProbe && { changeProbe }),
@@ -1582,12 +1773,24 @@ async function bootstrapServer(
       uploadAttemptStore: createFileUploadAttemptStore(uploadAttemptsPath),
       tombstoneFinality,
       transferMode: isEnclave ? "download-only" : "upload-download",
-      async canSync() {
+      requestedScopesOnly: isEnclave,
+      ...(fileLimits && {
+        requestedFileLimits: {
+          maxFileBytes: fileLimits.maxSourceBytes,
+          maxTotalBytes: fileLimits.maxTotalBytes,
+        },
+      }),
+      async canSync(signal) {
         retirementRegistrationReady = false;
         try {
-          const serverInfo = await gatewayClient.getServer(
-            serverAccount.address,
-          );
+          const registration = isEnclave
+            ? lookUpHostedServer(gatewayClient, serverAccount.address, signal)
+            : gatewayClient.getServer(serverAccount.address);
+          // Side by side and bounded, so an outage costs a hosted read one
+          // limit and not the sum of two.
+          const [serverInfo] = isEnclave
+            ? await Promise.all([registration, hostedMode?.refresh()])
+            : [await registration];
           identity!.serverId = serverInfo?.id ?? null;
           retirementRegistrationReady = Boolean(serverInfo?.id);
           if (retirementRegistrationReady) return { ok: true };
@@ -1664,7 +1867,7 @@ async function bootstrapServer(
     logger.info("Sync engine started");
   } else if (config.sync.enabled) {
     logger.warn(
-      "Sync enabled in config but VANA_MASTER_KEY_SIGNATURE not set — sync disabled",
+      "Sync enabled in config but the server holds no owner key — sync disabled",
     );
   }
 
@@ -1723,30 +1926,7 @@ async function bootstrapServer(
     }
   };
 
-  const ecies = new NodeECIESProvider();
-  const resultUpload = options?.jobResultUpload;
-  const jobSyncManager = syncManager;
-  const jobWorker =
-    isEnclave && serverOwner && serverAccount && resultUpload
-      ? (envelope: Parameters<typeof executeJob>[0]) =>
-          executeJob(envelope, {
-            serverOwner,
-            serverAddress: serverAccount.address,
-            serverPublicKey: serverAccount.publicKey,
-            authAudience: config.gateway.url.replace(TRAILING_SLASHES, ""),
-            gateway: gatewayClient,
-            gatewayConfig: config.gateway,
-            storage: dataStorage,
-            ecies,
-            logger,
-            accessLogWriter,
-            scopeDeletions,
-            hydrateScope: jobSyncManager
-              ? (scope) => jobSyncManager.hydrateScopes([scope])
-              : undefined,
-            resultUpload,
-          })
-      : undefined;
+  const hostedSyncManager = syncManager;
 
   // PDPP Authorization Server. Opt-in, and returns undefined unless the
   // deployment has an owner, retained declarations, and readable auth state —
@@ -1790,7 +1970,8 @@ async function bootstrapServer(
   if (replication.enabled) {
     nodeReplication =
       !isEnclave &&
-      masterKeySignature &&
+      ownerKeyring &&
+      liveOwnerKeys &&
       serverOwner &&
       serverAccount &&
       serverSigner &&
@@ -1805,7 +1986,8 @@ async function bootstrapServer(
               createReplicationNetworkPorts({
                 config,
                 owner,
-                masterKey: legacyMasterKey(masterKeySignature),
+                keyring: ownerKeyring,
+                drkActive: () => liveOwnerKeys.drkActive,
                 storage: createSyncStorageAdapter({
                   config,
                   serverOwner,
@@ -1972,7 +2154,7 @@ async function bootstrapServer(
     // Grants issued while chain grants were off get a pending registration
     // now, so their reads answer "retry" until they are on chain rather
     // than `grant_revoked`.
-    const backfilled = chain.registrar.backfill();
+    const backfilled = isEnclave ? 0 : chain.registrar.backfill();
     if (backfilled > 0)
       logger.info(
         { backfilled },
@@ -2018,10 +2200,10 @@ async function bootstrapServer(
   // Standard mode keeps MCP clients (e.g. a claude.ai connector) signed in
   // across restarts. Enclaves use the TEE ingress's own sealed state.
   const mcpState =
-    !isEnclave && masterKeySignature
+    !isEnclave && ownerKeyring
       ? await openLocalMcpState({
           path: join(storageRoot, "mcp-state.json"),
-          masterKey: legacyMasterKey(masterKeySignature),
+          keyring: ownerKeyring,
           logger,
         })
       : undefined;
@@ -2147,7 +2329,8 @@ async function bootstrapServer(
       auditedDeletions: new Set(),
     };
   resumeSourceDeletes = () => {
-    if (backgroundClosed || !canonicalSourceDelete) return Promise.resolve();
+    if (isEnclave || backgroundClosed || !canonicalSourceDelete)
+      return Promise.resolve();
     clearTimeout(sourceDeleteRetry);
     sourceDeleteRetry = undefined;
     return (resumingSourceDeletes ??= (async () => {
@@ -2182,7 +2365,11 @@ async function bootstrapServer(
   };
 
   const app = createApp({
+    ...(options?.mcpActivityRecording === false && {
+      mcpActivityRecorder: false as const,
+    }),
     accountModeAuthority,
+    refreshAccountMode: hostedMode?.refresh,
     legacyWriteSeal,
     pdppAuth,
     // Declaration submission, gated on the control-plane credential the
@@ -2222,8 +2409,8 @@ async function bootstrapServer(
     // one store, and this one is already late-bound to `pdppImporterImpl`.
     pdppImporter,
     mcpHydrateScopes:
-      isEnclave && jobSyncManager
-        ? (scopes) => jobSyncManager.hydrateScopes(scopes)
+      isEnclave && hostedSyncManager
+        ? (scopes, request) => hostedSyncManager.hydrateScopes(scopes, request)
         : undefined,
     logger,
     version: pkg.version,
@@ -2237,7 +2424,7 @@ async function bootstrapServer(
     serverPort: config.server.port,
     serverOwner,
     identity,
-    gateway: gatewayClient,
+    gateway: isEnclave ? withAccessLookups(gatewayClient) : gatewayClient,
     gatewayConfig: config.gateway,
     paymentEnabled: config.payment.enabled,
     ownAppAccountUrl: config.payment.ownAppAccountUrl,
@@ -2249,8 +2436,11 @@ async function bootstrapServer(
     accessLogReader,
     readFulfillmentReporter: options?.readFulfillmentReporter,
     dataStorage,
+    loadedStorage,
     additions,
     localSync: localSyncSource,
+    streamSyncRead:
+      hostedStreamReads && hostedStreamSyncRead(hostedStreamReads),
     viewChanges,
     localFile: localSyncSource
       ? async (id) => {
@@ -2304,6 +2494,25 @@ async function bootstrapServer(
     devToken,
     ownerSignature: masterKeySignature,
     ownerPrivateKey,
+    drkStatus: liveOwnerKeys ? () => liveOwnerKeys.status() : undefined,
+    drkStanza:
+      !isEnclave && serverOwner && liveOwnerKeys
+        ? createDrkStanzaService({
+            owner: serverOwner,
+            path: stanzaPath,
+            writeFile: writeFileDurably,
+            openWrap: openStanzaWrap,
+            live: liveOwnerKeys,
+            keyState: {
+              fetch: createGatewayKeyStateFetch(config.gateway.url),
+              config: {
+                chainId: config.gateway.chainId,
+                contracts: config.gateway.contracts,
+              },
+            },
+            logger,
+          })
+        : undefined,
     accessToken,
     tokenStore,
     configPath,
@@ -2349,7 +2558,6 @@ async function bootstrapServer(
     mcpOAuthClientStore: mcpState?.clients,
     onServerRegistered: (serverId) => notifyServerRegistered(serverId),
     profile: options?.profile,
-    jobWorker,
   });
 
   const cleanup = async () => {
@@ -2384,6 +2592,7 @@ async function bootstrapServer(
     await attempt(() => syncManager?.stop());
     // A request may have started an MCP state write it did not await.
     await attempt(() => mcpState?.close());
+    await attempt(() => hostedStreamReads?.close());
     await attempt(async () => {
       // Finish an outstanding open before releasing the database lock.
       await openingLocalSync?.catch(() => undefined);
@@ -2447,7 +2656,7 @@ async function bootstrapServer(
         derivativeScheduler.start();
       }
       // Design 2: reconcile chain registrations now and every minute.
-      if (!backgroundClosed) chainRegistrar?.start();
+      if (!isEnclave && !backgroundClosed) chainRegistrar?.start();
 
       // --- Gateway registration check (slow: HTTP call) ---
       if (serverAccount && identity) {
@@ -2623,7 +2832,7 @@ async function bootstrapServer(
         logger.warn("frpc binary not available — tunnel disabled");
       } else if (config.tunnel.enabled) {
         logger.warn(
-          "Tunnel enabled in config but VANA_MASTER_KEY_SIGNATURE not set — tunnel disabled",
+          "Tunnel enabled in config but no server owner is configured — tunnel disabled",
         );
       }
     },

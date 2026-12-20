@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { McpActivityRecorder } from "./activity.js";
-import { MCP_TOOLS } from "./tools.js";
+import { MCP_TOOLS } from "./memory-tools.js";
 import type { McpConnectionRecord } from "./types.js";
 
 function createConnection(): McpConnectionRecord {

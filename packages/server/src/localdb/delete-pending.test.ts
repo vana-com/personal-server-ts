@@ -11,7 +11,7 @@ import {
   type MemoryStreamSyncRegistry,
 } from "@opendatalabs/personal-server-ts-core/stream-sync";
 import { RegistryRefusedError } from "../../../core/src/stream-sync/ports.js";
-import { applyConnection } from "../../../core/src/localdb/apply.js";
+import { applyConnection } from "../../../core/src/localdb/device-apply.js";
 import { bootstrapConnections } from "../../../core/src/localdb/bootstrap.js";
 import { createLocalSync } from "../../../core/src/localdb/sync.js";
 import { remoteFixture } from "./apply-fixture.test-utils.js";

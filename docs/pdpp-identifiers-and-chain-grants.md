@@ -80,7 +80,7 @@ record and blob reads require that entry to be live on chain.
   it never re-signs an entry of an ended grant, whatever the gateway lists.
 - **What a gateway paid read releases.** The gateway authorizes payment
   only. The bytes are released by this PS: legacy and stream-sync scopes by
-  `/v1/data/:scope` (and the MCP and job read paths), which require the slot
+  `/v1/data/:scope` and MCP reads, which require the slot
   to list the requested scope itself or a wildcard covering it, so a PDPP
   fingerprint never releases anything there; PDPP data by the record and
   blob routes, under the client token, which enforce the grant's fields,

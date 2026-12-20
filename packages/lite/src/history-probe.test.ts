@@ -10,9 +10,13 @@ import { privateKeyToAccount } from "viem/accounts";
 import { keccak256, stringToHex } from "viem";
 import {
   createDataFileEnvelope,
+  createKeyring,
   deriveMasterKey,
   deriveScopeKey,
+  drkId,
+  encodeFrame,
   encryptWithPassword,
+  scopeKeyFromDrk,
 } from "@opendatalabs/vana-sdk/browser";
 
 it("checks retained originals through the real read-only worker without exposing decrypted data", async () => {
@@ -166,6 +170,154 @@ it("checks retained originals through the real read-only worker without exposing
     expect(methods).toHaveLength(6);
   } finally {
     await worker?.terminate();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+}, 20000);
+
+it("opens framed candidates through the reader rule and reports unavailable keys as retryable", async () => {
+  const owner = privateKeyToAccount(`0x${"12".repeat(32)}`);
+  const signature = await owner.signMessage({ message: "vana-master-key-v1" });
+  const drk = new Uint8Array(32).fill(7);
+  const otherDrk = new Uint8Array(32).fill(8);
+  const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex");
+  const bodies = new Map<string, Uint8Array>();
+  const candidates = [];
+  for (const [scope, kind] of [
+    ["github.profile", "framed"],
+    ["github.repositories", "other-drk"],
+    ["github.starred", "legacy"],
+  ] as const) {
+    const envelope = createDataFileEnvelope(scope, "2026-06-17T01:00:00.000Z", {
+      privateValue: "PRIVATE_RECOVERY_SENTINEL",
+    });
+    const plain = new TextEncoder().encode(JSON.stringify(envelope));
+    const root = kind === "other-drk" ? otherDrk : drk;
+    const stored =
+      kind === "legacy"
+        ? await encryptWithPassword(
+            plain,
+            hex(deriveScopeKey(deriveMasterKey(signature), scope)),
+          )
+        : encodeFrame(
+            { payloadKind: "openpgp", drkId: drkId(root) },
+            await encryptWithPassword(plain, hex(scopeKeyFromDrk(root, scope))),
+          );
+    bodies.set(scope, stored);
+    candidates.push({
+      scope,
+      expectedVersion: "1",
+      dataHash: keccak256(plain),
+      // The stored size includes the 24-byte frame.
+      metadataHash: keccak256(
+        stringToHex(
+          JSON.stringify({
+            scope,
+            collectedAt: envelope.collectedAt,
+            sizeBytes: stored.length,
+          }),
+        ),
+      ),
+    });
+  }
+  const server = createServer((req, res) => {
+    const data = bodies.get(req.url!.split("/").at(-2)!);
+    res.writeHead(data ? 200 : 404);
+    res.end(data ? Buffer.from(data) : undefined);
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const address = server.address();
+  if (!address || typeof address === "string")
+    throw new Error("No local listener");
+  const bundled = await build({
+    entryPoints: [
+      new URL("./history-probe.worker.ts", import.meta.url).pathname,
+    ],
+    bundle: true,
+    platform: "browser",
+    format: "cjs",
+    write: false,
+    logLevel: "silent",
+  });
+  const invoke = (input: OriginalHistoryProbeInput) => {
+    const worker = new Worker(
+      `const {parentPort}=require('node:worker_threads');globalThis.postMessage=m=>parentPort.postMessage(m);parentPort.on('message',data=>globalThis.onmessage({data}));${bundled.outputFiles[0].text}`,
+      { eval: true },
+    );
+    return new Promise<OriginalHistoryProbeMessage[]>((resolve, reject) => {
+      const all: OriginalHistoryProbeMessage[] = [];
+      worker.on("error", reject);
+      worker.on("message", (event: OriginalHistoryProbeMessage) => {
+        if (event.kind !== "complete") all.push(event);
+        if (event.kind === "complete" || event.kind === "refused") resolve(all);
+      });
+      worker.postMessage(input);
+    }).finally(() => worker.terminate());
+  };
+  try {
+    const input = {
+      ownerAddress: owner.address,
+      storageEndpoint: `http://127.0.0.1:${address.port}`,
+      candidates,
+    };
+    const keyring = createKeyring({ drk });
+    const events = await invoke({
+      ...input,
+      keyring: {
+        drk: keyring.drk,
+        drkId: keyring.drkId,
+        streamRoot: "drk",
+      },
+    });
+    expect(
+      events
+        .filter((event) => event.kind === "candidate")
+        .map((event) => event.code),
+    ).toEqual([
+      "exact_commitment_match",
+      "exact_commitment_match",
+      "key_unavailable",
+      "key_unavailable",
+      "legacy_key_unavailable",
+      "legacy_key_unavailable",
+    ]);
+    expect(JSON.stringify(events)).not.toContain("PRIVATE_RECOVERY_SENTINEL");
+    // A migrated keyring reads the legacy candidate through the capsule
+    // signature, after the owner check on that signature.
+    const migrated = await invoke({
+      ...input,
+      keyring: { drk, legacyMasterSig: deriveMasterKey(signature) },
+    });
+    expect(
+      migrated
+        .filter((event) => event.kind === "candidate")
+        .map((event) => event.code),
+    ).toEqual([
+      "exact_commitment_match",
+      "exact_commitment_match",
+      "key_unavailable",
+      "key_unavailable",
+      "exact_commitment_match",
+      "exact_commitment_match",
+    ]);
+    const otherOwner = privateKeyToAccount(`0x${"13".repeat(32)}`);
+    expect(
+      await invoke({
+        ...input,
+        ownerAddress: otherOwner.address,
+        keyring: { drk, legacyMasterSig: deriveMasterKey(signature) },
+      }),
+    ).toEqual([{ kind: "refused", code: "invalid_input_or_owner" }]);
+    expect(
+      await invoke({
+        ...input,
+        ownerSignature: signature,
+        keyring: { drk },
+      }),
+    ).toEqual([{ kind: "refused", code: "invalid_input_or_owner" }]);
+  } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 }, 20000);

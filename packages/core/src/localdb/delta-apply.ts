@@ -39,7 +39,7 @@ import {
 } from "./bootstrap.js";
 import { hasPendingLogPublication, publishLog } from "./log-publish.js";
 import type { LocalSyncDeps } from "./deps.js";
-import { applyLog } from "./log-apply.js";
+import { applyLog } from "./device-log-apply.js";
 import {
   ConnectionEvidence,
   LogObservationChanged,

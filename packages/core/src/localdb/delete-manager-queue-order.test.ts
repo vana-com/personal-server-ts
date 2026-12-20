@@ -53,7 +53,7 @@ describe("connection delete and manager queue order", () => {
         storageAdapter: {} as never,
         gateway: {} as never,
         signer: {} as never,
-        masterKey: new Uint8Array(32),
+        keyring: { legacyMasterSig: new Uint8Array(32) },
         serverOwner: OWNER,
         logger: {
           info() {},
@@ -69,7 +69,7 @@ describe("connection delete and manager queue order", () => {
         storageAdapter: {} as never,
         gateway: {} as never,
         cursor: { read: async () => null, write: async () => {} } as never,
-        masterKey: new Uint8Array(32),
+        keyring: { legacyMasterSig: new Uint8Array(32) },
         serverOwner: OWNER,
         logger: {
           info() {},

@@ -1613,7 +1613,7 @@ describe("MCP OAuth routes", () => {
     });
   });
 
-  it("creates an authorization from Claude OAuth and redeems it after owner approval", async () => {
+  async function authorizeLocalClient() {
     const register = await app.request("/mcp/oauth/register", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -1692,6 +1692,62 @@ describe("MCP OAuth routes", () => {
       { grantId: "grant-mcp-1", scopes: ["chatgpt.history"] },
     ]);
 
+    return { registered, tokenBody, approvedConnection: approvedConnection! };
+  }
+
+  it("authorizes and calls a local MCP tool without contacting Account", async ({
+    onTestFinished,
+  }) => {
+    const outbound = vi
+      .spyOn(globalThis, "fetch")
+      .mockRejectedValue(new Error("Unexpected network request"));
+    onTestFinished(() => {
+      outbound.mockRestore();
+    });
+    const { tokenBody, approvedConnection } = await authorizeLocalClient();
+    const { gateway } = makeGatewayForGrantee({
+      granteeAddress: approvedConnection.granteeAddress,
+      scopes: ["chatgpt.history"],
+    });
+    const db = initializeDatabase(":memory:");
+    onTestFinished(() => {
+      db.close();
+    });
+    const tools = mcpStreamableHttpRoutes({
+      accountStorageMode: fixedOwnedAccountStorageMode("unswitched"),
+      logger,
+      serverOrigin: SERVER_ORIGIN,
+      serverOwner: ownerWallet.address,
+      gateway,
+      gatewayConfig,
+      accessLogWriter: createMockAccessLogWriter(),
+      connectionStore: store,
+      indexManager: createIndexManager(db),
+      hierarchyOptions: { dataDir: tmpdir() },
+    });
+    const response = await new Hono().route("/mcp", tools).request("/mcp", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${tokenBody.access_token}`,
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "list_granted_scopes", arguments: {} },
+      }),
+    });
+    expect(response.status).toBe(200);
+    const { result } = await response.json();
+    expect(result.isError).not.toBe(true);
+    expect(result.content[0].text).toContain("chatgpt.history");
+    expect(outbound).not.toHaveBeenCalled();
+  });
+
+  it("creates an authorization from Claude OAuth and redeems it after owner approval", async () => {
+    const { registered, tokenBody } = await authorizeLocalClient();
     // The client renews without a second consent screen, and the refresh
     // token it just spent stops working.
     const refresh = (refreshToken: string) =>
