@@ -8,7 +8,13 @@ export function checkTokenSha256(value: string): void {
 }
 
 export function checkHttpsSettings(settings: FrontSettings): void {
-  const { origin, approvalUrl, allowedRedirectUris, gatewayUrl } = settings;
+  const {
+    origin,
+    approvalUrl,
+    connectionOrigins = [],
+    allowedRedirectUris,
+    gatewayUrl,
+  } = settings;
   if (
     new URL(origin).origin !== origin ||
     !Array.isArray(allowedRedirectUris) ||
@@ -22,6 +28,18 @@ export function checkHttpsSettings(settings: FrontSettings): void {
     ].some((u) => typeof u !== "string" || new URL(u).protocol !== "https:")
   )
     throw new Error("Expected HTTPS settings");
+  // Compared literally with a browser's Origin header, so take only that form.
+  if (
+    !Array.isArray(connectionOrigins) ||
+    connectionOrigins.some(
+      (value) =>
+        typeof value !== "string" ||
+        !value.startsWith("https://") ||
+        value.includes("*") ||
+        new URL(value).origin !== value,
+    )
+  )
+    throw new Error("Expected exact HTTPS connection origins");
 }
 
 /** Parse the measured guest document before contacting the host or keeper. */

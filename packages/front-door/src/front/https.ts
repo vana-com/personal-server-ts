@@ -12,7 +12,6 @@ import {
 import { createReport } from "./report.js";
 import { waitForSeed } from "./startup.js";
 import {
-  approvalCors,
   createFrontDoor,
   unavailable,
   type FrontPorts,
@@ -196,7 +195,8 @@ async function listen(
     },
     {
       overrideGlobalObjects: false,
-      errorHandler: () => approvalCors(unavailable(), settings.approvalUrl),
+      // No request to match an Origin against: the adapter rejected it.
+      errorHandler: unavailable,
     },
   );
   const drained = service.drained.then(async (clean) => {

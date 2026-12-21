@@ -14,6 +14,7 @@ network, trusted root or upstream URL.
 | ------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
 | `origin`                                    | Public HTTPS origin, without a trailing slash. Its DNS name selects the keeper's TLS key.                       |
 | `approvalUrl`, `allowedRedirectUris`        | HTTPS approval page and exact HTTPS client callbacks.                                                           |
+| `connectionOrigins`                         | Optional. Exact HTTPS origins of other pages that may only list and revoke connections.                         |
 | `gatewayUrl`, `gatewayConfig`, `storageUrl` | HTTPS upstream origins and the matching chain ID and contracts.                                                 |
 | `tokenSha256`                               | Lowercase SHA-256 hex digest of the Gateway's agent bearer.                                                     |
 | `dynamo`                                    | Required in releases. Supply `region`, `tableName`, sealed `current` and optional sealed `next`.                |
