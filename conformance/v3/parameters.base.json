@@ -182,6 +182,11 @@
   },
   "instanceRemoval": "retires-handle",
   "syncRetention": "unbounded",
+  "absentCapabilities": {
+    "packages": {
+      "source": "repo:packages/core/src/pdpp-http/pdpp-auth.ts#L678-L715; discovery advertises no package endpoint, and the authorization route accepts exactly one data detail (same file, lines 1186–1194)."
+    }
+  },
   "authorizationEntry": {
     "flow": "pushed-authorization-request",
     "pkce": true

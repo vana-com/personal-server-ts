@@ -97,7 +97,7 @@
     },
     "declaration-retrieval": {
       "answer": false,
-      "source": "repo:packages/server/src/pdpp/declaration-registry.ts#L138-L151"
+      "source": "repo:packages/server/src/routes/pdpp-declarations.ts#L64-L87"
     },
     "freshness-metadata": {
       "answer": false,
