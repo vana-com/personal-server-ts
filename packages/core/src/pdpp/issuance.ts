@@ -64,7 +64,11 @@ export type IssuanceFailureCode =
 export interface IssuanceFailure {
   code: IssuanceFailureCode;
   message: string;
-  /** A well-formed request whose required minimum the final selection misses. */
+  /**
+   * A well-formed request whose required part the final selection cannot
+   * meet: a required minimum it misses, or a required stream with no eligible
+   * instance.
+   */
   terminalRefusal?: "required_minimum_unmet";
 }
 
@@ -245,7 +249,11 @@ export function issueGrant(input: IssueGrantInput): IssuanceResult {
       failure: {
         code: refused ? "access_denied" : "resolution_failed",
         message: resolution.failure.message,
-        ...(resolution.failure.code === "minimum_not_met" && {
+        // A required minimum the final choices miss, or a required stream
+        // with no eligible instance, is final: the same choices cannot be
+        // approved by re-reviewing, so the session ends as a denial.
+        ...((resolution.failure.code === "minimum_not_met" ||
+          resolution.failure.code === "required_stream_ineligible") && {
           terminalRefusal: "required_minimum_unmet" as const,
         }),
       },

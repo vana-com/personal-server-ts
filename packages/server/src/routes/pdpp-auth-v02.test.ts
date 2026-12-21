@@ -82,8 +82,10 @@ let sessions: AuthorizationSessionStore;
 let app: Hono;
 let standingTerms: RecipientTerms | null;
 
+let streamsWithoutInstance = new Set<string>();
 const inventory: InstanceInventory = {
-  eligibleFor: () => [INSTANCE],
+  eligibleFor: (stream) =>
+    streamsWithoutInstance.has(stream) ? [] : [INSTANCE],
 };
 
 function v02Body(streamOverrides: Record<string, unknown> = {}) {
@@ -182,6 +184,7 @@ beforeEach(() => {
   tokens = new PdppTokenService(store);
   sessions = new AuthorizationSessionStore();
   standingTerms = null;
+  streamsWithoutInstance = new Set();
 
   app = new Hono();
   app.route(
@@ -460,6 +463,51 @@ describe("a final approval below a required minimum", () => {
       expect(store.listGrantsForSubject(OWNER)).toEqual([]);
     },
   );
+});
+
+describe("a final approval whose required stream has no eligible instance", () => {
+  it("returns a terminal OAuth refusal and keeps the reason for the owner", async () => {
+    const state = "required stream state";
+    const { sessionId, ownerToken, response } = await review("", {
+      ...v02Body(),
+      redirect_uri: MINIMUM_REFUSAL_REDIRECT,
+      state,
+    });
+    expect(response.status).toBe(200);
+    const { review: reviewBody } = (await response.json()) as {
+      review: { review_digest: string };
+    };
+    const saveGrantAndCode = vi.spyOn(store, "insertGrantWithAuthCode");
+
+    // The required stream's connection is gone by the time the owner
+    // approves; the optional stream keeps its own.
+    streamsWithoutInstance = new Set(["transactions"]);
+    const denied = await post(
+      `/pdpp/v1/authorize/${sessionId}/approve`,
+      { review_digest: reviewBody.review_digest },
+      ownerAuth(ownerToken),
+    );
+    expect(denied.status).toBe(403);
+    expect(denied.headers.get("cache-control")).toBe("no-store");
+    const failure = (await denied.json()) as {
+      error: string;
+      redirect_uri: string;
+    };
+    expect(failure).toEqual({
+      error: "access_denied",
+      redirect_uri: expect.any(String),
+    });
+    const callback = new URL(failure.redirect_uri);
+    expect(`${callback.origin}${callback.pathname}`).toBe(REDIRECT);
+    expect([...callback.searchParams]).toEqual([
+      ["keep", "fixture"],
+      ["error", "access_denied"],
+      ["state", state],
+    ]);
+    expect(sessions.get(sessionId)?.status).toBe("denied");
+    expect(saveGrantAndCode).not.toHaveBeenCalled();
+    expect(store.listGrantsForSubject(OWNER)).toEqual([]);
+  });
 });
 
 describe("the narrowed grant reaches the client", () => {
