@@ -44,7 +44,10 @@ export function compareResults(base, current, retry) {
     throw new Error("baseline and new assessment come from different suite revisions or Core texts");
   }
   if (retry !== undefined) {
-    for (const [a, b] of [[current.suite?.revision, retry.suite?.revision], [current.spec?.sha256, retry.spec?.sha256], [current.subjectPinDigest, retry.subjectPinDigest]]) {
+    // An unsigned CI assessment has no subjectPinDigest (signing adds it); the subject's id and version name the same pins.
+    const pairs = [[current.suite?.revision, retry.suite?.revision], [current.spec?.sha256, retry.spec?.sha256], [current.subject?.id, retry.subject?.id], [current.subject?.version, retry.subject?.version]];
+    if (current.subjectPinDigest !== undefined || retry.subjectPinDigest !== undefined) pairs.push([current.subjectPinDigest, retry.subjectPinDigest]);
+    for (const [a, b] of pairs) {
       if (!same(a, b)) throw new Error("retry assessment identity differs");
     }
   }

@@ -13,7 +13,7 @@ const row = (id, verdict, evidenceMode = "observed") => ({
   verdict,
   evidenceMode,
 });
-const identity = { suite: { revision: "r1" }, spec: { sha256: "s1" }, subjectPinDigest: "p1" };
+const identity = { suite: { revision: "r1" }, spec: { sha256: "s1" }, subject: { id: "i1", version: "v1" }, subjectPinDigest: "p1" };
 const assessment = (...records) => ({ ...identity, records });
 const result = (base, next, retry) => compareResults(assessment(...base), assessment(...next), retry && assessment(...retry));
 const byId = (findings) => Object.fromEntries(findings.map(({ id, status }) => [id, status]));
@@ -58,6 +58,14 @@ test("a captured retry pass can clear a regression, an attestation cannot", () =
   assert.equal(partial.exit, 1);
   assert.equal(result(base, after, base).exit, 0);
   assert.equal(result([row("a", "pass", "attested")], [row("a", "not-run")]).exit, 0);
+});
+
+test("an unsigned CI assessment and its retry match by subject id and version", () => {
+  const { subjectPinDigest, ...unsigned } = identity;
+  const of = (...records) => ({ ...unsigned, records });
+  assert.equal(compareResults(of(row("a", "pass")), of(row("a", "fail")), of(row("a", "pass"))).exit, 0);
+  assert.throws(() => compareResults(of(row("a", "pass")), of(row("a", "fail")), { ...of(row("a", "pass")), subject: { id: "i1", version: "v2" } }), /retry assessment identity/u);
+  assert.throws(() => compareResults(of(row("a", "pass")), of(row("a", "fail")), { ...of(row("a", "pass")), subjectPinDigest }), /retry assessment identity/u);
 });
 
 test("invalid assessments fail rather than silently supplying an empty baseline", () => {
