@@ -100,6 +100,17 @@ bound) and the expiry leg (the suite can wait until `exp` is 12 seconds away). D
 full-suite runs: other cases need the normal lifetime, and a targeted run is partial rather than a replacement for
 the published baseline. A changed cause, incomplete run, or missing deciding observation is not a pass.
 
+### Bounded read profile for the two rate-limit records
+
+Use a fresh disposable result directory and the usual Account checkout. Set
+`VANA_CONFORMANCE_READ_PROFILE=bounded` and pass it through the suite launcher
+with `--pass-env VANA_CONFORMANCE_READ_PROFILE`. Select
+`rate-limit-exhaustion-refusal` and `rate-limit-refusal-retry-after` on this
+profile only. It sets a four-read burst and one read per second on the actual
+record-read handler. It does not change normal runs or the suite's separate
+clock-controlled configuration. The suite still has to observe an actual 429
+and Retry-After behavior; the configuration alone proves neither.
+
 ## What stays outside this folder
 
 `launch` still runs `../scripts/vana-target.sh` and `../scripts/vana-account.sh` and reads `../suite.env` for the

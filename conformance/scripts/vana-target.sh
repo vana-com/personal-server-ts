@@ -1107,6 +1107,9 @@ const config = ServerConfigSchema.parse({
         requestsPerSecond: Number(process.env.PDPP_CLOCK_RECORD_READ_PER_SECOND),
       },
     }),
+    ...(!clockState && process.env.PDPP_VANA_CONFORMANCE_BOUNDED_READS === "1" && {
+      recordReadRate: { enabled: true, burstRequests: 4, requestsPerSecond: 1 },
+    }),
     // A disposable server a case asked to admit URL-hosted clients from named hosts only (the launcher passes it only then):
     // the server's own local admission policy (pdpp.urlHostedClientHosts). No other boot, and no other case, sees it.
     ...(clockState && process.env.PDPP_CLOCK_URL_HOSTED_CLIENT_HOSTS && {

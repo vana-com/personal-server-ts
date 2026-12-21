@@ -112,6 +112,12 @@ case "${VANA_CONFORMANCE_ACCESS_PROFILE:-}" in
   cache-bound) export PDPP_VANA_ACCESS_TOKEN_SECONDS=120 ;;
   *) die "unknown conformance access profile" ;;
 esac
+# Opt in only for the measured read-limit cases; ordinary boots keep the product default.
+case "${VANA_CONFORMANCE_READ_PROFILE:-}" in
+  "") unset PDPP_VANA_CONFORMANCE_BOUNDED_READS ;;
+  bounded) export PDPP_VANA_CONFORMANCE_BOUNDED_READS=1 ;;
+  *) die "unknown conformance read profile" ;;
+esac
 FAKETIME_LIBRARY="${FAKETIME_LIBRARY:-/usr/lib/x86_64-linux-gnu/faketime/libfaketime.so.1}"
 # Account entry: the kit's authorization routes (pushedRequest, consentEntry, review) are Account's, so the server must
 # name Account's authorize page and pushed-request endpoint in its metadata (vana-target.sh, "Account entry"). Without
