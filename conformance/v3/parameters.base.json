@@ -7,8 +7,8 @@
   "subject": {
     "id": "personal-server",
     "pins": {
-      "suite": "a4f83288f6d03a153b411e2843f0cf907adbb479",
-      "product": "9125c3d04f72474a324fdcb58cfcfa1a062aba41",
+      "suite": "a6746d2b7e5f33e62124d95f5f8fc5cd50f322a4",
+      "product": "b35a55a9a580199761ab8858b1e5b23cde09694f",
       "components": {
         "account": "af6dbe21e2ac9a0cd82bb3af35ebd34259b8b3d7"
       }
@@ -352,5 +352,8 @@
   },
   "refusalNotice": "[data-testid=\"pdpp-return-to-app\"], [data-testid=\"pdpp-consent-fatal\"], [data-testid=\"pdpp-consent-error\"]",
   "refusalCodeAttribute": "data-error-code",
+  "refusalStageAttribute": "data-pdpp-stage",
+  "refusalKindAttribute": "data-pdpp-failure-kind",
+  "refusalStatusAttribute": "data-pdpp-http-status",
   "sourceLevelViews": true
 }
