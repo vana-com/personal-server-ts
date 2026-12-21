@@ -47,6 +47,7 @@ test("a retry selects the planned tests that produce the changed records, never 
   const planned = ["family:AS-50a/hosted-identity", "legacy:7.23-14b/restore", "family:k/kept", "family:AS-50a/other"];
   assert.deepEqual(retryTests(comparison.retryCases, planned), ["family:AS-50a/hosted-identity", "legacy:7.23-14b/restore"]);
   assert.deepEqual(retryTests(comparison.retryCases, ["family:unrelated"]), []);
+  assert.throws(() => retryTests(["k/kept"], ["family:k/kept", "legacy:k/kept"]), /share one name/u);
 });
 
 test("a captured retry pass can clear a regression, an attestation cannot", () => {

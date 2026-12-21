@@ -106,16 +106,25 @@ jobs:
           // The published result's own groups when it was measured with this suite: the tests of one group share one
           // Account, so the same groups make a difference a product change rather than a change of grouping. Tests the
           // groups do not name are added to the groups by the usual split.
-          const published = JSON.parse(readFileSync(join(process.env.GITHUB_WORKSPACE, "kit/conformance/reports/groups.json"), "utf8"));
+          let published;
+          try {
+            published = JSON.parse(readFileSync(join(process.env.GITHUB_WORKSPACE, "kit/conformance/reports/groups.json"), "utf8"));
+          } catch {}
+          const listed = Array.isArray(published?.groups) ? published.groups.flat() : [];
+          const usable = Array.isArray(published?.groups) && published.groups.length === count &&
+            published.groups.every((group) => Array.isArray(group) && group.every((id) => typeof id === "string")) &&
+            new Set(listed).size === listed.length;
           let slots;
-          if (published.suite === process.env.SUITE_COMMIT && Array.isArray(published.groups) && published.groups.length) {
+          if (usable && published.suite === process.env.SUITE_COMMIT) {
             const known = new Set(ids);
             const placed = published.groups.map((group) => group.filter((id) => known.has(id)));
             const seen = new Set(placed.flat());
             const rest = splitGroup(ids.filter((id) => !seen.has(id)), placed.length).slots;
             slots = placed.map((group, i) => [...group, ...rest[i]]);
           } else {
-            appendFileSync(process.env.GITHUB_STEP_SUMMARY, "The published groups name another suite revision; slices use the usual split.\n");
+            appendFileSync(process.env.GITHUB_STEP_SUMMARY, usable
+              ? "The published groups name another suite revision; slices use the usual split.\n"
+              : "The published groups are missing, invalid or for another slice count; slices use the usual split.\n");
             slots = splitGroup(ids, count).slots;
           }
           const slices = [];
@@ -359,11 +368,12 @@ jobs:
             --executor suite --suite-arg=--assessment-public --pass-env VANA_ACCOUNT_CHECKOUT \
             --select "$ids" --out "$RUNNER_TEMP/conformance-retry") >"$RUNNER_TEMP/conformance-retry.log" 2>&1 || rc=$?
           printf 'Retry measurement exit: %s\n' "$rc" | tee -a "$GITHUB_STEP_SUMMARY"
-          # Only the suite's own refusal lines, as for a slice; the rest of the log can carry private Account output.
-          awk '/^--[a-z-]+ .* is refused/ { block = 0; print; next }
+          # As for a slice: only on a refused run, and only the suite's own refusal lines; the rest of the log can carry
+          # private Account output.
+          if [ "$rc" -gt 2 ]; then awk '/^--[a-z-]+ .* is refused/ { block = 0; print; next }
             /^Refused / { block = 1; print; next }
             block && /^  - / { print; next }
-            { block = 0 }' "$RUNNER_TEMP/conformance-retry.log" | head -n 20 >> "$GITHUB_STEP_SUMMARY" || true
+            { block = 0 }' "$RUNNER_TEMP/conformance-retry.log" | head -n 20 >> "$GITHUB_STEP_SUMMARY" || true; fi
           if [ "$rc" -gt 2 ] || ! node -e '
             const run=JSON.parse(require("node:fs").readFileSync(process.argv[1]));
             if (run.status!=="complete" || run.cleanup?.ok!==true) process.exit(1);

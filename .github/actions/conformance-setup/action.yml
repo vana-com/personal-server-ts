@@ -66,6 +66,9 @@ runs:
         GH_TOKEN: ${{ github.token }}
       run: |
         set -euo pipefail
+        # The token is for the host-key fetch only: an unexported shell variable, so no install script inherits it.
+        meta_token="$GH_TOKEN"
+        unset GH_TOKEN
         path="$GITHUB_WORKSPACE/account"
         if [ -z "$ACCOUNT_REF" ]; then
           # The pinned Account, fetched with the read-only deploy key. The key lives only for the fetch: it is deleted,
@@ -77,7 +80,7 @@ runs:
           printf '%s\n' "$KEY" > "$key_path"
           unset KEY
           # Fetch GitHub's advertised host key over HTTPS; never accept an unauthenticated SSH key scan.
-          curl -fsSL --retry 4 --retry-all-errors -H "Authorization: Bearer $GH_TOKEN" https://api.github.com/meta | node -e '
+          curl -fsSL --retry 4 --retry-all-errors -H "Authorization: Bearer $meta_token" https://api.github.com/meta | node -e '
             let input="";process.stdin.on("data", c=>input+=c);process.stdin.on("end",()=>{
               const keys=JSON.parse(input).ssh_keys.filter(key=>key.startsWith("ssh-ed25519 "));
               if(!keys.length) process.exit(1);
@@ -97,6 +100,7 @@ runs:
           rm -f -- "$key_path" "$key_path.known"
           unset ssh_command
         fi
+        unset meta_token
         if ! (cd "$path" && corepack pnpm install --frozen-lockfile --prefer-offline --filter '@opendatalabs/account...') \
           >>"$RUNNER_TEMP/conformance-setup.log" 2>&1; then
           echo 'Could not install Account dependencies' >&2

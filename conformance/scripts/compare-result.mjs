@@ -68,7 +68,7 @@ export function compareResults(base, current, retry) {
     if (["REGRESSED", "LOST", "NEW FAIL"].includes(status)) {
       retryIds.add(record.id);
       // A receipt names its test, then `@record` when one test produces several records.
-      for (const id of [...(a?.caseIds ?? []), ...(b?.caseIds ?? [])]) if (typeof id === "string") retryCases.add(id.split("@")[0]);
+      for (const row of [a, b]) if (Array.isArray(row?.caseIds)) for (const id of row.caseIds) if (typeof id === "string") retryCases.add(id.split("@")[0]);
       if (measuredPass(repeated.get(key))) status = "FLAKY";
     }
     findings.push({ id: record.id, role: record.role ?? "", prior, now, status });
@@ -83,7 +83,11 @@ export function compareResults(base, current, retry) {
  */
 export function retryTests(retryCases, planned) {
   const wanted = new Set(retryCases);
-  return [...new Set(planned.filter((id) => wanted.has(id.slice(id.indexOf(":") + 1))))].sort();
+  const tests = [...new Set(planned.filter((id) => wanted.has(id.slice(id.indexOf(":") + 1))))].sort();
+  const names = tests.map((id) => id.slice(id.indexOf(":") + 1));
+  // A family and a legacy test with one name would both run for one record, in one Account: refuse rather than guess.
+  if (new Set(names).size !== names.length) throw new Error("two planned tests share one name");
+  return tests;
 }
 
 function render({ findings }) {

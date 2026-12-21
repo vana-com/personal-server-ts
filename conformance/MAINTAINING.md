@@ -34,9 +34,11 @@ only the staged reports are uploaded, never launcher logs, evidence packs, or sc
 
 CI compares the joined result with `reports/assessment.json`. A known Fail is not a new regression, but a new Fail,
 a baseline pass that regresses, or a missing baseline pass needs attention. Every planned slice must finish before
-the workflow will compare results. At most 100 findings are rerun once: FLAKY means the targeted retry passed, and
-IMPROVED means a previously non-passing record now passes. Update the published result using the steps below after
-an intended change; CI does not update it for you.
+the workflow will compare results. At most 100 findings are rerun once. FLAKY means the targeted retry passed; the
+retry runs only the tests behind the changed records, together in a fresh Account, so FLAKY also covers a test that
+fails only after the other tests of its slice. A record that is FLAKY in several runs needs the same attention as a
+regression. IMPROVED means a previously non-passing record now passes. Update the published result using the steps
+below after an intended change; CI does not update it for you.
 
 ## Re-measuring
 
