@@ -45,7 +45,9 @@ case "$command" in
       setsid "$BASH" "$script" supervise "$state" 8>&- </dev/null >>"$state/supervisor.log" 2>&1 &
       launcher=$!
     fi
-    deadline=$((SECONDS + 180))
+    # Many parallel runs share the quick-tunnel service, which refuses bursts; the supervisor retries with backoff,
+    # so give it several attempts before giving up.
+    deadline=$((SECONDS + ${PDPP_DOCUMENT_HOST_WAIT:-600}))
     while (( SECONDS < deadline )); do
       pid=""
       [[ ! -f "$pidfile" ]] || IFS= read -r pid < "$pidfile" || true
@@ -58,7 +60,7 @@ case "$command" in
       sleep 1
     done
     "$BASH" "$script" stop "$state" 8>&- || true
-    echo "document host did not reach public readiness within 180 seconds; see the private supervisor.log" >&2
+    echo "document host did not reach public readiness within ${PDPP_DOCUMENT_HOST_WAIT:-600} seconds; see the private supervisor.log" >&2
     exit 70
     ;;
   stop)
