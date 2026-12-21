@@ -517,8 +517,7 @@ function resolveOneStream(
       // v0.2 too: a stream whose connection is gone is unapproved, so a
       // required one ends the request instead of looping the owner back to
       // a review that cannot change the outcome.
-      (revision === "0.2" &&
-        instances.failure.code === "no_eligible_instance"))
+      (revision === "0.2" && instances.failure.code === "no_eligible_instance"))
   )
     // spec-core L1226: "The AS MUST treat an otherwise valid stream that has
     // no eligible instance as unapproved. The AS MAY omit that stream only
