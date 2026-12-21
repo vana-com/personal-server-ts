@@ -105,6 +105,13 @@ export PDPP_VANA_PS="$REPO" PDPP_VANA_REF="${VANA_PS_COMMIT:-$PERSONAL_SERVER_CO
 export PDPP_VANA_TREE_PARK="$PDPP_STATE_DIR.tree-park"
 export PDPP_VANA_STATE_DIR="$PDPP_STATE_DIR/server" PDPP_VANA_ACCOUNT_STATE_DIR="$PDPP_STATE_DIR/account"
 export PDPP_VANA_SEED=none
+# This opt-in comparison run issues real short-lived access tokens. An explicit
+# suite-owned lifetimes build in the up verb still overrides this starting profile.
+case "${VANA_CONFORMANCE_ACCESS_PROFILE:-}" in
+  "") ;;
+  cache-bound) export PDPP_VANA_ACCESS_TOKEN_SECONDS=120 ;;
+  *) die "unknown conformance access profile" ;;
+esac
 FAKETIME_LIBRARY="${FAKETIME_LIBRARY:-/usr/lib/x86_64-linux-gnu/faketime/libfaketime.so.1}"
 # Account entry: the kit's authorization routes (pushedRequest, consentEntry, review) are Account's, so the server must
 # name Account's authorize page and pushed-request endpoint in its metadata (vana-target.sh, "Account entry"). Without
