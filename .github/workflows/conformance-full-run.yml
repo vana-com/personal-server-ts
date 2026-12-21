@@ -180,16 +180,20 @@ jobs:
         env:
           SUITE: ${{ steps.setup.outputs.suite }}
           VANA_ACCOUNT_CHECKOUT: ${{ steps.setup.outputs.account }}
+          ACCOUNT_REF: ${{ inputs.account_ref }}
           INDEX: ${{ matrix.slice }}
           SHOW_TAIL: ${{ inputs.show_log_tail }}
         run: |
           set -euo pipefail
           plan="$RUNNER_TEMP/conformance-plan/slice-$INDEX.txt"
           part="$RUNNER_TEMP/conformance-part"
+          # A caller's own Account is the one measured, so the report and its signatures must name that commit.
+          account_pin=()
+          if [ -n "$ACCOUNT_REF" ]; then account_pin=(--pin "components.account=$ACCOUNT_REF"); fi
           rc=0
           (cd "$SUITE" && node --import tsx src/cli.ts run --product "$GITHUB_WORKSPACE/kit/conformance/v3" \
             --executor suite --suite-arg=--assessment-public --pass-env VANA_ACCOUNT_CHECKOUT \
-            --group "$plan" --out "$part") >"$RUNNER_TEMP/conformance-run.log" 2>&1 || rc=$?
+            "${account_pin[@]}" --group "$plan" --out "$part") >"$RUNNER_TEMP/conformance-run.log" 2>&1 || rc=$?
           printf 'Slice %s measurement exit: %s\n' "$INDEX" "$rc" >> "$GITHUB_STEP_SUMMARY"
           if [ "$SHOW_TAIL" = true ]; then printf 'Slice %s measurement exit: %s (private log withheld)\n' "$INDEX" "$rc"; fi
           if [ "$rc" -gt 2 ]; then
@@ -351,6 +355,7 @@ jobs:
         env:
           SUITE: ${{ steps.retry.outputs.suite }}
           VANA_ACCOUNT_CHECKOUT: ${{ steps.retry.outputs.account }}
+          ACCOUNT_REF: ${{ inputs.account_ref }}
         run: |
           set -euo pipefail
           host="$RUNNER_TEMP/conformance-retry-host"
@@ -363,10 +368,13 @@ jobs:
             echo 'No planned test produces the changed records; original regressions are not cleared.' >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
+          # A caller's own Account is the one measured, so the report and its signatures must name that commit.
+          account_pin=()
+          if [ -n "$ACCOUNT_REF" ]; then account_pin=(--pin "components.account=$ACCOUNT_REF"); fi
           rc=0
           (cd "$SUITE" && node --import tsx src/cli.ts run --product "$GITHUB_WORKSPACE/kit/conformance/v3" \
             --executor suite --suite-arg=--assessment-public --pass-env VANA_ACCOUNT_CHECKOUT \
-            --select "$ids" --out "$RUNNER_TEMP/conformance-retry") >"$RUNNER_TEMP/conformance-retry.log" 2>&1 || rc=$?
+            "${account_pin[@]}" --select "$ids" --out "$RUNNER_TEMP/conformance-retry") >"$RUNNER_TEMP/conformance-retry.log" 2>&1 || rc=$?
           printf 'Retry measurement exit: %s\n' "$rc" | tee -a "$GITHUB_STEP_SUMMARY"
           # As for a slice: only on a refused run, and only the suite's own refusal lines; the rest of the log can carry
           # private Account output.
