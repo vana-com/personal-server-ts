@@ -22,7 +22,10 @@ import {
   openDeclarationRegistry,
   type MutableDeclarationRegistry,
 } from "../pdpp/declaration-registry.js";
-import { pdppDeclarationRoutes, pdppOwnerDeclarationRoutes } from "./pdpp-declarations.js";
+import {
+  pdppDeclarationRoutes,
+  pdppOwnerDeclarationRoutes,
+} from "./pdpp-declarations.js";
 
 const logger = pino({ level: "silent" });
 const SOURCE_ID = "https://registry.pdpp.dev/connectors/spotify";
@@ -71,11 +74,14 @@ function buildApp(reg: MutableDeclarationRegistry) {
       operatorToken: OPERATOR_TOKEN,
     }),
   );
-  next.route("/pdpp/v1", pdppOwnerDeclarationRoutes(reg, {
-    serverOrigin: "http://localhost",
-    serverOwner: "0x0000000000000000000000000000000000000001",
-    accessToken: "owner-read-session",
-  }));
+  next.route(
+    "/pdpp/v1",
+    pdppOwnerDeclarationRoutes(reg, {
+      serverOrigin: "http://localhost",
+      serverOwner: "0x0000000000000000000000000000000000000001",
+      accessToken: "owner-read-session",
+    }),
+  );
   return next;
 }
 
@@ -333,7 +339,11 @@ describe("GET /pdpp/v1/owner/declarations/:source", () => {
       artifact: declarationDocument(),
     });
 
-    const revised = JSON.stringify(declarationDocument({ declaration_version: "1.1.0" }), null, 2);
+    const revised = JSON.stringify(
+      declarationDocument({ declaration_version: "1.1.0" }),
+      null,
+      2,
+    );
     expect((await submit(revised)).status).toBe(200);
     const updated = await read(SOURCE_ID, "owner-read-session");
     expect(updated.status).toBe(200);
@@ -344,7 +354,11 @@ describe("GET /pdpp/v1/owner/declarations/:source", () => {
     expect((await submit(declarationDocument())).status).toBe(200);
     const missing = "https://registry.pdpp.dev/connectors/unregistered";
     for (const source of [SOURCE_ID, missing]) {
-      for (const credential of [undefined, "not-an-owner-session", OPERATOR_TOKEN]) {
+      for (const credential of [
+        undefined,
+        "not-an-owner-session",
+        OPERATOR_TOKEN,
+      ]) {
         const response = await read(source, credential);
         expect(response.status).toBe(401);
         expect(await response.text()).not.toContain("artifact");

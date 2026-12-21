@@ -155,9 +155,12 @@ export function pdppOwnerDeclarationRoutes(
       let version: unknown;
       try {
         const parsed: unknown = JSON.parse(document);
-        version = parsed && typeof parsed === "object" && "declaration_version" in parsed
-          ? parsed.declaration_version
-          : undefined;
+        version =
+          parsed &&
+          typeof parsed === "object" &&
+          "declaration_version" in parsed
+            ? parsed.declaration_version
+            : undefined;
       } catch {
         return c.json({ error: "declaration_unavailable" }, 500);
       }
