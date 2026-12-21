@@ -115,7 +115,10 @@ import {
   pdppAuthRoutes,
   type PdppAuthRouteDeps,
 } from "./routes/pdpp-auth.js";
-import { pdppDeclarationRoutes } from "./routes/pdpp-declarations.js";
+import {
+  pdppDeclarationRoutes,
+  pdppOwnerDeclarationRoutes,
+} from "./routes/pdpp-declarations.js";
 import { GrantLifecycleService } from "@opendatalabs/personal-server-ts-core/pdpp";
 import { pdppSecurityEndingRoutes } from "./routes/pdpp-security-endings.js";
 import type { MutableDeclarationRegistry } from "./pdpp/declaration-registry.js";
@@ -1295,6 +1298,15 @@ export function createApp(deps: AppDeps): ServerApp {
   // are byte-for-byte unchanged.
   if (deps.pdppAuth) {
     app.route("/pdpp/v1", pdppAuthRoutes(deps.pdppAuth));
+    if (deps.pdppDeclarations && deps.pdppAuth.ownerAuth) {
+      app.route(
+        "/pdpp/v1",
+        pdppOwnerDeclarationRoutes(
+          deps.pdppDeclarations.registry,
+          deps.pdppAuth.ownerAuth,
+        ),
+      );
+    }
 
     // The RFC 8414 §3 discovery URL for the same document: well-known first,
     // the issuer's `/pdpp/v1` path appended. Mounted here rather than inside

@@ -13,6 +13,15 @@
         "retainedDigest": "$.digest"
       }
     },
+    "declarationRead": {
+      "method": "GET",
+      "url": "{as}/owner/declarations/{source}",
+      "as": "owner",
+      "returns": {
+        "artifact": "$.artifact",
+        "declarationVersion": "$.declaration_version"
+      }
+    },
     "sourceAcceptance": {
       "method": "GET",
       "url": "{rs}/pdpp/connections?source_id={source}",

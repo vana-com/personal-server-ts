@@ -9,7 +9,7 @@ rewritten for another one; the files marked KEEP are suite fixtures and are copi
 | `declaration.json` | What the product offers: roles, topology and the answer to each optional feature, with its evidence. | CHANGE |
 | `parameters.base.json` | How to reach the product: pins, launcher, configurations, listeners, addresses, identities, clients, routes and timings. | CHANGE |
 | `parts/auth.json` | The consent-review address and the review, decision and token-exchange routes. | CHANGE |
-| `parts/decl.json` | The statements folder and the declaration-document route. | CHANGE |
+| `parts/decl.json` | The statements folder, operator declaration submission, and owner readback of the retained document. | CHANGE |
 | `parts/disclosure-template.json` | The exact sentences the final review uses for each held-data facet, for the suite's wording rules (Core 6.16). | CHANGE |
 | `parts/operator.json` | Where the Personal Server's reply to a submitted record states the producer's decision (accepted, unchanged, append-only conflict). | CHANGE |
 | `parts/hosted.json` | Clients registered by metadata document and the hosted-client offer. | CHANGE |
@@ -38,6 +38,26 @@ Four routes are written in both `parameters.base.json` and `parts/res.json` with
 not written in this repository, so both copies stay until that rule is checked (`PENDING.md`, item 4); then the copy
 the suite drops is the one to delete. `declarationDocumentSubmit` in `parts/decl.json` posts to the same URL as
 `declarationSubmit` but is a separate route with its own name, so both are live.
+
+The declaration readback uses the same AS origin as authorization. The owner-authenticated
+`GET /pdpp/v1/owner/declarations/:source` returns the current registry document as
+`artifact`, preserving its bytes inside the JSON response, plus that document's
+`declaration_version`. The suite's `routes.declarationRead` uses `{source}`,
+not the submitted fixture or the operator route's summary. It must still read
+the same artifact independently for its before/after comparison.
+
+The existing owner-authenticated form POST in `parts/auth.json` matches the
+product's co-located introspection route. At suite revision
+`0e9c4739de34824233da15b14876eacd1223fd47`, `localResourceResolution` is an
+internal `HttpTargetConfig` input, not an accepted v3 parameters property.
+The suite's built-in target needs to bind that input from independent
+deployment evidence before it offers the local resource observations. The
+product evidence is
+`repo:packages/core/src/pdpp-http/pdpp-records.ts#L1131`
+(local token resolution) and
+`repo:packages/core/src/pdpp-http/pdpp-auth.ts#L2224-L2307`
+(owner-authenticated introspection). Do not invent an RS-to-AS network receipt
+or add an invalid parameters key to substitute for that suite wiring.
 
 ## Targeted checks and known non-offers
 

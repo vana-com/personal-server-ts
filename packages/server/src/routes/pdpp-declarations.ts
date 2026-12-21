@@ -39,6 +39,11 @@
 import { Hono } from "hono";
 import { timingSafeEqual } from "node:crypto";
 import type { Logger } from "pino";
+import { createOwnerCheckMiddleware } from "../middleware/owner-check.js";
+import {
+  createWeb3AuthMiddleware,
+  type Web3AuthMiddlewareDeps,
+} from "../middleware/web3-auth.js";
 import type { MutableDeclarationRegistry } from "../pdpp/declaration-registry.js";
 
 export interface PdppDeclarationRouteDeps {
@@ -119,6 +124,56 @@ export function pdppDeclarationRoutes(deps: PdppDeclarationRouteDeps): Hono {
       { "Cache-Control": "no-store" },
     );
   });
+
+  return app;
+}
+
+/**
+ * Owner readback of the exact current declaration. This is not the operator
+ * submission API and does not fetch anything from the supplied identifier.
+ */
+export function pdppOwnerDeclarationRoutes(
+  registry: MutableDeclarationRegistry,
+  ownerAuth: Web3AuthMiddlewareDeps,
+) {
+  const app = new Hono();
+
+  app.get(
+    "/owner/declarations/:source",
+    async (c, next) => {
+      c.header("Cache-Control", "no-store");
+      await next();
+    },
+    createWeb3AuthMiddleware(ownerAuth),
+    createOwnerCheckMiddleware(ownerAuth.serverOwner),
+    (c) => {
+      const document = registry.documentFor(c.req.param("source"));
+      if (document === null) {
+        return c.json({ error: "declaration_not_found" }, 404);
+      }
+
+      let version: unknown;
+      try {
+        const parsed: unknown = JSON.parse(document);
+        version = parsed && typeof parsed === "object" && "declaration_version" in parsed
+          ? parsed.declaration_version
+          : undefined;
+      } catch {
+        return c.json({ error: "declaration_unavailable" }, 500);
+      }
+      if (typeof version !== "string" || version.trim() === "") {
+        return c.json({ error: "declaration_unavailable" }, 500);
+      }
+
+      // Embed only a syntactically verified retained JSON value, preserving
+      // its bytes within the envelope. The version comes from that same row.
+      return c.body(
+        `{"declaration_version":${JSON.stringify(version)},"artifact":${document}}`,
+        200,
+        { "Content-Type": "application/json; charset=utf-8" },
+      );
+    },
+  );
 
   return app;
 }

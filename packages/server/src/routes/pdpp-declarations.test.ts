@@ -22,7 +22,7 @@ import {
   openDeclarationRegistry,
   type MutableDeclarationRegistry,
 } from "../pdpp/declaration-registry.js";
-import { pdppDeclarationRoutes } from "./pdpp-declarations.js";
+import { pdppDeclarationRoutes, pdppOwnerDeclarationRoutes } from "./pdpp-declarations.js";
 
 const logger = pino({ level: "silent" });
 const SOURCE_ID = "https://registry.pdpp.dev/connectors/spotify";
@@ -71,6 +71,11 @@ function buildApp(reg: MutableDeclarationRegistry) {
       operatorToken: OPERATOR_TOKEN,
     }),
   );
+  next.route("/pdpp/v1", pdppOwnerDeclarationRoutes(reg, {
+    serverOrigin: "http://localhost",
+    serverOwner: "0x0000000000000000000000000000000000000001",
+    accessToken: "owner-read-session",
+  }));
   return next;
 }
 
@@ -306,5 +311,45 @@ describe("retention survives a restart", () => {
       supportedConnectors: ["spotify"],
       logger,
     });
+  });
+});
+
+describe("GET /pdpp/v1/owner/declarations/:source", () => {
+  const read = (source: string, credential?: string) =>
+    app.request(`/pdpp/v1/owner/declarations/${encodeURIComponent(source)}`, {
+      headers: credential ? { authorization: `Bearer ${credential}` } : {},
+    });
+
+  it("returns exactly the retained declaration bytes and its own version to an authenticated owner", async () => {
+    const source = ` \n${JSON.stringify(declarationDocument(), null, 4)}\n `;
+    expect((await submit(source)).status).toBe(200);
+    const response = await read(SOURCE_ID, "owner-read-session");
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    const text = await response.text();
+    expect(text).toContain(source);
+    expect(JSON.parse(text)).toEqual({
+      declaration_version: "1.0.0",
+      artifact: declarationDocument(),
+    });
+
+    const revised = JSON.stringify(declarationDocument({ declaration_version: "1.1.0" }), null, 2);
+    expect((await submit(revised)).status).toBe(200);
+    const updated = await read(SOURCE_ID, "owner-read-session");
+    expect(updated.status).toBe(200);
+    expect(await updated.text()).toContain(revised);
+  });
+
+  it("rejects missing or invalid owner authentication before reporting whether a source exists", async () => {
+    expect((await submit(declarationDocument())).status).toBe(200);
+    const missing = "https://registry.pdpp.dev/connectors/unregistered";
+    for (const source of [SOURCE_ID, missing]) {
+      for (const credential of [undefined, "not-an-owner-session", OPERATOR_TOKEN]) {
+        const response = await read(source, credential);
+        expect(response.status).toBe(401);
+        expect(await response.text()).not.toContain("artifact");
+      }
+    }
+    expect((await read(missing, "owner-read-session")).status).toBe(404);
   });
 });
