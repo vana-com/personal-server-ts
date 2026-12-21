@@ -50,6 +50,7 @@ export function compareResults(base, current, retry) {
   }
   const findings = [];
   const retryIds = new Set();
+  const retryCases = new Set();
   for (const key of [...new Set([...before.keys(), ...after.keys()])].sort()) {
     const a = before.get(key);
     const b = after.get(key);
@@ -66,12 +67,23 @@ export function compareResults(base, current, retry) {
     if (!status) continue;
     if (["REGRESSED", "LOST", "NEW FAIL"].includes(status)) {
       retryIds.add(record.id);
+      // A receipt names its test, then `@record` when one test produces several records.
+      for (const id of [...(a?.caseIds ?? []), ...(b?.caseIds ?? [])]) if (typeof id === "string") retryCases.add(id.split("@")[0]);
       if (measuredPass(repeated.get(key))) status = "FLAKY";
     }
     findings.push({ id: record.id, role: record.role ?? "", prior, now, status });
   }
   const exit = findings.some(({ status }) => ["REGRESSED", "LOST", "NEW FAIL"].includes(status)) ? 1 : 0;
-  return { findings, retryIds: [...retryIds].sort(), exit };
+  return { findings, retryIds: [...retryIds].sort(), retryCases: [...retryCases].sort(), exit };
+}
+
+/**
+ * The planned tests to run again. The run command selects tests by their planned id (`family:` or `legacy:` then the
+ * test), not by record id: a record id there is refused as unknown.
+ */
+export function retryTests(retryCases, planned) {
+  const wanted = new Set(retryCases);
+  return [...new Set(planned.filter((id) => wanted.has(id.slice(id.indexOf(":") + 1))))].sort();
 }
 
 function render({ findings }) {
@@ -137,17 +149,22 @@ export function main(args) {
         retry: { type: "string" },
         summary: { type: "string" },
         "retry-ids": { type: "string" },
+        tests: { type: "string" },
       },
     });
     if (!values.base || !values.new) throw new Error("--base and --new are required");
     const result = compareResults(readJson(values.base), readJson(values.new), values.retry ? readJson(values.retry) : undefined);
-    if (values["retry-ids"]) writeFileSync(values["retry-ids"], `${result.retryIds.join(",")}\n`);
+    if (values["retry-ids"]) {
+      if (!values.tests) throw new Error("--retry-ids needs --tests, the planned test ids");
+      const planned = readFileSync(values.tests, "utf8").split(/\r?\n/u).map((id) => id.trim()).filter(Boolean);
+      writeFileSync(values["retry-ids"], `${retryTests(result.retryCases, planned).join(",")}\n`);
+    }
     const report = render(result);
     if (values.summary) appendFileSync(values.summary, report);
     else process.stdout.write(report);
     return result.exit;
   } catch {
-    console.error("Invalid conformance assessment or arguments; expected --base FILE --new FILE [--retry FILE] [--summary FILE] [--retry-ids FILE].");
+    console.error("Invalid conformance assessment or arguments; expected --base FILE --new FILE [--retry FILE] [--summary FILE] [--retry-ids FILE --tests FILE].");
     return 2;
   }
 }

@@ -313,9 +313,10 @@ jobs:
         id: compare
         run: |
           rc=0
+          cat "$RUNNER_TEMP"/conformance-plan/slice-*.txt > "$RUNNER_TEMP/conformance-planned-tests"
           node kit/conformance/scripts/compare-result.mjs --base kit/conformance/reports/assessment.json \
             --new "$RUNNER_TEMP/conformance-joined-public/assessment.json" --retry-ids "$RUNNER_TEMP/conformance-retry-ids" \
-            --summary "$RUNNER_TEMP/conformance-initial-table" || rc=$?
+            --tests "$RUNNER_TEMP/conformance-planned-tests" --summary "$RUNNER_TEMP/conformance-initial-table" || rc=$?
           case "$rc" in
             0) cat "$RUNNER_TEMP/conformance-initial-table" >> "$GITHUB_STEP_SUMMARY"; echo 'retry=false' >> "$GITHUB_OUTPUT" ;;
             1)
@@ -348,11 +349,21 @@ jobs:
           PDPP_RUN_DOCUMENT_HOST="$(bash kit/conformance/scripts/document-host.sh start "$host")"
           export PDPP_RUN_DOCUMENT_HOST
           ids="$(cat "$RUNNER_TEMP/conformance-retry-ids")"
-          [ -n "$ids" ]
+          if [ -z "$ids" ]; then
+            cat "$RUNNER_TEMP/conformance-initial-table" >> "$GITHUB_STEP_SUMMARY"
+            echo 'No planned test produces the changed records; original regressions are not cleared.' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
           rc=0
           (cd "$SUITE" && node --import tsx src/cli.ts run --product "$GITHUB_WORKSPACE/kit/conformance/v3" \
             --executor suite --suite-arg=--assessment-public --pass-env VANA_ACCOUNT_CHECKOUT \
             --select "$ids" --out "$RUNNER_TEMP/conformance-retry") >"$RUNNER_TEMP/conformance-retry.log" 2>&1 || rc=$?
+          printf 'Retry measurement exit: %s\n' "$rc" | tee -a "$GITHUB_STEP_SUMMARY"
+          # Only the suite's own refusal lines, as for a slice; the rest of the log can carry private Account output.
+          awk '/^--[a-z-]+ .* is refused/ { block = 0; print; next }
+            /^Refused / { block = 1; print; next }
+            block && /^  - / { print; next }
+            { block = 0 }' "$RUNNER_TEMP/conformance-retry.log" | head -n 20 >> "$GITHUB_STEP_SUMMARY" || true
           if [ "$rc" -gt 2 ] || ! node -e '
             const run=JSON.parse(require("node:fs").readFileSync(process.argv[1]));
             if (run.status!=="complete" || run.cleanup?.ok!==true) process.exit(1);

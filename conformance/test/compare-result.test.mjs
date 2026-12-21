@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { compareResults, main, stagePart } from "../scripts/compare-result.mjs";
+import { compareResults, main, retryTests, stagePart } from "../scripts/compare-result.mjs";
 
 const row = (id, verdict, evidenceMode = "observed") => ({
   record: { id, role: "resource-server" },
@@ -35,6 +35,18 @@ test("the regression gate separates known failures, losses, new failures and imp
   });
   assert.equal(byId(result([row("a", "pass")], [row("a", "pass"), row("i", "not-run")]).findings).i, "NEW ONLY");
   assert.equal(result([row("a", "pass")], [row("a", "pass"), row("i", "not-run")]).exit, 0);
+});
+
+test("a retry selects the planned tests that produce the changed records, never bare record ids", () => {
+  const withCases = (r, ...caseIds) => ({ ...r, caseIds });
+  const comparison = compareResults(
+    assessment(withCases(row("AS-50b", "pass"), "AS-50a/hosted-identity@AS-50b"), withCases(row("7.23-14b", "pass"), "7.23-14b/restore"), withCases(row("k", "pass"), "k/kept")),
+    assessment(withCases(row("AS-50b", "inconclusive"), "AS-50a/hosted-identity@AS-50b"), withCases(row("7.23-14b", "error"), "7.23-14b/restore"), withCases(row("k", "pass"), "k/kept")),
+  );
+  assert.deepEqual(comparison.retryIds, ["7.23-14b", "AS-50b"]);
+  const planned = ["family:AS-50a/hosted-identity", "legacy:7.23-14b/restore", "family:k/kept", "family:AS-50a/other"];
+  assert.deepEqual(retryTests(comparison.retryCases, planned), ["family:AS-50a/hosted-identity", "legacy:7.23-14b/restore"]);
+  assert.deepEqual(retryTests(comparison.retryCases, ["family:unrelated"]), []);
 });
 
 test("a captured retry pass can clear a regression, an attestation cannot", () => {
