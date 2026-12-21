@@ -73,4 +73,27 @@ These are the remaining failures and inconclusive results. The evidence points t
 | Product refused setup (`product-answered:`) | 35 | Trace the refused setup response first, especially grant issuance (29) and review reads (5); one refusal was on request setup. Fix or route each refusal to the owning component, then rerun the blocked case. These are not 35 conformance Fails. |
 | Rerun needed (`rerun`) | 3 | Use the record's named control in the assessment and capture a deciding response. |
 
+### Account / suite 83d9380 follow-up
+
+These are the disposition of the requested cause codes, not replacement verdicts or counts for the published run above. Verify the product pin used by the runner: the checked-in kit default and a product override need not point to the same binary.
+
+| Cause | Disposition |
+| --- | --- |
+| `input:statement-list` | Existing signed rows cover 16 distinct reason IDs across 21 historical case slots. Reconcile the new requested slots, exact pins and independent review before adding attestations; do not self-sign or turn Not run into Pass. |
+| `product-answered:issueGrant` | The Account proxy emits upstream transport errors as 502/503; the suite can synthesize 400 from the browser marker. Need a sanitized per-case boundary/status/code trace for PAR, owner proof, source authorize and callback; do not infer a Personal Server input defect from the reported status. |
+| `fixture:authorization-callback` | Account uses the exact registered callback, with one plain code only for single-source and results for multisource. The suite fallback can choose an unregistered port after EADDRINUSE (authorization-journey.ts:100–119); use a configuration-owned listener/reservation, not a wildcard or fake code. |
+| `control:representativeSessions` | Existing control maps real owner and second-owner contexts. Verify its requested variations and retained observations; no extra account or arbitrary fixture value is implied. |
+| `input:owner-review-acceptance-evidence` | A browser marker can yield synthetic 400, and Account can map live upstream errors. Capture actual method, route, status, allowlisted reason and pre/post-review stage before changing the correct Personal Server 400/403/409 distinction. |
+| `control:owner-review` | Observe the real Account source-refusal page and its scoped refusal exit. Keep normal and recovery reviews; generic error/return controls cannot witness review or approval. |
+| `control:openProviderAction` | Existing binding is not proof of actionable owner state. Need an actual provider action fixture with the owner interaction and its source-bound receipt. |
+| `control:declarations.fetch` | Existing route is bound. Capture the requested declaration through the precise public member and independently retained current version before attributing a server error. |
+| `input:review:owner-temporal-explanation` | Bind the notice paragraph itself. Keep the human decision on wording and time interpretation separate from selector success. |
+| `control:identities` | Owner credentials already exist; the matched OIDC `prompt=none` experiment lacks its arm and captures. Do not substitute an interactive review. |
+| `fixture:accepted-pushed-authorization-request` | Recovery PAR/review/approval already bound. Capture an accepted live recovery request URI, preserving its separate source-id sentinel. |
+| `fixture:read-missing` | Need an independent cooperating AS/RS evidence fixture, not self-generated introspection in a co-located deployment. |
+| `control:resources.introspection.answer.exp-soon` | Existing opt-in exp-soon profile uses a real 120-second issuance. Run the exact variant and capture the timed answers; do not enable it in the default profile. |
+| `control:declare` | Existing declaration intake is not the per-case reversible change. Need suite control to revise and restore the very same retained document without changing the grant. |
+| `fixture:retained-consent-record` | Real owner consent GET is bound. Need approved review digest, issued grant identity, source-authenticated read and retained digest/claims from one journey. |
+| `control:lifecycleDeployment.open.stageIssuance` | Declare only the OAuth device-code variant unoffered; the suite must confirm discovery and actual refusal. Distinct from Personal Server device login. |
+
 For a new measurement use the [thin-kit run instructions](MAINTAINING.md) and record the new pins. The old December 9 findings and counts are not this worklist.

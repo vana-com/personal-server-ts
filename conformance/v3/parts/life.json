@@ -9,6 +9,9 @@
     "packages": {
       "source": "packages/core/src/pdpp-http/pdpp-auth.ts:1098: v0.1 issues one grant per authorization, a package of several details is refused; docs/pdpp-durability-statement.md 'Other limits': this AS has no package fan-out"
     },
+    "device-code": {
+      "source": "packages/core/src/pdpp-http/pdpp-auth.ts:709 advertises authorization_code and refresh_token; its token route rejects other grant types as unsupported_grant_type. The separate /auth/device login is not this OAuth issuance path."
+    },
     "lifecycle-replica": {
       "source": "This kit boots one co-located authorization history and does not enable replication. packages/core/src/schemas/server-config.ts:79-84 defaults replication off; packages/server/src/bootstrap.ts:1947-1969 builds the replica runtime only with the door open. This claim applies only to this kit deployment, not replica-enabled installs or backup/restore."
     }

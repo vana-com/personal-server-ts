@@ -65,7 +65,7 @@
         [
           "wait",
           "css",
-          "[data-testid=\"pdpp-consent-review\"], [data-testid=\"pdpp-consent-fatal\"], [data-testid=\"pdpp-recovery\"]",
+          "[data-testid=\"pdpp-consent-review\"], [data-testid=\"pdpp-consent-fatal\"], [data-testid=\"pdpp-recovery\"], [data-testid=\"pdpp-source-refusal\"]",
           60
         ],
         [
@@ -226,7 +226,7 @@
         [
           "capture",
           "timeExplanation",
-          "[data-testid^=\"pdpp-stream-time-\"]:not([data-testid^=\"pdpp-stream-time-notice-\"]), [data-testid^=\"pdpp-stream-time-notice-\"] > p:first-of-type",
+          "[data-testid^=\"pdpp-stream-time-\"]:not([data-testid^=\"pdpp-stream-time-notice-\"]), p[data-testid^=\"pdpp-stream-time-notice-\"]",
           "lines"
         ],
         [
@@ -310,7 +310,7 @@
         [
           "wait",
           "css",
-          "[data-testid=\"pdpp-consent-review\"], [data-testid=\"pdpp-consent-fatal\"], [data-testid=\"pdpp-recovery\"]",
+          "[data-testid=\"pdpp-consent-review\"], [data-testid=\"pdpp-consent-fatal\"], [data-testid=\"pdpp-recovery\"], [data-testid=\"pdpp-source-refusal\"]",
           60
         ],
         [
@@ -387,7 +387,7 @@
         [
           "click",
           "css",
-          "[data-testid=\"pdpp-deny\"], [data-testid=\"pdpp-consent-refusal-return\"]"
+          "[data-testid=\"pdpp-deny\"], [data-testid=\"pdpp-consent-refusal-return\"], [data-testid=\"pdpp-source-refusal\"] [data-testid=\"pdpp-return-to-app\"]"
         ]
       ]
     },
