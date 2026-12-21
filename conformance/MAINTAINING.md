@@ -67,6 +67,9 @@ machine under `~/.config/pdpp-conformance`. The signing command shows each state
 accept or skip it. No automated process signs, and the key never goes into a repository, a workflow or a secret. A workflow in
 this repository may measure; it never signs.
 
+`scripts/statement-signer-core.mjs` is product-neutral and intended to move into the suite, so other kits can reuse it without copying this wrapper.
+The wrapper keeps this product’s party, slot paths, build labels, run layout, and additional reading slots; the core keeps the existing confirmation, key handling, payload, and screening.
+
 A signature is for exact pins. A different Personal Server or Account build voids it, and the command offers the same review
 again. Items whose shown text and evidence are byte-identical can be re-signed after one confirmation; changed and new items
 are reviewed one at a time.
