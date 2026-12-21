@@ -95,7 +95,7 @@ die() {
 db_url() { printf 'postgres://postgres:%s@127.0.0.1:%s/account' "$(cat "$STATE_DIR/db-password")" "$DB_PORT"; }
 
 psql_account() {
-  docker exec -i -e PGPASSWORD="$(cat "$STATE_DIR/db-password")" "$CONTAINER" \
+  timeout 30 docker exec -i -e PGPASSWORD="$(cat "$STATE_DIR/db-password")" "$CONTAINER" \
     psql -h 127.0.0.1 -U postgres -d account -v ON_ERROR_STOP=1 -tA "$@"
 }
 
@@ -283,8 +283,49 @@ EOF
   done
 }
 
+# Start `next dev` from $1 with the Node in $2, in its own process group, and record it in next.pid.
+start_account() {
+  log "starting Account on 127.0.0.1:$ACCOUNT_PORT (next dev, Node $("$2/node" --version), no Doppler)"
+  (
+    cd "$1"
+    PATH="$2:$PATH" DATABASE_URL="$(db_url)" ACCOUNT_DB_DRIVER=postgres \
+      ACCOUNT_PDPP_OWNER_AUTH_HEADER_SOURCE=owner-session NEXT_PUBLIC_ACCOUNT_E2E_OWNER_SIGNER=true \
+      NEXT_PUBLIC_ACCOUNT_E2E_OWNER_ADDRESS="$OWNER_ADDRESS" \
+      PDPP_OWNER_GRANT_SOURCE_IDS="https://registry.pdpp.dev/connectors/conformance-notes,https://pdpp-conformance.invalid/source/seed,https://pdpp-conformance.invalid/source/selection" \
+      ACCOUNT_PDPP_PERSONAL_SERVER_URL="http://127.0.0.1:$PS_PORT" \
+      DP_RPC_URL="http://127.0.0.1:$GATEWAY_PORT" ACCOUNT_OWNER_REQUEST_GATEWAY_URLS="http://127.0.0.1:$GATEWAY_PORT" \
+      NEXT_TELEMETRY_DISABLED=1 \
+      setsid ./node_modules/.bin/next dev -H 127.0.0.1 -p "$ACCOUNT_PORT" >"$STATE_DIR/account.log" 2>&1 </dev/null &
+    echo $! >"$STATE_DIR/next.pid"
+  )
+}
+
+# Account answers 401 on its consent route for a caller with no Account session once it is serving. Wait at most $1
+# seconds, and not at all for a process that ended. Every request has its own limit: a server that accepts a connection
+# and never answers would otherwise hold the start for ever. A cold `next dev` compiles the route on its first request;
+# with several shards starting on one machine at once that took over 120 s, so a cold wait is 420 s, inside the kit's
+# 600 s start budget.
+account_serves() {
+  local until=$((SECONDS + $1)) left
+  while left=$((until - SECONDS)) && [ "$left" -gt 0 ]; do
+    [ "$(curl -s --max-time "$left" -o /dev/null -w '%{http_code}' "http://127.0.0.1:$ACCOUNT_PORT/api/pdpp-consent/none/review")" != 401 ] || return 0
+    kill -0 "$(cat "$STATE_DIR/next.pid")" 2>/dev/null || { log "Account's process ended before it served"; return 1; }
+    sleep 1
+  done
+  log "Account did not serve its consent routes in $1 s"
+  return 1
+}
+
+# End one process group this script started: asked first, then forced after 5 s.
+stop_group() {
+  local i
+  kill -- "-$1" 2>/dev/null || return 0
+  for ((i = 0; i < 50; i++)); do kill -0 -- "-$1" 2>/dev/null || return 0; sleep 0.1; done
+  kill -KILL -- "-$1" 2>/dev/null || true
+}
+
 cmd_up() {
-  local checkout="${PDPP_VANA_ACCOUNT_CHECKOUT:-}" node_dir app_dir
+  local checkout="${PDPP_VANA_ACCOUNT_CHECKOUT:-}" node_dir app_dir serve_limit=420
   [ -n "$checkout" ] && [ -f "$checkout/apps/account/package.json" ] ||
     die "PDPP_VANA_ACCOUNT_CHECKOUT must point at an installed unity-surfaces checkout."
   [ -d "$checkout/apps/account/src/app/api/pdpp-consent" ] && [ -d "$checkout/apps/account/src/app/pdpp/authorize" ] ||
@@ -308,7 +349,7 @@ cmd_up() {
     sleep 1
   done
   log "applying Account's migrations"
-  (cd "$checkout/apps/account" && PATH="$node_dir:$PATH" DATABASE_URL="$(db_url)" node scripts/migrate-account-db.mjs >/dev/null) ||
+  (cd "$checkout/apps/account" && PATH="$node_dir:$PATH" DATABASE_URL="$(db_url)" timeout 120 node scripts/migrate-account-db.mjs >/dev/null) ||
     die "Account's migrations failed."
 
   # The one Gateway answer: the server under test, for any owner.
@@ -348,32 +389,24 @@ cmd_up() {
   fi
   if [ -s "$STATE_DIR/next.pid" ] && kill -0 "$(cat "$STATE_DIR/next.pid")" 2>/dev/null; then
     log "Account already running (pid $(cat "$STATE_DIR/next.pid"))"
+    app_dir="$checkout/apps/account-slot-$SLOT"
+    [ -z "$SLOT" ] || serve_limit=90
   else
     printf '%s %s' "$OWNER_ADDRESS" "$PS_PORT" >"$STATE_DIR/next.owner"
     app_dir="$(account_app_dir "$checkout")"
-    log "starting Account on 127.0.0.1:$ACCOUNT_PORT (next dev, Node $("$node_dir/node" --version), no Doppler)"
-    (
-      cd "$app_dir"
-      PATH="$node_dir:$PATH" DATABASE_URL="$(db_url)" ACCOUNT_DB_DRIVER=postgres \
-        ACCOUNT_PDPP_OWNER_AUTH_HEADER_SOURCE=owner-session NEXT_PUBLIC_ACCOUNT_E2E_OWNER_SIGNER=true \
-        NEXT_PUBLIC_ACCOUNT_E2E_OWNER_ADDRESS="$OWNER_ADDRESS" \
-        PDPP_OWNER_GRANT_SOURCE_IDS="https://registry.pdpp.dev/connectors/conformance-notes,https://pdpp-conformance.invalid/source/seed,https://pdpp-conformance.invalid/source/selection" \
-        ACCOUNT_PDPP_PERSONAL_SERVER_URL="http://127.0.0.1:$PS_PORT" \
-        DP_RPC_URL="http://127.0.0.1:$GATEWAY_PORT" ACCOUNT_OWNER_REQUEST_GATEWAY_URLS="http://127.0.0.1:$GATEWAY_PORT" \
-        NEXT_TELEMETRY_DISABLED=1 \
-        setsid ./node_modules/.bin/next dev -H 127.0.0.1 -p "$ACCOUNT_PORT" >"$STATE_DIR/account.log" 2>&1 </dev/null &
-      echo $! >"$STATE_DIR/next.pid"
-    )
+    # A slot that kept its compiled routes serves in seconds. One the suite crashed can keep a cache or a lock that stops
+    # the next start, so a start on kept routes gets a short wait and then one clean start.
+    [ -z "$SLOT" ] || [ -z "$(ls -A "$app_dir/.next/" 2>/dev/null)" ] || serve_limit=90
+    start_account "$app_dir" "$node_dir"
   fi
-  tries=0
-  # Account answers 401 on its consent route for a caller with no Account session once it is serving.
-  until [ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$ACCOUNT_PORT/api/pdpp-consent/none/review")" = 401 ]; do
-    tries=$((tries + 1))
-    # A cold `next dev` compiles the route on its first request; with several shards starting on one machine at once
-    # that took over 120 s, so the wait is 420 s, inside the kit's 600 s start budget.
-    [ "$tries" -lt 420 ] || die "Account did not serve its consent routes in 420 s; see $STATE_DIR/account.log"
-    sleep 1
-  done
+  if ! account_serves "$serve_limit"; then
+    [ "$serve_limit" = 90 ] || die "Account did not serve its consent routes; see $STATE_DIR/account.log"
+    log "Account did not serve on its kept routes; starting it once more without them"
+    stop_group "$(cat "$STATE_DIR/next.pid")"
+    [ ! -d "$app_dir/.next/" ] || find "$app_dir/.next/" -mindepth 1 -delete
+    start_account "$app_dir" "$node_dir"
+    account_serves 420 || die "Account did not serve its consent routes after a clean start; see $STATE_DIR/account.log"
+  fi
 
   log "opening one Account session for the synthetic owner"
   local token digest
