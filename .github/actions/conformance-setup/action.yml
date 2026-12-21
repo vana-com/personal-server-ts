@@ -10,6 +10,9 @@ inputs:
   deploy_key:
     description: Read-only Unity Surfaces key for a pinned run
     default: ""
+  slice_index:
+    description: Index of the downloaded conformance plan slice; omit on non-slice measurements
+    default: ""
 outputs:
   suite:
     description: Verified suite package directory
@@ -20,6 +23,26 @@ outputs:
 runs:
   using: composite
   steps:
+    - name: Select the measured product profile
+      if: inputs.mode == 'measure' && inputs.slice_index != ''
+      shell: bash
+      env:
+        INDEX: ${{ inputs.slice_index }}
+      run: |
+        set -euo pipefail
+        [[ "$INDEX" =~ ^[0-9]+$ ]]
+        profile_file="$RUNNER_TEMP/conformance-plan/slice-$INDEX.profile"
+        profile=""
+        if [ -f "$profile_file" ]; then read -r profile < "$profile_file"; fi
+        access_profile=""; read_profile=""
+        case "$profile" in
+          "") ;;
+          cache-bound) access_profile=cache-bound ;;
+          bounded) read_profile=bounded ;;
+          *) echo "Unrecognized conformance slice profile" >&2; exit 64 ;;
+        esac
+        printf 'VANA_CONFORMANCE_ACCESS_PROFILE=%s\nVANA_CONFORMANCE_READ_PROFILE=%s\n' \
+          "$access_profile" "$read_profile" >> "$GITHUB_ENV"
     - uses: actions/setup-node@v6
       with:
         node-version: 24

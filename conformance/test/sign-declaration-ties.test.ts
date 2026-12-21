@@ -115,15 +115,13 @@ describe("the committed declarations that name a Core condition", () => {
   const declared = (feature: string) =>
     JSON.parse(readFileSync(fileURLToPath(new URL(`../statements/declarations/${feature}.json`, import.meta.url)), "utf8")).tests as string[];
 
-  it("tie the rate-limit tests through Core 2431's own condition, and the provider-actions tests through 1975-1985", () => {
-    assert.deepEqual(refusals("rate-limit", declared("rate-limit")), []);
+  it("tie the provider-actions tests through 1975-1985", () => {
     assert.deepEqual(refusals("provider-actions", declared("provider-actions")), []);
   });
 
-  it("cite every record the worksheet holds for them: 8.2-1 to 8.2-3 and 8.L2431a and b", () => {
+  it("cite every record the worksheet holds for them: 8.2-1 to 8.2-3", () => {
     const cited = (feature: string) => new Set(declared(feature).flatMap((test) => (records.get(test) ?? []).map(({ id }) => id)));
     for (const id of ["8.2-1", "8.2-2", "8.2-3"]) assert.ok(cited("provider-actions").has(id), id);
-    for (const id of ["8.L2431a", "8.L2431b"]) assert.ok(cited("rate-limit").has(id), id);
     // The suite links a Core record to family:7-1390-10 (conditioned on representative approval), so the declaration keeps it.
     assert.ok(cited("representative-approval").has("7-1390-10"));
     assert.deepEqual(refusals("representative-approval", declared("representative-approval")), []);

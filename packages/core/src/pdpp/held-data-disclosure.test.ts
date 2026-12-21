@@ -3,9 +3,16 @@ import {
   DURABILITY_STATEMENT,
   PENDING_HISTORY_STATEMENT,
   RECOVERY_STATEMENT,
+  finalReviewHeldDataStatements,
 } from "./held-data-statements.js";
 
 describe("owner-facing held-data disclosures", () => {
+  it("distinguishes the sharing rule from technical prevention", () => {
+    const disclosure = finalReviewHeldDataStatements({}).onward_disclosure;
+    expect(disclosure).toMatch(/^The app must not give your data to an independent recipient/);
+    expect(disclosure).toContain("Your server cannot stop the app from sharing a copy it already holds.");
+  });
+
   it("states the limits of the default authorization-history durability", () => {
     const disclosure = DURABILITY_STATEMENT.join(" ");
     expect(disclosure).toContain("your server does not confirm the change");

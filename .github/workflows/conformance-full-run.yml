@@ -96,13 +96,31 @@ jobs:
           import { join } from "node:path";
           import { everyTestId } from "./src/run/flip-runtool-parallel.ts";
           import { splitGroup } from "./src/run/flip-runtool-group.ts";
-          import { CONFIRMATION_ONLY_CASES } from "./src/tests/family-registry.ts";
+          import { CONFIRMATION_ONLY_CASES, registeredFamilyCaseList } from "./src/tests/family-registry.ts";
           const count = Number(process.env.SLICES);
           if (!Number.isInteger(count) || count < 1 || count > 32) throw new Error("slices must be an integer from 1 to 32");
           const dir = join(process.env.RUNNER_TEMP, "conformance-plan");
           mkdirSync(dir);
           // As in an ordinary run, confirmation-only cases (the one-hour quota wait) are not planned.
-          const ids = (await everyTestId()).filter((id) => !CONFIRMATION_ONLY_CASES.has(id.replace(/^family:/u, "")));
+          const eligible = (await everyTestId()).filter((id) => !CONFIRMATION_ONLY_CASES.has(id.replace(/^family:/u, "")));
+          const caseList = registeredFamilyCaseList();
+          const assigned = new Set();
+          const profileSlices = [];
+          for (const [profile, records] of [
+            ["cache-bound", new Set(["8.L1957b", "8.L2018a", "RS-3c", "S10-token-security-4"])],
+            ["bounded", new Set(["8.L2431a", "8.L2431b"])],
+          ]) {
+            const cases = caseList.filter((row) => row.family === "resources" && row.requirements.some(({ id }) => records.has(id)))
+              .map(({ caseId }) => `family:${caseId}`).filter((id) => eligible.includes(id));
+            if (!cases.length) {
+              appendFileSync(process.env.GITHUB_STEP_SUMMARY, `No resource cases for ${profile} at this suite pin.\n`);
+              continue;
+            }
+            if (cases.some((id) => assigned.has(id))) throw new Error("A case cannot use two separate slice profiles");
+            for (const id of cases) assigned.add(id);
+            profileSlices.push({ cases, profile });
+          }
+          const ids = eligible.filter((id) => !assigned.has(id));
           // The published result's own groups when it was measured with this suite: the tests of one group share one
           // Account, so the same groups make a difference a product change rather than a change of grouping. Tests the
           // groups do not name are added to the groups by the usual split.
@@ -133,6 +151,12 @@ jobs:
             slices.push(index);
             writeFileSync(join(dir, "slice-" + index + ".txt"), ids.join("\n") + "\n");
           }
+          for (const { cases, profile } of profileSlices) {
+            const index = slices.length;
+            slices.push(index);
+            writeFileSync(join(dir, `slice-${index}.txt`), cases.join("\n") + "\n");
+            writeFileSync(join(dir, `slice-${index}.profile`), profile + "\n");
+          }
           if (!slices.length) throw new Error("no suite cases to measure");
           writeFileSync(join(dir, "slices.json"), JSON.stringify(slices));
           appendFileSync(process.env.GITHUB_OUTPUT, "slices=" + JSON.stringify(slices) + "\n");
@@ -162,16 +186,17 @@ jobs:
           path: kit
           fetch-depth: 0
           persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: conformance-plan
+          path: ${{ runner.temp }}/conformance-plan
       - uses: ./kit/.github/actions/conformance-setup
         id: setup
         with:
           mode: measure
           account_ref: ${{ inputs.account_ref }}
           deploy_key: ${{ inputs.account_ref == '' && secrets.UNITY_SURFACES_DEPLOY_KEY || '' }}
-      - uses: actions/download-artifact@v4
-        with:
-          name: conformance-plan
-          path: ${{ runner.temp }}/conformance-plan
+          slice_index: ${{ matrix.slice }}
       - name: Start public fixture document host
         run: |
           host="$(bash kit/conformance/scripts/document-host.sh start "$RUNNER_TEMP/conformance-host")"
@@ -186,6 +211,9 @@ jobs:
         run: |
           set -euo pipefail
           plan="$RUNNER_TEMP/conformance-plan/slice-$INDEX.txt"
+          profile_pass=()
+          if [ -n "${VANA_CONFORMANCE_ACCESS_PROFILE:-}" ]; then profile_pass+=(--pass-env VANA_CONFORMANCE_ACCESS_PROFILE); fi
+          if [ -n "${VANA_CONFORMANCE_READ_PROFILE:-}" ]; then profile_pass+=(--pass-env VANA_CONFORMANCE_READ_PROFILE); fi
           part="$RUNNER_TEMP/conformance-part"
           # A caller's own Account is the one measured, so the report and its signatures must name that commit.
           account_pin=()
@@ -193,7 +221,7 @@ jobs:
           rc=0
           (cd "$SUITE" && node --import tsx src/cli.ts run --product "$GITHUB_WORKSPACE/kit/conformance/v3" \
             --executor suite --suite-arg=--assessment-public --pass-env VANA_ACCOUNT_CHECKOUT \
-            "${account_pin[@]}" --group "$plan" --out "$part") >"$RUNNER_TEMP/conformance-run.log" 2>&1 || rc=$?
+            "${profile_pass[@]}" "${account_pin[@]}" --group "$plan" --out "$part") >"$RUNNER_TEMP/conformance-run.log" 2>&1 || rc=$?
           printf 'Slice %s measurement exit: %s\n' "$INDEX" "$rc" >> "$GITHUB_STEP_SUMMARY"
           if [ "$SHOW_TAIL" = true ]; then printf 'Slice %s measurement exit: %s (private log withheld)\n' "$INDEX" "$rc"; fi
           if [ "$rc" -gt 2 ]; then

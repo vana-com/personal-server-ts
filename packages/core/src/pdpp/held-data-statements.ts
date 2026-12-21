@@ -84,7 +84,7 @@ export function finalReviewHeldDataStatements(input: HeldDataTermsInput): {
     after_grant_ends: statements,
     // L1284: a client duty, not technical prevention.
     onward_disclosure:
-      "This access does not let the app give your data to an independent recipient, such as a lender, adviser or another company that would use it for itself. Companies that only process the data for the app, under the same rules, are not independent recipients. This is a rule the app must follow. Your server cannot stop the app from sharing a copy it already holds.",
+      "The app must not give your data to an independent recipient, such as a lender, adviser or another company that would use it for itself. Companies that only process the data for the app, under the same rules, are not independent recipients. This is a rule the app must follow. Your server cannot stop the app from sharing a copy it already holds.",
   };
 }
 

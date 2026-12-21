@@ -100,6 +100,11 @@ bound) and the expiry leg (the suite can wait until `exp` is 12 seconds away). D
 full-suite runs: other cases need the normal lifetime, and a targeted run is partial rather than a replacement for
 the published baseline. A changed cause, incomplete run, or missing deciding observation is not a pass.
 
+### Profiles in a full run
+
+`.github/workflows/conformance-full-run.yml` runs the cases of both profiles in slices of their own, each with its
+profile, and leaves them out of every other slice. The targeted commands here are for a local check.
+
 ### Bounded read profile for the two rate-limit records
 
 Use a fresh disposable result directory and the usual Account checkout. Set
