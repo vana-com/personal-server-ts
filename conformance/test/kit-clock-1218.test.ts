@@ -10,6 +10,7 @@ import { test } from "node:test";
 
 const launch = readFileSync(new URL("../v3/launch", import.meta.url), "utf8");
 const target = readFileSync(new URL("../scripts/vana-target.sh", import.meta.url), "utf8");
+const refresh = readFileSync(new URL("../v3/hooks/life/refresh-boot-credentials.py", import.meta.url), "utf8");
 
 test("the launcher offers `clock` with --advance and --set-back, adds moves up, and refuses a host without libfaketime", () => {
   assert.match(launch, /--advance\)/);
@@ -29,5 +30,7 @@ test("`up` waits through the stop of a clock move and follows the new pid", () =
 });
 
 test("the tokens of the new boot go to the env file", () => {
-  assert.match(launch, /d\[n\] = os\.environ\[n\]/);
+  // The launcher hands the rewrite to one hook; its behaviour is tested in hooks/life/test_refresh_boot_credentials.py.
+  assert.match(launch, /refresh-boot-credentials\.py" "\$PDPP_ENV_FILE"/);
+  assert.match(refresh, /fresh = \{name: os\.environ\.get\(name, ""\) for name in names\}/);
 });

@@ -12,7 +12,7 @@ import { pathToFileURL } from "node:url";
 import { checkDeclarations as checkWithProfile, main as runWithProfile, runCli } from "./statement-signer-core.mjs";
 import { readingSlots } from "./reading-slots.mjs";
 
-export { declarationPayload, loadTestRecords, observedDeclarationCaseIds, subjectDigest } from "./statement-signer-core.mjs";
+export { declarationPayload, declarationRefusals, loadTestRecords, observedDeclarationCaseIds, subjectDigest } from "./statement-signer-core.mjs";
 
 const statementDir = join(dirname(new URL(import.meta.url).pathname), "..", "statements");
 
