@@ -7,7 +7,7 @@
   "subject": {
     "id": "personal-server",
     "pins": {
-      "suite": "ca4d09da70300e2efc3adcaffc98567709db1b21",
+      "suite": "9ae25d5ca3db2e6182e02d683572a6c83212ff68",
       "product": "b35a55a9a580199761ab8858b1e5b23cde09694f",
       "components": {
         "account": "af6dbe21e2ac9a0cd82bb3af35ebd34259b8b3d7"
@@ -182,6 +182,9 @@
   },
   "instanceRemoval": "retires-handle",
   "syncRetention": "unbounded",
+  "localResourceResolution": {
+    "source": "repo:packages/core/src/pdpp-http/pdpp-records.ts#L1131; the resource server resolves each token in process through the co-located authorization server's resolver, and the owner-authenticated introspection endpoint is in packages/core/src/pdpp-http/pdpp-auth.ts#L2224-L2307."
+  },
   "absentCapabilities": {
     "packages": {
       "source": "repo:packages/core/src/pdpp-http/pdpp-auth.ts#L678-L715; discovery advertises no package endpoint, and the authorization route accepts exactly one data detail (same file, lines 1186–1194)."
