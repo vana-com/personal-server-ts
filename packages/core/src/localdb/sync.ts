@@ -64,7 +64,8 @@ import {
   type LogErasurePorts,
 } from "./log-erase.js";
 import { readerOf } from "./driver.js";
-import { commitLocalHeads, READABLE_STREAM_STATE } from "./local-heads.js";
+import { commitLocalHeads } from "./local-head-commit.js";
+import { READABLE_STREAM_STATE } from "./local-heads.js";
 import { effectiveControl } from "./read-selection.js";
 import { createLocalHistory, type LocalHistory } from "./history.js";
 import { createLocalListing, type LocalListing } from "./listing.js";
