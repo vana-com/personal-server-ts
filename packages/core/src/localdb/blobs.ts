@@ -7,6 +7,7 @@ import { streamScope } from "@opendatalabs/personal-server-ts-stream-sync";
 import type { LocalSyncDeps } from "./deps.js";
 import type { SqlStatement } from "./driver.js";
 import { meteredBlobs, type PublishMeter } from "./publish-meter.js";
+import { effectiveControl } from "./read-selection.js";
 import { uploadedBlobs } from "./uploaded-blobs.js";
 
 /**
@@ -204,8 +205,7 @@ export function createBlobStore(deps: LocalSyncDeps): BlobStore {
       }>(
         `SELECT r.connection_id,r.stream,r.pk_hash,r.body FROM records r
         JOIN connections c ON c.connection_id=r.connection_id
-        WHERE c.control_state='active' AND instr(r.body,?)>0
-        AND NOT EXISTS(SELECT 1 FROM delete_intents d WHERE d.connector=c.connector)`,
+        WHERE ${effectiveControl("c")}='active' AND instr(r.body,?)>0`,
         [blobId],
       );
       const refs = candidates.filter((row) => namesBlob(row.body, blobId));
@@ -214,8 +214,7 @@ export function createBlobStore(deps: LocalSyncDeps): BlobStore {
           refs.map((row) => ({
             sql: `INSERT OR IGNORE INTO blob_refs(blob_id,connection_id,stream,pk_hash)
           SELECT ?,connection_id,stream,pk_hash FROM records WHERE connection_id=? AND stream=? AND pk_hash=? AND body=?
-          AND EXISTS(SELECT 1 FROM connections c WHERE c.connection_id=records.connection_id AND c.control_state='active'
-            AND NOT EXISTS(SELECT 1 FROM delete_intents d WHERE d.connector=c.connector))`,
+          AND EXISTS(SELECT 1 FROM connections c WHERE c.connection_id=records.connection_id AND ${effectiveControl("c")}='active')`,
             params: [
               blobId,
               row.connection_id,

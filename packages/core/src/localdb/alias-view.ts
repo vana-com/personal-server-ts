@@ -2,7 +2,12 @@ import type { SqlDriver, SqlReader } from "./driver.js";
 import { MAX_STATEMENT_PARAMS, type StatementGuard } from "./query.js";
 import { pinStream, readMark } from "./complete-read.js";
 import { PartialViewMoved } from "./partial-read.js";
-import type { Connection, Stream } from "./read-selection.js";
+import { READABLE_STREAM_STATE } from "./local-heads.js";
+import {
+  effectiveControl,
+  type Connection,
+  type Stream,
+} from "./read-selection.js";
 
 /**
  * The state of a connection's streams a paged alias read is built on. The read
@@ -63,15 +68,14 @@ export function aliasViewCheck(
   epochs: ReadonlyMap<string, number>,
 ): AliasViewCheck {
   const heads = installed.map(
-    () => `EXISTS (SELECT 1 FROM stream_state s WHERE s.connection_id = ? AND s.stream = ?
+    () => `EXISTS (SELECT 1 FROM ${READABLE_STREAM_STATE} s WHERE s.connection_id = ? AND s.stream = ?
                 AND s.head_version = ? AND s.head_data_hash = ?)
          AND COALESCE((SELECT m.epoch FROM stream_change_marks m
                         WHERE m.connection_id = ? AND m.stream = ?), 0) = ?`,
   );
   const condition = `(
        EXISTS (SELECT 1 FROM connections c WHERE c.connection_id = ? AND c.generation = ?
-                 AND c.control_state = 'active' AND c.deleted_at IS NULL
-                 AND NOT EXISTS (SELECT 1 FROM delete_intents d WHERE d.connector = c.connector))
+                 AND ${effectiveControl("c")} = 'active' AND c.deleted_at IS NULL)
        ${heads.map((h) => `AND ${h}`).join("\n       ")})`;
   const sql = `SELECT ${condition} AS ok`;
   const params = [

@@ -1243,6 +1243,11 @@ async function bootstrapServer(
       serverOwner!,
       streamSyncNetwork(config.gateway),
     );
+  const warnLocalCommit = (error: unknown) =>
+    logger.warn(
+      { error: String(error) },
+      "stream sync: stored data could not be made readable with sync off",
+    );
   async function getLocalSync(): Promise<LocalSync> {
     requireStreamMode();
     if (localSync) return localSync;
@@ -1300,7 +1305,12 @@ async function bootstrapServer(
           stampClock,
           now: Date.now,
           newOp: randomUUID,
-          recordsCommitted: () => syncManager?.notifyRecordsCommitted(),
+          // With sync off there is no manager to publish what an import or a
+          // run stored, so the local commit is what makes it readable.
+          recordsCommitted: () => {
+            if (syncManager) syncManager.notifyRecordsCommitted();
+            else void localSync?.commitLocally().catch(warnLocalCommit);
+          },
           progressiveFirstLoad:
             options?.streamSyncProgressiveFirstLoad ??
             (designFlags.progressiveFirstLoad ||
@@ -1319,6 +1329,7 @@ async function bootstrapServer(
         const aliasSpool = await openAliasSpool(storageRoot, logger);
         const sync = createServerLocalSync(deps, {
           ...(aliasSpool ? { aliasSpool } : {}),
+          localOnly: !config.sync.enabled,
           resolveArtifact: (digest) =>
             manifestArtifactResolver(pdppAuth?.retainedManifests ?? [])(digest),
           streamScopeManifests: () => pdppAuth?.retainedManifests ?? [],
@@ -1339,6 +1350,9 @@ async function bootstrapServer(
           legacyRetire: () => legacyRetirePorts,
           legacyWriteReady: () => retirementRegistrationReady,
         });
+        // What earlier runs stored with sync off is readable from the first
+        // answer on, before any request gets this sync.
+        await sync.commitLocally().catch(warnLocalCommit);
         localSyncDeps = deps;
         localDb = db;
         localSync = {

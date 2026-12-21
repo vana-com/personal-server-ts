@@ -278,6 +278,11 @@ export async function purgeConnection(
           sql: "DELETE FROM stream_partial WHERE connection_id = ?",
           params: [connectionId],
         },
+        // So do the heads this device committed for itself.
+        {
+          sql: "DELETE FROM local_heads WHERE connection_id = ?",
+          params: [connectionId],
+        },
         // A later lifetime is a connection this device has not joined.
         endParticipation(connectionId),
         // The tombstone that ended the lifetime is the delete's identity,

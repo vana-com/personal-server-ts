@@ -13,6 +13,7 @@ import type { StreamScopeResolver } from "../stream-sync-read/scope-resolution.j
 import { ProtocolError } from "../errors/catalog.js";
 import type { LocalReadDeps } from "./deps.js";
 import { readerOf } from "./driver.js";
+import { EFFECTIVE_LOCAL_HEADS, READABLE_STREAM_STATE } from "./local-heads.js";
 import {
   chooseCandidate,
   connectionsOf,
@@ -243,7 +244,7 @@ export function createLocalHistory(
 SELECT c.connection_id, c.connector, s.stream, NULL AS first_o,
        0 AS row_count, s.head_version
 FROM connections c
-LEFT JOIN stream_state s ON s.connection_id = c.connection_id
+LEFT JOIN ${READABLE_STREAM_STATE} s ON s.connection_id = c.connection_id
 WHERE ${effectiveControl("c")} = 'active'
 UNION ALL
 SELECT c.connection_id, c.connector, r.stream, r.first_o,
@@ -359,17 +360,22 @@ GROUP BY c.connection_id, c.connector, r.stream, r.first_o`);
                   s.head_version, s.last_delete_version
            FROM (SELECT * FROM connections WHERE connector = ? AND ns = ?
                  ORDER BY connection_id LIMIT 1) c
-           LEFT JOIN stream_state s ON s.connection_id = c.connection_id
+           LEFT JOIN ${READABLE_STREAM_STATE} s ON s.connection_id = c.connection_id
              AND s.stream = ?
          )
-         SELECT c.control_state, c.head_version, v.observed_at, v.version
+         SELECT c.control_state, c.head_version,
+                COALESCE(l.observed_at, v.observed_at) AS observed_at,
+                COALESCE(l.version, v.version) AS version
          FROM context c LEFT JOIN stream_versions v
            ON v.connection_id = c.connection_id AND v.stream = ?
           AND c.control_state = 'active' AND v.generation = c.generation
           AND v.version > c.last_delete_version
           AND v.kind IN ('published', 'applied')
-          AND v.version = c.head_version`,
-        [connector, ns, stream, stream],
+          AND v.version = c.head_version
+         LEFT JOIN ${EFFECTIVE_LOCAL_HEADS} l
+           ON l.connection_id = c.connection_id AND l.stream = ?
+          AND c.control_state = 'active'`,
+        [connector, ns, stream, stream, stream],
       );
       if (row?.control_state === "deleted") {
         return { ok: false, reason: "deleted" };
@@ -412,10 +418,11 @@ GROUP BY c.connection_id, c.connector, r.stream, r.first_o`);
         control_state: string;
         version: number | null;
       }>(
-        `SELECT ${effectiveControl("c")} AS control_state, v.version
+        `SELECT ${effectiveControl("c")} AS control_state,
+                COALESCE(v.version, l.version) AS version
          FROM (SELECT * FROM connections WHERE connector = ? AND ns = ?
                ORDER BY connection_id LIMIT 1) c
-         LEFT JOIN stream_state s ON s.connection_id = c.connection_id
+         LEFT JOIN ${READABLE_STREAM_STATE} s ON s.connection_id = c.connection_id
            AND s.stream = ?
          LEFT JOIN stream_versions v ON v.connection_id = c.connection_id
            AND v.stream = s.stream AND v.generation = c.generation
@@ -423,8 +430,18 @@ GROUP BY c.connection_id, c.connector, r.stream, r.first_o`);
            AND v.version = COALESCE(?, s.head_version)
            AND v.version > s.last_delete_version
            AND v.kind IN ('published', 'applied')
-           AND (? IS NOT NULL OR s.head_generation = c.generation)`,
-        [connector, ns, stream, version ?? null, version ?? null],
+           AND (? IS NOT NULL OR s.head_generation = c.generation)
+         LEFT JOIN ${EFFECTIVE_LOCAL_HEADS} l ON l.connection_id = c.connection_id
+           AND l.stream = s.stream AND ${effectiveControl("c")} = 'active'
+           AND l.version = COALESCE(?, s.head_version)`,
+        [
+          connector,
+          ns,
+          stream,
+          version ?? null,
+          version ?? null,
+          version ?? null,
+        ],
       );
       if (row?.control_state === "deleted") {
         return { ok: false, reason: "deleted" };

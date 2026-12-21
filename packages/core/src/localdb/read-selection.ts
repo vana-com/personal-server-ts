@@ -7,6 +7,7 @@ import {
   type StreamScopeResolver,
 } from "../stream-sync-read/scope-resolution.js";
 import type { SqlReader } from "./driver.js";
+import { hasLocalHead, readLocalHeads } from "./local-heads.js";
 import type { AliasTargets, LocalAliasTarget } from "./resolve.js";
 
 /**
@@ -149,10 +150,17 @@ export function servedStreams(
 export const servedStreamOf = (target: Target): string =>
   target.alias?.servedStream ?? target.streams[0]!;
 
-/** Effective control state while a connector deletion is pending. */
+/**
+ * The control state a reader goes by. A pending connector deletion reads as
+ * `deleted`. A connection the registry has never seen is `absent`, and reads
+ * as `active` once this device committed a head of it for itself
+ * (`local-heads.ts`).
+ */
 export const effectiveControl = (connection: string): string =>
   `CASE WHEN EXISTS (SELECT 1 FROM delete_intents d WHERE d.connector = ${connection}.connector)
-    THEN 'deleted' ELSE ${connection}.control_state END`;
+    THEN 'deleted'
+    WHEN ${connection}.control_state = 'absent' AND ${hasLocalHead(connection)} THEN 'active'
+    ELSE ${connection}.control_state END`;
 
 /** Every connection of one connector, by namespace. */
 export function connectionsOf(
@@ -290,7 +298,37 @@ export async function loadStreams(
        ORDER BY s.connection_id, s.stream`,
     connectionId === undefined ? [] : [connectionId],
   );
-  return rows.map((row): Stream => {
+  const localHeads = new Map(
+    (await readLocalHeads(deps.db, connectionId)).map((head) => [
+      JSON.stringify([head.connection_id, head.stream]),
+      head,
+    ]),
+  );
+  return rows.map((published): Stream => {
+    const local = localHeads.get(
+      JSON.stringify([published.connection_id, published.stream]),
+    );
+    // A local head is the installed one. Like any installed head it is what a
+    // read serves only when it is complete or the read takes incomplete ones.
+    const row = !local
+      ? published
+      : {
+          ...published,
+          installed_version: local.version,
+          head_data_hash: local.data_hash,
+          ...((includeIncomplete || local.complete === 1) && {
+            complete: local.complete,
+            head_version: local.version,
+            head_generation: local.generation,
+            head_blob: local.head_blob,
+            version: local.version,
+            generation: local.generation,
+            version_blob: local.head_blob,
+            version_complete: local.complete,
+            observed_at: local.observed_at,
+            kind: "published",
+          }),
+        };
     const {
       partial_version,
       partial_generation,

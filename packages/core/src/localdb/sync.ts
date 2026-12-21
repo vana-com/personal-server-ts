@@ -64,6 +64,8 @@ import {
   type LogErasurePorts,
 } from "./log-erase.js";
 import { readerOf } from "./driver.js";
+import { commitLocalHeads, READABLE_STREAM_STATE } from "./local-heads.js";
+import { effectiveControl } from "./read-selection.js";
 import { createLocalHistory, type LocalHistory } from "./history.js";
 import { createLocalListing, type LocalListing } from "./listing.js";
 import { createRecordQuery, type RecordQuery } from "./query.js";
@@ -138,6 +140,14 @@ export interface LocalSync {
     connectors(): Promise<readonly string[]>;
   };
   readonly blobs: BlobStore;
+  /** The host runs with cloud sync off (`localOnly`): nothing publishes. */
+  readonly localOnly: boolean;
+  /**
+   * With cloud sync off, make what finished runs and imports stored readable
+   * here (`local-heads.ts`). Uses this database alone: no registry, no
+   * storage. Does nothing on a host that syncs, whose publishes do this.
+   */
+  commitLocally(): Promise<void>;
   hasPendingPublication(budget?: BackgroundWaitBudget): Promise<boolean>;
   /** `/sync/trigger` and the timer: C.4 order, apply then publish. */
   cycle(
@@ -180,6 +190,12 @@ export function createLocalSync(
     /** A file space for the bodies of windowed aliases (`projectAlias`). */
     readonly aliasSpool?: StreamSyncFiles;
     readonly resolveArtifact: ResolveArtifact;
+    /**
+     * Cloud sync is off, so no cycle of this process publishes. A run's end
+     * then commits the run's streams for this device's own readers. The work
+     * stays unpublished: a later start with sync on publishes all of it.
+     */
+    readonly localOnly?: boolean;
     readonly eraseLegacy?: (connector: string) => Promise<void>;
     /**
      * The host's ports for erasing a deleted connection's log objects from
@@ -258,6 +274,33 @@ export function createLocalSync(
   sweepOnce().catch((error) =>
     deps.logger.warn({ error: String(error) }, "orphaned-run sweep failed"),
   );
+  const localOnly = options.localOnly === true;
+  let localHeadsCommitted = false;
+  let committingLocally: Promise<void> = Promise.resolve();
+  let queuedLocally: Promise<void> | undefined;
+  // One commit at a time. A call made while one waits to start shares it: that
+  // one reads the database after every caller's own write.
+  const commitLocally = (): Promise<void> => {
+    if (!localOnly || closed) return Promise.resolve();
+    if (queuedLocally) return queuedLocally;
+    const commit = committingLocally.then(async () => {
+      queuedLocally = undefined;
+      await commitLocalHeads(deps.db);
+      localHeadsCommitted = true;
+    });
+    queuedLocally = commit;
+    committingLocally = commit.catch(() => undefined);
+    return commit;
+  };
+  // The run's rows are durable whatever happens here, so a failure must not
+  // fail its end: the next end or the next start commits the same heads.
+  const commitEndedRun = () =>
+    commitLocally().catch((error: unknown) =>
+      deps.logger.warn(
+        { error: String(error) },
+        "stream sync: a finished run is stored but could not be made readable",
+      ),
+    );
   const checkRun = async (runId: string) => {
     const binding = bindings.get(runId);
     if (!binding) throw new RunIntakeError("gone");
@@ -322,11 +365,15 @@ export function createLocalSync(
     },
     async end(runId, req) {
       const receipt = await readEndReceipt(deps.db, runId);
-      if (receipt) return { ...receipt, stuck: false };
+      if (receipt) {
+        await commitEndedRun();
+        return { ...receipt, stuck: false };
+      }
       await checkRun(runId);
       // The store owns the atomic merge/checkpoint rule, including retry_pending.
       const result = await endStore.end(runId, req);
       bindings.delete(runId);
+      await commitEndedRun();
       return { ...result, stuck: false };
     },
     async abort(runId, reason) {
@@ -745,7 +792,13 @@ export function createLocalSync(
     listing: {
       ...listing,
       async status(options) {
-        return { ...(await listing.status(options)), accountHydrated };
+        const status = await listing.status(options);
+        // With sync off this database is the whole account as far as this
+        // device goes: it is read once its own runs are, not once a cycle ran.
+        return {
+          ...status,
+          accountHydrated: localOnly ? localHeadsCommitted : accountHydrated,
+        };
       },
     },
     query,
@@ -780,9 +833,9 @@ export function createLocalSync(
             // yet and no floor is mid first load.
             (
               await readerOf(deps.db).query<{ stream: string }>(
-                `SELECT DISTINCT s.stream FROM stream_state s
+                `SELECT DISTINCT s.stream FROM ${READABLE_STREAM_STATE} s
                JOIN connections c ON c.connection_id = s.connection_id
-              WHERE c.connector = ? AND c.control_state = 'active'
+              WHERE c.connector = ? AND ${effectiveControl("c")} = 'active'
                 AND c.deleted_at IS NULL
                 AND (s.last_delete_version = 0
                      OR s.head_version > s.last_delete_version
@@ -798,13 +851,15 @@ export function createLocalSync(
       connectors: async () =>
         (
           await readerOf(deps.db).query<{ connector: string }>(
-            "SELECT DISTINCT connector FROM connections WHERE control_state='active' ORDER BY connector",
+            `SELECT DISTINCT connector FROM connections WHERE ${effectiveControl("connections")}='active' ORDER BY connector`,
           )
         )
           .map((row) => row.connector)
           .filter((connector) => !isReservedSystemConnector(connector)),
     },
     blobs: createBlobStore(deps),
+    localOnly,
+    commitLocally,
     cycle: (scope, budget) =>
       background(async (accountDeps) => {
         await kickDeletes(true);
@@ -1010,6 +1065,7 @@ export function createLocalSync(
         await compactionClosed;
         await deleteStore?.close();
         await startup;
+        await committingLocally;
         await looping;
         await Promise.allSettled([
           ...queuedInterrupted.values(),

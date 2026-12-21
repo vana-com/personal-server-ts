@@ -1,6 +1,7 @@
 import { controlScope } from "@opendatalabs/personal-server-ts-stream-sync";
 import type { SqlReader } from "./driver.js";
 import { createRecordQuery, type RecordQuery } from "./query.js";
+import { effectiveControl } from "./read-selection.js";
 
 /** Host authority for one registered PDPP connection and declared stream.
  * Null means unknown, deleted or unresolved; the database never infers a link.
@@ -24,8 +25,7 @@ export function createLinkedRecordQuery(
     if (!resolved || typeof resolved.namespace !== "string") return null;
     const id = controlScope(resolved.connector, resolved.namespace);
     const rows = await db.query<{ generation: number }>(
-      `SELECT generation FROM connections WHERE connection_id=? AND control_state='active'
-       AND NOT EXISTS (SELECT 1 FROM delete_intents WHERE connector=connections.connector)`,
+      `SELECT generation FROM connections WHERE connection_id=? AND ${effectiveControl("connections")}='active'`,
       [id],
     );
     return rows.length > 0 ? { id, generation: rows[0]!.generation } : null;
@@ -39,7 +39,7 @@ export function createLinkedRecordQuery(
       generation: number;
       control_state: string;
     }>(
-      "SELECT generation,control_state FROM connections WHERE connection_id=?",
+      `SELECT generation, ${effectiveControl("connections")} AS control_state FROM connections WHERE connection_id=?`,
       [target.id],
     );
     const current = link(instance, stream);
