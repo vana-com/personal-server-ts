@@ -170,7 +170,8 @@ export function main(args) {
     if (values.summary) appendFileSync(values.summary, report);
     else process.stdout.write(report);
     return result.exit;
-  } catch {
+  } catch (error) {
+    console.error(`${error instanceof Error ? error.message : String(error)}`);
     console.error("Invalid conformance assessment or arguments; expected --base FILE --new FILE [--retry FILE] [--summary FILE] [--retry-ids FILE --tests FILE].");
     return 2;
   }
