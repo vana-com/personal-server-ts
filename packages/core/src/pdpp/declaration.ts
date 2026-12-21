@@ -579,9 +579,10 @@ function readDeclaredViews(
   const views: DeclaredView[] = [];
   for (const raw of value) {
     if (typeof raw !== "object" || raw === null) continue;
-    const { id, name, fields } = raw as {
+    const { id, name, label, fields } = raw as {
       id?: unknown;
       name?: unknown;
+      label?: unknown;
       fields?: unknown;
     };
     const viewName =
@@ -592,7 +593,12 @@ function readDeclaredViews(
           : undefined;
     if (viewName === undefined || !Array.isArray(fields)) continue;
     if (!fields.every((f) => typeof f === "string")) continue;
-    views.push({ name: viewName, fields: fields as string[] });
+    const retainedLabel = typeof label === "string" ? label : asLanguageMap(label);
+    views.push({
+      name: viewName,
+      fields: fields as string[],
+      ...(retainedLabel !== undefined && { label: retainedLabel }),
+    });
   }
   return views.length > 0 ? { views } : undefined;
 }

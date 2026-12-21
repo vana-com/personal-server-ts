@@ -9,6 +9,7 @@
  */
 
 import { describe, expect, it, vi } from "vitest";
+import { toStreamDeclarations } from "../pdpp-http/stream-declarations.js";
 import {
   checkDeclarationUrl,
   computeDeclarationDigest,
@@ -213,7 +214,7 @@ describe("§10 — retrieval is fenced", () => {
 });
 
 describe("§5 — declaration acceptance", () => {
-  it("keeps per-stream views, accepting id as the view name", () => {
+  it("reports labeled views only on the stream that declares them", () => {
     const result = parseDeclaration(
       validDocument({
         streams: [
@@ -223,7 +224,13 @@ describe("§5 — declaration acceptance", () => {
             required_fields: ["id"],
             consent_time_field: "source_updated_at",
             primary_key: ["id"],
-            views: [{ id: "summary", fields: ["id", "name"] }],
+            views: [{ id: "summary", label: "Titles", fields: ["id", "name"] }],
+          },
+          {
+            name: "folders",
+            fields: ["id"],
+            required_fields: ["id"],
+            primary_key: ["id"],
           },
         ],
       }),
@@ -232,8 +239,11 @@ describe("§5 — declaration acceptance", () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.snapshot.streams[0]?.views).toEqual([
-      { name: "summary", fields: ["id", "name"] },
+      { name: "summary", label: "Titles", fields: ["id", "name"] },
     ]);
+    const [notes, folders] = toStreamDeclarations(result.snapshot);
+    expect(notes?.views).toEqual([{ id: "summary", label: "Titles", fields: ["id", "name"] }]);
+    expect(folders?.views).toEqual([]);
   });
 
   it("rejects a declaration claiming a different source_id", () => {

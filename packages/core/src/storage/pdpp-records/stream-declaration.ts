@@ -1,3 +1,4 @@
+import type { LanguageMap } from "../../pdpp/types.js";
 import type { StreamSemantics } from "./types.js";
 
 /**
@@ -61,11 +62,11 @@ export interface StreamDeclaration {
   /** The stream's declared relationships (§5), reported in owner metadata. */
   relationships?: unknown[];
   /**
-   * The retained declaration's views that name fields of this stream, each
-   * narrowed to those fields. Owner metadata reports them and owner reads
-   * accept `view=<id>` (spec-core §8; RS item 14).
+   * The retained declaration's stream-local views, and any applicable legacy
+   * source-wide ones. Owner metadata reports them and owner reads accept
+   * `view=<id>` (spec-core §8; RS item 14).
    */
-  views?: { id: string; fields: string[] }[];
+  views?: { id: string; label?: string | LanguageMap; fields: string[] }[];
 }
 
 /**

@@ -419,6 +419,7 @@ export interface DeclaredView {
   name: string;
   /** Declaration-authored identifier (`streams[].views[].id`), when kept. */
   id?: string;
+  label?: string | LanguageMap;
   fields: string[];
 }
 
