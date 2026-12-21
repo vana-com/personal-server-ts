@@ -429,7 +429,7 @@ cmd_up() {
   log "ready: http://127.0.0.1:$ACCOUNT_PORT"
 }
 
-# Compile each Account route a press calls on first use (approve, deny, the pushed-request hand-off, the grants actions).
+# Compile each Account route a press or page calls on first use (the review read, approve, deny, the pushed-request hand-off, the grants actions).
 # `next dev` compiles a route on its first request, which can take longer than a page waits after a press. Each request
 # carries no session, so Account refuses it (401 or 400) and nothing is stored; only the compile is wanted.
 warm_routes() {
@@ -441,6 +441,9 @@ warm_routes() {
     curl -s --max-time 120 -o /dev/null -X POST -H 'content-type: application/json' -d '{}' "http://127.0.0.1:$ACCOUNT_PORT$route" &
     pids+=("$!")
   done
+  # The review read is a GET: the consent page calls it as soon as it opens, within the page's own wait.
+  curl -s --max-time 120 -o /dev/null "http://127.0.0.1:$ACCOUNT_PORT/api/pdpp-consent/none/review" &
+  pids+=("$!")
   # Only the requests: a bare `wait` would also wait for the Gateway fake this shell started, which never exits.
   wait "${pids[@]}" || true
   log "warmed Account's routes in $((SECONDS - started)) s"
