@@ -43,12 +43,12 @@ test("the kit's ingest passes a record's op through, so a delete the suite sends
   assert.equal(res.routes.ingest?.body?.body?.op, "{record.op?}");
 });
 
-test("the kit's declaration routes pass the suite's views through, on the stream and at the source as the suite sends them", () => {
+test("the kit's declaration routes pass the suite's views through on each stream, and add no source-wide list", () => {
   // Core publishes a view on its stream (`streams[].views`, each with `id`, `label` and `fields`). The product serves
-  // the declaration's views in owner stream metadata, so the kit passes the suite's own lists through unchanged and
-  // adds none: `{...?}` drops a list the suite does not send.
+  // each stream's own declared views in owner stream metadata, so the kit passes the suite's stream lists through
+  // unchanged (`{...?}` drops a list the suite does not send) and writes no source-wide list built from them.
   for (const name of ["declarationSubmit", "declarationWithdraw", "viewChange"]) {
-    assert.equal(res.routes[name]?.body?.views as unknown, "{declaration.views?}", name);
+    assert.equal(res.routes[name]?.body?.views as unknown, undefined, name);
     const streams = (res.routes[name]?.body as Record<string, unknown> | undefined)?.["streams"] as { body?: { views?: unknown } } | undefined;
     assert.equal(streams?.body?.views, "{stream.views?}", name);
   }

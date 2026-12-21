@@ -1,4 +1,4 @@
-import type { LanguageMap } from "../../pdpp/types.js";
+import type { LanguageMap } from "../../pdpp/language.js";
 import type { StreamSemantics } from "./types.js";
 
 /**
