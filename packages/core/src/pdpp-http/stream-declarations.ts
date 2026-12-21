@@ -51,7 +51,9 @@ function viewsForStream(
   const localIds = new Set(declared.map((view) => view.id ?? view.name));
   const local = declared
     .filter(
-      (view) => view.fields.length > 0 && view.fields.every((field) => stream.fields.includes(field)),
+      (view) =>
+        view.fields.length > 0 &&
+        view.fields.every((field) => stream.fields.includes(field)),
     )
     .map((view) => ({
       id: view.id ?? view.name,

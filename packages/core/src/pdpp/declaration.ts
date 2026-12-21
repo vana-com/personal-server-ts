@@ -593,7 +593,8 @@ function readDeclaredViews(
           : undefined;
     if (viewName === undefined || !Array.isArray(fields)) continue;
     if (!fields.every((f) => typeof f === "string")) continue;
-    const retainedLabel = typeof label === "string" ? label : asLanguageMap(label);
+    const retainedLabel =
+      typeof label === "string" ? label : asLanguageMap(label);
     views.push({
       name: viewName,
       fields: fields as string[],

@@ -242,7 +242,9 @@ describe("§5 — declaration acceptance", () => {
       { name: "summary", label: "Titles", fields: ["id", "name"] },
     ]);
     const [notes, folders] = toStreamDeclarations(result.snapshot);
-    expect(notes?.views).toEqual([{ id: "summary", label: "Titles", fields: ["id", "name"] }]);
+    expect(notes?.views).toEqual([
+      { id: "summary", label: "Titles", fields: ["id", "name"] },
+    ]);
     expect(folders?.views).toEqual([]);
   });
 

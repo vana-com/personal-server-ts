@@ -662,26 +662,45 @@ describe("§9 AS item 5 — Source validation failures map to RFC 9396", () => {
     { fields: ["never_declared"] },
     { fields: ["genres"] },
     { time_range: { since: "2026-01-01", until: "2026-02-01" } },
-  ])("defers an owner-dependent invalid minimum until protected review (%j)", async (minimum) => {
-    const headers = ownerAuth(sourceOwnerToken());
-    const pending = await post(
-      "/pdpp/v1/authorize",
-      selectionBody({
-        streams: [{ name: "top_artists", fields: ["name"], necessity: "required", minimum }],
-      }),
-      headers,
-    );
-    expect(pending.status).toBe(201);
-    const { session_id } = (await pending.json()) as { session_id: string };
-    const reviewed = await app.request(`/pdpp/v1/authorize/${session_id}/review`, { headers });
-    expect(reviewed.status).toBe(403);
-    expect((await reviewed.json()).error).toBe("access_denied");
+  ])(
+    "defers an owner-dependent invalid minimum until protected review (%j)",
+    async (minimum) => {
+      const headers = ownerAuth(sourceOwnerToken());
+      const pending = await post(
+        "/pdpp/v1/authorize",
+        selectionBody({
+          streams: [
+            {
+              name: "top_artists",
+              fields: ["name"],
+              necessity: "required",
+              minimum,
+            },
+          ],
+        }),
+        headers,
+      );
+      expect(pending.status).toBe(201);
+      const { session_id } = (await pending.json()) as { session_id: string };
+      const reviewed = await app.request(
+        `/pdpp/v1/authorize/${session_id}/review`,
+        { headers },
+      );
+      expect(reviewed.status).toBe(403);
+      expect((await reviewed.json()).error).toBe("access_denied");
 
-    const denied = await post(`/pdpp/v1/authorize/${session_id}/deny`, {}, headers);
-    expect(denied.status).toBe(200);
-    const { redirect_uri } = (await denied.json()) as { redirect_uri: string };
-    expect(redirect_uri).toBe(`${REDIRECT}?error=access_denied&state=xyz`);
-  });
+      const denied = await post(
+        `/pdpp/v1/authorize/${session_id}/deny`,
+        {},
+        headers,
+      );
+      expect(denied.status).toBe(200);
+      const { redirect_uri } = (await denied.json()) as {
+        redirect_uri: string;
+      };
+      expect(redirect_uri).toBe(`${REDIRECT}?error=access_denied&state=xyz`);
+    },
+  );
 
   it("refuses an owner token scoped to a different source", async () => {
     const response = await post(
