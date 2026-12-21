@@ -4,8 +4,8 @@
 // Statements about the product's own words. Some Core duties ask the Personal Server to "state" or "show apart" something,
 // and no field of any reply decides whether its words do that. The suite captures the exact words the product served and
 // leaves the duty "statement pending" (a `readings` list on the record, each with its text and sha256). This module turns
-// those captured words into slots the signer shows: one slot per text and question. A signer reads the text, and the
-// statement they sign names the digest of exactly that text, so words the product changes later close nothing.
+// those captured words into slots the signer shows: one slot per text and question. The signed statement is
+// the operator's claim about exactly that text and names its digest, so words the product changes later close nothing.
 //
 // Nothing here reads the words for a verdict and nothing here signs. The slots come from the run's joined report, never from
 // a stored reading file.
@@ -51,7 +51,7 @@ export function readingSlots(report) {
         asks: reading.asks,
         text: reading.text,
         statement:
-          `I read the ${reading.kind} below, as the Personal Server showed it in this run, against this question: ${reading.asks}. ` +
+          `The Personal Server showed the ${reading.kind} below in this run. The question is: ${reading.asks}. ` +
           "The words do what the question asks. This statement is about these exact words (digest " +
           `${reading.sha256.slice(0, 12)}...): if the product shows other words, it closes nothing.`,
         coreLines: requirementIds.map((id) => ({ id, line: ids.get(id).line, text: ids.get(id).text })),

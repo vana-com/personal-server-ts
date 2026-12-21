@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // Run via conformance/sign-statements.sh --run RUNDIR [--run RUNDIR ...] [--dry-run] [--accept-all].
-// Options: --suite DIR --slots DIR --declarations DIR --out DIR --config-dir DIR --key FILE --days N
+// Options: --suite DIR --slots DIR --declarations DIR --out DIR --config-dir DIR --key FILE --days N --hold ID,ID
 // --report FILE --party-id NAME --signer-name NAME --signer-title TITLE --signer-org ORG --now TIMESTAMP.
 // To read existing declaration results: --verify-declarations SIGNEDDIR --run RUNDIR [--suite DIR].
 

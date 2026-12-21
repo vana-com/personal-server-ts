@@ -592,6 +592,7 @@ export async function main(argv, profile = {}, io = {}) {
       "config-dir": { type: "string" },
       key: { type: "string" },
       days: { type: "string" },
+      hold: { type: "string" },
       now: { type: "string" },
       "dry-run": { type: "boolean" },
       "accept-all": { type: "boolean" },
@@ -635,7 +636,14 @@ export async function main(argv, profile = {}, io = {}) {
     words.slots.push(...extra.slots);
     words.refused.push(...extra.refused);
   }
-  const slots = [...staticSlots, ...words.slots];
+  // A statement known to be untrue as worded is held back by requirement id; the output names it.
+  const holdIds = new Set((options.hold ?? "").split(",").filter(Boolean));
+  const offered = [...staticSlots, ...words.slots];
+  const unknownHolds = [...holdIds].filter((id) => !offered.some(({ requirementIds }) => requirementIds.includes(id)));
+  if (unknownHolds.length > 0) throw new UsageError(`--hold names no statement on offer: ${unknownHolds.join(", ")}.`);
+  const isHeld = ({ requirementIds }) => requirementIds.some((id) => holdIds.has(id));
+  const held = offered.filter(isHeld);
+  const slots = offered.filter((slot) => !isHeld(slot));
   const declarationPath = options.declarations ?? profile.declarationsDir;
   const { items: declarations, notReady: declarationsNotReady } = declarationPath === undefined
     ? { items: [], notReady: {} }
@@ -657,6 +665,7 @@ export async function main(argv, profile = {}, io = {}) {
   out.write(
     `Run ${runDirs.join(", ")}\nPins: ${formatPins(pins, profile)}\n` +
       `${slots.length} statement(s) ready to review (${words.slots.length} about the product's own words). Not ready: ${notReadyText(notReady)}.\n` +
+      (held.length > 0 ? `Held back with --hold: ${held.map(({ requirementIds }) => requirementIds.join("+")).join(", ")}.\n` : "") +
       (words.refused.length > 0 ? `Not offered, the captured text does not match its digest: ${words.refused.map(({ requirementId }) => requirementId).join(", ")}.\n` : "") +
       (runSubject.report === undefined ? "No joined report of the run: statements about the product's own words need one (--report FILE), so none is offered.\n" : "") +
       `${declarations.length} declaration item(s) ready to review (closing ${new Set(declarations.flatMap(({ testIds }) => testIds)).size} tests as does-not-apply). Not ready: ${notReadyText(declarationsNotReady)}.\n` +

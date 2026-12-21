@@ -75,12 +75,12 @@ before(async () => {
 });
 after(() => rmSync(root, { recursive: true, force: true }));
 
-function sign(input: string) {
+function sign(input: string, more: readonly string[] = []) {
   const cfg = mkdtempSync(path.join(root, "cfg-"));
   const out = mkdtempSync(path.join(root, "out-"));
   const done = spawnSync(
     process.execPath,
-    [SCRIPT, "--run", run, "--suite", SUITE, "--slots", noSlots, "--declarations", noDeclarations, "--config-dir", cfg, "--out", out, "--report", reportFile, ...IDENTITY],
+    [SCRIPT, "--run", run, "--suite", SUITE, "--slots", noSlots, "--declarations", noDeclarations, "--config-dir", cfg, "--out", out, "--report", reportFile, ...IDENTITY, ...more],
     { input, encoding: "utf8", env: { ...process.env, TMPDIR: root } },
   );
   return { done, out };
@@ -134,5 +134,19 @@ describe("a signed reading closes the record for those words only", () => {
     const { done, out } = sign("ss");
     assert.match(done.stdout, /Nothing accepted\. Nothing was signed\./u);
     assert.throws(() => readFileSync(path.join(out, "statements.json"), "utf8"));
+  });
+
+  it("signs no statement that is held back by id, names it, and refuses an id that is not on offer", () => {
+    const { done, out } = sign("ay", ["--hold", ONE]);
+    const statements = JSON.parse(readFileSync(path.join(out, "statements.json"), "utf8"));
+    assert.deepEqual(statements.map(({ readings }: { readings: string[] }) => readings), [[POLICY_READING.sha256]]);
+    assert.match(done.stdout, /Held back with --hold: 6\.R1051-2\+6\.R1069-1\./u);
+    const unknown = sign("", ["--hold", "9.9-9"]);
+    assert.match(unknown.done.stderr, /--hold names no statement on offer: 9\.9-9/u);
+  });
+
+  it("claims what the words say and never that the signer read them", async () => {
+    const { slots } = readingSlots(await reportWith(CLAIMS_READING));
+    for (const { statement } of slots) assert.doesNotMatch(statement, /\bI\b/u);
   });
 });
