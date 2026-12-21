@@ -155,6 +155,11 @@
       "methods": ["POST"]
     },
     {
+      "path": "/pdpp/v1/owner/declarations",
+      "hosts": ["server"],
+      "methods": ["GET"]
+    },
+    {
       "path": "/pdpp/v1/owner/decommission",
       "hosts": ["server"],
       "methods": ["GET"]
