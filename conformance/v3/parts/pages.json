@@ -368,6 +368,12 @@
       "match": "{app}/pdpp/authorize*",
       "commands": [
         [
+          "click",
+          "css",
+          "[data-testid=\"pdpp-customize\"]:not([open]) > summary",
+          "if-offered"
+        ],
+        [
           "check",
           "css",
           "[data-testid=\"pdpp-ai-training-consent\"]",
