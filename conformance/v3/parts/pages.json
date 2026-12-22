@@ -630,7 +630,7 @@
         "^That is an instruction, not instant physical deletion\\b"
       ],
       "independent-recipient-restriction": [
-        "\\bdoes not let the app give your data to an independent recipient\\b"
+        "\\bThe app must not give your data to an independent recipient\\b"
       ],
       "processor-acting-for-client": [
         "\\bonly process the data for the (?:app|client)\\b.*\\bnot independent recipients\\b"

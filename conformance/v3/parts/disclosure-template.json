@@ -38,7 +38,7 @@
         "If the app offers deletion, deleting inside it binds the app at once. That is an instruction, not instant physical deletion."
       ],
       "independent-recipient-restriction": [
-        "This access does not let the app give your data to an independent recipient, such as a lender, adviser or another company that would use it for itself."
+        "The app must not give your data to an independent recipient, such as a lender, adviser or another company that would use it for itself."
       ],
       "processor-acting-for-client": [
         "Companies that only process the data for the app, under the same rules, are not independent recipients."

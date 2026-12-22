@@ -7,6 +7,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { finalReviewHeldDataStatements } from "../../packages/core/src/pdpp/held-data-statements.ts";
 
 const pages = JSON.parse(readFileSync(new URL("../v3/parts/pages.json", import.meta.url), "utf8")) as {
   pages: { task: string; commands: string[][] }[];
@@ -24,8 +25,8 @@ const HELD = [
   "A deletion covers all data the app received through this access, its derivatives, and copies held by parties acting for the app and in backups.",
   "If the app offers deletion, deleting inside it binds the app at once.",
 ];
-const ONWARD =
-  "This access does not let the app give your data to an independent recipient, such as a lender. Companies that only process the data for the app, under the same rules, are not independent recipients.";
+// Read from the product, so a changed sentence fails here and not in the next full run.
+const ONWARD = finalReviewHeldDataStatements({}).onward_disclosure;
 
 test("every region the kit reads is one the show task captures", () => {
   const show = pages.pages.find(({ task }) => task === "show");
