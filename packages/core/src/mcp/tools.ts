@@ -1269,11 +1269,23 @@ const listGrantedScopes: McpToolDefinition = {
             reason: "no local data found; refresh your data connection",
           };
         }
+        if (meta.absent) {
+          return {
+            scope,
+            source: scope.split(".")[0],
+            dataStatus: "no_data" as const,
+            sizeClass: "unknown" as SizeClass,
+            recommendedAccess: "none" as RecommendedAccess,
+            reason:
+              "access is granted, but there is no collected data for this scope; the user can import it in Vana",
+          };
+        }
         const sizeClass = classifySizeBytes(meta.sizeBytes);
-        const { recommendedAccess, reason } = recommendAccessForScope(
-          sizeClass,
-          meta.hasBlocks,
-        );
+        const access = recommendAccessForScope(sizeClass, meta.hasBlocks);
+        const { recommendedAccess } = access;
+        const reason = meta.unchecked
+          ? "not checked: the granted sources are too large to look at together. Name this scope alone in search_personal_context or read_scope to find out."
+          : access.reason;
         return {
           scope,
           source: scope.split(".")[0],

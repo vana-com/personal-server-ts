@@ -836,6 +836,133 @@ describe("TEE MCP ingress", () => {
       },
     );
 
+    it("does not let another owner decline a request", async () => {
+      const { app, state } = await sharedIngress();
+      const scopeAccessRequest = {
+        scopes: ["chatgpt.history"],
+        requestedAt: new Date().toISOString(),
+      };
+      for (const id of ["mine-1", "theirs-1"])
+        await state.connections.mutate(id, (record) => ({
+          ...record,
+          scopeAccessRequest,
+        }));
+      const deny = async (id: string) => {
+        const uri = `${path}/${id}/scope-request/deny`;
+        return app.request(uri, {
+          method: "POST",
+          headers: { authorization: await claim("POST", uri) },
+        });
+      };
+      expect((await deny("theirs-1")).status).toBe(404);
+      expect((await deny("unbound-1")).status).toBe(404);
+      expect(
+        (await state.connections.getById("theirs-1"))?.scopeAccessRequest,
+      ).toEqual(scopeAccessRequest);
+      expect((await deny("mine-1")).status).toBe(200);
+      expect((await deny("mine-1")).status).toBe(409);
+    });
+
+    it("records what the owner reviewed and left out as not granted", async () => {
+      const { app, state } = await sharedIngress();
+      await state.connections.mutate("mine-1", (record) => ({
+        ...record,
+        scopeAccessRequest: {
+          scopes: ["github.profile", "reddit.profile"],
+          requestedAt: new Date().toISOString(),
+        },
+      }));
+      const uri = `${path}/mine-1/approve`;
+      const current = (await state.connections.getById("mine-1"))!.grants;
+      const approve = async (reviewedScopes: unknown) => {
+        const body = JSON.stringify({
+          grants: [
+            ...current,
+            { grantId: "0xdef", scopes: ["github.profile"] },
+          ],
+          reviewedScopes,
+        });
+        return app.request(uri, {
+          method: "POST",
+          headers: {
+            authorization: await buildWeb3SignedHeader({
+              wallet: owner,
+              aud: origin,
+              method: "POST",
+              uri,
+              body: new TextEncoder().encode(body),
+            }),
+            "content-type": "application/json",
+          },
+          body,
+        });
+      };
+      expect((await approve("github.profile")).status).toBe(400);
+      const approved = await approve(["github.profile", "reddit.profile"]);
+      expect(approved.status).toBe(200);
+      const connection = await approved.json();
+      expect(connection.scopeAccessRequest).toBeUndefined();
+      expect(connection.scopeAccessDecision).toMatchObject({
+        approvedScopes: ["github.profile"],
+        deniedScopes: ["reddit.profile"],
+      });
+    });
+
+    it("refuses an approval of a request that is no longer the open one", async () => {
+      const { app, state } = await sharedIngress();
+      const grants = [
+        ...(await state.connections.getById("mine-1"))!.grants,
+        { grantId: "0xdef", scopes: ["github.profile"] },
+      ];
+      const requestedAt = "2026-12-22T10:00:00.000Z";
+      const decidedAt = "2026-12-22T10:01:00.000Z";
+      await state.connections.mutate("mine-1", (record) => ({
+        ...record,
+        scopeAccessDecision: {
+          decision: "denied",
+          approvedScopes: [],
+          deniedScopes: ["github.profile"],
+          requestedAt,
+          decidedAt,
+        },
+      }));
+      const uri = `${path}/mine-1/approve`;
+      const approve = async (seen: object) => {
+        const body = JSON.stringify({ grants, ...seen });
+        const authorization = await buildWeb3SignedHeader({
+          wallet: owner,
+          aud: origin,
+          method: "POST",
+          uri,
+          body: new TextEncoder().encode(body),
+        });
+        const headers = { authorization, "content-type": "application/json" };
+        return (await app.request(uri, { method: "POST", headers, body }))
+          .status;
+      };
+      expect(await approve({ requestedAt: 1 })).toBe(400);
+      expect(await approve({ decidedAt: 1 })).toBe(400);
+      expect(await approve({ requestedAt })).toBe(409);
+      expect(await approve({})).toBe(409);
+      expect(await approve({ decidedAt: null })).toBe(409);
+      expect(await approve({ decidedAt })).toBe(200);
+      await state.connections.mutate("mine-1", (record) => ({
+        ...record,
+        scopeAccessRequest: { scopes: ["reddit.profile"], requestedAt },
+      }));
+      const seen = { requestedAt, reviewedScopes: ["reddit.profile"] };
+      grants[1]!.scopes.push("reddit.profile");
+      expect(await approve(seen)).toBe(200);
+      const later = { scopes: ["x.y"], requestedAt: decidedAt };
+      await state.connections.mutate("mine-1", (record) => ({
+        ...record,
+        scopeAccessRequest: later,
+      }));
+      const before = await state.connections.getById("mine-1");
+      expect(await approve({ ...seen, reviewedScopes: ["x.y"] })).toBe(200);
+      expect(await state.connections.getById("mine-1")).toEqual(before);
+    });
+
     it("refuses a replacement that drops an existing grant", async () => {
       const { app, state, verifyGrants } = await sharedIngress();
       const uri = `${path}/mine-1/approve`;

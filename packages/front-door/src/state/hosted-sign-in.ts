@@ -4,8 +4,11 @@ import { setTimeout as sleep } from "node:timers/promises";
 import {
   approveMcpConnection,
   buildMcpOAuthAuthorization,
+  denyMcpScopeAccessRequest,
   includesMcpGrants,
   isDynamicMcpClientId,
+  isMcpApprovalOutdated,
+  isMcpApprovalRepeated,
   MCP_REFRESH_TTL_MS,
   MCP_TOKEN_TTL_MS,
   McpOAuthAuthorizationError,
@@ -514,21 +517,28 @@ export function createHostedSignIn(options: HostedSignInOptions): HostedSignIn {
       }, Infinity);
     },
 
-    async widen({ connectionId, grants, checked }) {
+    async widen({ connectionId, grants, checked, reviewedScopes, approval }) {
       await currentEra();
       return untilWritten(async () => {
         const stored = await loadConnection(connectionId);
         const current = stored?.value.connection;
+        if (!current || current.status !== "approved")
+          throw new McpOAuthConflictError("The connection changed");
+        if (isMcpApprovalRepeated(current, { ...approval, grants }))
+          return current;
         if (
-          !current ||
-          current.status !== "approved" ||
           (checked && checked.revision !== (current.revision ?? 0)) ||
-          !includesMcpGrants(grants, checked?.live ?? current.grants)
+          !includesMcpGrants(grants, checked?.live ?? current.grants) ||
+          isMcpApprovalOutdated(
+            current,
+            { ...approval, grants },
+            checked?.live ?? current.grants,
+          )
         )
           throw new McpOAuthConflictError("The connection changed");
         const connection = await approveMcpConnection(
-          { connectionId, grants },
-          { store: draftOf(current), now: clock },
+          { connectionId, grants, reviewedScopes },
+          { store: draftOf(current), now: clock, isAlwaysOn: true },
         );
         await table.write([
           putConnection({ ...stored.value, connection }, stored),
@@ -551,16 +561,39 @@ export function createHostedSignIn(options: HostedSignInOptions): HostedSignIn {
           {
             store: draftOf(current),
             now: clock,
+            isAlwaysOn: true,
           },
         );
-        // The reply projects only live scopes. Preserve the original grant
-        // set until an owner-approved widening replaces it.
-        const connection = { ...outcome.connection, grants: current.grants };
+        // The reply has only what is live. Store that as well: a scope the
+        // owner removed at the Gateway comes back by an approval, never because
+        // a grant signed for this request names it again.
+        const { connection } = outcome;
         if (connection.revision !== (current.revision ?? 0))
           await table.write([
             putConnection({ ...stored.value, connection }, stored),
           ]);
         return outcome;
+      });
+    },
+
+    async denyAccess(connectionId) {
+      await currentEra();
+      return untilWritten(async () => {
+        const stored = await loadConnection(connectionId);
+        if (stored?.value.connection.status !== "approved")
+          throw new McpOAuthConflictError("The connection changed");
+        const connection = await denyMcpScopeAccessRequest(
+          { connectionId },
+          {
+            store: draftOf(stored.value.connection),
+            now: clock,
+            isAlwaysOn: true,
+          },
+        );
+        await table.write([
+          putConnection({ ...stored.value, connection }, stored),
+        ]);
+        return connection;
       });
     },
 

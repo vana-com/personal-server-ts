@@ -26,6 +26,15 @@ for (const path of [[], ["gateway"], ["gateway", "contracts"]]) {
 
 it.each([
   { approvalUrl: "http://approval.example" },
+  { connectionOrigins: "https://mobile.example" },
+  { connectionOrigins: [null] },
+  { connectionOrigins: ["*"] },
+  { connectionOrigins: ["https://*.example"] },
+  { connectionOrigins: ["http://mobile.example"] },
+  { connectionOrigins: ["https://mobile.example/"] },
+  { connectionOrigins: ["https://mobile.example/path"] },
+  { connectionOrigins: ["https://MOBILE.example"] },
+  { connectionOrigins: ["https://mobile.example:443"] },
   { allowedRedirectUris: [] },
   { tokenSha256: "invalid" },
   { minimumEra: 0 },
@@ -40,6 +49,14 @@ it.each([
   },
 ])("rejects invalid guest settings %j", (changes) => {
   expect(() => parseFrontSettings({ ...settings, ...changes })).toThrow();
+});
+
+it("takes connection origins only when the document names them", () => {
+  expect(parseFrontSettings(settings).connectionOrigins).toBeUndefined();
+  const connectionOrigins = ["https://mobile.example"];
+  expect(
+    parseFrontSettings({ ...settings, connectionOrigins }).connectionOrigins,
+  ).toEqual(connectionOrigins);
 });
 
 it("preserves the dev access and storage inputs after operator review", () => {
@@ -66,6 +83,7 @@ it("preserves the dev access and storage inputs after operator review", () => {
     origin: "https://mcp-dev.vana.org",
     gatewayConfig: { chainId: 14800 },
     hostedMcpAccess: true,
+    connectionOrigins: ["https://mobile-dev.vana.org"],
     dynamo,
   });
 });

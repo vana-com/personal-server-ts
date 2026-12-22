@@ -1,14 +1,15 @@
 import { Hono } from "hono";
 import type { Context } from "hono";
-import { cors } from "hono/cors";
 import { isAddress, type Address } from "viem";
 import type { GatewayClient } from "@opendatalabs/vana-sdk/node";
 import {
   asksToWrite,
   handleMcpHandshake,
   includesMcpGrants,
+  isMcpApprovalRepeated,
   isMcpHandshake,
   McpOAuthConflictError,
+  McpScopeRequestError,
   parseScopeAccessRequestArguments,
   toMcpConnectionView,
   toMcpOAuthAuthorizationView,
@@ -27,6 +28,7 @@ import { mcpOAuthRoutes } from "../routes/mcp.js";
 import { createBodyLimit } from "../middleware/body-limit.js";
 import type { McpDurableState, McpOwnerBinding } from "./durable-state.js";
 import { isGrantList, McpGrantRejectedError } from "./grants.js";
+import { ingressCors, type IngressCorsSettings } from "./ingress-cors.js";
 import { durableIngressStore, type IngressStore } from "./ingress-store.js";
 
 /** Stable, non-retryable code for a caller whose owner withdrew enclave access
@@ -74,9 +76,8 @@ export type TeeMcpIngressState =
 
 export type TeeMcpIngressDeps = TeeMcpIngressHooks & TeeMcpIngressState;
 
-export interface TeeMcpIngressHooks {
+export interface TeeMcpIngressHooks extends IngressCorsSettings {
   origin: string;
-  approvalUrl: string;
   allowedRedirectUris: string[];
   allowNativeCallbacks?: boolean;
   gateway: GatewayClient;
@@ -155,15 +156,7 @@ export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
   const exclusive = <T>(operation: () => Promise<T>): Promise<T> =>
     deps.transactions ? operation() : deps.state.exclusive(operation);
   app.use("*", createBodyLimit(256 * 1024));
-  app.use(
-    "*",
-    cors({
-      origin: new URL(deps.approvalUrl).origin,
-      allowMethods: ["GET", "POST", "DELETE", "OPTIONS"],
-      allowHeaders: ["Content-Type", "Authorization", "MCP-Protocol-Version"],
-      exposeHeaders: ["WWW-Authenticate"],
-    }),
-  );
+  app.use("*", ingressCors(deps));
   app.use("*", async (c, next) => {
     c.header("Cache-Control", "no-store");
     c.header("X-Content-Type-Options", "nosniff");
@@ -195,7 +188,12 @@ export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
     if (owner instanceof Response) return owner;
 
     return exclusive(async () => {
-      let body: { grants?: unknown };
+      let body: {
+        grants?: unknown;
+        reviewedScopes?: unknown;
+        requestedAt?: unknown;
+        decidedAt?: unknown;
+      };
       try {
         body = await c.req.json();
       } catch {
@@ -203,6 +201,17 @@ export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
       }
       if (!isGrantList(body.grants))
         return c.json({ error: "Grants required" }, 400);
+      const { reviewedScopes } = body;
+      if (reviewedScopes !== undefined && !isScopeList(reviewedScopes))
+        return c.json({ error: "Invalid reviewed scopes" }, 400);
+      const { requestedAt, decidedAt } = body;
+      if (
+        (requestedAt !== undefined && typeof requestedAt !== "string") ||
+        (decidedAt !== undefined &&
+          decidedAt !== null &&
+          typeof decidedAt !== "string")
+      )
+        return c.json({ error: "Invalid approval" }, 400);
 
       const id = c.req.param("id");
       const { binding, connection } = (await store.getConnection(id)) ?? {};
@@ -210,6 +219,10 @@ export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
         return c.json({ error: "Connection not found" }, 404);
       if (connection.status !== "approved")
         return c.json({ error: "Connection is not approved" }, 409);
+      if (
+        isMcpApprovalRepeated(connection, { requestedAt, grants: body.grants })
+      )
+        return c.json(toMcpConnectionView(connection));
       let grants = body.grants;
       let checked: McpCheckedGrants | undefined;
       try {
@@ -237,11 +250,55 @@ export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
           connectionId: id,
           grants,
           checked,
+          reviewedScopes,
+          approval: { requestedAt, decidedAt },
         });
         return c.json(toMcpConnectionView(approved));
       } catch (err) {
         if (err instanceof McpOAuthConflictError)
           return c.json({ error: "Connection changed; load it again" }, 409);
+        throw err;
+      }
+    });
+  });
+  // The owner approves a request with `/approve` and the wider grant; saying no
+  // changes no grant, so it needs only this. It answers as the same route of a
+  // Desktop server does, so one page can call both.
+  app.post("/v1/mcp/connections/:id/scope-request/deny", async (c) => {
+    const owner = await authorizeOwner(c, deps.origin);
+    if (owner instanceof Response) return owner;
+    return exclusive(async () => {
+      const id = c.req.param("id");
+      const binding = (await store.getConnection(id))?.binding;
+      if (!binding || !isSameOwner(binding.owner, owner))
+        return c.json(
+          {
+            error: {
+              code: 404,
+              errorCode: "MCP_CONNECTION_NOT_FOUND",
+              message: "Connection not found",
+            },
+          },
+          404,
+        );
+      try {
+        const connection = toMcpConnectionView(await store.denyAccess(id));
+        return c.json({ connection });
+      } catch (err) {
+        if (
+          err instanceof McpScopeRequestError ||
+          err instanceof McpOAuthConflictError
+        )
+          return c.json(
+            {
+              error: {
+                code: 409,
+                errorCode: "NO_PENDING_REQUEST",
+                message: "No pending request",
+              },
+            },
+            409,
+          );
         throw err;
       }
     });
@@ -492,6 +549,12 @@ function grantCheckFailed(c: Context, err: unknown, rejected: string) {
     },
     503,
     { "cache-control": "no-store" },
+  );
+}
+
+function isScopeList(value: unknown): value is string[] {
+  return (
+    Array.isArray(value) && value.every((scope) => typeof scope === "string")
   );
 }
 

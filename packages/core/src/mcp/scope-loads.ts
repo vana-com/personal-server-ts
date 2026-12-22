@@ -284,10 +284,17 @@ export function withScopeLoads(
         return {
           scope,
           collectedAt: load.collectedAt,
+          // Listed from the loaded source, which is what a read serves from.
+          hasBlocks: true,
           ...(load.incomplete && { incomplete: true }),
         };
       // To ask would load the source, in place of one that a read needs.
-      return load?.inTurn ? { scope } : client.getScopeMetadata(scope, grantId);
+      if (load?.inTurn) return { scope, unchecked: true };
+      // The load has already looked. To ask again loads the source once more
+      // for every such scope, and a slow answer would read as "indexing".
+      if (loads.some((one) => one.scope === scope && one.state === "absent"))
+        return { scope, absent: true };
+      return client.getScopeMetadata(scope, grantId);
     },
     async readScopeBlocks(params) {
       await ready(params.scope);

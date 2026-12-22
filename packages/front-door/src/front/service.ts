@@ -16,9 +16,11 @@ import {
   appUrlFromOAuthRedirectUri,
   ensureMcpGranteeRegistered,
   READ_ONLY_MCP_PROFILE,
+  vanaWebMcpScopeRequestApprovalUrl,
 } from "@opendatalabs/personal-server-ts-core/mcp";
 import {
   createTeeMcpIngress,
+  ingressCorsOrigin,
   type McpOwnerBinding,
 } from "@opendatalabs/personal-server-ts-server/mcp/tee";
 import type {
@@ -59,6 +61,9 @@ import { createReport, type Report } from "./report.js";
 export interface FrontSettings {
   origin: string;
   approvalUrl: string;
+  /** Page origins that may list and revoke connections, besides the approval
+   * page. */
+  connectionOrigins?: string[];
   allowedRedirectUris: string[];
   gatewayConfig: DataPortabilityGatewayConfig;
   gatewayUrl: string;
@@ -96,13 +101,18 @@ export interface FrontDoor {
 }
 
 /** Match ingress CORS even for responses produced before or after Hono. */
-export function approvalCors(response: Response, approvalUrl: string) {
-  response.headers.set(
-    "access-control-allow-origin",
-    new URL(approvalUrl).origin,
-  );
-  response.headers.set("access-control-expose-headers", "WWW-Authenticate");
-  return response;
+export function createErrorCors(
+  settings: Pick<FrontSettings, "approvalUrl" | "connectionOrigins">,
+) {
+  const allowOrigin = ingressCorsOrigin(settings);
+  return (request: Request, { headers }: Response) => {
+    // The ingress has already decided for its own answers.
+    if (/\borigin\b/i.test(headers.get("vary") ?? "")) return;
+    headers.append("vary", "Origin");
+    headers.set("access-control-expose-headers", "WWW-Authenticate");
+    const origin = allowOrigin(request);
+    if (origin) headers.set("access-control-allow-origin", origin);
+  };
 }
 
 export function unavailable(): Response {
@@ -139,6 +149,7 @@ export async function createFrontDoor(
   const {
     origin,
     approvalUrl,
+    connectionOrigins,
     allowedRedirectUris,
     gatewayUrl,
     gatewayConfig,
@@ -270,9 +281,14 @@ export async function createFrontDoor(
       return unavailable();
     }
   }
+  const errorCors = createErrorCors(settings);
+  const scopeRequestUrl = vanaWebMcpScopeRequestApprovalUrl({
+    webOrigin: approvalUrl,
+  });
   const ingress = createTeeMcpIngress({
     origin,
     approvalUrl,
+    connectionOrigins,
     allowedRedirectUris,
     allowNativeCallbacks: devMcp,
     profile: READ_ONLY_MCP_PROFILE,
@@ -382,6 +398,10 @@ export async function createFrontDoor(
         const result = await answerScopeAccess(message.params.arguments, {
           connection,
           requestScopeAccess: async () => outcome,
+          serverOrigin: origin,
+          // Without the read token: the page loads the request as its owner.
+          scopeRequestApprovalUrl: (id, { serverOrigin }) =>
+            scopeRequestUrl(id, { serverOrigin }),
         });
         await record({
           tool: "request_scope_access",
@@ -580,10 +600,9 @@ export async function createFrontDoor(
       });
       if (
         response.status >= 400 &&
-        !new URL(request.url).pathname.startsWith(AGENT_PREFIX) &&
-        !response.headers.has("access-control-allow-origin")
+        !new URL(request.url).pathname.startsWith(AGENT_PREFIX)
       )
-        return approvalCors(response, approvalUrl);
+        errorCors(request, response);
       return response;
     },
   };

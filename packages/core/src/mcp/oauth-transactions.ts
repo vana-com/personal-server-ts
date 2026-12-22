@@ -11,6 +11,7 @@ import type {
   ApproveMcpOAuthAuthorizationOutput,
   CreateMcpOAuthAuthorizationInput,
   CreateMcpOAuthAuthorizationOutput,
+  McpApprovalContext,
   McpOAuthTokenOutput,
   RedeemMcpOAuthAuthorizationCodeInput,
   RefreshMcpOAuthTokenInput,
@@ -97,6 +98,10 @@ export interface McpOAuthTransactions {
     checked?: McpCheckedGrants;
     connectionId: string;
     grants: McpConnectionGrant[];
+    /** See `ApproveMcpConnectionInput`. */
+    reviewedScopes?: readonly string[];
+    /** Refused when the owner answered otherwise since. */
+    approval?: McpApprovalContext;
   }): Promise<McpConnectionRecord>;
   /** The connection of a valid access token, or null. */
   resolve(
@@ -110,6 +115,12 @@ export interface McpOAuthTransactions {
     scopes: string[];
     reason?: string;
   }): Promise<RequestMcpScopeAccessOutput>;
+  /**
+   * Records the owner's no to the pending request; access stays as it was.
+   * Throws `McpScopeRequestError` when nothing is pending, which is also what
+   * repeating it after an unknown outcome does.
+   */
+  denyAccess(connectionId: string): Promise<McpConnectionRecord>;
   getAuthorization(id: string): Promise<McpOAuthAuthorizationRecord | null>;
   getConnection(id: string): Promise<BoundMcpConnection | null>;
   ownerConnections(
