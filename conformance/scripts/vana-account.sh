@@ -86,7 +86,7 @@ CLIENT_ID="http://127.0.0.1:9999/client"
 # shellcheck source=account-session.sh
 . "$(dirname "${BASH_SOURCE[0]}")/account-session.sh"
 
-log() { printf '[vana-account] %s\n' "$*" >&2; }
+log() { printf '[vana-account] %s %s\n' "$(date -u +%T)" "$*" >&2; }
 
 # Name the start step that runs now, in fixed words only, for a caller that gave a file (VANA_CONFORMANCE_STAGE_FILE).
 # A start that ends or runs out of time is then reported with its step, without the private log.
@@ -324,6 +324,7 @@ account_serves() {
     sleep 1
   done
   log "Account did not serve its consent routes in $1 s"
+  { date -u +%T; free -m; ps -eo pid,ppid,pgid,stat,etimes,time,rss,args --sort=-time | cut -c1-150 | head -15; tail -n 25 "$STATE_DIR/account.log"; } >&2 2>&1 || true
   return 1
 }
 
