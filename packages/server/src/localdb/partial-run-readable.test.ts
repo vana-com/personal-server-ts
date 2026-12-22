@@ -65,7 +65,8 @@ async function world() {
   const context = await createServer(
     ServerConfigSchema.parse({
       tunnel: { enabled: false },
-      sync: { enabled: false },
+      // The cycle below publishes, which a server with sync off does not.
+      sync: { enabled: true },
       logging: { level: "fatal", pretty: false },
       pdpp: {
         enabled: true,

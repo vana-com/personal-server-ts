@@ -70,6 +70,13 @@ export interface LocalSyncDeps {
    */
   readonly recordsCommitted?: () => void;
   /**
+   * Cloud sync is off on this host. A cycle then only applies: what runs and
+   * imports stored stays pending in this database, as on an offline device,
+   * and a later start with sync on publishes it. The on-demand publish of a
+   * registered (paid) read does not consult this (`ensureRegisteredRead`).
+   */
+  readonly localOnly?: boolean;
+  /**
    * Publish while collecting, default off. A run that begins with it on has each
    * batch admitted into `records` as it arrives (same fences as run end), so
    * the publisher relays rows during the run; run end keeps only omission

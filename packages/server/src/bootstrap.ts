@@ -1157,6 +1157,7 @@ async function bootstrapServer(
           now: Date.now,
           newOp: randomUUID,
           recordsCommitted: () => syncManager?.notifyRecordsCommitted(),
+          localOnly: !config.sync.enabled,
           progressiveFirstLoad:
             options?.streamSyncProgressiveFirstLoad ??
             (designFlags.progressiveFirstLoad ||
