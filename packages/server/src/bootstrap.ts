@@ -47,6 +47,10 @@ import { createLocalSeed } from "./localdb/seed.js";
 import { createSeedStaging } from "./stream-sync/seed-staging.js";
 import { createFsStreamSyncFiles } from "./stream-sync/fs-files.js";
 import { openAliasSpool } from "./localdb/alias-spool.js";
+import {
+  backUpBeforeUpgrade,
+  dropUpgradeBackup,
+} from "./localdb/upgrade-backup.js";
 import { openBetterSqlite3 } from "./localdb/better-sqlite3-driver.js";
 import {
   createServerHostedStreamReads,
@@ -1265,7 +1269,11 @@ async function bootstrapServer(
             network,
             deviceId: serverAccount!.address,
           },
-          { viewChanges: { recorder: viewChanges, logger } },
+          {
+            viewChanges: { recorder: viewChanges, logger },
+            backUpBeforeUpgrade: (current, from) =>
+              backUpBeforeUpgrade(localDatabaseFile(), current, from, logger),
+          },
         );
         const storage = createSyncStorageAdapter({
           config,
@@ -1295,6 +1303,8 @@ async function bootstrapServer(
           }),
           sourceAdmission: sourceDeletes.admission,
           resumeSourceDeletes: () => resumeSourceDeletes(),
+          dropUpgradeBackup: () =>
+            dropUpgradeBackup(localDatabaseFile(), logger),
           registry: streamSyncRegistry(),
           blobs:
             options?.streamSyncBlobs ?? createStorageStreamSyncBlobs(storage),

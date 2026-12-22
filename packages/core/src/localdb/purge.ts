@@ -206,6 +206,8 @@ export async function purgeConnection(
       WHERE NOT EXISTS (SELECT 1 FROM blob_refs r WHERE r.blob_id = blobs.blob_id)`,
   };
   await deps.queue.run(connectionId, "purge", async () => {
+    // First, so that no crash leaves deleted data in the copy.
+    await deps.dropUpgradeBackup?.();
     const [connection] = deps.deleteEpochs
       ? await deps.db.query<{ connector: string }>(
           "SELECT connector FROM connections WHERE connection_id=?",

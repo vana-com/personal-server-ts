@@ -8,9 +8,10 @@
  * the blob store are the fixture's, recorded.
  */
 import { createHash } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import Database from "better-sqlite3";
 import { privateKeyToAccount } from "viem/accounts";
 import { afterEach, expect, it, vi } from "vitest";
 import { createOwnerKeyring } from "@opendatalabs/personal-server-ts-core/keys";
@@ -215,7 +216,7 @@ async function machine() {
       },
     };
   }
-  return { start, writes, remote };
+  return { root, start, writes, remote };
 }
 
 const names = (scopes: readonly { scope: string }[]) =>
@@ -266,4 +267,36 @@ it("still lists it after a restart, and uploads all of it once sync is on", asyn
   expect(names(await synced.scopes())).toEqual(SCOPES);
   const read = await synced.send(`/v1/data/${SCOPES[1]}`, "GET");
   expect(await read.text()).toContain('"c"');
+});
+
+it("backs the database up before an upgrade, and drops the copy with a deleted source", async () => {
+  const { root, start } = await machine();
+  const first = await start(false);
+  await first.collect("import-1", ["a", "b"]);
+  await first.stop();
+  const directory = join(root, "localdb");
+  const [file] = (await readdir(directory)).filter((n) =>
+    n.endsWith(".sqlite"),
+  );
+  const copies = async () =>
+    (await readdir(directory)).filter((n) => n.includes(".bak"));
+  // A new database had nothing to back up.
+  expect(await copies()).toEqual([]);
+
+  // Back to the release before `local_heads`, as the pull request documents it.
+  const old = new Database(join(directory, file!));
+  old.exec(`BEGIN; DROP TRIGGER view_local_heads_ai;
+    DROP TRIGGER view_local_heads_ad; DROP TABLE local_heads;
+    PRAGMA user_version=56; COMMIT;`);
+  old.close();
+
+  const upgraded = await start(false);
+  expect(names(await upgraded.scopes())).toEqual(SCOPES);
+  expect(await copies()).toEqual([`${file}.v56.bak`]);
+
+  const deleted = await upgraded.context.getLocalSync!().then((sync) =>
+    sync.deleter.requestConnectionDelete("fixture-source"),
+  );
+  expect(deleted).toBeDefined();
+  await vi.waitFor(async () => expect(await copies()).toEqual([]));
 });

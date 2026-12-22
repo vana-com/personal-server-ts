@@ -815,6 +815,7 @@ export function createLocalSync(
           ownerAddress: deps.ownerAddress,
           newRunId: deps.newOp,
           now: deps.now,
+          dropUpgradeBackup: deps.dropUpgradeBackup,
           artifactDigestFor,
         },
         link,

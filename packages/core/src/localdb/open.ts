@@ -23,6 +23,16 @@ export interface OpenLocalDbOptions {
     readonly recorder: ViewChangeRecorder;
     readonly logger: ViewLogger;
   };
+  /**
+   * Copies an existing database before its first migration of this open
+   * (never a new, empty one), after an interrupted apply was rolled back, so
+   * the copy is a settled database of version `from`. The host decides what a
+   * failed copy means: if this throws, nothing is migrated and the open fails.
+   */
+  readonly backUpBeforeUpgrade?: (
+    driver: SqlDriver,
+    from: number,
+  ) => Promise<void>;
 }
 
 /** The file belongs to another owner or network. */
@@ -54,11 +64,13 @@ export async function openLocalDb(
   await driver.query(`PRAGMA journal_mode = ${journal}`);
   let recoveredBeforeUpgrade = false;
   await migrate(driver, async (current) => {
-    if (current < LOG_APPLY_JOURNAL_VERSION) return;
-    // Restore using the schema that wrote the before-images.
-    await assertIdentity(driver, identity);
-    await recoverLogApply(driver);
-    recoveredBeforeUpgrade = true;
+    if (current >= LOG_APPLY_JOURNAL_VERSION) {
+      // Restore using the schema that wrote the before-images.
+      await assertIdentity(driver, identity);
+      await recoverLogApply(driver);
+      recoveredBeforeUpgrade = true;
+    }
+    if (current > 0) await options.backUpBeforeUpgrade?.(driver, current);
   });
   await driver.batch([
     ...TEMP_TABLES.map((sql) => ({ sql })),
