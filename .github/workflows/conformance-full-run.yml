@@ -246,6 +246,10 @@ jobs:
               /^Refused / { block = 1; print; next }
               block && /^  - / { print; next }
               { block = 0 }' "$RUNNER_TEMP/conformance-run.log" | head -n 20 >> "$GITHUB_STEP_SUMMARY" || true
+            # Why it stopped, in the suite's fixed words: the failure's phase and kind, and any launcher step that failed.
+            { grep -ohE 'cause [a-z-]+/[a-z-]+' "$RUNNER_TEMP/conformance-run.log" | sort -u
+              grep -ohE "the launcher's .[a-z-]+. \(step [0-9]+\) ended [a-z-]+ with exit [a-z0-9]+" "$part/run.json" | sort -u
+            } 2>/dev/null | head -n 10 | sed 's/^/Stopped: /' | tee -a "$GITHUB_STEP_SUMMARY" || true
             tail -n 12 "$VANA_CONFORMANCE_STAGE_FILE" | sed 's/^/Start step: /' | tee -a "$GITHUB_STEP_SUMMARY"
             echo "Slice measurement did not finish (exit $rc)" >&2
             exit 1
