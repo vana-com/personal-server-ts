@@ -7,7 +7,19 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { ENVELOPE_DISCLOSURE_STATEMENT } from "../../packages/core/src/pdpp/review.ts";
+
+// Read as text: an import would put the product's sources under this kit's compiler options.
+const envelopeStatement = (() => {
+  const source = readFileSync(
+    new URL("../../packages/core/src/pdpp/review.ts", import.meta.url),
+    "utf8",
+  );
+  const literal = /ENVELOPE_DISCLOSURE_STATEMENT =\s*([^;]+);/u.exec(
+    source,
+  )?.[1];
+  assert.ok(literal, "review.ts declares ENVELOPE_DISCLOSURE_STATEMENT");
+  return [...literal.matchAll(/"([^"]*)"/gu)].map(([, text]) => text).join("");
+})();
 
 type Command = readonly [string, ...string[]];
 const part = (name: string) =>
@@ -73,7 +85,7 @@ test("the kit declares the wording of the identifying envelope, and it is the Pe
     privacyStatusChannels: { source: string; channels: unknown[] };
   };
   for (const pattern of envelopeConsent.statementPatterns) {
-    assert.match(ENVELOPE_DISCLOSURE_STATEMENT, new RegExp(pattern, "iu"));
+    assert.match(envelopeStatement, new RegExp(pattern, "iu"));
   }
   assert.equal(
     captures.get("envelopeIdentifiers"),
