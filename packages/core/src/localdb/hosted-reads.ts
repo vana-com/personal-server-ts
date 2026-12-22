@@ -478,6 +478,10 @@ export function createHostedStreamReads(
     const inTurn = !listed.fits && { inTurn: true as const };
     for (const entry of entries) {
       const connectors = connectorsOf(entry);
+      if (connectors !== "all" && connectors.size === 0) {
+        loads.set(entry, failedLoad(entry, "unknown_name"));
+        continue;
+      }
       const own = listed.sources.filter(
         ({ connector }) => connectors === "all" || connectors.has(connector),
       );

@@ -49,6 +49,7 @@ describe("withScopeLoads", () => {
       { scope: CHATS, state: "loaded", collectedAt },
       { scope: "chatgpt.memories", state: "absent" },
       { scope: PROFILE, state: "loaded", inTurn: true },
+      failedLoad("gmail.messages", "unknown_name"),
     ];
     const listing = MCP_TOOLS.find(
       ({ name }) => name === "list_granted_scopes",
@@ -70,6 +71,11 @@ describe("withScopeLoads", () => {
       [PROFILE]: {
         dataStatus: "unknown",
         reason: expect.stringContaining("not checked"),
+      },
+      "gmail.messages": {
+        dataStatus: "unavailable",
+        recommendedAccess: "none",
+        reason: expect.stringContaining("no source under this name"),
       },
     });
     expect(local.getScopeMetadata).not.toHaveBeenCalled();
