@@ -840,6 +840,26 @@ END`,
   ],
   LOG_APPLY_JOURNAL_SCHEMA,
   RUN_BLOB_NAMES_SCHEMA,
+  [
+    // The heads this device commits for itself while cloud sync is off
+    // (`local-heads.ts`). For readers only: the publisher, the apply and the
+    // intake never read them, so what they stand for stays unpublished work.
+    // A local head is part of the view, so writing one bumps it.
+    `CREATE TABLE local_heads (
+  connection_id TEXT NOT NULL, stream TEXT NOT NULL,
+  version INTEGER NOT NULL, generation INTEGER NOT NULL,
+  data_hash TEXT NOT NULL, head_blob TEXT NOT NULL,
+  observed_at INTEGER NOT NULL, complete INTEGER NOT NULL,
+  PRIMARY KEY (connection_id, stream)) WITHOUT ROWID`,
+    // `INSERT OR REPLACE` fires no delete trigger (recursive triggers are
+    // off); the writer skips a head it already holds.
+    `CREATE TRIGGER view_local_heads_ai AFTER INSERT ON local_heads BEGIN
+  ${bumpView("NEW")}
+END`,
+    `CREATE TRIGGER view_local_heads_ad AFTER DELETE ON local_heads BEGIN
+  ${bumpView("OLD")}
+END`,
+  ],
 ];
 
 export const LOG_APPLY_JOURNAL_VERSION =

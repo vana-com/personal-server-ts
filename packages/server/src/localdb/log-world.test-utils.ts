@@ -190,6 +190,8 @@ export async function world(options: {
        * device can `restart`: a new process over the same database.
        */
       dbFile?: string;
+      /** The device runs with cloud sync off (`createLocalSync`'s `localOnly`). */
+      localOnly?: boolean;
       batch?: (
         statements: Parameters<SqlDriver["batch"]>[0],
         commit: SqlDriver["batch"],
@@ -341,14 +343,21 @@ export async function world(options: {
         })),
       }),
     };
-    const sync = createLocalSync(deps, syncOptions);
+    const sync = createLocalSync(deps, {
+      ...syncOptions,
+      ...(hooks.localOnly ? { localOnly: true } : {}),
+    });
     /**
      * The process ends and starts again over the same database file: a new
      * handle, a new queue and a new sync, with this device's ports. Nothing
-     * the old process held in memory is left.
+     * the old process held in memory is left. `localOnly` is the cloud sync
+     * setting the new process starts with (default: the device's own). The
+     * device's `run`, `cycle` and reads go to the newest process.
      */
     let live: { db: typeof db; sync: typeof sync } = { db, sync };
-    const restart = async () => {
+    const restart = async (
+      setting: { localOnly?: boolean } = { localOnly: hooks.localOnly },
+    ) => {
       if (!hooks.dbFile) throw new Error("a restart needs a dbFile");
       await live.sync.close();
       const at = drivers.indexOf(live.db);
@@ -363,7 +372,10 @@ export async function world(options: {
         db: reopened,
         queue: connectionQueue(),
       };
-      const restarted = createLocalSync(next, syncOptions);
+      const restarted = createLocalSync(next, {
+        ...syncOptions,
+        ...(setting.localOnly ? { localOnly: true } : {}),
+      });
       live = { db: reopened, sync: restarted };
       return { db: reopened, deps: next, sync: restarted };
     };
@@ -384,7 +396,7 @@ export async function world(options: {
       // Clock-boundary regressions inject the production clock separately.
       deps.stampClock.refresh(Math.max(clock, opts.observedAt ?? 0));
       const connector = opts.connector ?? CONNECTOR;
-      return sync.intake.begin(runId, {
+      return live.sync.intake.begin(runId, {
         connector,
         artifactDigest:
           opts.version === undefined
@@ -440,7 +452,7 @@ export async function world(options: {
       } = {},
     ) => {
       const begun = await begin(runId, opts);
-      await sync.intake.batch(runId, {
+      await live.sync.intake.batch(runId, {
         batch: 0,
         records: records.map(
           ({ stream, id, v, pad, padWith, blobId, remove }) => ({
@@ -460,7 +472,7 @@ export async function world(options: {
         ),
       });
       if (opts.blob)
-        await sync.blobs.put({
+        await live.sync.blobs.put({
           runId,
           sha256: opts.blob.hash,
           mimeType: "application/octet-stream",
@@ -469,7 +481,7 @@ export async function world(options: {
       await opts.during?.();
       const selected = opts.selected ?? names;
       const covered = opts.covered ?? selected;
-      await sync.intake.end(
+      await live.sync.intake.end(
         runId,
         endRequest({
           lastBatch: 0,
@@ -489,21 +501,25 @@ export async function world(options: {
       return begun;
     };
     const cycle = async () => {
-      const report = await sync.cycle();
+      const report = await live.sync.cycle();
       const failed = report.connections.find((c) => c.error !== null);
       if (failed) throw new Error(`cycle failed: ${failed.error}`);
       return report;
     };
     const records = async () =>
       (
-        await db.query<{ stream: string; record_key: string; body: string }>(
+        await live.db.query<{
+          stream: string;
+          record_key: string;
+          body: string;
+        }>(
           "SELECT stream, record_key, body FROM records ORDER BY stream, record_key",
         )
       ).map((r) => `${r.stream}/${r.record_key}=${r.body}`);
     /** Every column the log promises a caught-up reader agrees on. */
     const rows = async () =>
       (
-        await db.query<{
+        await live.db.query<{
           stream: string;
           record_key: string;
           body: string;
@@ -517,7 +533,7 @@ export async function world(options: {
       ).map((r) => JSON.stringify(r));
     const position = async () =>
       (
-        await db.query<{ position: number }>(
+        await live.db.query<{ position: number }>(
           "SELECT position FROM log_state WHERE connection_id = ?",
           [CONNECTION_ID],
         )

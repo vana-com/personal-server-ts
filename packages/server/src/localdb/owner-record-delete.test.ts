@@ -54,9 +54,11 @@ async function device(
   });
   drivers.push(db);
   let op = 0;
+  const dropUpgradeBackup = vi.fn(async () => {});
   const sync = createLocalSync(
     {
       db,
+      dropUpgradeBackup,
       queue: connectionQueue(),
       registry,
       blobs,
@@ -101,7 +103,7 @@ async function device(
     ).records
       .map((r) => r.recordKey)
       .sort();
-  return { db, sync, keys };
+  return { db, sync, keys, dropUpgradeBackup };
 }
 
 // spec-core §4 "Stream semantics", `append_only`: "Explicit deletion is
@@ -226,12 +228,15 @@ it.each(["mutable_state", "append_only"] as const)(
     expect((await call("/streams/items/records/nope", "DELETE")).status).toBe(
       404,
     );
+    expect(a.dropUpgradeBackup).not.toHaveBeenCalled();
     expect(results).toEqual([{ kind: "not_found" }]);
 
     clock.now += 60_000;
     const removed = await call("/streams/items/records/gone", "DELETE");
     expect(removed.status).toBe(204);
     expect(results.at(-1)).toMatchObject({ kind: "deleted" });
+    // The copy an upgrade left still holds the record, so it goes too.
+    expect(a.dropUpgradeBackup).toHaveBeenCalled();
     expect(digestFor).toHaveBeenCalledWith("fixture", "1");
 
     // Gone from get, list and the next change session on this device.
