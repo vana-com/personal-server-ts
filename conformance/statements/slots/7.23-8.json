@@ -26,7 +26,7 @@
     "7.23-8"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "The in-process Personal Server token read uses current store lookup and the opt-in replica uses issuer introspection on reads without a positive cache (packages/core/src/pdpp/tokens.ts:458-468; packages/server/src/pdpp/replica-authorization.ts:180-186,239-260). The cited replica test covers the sampled refusal across disconnect and reconnect (packages/server/src/pdpp/replica-authorization.test.ts:277-288). This does not measure delayed replies, restored state, replay or clock behavior.",
+  "statement": "The in-process Personal Server token read uses current store lookup and the opt-in replica uses issuer introspection on reads without a positive cache (packages/core/src/pdpp/tokens.ts:502-512; packages/server/src/pdpp/replica-authorization.ts:181-187,240-261). The cited replica test covers the sampled refusal across disconnect and reconnect (packages/server/src/pdpp/replica-authorization.test.ts:277-288). This does not measure delayed replies, restored state, replay or clock behavior.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",

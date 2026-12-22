@@ -26,7 +26,7 @@
     "7-1477-1"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "The named stored-grant reader rejects unsupported stored facts, including malformed existing consent evidence and missing referenced pairwise handles; the cited evidence-shape check does not by itself reject a null consent-evidence column (packages/core/src/pdpp/auth-state.ts:1211-1240; packages/core/src/pdpp/persisted-reader-fail-closed.test.ts:375-393). An unreadable document is represented by a placeholder from stored row fields, not reconstructed from current configuration (packages/core/src/pdpp/auth-state.ts:300-335; packages/core/src/pdpp/persisted-reader-fail-closed.test.ts:603-627). This is limited to the cited readers.",
+  "statement": "The named stored-grant reader rejects unsupported stored facts, including malformed existing consent evidence and missing referenced pairwise handles; the cited evidence-shape check does not by itself reject a null consent-evidence column (packages/core/src/pdpp/auth-state.ts:1245-1274; packages/core/src/pdpp/persisted-reader-fail-closed.test.ts:375-393). An unreadable document is represented by a placeholder from stored row fields, not reconstructed from current configuration (packages/core/src/pdpp/auth-state.ts:307-342; packages/core/src/pdpp/persisted-reader-fail-closed.test.ts:608-632). This is limited to the cited readers.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",

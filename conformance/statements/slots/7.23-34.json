@@ -30,7 +30,7 @@
     "7.23-34"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "The Personal Server stores grant, access-token, refresh-family and authorization-attempt bindings in separate authorization tables and keeps lifecycle endings in the lifecycle store (packages/core/src/pdpp/auth-state.ts:129-201; packages/core/src/pdpp/lifecycle-store.ts:75-84). This describes storage layout, not how long an ended grant's bindings survive or an absence of purge or compaction; unbound authorization attempts are deleted after 24 hours and a bound attempt is deleted with its grant (packages/core/src/pdpp/auth-state.ts:554, 757-772, 1349-1351). Evidence of the grant-binding retention duration is missing.",
+  "statement": "The Personal Server stores grant, access-token, refresh-family and authorization-attempt bindings in separate authorization tables and keeps lifecycle endings in the lifecycle store (packages/core/src/pdpp/auth-state.ts:130-208; packages/core/src/pdpp/lifecycle-store.ts:75-84). This describes storage layout, not how long an ended grant's bindings survive or an absence of purge or compaction; unbound authorization attempts are deleted after 24 hours and a bound attempt is deleted with its grant (packages/core/src/pdpp/auth-state.ts:562, 796-808, 1396-1401). Evidence of the grant-binding retention duration is missing.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",

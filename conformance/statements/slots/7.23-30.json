@@ -26,7 +26,7 @@
     "7.23-30"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "The default disclosure describes a hash-chained log with an external anchor, one-disk default, and rollback the mechanism does not detect (packages/core/src/pdpp/held-data-statements.ts:160-166). The named test asserts those disclosure phrases and returns the disclosure in delete review (packages/core/src/pdpp/wp6-held-data-lifecycle.test.ts:2544-2570). This statement does not claim that this test exercised startup comparison, re-establishment or anchor-before-acknowledgment.",
+  "statement": "The default disclosure describes a hash-chained log with an external anchor, one-disk default, and rollback the mechanism does not detect (packages/core/src/pdpp/held-data-statements.ts:169-175). The named test asserts those disclosure phrases and returns the disclosure in delete review (packages/core/src/pdpp/wp6-held-data-lifecycle.test.ts:2695-2727). This statement does not claim that this test exercised startup comparison, re-establishment or anchor-before-acknowledgment.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",

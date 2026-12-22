@@ -9,7 +9,7 @@
     "coreLine": 1828,
     "coreText": "An AS that keeps its history on a single disk MUST NOT claim that the record survives loss of that disk.",
     "sourceDraft": "dalan conf-stmt-slot-durability-1211 (dot) at kit 1145f20e2",
-    "reviewState": "Pinned disclosure: packages/core/src/pdpp/held-data-statements.ts:163. Product test source: packages/core/src/pdpp/wp6-held-data-lifecycle.test.ts:2544-2553.",
+    "reviewState": "Pinned disclosure: packages/core/src/pdpp/held-data-statements.ts:172. Product test source: packages/core/src/pdpp/wp6-held-data-lifecycle.test.ts:2544-2553.",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -26,7 +26,7 @@
     "7.23-33"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "The default deployment documentation shown to the owner says the database, anchor and pending-action journal share one disk, and makes no claim of survival after loss of that disk or host without a separate copy (packages/core/src/pdpp/held-data-statements.ts:163). The named product test checks that text (packages/core/src/pdpp/wp6-held-data-lifecycle.test.ts:2544-2553); it does not test an actual disk or host loss.",
+  "statement": "The default deployment documentation shown to the owner says the database, anchor and pending-action journal share one disk, and makes no claim of survival after loss of that disk or host without a separate copy (packages/core/src/pdpp/held-data-statements.ts:172). The named product test checks that text (packages/core/src/pdpp/wp6-held-data-lifecycle.test.ts:2695-2705); it does not test an actual disk or host loss.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",

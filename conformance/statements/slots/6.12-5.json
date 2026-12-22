@@ -27,7 +27,7 @@
     "6.12-5"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "For a data-access request, the owner credential is checked for the requested source before the authorize route opens a session. A source-scope failure is returned at authorize time, not stored as an owner-review diagnostic (packages/core/src/pdpp-http/pdpp-auth.ts:419-442,1391-1399). The separate session-opening checks for declaration availability, instance ceiling, owner snapshot coverage and declaration-bound selection are folded into stored eligibility and do not change the normal session-open response (packages/core/src/pdpp-http/pdpp-auth.ts:1409-1484). Review and approval can present that stored reason to the authenticated owner (packages/core/src/pdpp-http/pdpp-auth.ts:1553-1556,1709-1710,3324-3341).",
+  "statement": "For a data-access request, the owner credential is checked for the requested source before the authorize route opens a session. A source-scope failure is returned at authorize time, not stored as an owner-review diagnostic (packages/core/src/pdpp-http/pdpp-auth.ts:421-444,1396-1404). The separate session-opening checks for declaration availability, instance ceiling, owner snapshot coverage and declaration-bound selection are folded into stored eligibility and do not change the normal session-open response (packages/core/src/pdpp-http/pdpp-auth.ts:1414-1496). Review and approval can present that stored reason to the authenticated owner (packages/core/src/pdpp-http/pdpp-auth.ts:1572-1575,1754-1755,3468-3485).",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",

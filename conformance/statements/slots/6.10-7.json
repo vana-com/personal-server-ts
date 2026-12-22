@@ -27,7 +27,7 @@
     "6.10-7"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "The Personal Server supports and advertises no processing permissions (packages/core/src/pdpp/public-validation.ts:64-69; packages/core/src/pdpp-http/pdpp-auth.ts:706-710). The validation unit test rejects the reserved AI-training permission (packages/core/src/pdpp/wp4-as-conformance.test.ts:123-130). This draft concerns only the unsupported permission-specific approval flow and does not attest to wording shown by an approval surface. The separate ai_training purpose still requires affirmative consent (packages/core/src/pdpp/issuance.ts:272-289).",
+  "statement": "The Personal Server supports and advertises no processing permissions (packages/core/src/pdpp/public-validation.ts:63-68; packages/core/src/pdpp-http/pdpp-auth.ts:704-708). The validation unit test rejects the reserved AI-training permission (packages/core/src/pdpp/wp4-as-conformance.test.ts:123-130). This draft concerns only the unsupported permission-specific approval flow and does not attest to wording shown by an approval surface. The separate ai_training purpose still requires affirmative consent (packages/core/src/pdpp/issuance.ts:285-302).",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",

@@ -9,7 +9,7 @@
     "coreLine": 1828,
     "coreText": "It MUST also state that such a rollback can revive consumed `single_use` grants, redeemed authorization codes, and superseded refresh tokens.",
     "sourceDraft": "dalan conf-stmt-slot-durability-1211 (dot) at kit 1145f20e2",
-    "reviewState": "Pinned disclosure: packages/core/src/pdpp/held-data-statements.ts:165. Product test source: packages/core/src/pdpp/wp6-held-data-lifecycle.test.ts:2544-2558.",
+    "reviewState": "Pinned disclosure: packages/core/src/pdpp/held-data-statements.ts:174. Product test source: packages/core/src/pdpp/wp6-held-data-lifecycle.test.ts:2544-2558.",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -26,7 +26,7 @@
     "7.23-32"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "The Personal Server durability disclosure says an undetected rollback can revive consumed single_use grants, redeemed authorization codes whose expiry has not passed, and superseded refresh tokens (packages/core/src/pdpp/held-data-statements.ts:165). The product test checks the disclosure phrases (packages/core/src/pdpp/wp6-held-data-lifecycle.test.ts:2544-2558); this does not claim that it measured the revival of those credentials.",
+  "statement": "The Personal Server durability disclosure says an undetected rollback can revive consumed single_use grants, redeemed authorization codes whose expiry has not passed, and superseded refresh tokens (packages/core/src/pdpp/held-data-statements.ts:174). The product test checks the disclosure phrases (packages/core/src/pdpp/wp6-held-data-lifecycle.test.ts:2696-2734); this does not claim that it measured the revival of those credentials.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",

@@ -34,7 +34,7 @@
     "AS-44f"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "The default Personal Server durability disclosure explains the external anchor, the one-disk/host loss limit, and that a joint rollback is not detected and can leave authorization history missing previously acknowledged events (packages/core/src/pdpp/held-data-statements.ts:160-166). The named product test checks the disclosure text and its inclusion in delete review (packages/core/src/pdpp/wp6-held-data-lifecycle.test.ts:2544-2570). It does not establish the results of a real disk loss, restore or rollback or any extra flush guarantees.",
+  "statement": "The default Personal Server durability disclosure explains the external anchor, the one-disk/host loss limit, and that a joint rollback is not detected and can leave authorization history missing previously acknowledged events (packages/core/src/pdpp/held-data-statements.ts:169-175). The named product test checks the disclosure text and its inclusion in delete review (packages/core/src/pdpp/wp6-held-data-lifecycle.test.ts:2695-2727). It does not establish the results of a real disk loss, restore or rollback or any extra flush guarantees.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",

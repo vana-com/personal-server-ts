@@ -27,7 +27,7 @@
     "7-1378-5"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "For the owner and receiving client, the Personal Server looks up and reuses the assigned pairwise subject identifier. The store keys the row by subject and client and also constrains the identifier to be unique within the store (packages/core/src/pdpp/auth-state.ts:283-294,1054-1086; packages/core/src/pdpp-http/pdpp-auth.ts:1799-1803). Store tests compare clients and preserve an existing assignment at packages/core/src/pdpp/store.test.ts:147-157,232-246. This describes assignments within this store, not global identity or a general proof of non-reversibility.",
+  "statement": "For the owner and receiving client, the Personal Server looks up and reuses the assigned pairwise subject identifier. The store keys the row by subject and client and also constrains the identifier to be unique within the store (packages/core/src/pdpp/auth-state.ts:290-301,1088-1120; packages/core/src/pdpp-http/pdpp-auth.ts:1879-1883). Store tests compare clients and preserve an existing assignment at packages/core/src/pdpp/store.test.ts:151-161,236-250. This describes assignments within this store, not global identity or a general proof of non-reversibility.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",

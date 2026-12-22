@@ -27,7 +27,7 @@
     "5.4-2"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "For a retained stream, the review model supplies its name and includes a label and description where available. A deployment-supplied description takes precedence where present (packages/core/src/pdpp/review.ts:454-470,566-588; override unit test packages/core/src/pdpp/review-consent-display.test.ts:172-180). This describes fields supplied to the review model, not what a browser actually displays.",
+  "statement": "For a retained stream, the review model supplies its name and includes a label and description where available. A deployment-supplied description takes precedence where present (packages/core/src/pdpp/review.ts:466-482,618-640; override unit test packages/core/src/pdpp/review-consent-display.test.ts:172-180). This describes fields supplied to the review model, not what a browser actually displays.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",

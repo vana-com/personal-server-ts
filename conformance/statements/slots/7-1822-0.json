@@ -26,7 +26,7 @@
     "7-1822-0"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "The owner's delete review shows a stop-use time (deleteStatements, packages/core/src/pdpp/held-data-statements.ts:103-119). This AS returns no processing authority at any time: SUPPORTED_PROCESSING_PERMISSIONS is empty (packages/core/src/pdpp/public-validation.ts:69), discovery advertises that empty list (packages/core/src/pdpp-http/pdpp-auth.ts:706-710), and a detail that carries a processing permission is refused (public-validation.ts:429-435). So no authority it returned before or returns after the shown time can permit processing past it. Tests: packages/core/src/pdpp/wp4-as-conformance.test.ts:119-137 (the empty list and the refused permissions) and packages/core/src/pdpp/wp6-held-data-lifecycle.test.ts:1149-1150 (the owner view shows the stop-use time).",
+  "statement": "The owner's delete review shows a stop-use time (deleteStatements, packages/core/src/pdpp/held-data-statements.ts:111-126). This AS returns no processing authority at any time: SUPPORTED_PROCESSING_PERMISSIONS is empty (packages/core/src/pdpp/public-validation.ts:68), discovery advertises that empty list (packages/core/src/pdpp-http/pdpp-auth.ts:704-708), and a detail that carries a processing permission is refused (public-validation.ts:435-441). So no authority it returned before or returns after the shown time can permit processing past it. Tests: packages/core/src/pdpp/wp4-as-conformance.test.ts:119-137 (the empty list and the refused permissions) and packages/core/src/pdpp/wp6-held-data-lifecycle.test.ts:1222-1223 (the owner view shows the stop-use time).",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",

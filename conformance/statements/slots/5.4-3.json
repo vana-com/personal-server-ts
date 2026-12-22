@@ -27,7 +27,7 @@
     "5.4-3"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "The review model does not invent stream display text from the schema. It omits label and description when the corresponding display inputs are absent (packages/core/src/pdpp/review.ts:566-588; omission unit test packages/core/src/pdpp/review-consent-display.test.ts:151-169). This is limited to those returned review-model fields, not client-rendered output.",
+  "statement": "The review model does not invent stream display text from the schema. It omits label and description when the corresponding display inputs are absent (packages/core/src/pdpp/review.ts:618-640; omission unit test packages/core/src/pdpp/review-consent-display.test.ts:151-169). This is limited to those returned review-model fields, not client-rendered output.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",

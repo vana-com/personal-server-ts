@@ -25,7 +25,7 @@
     "5.3-10"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "The Personal Server reads the root required array of each stream's normative JSON Schema into the stream's required field set, and rejects required field names outside that stream's declared fields (packages/core/src/pdpp/declaration.ts:219-245,927-937). The named test compares the projected required fields with each supplied producer-declaration schema's root required array (packages/core/src/pdpp/declaration-normative.test.ts:78-103). This is the contract for these named declarations; it does not attest that all publishers listed every mandatory field or that every record was disclosed with it.",
+  "statement": "The Personal Server reads the root required array of each stream's normative JSON Schema into the stream's required field set, and rejects required field names outside that stream's declared fields (packages/core/src/pdpp/declaration.ts:219-245,934-962). The named test compares the projected required fields with each supplied producer-declaration schema's root required array (packages/core/src/pdpp/declaration-normative.test.ts:78-103). This is the contract for these named declarations; it does not attest that all publishers listed every mandatory field or that every record was disclosed with it.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",

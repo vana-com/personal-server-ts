@@ -26,7 +26,7 @@
     "7.23-10"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "The Personal Server resolves a client token as inactive when its authorization history is detected as not current (packages/core/src/pdpp/tokens.ts:480-486). The named unit cases check the sampled client/token decisions and related lifecycle responses (packages/core/src/pdpp/wp6-held-data-lifecycle.test.ts:1695-1727,1767-1805). This does not cover undetected history loss or all client paths.",
+  "statement": "The Personal Server resolves a client token as inactive when its authorization history is detected as not current (packages/core/src/pdpp/tokens.ts:524-530). The named unit cases check the sampled client/token decisions and related lifecycle responses (packages/core/src/pdpp/wp6-held-data-lifecycle.test.ts:1846-1878,1918-1956). This does not cover undetected history loss or all client paths.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",

@@ -27,7 +27,7 @@
     "S10-declaration-retrieval-hygiene-1"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "For the default Node declaration retrieval entry point, with the ordinary policy and no caller-supplied transport or resolver, the code selects the pinned transport (packages/core/src/pdpp/declaration-node.ts:13-31). That transport resolves the destination for the connection attempt and rejects unusable or non-public results (packages/core/src/pdpp/declaration-pinned-fetch.ts:150-184,202-213). This is scoped to that default transport, not alternate transports, test configuration, or observed production network behavior.",
+  "statement": "For the default Node declaration retrieval entry point, with the ordinary policy and no caller-supplied transport or resolver, the code selects the pinned transport (packages/core/src/pdpp/declaration-node.ts:13-31). That transport resolves the destination for the connection attempt and rejects unusable or non-public results (packages/core/src/pdpp/declaration-pinned-fetch.ts:170-204,222-233). This is scoped to that default transport, not alternate transports, test configuration, or observed production network behavior.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",

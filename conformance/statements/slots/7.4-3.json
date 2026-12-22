@@ -27,7 +27,7 @@
     "7.4-3"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "The Personal Server makes new pairwise subject assignments by keyed derivation from the subject and client in its store (packages/core/src/pdpp/auth-state.ts:1030-1042,1045-1065; packages/core/src/pdpp-http/pdpp-auth.ts:1797-1803). Existing rows are reused rather than changing their assigned identifier. The store unit tests cover stability, differing inputs, and keeping a pre-existing value (packages/core/src/pdpp/store.test.ts:147-173,175-230,232-247). This does not attest identifiers outside the named issuance path, cross-deployment uniqueness, or a measured exchange.",
+  "statement": "The Personal Server makes new pairwise subject assignments by keyed derivation from the subject and client in its store (packages/core/src/pdpp/auth-state.ts:1064-1076,1079-1099; packages/core/src/pdpp-http/pdpp-auth.ts:1877-1883). Existing rows are reused rather than changing their assigned identifier. The store unit tests cover stability, differing inputs, and keeping a pre-existing value (packages/core/src/pdpp/store.test.ts:151-177,179-234,236-251). This does not attest identifiers outside the named issuance path, cross-deployment uniqueness, or a measured exchange.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",

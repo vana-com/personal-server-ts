@@ -26,7 +26,7 @@
     "7.23-25"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "The pending-history disclosure says read access ends within 60 seconds and that a resource server may use an earlier answer only within its original cache lifetime and applicable read deadline (packages/core/src/pdpp/held-data-statements.ts:151-152). The named test checks that the pending notice is returned but does not assert those timing clauses (packages/core/src/pdpp/wp6-held-data-lifecycle.test.ts:1809-1830). No timing or cache behavior is claimed from this source text.",
+  "statement": "The pending-history disclosure says read access ends within 60 seconds and that a resource server may use an earlier answer only within its original cache lifetime and applicable read deadline (packages/core/src/pdpp/held-data-statements.ts:159-160). The named test checks that the pending notice is returned but does not assert those timing clauses (packages/core/src/pdpp/wp6-held-data-lifecycle.test.ts:1960-1981). No timing or cache behavior is claimed from this source text.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",
