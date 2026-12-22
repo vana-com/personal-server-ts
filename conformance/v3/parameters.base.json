@@ -7,7 +7,7 @@
   "subject": {
     "id": "personal-server",
     "pins": {
-      "suite": "67ef24368edd32ac0c39531bf2371d28045ef581",
+      "suite": "5907f0f4fde85ae757611bb02db267a53e7e813f",
       "product": "4814bea2efd52cd8ba08b9b3dadc996c55ae20c7",
       "components": {
         "account": "af6dbe21e2ac9a0cd82bb3af35ebd34259b8b3d7"
@@ -346,7 +346,7 @@
     }
   },
   "timings": {
-    "startSeconds": 600
+    "startSeconds": 900
   },
   "persistedGrantVersions": ["0.1.0", "0.1.0-candidate", "0.2.0"],
   "detectedRestorePaths": [

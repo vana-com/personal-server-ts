@@ -87,6 +87,12 @@ CLIENT_ID="http://127.0.0.1:9999/client"
 . "$(dirname "${BASH_SOURCE[0]}")/account-session.sh"
 
 log() { printf '[vana-account] %s\n' "$*" >&2; }
+
+# Name the start step that runs now, in fixed words only, for a caller that gave a file (VANA_CONFORMANCE_STAGE_FILE).
+# A start that ends or runs out of time is then reported with its step, without the private log.
+stage() {
+  [ -z "${VANA_CONFORMANCE_STAGE_FILE:-}" ] || printf '%s %s\n' "$(date -u +%T)" "$1" >>"$VANA_CONFORMANCE_STAGE_FILE" || true
+}
 die() {
   log "ERROR: $*"
   exit 1
@@ -304,8 +310,9 @@ start_account() {
 # seconds, and not at all for a process that ended. A server that answers 404 there five times in a row is up and does not
 # know its own route: a hard kill damaged the kept route list, and `next dev` never repairs it. Every request has its own
 # limit: a server that accepts a connection and never answers would otherwise hold the start for ever. A cold `next dev` compiles the route on its first request;
-# with several shards starting on one machine at once that took over 120 s, so a cold wait is 420 s, inside the kit's
-# 600 s start budget.
+# with several shards starting on one machine at once that took over 120 s, so a first cold wait is 240 s. A server that
+# has not served by then is stopped and started once more from nothing, with 420 s: a stuck first compile does not end
+# by waiting. Both fit the kit's start budget (timings.startSeconds).
 account_serves() {
   local until=$((SECONDS + $1)) left code missing=0
   while left=$((until - SECONDS)) && [ "$left" -gt 0 ]; do
@@ -341,7 +348,7 @@ drop_kept_routes() {
 }
 
 cmd_up() {
-  local checkout="${PDPP_VANA_ACCOUNT_CHECKOUT:-}" node_dir app_dir serve_limit=420
+  local checkout="${PDPP_VANA_ACCOUNT_CHECKOUT:-}" node_dir app_dir serve_limit=240
   [ -n "$checkout" ] && [ -f "$checkout/apps/account/package.json" ] ||
     die "PDPP_VANA_ACCOUNT_CHECKOUT must point at an installed unity-surfaces checkout."
   [ -d "$checkout/apps/account/src/app/api/pdpp-consent" ] && [ -d "$checkout/apps/account/src/app/pdpp/authorize" ] ||
@@ -353,9 +360,13 @@ cmd_up() {
   mkdir -p "$STATE_DIR"
   [ -s "$STATE_DIR/db-password" ] || openssl rand -hex 16 >"$STATE_DIR/db-password"
 
-  if ! docker inspect "$CONTAINER" >/dev/null 2>&1; then
+  stage "Account database"
+  if ! timeout 30 docker inspect "$CONTAINER" >/dev/null 2>&1; then
     log "starting the disposable Account database ($CONTAINER)"
-    docker run -d --name "$CONTAINER" -e POSTGRES_PASSWORD="$(cat "$STATE_DIR/db-password")" \
+    # The image comes over the network: one stalled download is dropped and made again.
+    timeout 30 docker image inspect postgres:18 >/dev/null 2>&1 || timeout 120 docker pull -q postgres:18 >/dev/null ||
+      timeout 120 docker pull -q postgres:18 >/dev/null || die "the Account database's image (postgres:18) could not be downloaded."
+    timeout 60 docker run -d --name "$CONTAINER" -e POSTGRES_PASSWORD="$(cat "$STATE_DIR/db-password")" \
       -e POSTGRES_DB=account -p "127.0.0.1:$DB_PORT:5432" postgres:18 >/dev/null
   fi
   local tries=0
@@ -364,10 +375,12 @@ cmd_up() {
     [ "$tries" -lt 60 ] || die "the Account database did not become ready."
     sleep 1
   done
+  stage "Account migrations"
   log "applying Account's migrations"
   (cd "$checkout/apps/account" && PATH="$node_dir:$PATH" DATABASE_URL="$(db_url)" timeout 120 node scripts/migrate-account-db.mjs >/dev/null) ||
     die "Account's migrations failed."
 
+  stage "Gateway stand-in"
   # The one Gateway answer: the server under test, for any owner.
   if [ -s "$STATE_DIR/gateway.pid" ] && kill -0 "$(cat "$STATE_DIR/gateway.pid")" 2>/dev/null; then
     log "Gateway fake already running (pid $(cat "$STATE_DIR/gateway.pid"))"
@@ -380,7 +393,7 @@ cmd_up() {
         >"$STATE_DIR/gateway.log" 2>&1 </dev/null &
       echo $! >"$STATE_DIR/gateway.pid"
       for _ in $(seq 1 50); do
-        if curl -fsS -o /dev/null "http://127.0.0.1:$GATEWAY_PORT/v1/servers?owner=0x0000000000000000000000000000000000000000" 2>/dev/null; then gw_ready=1; break; fi
+        if curl -fsS --max-time 5 -o /dev/null "http://127.0.0.1:$GATEWAY_PORT/v1/servers?owner=0x0000000000000000000000000000000000000000" 2>/dev/null; then gw_ready=1; break; fi
         kill -0 "$(cat "$STATE_DIR/gateway.pid")" 2>/dev/null || break
         sleep 0.2
       done
@@ -415,15 +428,19 @@ cmd_up() {
     [ -z "$SLOT" ] || [ -z "$(ls -A "$app_dir/.next/" 2>/dev/null)" ] || serve_limit=90
     start_account "$app_dir" "$node_dir"
   fi
+  stage "Account first page"
   if ! account_serves "$serve_limit"; then
-    [ "$serve_limit" = 90 ] || die "Account did not serve its consent routes; see $STATE_DIR/account.log"
-    log "Account did not serve on its kept routes; starting it once more without them"
+    # Without a slot the compiled routes are the checkout's own; they are not this script's to empty.
+    [ -n "$SLOT" ] || die "Account did not serve its consent routes; see $STATE_DIR/account.log"
+    stage "Account first page, second start"
+    log "Account did not serve in $serve_limit s; starting it once more without its compiled routes"
     stop_group "$(cat "$STATE_DIR/next.pid")"
     drop_kept_routes "$app_dir/.next"
     start_account "$app_dir" "$node_dir"
     account_serves 420 || die "Account did not serve its consent routes after a clean start; see $STATE_DIR/account.log"
   fi
 
+  stage "Account sessions"
   log "opening one Account session for the synthetic owner"
   local token digest
   session_seed "$STATE_DIR/session-seed"
@@ -462,6 +479,7 @@ cmd_up() {
     die "the second owner, wallet and session rows were not written."
   printf '%s' "$token2" >"$STATE_DIR/session-token-2"
 
+  stage "Account pages"
   log "checking that /pdpp/authorize recognises the owner (first request compiles the page)"
   local probe
   probe="$(authorize_probe "$token")" || die "the /pdpp/authorize check could not run; see $STATE_DIR/account.log"

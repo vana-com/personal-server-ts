@@ -218,10 +218,23 @@ jobs:
           # A caller's own Account is the one measured, so the report and its signatures must name that commit.
           account_pin=()
           if [ -n "$ACCOUNT_REF" ]; then account_pin=(--pin "components.account=$ACCOUNT_REF"); fi
-          rc=0
-          (cd "$SUITE" && node --import tsx src/cli.ts run --product "$GITHUB_WORKSPACE/kit/conformance/v3" \
-            --executor suite --suite-arg=--assessment-public --pass-env VANA_ACCOUNT_CHECKOUT \
-            "${profile_pass[@]}" "${account_pin[@]}" --group "$plan" --out "$part") >"$RUNNER_TEMP/conformance-run.log" 2>&1 || rc=$?
+          export VANA_CONFORMANCE_STAGE_FILE="$RUNNER_TEMP/conformance-stages"
+          measure() {
+            rc=0
+            : > "$VANA_CONFORMANCE_STAGE_FILE"
+            (cd "$SUITE" && node --import tsx src/cli.ts run --product "$GITHUB_WORKSPACE/kit/conformance/v3" \
+              --executor suite --suite-arg=--assessment-public --pass-env VANA_ACCOUNT_CHECKOUT --pass-env VANA_CONFORMANCE_STAGE_FILE \
+              "${profile_pass[@]}" "${account_pin[@]}" --group "$plan" --out "$part") >"$RUNNER_TEMP/conformance-run.log" 2>&1 || rc=$?
+          }
+          measure
+          # The product did not become ready, and such a run writes no report to compare or lose: one more run, and the
+          # summary says so with the start steps (fixed words, no product output). A second failure stops the slice.
+          if [ "$rc" = 70 ] && grep -qE 'did not write \$PDPP_ENV_FILE within|before it wrote \$PDPP_ENV_FILE' "$RUNNER_TEMP/conformance-run.log"; then
+            { printf 'Slice %s: the product did not start; started once more. Steps of the first start:\n' "$INDEX"
+              tail -n 12 "$VANA_CONFORMANCE_STAGE_FILE" | sed 's/^/- /'; } | tee -a "$GITHUB_STEP_SUMMARY"
+            part="$part-second"
+            measure
+          fi
           printf 'Slice %s measurement exit: %s\n' "$INDEX" "$rc" >> "$GITHUB_STEP_SUMMARY"
           if [ "$SHOW_TAIL" = true ]; then printf 'Slice %s measurement exit: %s (private log withheld)\n' "$INDEX" "$rc"; fi
           if [ "$rc" -gt 2 ]; then
@@ -231,6 +244,7 @@ jobs:
               /^Refused / { block = 1; print; next }
               block && /^  - / { print; next }
               { block = 0 }' "$RUNNER_TEMP/conformance-run.log" | head -n 20 >> "$GITHUB_STEP_SUMMARY" || true
+            tail -n 12 "$VANA_CONFORMANCE_STAGE_FILE" | sed 's/^/Start step: /' | tee -a "$GITHUB_STEP_SUMMARY"
             echo "Slice measurement did not finish (exit $rc)" >&2
             exit 1
           fi

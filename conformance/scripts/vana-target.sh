@@ -346,6 +346,12 @@ fi
 
 log() { printf '[vana-target] %s\n' "$*" >&2; }
 
+# Name the start step that runs now, in fixed words only, for a caller that gave a file (VANA_CONFORMANCE_STAGE_FILE).
+# A start that ends or runs out of time is then reported with its step, without the private log.
+stage() {
+  [ -z "${VANA_CONFORMANCE_STAGE_FILE:-}" ] || printf '%s %s\n' "$(date -u +%T)" "$1" >>"$VANA_CONFORMANCE_STAGE_FILE" || true
+}
+
 die() {
   log "ERROR: $*"
   exit 1
@@ -496,8 +502,18 @@ cmd_build() {
   # lockfile (it re-derives the "dev" flags), so every tree under test showed a
   # tracked edit, and that edit went into the run's subject pins (changesSha256).
   # The pins are meant to move only when the product commit moves.
+  # npm waits 300 s on a connection that went silent, half of the kit's start budget: a stalled download is dropped after
+  # 60 s, and an install that still does not end is made once more. `npm ci` empties node_modules first.
+  stage "server dependencies"
   log "installing dependencies from the committed lockfile"
-  (cd "$RUN_DIR" && npm ci --allow-git=root --no-audit --no-fund --ignore-scripts) ||
+  local attempt rc=0
+  for attempt in 1 2; do
+    rc=0
+    (cd "$RUN_DIR" && timeout 240 npm ci --fetch-timeout=60000 --allow-git=root --no-audit --no-fund --ignore-scripts) || rc=$?
+    [ "$rc" = 124 ] || break
+    log "the dependency install did not end in 240 s (try $attempt)"
+  done
+  [ "$rc" = 0 ] ||
     die "dependency install failed; see the npm output above. \`npm ci\` also fails when package-lock.json
 and a package.json disagree: that is a defect of the commit under test, not of this kit."
 
@@ -508,16 +524,18 @@ and a package.json disagree: that is a defect of the commit under test, not of t
   # is a hard npm error); the escape hatch is `--dangerously-allow-all-scripts`,
   # scoped here to only the three named packages this command rebuilds.
   # Verified below rather than trusted, since the exit code cannot tell us.
+  stage "server native modules"
   log "building native modules"
-  (cd "$RUN_DIR" && npm rebuild better-sqlite3 secp256k1 esbuild --dangerously-allow-all-scripts) ||
+  (cd "$RUN_DIR" && timeout 240 npm rebuild better-sqlite3 secp256k1 esbuild --dangerously-allow-all-scripts) ||
     die "native module build failed."
 
   (cd "$RUN_DIR" && node -e "require('better-sqlite3')(':memory:')") ||
     die "better-sqlite3 native binding did not build; npm rebuild exits 0 even
 when its install scripts are blocked, so this checks the binding loads."
 
+  stage "server build"
   log "building @opendatalabs/personal-server-ts-core"
-  (cd "$RUN_DIR/packages/core" && npm run build) ||
+  (cd "$RUN_DIR/packages/core" && timeout 240 npm run build) ||
     die "core build failed."
 }
 
@@ -1537,6 +1555,7 @@ cmd_up() {
   rm -f -- "$ENV_FILE"
   if [ -z "$reuse_tree" ]; then
     rm -f -- "$LAUNCH_FILE"
+    stage "server source"
     cmd_compose
     cmd_build
   fi
@@ -1549,6 +1568,7 @@ cmd_up() {
   local derived_address
   derived_address=$(derive_owner_address)
 
+  stage "server start"
   log "starting server (state $STATE_DIR)"
   prepare_server_log || die "could not create the server log."
   launch_server node --import tsx "$BOOT_FILE_NAME" || die "could not record the server identity."

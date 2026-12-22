@@ -55,7 +55,7 @@ test("a start on damaged kept routes notices the 404s, empties the routes and se
       `ACCOUNT_PORT="$(node -e 'const s=require("node:net").createServer();s.listen(0,"127.0.0.1",()=>{process.stdout.write(String(s.address().port));s.close()})')"`,
       `log() { echo "$*" >&2; }; die() { log "$*"; exit 1; }`,
       `start_account() { log starting; SLOT=$SLOT PORT=$ACCOUNT_PORT setsid node ${root}/server.cjs </dev/null >/dev/null 2>&1 & echo $! >"$STATE_DIR/next.pid"; }`,
-      ...functions("account_serves", "stop_group", "drop_kept_routes"),
+      ...functions("stage", "account_serves", "stop_group", "drop_kept_routes"),
       "main() {",
       'start_account "$app_dir" "$node_dir"',
       restart,
