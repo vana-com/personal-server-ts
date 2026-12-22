@@ -7,7 +7,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { finalReviewHeldDataStatements } from "../../packages/core/src/pdpp/held-data-statements.ts";
 
 const pages = JSON.parse(readFileSync(new URL("../v3/parts/pages.json", import.meta.url), "utf8")) as {
   pages: { task: string; commands: string[][] }[];
@@ -26,7 +25,14 @@ const HELD = [
   "If the app offers deletion, deleting inside it binds the app at once.",
 ];
 // Read from the product, so a changed sentence fails here and not in the next full run.
-const ONWARD = finalReviewHeldDataStatements({}).onward_disclosure;
+const PRODUCT = readFileSync(
+  new URL(
+    "../../packages/core/src/pdpp/held-data-statements.ts",
+    import.meta.url,
+  ),
+  "utf8",
+);
+const ONWARD = /onward_disclosure:\s*"([^"]+)"/u.exec(PRODUCT)?.[1] ?? "";
 
 test("every region the kit reads is one the show task captures", () => {
   const show = pages.pages.find(({ task }) => task === "show");
