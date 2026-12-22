@@ -104,7 +104,12 @@
           "[data-testid=\"pdpp-purpose-code\"]",
           "text"
         ],
-        ["capture", "accessMode", "[data-testid=\"pdpp-access-mode\"]", "text"],
+        [
+          "capture",
+          "accessMode",
+          "[data-slot=\"settings-row-inner\"]:has([data-testid=\"pdpp-row-info-toggle\"]) [data-slot=\"settings-row-description\"]",
+          "text"
+        ],
         ["capture", "expiresAt", "[data-testid=\"pdpp-expires-at\"]", "text"],
         ["capture", "retention", "[data-testid=\"pdpp-retention\"]", "text"],
         [

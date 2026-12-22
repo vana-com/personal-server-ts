@@ -94,3 +94,12 @@ test("the kit declares the wording of the identifying envelope, and it is the Pe
   assert.ok(captures.has("envelopeStatement"));
   assert.deepEqual(privacyStatusChannels.channels, []);
 });
+
+test("the access mode is read from the request's own row, not from its closed details", () => {
+  // Account repeats the access mode inside "View details", which is closed when the owner first sees the review. The suite
+  // counts only words the owner can see. The row's info button tells the loaded row from its loading placeholder.
+  const selector = captures.get("accessMode");
+  assert.ok(selector?.includes("pdpp-row-info-toggle"));
+  assert.ok(selector?.includes("settings-row-description"));
+  assert.ok(!selector?.includes("pdpp-access-mode"));
+});
