@@ -515,7 +515,7 @@ export function createHostedSignIn(options: HostedSignInOptions): HostedSignIn {
       }, Infinity);
     },
 
-    async widen({ connectionId, grants, checked }) {
+    async widen({ connectionId, grants, checked, reviewedScopes }) {
       await currentEra();
       return untilWritten(async () => {
         const stored = await loadConnection(connectionId);
@@ -528,7 +528,7 @@ export function createHostedSignIn(options: HostedSignInOptions): HostedSignIn {
         )
           throw new McpOAuthConflictError("The connection changed");
         const connection = await approveMcpConnection(
-          { connectionId, grants },
+          { connectionId, grants, reviewedScopes },
           { store: draftOf(current), now: clock },
         );
         await table.write([

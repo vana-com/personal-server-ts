@@ -518,6 +518,62 @@ describe("widening and asking for access", () => {
     );
   });
 
+  it("lets an approval answer the request the owner saw, and an old denial", async () => {
+    const { connectionId } = await signedIn(door);
+    const seen = ["github.profile", "x.y"];
+    await door.requestAccess({ connectionId, scopes: seen });
+    await door.denyAccess(connectionId);
+    await door.requestAccess({ connectionId, scopes: seen });
+    // Asked for after the owner opened the page.
+    await door.requestAccess({ connectionId, scopes: ["later.scope"] });
+    const widened = await door.widen({
+      connectionId,
+      grants: [...GRANTS, more],
+      reviewedScopes: seen,
+    });
+    expect(widened.scopeAccessRequest?.scopes).toEqual(["later.scope"]);
+    expect(widened.scopeAccessDecision).toMatchObject({
+      decision: "approved",
+      approvedScopes: ["github.profile"],
+      deniedScopes: ["x.y"],
+    });
+  });
+
+  it("clears an old denial when the scope is granted without a request", async () => {
+    const { connectionId } = await signedIn(door);
+    const grants = [...GRANTS, more];
+    await door.requestAccess({
+      connectionId,
+      scopes: [...more.scopes, "x.y"],
+    });
+    await door.denyAccess(connectionId);
+    const partly = await door.widen({ connectionId, grants });
+    expect(partly.scopeAccessDecision?.deniedScopes).toEqual(["x.y"]);
+    const wider = { grantId: "0x123", scopes: ["x.y"] };
+    const all = await door.widen({ connectionId, grants: [...grants, wider] });
+    expect(all.scopeAccessDecision).toBeUndefined();
+  });
+
+  it("leaves the rest of a request open for a page that names no reviewed scopes", async () => {
+    const { connectionId } = await signedIn(door);
+    await door.requestAccess({ connectionId, scopes: [...more.scopes, "x.y"] });
+    const grants = [...GRANTS, more];
+    const widened = await door.widen({ connectionId, grants });
+    expect(widened.scopeAccessRequest?.scopes).toEqual(["x.y"]);
+  });
+
+  it("keeps the time of a request that is repeated unchanged", async () => {
+    const { connectionId } = await signedIn(door);
+    const ask = async (scopes: string[]) => {
+      const { connection } = await door.requestAccess({ connectionId, scopes });
+      return connection.scopeAccessRequest!.requestedAt;
+    };
+    const first = await ask(["x.y"]);
+    now += MINUTE;
+    expect(await ask(["x.y"])).toBe(first);
+    expect(await ask(["x.z"])).not.toBe(first);
+  });
+
   it("does nothing for a connection that is only pending", async () => {
     const { connectionId } = await startSignIn(door);
     await conflicts(door.widen({ connectionId, grants: GRANTS }));

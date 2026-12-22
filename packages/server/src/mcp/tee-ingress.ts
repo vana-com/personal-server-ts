@@ -187,7 +187,7 @@ export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
     if (owner instanceof Response) return owner;
 
     return exclusive(async () => {
-      let body: { grants?: unknown };
+      let body: { grants?: unknown; reviewedScopes?: unknown };
       try {
         body = await c.req.json();
       } catch {
@@ -195,6 +195,9 @@ export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
       }
       if (!isGrantList(body.grants))
         return c.json({ error: "Grants required" }, 400);
+      const { reviewedScopes } = body;
+      if (reviewedScopes !== undefined && !isScopeList(reviewedScopes))
+        return c.json({ error: "Invalid reviewed scopes" }, 400);
 
       const id = c.req.param("id");
       const { binding, connection } = (await store.getConnection(id)) ?? {};
@@ -229,6 +232,7 @@ export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
           connectionId: id,
           grants,
           checked,
+          reviewedScopes,
         });
         return c.json(toMcpConnectionView(approved));
       } catch (err) {
@@ -526,6 +530,12 @@ function grantCheckFailed(c: Context, err: unknown, rejected: string) {
     },
     503,
     { "cache-control": "no-store" },
+  );
+}
+
+function isScopeList(value: unknown): value is string[] {
+  return (
+    Array.isArray(value) && value.every((scope) => typeof scope === "string")
   );
 }
 

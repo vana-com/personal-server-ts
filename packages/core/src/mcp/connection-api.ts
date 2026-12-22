@@ -269,6 +269,13 @@ export function buildMcpProtectedResourceMetadataUrl(
 export interface ApproveMcpConnectionInput {
   connectionId: string;
   grants: McpConnectionGrant[];
+  /**
+   * What the owner saw of the pending request while deciding. The ones the
+   * grants leave out are recorded as not granted; a scope asked for since then
+   * stays pending. Absent: nothing says what the owner saw, so every scope the
+   * grants leave out stays pending.
+   */
+  reviewedScopes?: readonly string[];
 }
 
 export interface ApproveMcpConnectionOptions {
@@ -320,8 +327,11 @@ export async function approveMcpConnection(
       );
     }
     const pendingRequest = existing.scopeAccessRequest;
-    const remainingRequestScopes = pendingRequest?.scopes.filter(
-      (scope) => !input.grants.some((grant) => grantCoversScope(grant, scope)),
+    const isLeftOut = (scope: string) =>
+      !input.grants.some((grant) => grantCoversScope(grant, scope));
+    const leftOut = pendingRequest?.scopes.filter(isLeftOut);
+    const remainingRequestScopes = leftOut?.filter(
+      (scope) => !input.reviewedScopes?.includes(scope),
     );
     // A narrowed request is a different request: its old link stops loading
     // it (the read token is dropped) and the page falls back to a signed read.
@@ -339,10 +349,45 @@ export async function approveMcpConnection(
               scopes: remainingRequestScopes,
             }
           : undefined,
+      scopeAccessDecision: decisionAfterApproval(
+        existing,
+        approvedAt,
+        isLeftOut,
+        leftOut?.filter((scope) => input.reviewedScopes?.includes(scope)),
+      ),
     };
   });
   if (!updated) throw new McpConnectionNotFoundError(input.connectionId);
   return updated;
+}
+
+/**
+ * The owner's last answer once new grants are in. An approval that answers a
+ * request replaces it; any other one takes back the denials it overrides.
+ */
+function decisionAfterApproval(
+  { scopeAccessRequest, scopeAccessDecision }: McpConnectionRecord,
+  decidedAt: string,
+  isLeftOut: (scope: string) => boolean,
+  deniedScopes: string[] = [],
+): McpScopeAccessDecision | undefined {
+  const approvedScopes =
+    scopeAccessRequest?.scopes.filter((scope) => !isLeftOut(scope)) ?? [];
+  if (scopeAccessRequest && approvedScopes.length + deniedScopes.length > 0)
+    return {
+      decision: approvedScopes.length > 0 ? "approved" : "denied",
+      approvedScopes,
+      deniedScopes,
+      requestedAt: scopeAccessRequest.requestedAt,
+      decidedAt,
+    };
+  if (!scopeAccessDecision) return undefined;
+  const stillDenied = scopeAccessDecision.deniedScopes.filter(isLeftOut);
+  if (stillDenied.length === scopeAccessDecision.deniedScopes.length)
+    return scopeAccessDecision;
+  return stillDenied.length > 0 || scopeAccessDecision.decision === "approved"
+    ? { ...scopeAccessDecision, deniedScopes: stillDenied }
+    : undefined;
 }
 
 function grantCoversScope(grant: McpConnectionGrant, scope: string): boolean {
@@ -450,10 +495,17 @@ export async function requestMcpScopeAccess(
     if (scopes.length === 0) return existing;
     if (scopes.length > MCP_SCOPE_ACCESS_REQUEST_LIMIT) return existing;
     const reason = input.reason?.trim() || existing.scopeAccessRequest?.reason;
+    const previous = existing.scopeAccessRequest;
+    // A client repeats its call to look for an answer. That is the same
+    // request, so a page that has it open can still answer it.
+    const isRepeated =
+      previous?.reason === reason &&
+      previous?.scopes.length === scopes.length &&
+      scopes.every((scope) => previous.scopes.includes(scope));
     const request: McpScopeAccessRequest = {
       scopes,
       ...(reason ? { reason } : {}),
-      requestedAt,
+      requestedAt: isRepeated ? previous.requestedAt : requestedAt,
       readTokenHash,
       readTokenExpiresAt,
     };

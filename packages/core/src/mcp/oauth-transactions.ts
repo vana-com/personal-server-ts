@@ -97,6 +97,8 @@ export interface McpOAuthTransactions {
     checked?: McpCheckedGrants;
     connectionId: string;
     grants: McpConnectionGrant[];
+    /** See `ApproveMcpConnectionInput`. */
+    reviewedScopes?: readonly string[];
   }): Promise<McpConnectionRecord>;
   /** The connection of a valid access token, or null. */
   resolve(
