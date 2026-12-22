@@ -7,14 +7,31 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { ENVELOPE_DISCLOSURE_STATEMENT } from "../../packages/core/src/pdpp/review.ts";
 
 type Command = readonly [string, ...string[]];
-const part = (name: string) => JSON.parse(readFileSync(new URL(`../v3/parts/${name}.json`, import.meta.url), "utf8"));
-const show = (part("pages") as { pages: { task: string; commands: Command[] }[] }).pages.find(({ task }) => task === "show");
-const captures = new Map((show?.commands ?? []).filter(([action]) => action === "capture").map(([, name, selector]) => [name, selector]));
+const part = (name: string) =>
+  JSON.parse(
+    readFileSync(new URL(`../v3/parts/${name}.json`, import.meta.url), "utf8"),
+  );
+const show = (
+  part("pages") as { pages: { task: string; commands: Command[] }[] }
+).pages.find(({ task }) => task === "show");
+const captures = new Map(
+  (show?.commands ?? [])
+    .filter(([action]) => action === "capture")
+    .map(([, name, selector]) => [name, selector]),
+);
 
 test("the consent page's show task names the regions the suite reads of the final review", () => {
-  for (const name of ["purposeDescription", "purposeCode", "accessMode", "expiresAt", "retention", "timeExplanation"]) {
+  for (const name of [
+    "purposeDescription",
+    "purposeCode",
+    "accessMode",
+    "expiresAt",
+    "retention",
+    "timeExplanation",
+  ]) {
     assert.ok(captures.has(name), `no capture named ${name}`);
   }
   // One stream's row at a time: the suite fills {stream} for each stream the review route lists.
@@ -26,8 +43,15 @@ test("the consent page's show task names the regions the suite reads of the fina
 
 test("the page names the requester, so the kit captures that name and maps the requester from the review route", () => {
   // Account shows the app's name in its own region; the review route answers with the requester the owner reviews.
-  assert.equal(captures.get("requesterLabel"), '[data-testid="pdpp-requester-name"]');
-  const returns = (part("auth") as { routes: { reviewRead: { returns: Record<string, string> } } }).routes.reviewRead.returns;
+  assert.equal(
+    captures.get("requesterLabel"),
+    '[data-testid="pdpp-requester-name"]',
+  );
+  const returns = (
+    part("auth") as {
+      routes: { reviewRead: { returns: Record<string, string> } };
+    }
+  ).routes.reviewRead.returns;
   assert.equal(returns.clientId, "$.review.requester.client_id");
   assert.equal(returns.retention, "$.review.policy.retention");
 });
@@ -35,4 +59,26 @@ test("the page names the requester, so the kit captures that name and maps the r
 test("the show task also waits for Account's recovery review, which has its own root", () => {
   const wait = (show?.commands ?? []).find(([action]) => action === "wait");
   assert.ok(wait?.[2]?.includes('[data-testid="pdpp-recovery"]'));
+});
+
+// A merge once dropped this wording, and four rules went back to "not run" without a failing test.
+test("the kit declares the wording of the identifying envelope, and it is the Personal Server's own", () => {
+  const { envelopeConsent, privacyStatusChannels } = JSON.parse(
+    readFileSync(
+      new URL("../v3/parameters.base.json", import.meta.url),
+      "utf8",
+    ),
+  ) as {
+    envelopeConsent: { restrictedStream: string; statementPatterns: string[] };
+    privacyStatusChannels: { source: string; channels: unknown[] };
+  };
+  for (const pattern of envelopeConsent.statementPatterns) {
+    assert.match(ENVELOPE_DISCLOSURE_STATEMENT, new RegExp(pattern, "iu"));
+  }
+  assert.equal(
+    captures.get("envelopeIdentifiers"),
+    `[data-testid="pdpp-stream-envelope-${envelopeConsent.restrictedStream}"]`,
+  );
+  assert.ok(captures.has("envelopeStatement"));
+  assert.deepEqual(privacyStatusChannels.channels, []);
 });

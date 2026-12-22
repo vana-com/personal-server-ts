@@ -185,6 +185,21 @@
   "localResourceResolution": {
     "source": "repo:packages/core/src/pdpp-http/pdpp-records.ts#L1131; the resource server resolves each token in process through the co-located authorization server's resolver, and the owner-authenticated introspection endpoint is in packages/core/src/pdpp-http/pdpp-auth.ts#L2224-L2307."
   },
+  "envelopeConsent": {
+    "controlStream": "fixture_optional",
+    "controlField": "id",
+    "restrictedStream": "fixture_items",
+    "restrictedField": "id",
+    "identifierPatterns": ["record key", "stream name"],
+    "statementPatterns": [
+      "every record the app receives also carries its identifiers",
+      "leave a key field out of what you share, its value still arrives in the record key"
+    ]
+  },
+  "privacyStatusChannels": {
+    "source": "Route registry of the Personal Server authorization server (packages/core/src/pdpp-http/pdpp-auth.ts): POST /authorize, GET /authorize/:session_id/review, POST /authorize/:session_id/approve and /deny (owner credential only), and the code- or token-keyed token, introspect and revoke routes are the whole authorization surface. Account's pushed-request route (apps/account/src/app/api/pdpp/par/route.ts) answers a push once and is not read again; its session and complete routes need the owner's Account session. No route lets a client read a transaction's status or poll it.",
+    "channels": []
+  },
   "absentCapabilities": {
     "packages": {
       "source": "repo:packages/core/src/pdpp-http/pdpp-auth.ts#L678-L715; discovery advertises no package endpoint, and the authorization route accepts exactly one data detail (same file, lines 1186–1194)."
