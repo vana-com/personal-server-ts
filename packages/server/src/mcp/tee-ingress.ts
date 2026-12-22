@@ -1,6 +1,5 @@
 import { Hono } from "hono";
 import type { Context } from "hono";
-import { cors } from "hono/cors";
 import { isAddress, type Address } from "viem";
 import type { GatewayClient } from "@opendatalabs/vana-sdk/node";
 import {
@@ -27,6 +26,7 @@ import { mcpOAuthRoutes } from "../routes/mcp.js";
 import { createBodyLimit } from "../middleware/body-limit.js";
 import type { McpDurableState, McpOwnerBinding } from "./durable-state.js";
 import { isGrantList, McpGrantRejectedError } from "./grants.js";
+import { ingressCors, type IngressCorsSettings } from "./ingress-cors.js";
 import { durableIngressStore, type IngressStore } from "./ingress-store.js";
 
 /** Stable, non-retryable code for a caller whose owner withdrew enclave access
@@ -74,9 +74,8 @@ export type TeeMcpIngressState =
 
 export type TeeMcpIngressDeps = TeeMcpIngressHooks & TeeMcpIngressState;
 
-export interface TeeMcpIngressHooks {
+export interface TeeMcpIngressHooks extends IngressCorsSettings {
   origin: string;
-  approvalUrl: string;
   allowedRedirectUris: string[];
   allowNativeCallbacks?: boolean;
   gateway: GatewayClient;
@@ -155,15 +154,7 @@ export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
   const exclusive = <T>(operation: () => Promise<T>): Promise<T> =>
     deps.transactions ? operation() : deps.state.exclusive(operation);
   app.use("*", createBodyLimit(256 * 1024));
-  app.use(
-    "*",
-    cors({
-      origin: new URL(deps.approvalUrl).origin,
-      allowMethods: ["GET", "POST", "DELETE", "OPTIONS"],
-      allowHeaders: ["Content-Type", "Authorization", "MCP-Protocol-Version"],
-      exposeHeaders: ["WWW-Authenticate"],
-    }),
-  );
+  app.use("*", ingressCors(deps));
   app.use("*", async (c, next) => {
     c.header("Cache-Control", "no-store");
     c.header("X-Content-Type-Options", "nosniff");

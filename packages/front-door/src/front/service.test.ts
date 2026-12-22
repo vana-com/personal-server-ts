@@ -567,19 +567,72 @@ it("answers scope access from the recorded transaction without a person", async 
 });
 
 it("exposes the reconnect challenge and front-door errors to the approval origin", async () => {
-  const client = await signIn(local, gateway, owner);
+  const page = new URL(settings.approvalUrl).origin;
+  const fromPage: typeof fetch = (input, init) => {
+    const asked = new Request(input, init);
+    asked.headers.set("origin", page);
+    return service.fetch(asked, "192.0.2.1");
+  };
+  const client = await signIn(fromPage, gateway, owner);
   await gateway.revoke(client.grants[0]!.grantId, owner);
   const first = await client.call();
   const again = await client.call();
   await service.drain(0);
-  for (const response of [first, again, await request("/v1/mcp/connections")]) {
-    expect(response.headers.get("access-control-allow-origin")).toBe(
-      new URL(settings.approvalUrl).origin,
-    );
+  for (const response of [
+    first,
+    again,
+    await fromPage(origin + "/v1/mcp/connections"),
+  ]) {
+    expect(response.status).toBeGreaterThanOrEqual(400);
+    expect(response.headers.get("access-control-allow-origin")).toBe(page);
     expect(response.headers.get("access-control-expose-headers")).toContain(
       "WWW-Authenticate",
     );
+    expect(response.headers.get("vary")).toBe("Origin");
   }
+});
+
+it("lets a connection origin read only list and revoke, errors included", async () => {
+  await service.drain(0);
+  const mobile = "https://mobile.example";
+  service = await createFrontDoor(
+    { ...settings, connectionOrigins: [mobile] },
+    {
+      host,
+      keeper,
+      clock,
+      requestFetch: (input, init) => upstream(input, init),
+    },
+  );
+  const allowed = async (
+    method: string,
+    path: string,
+    from: string | undefined,
+    status: number,
+  ) => {
+    const response = await request(path, {
+      method,
+      headers: from ? { origin: from } : {},
+    });
+    expect(response.status).toBe(status);
+    expect(response.headers.get("vary")).toBe("Origin");
+    return response.headers.get("access-control-allow-origin");
+  };
+  const list = "/v1/mcp/connections";
+  const oversized = "/mcp/oauth/authorize?state=" + "x".repeat(20_000);
+  expect(await allowed("GET", list, mobile, 401)).toBe(mobile);
+  expect(await allowed("DELETE", list + "/one", mobile, 401)).toBe(mobile);
+  expect(await allowed("POST", list + "/one/approve", mobile, 401)).toBeNull();
+  expect(await allowed("GET", oversized, mobile, 414)).toBeNull();
+  expect(await allowed("POST", "/mcp", mobile, 401)).toBeNull();
+  expect(await allowed("GET", list, "https://x.example", 401)).toBeNull();
+  expect(await allowed("GET", list, undefined, 401)).toBeNull();
+  // Answers made without the ingress follow the same rule.
+  await service.drain(0);
+  expect(await allowed("GET", list, mobile, 503)).toBe(mobile);
+  expect(await allowed("POST", "/mcp", mobile, 503)).toBeNull();
+  expect(await allowed("GET", list, "https://x.example", 503)).toBeNull();
+  expect(await allowed("GET", list, undefined, 503)).toBeNull();
 });
 
 it("opens an envelope only once a slot is available", async () => {

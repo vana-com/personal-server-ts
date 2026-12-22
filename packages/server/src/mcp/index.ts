@@ -4,6 +4,7 @@ export {
   OWNER_ACCESS_REVOKED_CODE,
   type TeeMcpIngressDeps,
 } from "./tee-ingress.js";
+export { ingressCorsOrigin, type IngressCorsSettings } from "./ingress-cors.js";
 export {
   openMcpDurableState,
   McpStateRequirement,
