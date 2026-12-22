@@ -5,6 +5,11 @@
       "url": "{as}/owner/grants/affected?action=revoke&grant_id={grantId}",
       "as": "owner"
     },
+    "ownerNarrowOffer": {
+      "method": "GET",
+      "url": "{as}/owner/grants/affected?action=narrowing&grant_id={grantId}",
+      "as": "owner"
+    },
     "ownerClientOffer": {
       "method": "GET",
       "url": "{as}/owner/grants/affected?action=disconnect_client&client_id={client.id}",

@@ -157,7 +157,7 @@ export const RECOVERY_STATEMENT =
 
 /** L1827: the owner surface for an action recorded while history is unavailable. */
 export const PENDING_HISTORY_STATEMENT =
-  "Your server cannot yet confirm that its history of approvals and changes is complete. Your request is recorded and pending. It will take effect before your server answers anything about the access it affects. Until then, your server issues no tokens, tells no service that the access is still valid, and tells no app that it may keep using data from that access. Read access ends within 60 seconds. A service that already checked the access may keep relying on that answer, but only for as long as the answer was valid.";
+  "Your server cannot yet confirm that its history of approvals and changes is complete. Your request is recorded and pending. It will take effect before your server answers anything about the access it affects. Until then, your server issues no tokens, gives no app permission to process data, tells no service that the access is still valid, and tells no app that it may keep using data from that access. Read access ends within 60 seconds. A service that already checked the access may keep relying on that answer, but only for as long as the answer was valid.";
 
 /**
  * L1810-L1829, AS item 44: the durability this server actually provides,

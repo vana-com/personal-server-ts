@@ -8,7 +8,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-const pages = JSON.parse(readFileSync(new URL("../v3/parts/pages.json", import.meta.url), "utf8")) as {
+const pages = JSON.parse(
+  readFileSync(new URL("../v3/parts/pages.json", import.meta.url), "utf8"),
+) as {
   pages: { task: string; commands: string[][] }[];
   disclosure: { regions: string[]; facets: Record<string, string[]> };
 };
@@ -36,13 +38,25 @@ const ONWARD = /onward_disclosure:\s*"([^"]+)"/u.exec(PRODUCT)?.[1] ?? "";
 
 test("every region the kit reads is one the show task captures", () => {
   const show = pages.pages.find(({ task }) => task === "show");
-  const captured = new Set((show?.commands ?? []).filter(([action]) => action === "capture").map(([, region]) => region));
-  for (const region of pages.disclosure.regions) assert.ok(captured.has(region), region);
+  const captured = new Set(
+    (show?.commands ?? [])
+      .filter(([action]) => action === "capture")
+      .map(([, region]) => region),
+  );
+  for (const region of pages.disclosure.regions)
+    assert.ok(captured.has(region), region);
 });
 
 test("each held-data sentence the Personal Server writes is tagged with the facet it states", () => {
-  const tagged = [...HELD, ONWARD.split(". ")[0] + ".", ONWARD.split(". ")[1] ?? ""].map((text) =>
-    Object.entries(pages.disclosure.facets).find(([, sources]) => sources.some((source) => new RegExp(source, "iu").test(text)))?.[0]
+  const tagged = [
+    ...HELD,
+    ONWARD.split(". ")[0] + ".",
+    ONWARD.split(". ")[1] ?? "",
+  ].map(
+    (text) =>
+      Object.entries(pages.disclosure.facets).find(([, sources]) =>
+        sources.some((source) => new RegExp(source, "iu").test(text)),
+      )?.[0],
   );
   assert.deepEqual(tagged, [
     "keep-use-for-purpose",
@@ -57,4 +71,42 @@ test("each held-data sentence the Personal Server writes is tagged with the face
     "independent-recipient-restriction",
     "processor-acting-for-client",
   ]);
+});
+
+// Account shows a one-line summary beside each full statement and names both alike: the statement is what Core asks about.
+test("the durability and pending statements are read whole, never the one-line summary beside them", () => {
+  const captures = pages.pages
+    .flatMap(({ commands }) => commands)
+    .filter(([action]) => action === "capture");
+  for (const region of ["durability", "pending"]) {
+    const selector = captures.find(([, name]) => name === region)?.[2] ?? "";
+    assert.match(
+      selector,
+      /:not\(\[data-testid\^="pdpp-grants-(durability|history)-summary-"\]\)/u,
+      region,
+    );
+  }
+});
+
+test("the review of a replaced access is read from the server's own narrowing view", () => {
+  const { routes } = JSON.parse(
+    readFileSync(
+      new URL("../v3/parts/owner-views.json", import.meta.url),
+      "utf8",
+    ),
+  ) as {
+    routes: Record<string, { url: string }>;
+  };
+  assert.match(
+    routes.ownerNarrowOffer?.url ?? "",
+    /action=narrowing&grant_id=\{grantId\}$/u,
+  );
+  assert.match(
+    PRODUCT,
+    /Delete: the app must delete its copy of the data from the old access\./u,
+  );
+  assert.match(
+    PRODUCT,
+    /Keep: after the old access ends, the app keeps its existing copy/u,
+  );
 });
