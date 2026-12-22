@@ -1771,24 +1771,29 @@ describe("a switched account with reads on", () => {
     }, 60_000);
 
     it.each([
-      ["named one by one", SCOPES, SCOPES],
+      // Only what fits was looked at; the rest says that it was not.
+      ["named one by one", SCOPES, SCOPES, 1],
       // A pattern also finds the source by its connector's name.
       [
         "under a pattern",
         ["pdpp.*"],
         [...SCOPES, "pdpp.anthropic.conversations"],
+        5,
       ],
     ])(
       "lists and searches all of them in turn, %s",
-      async (_how, scopes, all) => {
+      async (_how, scopes, all, ready) => {
         const { hosted } = await crowded(scopes);
         const listed = await hosted.tool("list_granted_scopes");
-        expect(
-          listed.body.scopes.map(
-            (entry: { scope: string; dataStatus: string }) =>
-              `${entry.scope} ${entry.dataStatus}`,
-          ),
-        ).toEqual([...all].sort().map((scope) => `${scope} unknown`));
+        const entries: { scope: string; dataStatus: string; reason: string }[] =
+          listed.body.scopes;
+        expect(entries.map(({ scope }) => scope)).toEqual([...all].sort());
+        const unread = entries.filter((one) => one.dataStatus !== "ready");
+        expect(entries.length - unread.length).toBe(ready);
+        for (const { dataStatus, reason } of unread) {
+          expect(dataStatus).toBe("unknown");
+          expect(reason).toContain("not checked");
+        }
         const searches = await Promise.all(
           Array.from({ length: 3 }, () =>
             hosted.tool("search_personal_context", { query: "needle" }),

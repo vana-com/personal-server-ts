@@ -518,10 +518,114 @@ describe("widening and asking for access", () => {
     );
   });
 
+  it("lets an approval answer the request the owner saw, and an old denial", async () => {
+    const { connectionId } = await signedIn(door);
+    const seen = ["github.profile", "x.y"];
+    await door.requestAccess({ connectionId, scopes: seen });
+    await door.denyAccess(connectionId);
+    await door.requestAccess({ connectionId, scopes: seen });
+    // Asked for after the owner opened the page.
+    const { connection } = await door.requestAccess({
+      connectionId,
+      scopes: ["later.scope"],
+    });
+    const input = {
+      connectionId,
+      grants: [...GRANTS, more],
+      reviewedScopes: seen,
+    };
+    await conflicts(door.widen(input));
+    const { requestedAt } = connection.scopeAccessRequest!;
+    const answer = { ...input, approval: { requestedAt } };
+    const widened = await door.widen(answer);
+    expect(widened.scopeAccessRequest?.scopes).toEqual(["later.scope"]);
+    expect(widened.scopeAccessDecision).toMatchObject({
+      decision: "approved",
+      approvedScopes: ["github.profile"],
+      deniedScopes: ["x.y"],
+    });
+    // The page lost the answer and sends the approval again, after another
+    // request for something it left out.
+    await door.requestAccess({ connectionId, scopes: ["x.y"] });
+    const before = (await door.getConnection(connectionId))!.connection;
+    now += MINUTE;
+    expect(await door.widen(answer)).toEqual(before);
+    expect((await door.getConnection(connectionId))!.connection).toEqual(
+      before,
+    );
+  });
+
+  it("clears an old denial when the scope is granted without a request", async () => {
+    const { connectionId } = await signedIn(door);
+    const grants = [...GRANTS, more];
+    await door.requestAccess({
+      connectionId,
+      scopes: [...more.scopes, "x.y"],
+    });
+    const { scopeAccessDecision } = await door.denyAccess(connectionId);
+    const approval = { decidedAt: scopeAccessDecision!.decidedAt };
+    const partly = await door.widen({ connectionId, grants, approval });
+    expect(partly.scopeAccessDecision?.deniedScopes).toEqual(["x.y"]);
+    const wider = { grantId: "0x123", scopes: ["x.y"] };
+    const all = await door.widen({
+      connectionId,
+      grants: [...grants, wider],
+      approval,
+    });
+    expect(all.scopeAccessDecision).toBeUndefined();
+  });
+
+  it("leaves the rest of a request open for a page that names no reviewed scopes", async () => {
+    const { connectionId } = await signedIn(door);
+    await door.requestAccess({ connectionId, scopes: [...more.scopes, "x.y"] });
+    const grants = [...GRANTS, more];
+    const widened = await door.widen({ connectionId, grants });
+    expect(widened.scopeAccessRequest?.scopes).toEqual(["x.y"]);
+  });
+
+  it("keeps the time of a request that is repeated unchanged", async () => {
+    const { connectionId } = await signedIn(door);
+    const ask = async (scopes: string[], reason?: string) => {
+      const { connection } = await door.requestAccess({
+        connectionId,
+        scopes,
+        reason,
+      });
+      return connection.scopeAccessRequest!;
+    };
+    const first = await ask(["x.y"], "To plan a trip.");
+    now += MINUTE;
+    // Said in other words, it is still what the owner has on the page.
+    for (const reason of [undefined, "For the trip."])
+      expect(await ask(["x.y"], reason)).toMatchObject({
+        reason: "To plan a trip.",
+        requestedAt: first.requestedAt,
+      });
+    expect((await ask(["x.z"])).requestedAt).not.toBe(first.requestedAt);
+    await door.denyAccess(connectionId);
+    const again = await ask(["x.y", "x.z"], "For the trip.");
+    expect(again.reason).toBe("For the trip.");
+    expect(again.requestedAt).not.toBe(first.requestedAt);
+  });
+
   it("does nothing for a connection that is only pending", async () => {
     const { connectionId } = await startSignIn(door);
     await conflicts(door.widen({ connectionId, grants: GRANTS }));
     await conflicts(door.requestAccess({ connectionId, scopes: ["x.y"] }));
+    await conflicts(door.denyAccess(connectionId));
+  });
+
+  it("records a declined request once and leaves the grants alone", async () => {
+    const { connectionId } = await signedIn(door);
+    await door.requestAccess({ connectionId, scopes: more.scopes });
+    await door.denyAccess(connectionId);
+    const { connection } = (await door.getConnection(connectionId))!;
+    expect(connection.scopeAccessRequest).toBeUndefined();
+    expect(connection.scopeAccessDecision?.deniedScopes).toEqual(more.scopes);
+    expect(connection.grants).toEqual(GRANTS);
+    await expect(door.denyAccess(connectionId)).rejects.toMatchObject({
+      code: "NO_PENDING_REQUEST",
+    });
   });
 });
 

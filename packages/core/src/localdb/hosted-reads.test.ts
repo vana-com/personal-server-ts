@@ -569,12 +569,18 @@ describe("what a load says about each scope", () => {
       await made.load([
         "pdpp.spotify.saved_tracks",
         "pdpp.chatgpt.messages",
-        "memory.claude",
+        "gmail.messages",
+        "gmail.*",
       ]),
     ).toEqual([
       { scope: "pdpp.spotify.saved_tracks", state: "deleted" },
       { scope: "pdpp.chatgpt.messages", state: "absent" },
-      { scope: "memory.claude", state: "absent" },
+      ...["gmail.messages", "gmail.*"].map((scope) => ({
+        scope,
+        state: "failed",
+        reason: "unknown_name",
+        retryable: false,
+      })),
     ]);
   });
 

@@ -33,6 +33,8 @@ export type ScopeLoadFailure =
   | "update_required"
   /** The data decrypts and is not what its log says it is. */
   | "invalid_data"
+  /** No source of this server goes by the name, so nobody looked for data. */
+  | "unknown_name"
   /** The call asked for no more scopes than it got. Nothing is wrong with it. */
   | "over_limit";
 
@@ -145,6 +147,8 @@ export function scopeLoadMessage(
     case "stream_sync_unavailable":
     case "update_required":
       return "Always-on needs an update before it can read this source.";
+    case "unknown_name":
+      return "Always-on has no source under this name. Ask for a name such as pdpp.github.profile.";
     case "over_limit":
       return "This source was left out of this search.";
     case "loading":

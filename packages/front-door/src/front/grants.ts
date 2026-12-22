@@ -44,6 +44,15 @@ export async function checkGrants(options: {
   connection: Pick<McpConnectionRecord, "granteeAddress" | "granteePublicKey">;
   binding: McpOwnerBinding;
   grants: McpConnectionGrant[];
+  /**
+   * Only for grants the connection already holds. The Gateway replaces a grant
+   * in place, so a wider one hides the settled one until it settles itself.
+   * Its signature names every scope still served, so those stay readable: the
+   * result never has more than `grants` asks for. A paid replacement is on its
+   * way to the chain. A failed or unpaid one is not, and what the chain then
+   * holds may be narrower, so it stays refused until the owner signs again.
+   */
+  isReplacing?: boolean;
 }): Promise<CheckedGrants> {
   const { gateway, gatewayConfig, connection, binding, grants } = options;
   const { client } = gateway;
@@ -120,12 +129,17 @@ export async function checkGrants(options: {
     // unsigned status went stale while this request was being verified.
     options.onChecked?.(fact);
     const status: unknown = grant.status;
+    const isSettling =
+      options.isReplacing === true &&
+      (status === "pending" || status === "submitting") &&
+      grant.paymentStatus === "paid";
     if (
       (grant.expired !== undefined && grant.expired !== expired) ||
       (status !== undefined &&
         status !== "confirmed" &&
         status !== "active" &&
         status !== "finalized" &&
+        !isSettling &&
         !(status === "expired" && expired))
     )
       return "refused";
