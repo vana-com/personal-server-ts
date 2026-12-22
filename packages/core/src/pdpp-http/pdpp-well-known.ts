@@ -8,6 +8,7 @@ export interface PdppWellKnownRouteDeps {
   coreQueryBase: string;
   /** Omit when the authorization-server set is not enumerable (RFC 9728 §2). */
   authorizationServers?: string[];
+  /** Display name for this Personal Server; defaults to "Personal Server". */
   resourceName?: string;
   selfExportSupported?: boolean;
 }
@@ -18,7 +19,7 @@ export function pdppProtectedResourceMetadata(deps: PdppWellKnownRouteDeps) {
     ...(deps.authorizationServers && {
       authorization_servers: deps.authorizationServers,
     }),
-    ...(deps.resourceName && { resource_name: deps.resourceName }),
+    resource_name: deps.resourceName?.trim() || "Personal Server",
     pdpp_core_query_base: deps.coreQueryBase,
     pdpp_token_kinds_supported: ["owner", "client"],
     pdpp_self_export_supported: deps.selfExportSupported ?? true,

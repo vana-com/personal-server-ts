@@ -97,8 +97,17 @@ function validateResourceKey(raw: string, primaryKey: string[]): string | null {
   if (parsed.length !== primaryKey.length) {
     return `compound resource key has ${parsed.length} parts, declaration primary_key has ${primaryKey.length}`;
   }
-  if (!parsed.every((part) => typeof part === "string")) {
-    return "compound resource key parts must be strings";
+  if (!parsed.every((part) => typeof part === "string" && part.length > 0)) {
+    return "compound resource key parts must be non-empty strings";
+  }
+  // Core §4 "Compound key encoding": the canonical form is the RFC 8785
+  // serialization of the component array, and "The AS MUST reject a
+  // `resources[]` entry that is not in canonical form." For an array of strings
+  // that serialization is exactly `JSON.stringify`, so canonical means the
+  // entry re-serializes to itself. Judged here, against the declaration, because
+  // only the declaration says this entry is a compound key (AS-11c).
+  if (JSON.stringify(parsed) !== raw) {
+    return "compound resource key is not in RFC 8785 canonical form";
   }
   return null;
 }
