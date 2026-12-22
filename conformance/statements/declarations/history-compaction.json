@@ -2,7 +2,7 @@
   "feature": "history-compaction",
   "whatItIs": "The server can shorten its record of finished grant history.",
   "answer": "Vana's Personal Server does not offer history-compaction on this deployment",
-  "evidence": "`packages/core/src/pdpp/history.ts:283-315,379-421` appends and verifies the durable event chain; `packages/core/src/pdpp/lifecycle-store.ts:604-675` records/reads dispositions as retained history. No logical lifecycle compaction operation is provided by these measured store and lifecycle paths.",
+  "evidence": "`packages/core/src/pdpp/history.ts:284-301` appends to the durable event chain and `:379-421` verifies it against its anchor; `packages/core/src/pdpp/lifecycle-store.ts:602-632` records dispositions as retained, append-only history. `docs/pdpp-durability-statement.md:253-254` states the AS keeps lifecycle bindings indefinitely and does not compact resolved history. No logical lifecycle compaction operation is provided. (Stream-sync log compaction is a different log.)",
   "core": "1829 permits compaction of resolved history, not removal of current obligations or erasure authority.",
   "tests": [
     "family:7.23-36b/token-history-compaction"

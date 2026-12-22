@@ -2,7 +2,7 @@
   "feature": "identifier-election",
   "whatItIs": "The person can choose to give an app a stable, shared identifier for them instead of a per-app one.",
   "answer": "Vana's Personal Server does not offer identifier-election on this deployment",
-  "evidence": "`packages/core/src/pdpp-http/pdpp-auth.ts:1710-1718,1793-1803` takes the reviewed stream choices and assigns the subject via the per-client pairwise store without an owner election input in the measured issuance route.",
+  "evidence": "Issuance assigns the subject via the per-client pairwise store unconditionally — `packages/core/src/pdpp-http/pdpp-auth.ts:1875-1885` wraps every new grant with `pairwiseSubjectId(session.subject_id, client_id)` (derivation `packages/core/src/pdpp/auth-state.ts:1064-1106`) — with no owner election input in the measured issuance route.",
   "core": "1433 permits an explicit client-specific globally resolvable identifier. 1429 pairwise stability remains required independently.",
   "tests": [
     "family:7.4-4/authorization-family-chosen-identifier-binding",

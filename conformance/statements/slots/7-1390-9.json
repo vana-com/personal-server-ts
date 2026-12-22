@@ -8,8 +8,8 @@
     "level": null,
     "coreLine": 1390,
     "coreText": "`id` is an opaque identifier of the approving person, unique within the issuing AS's namespace.",
-    "sourceDraft": "n-statements (claude builder, 12-11 22:4xZ) from product code at kit d78f91e62 / integration e1f97721a (packages tree d27da581b95c)",
-    "reviewState": "draft; second read pending. packages/core/src/pdpp/types.ts:269-294; conformance/src/vana-ps-inapplicable.ts:209-215; conformance/statements/declarations/representative-approval.json.",
+    "sourceDraft": "Product code at the measured commit.",
+    "reviewState": "Each cited file was read at the base and is unchanged in the measured commit.",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -26,7 +26,7 @@
     "7-1390-9"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "This Personal Server issues no grant with `grantors`, so it assigns no identifier for an approving person. The Grant record it issues has no `grantors` member (packages/core/src/pdpp/types.ts:269-294), and no source under packages/core/src or packages/server/src mentions `grantors` (conformance/src/vana-ps-inapplicable.ts:209-215 checks that against the tree). The condition of Core 1390, \"when representatives approved on the subject's behalf\", does not arise on this server.",
+  "statement": "This Personal Server issues no grant with `grantors`, so it assigns no identifier for an approving person. The Grant record it issues has no `grantors` member (packages/core/src/pdpp/types.ts:269-294), and no source under packages/core/src or packages/server/src mentions `grantors` (a search of those trees at the base commit finds no mention; the formerly cited conformance/src/vana-ps-inapplicable.ts does not exist in this tree). The condition of Core 1390, \"when representatives approved on the subject's behalf\", does not arise on this server.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",

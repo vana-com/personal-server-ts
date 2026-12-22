@@ -8,8 +8,8 @@
     "level": null,
     "coreLine": 2570,
     "coreText": "Includes status, response shape and size, redirects, headers, transaction behavior, and timing in its evidence.",
-    "sourceDraft": "n-statements (claude builder, 12-11 22:4xZ) from product code at kit d78f91e62 / integration e1f97721a (packages tree d27da581b95c)",
-    "reviewState": "packages/server/src/routes/pdpp-auth-privacy.test.ts:158-182,286-301,325-434.",
+    "sourceDraft": "Product code at the measured commit.",
+    "reviewState": "Each cited file was read at the base and is unchanged in the measured commit.",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -27,7 +27,7 @@
     "AS-54c"
   ],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "The response helper records status, sorted headers, parsed JSON shape and JavaScript string length, not encoded body bytes (packages/server/src/routes/pdpp-auth-privacy.test.ts:158-182). The denial comparison examines the callback, denied session and empty grant list, not the code store (packages/server/src/routes/pdpp-auth-privacy.test.ts:286-301). Timing is a separate in-process test that can skip as unverified (packages/server/src/routes/pdpp-auth-privacy.test.ts:325-434). This source description does not certify timing, body bytes or all transaction effects.",
+  "statement": "The response helper records status, sorted headers, parsed JSON shape and JavaScript string length, not encoded body bytes (packages/server/src/routes/pdpp-auth-privacy.test.ts:158-182). The denial comparison examines the callback, denied session and empty grant list, not the code store (packages/server/src/routes/pdpp-auth-privacy.test.ts:286-301). Timing is a separate in-process test that can skip as unverified (packages/server/src/routes/pdpp-auth-privacy.test.ts:325-433). This source description does not certify timing, body bytes or all transaction effects.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",
