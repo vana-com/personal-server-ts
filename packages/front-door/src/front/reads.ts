@@ -94,7 +94,7 @@ export function createReads(options: {
     connection: McpConnectionRecord,
     binding: McpOwnerBinding,
     grants: McpConnectionGrant[],
-    read?: Read,
+    { read, isReplacing }: { read?: Read; isReplacing?: boolean } = {},
   ) {
     const holder = read ?? owner.getStore()!;
     holder.connectionId = connection.id;
@@ -107,6 +107,7 @@ export function createReads(options: {
       connection,
       binding,
       grants,
+      isReplacing,
       onChecked(grant) {
         seen.push(grant);
         const id = key(grant);
@@ -142,7 +143,10 @@ export function createReads(options: {
           if (error instanceof McpOwnerAccessRevokedError) return null;
           throw error;
         }),
-      check(connection, binding, connection.grants, read),
+      check(connection, binding, connection.grants, {
+        read,
+        isReplacing: true,
+      }),
     ]);
     read?.signal.throwIfAborted();
     const current = await signIn.getConnection(connection.id);

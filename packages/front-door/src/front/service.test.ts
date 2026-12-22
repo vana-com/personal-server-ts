@@ -578,6 +578,40 @@ it("links the owner to the request, and lets only the owner decline it", async (
   expect((await client.call()).status).toBe(200);
 });
 
+it("keeps reading the approved scopes while their replacement settles", async () => {
+  const client = await signIn(local, gateway, owner);
+  const grantId = client.grants[0]!.grantId;
+  const builder = [...gateway.builders.values()][0]!;
+  const both = ["github.profile", "spotify.profile"];
+  const path = "/v1/mcp/connections/" + client.connectionId + "/approve";
+  await (await askFor(client.token, ["spotify.profile"])).text();
+  const row = await signedGrant(1, owner, builder, both, 0n, 2n);
+  const become = (status: string) =>
+    gateway.grants.set(grantId, {
+      ...row,
+      id: grantId,
+      status,
+      paymentStatus: "paid",
+    } as never);
+  for (const status of ["pending", "submitting"]) {
+    become(status);
+    expect(await (await client.call()).text()).toContain(owner.address);
+    expect(calls.at(-1)!.body.connection.grants).toEqual(client.grants);
+    // The new scope waits for the settlement and for `/approve`.
+    const wider = await ownerConnections(path, [{ grantId, scopes: both }]);
+    expect(wider.status).toBe(503);
+  }
+  become("failed");
+  expect((await client.call()).status).toBe(503);
+  become("confirmed");
+  expect(
+    (await ownerConnections(path, [{ grantId, scopes: both }])).status,
+  ).toBe(200);
+  become("pending");
+  await gateway.revoke(grantId, owner);
+  expect((await client.call()).status).toBe(401);
+});
+
 it("exposes the reconnect challenge and front-door errors to the approval origin", async () => {
   const page = new URL(settings.approvalUrl).origin;
   const fromPage: typeof fetch = (input, init) => {
