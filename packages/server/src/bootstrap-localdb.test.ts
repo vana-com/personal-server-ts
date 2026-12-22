@@ -248,6 +248,8 @@ describe("Node database composition", () => {
       remote,
       ServerConfigSchema.parse({
         ...config,
+        // The cycle below publishes, which a server with sync off does not.
+        sync: { enabled: true },
         pdpp: {
           enabled: true,
           declarationPaths: [declarationPath],

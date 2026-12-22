@@ -833,12 +833,14 @@ export function createLocalSync(
             await accessActivity.drain();
             await accessActivity.prune();
             await accessActivity.project();
-            await maintainCompactions(
-              accountDeps,
-              () =>
-                logPublicationInFlight(deps) ||
-                admission?.hasForeground() === true,
-            );
+            // A compaction writes a snapshot to storage and the registry.
+            if (!deps.localOnly)
+              await maintainCompactions(
+                accountDeps,
+                () =>
+                  logPublicationInFlight(deps) ||
+                  admission?.hasForeground() === true,
+              );
           },
         );
         if (!outcomesAreCurrent(outcomes))

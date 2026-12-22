@@ -321,6 +321,15 @@ export async function runPublish(
   };
 }
 
+/** Every publish of a pass. With cloud sync off (`localOnly`) it sends nothing. */
+async function publishPending(
+  deps: LocalSyncDeps,
+  connectionId: string,
+  assertLive?: CheckPublicationFence,
+): Promise<readonly PublishResult[]> {
+  return deps.localOnly ? [] : publishLog(deps, connectionId, assertLive);
+}
+
 function errorMessage(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
 }
@@ -331,7 +340,7 @@ export async function runPublishConnection(
   connectionId: string,
   assertLive: CheckPublicationFence,
 ): Promise<CycleReport> {
-  const published = await publishLog(deps, connectionId, assertLive);
+  const published = await publishPending(deps, connectionId, assertLive);
   if (published.some(({ outcome }) => outcome === "pending"))
     return { connections: [{ connectionId, published, error: null }] };
   // A purge can leave no work to report. Recheck before crediting a noop
@@ -408,7 +417,7 @@ async function publishEarly(
       try {
         const published = await startBackgroundPhase(
           deps.admitBackgroundPhase,
-          () => publishLog(deps, connectionId),
+          () => publishPending(deps, connectionId),
         );
         early.set(connectionId, { published, error: null });
       } catch (cause) {
@@ -424,7 +433,7 @@ async function publishEarly(
       try {
         const published = await startBackgroundPhase(
           deps.admitBackgroundPhase,
-          () => publishLog(deps, connectionId),
+          () => publishPending(deps, connectionId),
         );
         early.set(connectionId, {
           published: published.filter((r) => r.outcome !== "deferred"),
@@ -499,7 +508,7 @@ export async function syncConnection(
     // Apply released its slot. Admit this new publish before it can acquire
     // a turn, then let the registered publication finish its own turns.
     const through = await startBackgroundPhase(deps.admitBackgroundPhase, () =>
-      publishLog(deps, connectionId, assertLive),
+      publishPending(deps, connectionId, assertLive),
     );
     published = [...published, ...through];
   } catch (cause) {
