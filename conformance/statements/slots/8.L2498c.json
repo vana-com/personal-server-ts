@@ -9,7 +9,7 @@
     "coreLine": 2498,
     "coreText": "An incompatible HTTP contract MUST have a distinct identifier and MUST NOT be served as `0.1`.",
     "sourceDraft": "n-reads (claude builder, 12-11 23:5xZ) from product code at the kit lane head (packages tree as pinned by conformance/suite.env)",
-    "reviewState": "Source-backed review against ff62d4414 lines: packages/core/src/pdpp-version.ts:23-26,47-73; packages/core/src/pdpp-http/pdpp-records.ts:1117-1120,1129-1144,1268-1294,1457-1464,1544-1548; packages/core/src/pdpp-http/pdpp-version-negotiation.ts:37-71. Observed part: RS-11a/version-selection-and-rejection. | 12-14 final re-cite at lane tip 69afbc34e by an independent read-only Muse job (conf23-recite-final-12-1214); each moved range checked by its quoted first and last line.",
+    "reviewState": "Source-backed review against ff62d4414 lines: packages/core/src/pdpp-version.ts:23-26,47-73; packages/core/src/pdpp-http/pdpp-records.ts:1117-1120,1129-1144,1268-1294,1457-1464,1544-1548; packages/core/src/pdpp-http/pdpp-version-negotiation.ts:37-71. Observed part: RS-11a/version-selection-and-rejection. | 12-14 final re-cite at lane tip 69afbc34e by an independent read-only Muse job (conf23-recite-final-12-1214); each moved range checked by its quoted first and last line. | 12-21 read again at 38678b2b9: citations renumbered, no claim changed.",
     "candidateDrafts": [],
     "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
     "filledBy": {
@@ -22,11 +22,9 @@
     "verdict": "DRAFT"
   },
   "kind": "self-signed",
-  "requirementIds": [
-    "8.L2498c"
-  ],
+  "requirementIds": ["8.L2498c"],
   "signer": "<FILLED_BY sign.mts --signer>",
-  "statement": "The full Personal Server resource router supports one HTTP contract identifier, 0.1 (packages/core/src/pdpp-version.ts:23-26). Version negotiation selects the exact supported identifier, defaults an absent field to 0.1, and classifies malformed and unsupported inputs separately (packages/core/src/pdpp-version.ts:47-73). The middleware is attached to /streams, /streams/*, /records/* and /blobs/ingest (packages/core/src/pdpp-http/pdpp-records.ts:1130-1145). It records the result before the handler. For an active token, authentication returns the version failure before the resource operation (packages/core/src/pdpp-http/pdpp-records.ts:1118-1121). For an inactive token, the handler instead returns the authentication refusal first, for example the list paths at :1268-1294 and the metadata and record handlers at :1457-1464,1601-1604. Middleware removes the PDPP-Version header on a failed negotiation, and replaces any success from such a request with the version error (packages/core/src/pdpp-http/pdpp-version-negotiation.ts:38-79). The supported list contains no second contract or alias.",
+  "statement": "The full Personal Server resource router supports one HTTP contract identifier, 0.1 (packages/core/src/pdpp-version.ts:23-26). Version negotiation selects the exact supported identifier, defaults an absent field to 0.1, and classifies malformed and unsupported inputs separately (packages/core/src/pdpp-version.ts:47-73). The middleware is attached to /streams, /streams/*, /records/* and /blobs/ingest (packages/core/src/pdpp-http/pdpp-records.ts:1219-1228). It records the result before the handler. For an active token, authentication returns the version failure before the resource operation (packages/core/src/pdpp-http/pdpp-records.ts:1201-1204). For an inactive token, the handler instead returns the authentication refusal first, for example the list paths at :1352-1354,1632-1634 and the metadata and record handlers at :1542-1544,1692-1694. Middleware removes the PDPP-Version header on a failed negotiation, and replaces any success from such a request with the version error (packages/core/src/pdpp-http/pdpp-version-negotiation.ts:38-79). The supported list contains no second contract or alias.",
   "issuedAt": "<FILLED_BY sign.mts>",
   "expiresAt": "<FILLED_BY sign.mts>",
   "subjectSha256": "<FILLED_BY sign.mts>",
