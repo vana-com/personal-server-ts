@@ -1,6 +1,7 @@
 {
   "origin": "https://mcp-dev.vana.org",
   "approvalUrl": "https://app-dev.vana.org/mcp",
+  "connectionOrigins": ["https://mobile-dev.vana.org"],
   "allowedRedirectUris": ["https://claude.ai/api/mcp/auth_callback"],
   "gateway": {
     "url": "https://dp-rpc.moksha.vana.org",
