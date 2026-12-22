@@ -8,6 +8,7 @@ import {
   includesMcpGrants,
   isDynamicMcpClientId,
   isMcpApprovalOutdated,
+  isMcpApprovalRepeated,
   MCP_REFRESH_TTL_MS,
   MCP_TOKEN_TTL_MS,
   McpOAuthAuthorizationError,
@@ -521,9 +522,11 @@ export function createHostedSignIn(options: HostedSignInOptions): HostedSignIn {
       return untilWritten(async () => {
         const stored = await loadConnection(connectionId);
         const current = stored?.value.connection;
+        if (!current || current.status !== "approved")
+          throw new McpOAuthConflictError("The connection changed");
+        if (isMcpApprovalRepeated(current, { ...approval, grants }))
+          return current;
         if (
-          !current ||
-          current.status !== "approved" ||
           (checked && checked.revision !== (current.revision ?? 0)) ||
           !includesMcpGrants(grants, checked?.live ?? current.grants) ||
           isMcpApprovalOutdated(
@@ -535,7 +538,7 @@ export function createHostedSignIn(options: HostedSignInOptions): HostedSignIn {
           throw new McpOAuthConflictError("The connection changed");
         const connection = await approveMcpConnection(
           { connectionId, grants, reviewedScopes },
-          { store: draftOf(current), now: clock },
+          { store: draftOf(current), now: clock, isAlwaysOn: true },
         );
         await table.write([
           putConnection({ ...stored.value, connection }, stored),
@@ -558,6 +561,7 @@ export function createHostedSignIn(options: HostedSignInOptions): HostedSignIn {
           {
             store: draftOf(current),
             now: clock,
+            isAlwaysOn: true,
           },
         );
         // The reply has only what is live. Store that as well: a scope the
@@ -580,7 +584,11 @@ export function createHostedSignIn(options: HostedSignInOptions): HostedSignIn {
           throw new McpOAuthConflictError("The connection changed");
         const connection = await denyMcpScopeAccessRequest(
           { connectionId },
-          { store: draftOf(stored.value.connection), now: clock },
+          {
+            store: draftOf(stored.value.connection),
+            now: clock,
+            isAlwaysOn: true,
+          },
         );
         await table.write([
           putConnection({ ...stored.value, connection }, stored),

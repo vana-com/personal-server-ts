@@ -946,6 +946,21 @@ describe("TEE MCP ingress", () => {
       expect(await approve({})).toBe(409);
       expect(await approve({ decidedAt: null })).toBe(409);
       expect(await approve({ decidedAt })).toBe(200);
+      await state.connections.mutate("mine-1", (record) => ({
+        ...record,
+        scopeAccessRequest: { scopes: ["reddit.profile"], requestedAt },
+      }));
+      const seen = { requestedAt, reviewedScopes: ["reddit.profile"] };
+      grants[1]!.scopes.push("reddit.profile");
+      expect(await approve(seen)).toBe(200);
+      const later = { scopes: ["x.y"], requestedAt: decidedAt };
+      await state.connections.mutate("mine-1", (record) => ({
+        ...record,
+        scopeAccessRequest: later,
+      }));
+      const before = await state.connections.getById("mine-1");
+      expect(await approve({ ...seen, reviewedScopes: ["x.y"] })).toBe(200);
+      expect(await state.connections.getById("mine-1")).toEqual(before);
     });
 
     it("refuses a replacement that drops an existing grant", async () => {

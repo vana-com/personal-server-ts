@@ -1224,6 +1224,67 @@ describe("mcp/connection-api scope request answers", () => {
     });
   });
 
+  it("never takes a held scope when the owner declines it on Desktop or PS-Lite", async () => {
+    const { store, id } = await connectionWithRequest();
+    // The Gateway did not answer, so a scope the client holds was asked for.
+    await requestMcpScopeAccess(
+      {
+        connectionId: id,
+        scopes: ["instagram.profile"],
+        liveGrants: [],
+      },
+      { store },
+    );
+    const denied = await denyMcpScopeAccessRequest(
+      { connectionId: id },
+      { store },
+    );
+    expect(denied.scopeAccessDecision?.deniedScopes).toContain(
+      "instagram.profile",
+    );
+    expect(denied.grants).toEqual([
+      { grantId: "0xgrant1", scopes: ["instagram.profile"] },
+    ]);
+  });
+
+  it("answers requests on Desktop and PS-Lite without the always-on rules", async () => {
+    const { store, id } = await connectionWithRequest();
+    const ask = async (scopes: string[], reason: string, at: string) => {
+      const { connection } = await requestMcpScopeAccess(
+        { connectionId: id, scopes, reason },
+        { store, now: () => new Date(at) },
+      );
+      return connection.scopeAccessRequest;
+    };
+    const scopes = ["chatgpt.conversations", "spotify.profile"];
+    const repeatedAt = "2027-01-01T00:00:00.000Z";
+    expect(await ask(scopes, "Other words.", repeatedAt)).toMatchObject({
+      reason: "Other words.",
+      requestedAt: repeatedAt,
+    });
+    await denyMcpScopeAccessRequest({ connectionId: id }, { store });
+    await ask(["reddit.profile"], "More.", REQUESTED_AT);
+    const { scopeAccessDecision } = await denyMcpScopeAccessRequest(
+      { connectionId: id },
+      { store },
+    );
+    expect(scopeAccessDecision).toMatchObject({
+      deniedScopes: ["reddit.profile"],
+      requestedAt: REQUESTED_AT,
+    });
+    const approved = await approveMcpConnection(
+      {
+        connectionId: id,
+        grants: [
+          { grantId: "0xgrant1", scopes: ["instagram.profile"] },
+          { grantId: "0xgrant2", scopes: ["reddit.profile"] },
+        ],
+      },
+      { store },
+    );
+    expect(approved.scopeAccessDecision).toEqual(scopeAccessDecision);
+  });
+
   it("keeps out what a host that records no decisions left on the connection", async () => {
     const { store, id } = await connectionWithRequest();
     // It kept a scope the owner had removed, and that the client asked for.
@@ -1244,7 +1305,7 @@ describe("mcp/connection-api scope request answers", () => {
     expect(await readable()).toEqual(kept);
     const denied = await denyMcpScopeAccessRequest(
       { connectionId: id },
-      { store },
+      { store, isAlwaysOn: true },
     );
     expect(denied.grants[0]!.scopes).not.toContain("spotify.profile");
     expect(await readable()).toEqual(kept);

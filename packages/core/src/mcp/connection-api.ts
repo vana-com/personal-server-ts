@@ -279,6 +279,16 @@ export interface ApproveMcpConnectionInput {
 }
 
 /**
+ * Rules for a connection whose page the owner answers over minutes and in
+ * several tabs: a request keeps its identity while it is repeated, denials add
+ * up, and an approval records what it answers. Only the always-on server sets
+ * it. Desktop and PS-Lite check and sign on the server and leave it off.
+ */
+export interface McpAnswerRules {
+  isAlwaysOn?: boolean;
+}
+
+/**
  * What the owner had in front of them when they approved more access. A page
  * waits minutes for the network, and the owner can decline elsewhere meanwhile.
  */
@@ -293,12 +303,35 @@ export interface McpApprovalContext {
 }
 
 /**
+ * Whether an approval is one the connection already has: its answer was lost
+ * and the page sent it again. There is nothing left to write, and what came
+ * after it stands.
+ */
+export function isMcpApprovalRepeated(
+  { scopeAccessDecision, grants }: McpConnectionRecord,
+  approval: McpApprovalContext & { grants: readonly McpConnectionGrant[] },
+): boolean {
+  return (
+    approval.requestedAt !== undefined &&
+    scopeAccessDecision?.decision === "approved" &&
+    scopeAccessDecision.requestedAt === approval.requestedAt &&
+    approval.grants.every(({ grantId, scopes }) =>
+      grants.some(
+        (own) =>
+          own.grantId.toLowerCase() === grantId.toLowerCase() &&
+          scopes.every((scope) => own.scopes.includes(scope)),
+      ),
+    )
+  );
+}
+
+/**
  * Whether the owner answered otherwise after an approval was given: the request
  * it answers is no longer pending, or it adds a scope the owner declined
  * without showing that it knows. `live` is what the connection can read now.
  */
 export function isMcpApprovalOutdated(
-  { scopeAccessRequest, scopeAccessDecision, grants }: McpConnectionRecord,
+  { scopeAccessRequest, scopeAccessDecision }: McpConnectionRecord,
   approval: McpApprovalContext & { grants: readonly McpConnectionGrant[] },
   live: readonly McpConnectionGrant[],
 ): boolean {
@@ -307,14 +340,8 @@ export function isMcpApprovalOutdated(
   if (
     requestedAt !== undefined &&
     scopeAccessRequest?.requestedAt !== requestedAt
-  ) {
-    // Repeated after a lost answer: this very approval is already in.
-    return !(
-      scopeAccessDecision?.decision === "approved" &&
-      scopeAccessDecision.requestedAt === requestedAt &&
-      scopes.every((scope) => grants.some((own) => own.scopes.includes(scope)))
-    );
-  }
+  )
+    return true;
   if (
     !scopeAccessDecision ||
     approval.decidedAt === scopeAccessDecision.decidedAt
@@ -385,7 +412,7 @@ function withEarlierDenials(
   return Array.from(new Set([...denied, ...kept])).slice(0, MAX_DENIED_SCOPES);
 }
 
-export interface ApproveMcpConnectionOptions {
+export interface ApproveMcpConnectionOptions extends McpAnswerRules {
   store: Pick<McpConnectionStore, "mutate">;
   now?: () => Date;
 }
@@ -456,12 +483,14 @@ export async function approveMcpConnection(
               scopes: remainingRequestScopes,
             }
           : undefined,
-      scopeAccessDecision: decisionAfterApproval(
-        existing,
-        approvedAt,
-        isLeftOut,
-        leftOut?.filter((scope) => input.reviewedScopes?.includes(scope)),
-      ),
+      scopeAccessDecision: options.isAlwaysOn
+        ? decisionAfterApproval(
+            existing,
+            approvedAt,
+            isLeftOut,
+            leftOut?.filter((scope) => input.reviewedScopes?.includes(scope)),
+          )
+        : existing.scopeAccessDecision,
     };
   });
   if (!updated) throw new McpConnectionNotFoundError(input.connectionId);
@@ -582,7 +611,10 @@ export async function requestMcpScopeAccess(
     /** Grants live now; filters the request instead of the stored grants. */
     liveGrants?: McpConnectionRecord["grants"];
   },
-  options: { store: Pick<McpConnectionStore, "mutate">; now?: () => Date },
+  options: McpAnswerRules & {
+    store: Pick<McpConnectionStore, "mutate">;
+    now?: () => Date;
+  },
 ): Promise<RequestMcpScopeAccessOutput> {
   const requestedAt = nowIso(options.now);
   const readToken = randomToken();
@@ -618,23 +650,28 @@ export async function requestMcpScopeAccess(
     ).sort();
     if (scopes.length === 0) return existing;
     if (scopes.length > MCP_SCOPE_ACCESS_REQUEST_LIMIT) return existing;
-    const reason = input.reason?.trim() || existing.scopeAccessRequest?.reason;
     const previous = existing.scopeAccessRequest;
     // A client repeats its call to look for an answer. That is the same
-    // request, so a page that has it open can still answer it.
+    // request, so a page that has it open can still answer it, for the reason
+    // it shows.
     const isRepeated =
-      previous?.reason === reason &&
+      options.isAlwaysOn &&
       previous?.scopes.length === scopes.length &&
       scopes.every((scope) => previous.scopes.includes(scope));
+    const reason = isRepeated
+      ? previous.reason
+      : input.reason?.trim() || previous?.reason;
     const request: McpScopeAccessRequest = {
       scopes,
       ...(reason ? { reason } : {}),
       requestedAt: isRepeated
         ? previous.requestedAt
-        : laterThan(requestedAt, [
-            previous?.requestedAt,
-            existing.scopeAccessDecision?.requestedAt,
-          ]),
+        : options.isAlwaysOn
+          ? laterThan(requestedAt, [
+              previous?.requestedAt,
+              existing.scopeAccessDecision?.requestedAt,
+            ])
+          : requestedAt,
       readTokenHash,
       readTokenExpiresAt,
     };
@@ -1012,7 +1049,10 @@ export async function editMcpConnectionAccess(
 /** Owner declines the pending request; the decision stays for the client. */
 export async function denyMcpScopeAccessRequest(
   input: { connectionId: string },
-  options: { store: Pick<McpConnectionStore, "mutate">; now?: () => Date },
+  options: McpAnswerRules & {
+    store: Pick<McpConnectionStore, "mutate">;
+    now?: () => Date;
+  },
 ): Promise<McpConnectionRecord> {
   const decidedAt = nowIso(options.now);
   const updated = await options.store.mutate(input.connectionId, (latest) => {
@@ -1020,24 +1060,24 @@ export async function denyMcpScopeAccessRequest(
     const decision: McpScopeAccessDecision = {
       decision: "denied",
       approvedScopes: [],
-      deniedScopes: withEarlierDenials(
-        pending.scopes,
-        latest.scopeAccessDecision,
-        (scope) =>
-          !latest.grants.some((grant) => grantCoversScope(grant, scope)),
-      ),
+      deniedScopes: options.isAlwaysOn
+        ? withEarlierDenials(
+            pending.scopes,
+            latest.scopeAccessDecision,
+            (scope) =>
+              !latest.grants.some((grant) => grantCoversScope(grant, scope)),
+          )
+        : pending.scopes,
       requestedAt: pending.requestedAt,
       decidedAt,
     };
     return {
       ...latest,
-      // A host that recorded this request may have kept a scope the owner had
-      // removed at the Gateway, and one that knows no decisions would read it.
-      grants: latest.grants.flatMap((grant) => {
-        const scopes = grant.scopes.filter(
-          (scope) => !pending.scopes.includes(scope),
-        );
-        return scopes.length > 0 ? [{ ...grant, scopes }] : [];
+      // An older always-on host may have kept a scope the owner had removed at
+      // the Gateway, and one that knows no decisions would read it. Elsewhere
+      // a request can name a held scope just because the Gateway was down.
+      ...(options.isAlwaysOn && {
+        grants: withoutScopes(latest.grants, pending.scopes),
       }),
       scopeAccessRequest: undefined,
       scopeAccessDecision: decision,
@@ -1045,6 +1085,16 @@ export async function denyMcpScopeAccessRequest(
   });
   if (!updated) throw new McpConnectionNotFoundError(input.connectionId);
   return updated;
+}
+
+function withoutScopes(
+  grants: readonly McpConnectionGrant[],
+  declined: readonly string[],
+): McpConnectionGrant[] {
+  return grants.flatMap((grant) => {
+    const scopes = grant.scopes.filter((scope) => !declined.includes(scope));
+    return scopes.length > 0 ? [{ ...grant, scopes }] : [];
+  });
 }
 
 function requirePendingScopeRequest(

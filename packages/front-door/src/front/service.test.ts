@@ -736,6 +736,32 @@ it("refuses an approval that arrives after the owner declined the request", asyn
   });
 });
 
+it("answers a repeated approval with the connection as it is", async () => {
+  const { sign, connection, approve, reads, ask, both } =
+    await narrowedClient();
+  await ask(["spotify.profile", "reddit.profile"]);
+  const { requestedAt } = (await connection()).scopeAccessRequest;
+  await sign(both);
+  const answer = {
+    requestedAt,
+    reviewedScopes: ["spotify.profile", "reddit.profile"],
+  };
+  expect(await approve(both, answer)).toBe(200);
+  await ask(["reddit.profile"]);
+  const before = await connection();
+  expect(before.scopeAccessRequest.scopes).toEqual(["reddit.profile"]);
+  expect(await approve(both, answer)).toBe(200);
+  expect(await connection()).toEqual(before);
+  // Also once the client has more than that approval gave.
+  const all = [...both, "x.y"];
+  await sign(all);
+  expect(await approve(all)).toBe(200);
+  const wider = await connection();
+  expect(await approve(both, answer)).toBe(200);
+  expect(await connection()).toEqual(wider);
+  expect(await reads("x.y")).toBe(true);
+});
+
 it("adds access from settings, also after a decline that settings showed", async () => {
   const { sign, connection, approve, decline, reads, ask, both } =
     await narrowedClient();

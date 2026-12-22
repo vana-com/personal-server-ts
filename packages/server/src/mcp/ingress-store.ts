@@ -23,6 +23,7 @@ export type IngressStore = Omit<
  * so the caller runs each change inside `state.exclusive`.
  */
 export function durableIngressStore(state: McpDurableState): IngressStore {
+  const alwaysOn = { store: state.connections, isAlwaysOn: true };
   return {
     async approve({ authorizationId, binding, grants }) {
       const authorization = await state.authorizations.getById(authorizationId);
@@ -48,7 +49,7 @@ export function durableIngressStore(state: McpDurableState): IngressStore {
         )
       )
         throw new McpOAuthConflictError("The connection changed");
-      return approveMcpConnection(input, { store: state.connections });
+      return approveMcpConnection(input, alwaysOn);
     },
     async resolve(accessToken) {
       const connection = await state.connections.getByTokenHash(
@@ -57,10 +58,9 @@ export function durableIngressStore(state: McpDurableState): IngressStore {
       const binding = connection && (await state.getOwner(connection.id));
       return binding ? { connection, binding } : null;
     },
-    requestAccess: (input) =>
-      requestMcpScopeAccess(input, { store: state.connections }),
+    requestAccess: (input) => requestMcpScopeAccess(input, alwaysOn),
     denyAccess: (connectionId) =>
-      denyMcpScopeAccessRequest({ connectionId }, { store: state.connections }),
+      denyMcpScopeAccessRequest({ connectionId }, alwaysOn),
     getAuthorization: (id) => state.authorizations.getById(id),
     async getConnection(id) {
       const connection = await state.connections.getById(id);

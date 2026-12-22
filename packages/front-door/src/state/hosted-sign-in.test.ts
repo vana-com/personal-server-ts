@@ -544,8 +544,15 @@ describe("widening and asking for access", () => {
       approvedScopes: ["github.profile"],
       deniedScopes: ["x.y"],
     });
-    // The page lost the answer and sends the approval again.
-    expect((await door.widen(answer)).grants).toEqual(widened.grants);
+    // The page lost the answer and sends the approval again, after another
+    // request for something it left out.
+    await door.requestAccess({ connectionId, scopes: ["x.y"] });
+    const before = (await door.getConnection(connectionId))!.connection;
+    now += MINUTE;
+    expect(await door.widen(answer)).toEqual(before);
+    expect((await door.getConnection(connectionId))!.connection).toEqual(
+      before,
+    );
   });
 
   it("clears an old denial when the scope is granted without a request", async () => {
@@ -578,14 +585,27 @@ describe("widening and asking for access", () => {
 
   it("keeps the time of a request that is repeated unchanged", async () => {
     const { connectionId } = await signedIn(door);
-    const ask = async (scopes: string[]) => {
-      const { connection } = await door.requestAccess({ connectionId, scopes });
-      return connection.scopeAccessRequest!.requestedAt;
+    const ask = async (scopes: string[], reason?: string) => {
+      const { connection } = await door.requestAccess({
+        connectionId,
+        scopes,
+        reason,
+      });
+      return connection.scopeAccessRequest!;
     };
-    const first = await ask(["x.y"]);
+    const first = await ask(["x.y"], "To plan a trip.");
     now += MINUTE;
-    expect(await ask(["x.y"])).toBe(first);
-    expect(await ask(["x.z"])).not.toBe(first);
+    // Said in other words, it is still what the owner has on the page.
+    for (const reason of [undefined, "For the trip."])
+      expect(await ask(["x.y"], reason)).toMatchObject({
+        reason: "To plan a trip.",
+        requestedAt: first.requestedAt,
+      });
+    expect((await ask(["x.z"])).requestedAt).not.toBe(first.requestedAt);
+    await door.denyAccess(connectionId);
+    const again = await ask(["x.y", "x.z"], "For the trip.");
+    expect(again.reason).toBe("For the trip.");
+    expect(again.requestedAt).not.toBe(first.requestedAt);
   });
 
   it("does nothing for a connection that is only pending", async () => {

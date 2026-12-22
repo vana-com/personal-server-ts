@@ -6,6 +6,7 @@ import {
   asksToWrite,
   handleMcpHandshake,
   includesMcpGrants,
+  isMcpApprovalRepeated,
   isMcpHandshake,
   McpOAuthConflictError,
   McpScopeRequestError,
@@ -218,6 +219,10 @@ export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
         return c.json({ error: "Connection not found" }, 404);
       if (connection.status !== "approved")
         return c.json({ error: "Connection is not approved" }, 409);
+      if (
+        isMcpApprovalRepeated(connection, { requestedAt, grants: body.grants })
+      )
+        return c.json(toMcpConnectionView(connection));
       let grants = body.grants;
       let checked: McpCheckedGrants | undefined;
       try {
