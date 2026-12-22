@@ -301,14 +301,18 @@ start_account() {
 }
 
 # Account answers 401 on its consent route for a caller with no Account session once it is serving. Wait at most $1
-# seconds, and not at all for a process that ended. Every request has its own limit: a server that accepts a connection
-# and never answers would otherwise hold the start for ever. A cold `next dev` compiles the route on its first request;
+# seconds, and not at all for a process that ended. A server that answers 404 there five times in a row is up and does not
+# know its own route: a hard kill damaged the kept route list, and `next dev` never repairs it. Every request has its own
+# limit: a server that accepts a connection and never answers would otherwise hold the start for ever. A cold `next dev` compiles the route on its first request;
 # with several shards starting on one machine at once that took over 120 s, so a cold wait is 420 s, inside the kit's
 # 600 s start budget.
 account_serves() {
-  local until=$((SECONDS + $1)) left
+  local until=$((SECONDS + $1)) left code missing=0
   while left=$((until - SECONDS)) && [ "$left" -gt 0 ]; do
-    [ "$(curl -s --max-time "$left" -o /dev/null -w '%{http_code}' "http://127.0.0.1:$ACCOUNT_PORT/api/pdpp-consent/none/review")" != 401 ] || return 0
+    code="$(curl -s --max-time "$left" -o /dev/null -w '%{http_code}' "http://127.0.0.1:$ACCOUNT_PORT/api/pdpp-consent/none/review")" || true
+    [ "$code" != 401 ] || return 0
+    [ "$code" = 404 ] && missing=$((missing + 1)) || missing=0
+    [ "$missing" -lt 5 ] || { log "Account answers, but its kept route list lost the consent routes"; return 1; }
     kill -0 "$(cat "$STATE_DIR/next.pid")" 2>/dev/null || { log "Account's process ended before it served"; return 1; }
     sleep 1
   done
@@ -322,6 +326,18 @@ stop_group() {
   kill -- "-$1" 2>/dev/null || return 0
   for ((i = 0; i < 50; i++)); do kill -0 -- "-$1" 2>/dev/null || return 0; sleep 0.1; done
   kill -KILL -- "-$1" 2>/dev/null || true
+}
+
+# Empty the kept routes in $1. `next dev` can still remove a file of its own while this runs, and `find -delete` reports
+# that as an error, so a pass that met one is made again.
+drop_kept_routes() {
+  local i
+  for ((i = 0; i < 25; i++)); do
+    find "$1/" -mindepth 1 -delete 2>/dev/null || true
+    [ -n "$(ls -A "$1/" 2>/dev/null)" ] || return 0
+    sleep 0.2
+  done
+  die "could not empty Account's kept routes in $1"
 }
 
 cmd_up() {
@@ -403,7 +419,7 @@ cmd_up() {
     [ "$serve_limit" = 90 ] || die "Account did not serve its consent routes; see $STATE_DIR/account.log"
     log "Account did not serve on its kept routes; starting it once more without them"
     stop_group "$(cat "$STATE_DIR/next.pid")"
-    [ ! -d "$app_dir/.next/" ] || find "$app_dir/.next/" -mindepth 1 -delete
+    drop_kept_routes "$app_dir/.next"
     start_account "$app_dir" "$node_dir"
     account_serves 420 || die "Account did not serve its consent routes after a clean start; see $STATE_DIR/account.log"
   fi
