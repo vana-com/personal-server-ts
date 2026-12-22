@@ -11,6 +11,7 @@ import type {
   ApproveMcpOAuthAuthorizationOutput,
   CreateMcpOAuthAuthorizationInput,
   CreateMcpOAuthAuthorizationOutput,
+  McpApprovalContext,
   McpOAuthTokenOutput,
   RedeemMcpOAuthAuthorizationCodeInput,
   RefreshMcpOAuthTokenInput,
@@ -99,6 +100,8 @@ export interface McpOAuthTransactions {
     grants: McpConnectionGrant[];
     /** See `ApproveMcpConnectionInput`. */
     reviewedScopes?: readonly string[];
+    /** Refused when the owner answered otherwise since. */
+    approval?: McpApprovalContext;
   }): Promise<McpConnectionRecord>;
   /** The connection of a valid access token, or null. */
   resolve(

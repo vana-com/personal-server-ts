@@ -525,18 +525,27 @@ describe("widening and asking for access", () => {
     await door.denyAccess(connectionId);
     await door.requestAccess({ connectionId, scopes: seen });
     // Asked for after the owner opened the page.
-    await door.requestAccess({ connectionId, scopes: ["later.scope"] });
-    const widened = await door.widen({
+    const { connection } = await door.requestAccess({
+      connectionId,
+      scopes: ["later.scope"],
+    });
+    const input = {
       connectionId,
       grants: [...GRANTS, more],
       reviewedScopes: seen,
-    });
+    };
+    await conflicts(door.widen(input));
+    const { requestedAt } = connection.scopeAccessRequest!;
+    const answer = { ...input, approval: { requestedAt } };
+    const widened = await door.widen(answer);
     expect(widened.scopeAccessRequest?.scopes).toEqual(["later.scope"]);
     expect(widened.scopeAccessDecision).toMatchObject({
       decision: "approved",
       approvedScopes: ["github.profile"],
       deniedScopes: ["x.y"],
     });
+    // The page lost the answer and sends the approval again.
+    expect((await door.widen(answer)).grants).toEqual(widened.grants);
   });
 
   it("clears an old denial when the scope is granted without a request", async () => {
@@ -546,11 +555,16 @@ describe("widening and asking for access", () => {
       connectionId,
       scopes: [...more.scopes, "x.y"],
     });
-    await door.denyAccess(connectionId);
-    const partly = await door.widen({ connectionId, grants });
+    const { scopeAccessDecision } = await door.denyAccess(connectionId);
+    const approval = { decidedAt: scopeAccessDecision!.decidedAt };
+    const partly = await door.widen({ connectionId, grants, approval });
     expect(partly.scopeAccessDecision?.deniedScopes).toEqual(["x.y"]);
     const wider = { grantId: "0x123", scopes: ["x.y"] };
-    const all = await door.widen({ connectionId, grants: [...grants, wider] });
+    const all = await door.widen({
+      connectionId,
+      grants: [...grants, wider],
+      approval,
+    });
     expect(all.scopeAccessDecision).toBeUndefined();
   });
 

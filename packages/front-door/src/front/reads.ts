@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import {
   includesMcpGrants,
   narrowGrants,
+  withoutUnapprovedScopes,
   type McpConnectionGrant,
   type McpConnectionRecord,
   type RequestMcpScopeAccessOutput,
@@ -169,12 +170,13 @@ export function createReads(options: {
       await revoke(connection.id, connection.revision ?? 0);
       return [];
     }
-    if (!grants.live.length) throw new GatewayUnavailable();
-    if (!read || !identity) return grants.live;
-    read.checked = { person: identity, grants };
+    const live = withoutUnapprovedScopes(grants.live, connection);
+    if (!live.length) throw new GatewayUnavailable();
+    if (!read || !identity) return live;
+    read.checked = { person: identity, grants: { ...grants, live } };
     read.schedule();
     read.signal.throwIfAborted();
-    return grants.live;
+    return live;
   }
 
   return {

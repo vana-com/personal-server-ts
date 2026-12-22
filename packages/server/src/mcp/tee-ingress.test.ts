@@ -908,6 +908,46 @@ describe("TEE MCP ingress", () => {
       });
     });
 
+    it("refuses an approval of a request that is no longer the open one", async () => {
+      const { app, state } = await sharedIngress();
+      const grants = [
+        ...(await state.connections.getById("mine-1"))!.grants,
+        { grantId: "0xdef", scopes: ["github.profile"] },
+      ];
+      const requestedAt = "2026-12-22T10:00:00.000Z";
+      const decidedAt = "2026-12-22T10:01:00.000Z";
+      await state.connections.mutate("mine-1", (record) => ({
+        ...record,
+        scopeAccessDecision: {
+          decision: "denied",
+          approvedScopes: [],
+          deniedScopes: ["github.profile"],
+          requestedAt,
+          decidedAt,
+        },
+      }));
+      const uri = `${path}/mine-1/approve`;
+      const approve = async (seen: object) => {
+        const body = JSON.stringify({ grants, ...seen });
+        const authorization = await buildWeb3SignedHeader({
+          wallet: owner,
+          aud: origin,
+          method: "POST",
+          uri,
+          body: new TextEncoder().encode(body),
+        });
+        const headers = { authorization, "content-type": "application/json" };
+        return (await app.request(uri, { method: "POST", headers, body }))
+          .status;
+      };
+      expect(await approve({ requestedAt: 1 })).toBe(400);
+      expect(await approve({ decidedAt: 1 })).toBe(400);
+      expect(await approve({ requestedAt })).toBe(409);
+      expect(await approve({})).toBe(409);
+      expect(await approve({ decidedAt: null })).toBe(409);
+      expect(await approve({ decidedAt })).toBe(200);
+    });
+
     it("refuses a replacement that drops an existing grant", async () => {
       const { app, state, verifyGrants } = await sharedIngress();
       const uri = `${path}/mine-1/approve`;

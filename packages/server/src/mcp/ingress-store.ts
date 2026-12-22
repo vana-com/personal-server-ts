@@ -3,6 +3,8 @@ import {
   approveMcpOAuthAuthorization,
   denyMcpScopeAccessRequest,
   hashConnectionToken,
+  isMcpApprovalOutdated,
+  McpOAuthConflictError,
   requestMcpScopeAccess,
   revokeMcpConnection,
   type McpOAuthTransactions,
@@ -35,7 +37,19 @@ export function durableIngressStore(state: McpDurableState): IngressStore {
       );
     },
     revoke: (id) => revokeMcpConnection(id, { store: state.connections }),
-    widen: (input) => approveMcpConnection(input, { store: state.connections }),
+    async widen({ approval, ...input }) {
+      const current = await state.connections.getById(input.connectionId);
+      if (
+        current &&
+        isMcpApprovalOutdated(
+          current,
+          { ...approval, grants: input.grants },
+          current.grants,
+        )
+      )
+        throw new McpOAuthConflictError("The connection changed");
+      return approveMcpConnection(input, { store: state.connections });
+    },
     async resolve(accessToken) {
       const connection = await state.connections.getByTokenHash(
         await hashConnectionToken(accessToken),

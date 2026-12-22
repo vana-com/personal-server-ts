@@ -462,8 +462,9 @@ it.each([
 async function ownerConnections(
   uri = "/v1/mcp/connections",
   grants?: unknown[],
+  answers: object = {},
 ) {
-  const body = grants && JSON.stringify({ grants });
+  const body = grants && JSON.stringify({ grants, ...answers });
   const method = body ? "POST" : "GET";
   const iat = Math.floor(Date.now() / 1000);
   const authorization = await buildWeb3SignedHeader({
@@ -498,19 +499,28 @@ function askFor(token: string, scopes: string[]) {
   });
 }
 
-it.each([true, false])(
-  "regains a revoked scope while keeping live access (old grant included %s)",
-  async (includeDead) => {
+it.each([
+  { asked: false, includeDead: true },
+  { asked: false, includeDead: false },
+  // Asking drops the dead grant from the connection.
+  { asked: true, includeDead: false },
+])(
+  "regains a revoked scope while keeping live access (%j)",
+  async ({ asked, includeDead }) => {
     const client = await signIn(local, gateway, owner, [
       "github.profile",
       "spotify.profile",
     ]);
     const [live, dead] = client.grants;
     await gateway.revoke(dead!.grantId, owner);
-    await (await askFor(client.token, dead!.scopes)).text();
-    expect(await (await ownerConnections()).json()).toMatchObject({
-      connections: [{ scopeAccessRequest: { scopes: dead!.scopes } }],
-    });
+    if (asked) {
+      await (await askFor(client.token, dead!.scopes)).text();
+      expect(await (await ownerConnections()).json()).toMatchObject({
+        connections: [
+          { grants: [live], scopeAccessRequest: { scopes: dead!.scopes } },
+        ],
+      });
+    }
     const replacement = await signedGrant(
       3,
       owner,
@@ -522,10 +532,12 @@ it.each([true, false])(
     const path = "/v1/mcp/connections/" + client.connectionId + "/approve";
     expect((await ownerConnections(path, [fresh])).status).toBe(400);
     const proposed = includeDead ? [live, dead, fresh] : [live, fresh];
-    const previous = gateway.grants.get(dead!.grantId)!;
-    gateway.grants.set(dead!.grantId, { ...previous, revokedAt: "2026" });
-    expect((await ownerConnections(path, proposed)).status).toBe(503);
-    gateway.grants.set(dead!.grantId, previous);
+    if (!asked) {
+      const previous = gateway.grants.get(dead!.grantId)!;
+      gateway.grants.set(dead!.grantId, { ...previous, revokedAt: "2026" });
+      expect((await ownerConnections(path, proposed)).status).toBe(503);
+      gateway.grants.set(dead!.grantId, previous);
+    }
     expect((await ownerConnections(path, proposed)).status).toBe(200);
     expect(await (await client.call("spotify.profile")).text()).toContain(
       owner.address,
@@ -610,6 +622,134 @@ it("keeps reading the approved scopes while their replacement settles", async ()
   become("pending");
   await gateway.revoke(grantId, owner);
   expect((await client.call()).status).toBe(401);
+});
+
+/** One grant for two scopes, of which the owner then takes the second back. */
+async function narrowedClient(narrow = true) {
+  const client = await signIn(local, gateway, owner);
+  const grantId = client.grants[0]!.grantId;
+  const builder = [...gateway.builders.values()][0]!;
+  const path = "/v1/mcp/connections/" + client.connectionId;
+  let version = 1n;
+  const both = ["github.profile", "spotify.profile"];
+  const sign = async (scopes: string[], status = "confirmed") => {
+    const row = await signedGrant(1, owner, builder, scopes, 0n, ++version);
+    gateway.grants.set(grantId, {
+      ...row,
+      id: grantId,
+      status,
+      paymentStatus: "paid",
+    } as never);
+  };
+  const connection = async () =>
+    (await (await ownerConnections()).json()).connections[0];
+  const approve = async (scopes: string[], answers?: object) =>
+    (await ownerConnections(path + "/approve", [{ grantId, scopes }], answers))
+      .status;
+  const decline = async () =>
+    (await ownerConnections(path + "/scope-request/deny", [])).status;
+  const reads = async (scope: string) => {
+    const before = calls.length;
+    const text = await (await client.call(scope)).text();
+    return calls.length > before && text.includes(owner.address);
+  };
+  const ask = async (scopes = ["spotify.profile"]) =>
+    (await askFor(client.token, scopes)).status;
+  await sign(both);
+  expect(await approve(both)).toBe(200);
+  expect(await reads("spotify.profile")).toBe(true);
+  if (narrow) await sign(["github.profile"]);
+  return { sign, connection, approve, decline, reads, ask, both };
+}
+
+it.each(["pending", "submitting", "confirmed"])(
+  "never reads a scope that was removed, signed again (%s) and then declined",
+  async (status) => {
+    const { sign, connection, approve, decline, reads, ask, both } =
+      await narrowedClient();
+    expect(await ask()).toBe(200);
+    await sign(both, status);
+    // Signed is not approved: only `/approve` brings the scope back.
+    expect(await reads("spotify.profile")).toBe(false);
+    expect(await reads("github.profile")).toBe(true);
+    expect(await decline()).toBe(200);
+    expect(await reads("spotify.profile")).toBe(false);
+    expect(await reads("github.profile")).toBe(true);
+    // Another request and another answer must not lift the denial.
+    expect(await ask(["reddit.profile"])).toBe(200);
+    expect(await decline()).toBe(200);
+    expect(await reads("spotify.profile")).toBe(false);
+
+    await sign(both);
+    expect(await ask()).toBe(200);
+    const { requestedAt } = (await connection()).scopeAccessRequest;
+    expect(await approve(both, { requestedAt })).toBe(200);
+    expect(await reads("spotify.profile")).toBe(true);
+  },
+);
+
+it("keeps out a scope that was removed after another request was recorded", async () => {
+  const { sign, decline, reads, ask, both } = await narrowedClient(false);
+  expect(await ask(["reddit.profile"])).toBe(200);
+  await sign(["github.profile"]);
+  expect(await ask()).toBe(200);
+  await sign([...both, "reddit.profile"], "pending");
+  expect(await reads("spotify.profile")).toBe(false);
+  expect(await decline()).toBe(200);
+  for (const scope of ["spotify.profile", "reddit.profile"])
+    expect(await reads(scope)).toBe(false);
+  expect(await reads("github.profile")).toBe(true);
+});
+
+it("records no request while the Gateway cannot say what is live", async () => {
+  const { connection, ask } = await narrowedClient();
+  const before = await connection();
+  gateway.instead = (_, path) =>
+    path.includes("/grants/") ? refused(503) : undefined;
+  expect(await ask()).toBe(503);
+  gateway.instead = undefined;
+  expect(await connection()).toEqual(before);
+});
+
+it("refuses an approval that arrives after the owner declined the request", async () => {
+  const { sign, connection, approve, decline, reads, ask, both } =
+    await narrowedClient();
+  await ask();
+  const first = (await connection()).scopeAccessRequest.requestedAt;
+  await sign(both);
+  expect(await decline()).toBe(200);
+  // This page, and one from before it named the request.
+  expect(await approve(both, { requestedAt: first })).toBe(409);
+  expect(await approve(both)).toBe(409);
+  // The same question again is a new request.
+  await ask();
+  expect(await approve(both, { requestedAt: first })).toBe(409);
+  expect(await approve(both)).toBe(409);
+  expect(await reads("spotify.profile")).toBe(false);
+  await decline();
+  await ask(["reddit.profile"]);
+  await decline();
+  expect(await approve(both)).toBe(409);
+  expect((await connection()).scopeAccessDecision).toMatchObject({
+    decision: "denied",
+    deniedScopes: ["reddit.profile", "spotify.profile"],
+  });
+});
+
+it("adds access from settings, also after a decline that settings showed", async () => {
+  const { sign, connection, approve, decline, reads, ask, both } =
+    await narrowedClient();
+  await sign(["github.profile", "x.y"]);
+  // Never declined: an older settings page names nothing.
+  expect(await approve(["github.profile", "x.y"])).toBe(200);
+  await ask();
+  await decline();
+  await sign([...both, "x.y"]);
+  const { decidedAt } = (await connection()).scopeAccessDecision;
+  const all = [...both, "x.y"];
+  expect(await approve(all, { decidedAt: null })).toBe(409);
+  expect(await approve(all, { decidedAt })).toBe(200);
+  expect(await reads("spotify.profile")).toBe(true);
 });
 
 it("exposes the reconnect challenge and front-door errors to the approval origin", async () => {

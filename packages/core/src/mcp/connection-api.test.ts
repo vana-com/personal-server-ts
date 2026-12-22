@@ -35,6 +35,7 @@ import {
   revokeMcpConnection,
   toMcpScopeAccessRequestView,
   toMcpConnectionView,
+  withoutUnapprovedScopes,
   DEFAULT_MCP_GRANT_TTL_SECONDS,
   mcpGrantDefaultExpiry,
   liveMcpGrants,
@@ -1221,6 +1222,32 @@ describe("mcp/connection-api scope request answers", () => {
       requestedAt: REQUESTED_AT,
       decidedAt: DECIDED_AT,
     });
+  });
+
+  it("keeps out what a host that records no decisions left on the connection", async () => {
+    const { store, id } = await connectionWithRequest();
+    // It kept a scope the owner had removed, and that the client asked for.
+    await store.mutate(id, (record) => ({
+      ...record,
+      grants: [
+        {
+          grantId: "0xgrant1",
+          scopes: ["instagram.profile", "spotify.profile", "chatgpt.*"],
+        },
+      ],
+    }));
+    const readable = async () => {
+      const record = (await store.getById(id))!;
+      return withoutUnapprovedScopes(record.grants, record);
+    };
+    const kept = [{ grantId: "0xgrant1", scopes: ["instagram.profile"] }];
+    expect(await readable()).toEqual(kept);
+    const denied = await denyMcpScopeAccessRequest(
+      { connectionId: id },
+      { store },
+    );
+    expect(denied.grants[0]!.scopes).not.toContain("spotify.profile");
+    expect(await readable()).toEqual(kept);
   });
 
   it("refuses to answer when nothing is pending", async () => {

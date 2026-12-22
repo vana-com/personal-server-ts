@@ -278,6 +278,113 @@ export interface ApproveMcpConnectionInput {
   reviewedScopes?: readonly string[];
 }
 
+/**
+ * What the owner had in front of them when they approved more access. A page
+ * waits minutes for the network, and the owner can decline elsewhere meanwhile.
+ */
+export interface McpApprovalContext {
+  /** `requestedAt` of the request the approval answers. */
+  requestedAt?: string;
+  /**
+   * `decidedAt` of the last decision a page that adds access without a request
+   * showed; null for none. Lets the owner take back an earlier denial there.
+   */
+  decidedAt?: string | null;
+}
+
+/**
+ * Whether the owner answered otherwise after an approval was given: the request
+ * it answers is no longer pending, or it adds a scope the owner declined
+ * without showing that it knows. `live` is what the connection can read now.
+ */
+export function isMcpApprovalOutdated(
+  { scopeAccessRequest, scopeAccessDecision, grants }: McpConnectionRecord,
+  approval: McpApprovalContext & { grants: readonly McpConnectionGrant[] },
+  live: readonly McpConnectionGrant[],
+): boolean {
+  const { requestedAt } = approval;
+  const scopes = approval.grants.flatMap((grant) => grant.scopes);
+  if (
+    requestedAt !== undefined &&
+    scopeAccessRequest?.requestedAt !== requestedAt
+  ) {
+    // Repeated after a lost answer: this very approval is already in.
+    return !(
+      scopeAccessDecision?.decision === "approved" &&
+      scopeAccessDecision.requestedAt === requestedAt &&
+      scopes.every((scope) => grants.some((own) => own.scopes.includes(scope)))
+    );
+  }
+  if (
+    !scopeAccessDecision ||
+    approval.decidedAt === scopeAccessDecision.decidedAt
+  )
+    return false;
+  const asked = requestedAt === undefined ? [] : scopeAccessRequest!.scopes;
+  return scopes.some(
+    (scope) =>
+      !asked.includes(scope) &&
+      !live.some((grant) => grantCoversScope(grant, scope)) &&
+      scopeAccessDecision.deniedScopes.some((denied) =>
+        overlaps(scope, denied),
+      ),
+  );
+}
+
+function overlaps(left: string, right: string): boolean {
+  const covers = (entry: string, scope: string) =>
+    grantCoversScope({ grantId: "", scopes: [entry] }, scope);
+  return covers(left, right) || covers(right, left);
+}
+
+/**
+ * Live grants without what the owner has not said yes to: the scopes of an open
+ * request, and those declined since the last approval. The Gateway may name
+ * them, because the owner signs before the connection is approved, and the
+ * record may still list one the owner had removed at the Gateway before.
+ */
+export function withoutUnapprovedScopes(
+  live: readonly McpConnectionGrant[],
+  {
+    scopeAccessRequest,
+    scopeAccessDecision,
+    approvedAt,
+  }: Pick<
+    McpConnectionRecord,
+    "scopeAccessRequest" | "scopeAccessDecision" | "approvedAt"
+  >,
+): McpConnectionGrant[] {
+  const isDeclinedSince =
+    scopeAccessDecision &&
+    !(Date.parse(scopeAccessDecision.decidedAt) < Date.parse(approvedAt ?? ""));
+  const withheld = [
+    ...(scopeAccessRequest?.scopes ?? []),
+    ...(isDeclinedSince ? scopeAccessDecision.deniedScopes : []),
+  ];
+  return live.flatMap((grant) => {
+    const scopes = grant.scopes.filter(
+      (entry) =>
+        !withheld.some((scope) =>
+          grantCoversScope({ ...grant, scopes: [entry] }, scope),
+        ),
+    );
+    return scopes.length > 0 ? [{ ...grant, scopes }] : [];
+  });
+}
+
+/** Bounds a record that a client could make grow by asking again and again. */
+const MAX_DENIED_SCOPES = 100;
+
+/** Earlier denials stand until an approval grants the scope. */
+function withEarlierDenials(
+  denied: readonly string[],
+  earlier: McpScopeAccessDecision | undefined,
+  isLeftOut: (scope: string) => boolean,
+): string[] {
+  const kept = earlier?.deniedScopes.filter(isLeftOut) ?? [];
+  return Array.from(new Set([...denied, ...kept])).slice(0, MAX_DENIED_SCOPES);
+}
+
 export interface ApproveMcpConnectionOptions {
   store: Pick<McpConnectionStore, "mutate">;
   now?: () => Date;
@@ -377,7 +484,11 @@ function decisionAfterApproval(
     return {
       decision: approvedScopes.length > 0 ? "approved" : "denied",
       approvedScopes,
-      deniedScopes,
+      deniedScopes: withEarlierDenials(
+        deniedScopes,
+        scopeAccessDecision,
+        isLeftOut,
+      ),
       requestedAt: scopeAccessRequest.requestedAt,
       decidedAt,
     };
@@ -436,6 +547,19 @@ export function narrowGrants(
     );
     return scopes.length > 0 ? [{ ...grant, scopes }] : [];
   });
+}
+
+/**
+ * `requestedAt` names a request. One made in the same millisecond as an
+ * earlier one, or by a host whose clock is behind, still gets its own.
+ */
+function laterThan(
+  at: string,
+  earlier: readonly (string | undefined)[],
+): string {
+  const times = earlier.map((time) => Date.parse(time ?? "") + 1);
+  const latest = times.filter(Number.isFinite);
+  return new Date(Math.max(Date.parse(at), ...latest)).toISOString();
 }
 
 export interface RequestMcpScopeAccessOutput {
@@ -505,7 +629,12 @@ export async function requestMcpScopeAccess(
     const request: McpScopeAccessRequest = {
       scopes,
       ...(reason ? { reason } : {}),
-      requestedAt: isRepeated ? previous.requestedAt : requestedAt,
+      requestedAt: isRepeated
+        ? previous.requestedAt
+        : laterThan(requestedAt, [
+            previous?.requestedAt,
+            existing.scopeAccessDecision?.requestedAt,
+          ]),
       readTokenHash,
       readTokenExpiresAt,
     };
@@ -891,12 +1020,25 @@ export async function denyMcpScopeAccessRequest(
     const decision: McpScopeAccessDecision = {
       decision: "denied",
       approvedScopes: [],
-      deniedScopes: pending.scopes,
+      deniedScopes: withEarlierDenials(
+        pending.scopes,
+        latest.scopeAccessDecision,
+        (scope) =>
+          !latest.grants.some((grant) => grantCoversScope(grant, scope)),
+      ),
       requestedAt: pending.requestedAt,
       decidedAt,
     };
     return {
       ...latest,
+      // A host that recorded this request may have kept a scope the owner had
+      // removed at the Gateway, and one that knows no decisions would read it.
+      grants: latest.grants.flatMap((grant) => {
+        const scopes = grant.scopes.filter(
+          (scope) => !pending.scopes.includes(scope),
+        );
+        return scopes.length > 0 ? [{ ...grant, scopes }] : [];
+      }),
       scopeAccessRequest: undefined,
       scopeAccessDecision: decision,
     };

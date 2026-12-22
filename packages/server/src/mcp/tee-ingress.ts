@@ -187,7 +187,12 @@ export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
     if (owner instanceof Response) return owner;
 
     return exclusive(async () => {
-      let body: { grants?: unknown; reviewedScopes?: unknown };
+      let body: {
+        grants?: unknown;
+        reviewedScopes?: unknown;
+        requestedAt?: unknown;
+        decidedAt?: unknown;
+      };
       try {
         body = await c.req.json();
       } catch {
@@ -198,6 +203,14 @@ export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
       const { reviewedScopes } = body;
       if (reviewedScopes !== undefined && !isScopeList(reviewedScopes))
         return c.json({ error: "Invalid reviewed scopes" }, 400);
+      const { requestedAt, decidedAt } = body;
+      if (
+        (requestedAt !== undefined && typeof requestedAt !== "string") ||
+        (decidedAt !== undefined &&
+          decidedAt !== null &&
+          typeof decidedAt !== "string")
+      )
+        return c.json({ error: "Invalid approval" }, 400);
 
       const id = c.req.param("id");
       const { binding, connection } = (await store.getConnection(id)) ?? {};
@@ -233,6 +246,7 @@ export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
           grants,
           checked,
           reviewedScopes,
+          approval: { requestedAt, decidedAt },
         });
         return c.json(toMcpConnectionView(approved));
       } catch (err) {
