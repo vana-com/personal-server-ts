@@ -53,3 +53,38 @@ test("the kit's declaration routes pass the suite's views through on each stream
     assert.equal(streams?.body?.views, "{stream.views?}", name);
   }
 });
+
+test("the kit binds declarationDocumentSubmit whole, so RS-17 can be judged from admission refusals", () => {
+  // RS-17 (Core 2596): the suite case falls back to declaration admission when no openProvenanceProbe is
+  // offered -- baseline accepted, then an unrecognized streams[].semantics and an unrecognized source.kind
+  // refused (suite unknown-declaration-values.ts). That needs the exact document the case wrote to reach
+  // the product's operator route, so the body is {document} alone and the credential is the operator's.
+  const decl = JSON.parse(readFileSync(new URL("../v3/parts/decl.json", import.meta.url), "utf8")) as {
+    routes: Record<string, { method?: string; url?: string; as?: string; body?: unknown }>;
+  };
+  assert.deepEqual(decl.routes.declarationDocumentSubmit, {
+    method: "POST",
+    url: "{rs}/pdpp/declarations",
+    as: "operator",
+    body: "{document}",
+    returns: { declarationVersion: "$.version", retainedDigest: "$.digest" },
+  });
+});
+
+test("the kit carries both known stream semantics and the producer decision decoder", () => {
+  // The known controls RS-17 compares an unrecognized semantic against: one append_only stream, one
+  // mutable_state stream, and where the producer's reply states accepted / unchanged / conflict.
+  const operator = JSON.parse(readFileSync(new URL("../v3/parts/operator.json", import.meta.url), "utf8")) as {
+    producerReceipt: Record<string, string>;
+    operatorHttp: { retainedRevision: { streams: { name: string; semantics: string }[] } };
+  };
+  assert.deepEqual(
+    operator.operatorHttp.retainedRevision.streams.map(({ name, semantics }) => [name, semantics]),
+    [
+      ["operator_append", "append_only"],
+      ["operator_mutable", "mutable_state"],
+    ]
+  );
+  assert.equal(operator.producerReceipt.accepted, "accepted");
+  assert.equal(operator.producerReceipt.conflict, "append_only_conflict");
+});

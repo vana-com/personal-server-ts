@@ -23,7 +23,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { AnchorIo } from "./history.js";
+import { HistoryEvidenceError, type AnchorIo } from "./history.js";
 import { defaultAnchorIo } from "./history-node.js";
 import {
   DELETION_BOUND_MS,
@@ -2836,5 +2836,167 @@ describe("confidential client — several grants in one lifecycle query", () => 
     expect(r.body.grants).toEqual([
       { grant_id: theirs.grant.grant_id, error: "invalid_grant" },
     ]);
+  });
+});
+
+// ===========================================================================
+// 7.23-15 — every terminal event is durable before it is acknowledged.
+// Inject an anchor (history evidence) write failure for each kind of
+// terminal event and show none is acknowledged: store entry points throw
+// HistoryEvidenceError, owner paths answer pending (never recorded), and
+// the lifecycle write answers 503. The evidence stays owed, so a retry is
+// acknowledged only after the advance finally lands.
+// ===========================================================================
+
+describe("7.23-15 terminal events are not acknowledged when the history write fails", () => {
+  const anchorSeq = () =>
+    JSON.parse(readFileSync(`${dbPath}.history-anchor.json`, "utf8"))
+      .seq as number;
+
+  it("grant_revoked: revokeGrant throws and the evidence stays owed", () => {
+    const t = issued();
+    const before = anchorSeq();
+    failAllAnchorWrites = true;
+    expect(() => store.revokeGrant(t.grant.grant_id, clock())).toThrow(
+      HistoryEvidenceError,
+    );
+    expect(store.history.evidenceOwed()).toBe(true);
+    expect(anchorSeq()).toBe(before);
+    failAllAnchorWrites = false;
+    store.commit(() => undefined, clock());
+    expect(store.history.evidenceOwed()).toBe(false);
+    expect(anchorSeq()).toBeGreaterThan(before);
+  });
+
+  it("access_token_revoked: revokeAccessToken throws", () => {
+    const t = issued();
+    failAllAnchorWrites = true;
+    expect(() => store.revokeAccessToken(t.access_token, clock())).toThrow(
+      HistoryEvidenceError,
+    );
+    expect(store.history.evidenceOwed()).toBe(true);
+  });
+
+  it("refresh_family_revoked: reuse detection is not acknowledged", () => {
+    const t = issued();
+    expect(store.rotateRefreshToken(t.refresh_token!, clock()).ok).toBe(true);
+    failAllAnchorWrites = true;
+    // Reuse burns the family (a terminal credential event); the caller must
+    // not receive the reuse verdict until that event is durable.
+    expect(() => store.rotateRefreshToken(t.refresh_token!, clock())).toThrow(
+      HistoryEvidenceError,
+    );
+    expect(store.history.evidenceOwed()).toBe(true);
+  });
+
+  it("client_disposition (keep) with grant_revoked: revokeForClient throws", () => {
+    const t = issued();
+    failAllAnchorWrites = true;
+    expect(() =>
+      store.revokeForClient({
+        endGrants: [t.grant.grant_id],
+        disposition: {
+          value: "keep",
+          clientId: CLIENT,
+          credential: "access_token",
+          scope: [t.grant.grant_id],
+        },
+        now: clock(),
+      }),
+    ).toThrow(HistoryEvidenceError);
+    expect(store.history.evidenceOwed()).toBe(true);
+  });
+
+  it("client_disposition (delete) with erasure_instruction: revokeForClient throws", () => {
+    const t = issued();
+    failAllAnchorWrites = true;
+    expect(() =>
+      store.revokeForClient({
+        endGrants: [t.grant.grant_id],
+        disposition: {
+          value: "delete",
+          clientId: CLIENT,
+          credential: "access_token",
+          scope: [t.grant.grant_id],
+        },
+        now: clock(),
+      }),
+    ).toThrow(HistoryEvidenceError);
+    expect(store.history.evidenceOwed()).toBe(true);
+  });
+
+  it("owner_disposition (keep): owner ending answers pending, retry records only after the advance lands", () => {
+    const t = issued();
+    failAllAnchorWrites = true;
+    const r = ownerEnd(
+      "revoke",
+      { [t.grant.grant_id]: "keep" },
+      { grantIds: [t.grant.grant_id], actionId: "act-72315-keep" },
+    );
+    expect(r.ok && r.result.complete).toBe(false);
+    expect(r.ok && r.result.grants[0]!.state).toBe("pending");
+    failAllAnchorWrites = false;
+    const retry = ownerEnd(
+      "revoke",
+      { [t.grant.grant_id]: "keep" },
+      { grantIds: [t.grant.grant_id], actionId: "act-72315-keep" },
+    );
+    expect(retry.ok && retry.result.complete).toBe(true);
+    expect(retry.ok && retry.result.grants[0]!.state).toBe("recorded");
+    expect(store.history.evidenceOwed()).toBe(false);
+  });
+
+  it("erasure_instruction (immediate): owner erasure answers pending, never recorded", () => {
+    const t = issued();
+    failAllAnchorWrites = true;
+    const r = lifecycle.requestErasureForOwner({
+      subjectId: OWNER,
+      grantId: t.grant.grant_id,
+      advance: false,
+      actionId: "act-72315-erasure",
+      inScope: all,
+    });
+    expect(r.ok && r.result.complete).toBe(false);
+    expect(r.ok && r.result.grants[0]!.state).toBe("pending");
+    expect(store.history.evidenceOwed()).toBe(true);
+    failAllAnchorWrites = false;
+    const retry = lifecycle.requestErasureForOwner({
+      subjectId: OWNER,
+      grantId: t.grant.grant_id,
+      advance: false,
+      actionId: "act-72315-erasure",
+      inScope: all,
+    });
+    expect(retry.ok && retry.result.complete).toBe(true);
+    expect(store.history.evidenceOwed()).toBe(false);
+  });
+
+  it("erasure_instruction (advance election): election answers pending, never recorded", () => {
+    const t = issued("continuous", {
+      expires_at: new Date(clockMs + 48 * H).toISOString(),
+    });
+    failAllAnchorWrites = true;
+    const r = lifecycle.requestErasureForOwner({
+      subjectId: OWNER,
+      grantId: t.grant.grant_id,
+      advance: true,
+      actionId: "act-72315-advance",
+      inScope: all,
+    });
+    expect(r.ok && r.result.complete).toBe(false);
+    expect(r.ok && r.result.grants[0]!.state).toBe("pending");
+    expect(store.history.evidenceOwed()).toBe(true);
+  });
+
+  it("client erasure via the lifecycle operation answers 503, not 200", () => {
+    const t = issued();
+    failAllAnchorWrites = true;
+    const r = call({
+      grant_id: t.grant.grant_id,
+      token: t.access_token,
+      pdpp_disposition: "delete",
+    });
+    expect(r.status).toBe(503);
+    expect(store.history.evidenceOwed()).toBe(true);
   });
 });
