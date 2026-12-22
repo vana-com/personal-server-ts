@@ -1,6 +1,7 @@
 import {
   approveMcpConnection,
   approveMcpOAuthAuthorization,
+  denyMcpScopeAccessRequest,
   hashConnectionToken,
   requestMcpScopeAccess,
   revokeMcpConnection,
@@ -44,6 +45,8 @@ export function durableIngressStore(state: McpDurableState): IngressStore {
     },
     requestAccess: (input) =>
       requestMcpScopeAccess(input, { store: state.connections }),
+    denyAccess: (connectionId) =>
+      denyMcpScopeAccessRequest({ connectionId }, { store: state.connections }),
     getAuthorization: (id) => state.authorizations.getById(id),
     async getConnection(id) {
       const connection = await state.connections.getById(id);

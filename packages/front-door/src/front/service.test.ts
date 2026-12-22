@@ -552,6 +552,32 @@ it("answers scope access from the recorded transaction without a person", async 
   expect(calls).toHaveLength(0);
 });
 
+it("links the owner to the request, and lets only the owner decline it", async () => {
+  const client = await signIn(local, gateway, owner);
+  const asked = await (await askFor(client.token, ["spotify.profile"])).json();
+  const answer = JSON.parse(asked.result.content[0].text);
+  // The page loads the request as its owner, so the link holds no secret.
+  expect(answer.approvalUrl).toBe(
+    `${new URL(settings.approvalUrl).origin}/mcp/requests/${client.connectionId}?ps_origin=${encodeURIComponent(origin)}`,
+  );
+  const path = `/v1/mcp/connections/${client.connectionId}/scope-request/deny`;
+  expect((await request(path, { method: "POST" })).status).toBe(401);
+  const declined = await ownerConnections(path, []);
+  expect(declined.status).toBe(200);
+  expect(await declined.json()).toMatchObject({
+    connection: {
+      grants: client.grants,
+      scopeAccessDecision: {
+        decision: "denied",
+        deniedScopes: ["spotify.profile"],
+      },
+    },
+  });
+  expect((await ownerConnections(path, [])).status).toBe(409);
+  // The client keeps what it had.
+  expect((await client.call()).status).toBe(200);
+});
+
 it("exposes the reconnect challenge and front-door errors to the approval origin", async () => {
   const page = new URL(settings.approvalUrl).origin;
   const fromPage: typeof fetch = (input, init) => {

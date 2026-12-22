@@ -522,6 +522,20 @@ describe("widening and asking for access", () => {
     const { connectionId } = await startSignIn(door);
     await conflicts(door.widen({ connectionId, grants: GRANTS }));
     await conflicts(door.requestAccess({ connectionId, scopes: ["x.y"] }));
+    await conflicts(door.denyAccess(connectionId));
+  });
+
+  it("records a declined request once and leaves the grants alone", async () => {
+    const { connectionId } = await signedIn(door);
+    await door.requestAccess({ connectionId, scopes: more.scopes });
+    await door.denyAccess(connectionId);
+    const { connection } = (await door.getConnection(connectionId))!;
+    expect(connection.scopeAccessRequest).toBeUndefined();
+    expect(connection.scopeAccessDecision?.deniedScopes).toEqual(more.scopes);
+    expect(connection.grants).toEqual(GRANTS);
+    await expect(door.denyAccess(connectionId)).rejects.toMatchObject({
+      code: "NO_PENDING_REQUEST",
+    });
   });
 });
 

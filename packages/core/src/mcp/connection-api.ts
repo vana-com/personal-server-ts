@@ -831,7 +831,7 @@ export async function editMcpConnectionAccess(
 /** Owner declines the pending request; the decision stays for the client. */
 export async function denyMcpScopeAccessRequest(
   input: { connectionId: string },
-  options: { store: McpConnectionStore; now?: () => Date },
+  options: { store: Pick<McpConnectionStore, "mutate">; now?: () => Date },
 ): Promise<McpConnectionRecord> {
   const decidedAt = nowIso(options.now);
   const updated = await options.store.mutate(input.connectionId, (latest) => {

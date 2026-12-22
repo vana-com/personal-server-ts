@@ -4,6 +4,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import {
   approveMcpConnection,
   buildMcpOAuthAuthorization,
+  denyMcpScopeAccessRequest,
   includesMcpGrants,
   isDynamicMcpClientId,
   MCP_REFRESH_TTL_MS,
@@ -561,6 +562,23 @@ export function createHostedSignIn(options: HostedSignInOptions): HostedSignIn {
             putConnection({ ...stored.value, connection }, stored),
           ]);
         return outcome;
+      });
+    },
+
+    async denyAccess(connectionId) {
+      await currentEra();
+      return untilWritten(async () => {
+        const stored = await loadConnection(connectionId);
+        if (stored?.value.connection.status !== "approved")
+          throw new McpOAuthConflictError("The connection changed");
+        const connection = await denyMcpScopeAccessRequest(
+          { connectionId },
+          { store: draftOf(stored.value.connection), now: clock },
+        );
+        await table.write([
+          putConnection({ ...stored.value, connection }, stored),
+        ]);
+        return connection;
       });
     },
 

@@ -836,6 +836,33 @@ describe("TEE MCP ingress", () => {
       },
     );
 
+    it("does not let another owner decline a request", async () => {
+      const { app, state } = await sharedIngress();
+      const scopeAccessRequest = {
+        scopes: ["chatgpt.history"],
+        requestedAt: new Date().toISOString(),
+      };
+      for (const id of ["mine-1", "theirs-1"])
+        await state.connections.mutate(id, (record) => ({
+          ...record,
+          scopeAccessRequest,
+        }));
+      const deny = async (id: string) => {
+        const uri = `${path}/${id}/scope-request/deny`;
+        return app.request(uri, {
+          method: "POST",
+          headers: { authorization: await claim("POST", uri) },
+        });
+      };
+      expect((await deny("theirs-1")).status).toBe(404);
+      expect((await deny("unbound-1")).status).toBe(404);
+      expect(
+        (await state.connections.getById("theirs-1"))?.scopeAccessRequest,
+      ).toEqual(scopeAccessRequest);
+      expect((await deny("mine-1")).status).toBe(200);
+      expect((await deny("mine-1")).status).toBe(409);
+    });
+
     it("refuses a replacement that drops an existing grant", async () => {
       const { app, state, verifyGrants } = await sharedIngress();
       const uri = `${path}/mine-1/approve`;

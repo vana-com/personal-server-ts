@@ -8,6 +8,7 @@ import {
   includesMcpGrants,
   isMcpHandshake,
   McpOAuthConflictError,
+  McpScopeRequestError,
   parseScopeAccessRequestArguments,
   toMcpConnectionView,
   toMcpOAuthAuthorizationView,
@@ -233,6 +234,48 @@ export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
       } catch (err) {
         if (err instanceof McpOAuthConflictError)
           return c.json({ error: "Connection changed; load it again" }, 409);
+        throw err;
+      }
+    });
+  });
+  // The owner approves a request with `/approve` and the wider grant; saying no
+  // changes no grant, so it needs only this. It answers as the same route of a
+  // Desktop server does, so one page can call both.
+  app.post("/v1/mcp/connections/:id/scope-request/deny", async (c) => {
+    const owner = await authorizeOwner(c, deps.origin);
+    if (owner instanceof Response) return owner;
+    return exclusive(async () => {
+      const id = c.req.param("id");
+      const binding = (await store.getConnection(id))?.binding;
+      if (!binding || !isSameOwner(binding.owner, owner))
+        return c.json(
+          {
+            error: {
+              code: 404,
+              errorCode: "MCP_CONNECTION_NOT_FOUND",
+              message: "Connection not found",
+            },
+          },
+          404,
+        );
+      try {
+        const connection = toMcpConnectionView(await store.denyAccess(id));
+        return c.json({ connection });
+      } catch (err) {
+        if (
+          err instanceof McpScopeRequestError ||
+          err instanceof McpOAuthConflictError
+        )
+          return c.json(
+            {
+              error: {
+                code: 409,
+                errorCode: "NO_PENDING_REQUEST",
+                message: "No pending request",
+              },
+            },
+            409,
+          );
         throw err;
       }
     });
