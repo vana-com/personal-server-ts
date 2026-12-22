@@ -36,6 +36,12 @@
           "p",
           [
             [
+              "wait",
+              "css",
+              "[data-testid=\"pdpp-instance-choice\"], [data-testid=\"pdpp-consent-review\"], [data-testid=\"pdpp-consent-fatal\"], [data-testid=\"pdpp-recovery\"], [data-testid=\"pdpp-source-refusal\"]",
+              60
+            ],
+            [
               "check",
               "css",
               "[data-testid=\"pdpp-instance-{p.stream}-{p.instance}\"]",
