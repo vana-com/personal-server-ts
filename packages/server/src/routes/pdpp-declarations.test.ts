@@ -254,6 +254,17 @@ describe("POST /pdpp/declarations — refusal carries the spec error shape", () 
     expect((await res.json()).error).toBe("untrusted_source");
   });
 
+  it("refuses a connector it serves when the declaration calls it provider_native", async () => {
+    const res = await submit(
+      declarationDocument({
+        source: { kind: "provider_native", id: SOURCE_ID },
+      }),
+    );
+
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toBe("untrusted_source");
+  });
+
   it("leaves nothing retained when it refuses", async () => {
     await submit(declarationDocument({ streams: [] }));
 
