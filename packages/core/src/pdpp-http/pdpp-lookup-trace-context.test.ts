@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { parseRecordQuery } from "../api/pdpp-record-query.js";
 import { resolveReadScope } from "../storage/pdpp-records/enforcement.js";
 import type { PdppTokenContext } from "../ports/pdpp-auth.js";
@@ -132,5 +132,57 @@ describe("lookup trace seams", () => {
         .events.filter((e) => "kind" in e)
         .map((e) => (e as { kind: string }).kind),
     ).toEqual(["record", "replica", "replica"]);
+  });
+  it("records asynchronous success and failure only after settlement, while synchronous work stays synchronous", async () => {
+    const recorder = createPdppLookupRecorder(true)!;
+    const observation = recorder.start();
+    const lookup = vi.spyOn(observation, "lookup");
+    let resolve!: (value: object) => void;
+    let reject!: (error: Error) => void;
+    const value = { found: true };
+    const failure = new Error("fixture failure");
+    const method = traceLookups(
+      {
+        find: () =>
+          new Promise<object>((done) => {
+            resolve = done;
+          }),
+        sync: () => value,
+      },
+      "record",
+    );
+    const func = traceLookups(
+      () =>
+        new Promise<never>((_done, refused) => {
+          reject = refused;
+        }),
+      "replica",
+    );
+    await runWithLookupObservation(
+      { observation, contractDigestFor: () => undefined },
+      async () => {
+        const pending = method.find();
+        const failed = func();
+        const rejection = expect(failed).rejects.toBe(failure);
+        expect(lookup).not.toHaveBeenCalled();
+        expect(method.sync()).toBe(value);
+        expect(lookup).toHaveBeenCalledTimes(1);
+        resolve(value);
+        expect(await pending).toBe(value);
+        expect(lookup.mock.calls.map(([kind]) => kind)).toEqual([
+          "record",
+          "record",
+        ]);
+        reject(failure);
+        await rejection;
+        expect(lookup.mock.calls.map(([kind]) => kind)).toEqual([
+          "record",
+          "record",
+          "replica",
+        ]);
+      },
+    );
+    observation.decide("proceeded", 200);
+    observation.complete();
   });
 });

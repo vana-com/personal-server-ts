@@ -373,7 +373,9 @@ function authenticateTokenClient(
     );
   }
   const registeredSecret = deps.registeredClient?.(clientId)?.client_secret;
-  if (registeredSecret !== undefined) {
+  // A legacy empty value is not a confidential-client credential.
+  // Any nonempty registered secret still requires an exact match.
+  if (registeredSecret) {
     if (
       presented.secret === undefined ||
       !secretEquals(presented.secret, registeredSecret)
@@ -3196,7 +3198,7 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
     let confidentialClientId: string | undefined;
     if (
       presented.clientId !== undefined &&
-      deps.registeredClient?.(presented.clientId)?.client_secret !== undefined
+      Boolean(deps.registeredClient?.(presented.clientId)?.client_secret)
     ) {
       if ((params.get("client_secret")?.length ?? 0) > 1) {
         return errorResponse(
@@ -3230,7 +3232,7 @@ export function pdppAuthRoutes(deps: PdppAuthRouteDeps): Hono {
           : undefined;
       if (
         tokenClientId !== undefined &&
-        deps.registeredClient?.(tokenClientId)?.client_secret !== undefined
+        Boolean(deps.registeredClient?.(tokenClientId)?.client_secret)
       ) {
         if ((params.get("client_secret")?.length ?? 0) > 1) {
           return errorResponse(

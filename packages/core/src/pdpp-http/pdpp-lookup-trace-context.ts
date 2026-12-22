@@ -59,6 +59,33 @@ function recordContractSelection(
     context.observation.recordContractAttempt(digest);
 }
 
+// Capture the request that made the call, not a later settlement context.
+function observeLookup(kind: PdppLookupKind, run: () => unknown): unknown {
+  const observation = storage.getStore()?.observation;
+  if (!observation) return run();
+  let result: unknown;
+  try {
+    result = run();
+  } catch (error) {
+    observation.lookup(kind);
+    throw error;
+  }
+  if (result instanceof Promise) {
+    return result.then(
+      (value) => {
+        observation.lookup(kind);
+        return value;
+      },
+      (error: unknown) => {
+        observation.lookup(kind);
+        throw error;
+      },
+    );
+  }
+  observation.lookup(kind);
+  return result;
+}
+
 /**
  * Wrap a dependency so each call to one of its functions is one lookup of
  * `kind` for the current request. A function-valued dependency counts its
@@ -75,17 +102,12 @@ export function traceLookups<T>(target: T, kind: PdppLookupKind): T {
     get(real, property) {
       const value = Reflect.get(real, property, real);
       if (typeof value !== "function") return value;
-      return (...args: unknown[]) => {
-        noteLookup(kind);
-        return value.apply(real, args);
-      };
+      return (...args: unknown[]) =>
+        observeLookup(kind, () => value.apply(real, args));
     },
     apply(real, thisArg, args) {
-      noteLookup(kind);
-      const result = Reflect.apply(
-        real as (...a: unknown[]) => unknown,
-        thisArg,
-        args,
+      const result = observeLookup(kind, () =>
+        Reflect.apply(real as (...a: unknown[]) => unknown, thisArg, args),
       );
       return result !== null &&
         typeof result === "object" &&

@@ -332,6 +332,13 @@ export async function createPdppAuthDeps(
         (candidate) => candidate.clientId === clientId,
       );
       const identity = registeredIdentities.get(clientId);
+      if (registered?.clientSecret === "") {
+        return {
+          client_id: registered.clientId,
+          redirect_uris: registered.redirectUris,
+          ...(identity && { identity }),
+        };
+      }
       return registered
         ? {
             client_id: registered.clientId,
