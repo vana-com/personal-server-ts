@@ -340,6 +340,11 @@ OPERATOR_TOKEN="pdpp-conformance-operator-0000000000000000"
 
 READY_TIMEOUT_SECONDS=180
 # The public document host this machine offers for client metadata documents (v3/parts/hosted.json), when it has one.
+# The suite passes no PDPP_ name on to a launcher, so a caller that keeps the state file elsewhere names it with
+# `--pass-env VANA_CONFORMANCE_DOCUMENT_HOST`; without it the server has no admission policy and AS-50b cannot be observed.
+if [ -z "${PDPP_RUN_DOCUMENT_HOST:-}" ] && [ -n "${VANA_CONFORMANCE_DOCUMENT_HOST:-}" ]; then
+  export PDPP_RUN_DOCUMENT_HOST="$VANA_CONFORMANCE_DOCUMENT_HOST"
+fi
 if [ -z "${PDPP_RUN_DOCUMENT_HOST:-}" ] && [ -f "${HOME:-}/pdpp-conf-offload/doctunnel/host.json" ]; then
   export PDPP_RUN_DOCUMENT_HOST="$HOME/pdpp-conf-offload/doctunnel/host.json"
 fi

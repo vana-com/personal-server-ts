@@ -219,11 +219,13 @@ jobs:
           account_pin=()
           if [ -n "$ACCOUNT_REF" ]; then account_pin=(--pin "components.account=$ACCOUNT_REF"); fi
           export VANA_CONFORMANCE_STAGE_FILE="$RUNNER_TEMP/conformance-stages"
+          # The launcher sets the server's local client admission policy from the document host; it gets no PDPP_ name.
+          export VANA_CONFORMANCE_DOCUMENT_HOST="$PDPP_RUN_DOCUMENT_HOST"
           measure() {
             rc=0
             : > "$VANA_CONFORMANCE_STAGE_FILE"
             (cd "$SUITE" && node --import tsx src/cli.ts run --product "$GITHUB_WORKSPACE/kit/conformance/v3" \
-              --executor suite --suite-arg=--assessment-public --pass-env VANA_ACCOUNT_CHECKOUT --pass-env VANA_CONFORMANCE_STAGE_FILE \
+              --executor suite --suite-arg=--assessment-public --pass-env VANA_ACCOUNT_CHECKOUT --pass-env VANA_CONFORMANCE_STAGE_FILE --pass-env VANA_CONFORMANCE_DOCUMENT_HOST \
               "${profile_pass[@]}" "${account_pin[@]}" --group "$plan" --out "$part") >"$RUNNER_TEMP/conformance-run.log" 2>&1 || rc=$?
           }
           measure
@@ -404,6 +406,7 @@ jobs:
           trap 'bash kit/conformance/scripts/document-host.sh stop "$host"' EXIT
           PDPP_RUN_DOCUMENT_HOST="$(bash kit/conformance/scripts/document-host.sh start "$host")"
           export PDPP_RUN_DOCUMENT_HOST
+          export VANA_CONFORMANCE_DOCUMENT_HOST="$PDPP_RUN_DOCUMENT_HOST"
           ids="$(cat "$RUNNER_TEMP/conformance-retry-ids")"
           if [ -z "$ids" ]; then
             cat "$RUNNER_TEMP/conformance-initial-table" >> "$GITHUB_STEP_SUMMARY"
@@ -415,7 +418,7 @@ jobs:
           if [ -n "$ACCOUNT_REF" ]; then account_pin=(--pin "components.account=$ACCOUNT_REF"); fi
           rc=0
           (cd "$SUITE" && node --import tsx src/cli.ts run --product "$GITHUB_WORKSPACE/kit/conformance/v3" \
-            --executor suite --suite-arg=--assessment-public --pass-env VANA_ACCOUNT_CHECKOUT \
+            --executor suite --suite-arg=--assessment-public --pass-env VANA_ACCOUNT_CHECKOUT --pass-env VANA_CONFORMANCE_DOCUMENT_HOST \
             "${account_pin[@]}" --select "$ids" --out "$RUNNER_TEMP/conformance-retry") >"$RUNNER_TEMP/conformance-retry.log" 2>&1 || rc=$?
           printf 'Retry measurement exit: %s\n' "$rc" | tee -a "$GITHUB_STEP_SUMMARY"
           # As for a slice: only on a refused run, and only the suite's own refusal lines; the rest of the log can carry
