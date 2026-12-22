@@ -108,7 +108,7 @@ profile, and leaves them out of every other slice. The targeted commands here ar
 ### Bounded read profile for the two rate-limit records
 
 Use a fresh disposable result directory and the usual Account checkout. Set
-`VANA_CONFORMANCE_READ_PROFILE=bounded` and pass it through the suite launcher
+`VANA_CONFORMANCE_READ_PROFILE=bounded-reads` and pass it through the suite launcher
 with `--pass-env VANA_CONFORMANCE_READ_PROFILE`. Select
 `rate-limit-exhaustion-refusal` and `rate-limit-refusal-retry-after` on this
 profile only. It sets a four-read burst and one read per second on the actual

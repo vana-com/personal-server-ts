@@ -115,7 +115,8 @@ esac
 # Opt in only for the measured read-limit cases; ordinary boots keep the product default.
 case "${VANA_CONFORMANCE_READ_PROFILE:-}" in
   "") unset PDPP_VANA_CONFORMANCE_BOUNDED_READS ;;
-  bounded) export PDPP_VANA_CONFORMANCE_BOUNDED_READS=1 ;;
+  # The suite hides every passed value in its report, so this must not be an ordinary word of the requirement text.
+  bounded-reads) export PDPP_VANA_CONFORMANCE_BOUNDED_READS=1 ;;
   *) die "unknown conformance read profile" ;;
 esac
 FAKETIME_LIBRARY="${FAKETIME_LIBRARY:-/usr/lib/x86_64-linux-gnu/faketime/libfaketime.so.1}"

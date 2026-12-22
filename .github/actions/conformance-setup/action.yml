@@ -38,7 +38,7 @@ runs:
         case "$profile" in
           "") ;;
           cache-bound) access_profile=cache-bound ;;
-          bounded) read_profile=bounded ;;
+          bounded) read_profile=bounded-reads ;;
           *) echo "Unrecognized conformance slice profile" >&2; exit 64 ;;
         esac
         printf 'VANA_CONFORMANCE_ACCESS_PROFILE=%s\nVANA_CONFORMANCE_READ_PROFILE=%s\n' \
