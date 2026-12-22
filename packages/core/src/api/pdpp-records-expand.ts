@@ -192,6 +192,24 @@ export type ChildRecords = (
   stream: string,
 ) => Promise<LocalRecord[]>;
 
+/** Create once per request; share a complete scan, including its failure. */
+export function memoizeChildRecords(load: ChildRecords): ChildRecords {
+  const scans = new Map<string, Map<string, ReturnType<ChildRecords>>>();
+  return (instance, stream) => {
+    let byStream = scans.get(instance);
+    if (!byStream) {
+      byStream = new Map();
+      scans.set(instance, byStream);
+    }
+    const previous = byStream.get(stream);
+    if (previous) return previous;
+    // The async wrapper also converts a synchronous reader throw to rejection.
+    const pending = (async () => load(instance, stream))();
+    byStream.set(stream, pending);
+    return pending;
+  };
+}
+
 /** The children a switched account's linked record query holds. */
 export function recordQueryChildren(recordQuery: RecordQuery): ChildRecords {
   return async (instance, stream) => {

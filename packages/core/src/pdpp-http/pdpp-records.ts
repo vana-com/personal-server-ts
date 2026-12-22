@@ -19,6 +19,7 @@ import { parseRecordQuery } from "../api/pdpp-record-query.js";
 import {
   type ChildRecords,
   expandedMember,
+  memoizeChildRecords,
   recordQueryChildren,
   resolveExpansions,
 } from "../api/pdpp-records-expand.js";
@@ -977,7 +978,9 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
             (plan.ownerFilter?.(row) ?? true)),
     });
     const children =
-      plan.expansions.length > 0 ? legacyChildren(context) : undefined;
+      plan.expansions.length > 0
+        ? memoizeChildRecords(legacyChildren(context))
+        : undefined;
     return {
       object: "list",
       has_more: page.hasMore,
