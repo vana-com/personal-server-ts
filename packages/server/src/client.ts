@@ -149,6 +149,10 @@ export async function startPersonalServer(
         rootPath: options.rootPath,
         dataDir: options.dataDir,
         ownerSignature: options.ownerSignature,
+        // A host that passes sync off states the owner's storage choice
+        // (Desktop's "Only on this computer"). The merged config cannot tell
+        // that from the default, so an unstated choice changes nothing.
+        cloudStorageOff: options.configDefaults?.sync?.enabled === false,
         gatewayClient: options.gatewayClient,
         readFulfillmentReporter: options.readFulfillmentReporter,
         mcpOAuthApprovalUrl: options.mcpOAuthApprovalUrl,
