@@ -418,6 +418,12 @@ export interface CreateServerOptions {
   dataDir?: string;
   ownerSignature?: `0x${string}`;
   /**
+   * The host states that the owner keeps data only on this computer: apps may
+   * not pay to read it. Not derived from `config.sync.enabled`, which is also
+   * false on a server nobody ever asked. Ignored on hosted servers.
+   */
+  cloudStorageOff?: boolean;
+  /**
    * The owner's DRK handed over by the host. Wins over the
    * `VANA_DRK` environment variable (DRK Minimum spec 4.9 boot order).
    */
@@ -2451,6 +2457,9 @@ async function bootstrapServer(
     gateway: isEnclave ? withAccessLookups(gatewayClient) : gatewayClient,
     gatewayConfig: config.gateway,
     paymentEnabled: config.payment.enabled,
+    // Hosted servers have no such setting, whatever their config says.
+    cloudStorageOff: () =>
+      options?.cloudStorageOff === true && !cloudMode && !isEnclave,
     ownAppAccountUrl: config.payment.ownAppAccountUrl,
     gatewayUrl: config.gateway.url,
     lineageGateway,

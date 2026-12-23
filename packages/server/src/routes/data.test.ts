@@ -3504,6 +3504,36 @@ describe("X402 payment on GET /v1/data/:scope", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it("sends no payment when storage is turned off while the payment is checked", async () => {
+    let off = false;
+    let lookups = 0;
+    const app = createX402App({
+      cloudStorageOff: () => off,
+      gateway: createMockGateway({
+        // The second lookup is the payment step's own, after its first check.
+        getGrant: vi.fn(async () => {
+          if (++lookups === 2) off = true;
+          return paidGrant();
+        }),
+      }),
+    });
+    await ingest(app, "instagram.profile", { username: "test" });
+    const gatewayFetch = vi.fn();
+    vi.stubGlobal("fetch", gatewayFetch);
+
+    const res = await getWithPayment(
+      app,
+      "instagram.profile",
+      await signedXPayment(),
+    );
+    expect(lookups).toBe(2);
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({
+      error: { errorCode: "CLOUD_STORAGE_OFF" },
+    });
+    expect(gatewayFetch).not.toHaveBeenCalled();
+  });
+
   it("answers 410 for a deleted scope before issuing any payment challenge", async () => {
     // Deletion is checked ahead of the x402 cycle so a builder is never
     // charged (or even challenged) for data the owner deleted.

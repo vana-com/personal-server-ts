@@ -274,6 +274,8 @@ export interface AppDeps {
    * Off-by-default to keep dev / test setups frictionless.
    */
   paymentEnabled?: boolean;
+  /** See `PersonalServerDataApiDeps.cloudStorageOff`. */
+  cloudStorageOff?: () => boolean;
   ownAppAccountUrl?: string;
   /**
    * Lifetime in seconds of grants the server signs itself for MCP
@@ -1066,6 +1068,7 @@ export function createApp(deps: AppDeps): ServerApp {
     gatewayUrl:
       deps.gatewayUrl ?? deps.config?.gateway.url ?? deps.gatewayConfig?.url,
     paymentEnabled: deps.paymentEnabled,
+    cloudStorageOff: deps.cloudStorageOff,
     ownAppAccountUrl: deps.ownAppAccountUrl,
     lineageGateway: deps.lineageGateway,
     writeSessionStore,
@@ -1214,6 +1217,7 @@ export function createApp(deps: AppDeps): ServerApp {
       : deps.gateway,
     gatewayConfig: deps.gatewayConfig,
     paymentEnabled: deps.paymentEnabled,
+    cloudStorageOff: deps.cloudStorageOff,
     ownAppAccountUrl: deps.ownAppAccountUrl,
     mcpGrantTtlSeconds: deps.mcpGrantTtlSeconds,
     devToken: deps.devToken,
