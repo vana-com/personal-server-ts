@@ -18,6 +18,7 @@ privacy boundary" (L1212-L1241).
 | `POST /pdpp/v1/token`, `/introspect`, `/token/revoke`                                  | client / RS                                              | not part of this case | consult no protected owner state before the code or token is presented                                                                            |
 | `POST /pdpp/v1/owner/token`                                                            | owner wallet proof                                       | not exercised         | owner-facing: answers 404 for a source with no declaration and no connection. Only the authenticated owner's own broker sees it.                  |
 | Pushed authorization requests, noninteractive requests, front-channel `GET /authorize` | —                                                        | n/a                   | not offered by this AS                                                                                                                            |
+| `GET /mcp/oauth/authorize`                                                             | Vana MCP clients                                         | no                    | not a PDPP authorization path (Vana MCP grants); not exercised by these tests                                                                     |
 
 ## Protected-state variants
 

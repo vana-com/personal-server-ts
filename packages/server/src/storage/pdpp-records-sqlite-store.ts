@@ -17,12 +17,15 @@ import type { ReplicaCanonicalPort } from "./pdpp-replica-canonical-port.js";
 import {
   binaryLength,
   readBinary,
+  readBinaryRange,
   verifyBinary,
 } from "./pdpp-binary-chunks.js";
 import type { DeclarationBinding } from "@opendatalabs/personal-server-ts-core/replication/envelope";
 import { timeSortKey } from "@opendatalabs/personal-server-ts-core/pdpp";
 import {
   selectSyncChange,
+  createSyncReferences,
+  type ChangesSinceCursorPayload,
   decodeListCursor,
   decodeSyncPageCursor,
   listSnapshotPage,
@@ -665,6 +668,16 @@ export interface CanonicalBlobBytes {
   has(blobId: string): boolean;
   /** The stored bytes, only when they match `meta`'s size and hash. */
   readVerified(meta: PdppBlobMeta): Uint8Array<ArrayBuffer> | undefined;
+  /**
+   * Bytes `start..endInclusive`, size-checked against `meta` but not hashed:
+   * for a blob a caller already read whole through `readVerified`. Same
+   * source order as `readVerified`.
+   */
+  readRange(
+    meta: PdppBlobMeta,
+    start: number,
+    endInclusive: number,
+  ): Uint8Array<ArrayBuffer> | undefined;
   /** Run first in a blob write transaction. */
   clearMalformed(blobId: string): void;
   write(blobId: string, bytes: Uint8Array): void;
@@ -897,6 +910,12 @@ export function createSqliteRecordStore(
   const getBlobStmt = db.prepare("SELECT * FROM pdpp_blobs WHERE blob_id = ?");
   const findBlobRefsStmt = db.prepare(
     `SELECT r.instance, r.stream, r.record_key FROM pdpp_records r WHERE r.blob_id = ? AND r.deleted = 0${unquarantined("r")}`,
+  );
+  // A blob may be held by any top-level field shaped `{ blob_id }`, not only
+  // `blob_ref` (spec-core §8, found by shape). The indexed column covers
+  // `blob_ref`; this scan answers only when that finds nothing.
+  const findBlobRefsByShapeStmt = db.prepare(
+    `SELECT r.instance, r.stream, r.record_key FROM pdpp_records r WHERE r.deleted = 0 AND json_valid(r.data) AND EXISTS (SELECT 1 FROM json_each(r.data) f WHERE f.type = 'object' AND json_extract(f.value, '$.blob_id') = ?)${unquarantined("r")}`,
   );
   const insertBlobBytesStmt = db.prepare(
     "INSERT INTO pdpp_blob_bytes (blob_id, bytes) VALUES (@blob_id, @bytes)",
@@ -2147,11 +2166,15 @@ export function createSqliteRecordStore(
     let horizon: number;
     let sinceHorizon: number | null;
     let offset = 0;
+    let page: ChangesSinceCursorPayload | undefined;
+    let checkpoint: ChangesSinceCursorPayload | undefined;
 
     if (options.cursor) {
       const payload = decodeSyncPageCursor(options.cursor, options.order);
+      page = payload;
       assertCursorScope(payload, stream);
       horizon = parseHorizon(payload.horizon);
+      if (horizon > readWriteClock()) throw new CursorExpiredError();
       sinceHorizon =
         payload.sinceHorizon !== null
           ? parseHorizon(payload.sinceHorizon)
@@ -2176,6 +2199,11 @@ export function createSqliteRecordStore(
       sinceHorizon = parseHorizon(payload.horizon);
       replica?.assertCursorIntegrity(payload, options.instanceIds, undefined);
       horizon = freshHorizon ?? allocateHorizon();
+      // A checkpoint cannot be newer than this store's own write clock. One
+      // that is was issued before the store lost history, so the history it
+      // names is gone.
+      if (sinceHorizon > horizon) throw new CursorExpiredError();
+      checkpoint = payload;
     } else {
       sinceHorizon = null;
       horizon = freshHorizon ?? allocateHorizon();
@@ -2193,8 +2221,36 @@ export function createSqliteRecordStore(
       ? snapshotRows(stream, visibleIds, horizon)
       : [];
 
+    const targetAt = db.prepare(
+      `SELECT c.* FROM pdpp_record_changes c INDEXED BY idx_pdpp_record_changes_snapshot_latest
+       WHERE c.instance = ? AND c.stream = ? AND c.record_key = ? AND c.written_at <= ?${unquarantined("c")}
+       ORDER BY c.written_at DESC, c.version DESC LIMIT 1`,
+    );
+    const deletedAfter =
+      db.prepare(`SELECT 1 FROM pdpp_record_changes INDEXED BY idx_pdpp_record_changes_snapshot_latest
+      WHERE instance = ? AND stream = ? AND record_key = ? AND written_at > ? AND deleted = 1 LIMIT 1`);
+    const references = createSyncReferences<number>({
+      options,
+      history: {
+        at: (instance, targetStream, recordKey, at) => {
+          const row = targetAt.get(instance, targetStream, recordKey, at) as
+            RecordRowDb | undefined;
+          return row && !row.deleted
+            ? (toRow(row) as PdppStoredRecord)
+            : undefined;
+        },
+        deletedAfter: (instance, targetStream, recordKey, at) =>
+          deletedAfter.get(instance, targetStream, recordKey, at) !== undefined,
+      },
+      horizon,
+      sinceHorizon,
+      page,
+      checkpoint,
+    });
+
     const changed: PdppRecordRow[] = [];
     for (const entry of latestRows) {
+      let written = true;
       if (sinceHorizon !== null) {
         const wroteSincePrior = db
           .prepare(
@@ -2209,7 +2265,9 @@ export function createSqliteRecordStore(
             sinceHorizon,
             horizon,
           );
-        if (!wroteSincePrior) continue;
+        written = wroteSincePrior !== undefined;
+        if (!written && !references.candidate(toRow(entry as RecordRowDb)))
+          continue;
       }
 
       const previous =
@@ -2229,10 +2287,35 @@ export function createSqliteRecordStore(
                 entry.record_key,
                 sinceHorizon,
               ) as RecordRowDb | undefined);
+      const current = toRow(entry as RecordRowDb);
+      // A record erased and rewritten since the prior session was withheld
+      // from that session's pages while it was open, so it is delivered here
+      // even when its content matches the earlier version.
+      const rewritten =
+        sinceHorizon !== null &&
+        !current.deleted &&
+        (!options.isVisible || options.isVisible(current)) &&
+        db
+          .prepare(
+            `SELECT 1 FROM pdpp_record_changes
+             WHERE stream = ? AND instance = ? AND record_key = ? AND deleted = 1
+             AND written_at > ? AND written_at <= ? LIMIT 1`,
+          )
+          .get(
+            entry.stream,
+            entry.instance,
+            entry.record_key,
+            sinceHorizon,
+            horizon,
+          ) !== undefined;
+      const prior = previous && !rewritten ? toRow(previous) : undefined;
       const selected = selectSyncChange(
-        toRow(entry as RecordRowDb),
-        previous ? toRow(previous) : undefined,
+        current,
+        prior,
         options,
+        options.references || !written
+          ? references.selection(current, prior, written)
+          : undefined,
       );
       if (selected) changed.push(selected);
     }
@@ -2241,25 +2324,28 @@ export function createSqliteRecordStore(
     // `order` selects (RS item 21).
     const direction = options.order === "desc" ? -1 : 1;
     changed.sort((a, b) => direction * compareRecordIdentity(a, b));
-    const page = changed.slice(offset, offset + options.limit);
+    let rows = changed.slice(offset, offset + options.limit);
     const hasMore = offset + options.limit < changed.length;
     if (options.expireOnErasure && horizon < readWriteClock()) {
-      const erasure =
-        db.prepare(`SELECT 1 FROM pdpp_record_changes INDEXED BY idx_pdpp_record_changes_snapshot_latest
-        WHERE instance = ? AND stream = ? AND record_key = ? AND written_at > ? AND deleted = 1 LIMIT 1`);
-      if (
-        page.some(
-          (row) =>
-            !row.deleted &&
-            erasure.get(row.instance, stream, row.recordKey, horizon) !==
-              undefined,
-        )
-      )
-        throw new CursorExpiredError();
+      // A record erased after the session horizon is not served on a later
+      // page, even if it was rewritten: the next session delivers it. Dropping
+      // it from the page, not the session list, keeps the offsets of the
+      // remaining pages stable.
+      const erased = db.prepare(
+        `SELECT 1 FROM pdpp_record_changes INDEXED BY idx_pdpp_record_changes_snapshot_latest
+        WHERE instance = ? AND stream = ? AND record_key = ? AND written_at > ? AND deleted = 1 LIMIT 1`,
+      );
+      rows = rows.filter(
+        (row) =>
+          row.deleted ||
+          erased.get(row.instance, stream, row.recordKey, horizon) ===
+            undefined,
+      );
     }
+    const data = rows.map((row) => references.serve(row));
 
     return {
-      data: page,
+      data,
       hasMore,
       nextCursor: hasMore
         ? encodeCursor({
@@ -2272,6 +2358,7 @@ export function createSqliteRecordStore(
             offset: offset + options.limit,
             orderKey: "code-point",
             order: options.order ?? "asc",
+            ...references.pageState(),
           })
         : undefined,
       nextChangesSince: hasMore
@@ -2284,6 +2371,7 @@ export function createSqliteRecordStore(
             horizon: String(horizon),
             sinceHorizon: null,
             offset: 0,
+            ...references.checkpointState(),
           }),
     };
   }
@@ -2361,6 +2449,37 @@ export function createSqliteRecordStore(
       if (stored.byteLength !== meta.sizeBytes) return undefined;
       return createHash("sha256").update(stored).digest("hex") === meta.sha256
         ? (stored as Uint8Array<ArrayBuffer>)
+        : undefined;
+    },
+    readRange(meta, start, endInclusive) {
+      if (
+        !Number.isSafeInteger(start) ||
+        !Number.isSafeInteger(endInclusive) ||
+        start < 0 ||
+        endInclusive < start ||
+        endInclusive >= meta.sizeBytes
+      )
+        return undefined;
+      const length = endInclusive - start + 1;
+      const row = db
+        .prepare(
+          "SELECT length(bytes) AS size, substr(bytes, ?, ?) AS bytes FROM pdpp_blob_bytes WHERE blob_id = ?",
+        )
+        .get(start + 1, length, meta.blobId) as
+        { size: number; bytes: Buffer } | undefined;
+      if (row)
+        return row.size === meta.sizeBytes && row.bytes.length === length
+          ? (new Uint8Array(row.bytes) as Uint8Array<ArrayBuffer>)
+          : undefined;
+      return chunkStore()
+        ? readBinaryRange(
+            db,
+            "canonical",
+            meta.blobId,
+            meta.sizeBytes,
+            start,
+            endInclusive,
+          )
         : undefined;
     },
     clearMalformed: () => {},
@@ -2477,6 +2596,17 @@ export function createSqliteRecordStore(
     });
   }
 
+  function getBlobRange(
+    blobId: string,
+    start: number,
+    endInclusive: number,
+  ): Uint8Array<ArrayBuffer> | undefined {
+    return inReadSnapshot(() => {
+      const meta = getBlobMeta(blobId);
+      return meta ? blobBytes.readRange(meta, start, endInclusive) : undefined;
+    });
+  }
+
   return {
     writeClock,
     listConnections,
@@ -2563,12 +2693,14 @@ export function createSqliteRecordStore(
     getBlobMeta,
     storeBlobBytes,
     getBlobBytes,
+    getBlobRange,
     findBlobReferences: (blobId: string) => {
-      const rows = findBlobRefsStmt.all(blobId) as Array<{
-        instance: string;
-        stream: string;
-        record_key: string;
-      }>;
+      type Row = { instance: string; stream: string; record_key: string };
+      const indexed = findBlobRefsStmt.all(blobId) as Row[];
+      const rows =
+        indexed.length > 0
+          ? indexed
+          : (findBlobRefsByShapeStmt.all(blobId) as Row[]);
       return rows.map((row) => ({
         instance: row.instance,
         stream: row.stream,

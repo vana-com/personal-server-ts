@@ -120,6 +120,30 @@ describe("§9 AS item 4 — wildcards expand to explicit streams", () => {
       "top_artists",
     ]);
   });
+
+  it("expands a selection preset matched by id, ahead of a legacy name", () => {
+    // Core L782: the request names the preset's `id`. A different preset
+    // carrying that string only as its legacy `name` must not win.
+    const byId: DeclarationSnapshot = {
+      ...snapshot,
+      selection_presets: [
+        {
+          id: "social_summary",
+          name: "legacy_label",
+          streams: [{ name: "profile" }],
+        },
+        { name: "social_summary", streams: [{ name: "top_artists" }] },
+      ],
+    };
+    const result = resolveSelection(
+      request({ streams: undefined, selection_preset: "social_summary" }),
+      byId,
+      singleInstance,
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.streams.map((s) => s.name)).toEqual(["profile"]);
+  });
 });
 
 describe("§9 AS item 13 / §6 — fields resolve to explicit lists", () => {

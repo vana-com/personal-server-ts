@@ -1,0 +1,34 @@
+{
+  "_slot": {
+    "recordId": "AS-34c",
+    "status": "ready",
+    "reason": "The part that requests alone cannot decide.",
+    "evidenceMethod": "exchange",
+    "role": "authorization-server",
+    "level": "normative-statement",
+    "coreLine": 2550,
+    "coreText": "Binds the identity, exact string, and any chosen language tag of each declaration display value shown on final review into the final approval artifact, the review revision or digest, and retained consent evidence.",
+    "sourceDraft": "Product code at the measured commit.",
+    "reviewState": "Each cited file was read at the base and is unchanged in the measured commit.",
+    "candidateDrafts": [],
+    "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
+    "filledBy": {
+      "signer": "sign.mts --signer (Tim's chosen signer name; never preset)",
+      "issuedAt": "sign.mts at signing time",
+      "expiresAt": "sign.mts --days after issuedAt",
+      "subjectSha256": "sign.mts: subjectSha256({party,artifactSha256,configSha256}) from --party-id, --artifact, --config-sha256",
+      "signature": "sign.mts --key: Ed25519 over statementPayload, base64"
+    },
+    "verdict": "DRAFT"
+  },
+  "kind": "self-signed",
+  "requirementIds": [
+    "AS-34c"
+  ],
+  "signer": "<FILLED_BY sign.mts --signer>",
+  "statement": "For locked-rule reviews, this Personal Server binds each declaration display value its review model shows - the source display.name, each shown stream's description, display.label and display.detail, and the consent-time field's display meaning where a time constraint is shown - as an entry carrying the value's declaration identity, its exact chosen string and any chosen language tag, into the review digest the approval must carry back, and issuance refuses when the recomputed digest differs (packages/core/src/pdpp/review.ts:166-180,444-504,564-602; packages/core/src/pdpp/issuance.ts:305-325). The same display_values entries are retained in consent evidence as displayed.display_values (packages/core/src/pdpp/issuance.ts:409-445). Reading of the captured final-review text inventoried at conformance/reviews/declaration-display-inventories.json: the captured pages show only display.name and streams[fixture_items].display.label, plus streams[fixture_items].description on the later captures, which are among the bound kinds above; no preset label, view label or other field meaning was read on those captured pages.",
+  "issuedAt": "<FILLED_BY sign.mts>",
+  "expiresAt": "<FILLED_BY sign.mts>",
+  "subjectSha256": "<FILLED_BY sign.mts>",
+  "signature": "<FILLED_BY sign.mts>"
+}

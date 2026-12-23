@@ -237,14 +237,28 @@ describe("AS item 11 — resources are canonical, never percent-decoded", () => 
     ).toBe(true);
   });
 
+  // Core 1190, 1222: whether an entry is a compound key depends on the
+  // stream's `primary_key`, which is the owner's declaration on a Personal
+  // Server. Its canonical form is judged against that declaration (selection.ts,
+  // selection.test.ts) and refused only in owner review, so public validation
+  // accepts every non-empty string entry. A non-string or empty entry stays
+  // public invalidity.
   it.each([['[ "x","y"]'], ['["x", "y"]'], ['["x",1]'], ["[]"], ['["x"']])(
-    "rejects the non-canonical compound key %s",
+    "leaves the form of %s to the declaration-dependent check",
     (raw) => {
-      rejected(
-        detail({ streams: [{ name: "a", fields: ["*"], resources: [raw] }] }),
-      );
+      expect(
+        validatePublicDetail(
+          detail({ streams: [{ name: "a", fields: ["*"], resources: [raw] }] }),
+        ).ok,
+      ).toBe(true);
     },
   );
+
+  it.each([[""], [1], [null]])("rejects the non-string entry %s", (raw) => {
+    rejected(
+      detail({ streams: [{ name: "a", fields: ["*"], resources: [raw] }] }),
+    );
+  });
 
   it("freezes a %-sequence into the grant exactly as sent, never decoded", () => {
     const result = resolveSelection(
@@ -740,6 +754,36 @@ describe("AS items 25, 44 — RFC 7009 client revocation", () => {
         credential: "refresh_token",
       },
     ]);
+  });
+
+  it("ends the grant but records no disposition for a refresh token whose family lost its bearer linkage", () => {
+    const { grant, issued } = seed("continuous");
+    // As a pre-link build left it: no access token of the grant names the
+    // family, so refresh is refused and the client needs fresh consent.
+    (
+      store as unknown as {
+        db: { prepare(s: string): { run(...a: unknown[]): void } };
+      }
+    ).db
+      .prepare(
+        "UPDATE pdpp_access_tokens SET family_id = NULL WHERE grant_id = ?",
+      )
+      .run(grant.grant_id);
+    expect(tokens.refresh({ refreshToken: issued.refresh_token! }).ok).toBe(
+      false,
+    );
+    const result = tokens.revokeClientToken({
+      token: issued.refresh_token!,
+      clientId: "c",
+      disposition: "delete",
+    });
+    expect(result).toEqual({
+      ok: true,
+      endedGrants: [grant.grant_id],
+      dispositionRecorded: false,
+    });
+    expect(store.getGrant(grant.grant_id)?.revokedAt).not.toBeNull();
+    expect(store.listDispositions(grant.grant_id)).toEqual([]);
   });
 
   it("ends the grant but records no disposition for a superseded refresh token (P4 variant)", () => {

@@ -172,6 +172,31 @@ describe("§9 AS item 2 — validate against the retained snapshot", () => {
     expect(result.failure.code).toBe("unknown_preset");
   });
 
+  it("accepts a selection preset matched by id, ahead of a legacy name", () => {
+    // Core L782: the request names the preset's `id`. The preset carrying
+    // that string only as its legacy `name` names an undeclared stream, so
+    // matching it first would fail validation.
+    const byId: DeclarationSnapshot = {
+      ...snapshot,
+      selection_presets: [
+        {
+          id: "chosen",
+          name: "other",
+          streams: [{ name: "top_artists", fields: ["*"] }],
+        },
+        {
+          name: "chosen",
+          streams: [{ name: "not_a_stream", fields: ["*"] }],
+        },
+      ],
+    };
+    const result = validateSelectionRequest(
+      request({ streams: undefined, selection_preset: "chosen" }),
+      byId,
+    );
+    expect(result.ok).toBe(true);
+  });
+
   it("rejects time_range on a stream with no consent_time_field", () => {
     // §6: the declaration's consent_time_field is the authoritative signal
     // that a stream is time-range-capable.
@@ -182,6 +207,44 @@ describe("§9 AS item 2 — validate against the retained snapshot", () => {
         ],
       }),
       snapshot,
+    );
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.failure.code).toBe("unsupported_selection_parameter");
+  });
+
+  it("rejects resources on a stream declaring resources selection unsupported", () => {
+    const unsupported: DeclarationSnapshot = {
+      ...snapshot,
+      streams: snapshot.streams.map((s) =>
+        s.name === "top_artists"
+          ? { ...s, selection: { fields: true, resources: false } }
+          : s,
+      ),
+    };
+    const result = validateSelectionRequest(
+      request({
+        streams: [{ name: "top_artists", resources: ["artist-1"] }],
+      }),
+      unsupported,
+    );
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.failure.code).toBe("unsupported_selection_parameter");
+  });
+
+  it("rejects fields on a stream declaring fields selection unsupported", () => {
+    const unsupported: DeclarationSnapshot = {
+      ...snapshot,
+      streams: snapshot.streams.map((s) =>
+        s.name === "top_artists"
+          ? { ...s, selection: { fields: false, resources: true } }
+          : s,
+      ),
+    };
+    const result = validateSelectionRequest(
+      request({ streams: [{ name: "top_artists", fields: ["id"] }] }),
+      unsupported,
     );
     expect(result.ok).toBe(false);
     if (result.ok) return;
@@ -240,6 +303,41 @@ describe("§6 / §9 AS item 12 — views and fields", () => {
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.failure.code).toBe("unknown_field");
+  });
+
+  it("accepts a view declared on the stream itself", () => {
+    const withStreamView: DeclarationSnapshot = {
+      ...snapshot,
+      streams: snapshot.streams.map((s) =>
+        s.name === "top_artists"
+          ? { ...s, views: [{ name: "summary", fields: ["id", "name"] }] }
+          : s,
+      ),
+    };
+    const result = validateSelectionRequest(
+      request({ streams: [{ name: "top_artists", view: "summary" }] }),
+      withStreamView,
+    );
+    expect(result.ok).toBe(true);
+  });
+
+  it("prefers the stream's own view over a top-level view of the same name", () => {
+    // The top-level "summary" names a field the stream does not declare;
+    // the stream's own definition is the one that must resolve.
+    const colliding: DeclarationSnapshot = {
+      ...snapshot,
+      views: [{ name: "summary", fields: ["id", "not_in_schema"] }],
+      streams: snapshot.streams.map((s) =>
+        s.name === "top_artists"
+          ? { ...s, views: [{ name: "summary", fields: ["id", "name"] }] }
+          : s,
+      ),
+    };
+    const result = validateSelectionRequest(
+      request({ streams: [{ name: "top_artists", view: "summary" }] }),
+      colliding,
+    );
+    expect(result.ok).toBe(true);
   });
 
   it("rejects an unknown view name", () => {
@@ -346,6 +444,26 @@ describe("§9 AS item 11 — resource key shape", () => {
   it("rejects a simple string where a compound key is declared", () => {
     const result = validateSelectionRequest(
       request({ streams: [{ name: "play_events", resources: ["u1"] }] }),
+      snapshot,
+    );
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.failure.code).toBe("invalid_resource_key");
+  });
+
+  // AS-11c / Core §4: "The AS MUST reject a `resources[]` entry that is not in
+  // canonical form." Whether an entry is a compound key depends on the
+  // declaration, so this is judged here and deferred to owner review, not
+  // refused as public invalidity (Core 1222; public-validation.ts).
+  it.each([
+    ['[ "u1","t1"]'],
+    ['["u1", "t1"]'],
+    ['["u1",1]'],
+    ["[]"],
+    ['["u1"'],
+  ])("rejects the non-canonical compound key %s", (raw) => {
+    const result = validateSelectionRequest(
+      request({ streams: [{ name: "play_events", resources: [raw] }] }),
       snapshot,
     );
     expect(result.ok).toBe(false);

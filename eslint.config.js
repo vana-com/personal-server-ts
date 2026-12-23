@@ -55,6 +55,8 @@ export default tseslint.config(
       "packages/server/src/localdb/*.cjs",
       // Offline parity generator; never built or published.
       "packages/core/parity-oracle/**",
+      // The PDPP conformance target: linted with the pinned suite's toolchain, not this repository's.
+      "conformance/**",
     ],
   },
   ...tseslint.configs.recommended,

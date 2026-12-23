@@ -99,7 +99,7 @@ function ingestTo(
             instance,
             stream: "activities",
             key: row.delete as string,
-            data: null,
+            data: { id: row.delete },
             emitted_at: emittedAt,
             op: "delete" as const,
           }

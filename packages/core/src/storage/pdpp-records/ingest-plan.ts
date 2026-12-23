@@ -1,4 +1,5 @@
 import {
+  assertProducerKey,
   encodeRecordKey,
   keyMatchesData,
   RecordKeyError,
@@ -42,6 +43,15 @@ export type RecordDataValidator = (
   data: Record<string, unknown>,
 ) => string | null;
 
+export interface IngestPlanOptions {
+  /**
+   * The record is one the app already stores (a local publication), not a
+   * producer's record arriving at a write interface: its key keeps the
+   * stored encoding instead of the producer rule (`assertProducerKey`).
+   */
+  storedKeys?: boolean;
+}
+
 export function planIngest(
   index: number,
   envelope: PdppRecordEnvelopeInput,
@@ -49,6 +59,7 @@ export function planIngest(
   primaryKey: string[],
   current: (recordKey: string) => CurrentContent | undefined,
   validateData?: RecordDataValidator,
+  options: IngestPlanOptions = {},
 ): IngestPlan {
   const reject = (reason: string): IngestPlan => ({
     outcome: { index, outcome: "rejected", reason },
@@ -77,6 +88,28 @@ export function planIngest(
     if (err instanceof RecordKeyError) return reject(err.message);
     throw err;
   }
+  // Every op, delete included, must carry data whose declared primary-key
+  // fields are present, valid, and agree with the envelope key, checked
+  // before any lookup outcome or write.
+  const data = envelope.data;
+  if (data === null || typeof data !== "object" || Array.isArray(data)) {
+    return reject(
+      envelope.op === "delete"
+        ? "data must be a JSON object for delete"
+        : "data must be a JSON object for upsert",
+    );
+  }
+  try {
+    if (!options.storedKeys) assertProducerKey(envelope.key, data, primaryKey);
+    if (!keyMatchesData(envelope.key, data, primaryKey)) {
+      return reject(
+        "envelope key does not match data's declared primary_key fields",
+      );
+    }
+  } catch (err) {
+    if (err instanceof RecordKeyError) return reject(err.message);
+    throw err;
+  }
   const existing = current(recordKey);
 
   if (envelope.op === "delete") {
@@ -90,20 +123,6 @@ export function planIngest(
     };
   }
 
-  const data = envelope.data;
-  if (data === null || typeof data !== "object" || Array.isArray(data)) {
-    return reject("data must be a JSON object for upsert");
-  }
-  try {
-    if (!keyMatchesData(envelope.key, data, primaryKey)) {
-      return reject(
-        "envelope key does not match data's declared primary_key fields",
-      );
-    }
-  } catch (err) {
-    if (err instanceof RecordKeyError) return reject(err.message);
-    throw err;
-  }
   // Before the equality check, so the outcome depends only on the data and
   // the declared schema, never on what happens to be stored already.
   const violation = validateData?.(envelope.stream, envelope.instance, data);

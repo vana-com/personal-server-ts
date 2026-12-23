@@ -1,0 +1,449 @@
+name: Conformance full run (unsigned)
+
+on:
+  workflow_call:
+    inputs:
+      account_ref:
+        description: Unity Surfaces commit to measure
+        type: string
+        default: ""
+      kit_ref:
+        description: Personal Server kit ref
+        type: string
+        default: main
+      slices:
+        # 32 is the shape the published result was measured in (about 35 tests per Account). With 16, about 70 tests
+        # shared one Account and later owner approvals failed in the same slices on every run.
+        description: Number of independent measurement jobs
+        type: number
+        default: 32
+    secrets:
+      UNITY_SURFACES_DEPLOY_KEY:
+        required: false
+  workflow_dispatch:
+    inputs:
+      show_log_tail:
+        description: "Show recent CI status lines only; private measurement logs are never printed"
+        type: boolean
+        default: false
+  schedule:
+    - cron: "23 5 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: conformance-full-run-${{ github.repository }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.repository != 'vana-com/personal-server-ts' && github.event_name != 'schedule' }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      enabled: ${{ steps.admission.outputs.enabled }}
+      slices: ${{ steps.split.outputs.slices }}
+      kit_sha: ${{ steps.kit.outputs.sha }}
+    steps:
+      - name: Check Account access
+        id: admission
+        env:
+          ACCOUNT_REF: ${{ inputs.account_ref }}
+          KEY: ${{ inputs.account_ref == '' && secrets.UNITY_SURFACES_DEPLOY_KEY || '' }}
+        run: |
+          if [ -n "$ACCOUNT_REF" ] && ! [[ "$ACCOUNT_REF" =~ ^[a-f0-9]{40}$ ]]; then
+            echo 'account_ref must be the full Unity Surfaces commit ID' >&2
+            exit 64
+          fi
+          if [ -n "$ACCOUNT_REF" ] || [ -n "$KEY" ]; then
+            echo 'enabled=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'enabled=false' >> "$GITHUB_OUTPUT"
+            msg='NOT RUN: no Account checkout or read-only UNITY_SURFACES_DEPLOY_KEY was provided.'
+            printf '%s\n' "$msg" >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::$msg"
+            exit 1
+          fi
+      - uses: actions/checkout@v7
+        if: steps.admission.outputs.enabled == 'true'
+        with:
+          repository: vana-com/personal-server-ts
+          ref: ${{ github.repository == 'vana-com/personal-server-ts' && github.sha || inputs.kit_ref || 'main' }}
+          path: kit
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Pin the selected kit for all jobs
+        id: kit
+        if: steps.admission.outputs.enabled == 'true'
+        run: echo "sha=$(git -C kit rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: ./kit/.github/actions/conformance-setup
+        id: setup
+        if: steps.admission.outputs.enabled == 'true'
+        with:
+          mode: plan
+      - name: Plan suite slices
+        id: split
+        if: steps.admission.outputs.enabled == 'true'
+        env:
+          SUITE: ${{ steps.setup.outputs.suite }}
+          SLICES: ${{ inputs.slices || 32 }}
+        run: |
+          . kit/conformance/suite.env
+          export SUITE_COMMIT="$PDPP_SUITE_COMMIT"
+          cd "$SUITE"
+          node --import tsx --input-type=module <<'NODE'
+          import { mkdirSync, readFileSync, writeFileSync, appendFileSync } from "node:fs";
+          import { join } from "node:path";
+          import { everyTestId } from "./src/run/flip-runtool-parallel.ts";
+          import { splitGroup } from "./src/run/flip-runtool-group.ts";
+          import { CONFIRMATION_ONLY_CASES, registeredFamilyCaseList } from "./src/tests/family-registry.ts";
+          const count = Number(process.env.SLICES);
+          if (!Number.isInteger(count) || count < 1 || count > 32) throw new Error("slices must be an integer from 1 to 32");
+          const dir = join(process.env.RUNNER_TEMP, "conformance-plan");
+          mkdirSync(dir);
+          // As in an ordinary run, confirmation-only cases (the one-hour quota wait) are not planned.
+          const eligible = (await everyTestId()).filter((id) => !CONFIRMATION_ONLY_CASES.has(id.replace(/^family:/u, "")));
+          const caseList = registeredFamilyCaseList();
+          const assigned = new Set();
+          const profileSlices = [];
+          for (const [profile, records] of [
+            ["cache-bound", new Set(["8.L1957b", "8.L2018a", "RS-3c", "S10-token-security-4"])],
+            ["bounded", new Set(["8.L2431a", "8.L2431b"])],
+          ]) {
+            const cases = caseList.filter((row) => row.family === "resources" && row.requirements.some(({ id }) => records.has(id)))
+              .map(({ caseId }) => `family:${caseId}`).filter((id) => eligible.includes(id));
+            if (!cases.length) {
+              appendFileSync(process.env.GITHUB_STEP_SUMMARY, `No resource cases for ${profile} at this suite pin.\n`);
+              continue;
+            }
+            if (cases.some((id) => assigned.has(id))) throw new Error("A case cannot use two separate slice profiles");
+            for (const id of cases) assigned.add(id);
+            profileSlices.push({ cases, profile });
+          }
+          const ids = eligible.filter((id) => !assigned.has(id));
+          // The published result's own groups when it was measured with this suite: the tests of one group share one
+          // Account, so the same groups make a difference a product change rather than a change of grouping. Tests the
+          // groups do not name are added to the groups by the usual split.
+          let published;
+          try {
+            published = JSON.parse(readFileSync(join(process.env.GITHUB_WORKSPACE, "kit/conformance/reports/groups.json"), "utf8"));
+          } catch {}
+          const listed = Array.isArray(published?.groups) ? published.groups.flat() : [];
+          const usable = Array.isArray(published?.groups) && published.groups.length === count &&
+            published.groups.every((group) => Array.isArray(group) && group.every((id) => typeof id === "string")) &&
+            new Set(listed).size === listed.length;
+          let slots;
+          if (usable && published.suite === process.env.SUITE_COMMIT) {
+            const known = new Set(ids);
+            const placed = published.groups.map((group) => group.filter((id) => known.has(id)));
+            const seen = new Set(placed.flat());
+            const rest = splitGroup(ids.filter((id) => !seen.has(id)), placed.length).slots;
+            slots = placed.map((group, i) => [...group, ...rest[i]]);
+          } else {
+            appendFileSync(process.env.GITHUB_STEP_SUMMARY, usable
+              ? "The published groups name another suite revision; slices use the usual split.\n"
+              : "The published groups are missing, invalid or for another slice count; slices use the usual split.\n");
+            slots = splitGroup(ids, count).slots;
+          }
+          const slices = [];
+          for (const ids of slots.filter((slot) => slot.length)) {
+            const index = slices.length;
+            slices.push(index);
+            writeFileSync(join(dir, "slice-" + index + ".txt"), ids.join("\n") + "\n");
+          }
+          for (const { cases, profile } of profileSlices) {
+            const index = slices.length;
+            slices.push(index);
+            writeFileSync(join(dir, `slice-${index}.txt`), cases.join("\n") + "\n");
+            writeFileSync(join(dir, `slice-${index}.profile`), profile + "\n");
+          }
+          if (!slices.length) throw new Error("no suite cases to measure");
+          writeFileSync(join(dir, "slices.json"), JSON.stringify(slices));
+          appendFileSync(process.env.GITHUB_OUTPUT, "slices=" + JSON.stringify(slices) + "\n");
+          NODE
+      - uses: actions/upload-artifact@v4
+        if: steps.admission.outputs.enabled == 'true'
+        with:
+          overwrite: true
+          name: conformance-plan
+          path: ${{ runner.temp }}/conformance-plan/
+          if-no-files-found: error
+
+  slice:
+    needs: plan
+    if: needs.plan.outputs.enabled == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        slice: ${{ fromJSON(needs.plan.outputs.slices || '[]') }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: vana-com/personal-server-ts
+          ref: ${{ needs.plan.outputs.kit_sha }}
+          path: kit
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: conformance-plan
+          path: ${{ runner.temp }}/conformance-plan
+      - uses: ./kit/.github/actions/conformance-setup
+        id: setup
+        with:
+          mode: measure
+          account_ref: ${{ inputs.account_ref }}
+          deploy_key: ${{ inputs.account_ref == '' && secrets.UNITY_SURFACES_DEPLOY_KEY || '' }}
+          slice_index: ${{ matrix.slice }}
+      - name: Start public fixture document host
+        run: |
+          host="$(bash kit/conformance/scripts/document-host.sh start "$RUNNER_TEMP/conformance-host")"
+          printf 'PDPP_RUN_DOCUMENT_HOST=%s\n' "$host" >> "$GITHUB_ENV"
+      - name: Measure slice and stage only report files
+        env:
+          SUITE: ${{ steps.setup.outputs.suite }}
+          VANA_ACCOUNT_CHECKOUT: ${{ steps.setup.outputs.account }}
+          ACCOUNT_REF: ${{ inputs.account_ref }}
+          INDEX: ${{ matrix.slice }}
+          SHOW_TAIL: ${{ inputs.show_log_tail }}
+        run: |
+          set -euo pipefail
+          plan="$RUNNER_TEMP/conformance-plan/slice-$INDEX.txt"
+          profile_pass=()
+          if [ -n "${VANA_CONFORMANCE_ACCESS_PROFILE:-}" ]; then profile_pass+=(--pass-env VANA_CONFORMANCE_ACCESS_PROFILE); fi
+          if [ -n "${VANA_CONFORMANCE_READ_PROFILE:-}" ]; then profile_pass+=(--pass-env VANA_CONFORMANCE_READ_PROFILE); fi
+          part="$RUNNER_TEMP/conformance-part"
+          # A caller's own Account is the one measured, so the report and its signatures must name that commit.
+          account_pin=()
+          if [ -n "$ACCOUNT_REF" ]; then account_pin=(--pin "components.account=$ACCOUNT_REF"); fi
+          export VANA_CONFORMANCE_STAGE_FILE="$RUNNER_TEMP/conformance-stages"
+          # The launcher sets the server's local client admission policy from the document host; it gets no PDPP_ name.
+          export VANA_CONFORMANCE_DOCUMENT_HOST="$PDPP_RUN_DOCUMENT_HOST"
+          measure() {
+            rc=0
+            : > "$VANA_CONFORMANCE_STAGE_FILE"
+            (cd "$SUITE" && node --import tsx src/cli.ts run --product "$GITHUB_WORKSPACE/kit/conformance/v3" \
+              --executor suite --suite-arg=--assessment-public --pass-env VANA_ACCOUNT_CHECKOUT --pass-env VANA_CONFORMANCE_STAGE_FILE --pass-env VANA_CONFORMANCE_DOCUMENT_HOST \
+              "${profile_pass[@]}" "${account_pin[@]}" --group "$plan" --out "$part") >"$RUNNER_TEMP/conformance-run.log" 2>&1 || rc=$?
+          }
+          measure
+          # The product did not become ready, and such a run writes no report to compare or lose: one more run, and the
+          # summary says so with the start steps (fixed words, no product output). A second failure stops the slice.
+          if [ "$rc" = 70 ] && grep -qE 'did not write \$PDPP_ENV_FILE within|before it wrote \$PDPP_ENV_FILE' "$RUNNER_TEMP/conformance-run.log"; then
+            { printf 'Slice %s: the product did not start; started once more. Steps of the first start:\n' "$INDEX"
+              tail -n 12 "$VANA_CONFORMANCE_STAGE_FILE" | sed 's/^/- /'; } | tee -a "$GITHUB_STEP_SUMMARY"
+            part="$part-second"
+            measure
+          fi
+          printf 'Slice %s measurement exit: %s\n' "$INDEX" "$rc" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$SHOW_TAIL" = true ]; then printf 'Slice %s measurement exit: %s (private log withheld)\n' "$INDEX" "$rc"; fi
+          if [ "$rc" -gt 2 ]; then
+            # Only the suite's own refusal lines; the rest of the log can carry private Account output.
+            # A "Refused ..." header and the indented reasons directly under it, or a refused option line; nothing else.
+            awk '/^--[a-z-]+ .* is refused/ { block = 0; print; next }
+              /^Refused / { block = 1; print; next }
+              block && /^  - / { print; next }
+              { block = 0 }' "$RUNNER_TEMP/conformance-run.log" | head -n 20 >> "$GITHUB_STEP_SUMMARY" || true
+            # Why it stopped, in the suite's fixed words: the failure's phase and kind, and any launcher step that failed.
+            { grep -ohE 'cause [a-z-]+/[a-z-]+' "$RUNNER_TEMP/conformance-run.log" | sort -u
+              grep -ohE "the launcher's .[a-z-]+. \(step [0-9]+\) ended [a-z-]+ with exit [a-z0-9]+" "$part/run.json" | sort -u
+            } 2>/dev/null | head -n 10 | sed 's/^/Stopped: /' | tee -a "$GITHUB_STEP_SUMMARY" || true
+            tail -n 12 "$VANA_CONFORMANCE_STAGE_FILE" | sed 's/^/Start step: /' | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "Slice measurement did not finish (exit $rc)" >&2
+            exit 1
+          fi
+          node --input-type=module - "$part" "$RUNNER_TEMP/conformance-public" "$plan" <<'NODE'
+          import { stagePart } from "./kit/conformance/scripts/compare-result.mjs";
+          try { stagePart(...process.argv.slice(2)); }
+          catch { console.error("Slice did not produce a complete planned report"); process.exitCode = 1; }
+          NODE
+      - name: Stop the document host
+        if: always()
+        run: bash kit/conformance/scripts/document-host.sh stop "$RUNNER_TEMP/conformance-host"
+      - uses: actions/upload-artifact@v4
+        with:
+          overwrite: true
+          name: conformance-part-${{ matrix.slice }}
+          path: |
+            ${{ runner.temp }}/conformance-public/run.json
+            ${{ runner.temp }}/conformance-public/records.json
+            ${{ runner.temp }}/conformance-public/executor/assessment.json
+          if-no-files-found: error
+          retention-days: 14
+
+  result:
+    needs: [plan, slice]
+    if: ${{ always() && needs.plan.outputs.enabled == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: vana-com/personal-server-ts
+          ref: ${{ needs.plan.outputs.kit_sha }}
+          path: kit
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: conformance-plan
+          path: ${{ runner.temp }}/conformance-plan
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: conformance-part-*
+          path: ${{ runner.temp }}/conformance-parts
+      - uses: ./kit/.github/actions/conformance-setup
+        id: join
+        with:
+          mode: join
+      - name: Verify every planned part and join
+        env:
+          SUITE: ${{ steps.join.outputs.suite }}
+          MATRIX_STATUS: ${{ needs.slice.result }}
+        run: |
+          set -euo pipefail
+          if [ "$MATRIX_STATUS" != success ]; then
+            echo 'Measurement incomplete: at least one slice or its cleanup did not finish.' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          node --input-type=module - <<'NODE'
+          import { readFileSync, readdirSync, writeFileSync, appendFileSync } from "node:fs";
+          import { join } from "node:path";
+          const temp = process.env.RUNNER_TEMP;
+          const plan = join(temp, "conformance-plan");
+          const parts = join(temp, "conformance-parts");
+          const refused = () => {
+            appendFileSync(process.env.GITHUB_STEP_SUMMARY, "Measurement incomplete: missing, extra or invalid planned slice.\n");
+            process.exit(1);
+          };
+          try {
+            const slices = JSON.parse(readFileSync(join(plan, "slices.json"), "utf8"));
+            if (!Array.isArray(slices) || !slices.length || !slices.every((id, i) => id === i)) refused();
+            const names = slices.map((id) => "conformance-part-" + id);
+            if (JSON.stringify(readdirSync(parts).sort()) !== JSON.stringify([...names].sort())) refused();
+            for (const [i, name] of names.entries()) {
+              const part = join(parts, name);
+              const run = JSON.parse(readFileSync(join(part, "run.json"), "utf8"));
+              const planned = readFileSync(join(plan, "slice-" + i + ".txt"), "utf8").trim().split(/\r?\n/u);
+              readFileSync(join(part, "executor", "assessment.json"));
+              readFileSync(join(part, "records.json"));
+              if (run.status !== "complete" || run.cleanup?.ok !== true || ![0, 1, 2].includes(run.exit) ||
+                  JSON.stringify([...run.select].sort()) !== JSON.stringify(planned.sort())) refused();
+            }
+            writeFileSync(join(temp, "conformance-parts.txt"), names.map((name) => join(parts, name)).join("\n") + "\n");
+          } catch { refused(); }
+          NODE
+          mapfile -t parts < "$RUNNER_TEMP/conformance-parts.txt"
+          rc=0
+          (cd "$SUITE" && node --import tsx src/cli.ts run join --out "$RUNNER_TEMP/conformance-joined" "${parts[@]}") \
+            >"$RUNNER_TEMP/conformance-join.log" 2>&1 || rc=$?
+          # The join must be whole (every planned test, so no record can vanish), finished, and cleaned up.
+          if [ "$rc" -gt 2 ] || [ ! -s "$RUNNER_TEMP/conformance-joined/assessment.json" ] || ! node -e '
+            const run=JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+            if (run.partial!==false || run.status!=="complete" || run.cleanup?.ok!==true) process.exit(1);
+          ' "$RUNNER_TEMP/conformance-joined/run.json" 2>/dev/null; then
+            echo 'Measurement incomplete: the suite refused the joined result.' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          node --input-type=module - "$RUNNER_TEMP/conformance-joined" "$RUNNER_TEMP/conformance-joined-public" <<'NODE'
+          import { appendFileSync, readFileSync } from "node:fs";
+          import { join } from "node:path";
+          import { stageJoined } from "./kit/conformance/scripts/compare-result.mjs";
+          const [raw, output] = process.argv.slice(2);
+          stageJoined(raw, output);
+          const run = JSON.parse(readFileSync(join(output, "run.json"), "utf8"));
+          const p = run.subject.pins;
+          const pins = [p.suite, p.product, p.components?.account].map((x) => typeof x === "string" && /^(?:sha256:)?[a-f0-9]{40,64}$/u.test(x) ? x : "unrecorded");
+          appendFileSync(process.env.GITHUB_STEP_SUMMARY, "Suite: " + pins[0] + "; Personal Server: " + pins[1] + "; Account: " + pins[2] +
+            "\n\nJoined measurement exit: " + run.exit + "; outcome counts: " + JSON.stringify(run.counts) + "\n");
+          NODE
+      - uses: actions/upload-artifact@v4
+        with:
+          overwrite: true
+          name: conformance-joined
+          path: |
+            ${{ runner.temp }}/conformance-joined-public/run.json
+            ${{ runner.temp }}/conformance-joined-public/records.json
+            ${{ runner.temp }}/conformance-joined-public/assessment.json
+            ${{ runner.temp }}/conformance-joined-public/assessment.md
+          if-no-files-found: error
+          retention-days: 90
+      - name: Compare against the published assessment
+        id: compare
+        run: |
+          rc=0
+          cat "$RUNNER_TEMP"/conformance-plan/slice-*.txt > "$RUNNER_TEMP/conformance-planned-tests"
+          node kit/conformance/scripts/compare-result.mjs --base kit/conformance/reports/assessment.json \
+            --new "$RUNNER_TEMP/conformance-joined-public/assessment.json" --retry-ids "$RUNNER_TEMP/conformance-retry-ids" \
+            --tests "$RUNNER_TEMP/conformance-planned-tests" --summary "$RUNNER_TEMP/conformance-initial-table" || rc=$?
+          case "$rc" in
+            0) cat "$RUNNER_TEMP/conformance-initial-table" >> "$GITHUB_STEP_SUMMARY"; echo 'retry=false' >> "$GITHUB_OUTPUT" ;;
+            1)
+              changed="$(grep -Ec ' \| (REGRESSED|LOST|NEW FAIL) \|$' "$RUNNER_TEMP/conformance-initial-table")"
+              if [ "$changed" -gt 100 ]; then
+                echo 'More than 100 regressions or losses: investigate setup before retrying.' >> "$GITHUB_STEP_SUMMARY"
+                cat "$RUNNER_TEMP/conformance-initial-table" >> "$GITHUB_STEP_SUMMARY"
+                exit 1
+              fi
+              echo 'retry=true' >> "$GITHUB_OUTPUT"
+              ;;
+            *) exit "$rc" ;;
+          esac
+      - uses: ./kit/.github/actions/conformance-setup
+        id: retry
+        if: steps.compare.outputs.retry == 'true'
+        with:
+          mode: measure
+          account_ref: ${{ inputs.account_ref }}
+          deploy_key: ${{ inputs.account_ref == '' && secrets.UNITY_SURFACES_DEPLOY_KEY || '' }}
+      - name: Remeasure selected regressions once
+        if: steps.compare.outputs.retry == 'true'
+        env:
+          SUITE: ${{ steps.retry.outputs.suite }}
+          VANA_ACCOUNT_CHECKOUT: ${{ steps.retry.outputs.account }}
+          ACCOUNT_REF: ${{ inputs.account_ref }}
+        run: |
+          set -euo pipefail
+          host="$RUNNER_TEMP/conformance-retry-host"
+          trap 'bash kit/conformance/scripts/document-host.sh stop "$host"' EXIT
+          PDPP_RUN_DOCUMENT_HOST="$(bash kit/conformance/scripts/document-host.sh start "$host")"
+          export PDPP_RUN_DOCUMENT_HOST
+          export VANA_CONFORMANCE_DOCUMENT_HOST="$PDPP_RUN_DOCUMENT_HOST"
+          ids="$(cat "$RUNNER_TEMP/conformance-retry-ids")"
+          if [ -z "$ids" ]; then
+            cat "$RUNNER_TEMP/conformance-initial-table" >> "$GITHUB_STEP_SUMMARY"
+            echo 'No planned test produces the changed records; original regressions are not cleared.' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          # A caller's own Account is the one measured, so the report and its signatures must name that commit.
+          account_pin=()
+          if [ -n "$ACCOUNT_REF" ]; then account_pin=(--pin "components.account=$ACCOUNT_REF"); fi
+          rc=0
+          (cd "$SUITE" && node --import tsx src/cli.ts run --product "$GITHUB_WORKSPACE/kit/conformance/v3" \
+            --executor suite --suite-arg=--assessment-public --pass-env VANA_ACCOUNT_CHECKOUT --pass-env VANA_CONFORMANCE_DOCUMENT_HOST \
+            "${account_pin[@]}" --select "$ids" --out "$RUNNER_TEMP/conformance-retry") >"$RUNNER_TEMP/conformance-retry.log" 2>&1 || rc=$?
+          printf 'Retry measurement exit: %s\n' "$rc" | tee -a "$GITHUB_STEP_SUMMARY"
+          # As for a slice: only on a refused run, and only the suite's own refusal lines; the rest of the log can carry
+          # private Account output.
+          if [ "$rc" -gt 2 ]; then awk '/^--[a-z-]+ .* is refused/ { block = 0; print; next }
+            /^Refused / { block = 1; print; next }
+            block && /^  - / { print; next }
+            { block = 0 }' "$RUNNER_TEMP/conformance-retry.log" | head -n 20 >> "$GITHUB_STEP_SUMMARY" || true; fi
+          if [ "$rc" -gt 2 ] || ! node -e '
+            const run=JSON.parse(require("node:fs").readFileSync(process.argv[1]));
+            if (run.status!=="complete" || run.cleanup?.ok!==true) process.exit(1);
+          ' "$RUNNER_TEMP/conformance-retry/run.json" 2>/dev/null; then
+            cat "$RUNNER_TEMP/conformance-initial-table" >> "$GITHUB_STEP_SUMMARY"
+            echo 'Retry did not finish; original regressions are not cleared.' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          node kit/conformance/scripts/compare-result.mjs --base kit/conformance/reports/assessment.json \
+            --new "$RUNNER_TEMP/conformance-joined-public/assessment.json" \
+            --retry "$RUNNER_TEMP/conformance-retry/executor/assessment.json" --summary "$GITHUB_STEP_SUMMARY"
+      - name: Keep the original comparison if retry setup failed
+        if: ${{ always() && steps.compare.outputs.retry == 'true' && steps.retry.outcome == 'failure' }}
+        run: |
+          cat "$RUNNER_TEMP/conformance-initial-table" >> "$GITHUB_STEP_SUMMARY"
+          echo 'Retry setup failed; original regressions are not cleared.' >> "$GITHUB_STEP_SUMMARY"

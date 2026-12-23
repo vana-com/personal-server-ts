@@ -1,4 +1,8 @@
-import { expandedRequestFields, validateTimeRangeBounds } from "./selection.js";
+import {
+  expandedRequestFields,
+  findDeclaredView,
+  validateTimeRangeBounds,
+} from "./selection.js";
 import {
   declaredTimeType,
   compareTime,
@@ -164,7 +168,7 @@ function requestedFields(
 ): { ok: true; fields: string[] } | { ok: false; failure: ResolutionFailure } {
   if (
     request.view !== undefined &&
-    !snapshot.views?.some((v) => v.name === request.view)
+    !findDeclaredView(declared, snapshot, request.view)
   ) {
     return {
       ok: false,
@@ -507,9 +511,13 @@ function resolveOneStream(
   const instances = resolveInstances(request, declared.name, inventory);
   if (
     !instances.ok &&
-    revision === "candidate" &&
-    (instances.failure.code === "no_eligible_instance" ||
-      instances.failure.code === "unknown_instance")
+    ((revision === "candidate" &&
+      (instances.failure.code === "no_eligible_instance" ||
+        instances.failure.code === "unknown_instance")) ||
+      // v0.2 too: a stream whose connection is gone is unapproved, so a
+      // required one ends the request instead of looping the owner back to
+      // a review that cannot change the outcome.
+      (revision === "0.2" && instances.failure.code === "no_eligible_instance"))
   )
     // spec-core L1226: "The AS MUST treat an otherwise valid stream that has
     // no eligible instance as unapproved. The AS MAY omit that stream only
@@ -584,9 +592,14 @@ export function expandSelections(
   snapshot: DeclarationSnapshot,
 ): StreamRequest[] {
   if (request.selection_preset !== undefined) {
-    const preset = snapshot.selection_presets?.find(
-      (p) => p.name === request.selection_preset,
-    );
+    // Core L782: match on `id`; `name` is only a legacy fallback.
+    const preset =
+      snapshot.selection_presets?.find(
+        (p) => p.id === request.selection_preset,
+      ) ??
+      snapshot.selection_presets?.find(
+        (p) => p.name === request.selection_preset,
+      );
     return !preset
       ? []
       : usesLockedRules(request.type)

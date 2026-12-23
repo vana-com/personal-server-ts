@@ -373,16 +373,30 @@ it.each([500, 3000])(
       response.writeHead(200);
       response.write("{");
     };
-    const result = await client.call();
-    host.drain(ms);
+    const reader = (await client.call()).body!.getReader();
+    const call = calls[0]!;
     const budget = Math.max(0, ms - 1000);
-    await clock.advance(budget);
-    const stopped = calls[0]!.cancelled.aborted;
-    const acknowledged = host.drainAcknowledgements.slice();
-    await clock.advance(ms - budget);
-    await result.body!.cancel().catch(() => {});
-    expect(stopped).toBe(true);
-    expect(acknowledged).toEqual([0]);
+    const abortObserved = new Promise<void>((resolve) => {
+      call.cancelled.addEventListener("abort", () => resolve(), { once: true });
+    });
+    const drainStarted = clock.now();
+    try {
+      expect((await reader.read()).value?.[0]).toBe(123);
+      host.drain(ms);
+      if (budget > 0) {
+        await clock.advance(budget - 1);
+        expect(call.cancelled.aborted).toBe(false);
+        expect(host.drainAcknowledgements).toEqual([]);
+      }
+      await clock.advance(budget > 0 ? 1 : 0);
+      await Promise.all([service.drained, abortObserved]);
+      expect(call.cancelled.aborted).toBe(true);
+      expect(host.drainAcknowledgements).toEqual([0]);
+    } finally {
+      await clock.advance(Math.max(0, ms - (clock.now() - drainStarted)));
+      await reader.cancel().catch(() => {});
+      reader.releaseLock();
+    }
     expect(clock.pending()).toBe(0);
   },
 );

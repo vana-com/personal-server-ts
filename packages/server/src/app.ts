@@ -40,7 +40,10 @@ import type {
   DataPortabilityGatewayConfig,
   GatewayClient,
 } from "@opendatalabs/vana-sdk/node";
-import type { ServerConfig } from "@opendatalabs/personal-server-ts-core/schemas";
+import {
+  DEFAULTS,
+  type ServerConfig,
+} from "@opendatalabs/personal-server-ts-core/schemas";
 import type { AccessLogWriter } from "@opendatalabs/personal-server-ts-core/logging/access-log";
 import type { AccessLogReader } from "@opendatalabs/personal-server-ts-core/logging/access-reader";
 import type {
@@ -112,7 +115,12 @@ import {
   pdppAuthRoutes,
   type PdppAuthRouteDeps,
 } from "./routes/pdpp-auth.js";
-import { pdppDeclarationRoutes } from "./routes/pdpp-declarations.js";
+import {
+  pdppDeclarationRoutes,
+  pdppOwnerDeclarationRoutes,
+} from "./routes/pdpp-declarations.js";
+import { GrantLifecycleService } from "@opendatalabs/personal-server-ts-core/pdpp";
+import { pdppSecurityEndingRoutes } from "./routes/pdpp-security-endings.js";
 import type { MutableDeclarationRegistry } from "./pdpp/declaration-registry.js";
 import type {
   PdppImporter,
@@ -143,7 +151,18 @@ import {
   type PdppConnectionRouteDeps,
 } from "./routes/pdpp-connections.js";
 import { pdppBlobsRoutes } from "./routes/pdpp-blobs.js";
+import {
+  pdppAccessLogFor,
+  recordReadGrantLimiter,
+} from "@opendatalabs/personal-server-ts-core/pdpp-http";
 import { pdppWellKnownRoutes } from "./routes/pdpp-well-known.js";
+import type { createPdppLookupRecorder } from "@opendatalabs/personal-server-ts-core/pdpp-http/pdpp-lookup-trace";
+import { traceLookups } from "@opendatalabs/personal-server-ts-core/pdpp-http/pdpp-lookup-trace-context";
+import {
+  pdppLookupTraceMiddleware,
+  pdppLookupTraceRoutes,
+} from "@opendatalabs/personal-server-ts-core/pdpp-http/pdpp-lookup-trace-routes";
+import { pdppProtectedResourceMetadata } from "@opendatalabs/personal-server-ts-core/pdpp-http/pdpp-well-known";
 import type { createSqliteRecordStore } from "./storage/pdpp-records-sqlite-store.js";
 import type { PdppAuthorizationService } from "@opendatalabs/personal-server-ts-core/ports/pdpp-auth";
 import type { LegacyScopeViewPort } from "@opendatalabs/personal-server-ts-core/storage/legacy-scope-view";
@@ -152,6 +171,8 @@ import type {
   PdppReplicaReads,
   StreamDeclarationRegistry,
 } from "@opendatalabs/personal-server-ts-core/storage/pdpp-records";
+
+import type { BuildIdentity } from "./build-identity.js";
 
 export interface IdentityInfo {
   address: `0x${string}`;
@@ -163,6 +184,8 @@ export interface AppDeps {
   additions?: DurableAdditionsService;
   logger: Logger;
   version: string;
+  /** Which build is running (health reply); absent when unknown. */
+  build?: BuildIdentity;
   startedAt: Date;
   indexManager: IndexManager;
   hierarchyOptions: HierarchyManagerOptions;
@@ -173,6 +196,8 @@ export interface AppDeps {
   gateway: GatewayClient;
   gatewayConfig?: DataPortabilityGatewayConfig & { url?: string };
   config?: ServerConfig;
+  /** Monotonic clock override for the per-grant PDPP read budget. */
+  recordReadRateNowMs?: () => number;
   accessLogWriter: AccessLogWriter;
   accessLogReader: AccessLogReader;
   readFulfillmentReporter?: PersonalServerReadFulfillmentReporter;
@@ -318,6 +343,15 @@ export interface AppDeps {
   /** Connection registry routes can run with canonical record routes off. */
   pdppConnections?: PdppConnectionRouteDeps;
   /**
+   * Opt-in order-of-lookups trace for the PDPP resource surface (boot flag
+   * `PDPP_LOOKUP_TRACE=1`). Absent leaves every route and dependency exactly
+   * as they were. The operator credential reads one request's trace back.
+   */
+  pdppLookupTrace?: {
+    recorder: NonNullable<ReturnType<typeof createPdppLookupRecorder>>;
+    operatorToken: string;
+  };
+  /**
    * Operator-authenticated declaration submission. Absent (or with no
    * operator token) leaves the route unmounted and the declaration set
    * exactly as config made it — the pre-existing behavior.
@@ -455,6 +489,30 @@ export type ServerApp = Hono & {
 
 export function createApp(deps: AppDeps): ServerApp {
   const app: ServerApp = new Hono();
+  const lookupTrace = deps.pdppLookupTrace;
+  if (lookupTrace) {
+    // The contract digest a request's version selector resolves to is the one
+    // the well-known document serves for this server's own query base.
+    const contractDigests = new Map(
+      pdppProtectedResourceMetadata({
+        resource: "",
+        coreQueryBase: "/v1",
+      }).pdpp_served_contracts.map(
+        (entry) => [entry.version, entry.digest] as const,
+      ),
+    );
+    // Only the PDPP resource routes record lookups, so only they are traced:
+    // the same patterns the PDPP-Version negotiation covers, under the mount
+    // point. A "*" here would also stamp the request id on every other route.
+    // Hono's `/x/*` also matches `/x`, so no pattern here repeats another.
+    const trace = pdppLookupTraceMiddleware(lookupTrace.recorder, (version) =>
+      contractDigests.get(version),
+    );
+    for (const pattern of ["/v1/streams/*", "/v1/records/*", "/v1/blobs/*"]) {
+      app.use(pattern, trace);
+    }
+    app.route("/pdpp", pdppLookupTraceRoutes(lookupTrace));
+  }
   // One mode for every read and legacy write this server serves, derived
   // from the account-mode module and nothing else; with no module, the mode
   // is unknown and legacy writes refuse. Bound to this server's owner once,
@@ -646,6 +704,7 @@ export function createApp(deps: AppDeps): ServerApp {
     "/",
     healthRoute({
       version: deps.version,
+      ...(deps.build ? { build: deps.build } : {}),
       startedAt: deps.startedAt,
       serverOrigin: deps.serverOrigin,
       serverOwner: deps.serverOwner,
@@ -667,6 +726,21 @@ export function createApp(deps: AppDeps): ServerApp {
   }
 
   if (deps.pdpp) {
+    const readRatePolicy =
+      deps.config?.pdpp?.recordReadRate ?? DEFAULTS.pdpp.recordReadRate;
+    const readRateLimit = readRatePolicy.enabled
+      ? recordReadGrantLimiter(
+          readRatePolicy,
+          deps.recordReadRateNowMs ?? (() => performance.now()),
+        )
+      : undefined;
+    // With the opt-in lookup trace on, each call into a storage or
+    // authorization-state dependency is one lookup of that kind for the
+    // request being served; off, the dependency is passed through unchanged.
+    const traced = <T>(
+      dependency: T,
+      kind: Parameters<typeof traceLookups>[1],
+    ): T => (lookupTrace ? traceLookups(dependency, kind) : dependency);
     // The absolute URLs the resource surface hands out (401 challenge, blob
     // `fetch_url`) name the public origin, so they stay `https://` behind a
     // TLS-terminating proxy or tunnel where the request URL says `http://`.
@@ -695,17 +769,18 @@ export function createApp(deps: AppDeps): ServerApp {
     app.route(
       "/v1",
       pdppRecordsRoutes({
-        store: deps.pdpp.store,
+        readRateLimit,
+        store: traced(deps.pdpp.store, "record"),
         accountStorageMode,
-        recordQuery,
+        recordQuery: traced(recordQuery, "record"),
         recordHistory:
           localSync && connectionLink
             ? async (stream, options) =>
                 (await localSync()).changesFor(connectionLink)(stream, options)
             : undefined,
-        reads: deps.pdpp.reads,
-        auth: deps.pdpp.auth,
-        declarations: deps.pdpp.declarations,
+        reads: traced(deps.pdpp.reads, "replica"),
+        auth: traced(deps.pdpp.auth, "grant"),
+        declarations: traced(deps.pdpp.declarations, "stream"),
         cursorSealKey: deps.pdpp.cursorSealKey,
         chainEnforcement: deps.pdpp.chainEnforcement,
         // spec-core §8 "Delete a record" on a switched account: a run, so the
@@ -732,37 +807,15 @@ export function createApp(deps: AppDeps): ServerApp {
         // global onError below, because it maps its own errors.
         logger: deps.logger,
         // PDPP reads land in the SAME owner access feed as legacy
-        // `/v1/data/{scope}` reads. Adopting PDPP must not make an owner's
-        // access history less complete than it was before.
-        //
-        // The legacy entry shape is per-scope and per-builder, so the PDPP
-        // fields map on rather than extend it: `grantId` is the PDPP grant,
-        // `builder` is the PDPP client, and `scope` carries the stream. A
-        // denied or failed read is recorded too, which the legacy middleware
-        // cannot do — it only fires on 2xx.
-        accessLog: {
-          record: async (entry) => {
-            await deps.accessLogWriter.write({
-              logId: randomUUID(),
-              grantId: entry.grantId,
-              builder: entry.clientId,
-              action: "read",
-              scope: entry.stream,
-              timestamp: new Date().toISOString(),
-              ipAddress: entry.ipAddress,
-              userAgent: entry.userAgent,
-              ...(entry.outcome !== "completed" && {
-                outcome: entry.outcome,
-              }),
-            } as Parameters<typeof deps.accessLogWriter.write>[0]);
-          },
-        },
+        // `/v1/data/{scope}` reads (see `pdppAccessLogFor`).
+        accessLog: pdppAccessLogFor(deps.accessLogWriter),
       }),
     );
     app.route(
       "/v1/blobs",
       pdppBlobsRoutes({
-        store: deps.pdpp.store,
+        readRateLimit,
+        store: traced(deps.pdpp.store, "blob"),
         prepareReads: async (context, blobId) => {
           const mode = accountStorageMode.read();
           if (mode === "unknown")
@@ -1245,6 +1298,15 @@ export function createApp(deps: AppDeps): ServerApp {
   // are byte-for-byte unchanged.
   if (deps.pdppAuth) {
     app.route("/pdpp/v1", pdppAuthRoutes(deps.pdppAuth));
+    if (deps.pdppDeclarations && deps.pdppAuth.ownerAuth) {
+      app.route(
+        "/pdpp/v1",
+        pdppOwnerDeclarationRoutes(
+          deps.pdppDeclarations.registry,
+          deps.pdppAuth.ownerAuth,
+        ),
+      );
+    }
 
     // The RFC 8414 §3 discovery URL for the same document: well-known first,
     // the issuer's `/pdpp/v1` path appended. Mounted here rather than inside
@@ -1259,6 +1321,8 @@ export function createApp(deps: AppDeps): ServerApp {
       pdppAsMetadataHandler(
         deps.pdppAuth.issuer,
         deps.pdppAuth.protocolProfile,
+        false,
+        deps.pdppAuth.accountUrl,
       ),
     );
 
@@ -1277,6 +1341,32 @@ export function createApp(deps: AppDeps): ServerApp {
           supportedConnectors: deps.pdppDeclarations.supportedConnectors,
           operatorToken: deps.pdppDeclarations.operatorToken,
         }),
+      );
+
+      // Security endings: the operator ends an app's access (a compromised
+      // or delisted app). Same operator credential and the same
+      // absent-means-unmounted rule as declaration submission.
+      app.route(
+        "/pdpp",
+        pdppSecurityEndingRoutes({
+          logger: deps.logger,
+          lifecycle:
+            deps.pdppAuth.lifecycle ??
+            new GrantLifecycleService(deps.pdppAuth.store, {
+              ...(deps.pdppAuth.tokens.clock && {
+                clock: deps.pdppAuth.tokens.clock,
+              }),
+            }),
+          operatorToken: deps.pdppDeclarations.operatorToken,
+        }),
+      );
+    } else {
+      // Fail closed, but not silently: with no operator credential an
+      // operator cannot end a compromised app's access, and would learn that
+      // only when they needed to.
+      deps.logger.warn(
+        { routes: ["/pdpp/security-endings", "/pdpp/declarations"] },
+        "PDPP operator routes are not mounted: no operator credential is configured",
       );
     }
   }

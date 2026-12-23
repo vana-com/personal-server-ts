@@ -22,7 +22,9 @@
  * not yield usable credentials (§10 "Token security").
  */
 
-import { sha256Hex, randomHex } from "./crypto.js";
+import { grantEndHasPassed, parseGrantEnd } from "./grant-end.js";
+import { hmacSha256, sha256Hex, randomHex } from "./crypto.js";
+import { canonicalJsonBytes } from "../derivatives/e2ee/jcs.js";
 import type { PdppSqlDatabase } from "./sql-database.js";
 import { encodeBase64Url } from "../encoding/base64url.js";
 import { computeDeclarationDigest } from "./declaration.js";
@@ -52,7 +54,8 @@ import type {
  * require the reader to reject state it cannot validate against a supported
  * contract, and forbid reconstructing missing facts from current config.
  */
-export const PDPP_AUTH_STATE_VERSION = 1;
+const LEGACY_AUTH_STATE_VERSION = 1;
+export const PDPP_AUTH_STATE_VERSION = 2;
 
 export class UnsupportedAuthStateError extends Error {
   constructor(
@@ -67,6 +70,37 @@ export class UnsupportedAuthStateError extends Error {
     this.name = "UnsupportedAuthStateError";
   }
 }
+
+/**
+ * A new pairwise assignment was requested but no derivation key held outside
+ * the restorable authorization database is available. Refusing is the only
+ * safe answer: a random value stored only in that database would change
+ * when the database is restored to a snapshot taken before the assignment.
+ * Existing assignments remain readable without the key.
+ */
+export class PairwiseKeyUnavailableError extends Error {
+  constructor() {
+    super(
+      "No pairwise derivation key held outside the authorization database " +
+        "is available; refusing to assign a new pairwise identifier that " +
+        "a database restore could change.",
+    );
+    this.name = "PairwiseKeyUnavailableError";
+  }
+}
+
+// Integrity value for each stored grant, kept apart from the grant row:
+// unkeyed SHA-256 of the grant_json written at issuance. It detects
+// corruption of the stored document, not tampering by a party with write
+// access to the store, and revoked_at, expires_at and consumed_at are not
+// covered. Not part of SCHEMA_SQL: created in the same transaction that
+// seals pre-existing grants, so the table existing means sealing finished.
+const GRANT_INTEGRITY_SQL = `
+CREATE TABLE IF NOT EXISTS pdpp_grant_integrity (
+  grant_id TEXT PRIMARY KEY,
+  integrity TEXT NOT NULL
+);
+`;
 
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS pdpp_state_meta (
@@ -112,6 +146,22 @@ CREATE TABLE IF NOT EXISTS pdpp_grants (
   consent_evidence_json TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_pdpp_grants_subject ON pdpp_grants (subject_id);
+-- When the server first saw a grant's end date could not be read as a time.
+-- Written once; the grant reads as ended from then on.
+CREATE TABLE IF NOT EXISTS pdpp_grant_unreadable_end (
+  grant_id TEXT PRIMARY KEY,
+  first_seen_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS authorization_attempts (
+  attempt_id TEXT PRIMARY KEY,
+  request_digest TEXT NOT NULL,
+  owner_scope TEXT NOT NULL,
+  received_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_authorization_attempts_scope_digest
+  ON authorization_attempts (owner_scope, request_digest);
+
+
 
 CREATE TABLE IF NOT EXISTS pdpp_auth_codes (
   code_hash TEXT PRIMARY KEY,
@@ -225,6 +275,8 @@ CREATE TABLE IF NOT EXISTS pdpp_chain_registrations (
 -- names one instance across all sources for that client. Recorded before any
 -- grant or record discloses it (L1824). The stored grant keeps the internal
 -- instance ids the RS enforces with; clients see these handles.
+-- The value is derived from a key held outside this database (see
+-- pairwiseSubjectId), so a restore re-derives it instead of replacing it.
 CREATE TABLE IF NOT EXISTS pdpp_pairwise_instances (
   subject_id TEXT NOT NULL,
   client_id TEXT NOT NULL,
@@ -238,6 +290,8 @@ CREATE TABLE IF NOT EXISTS pdpp_pairwise_instances (
 -- to the internal subject or to another client's value), assigned once per
 -- (subject, client) and never changed or reassigned. Recorded in the history
 -- log before any grant discloses it (L1824).
+-- The value is derived from a key held outside this database (see
+-- pairwiseSubjectId), so a restore re-derives it instead of replacing it.
 CREATE TABLE IF NOT EXISTS pdpp_pairwise_subjects (
   subject_id TEXT NOT NULL,
   client_id TEXT NOT NULL,
@@ -247,6 +301,97 @@ CREATE TABLE IF NOT EXISTS pdpp_pairwise_subjects (
 );
 CREATE INDEX IF NOT EXISTS idx_pdpp_access_family ON pdpp_access_tokens (family_id);
 `;
+
+/**
+ * The grant document of a stored row. A document that is not a JSON object is
+ * kept visible as an unreadable placeholder (version "unreadable", no
+ * streams): the owner still sees the grant and can end it (spec-core L1566:
+ * every grant in scope gets a disposition), while
+ * `isSupportedPersistedGrant` refuses to serve anything from it.
+ */
+function grantFromRow(row: GrantRow): { grant: Grant; unreadable: boolean } {
+  try {
+    const parsed: unknown = JSON.parse(row.grant_json);
+    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed))
+      return { grant: parsed as Grant, unreadable: false };
+  } catch {
+    // fall through to the placeholder
+  }
+  return unreadableGrantFromRow(row);
+}
+
+/** Row identity only. Never include fields from a document we refused. */
+function unreadableGrantFromRow(row: GrantRow): {
+  grant: Grant;
+  unreadable: true;
+} {
+  return {
+    unreadable: true,
+    grant: {
+      version: "unreadable",
+      grant_id: row.grant_id,
+      issued_at: row.issued_at,
+      subject: { id: row.subject_id },
+      client: { client_id: row.client_id },
+      source: { kind: "connector", id: row.source_id },
+      source_declaration: { version: row.declaration_version },
+      purpose_code: "",
+      access_mode: row.access_mode as Grant["access_mode"],
+      streams: [],
+    },
+  };
+}
+
+/** Verify only the approval's own stored client binding. Registration policy is independent. */
+export function hasStoredGrantClientBinding(
+  rowClientId: unknown,
+  approvedClient: unknown,
+): boolean {
+  return (
+    typeof rowClientId === "string" &&
+    rowClientId.length > 0 &&
+    rowClientId.trim() === rowClientId &&
+    typeof approvedClient === "object" &&
+    approvedClient !== null &&
+    !Array.isArray(approvedClient) &&
+    Object.hasOwn(approvedClient, "client_id") &&
+    (approvedClient as { client_id?: unknown }).client_id === rowClientId
+  );
+}
+
+/** The same seal and row identity check applies to reads and startup diagnostics. */
+function verifiedGrantFromRow(
+  row: GrantRow,
+): ReturnType<typeof grantFromRow> | null {
+  if (
+    !row.grant_integrity ||
+    sha256Hex(row.grant_json) !== row.grant_integrity
+  ) {
+    return null;
+  }
+  const parsed = grantFromRow(row);
+  if (parsed.grant.grant_id !== row.grant_id) return null;
+  // A document with no client id at all is a shape fault: leave it to the
+  // shape validator, which refuses it as unsupported_legacy_shape.
+  const client: unknown = parsed.grant.client;
+  const documentHasClientId =
+    typeof client === "object" &&
+    client !== null &&
+    Object.hasOwn(client, "client_id");
+  if (!documentHasClientId) return parsed;
+  return hasStoredGrantClientBinding(row.client_id, client) ? parsed : null;
+}
+
+function grantStatusAt(
+  revokedAt: string | null,
+  expiresAt: string | null,
+  now: Date,
+): GrantStatus {
+  if (revokedAt) return "revoked";
+  // An end that cannot be read is an ended grant, never an endless one.
+  if (grantEndHasPassed(expiresAt, now.getTime())) return "expired";
+  return "active";
+}
 
 /** A grant with each stream's instance ids replaced through `handles`. */
 export function translateGrantInstances(
@@ -278,6 +423,8 @@ export function newOpaqueToken(prefix: string): string {
 
 export interface StoredGrant {
   grant: Grant;
+  /** The stored grant document could not be read; `grant` is a placeholder. */
+  unreadable?: true;
   subjectId: string;
   clientId: string;
   reviewDigest: string;
@@ -400,16 +547,135 @@ export interface AuthCodeRecord {
   expiresAt: string;
 }
 
+/** The attempt that led to this approval already led to another grant; the whole approval is refused. */
+export class AuthorizationAttemptAlreadyApprovedError extends Error {
+  constructor() {
+    super("This authorization request was already approved");
+    this.name = "AuthorizationAttemptAlreadyApprovedError";
+  }
+}
+
+/**
+ * An unbound attempt is kept this long after it was received. A pending session lives REVIEW_SESSION_TTL_SECONDS (ten
+ * minutes, approval.ts), so an attempt past this age belongs to a session that can no longer be approved.
+ */
+export const AUTHORIZATION_ATTEMPT_RETENTION_MS = 24 * 60 * 60 * 1000;
+/**
+ * The most attempts without a grant the store keeps. Age alone does not bound
+ * a flood of requests that never become grants inside one retention window, so
+ * a write also drops the oldest attempts beyond this many.
+ */
+export const MAX_UNBOUND_AUTHORIZATION_ATTEMPTS = 10_000;
+
+/** Internal Personal Server receipt. The instance ceiling is from ingress, never the client. */
+export interface AuthorizationAttemptLink {
+  readonly attemptId: string;
+  readonly requestDigest: string;
+  readonly instanceIds: readonly string[] | null;
+}
+
+export interface ApprovedMinimumStream {
+  stream: string;
+  /** What the owner's final review showed as required, or null when that review carried no such list. */
+  requiredFields: string[] | null;
+  /** The exact selected window on the approved review, not an unbound request minimum. */
+  window: {
+    type?: "date" | "date-time";
+    since?: string;
+    until?: string;
+  } | null;
+}
+
+interface RequestApprovalLink {
+  requestDigest: string;
+  reviewDigest: string;
+  approvedMinimum: ApprovedMinimumStream[] | null;
+}
+
+const AUTHORIZATION_DIGEST = /^[0-9a-f]{64}$/u;
+
+function authorizationAttemptScope(
+  subjectId: string,
+  sourceId: string,
+  instanceIds: readonly string[] | null,
+): string {
+  return sha256Hex(
+    canonicalJsonBytes([
+      "personal-server-authorization-attempt",
+      subjectId,
+      sourceId,
+      instanceIds === null ? null : [...new Set(instanceIds)].sort(),
+    ]),
+  );
+}
+
+function parseApprovedMinimum(text: string): ApprovedMinimumStream[] | null {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (!Array.isArray(parsed)) return null;
+    const rows: ApprovedMinimumStream[] = [];
+    for (const value of parsed as readonly unknown[]) {
+      if (!value || typeof value !== "object" || Array.isArray(value))
+        return null;
+      const { stream, requiredFields, window } = value as Record<
+        string,
+        unknown
+      >;
+      if (
+        typeof stream !== "string" ||
+        !(
+          requiredFields === null ||
+          (Array.isArray(requiredFields) &&
+            requiredFields.every(
+              (field): field is string => typeof field === "string",
+            ))
+        )
+      )
+        return null;
+      if (window === null) {
+        rows.push({ stream, requiredFields, window });
+        continue;
+      }
+      if (!window || typeof window !== "object" || Array.isArray(window))
+        return null;
+      const { type, since, until } = window as Record<string, unknown>;
+      if (
+        (type !== undefined && type !== "date" && type !== "date-time") ||
+        (since !== undefined && typeof since !== "string") ||
+        (until !== undefined && typeof until !== "string") ||
+        (since === undefined && until === undefined)
+      )
+        return null;
+      rows.push({
+        stream,
+        requiredFields,
+        window: {
+          ...(type !== undefined && { type }),
+          ...(typeof since === "string" && { since }),
+          ...(typeof until === "string" && { until }),
+        },
+      });
+    }
+    return rows;
+  } catch {
+    return null;
+  }
+}
+
 interface GrantRow {
   grant_id: string;
   subject_id: string;
   client_id: string;
   grant_json: string;
+  source_id: string;
+  declaration_version: string;
+  access_mode: string;
   issued_at: string;
   expires_at: string | null;
   revoked_at: string | null;
   consumed_at: string | null;
   review_digest: string;
+  grant_integrity: string | null;
 }
 
 /**
@@ -424,17 +690,70 @@ export function initializePdppAuthStore(
   options: {
     anchor?: { path: string; io: AnchorIo };
     pendingJournal?: { path: string; io: PendingJournalIo };
+    /** Startup diagnostic only. No unverified grant is repaired or accepted. */
+    onUnverifiableActiveGrants?: (count: number) => void;
+    /**
+     * 32-byte key deriving pairwise identifiers, held by the caller outside
+     * the restorable authorization database. Without it, existing pairwise
+     * assignments are still readable but assigning a new one is refused.
+     */
+    pairwiseKey?: Uint8Array;
   } = {},
 ): PdppAuthStore {
-  db.exec(SCHEMA_SQL);
+  const hasTable = (name: string) =>
+    db
+      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")
+      .get(name) !== undefined;
+  try {
+    db.transaction(() => {
+      const meta = hasTable("pdpp_state_meta")
+        ? (db
+            .prepare("SELECT version FROM pdpp_state_meta WHERE id = 1")
+            .get() as { version: number } | undefined)
+        : undefined;
+      if (
+        meta &&
+        meta.version !== LEGACY_AUTH_STATE_VERSION &&
+        meta.version !== PDPP_AUTH_STATE_VERSION
+      ) {
+        throw new UnsupportedAuthStateError(meta.version);
+      }
+      db.exec(SCHEMA_SQL);
+      if (!hasTable("pdpp_grant_integrity")) {
+        db.exec(GRANT_INTEGRITY_SQL);
+        // Only a pre-seal store may acquire legacy seals. A missing table
+        // after migration leaves the grants unsealed, not newly trusted.
+        if (meta?.version !== PDPP_AUTH_STATE_VERSION) {
+          const legacy = db
+            .prepare("SELECT grant_id, grant_json FROM pdpp_grants")
+            .all() as {
+            grant_id: string;
+            grant_json: string;
+          }[];
+          const seal = db.prepare(
+            "INSERT OR IGNORE INTO pdpp_grant_integrity (grant_id, integrity) VALUES (?, ?)",
+          );
+          for (const row of legacy)
+            seal.run(row.grant_id, sha256Hex(row.grant_json));
+        }
+      }
+      if (meta?.version !== PDPP_AUTH_STATE_VERSION) {
+        db.prepare(
+          "INSERT INTO pdpp_state_meta (id, version) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET version = excluded.version",
+        ).run(PDPP_AUTH_STATE_VERSION);
+      }
+    })();
+  } catch (error) {
+    if (error instanceof UnsupportedAuthStateError) db.close();
+    throw error;
+  }
 
   // Additive column migration. `CREATE TABLE IF NOT EXISTS` above does not
   // alter an existing table, so a database created before `document` existed
   // still lacks it. Adding a nullable column is backward compatible in both
   // directions: an older build ignores it, and this build treats NULL as
   // "not verifiable from the store" rather than as a failure. That is why
-  // this does NOT bump PDPP_AUTH_STATE_VERSION, which would throw
-  // UnsupportedAuthStateError and refuse to boot an existing deployment.
+  // this additive migration is not tied to the grant-seal version change.
   const declarationColumns = db
     .prepare("PRAGMA table_info(pdpp_declarations)")
     .all() as { name: string }[];
@@ -471,19 +790,23 @@ export function initializePdppAuthStore(
       db.exec(`ALTER TABLE pdpp_chain_registrations ADD COLUMN ${column} TEXT`);
     }
   }
-
-  const meta = db
-    .prepare("SELECT version FROM pdpp_state_meta WHERE id = 1")
-    .get() as { version: number } | undefined;
-
-  if (meta === undefined) {
-    db.prepare("INSERT INTO pdpp_state_meta (id, version) VALUES (1, ?)").run(
-      PDPP_AUTH_STATE_VERSION,
-    );
-  } else if (meta.version !== PDPP_AUTH_STATE_VERSION) {
-    db.close();
-    throw new UnsupportedAuthStateError(meta.version);
+  const grantColumns = db.prepare("PRAGMA table_info(pdpp_grants)").all() as {
+    name: string;
+  }[];
+  for (const column of ["attempt_id", "request_digest", "approved_minimum"]) {
+    if (!grantColumns.some((existing) => existing.name === column)) {
+      db.exec(`ALTER TABLE pdpp_grants ADD COLUMN ${column} TEXT`);
+    }
   }
+  db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_pdpp_grants_attempt ON pdpp_grants (attempt_id)
+      WHERE attempt_id IS NOT NULL;
+    CREATE TRIGGER IF NOT EXISTS pdpp_grants_remove_bound_attempt
+      AFTER DELETE ON pdpp_grants WHEN OLD.attempt_id IS NOT NULL
+      BEGIN
+        DELETE FROM authorization_attempts WHERE attempt_id = OLD.attempt_id;
+      END;
+  `);
 
   const history = new HistoryRecorder(
     db,
@@ -494,10 +817,42 @@ export function initializePdppAuthStore(
     options.pendingJournal?.path ?? null,
     options.pendingJournal?.io,
   );
-  const store = new PdppAuthStore(db, history, journal);
+  const store = new PdppAuthStore(db, history, journal, options.pairwiseKey);
   // F1/F3: a current history whose anchor lags the database owes an advance,
   // written now (or before the next acknowledgement).
-  history.catchUp(new Date().toISOString());
+  const now = new Date();
+  const at = now.toISOString();
+  history.catchUp(at);
+  if (options.onUnverifiableActiveGrants) {
+    const candidates = db
+      .prepare(
+        `SELECT g.*, i.integrity AS grant_integrity FROM pdpp_grants g
+       LEFT JOIN pdpp_grant_integrity i ON i.grant_id = g.grant_id
+       WHERE g.revoked_at IS NULL`,
+      )
+      .all() as GrantRow[];
+    let count = 0;
+    for (const row of candidates) {
+      if (grantStatusAt(row.revoked_at, row.expires_at, now) !== "active")
+        continue;
+      // Consumption alone prevents issuing again; an already issued access token
+      // can still read until that window closes, as in lifecycle.readStateOf.
+      if (
+        row.access_mode === "single_use" &&
+        row.consumed_at &&
+        !store.lifecycle.hasLiveAccessToken(row.grant_id, at)
+      )
+        continue;
+      const verified = verifiedGrantFromRow(row);
+      if (
+        !verified ||
+        !hasStoredGrantClientBinding(row.client_id, verified.grant.client)
+      ) {
+        count++;
+      }
+    }
+    if (count !== 0) options.onUnverifiableActiveGrants(count);
+  }
   return store;
 }
 
@@ -524,7 +879,11 @@ export class PdppAuthStore {
     readonly pendingActions: PendingActionJournal = new PendingActionJournal(
       null,
     ),
+    private readonly pairwiseKey?: Uint8Array,
   ) {
+    if (pairwiseKey !== undefined && pairwiseKey.byteLength !== 32) {
+      throw new Error("pairwiseKey must be 32 bytes");
+    }
     this.lifecycle = new LifecycleRecords(db, history);
     history.setEvidenceProvider((now) => this.anchorEvidence(new Date(now)));
   }
@@ -539,6 +898,9 @@ export class PdppAuthStore {
     const erasures: Record<string, AnchoredErasure> = {};
     const elections: Record<string, AnchoredElection> = {};
     for (const i of this.lifecycle.listInstructions()) {
+      const terminal = this.readGrantRow(i.grantId);
+      // This row is used for the history receipt only, never as read authority.
+      const stored = terminal ? this.ownerGrantFromRow(terminal) : null;
       if (!i.effectiveAt) {
         elections[i.grantId] = {
           grant_id: i.grantId,
@@ -546,13 +908,10 @@ export class PdppAuthStore {
           instruction_id: i.instructionId,
           accepted_at: i.acceptedAt,
           advance: true,
-          ...(this.getGrant(i.grantId) && {
-            subject_id: this.getGrant(i.grantId)!.subjectId,
-          }),
+          ...(stored && { subject_id: stored.subjectId }),
         };
         continue;
       }
-      const stored = this.getGrant(i.grantId);
       const ending = stored
         ? this.endingOf(
             stored,
@@ -697,10 +1056,34 @@ export class PdppAuthStore {
   // -- pairwise identifiers (AS item 29) -----------------------------------
 
   /**
+   * Derive a pairwise value from the key held outside this database.
+   * Domain-separated and length-prefixed, so no two distinct tuples can
+   * encode to the same message. Without the key this refuses rather than
+   * minting a random value a database restore could silently replace.
+   */
+  private derivePairwiseId(
+    prefix: string,
+    domain: string,
+    parts: readonly string[],
+  ): string {
+    if (!this.pairwiseKey) throw new PairwiseKeyUnavailableError();
+    const encoder = new TextEncoder();
+    const message = [
+      domain,
+      ...parts.map((part) => `${encoder.encode(part).byteLength}:${part}`),
+    ].join("\0");
+    const digest = hmacSha256(this.pairwiseKey, encoder.encode(message));
+    return `${prefix}_${encodeBase64Url(digest)}`;
+  }
+
+  /**
    * The pairwise `subject.id` for this subject and client, assigning one on
    * first use. Idempotent: the same pair always yields the same value, and a
-   * value is never given to another pair (UNIQUE). The value is 32 random
-   * bytes, so it carries nothing a client could reverse.
+   * value is never given to another pair (UNIQUE). A row already stored
+   * wins, so identifiers assigned before derivation existed never change;
+   * a new value is derived from the key held outside this database, so a
+   * restore that loses the row re-derives the identical value instead of
+   * minting a different one. It carries nothing a client could reverse.
    */
   pairwiseSubjectId(
     subjectId: string,
@@ -709,10 +1092,14 @@ export class PdppAuthStore {
   ): string {
     const existing = this.findPairwiseSubjectId(subjectId, clientId);
     if (existing) return existing;
+    const pairwiseId = this.derivePairwiseId(
+      "pws",
+      "pdpp-pairwise-subject-v1",
+      [subjectId, clientId],
+    );
     return this.commit(() => {
       const raced = this.findPairwiseSubjectId(subjectId, clientId);
       if (raced) return raced;
-      const pairwiseId = `pws_${encodeBase64Url(globalThis.crypto.getRandomValues(new Uint8Array(32)))}`;
       const at = now.toISOString();
       this.db
         .prepare(
@@ -745,6 +1132,18 @@ export class PdppAuthStore {
     const missing = [...new Set(instances)].filter(
       (i) => this.findInstanceHandle(subjectId, clientId, i) === null,
     );
+    // Derive every new handle before writing any: without the key this
+    // refuses up front, and a restore re-derives the same handles.
+    const derived = new Map(
+      missing.map((instance) => [
+        instance,
+        this.derivePairwiseId("pwi", "pdpp-pairwise-instance-v1", [
+          subjectId,
+          clientId,
+          instance,
+        ]),
+      ]),
+    );
     if (missing.length > 0) {
       this.commit(() => {
         const at = now.toISOString();
@@ -757,13 +1156,7 @@ export class PdppAuthStore {
                  (subject_id, client_id, instance_id, handle, assigned_at)
                VALUES (?, ?, ?, ?, ?)`,
             )
-            .run(
-              subjectId,
-              clientId,
-              instance,
-              `pwi_${encodeBase64Url(globalThis.crypto.getRandomValues(new Uint8Array(32)))}`,
-              at,
-            );
+            .run(subjectId, clientId, instance, derived.get(instance)!, at);
           assigned++;
         }
         // L1824: assignment of a pairwise identifier is a recorded event.
@@ -842,6 +1235,107 @@ export class PdppAuthStore {
     return out;
   }
 
+  /**
+   * Whether the persisted consent evidence and pairwise bindings of a grant
+   * can be interpreted (spec-core §7 Version layering: unreadable state is
+   * rejected, not rebuilt). Evidence that exists but is not a JSON object, or
+   * a pairwise grant with a missing or empty handle for one of its instances,
+   * is unreadable.
+   */
+  persistedBindingsReadable(stored: StoredGrant): boolean {
+    const row = this.db
+      .prepare(
+        "SELECT consent_evidence_json FROM pdpp_grants WHERE grant_id = ?",
+      )
+      .get(stored.grant.grant_id) as
+      { consent_evidence_json: string | null } | undefined;
+    if (!row) return false;
+    if (row.consent_evidence_json === null) return true;
+    let evidence: unknown;
+    try {
+      evidence = JSON.parse(row.consent_evidence_json);
+    } catch {
+      return false;
+    }
+    if (typeof evidence !== "object" || evidence === null) return false;
+    if (Array.isArray(evidence)) return false;
+    if ((evidence as Record<string, unknown>).instance_handles !== "pairwise")
+      return true;
+    for (const stream of stored.grant.streams)
+      for (const instance of stream.instance_ids) {
+        const handle = this.findInstanceHandle(
+          stored.subjectId,
+          stored.clientId,
+          instance,
+        );
+        if (!handle) return false;
+      }
+    return true;
+  }
+
+  /**
+   * Whether an access token's family link is consistent with its grant:
+   * a continuous grant's client token carries a family, and any family it
+   * carries exists and belongs to the same grant. Minted together, never
+   * rechecked before this (spec-core §7: an unlinked family needs fresh
+   * consent).
+   */
+  accessTokenFamilyLinked(
+    record: { grantId: string | null; familyId: string | null },
+    grant: Grant,
+  ): boolean {
+    if (record.familyId === null) return grant.access_mode !== "continuous";
+    const family = this.db
+      .prepare("SELECT grant_id FROM pdpp_refresh_families WHERE family_id = ?")
+      .get(record.familyId) as { grant_id: string } | undefined;
+    return family !== undefined && family.grant_id === grant.grant_id;
+  }
+
+  /**
+   * The family a refresh token is filed under, read without rotating it.
+   * `linked` is false when the family record is missing, when an access
+   * token of the family names a different grant than the family does, or
+   * when no access token of the grant names the family at all (a live family
+   * without persisted bearer linkage, spec-core L2743): the refresh must then
+   * be refused so the link is not rebuilt without consent.
+   */
+  peekRefreshToken(
+    presented: string,
+  ): { familyId: string; grantId: string | null; linked: boolean } | null {
+    const row = this.db
+      .prepare(
+        `SELECT t.family_id, f.grant_id
+         FROM pdpp_refresh_tokens t
+         LEFT JOIN pdpp_refresh_families f ON f.family_id = t.family_id
+         WHERE t.token_hash = ?`,
+      )
+      .get(hashToken(presented)) as
+      { family_id: string; grant_id: string | null } | undefined;
+    if (!row) return null;
+    if (row.grant_id === null)
+      return { familyId: row.family_id, grantId: null, linked: false };
+    const foreign = this.db
+      .prepare(
+        `SELECT 1 FROM pdpp_access_tokens
+         WHERE family_id = ? AND (grant_id IS NULL OR grant_id <> ?) LIMIT 1`,
+      )
+      .get(row.family_id, row.grant_id);
+    // Every family is created together with the access token it was issued
+    // beside, and token rows are never deleted, so a family that no access
+    // token of its grant names has lost its bearer linkage.
+    const bearer = this.db
+      .prepare(
+        `SELECT 1 FROM pdpp_access_tokens
+         WHERE family_id = ? AND grant_id = ? LIMIT 1`,
+      )
+      .get(row.family_id, row.grant_id);
+    return {
+      familyId: row.family_id,
+      grantId: row.grant_id,
+      linked: foreign === undefined && bearer !== undefined,
+    };
+  }
+
   /** The grant document as the client receives it (pairwise handles). */
   clientGrantView(stored: StoredGrant): Grant {
     const handles = this.clientInstanceHandles(stored);
@@ -863,6 +1357,64 @@ export class PdppAuthStore {
 
   // -- grants -------------------------------------------------------------
 
+  /** Commit only the Personal Server's ingress digest and private scope; never retain the request body. */
+  recordAuthorizationAttempt(input: {
+    attempt: AuthorizationAttemptLink;
+    subjectId: string;
+    sourceId: string;
+    receivedAt: Date;
+  }): void {
+    const { attempt, subjectId, sourceId, receivedAt } = input;
+    const scope = authorizationAttemptScope(
+      subjectId,
+      sourceId,
+      attempt.instanceIds,
+    );
+    const at = receivedAt.toISOString();
+    const cutoff = new Date(
+      receivedAt.getTime() - AUTHORIZATION_ATTEMPT_RETENTION_MS,
+    ).toISOString();
+    if (!AUTHORIZATION_DIGEST.test(attempt.requestDigest))
+      throw new Error("Invalid authorization request digest");
+    const write = () => {
+      this.db
+        .prepare(
+          `INSERT INTO authorization_attempts (attempt_id, request_digest, owner_scope, received_at)
+         VALUES (?, ?, ?, ?) ON CONFLICT(attempt_id) DO NOTHING`,
+        )
+        .run(attempt.attemptId, attempt.requestDigest, scope, at);
+      const exact = this.db
+        .prepare(
+          `SELECT 1 FROM authorization_attempts
+         WHERE attempt_id = ? AND owner_scope = ? AND request_digest = ?`,
+        )
+        .get(attempt.attemptId, scope, attempt.requestDigest);
+      if (!exact)
+        throw new Error(
+          "Authorization attempt does not match its recorded scope and digest",
+        );
+      this.db
+        .prepare(
+          `DELETE FROM authorization_attempts WHERE received_at <= ?
+           AND NOT EXISTS (SELECT 1 FROM pdpp_grants g WHERE g.attempt_id = authorization_attempts.attempt_id)`,
+        )
+        .run(cutoff);
+      this.db
+        .prepare(
+          `DELETE FROM authorization_attempts
+           WHERE NOT EXISTS (SELECT 1 FROM pdpp_grants g WHERE g.attempt_id = authorization_attempts.attempt_id)
+             AND rowid <= (
+               SELECT a.rowid FROM authorization_attempts a
+               WHERE NOT EXISTS (SELECT 1 FROM pdpp_grants g WHERE g.attempt_id = a.attempt_id)
+               ORDER BY a.rowid DESC LIMIT 1 OFFSET ?
+             )`,
+        )
+        .run(MAX_UNBOUND_AUTHORIZATION_ATTEMPTS);
+    };
+    if (this.db.inTransaction) write();
+    else this.db.transaction(write)();
+  }
+
   insertGrant(input: {
     grant: Grant;
     subjectId: string;
@@ -872,6 +1424,7 @@ export class PdppAuthStore {
   }): void {
     const { grant } = input;
     this.commit(() => {
+      const grantJson = JSON.stringify(grant);
       this.db
         .prepare(
           `INSERT INTO pdpp_grants
@@ -887,12 +1440,19 @@ export class PdppAuthStore {
           grant.source.id,
           grant.source_declaration.version,
           grant.access_mode,
-          JSON.stringify(grant),
+          grantJson,
           grant.issued_at,
           grant.expires_at ?? null,
           input.reviewDigest,
           input.consentEvidence ? JSON.stringify(input.consentEvidence) : null,
         );
+      // Seal the exact stored document in the same transaction, so a grant
+      // never exists without the value its readers verify against.
+      this.db
+        .prepare(
+          "INSERT INTO pdpp_grant_integrity (grant_id, integrity) VALUES (?, ?)",
+        )
+        .run(grant.grant_id, sha256Hex(grantJson));
       // L1824: grant issuance and grant_id assignment are recorded events.
       this.history.append(
         "grant_issued",
@@ -932,6 +1492,10 @@ export class PdppAuthStore {
       salt: string;
       entry: string;
     };
+    authorizationApproval?: {
+      attempt: AuthorizationAttemptLink;
+      approvedMinimum: ApprovedMinimumStream[] | null;
+    };
   }): void {
     this.commit(() => {
       this.insertGrant({
@@ -940,6 +1504,46 @@ export class PdppAuthStore {
         reviewDigest: input.reviewDigest,
         consentEvidence: input.consentEvidence,
       });
+      if (input.authorizationApproval) {
+        const { attempt, approvedMinimum } = input.authorizationApproval;
+        const scope = authorizationAttemptScope(
+          input.subjectId,
+          input.grant.source.id,
+          attempt.instanceIds,
+        );
+        const exact = this.db
+          .prepare(
+            `SELECT 1 FROM authorization_attempts
+           WHERE attempt_id = ? AND owner_scope = ? AND request_digest = ?`,
+          )
+          .get(attempt.attemptId, scope, attempt.requestDigest);
+        if (!exact || !AUTHORIZATION_DIGEST.test(input.reviewDigest)) {
+          throw new Error(
+            "Authorization approval has no matching ingress and review",
+          );
+        }
+        // One attempt backs at most one approved grant. A second approval of the same attempt (a retry after the first
+        // insert committed but the session was not marked) is refused whole, never a second grant that reads as one.
+        if (
+          this.db
+            .prepare(
+              "SELECT 1 FROM pdpp_grants WHERE attempt_id = ? AND grant_id <> ?",
+            )
+            .get(attempt.attemptId, input.grant.grant_id)
+        ) {
+          throw new AuthorizationAttemptAlreadyApprovedError();
+        }
+        this.db
+          .prepare(
+            `UPDATE pdpp_grants SET attempt_id = ?, request_digest = ?, approved_minimum = ? WHERE grant_id = ?`,
+          )
+          .run(
+            attempt.attemptId,
+            attempt.requestDigest,
+            approvedMinimum === null ? null : JSON.stringify(approvedMinimum),
+            input.grant.grant_id,
+          );
+      }
       if (input.chainRegistration) {
         const at = input.grant.issued_at;
         this.db
@@ -961,6 +1565,37 @@ export class PdppAuthStore {
       }
       this.insertAuthCode(input.code, input.authCode);
     });
+  }
+  /** Only use for grant IDs already qualified by the current owner's full scope. */
+  getRequestApprovalLink(grantId: string): RequestApprovalLink | null {
+    const row = this.db
+      .prepare(
+        `SELECT g.request_digest, g.review_digest, g.approved_minimum FROM pdpp_grants g
+       JOIN authorization_attempts a ON a.attempt_id = g.attempt_id AND a.request_digest = g.request_digest
+       WHERE g.grant_id = ?`,
+      )
+      .get(grantId) as
+      | {
+          request_digest: string;
+          review_digest: string;
+          approved_minimum: string | null;
+        }
+      | undefined;
+    if (
+      !row ||
+      !AUTHORIZATION_DIGEST.test(row.request_digest) ||
+      !AUTHORIZATION_DIGEST.test(row.review_digest)
+    )
+      return null;
+    return {
+      requestDigest: row.request_digest,
+      reviewDigest: row.review_digest,
+      // An unavailable or malformed minimum does not erase the independently joined binding.
+      approvedMinimum:
+        row.approved_minimum === null
+          ? null
+          : parseApprovedMinimum(row.approved_minimum),
+    };
   }
 
   /** The retained consent evidence of a grant, parsed; null when none. */
@@ -1284,13 +1919,41 @@ export class PdppAuthStore {
       .run(error.slice(0, 500), now.toISOString(), grantId);
   }
 
-  getGrant(grantId: string): StoredGrant | null {
-    const row = this.db
-      .prepare("SELECT * FROM pdpp_grants WHERE grant_id = ?")
-      .get(grantId) as GrantRow | undefined;
-    if (!row) return null;
+  /**
+   * A stored grant row, verified. Returns null when the document fails its
+   * integrity check (corrupted on disk, or missing seal; unkeyed, so not a
+   * defence against a party who can write the store): such a grant is
+   * invalid and must be refused exactly as a revoked or unknown grant is,
+   * never accepted wider than approved. A sealed document that is not a JSON
+   * object stays visible as an unreadable placeholder so the owner can end it.
+   */
+  private storedGrantFromRow(row: GrantRow): StoredGrant | null {
+    const verified = verifiedGrantFromRow(row);
+    return verified ? this.storedGrant(row, verified) : null;
+  }
+
+  private ownerGrantFromRow(row: GrantRow): StoredGrant {
+    const verified = verifiedGrantFromRow(row);
+    const document = verified?.grant;
+    return this.storedGrant(
+      row,
+      document &&
+        hasStoredGrantClientBinding(row.client_id, document.client) &&
+        document.source &&
+        Array.isArray(document.streams) &&
+        verified
+        ? verified
+        : unreadableGrantFromRow(row),
+    );
+  }
+
+  private storedGrant(
+    row: GrantRow,
+    { grant, unreadable }: ReturnType<typeof grantFromRow>,
+  ): StoredGrant {
     return {
-      grant: JSON.parse(row.grant_json) as Grant,
+      grant,
+      ...(unreadable && { unreadable: true as const }),
       subjectId: row.subject_id,
       clientId: row.client_id,
       reviewDigest: row.review_digest,
@@ -1301,12 +1964,29 @@ export class PdppAuthStore {
     };
   }
 
+  private readGrantRow(grantId: string): GrantRow | undefined {
+    return this.db
+      .prepare(
+        `SELECT g.*, i.integrity AS grant_integrity FROM pdpp_grants g
+         LEFT JOIN pdpp_grant_integrity i ON i.grant_id = g.grant_id
+         WHERE g.grant_id = ?`,
+      )
+      .get(grantId) as GrantRow | undefined;
+  }
+
+  getGrant(grantId: string): StoredGrant | null {
+    const row = this.readGrantRow(grantId);
+    return row ? this.storedGrantFromRow(row) : null;
+  }
+
   /** Every grant, for history re-establishment only. */
   listAllGrants(): StoredGrant[] {
     const rows = this.db
       .prepare("SELECT grant_id FROM pdpp_grants ORDER BY issued_at")
       .all() as { grant_id: string }[];
-    return rows.map((r) => this.getGrant(r.grant_id)!);
+    return rows
+      .map((r) => this.getGrant(r.grant_id))
+      .filter((g): g is StoredGrant => g !== null);
   }
 
   /**
@@ -1356,22 +2036,43 @@ export class PdppAuthStore {
     return this.lifecycle.restoreInstruction(e, at);
   }
 
-  listGrantsForSubject(subjectId: string): StoredGrant[] {
-    const rows = this.db
+  /** Every grant id one client holds, ended or not. */
+  grantIdsForClient(clientId: string): string[] {
+    return (
+      this.db
+        .prepare(
+          "SELECT grant_id FROM pdpp_grants WHERE client_id = ? ORDER BY issued_at",
+        )
+        .all(clientId) as { grant_id: string }[]
+    ).map((r) => r.grant_id);
+  }
+
+  /** Administrative lookup for ending or displaying a grant, never for authorizing a read. */
+  getGrantForOwner(grantId: string): StoredGrant | null {
+    const row = this.readGrantRow(grantId);
+    return row ? this.ownerGrantFromRow(row) : null;
+  }
+
+  listOwnerGrantsForSubject(subjectId: string): StoredGrant[] {
+    return this.grantRowsForSubject(subjectId).map((row) =>
+      this.ownerGrantFromRow(row),
+    );
+  }
+
+  private grantRowsForSubject(subjectId: string): GrantRow[] {
+    return this.db
       .prepare(
-        "SELECT * FROM pdpp_grants WHERE subject_id = ? ORDER BY issued_at DESC",
+        `SELECT g.*, i.integrity AS grant_integrity FROM pdpp_grants g
+         LEFT JOIN pdpp_grant_integrity i ON i.grant_id = g.grant_id
+         WHERE g.subject_id = ? ORDER BY g.issued_at DESC`,
       )
       .all(subjectId) as GrantRow[];
-    return rows.map((row) => ({
-      grant: JSON.parse(row.grant_json) as Grant,
-      subjectId: row.subject_id,
-      clientId: row.client_id,
-      reviewDigest: row.review_digest,
-      issuedAt: row.issued_at,
-      expiresAt: row.expires_at,
-      revokedAt: row.revoked_at,
-      consumedAt: row.consumed_at,
-    }));
+  }
+
+  listGrantsForSubject(subjectId: string): StoredGrant[] {
+    return this.grantRowsForSubject(subjectId)
+      .map((row) => this.storedGrantFromRow(row))
+      .filter((g): g is StoredGrant => g !== null);
   }
 
   /**
@@ -1380,11 +2081,7 @@ export class PdppAuthStore {
    * "expired" later just because the clock passed.
    */
   grantStatus(stored: StoredGrant, now: Date = new Date()): GrantStatus {
-    if (stored.revokedAt) return "revoked";
-    if (stored.expiresAt && Date.parse(stored.expiresAt) <= now.getTime()) {
-      return "expired";
-    }
-    return "active";
+    return grantStatusAt(stored.revokedAt, stored.expiresAt, now);
   }
 
   /**
@@ -1457,6 +2154,21 @@ export class PdppAuthStore {
     return ended;
   }
 
+  /** The moment a grant's unreadable end was first seen; recorded on first sight. */
+  private firstSeenUnreadableEnd(grantId: string, now: Date): string {
+    this.db
+      .prepare(
+        "INSERT OR IGNORE INTO pdpp_grant_unreadable_end (grant_id, first_seen_at) VALUES (?, ?)",
+      )
+      .run(grantId, now.toISOString());
+    const row = this.db
+      .prepare(
+        "SELECT first_seen_at FROM pdpp_grant_unreadable_end WHERE grant_id = ?",
+      )
+      .get(grantId) as { first_seen_at: string } | undefined;
+    return row?.first_seen_at ?? now.toISOString();
+  }
+
   /**
    * The ending facts the lifecycle operation reports (L1729-L1735): the
    * first ending wins, so a revocation after `expires_at` never replaces the
@@ -1466,7 +2178,18 @@ export class PdppAuthStore {
     stored: StoredGrant,
     now: Date,
   ): { readState: "revoked" | "expired"; endedAt: string } | null {
-    const exp = stored.expiresAt ? Date.parse(stored.expiresAt) : null;
+    const end = parseGrantEnd(stored.expiresAt);
+    if (end.kind === "invalid") {
+      // An end that cannot be read ends the grant at the moment the server
+      // first sees that, recorded once so every later read agrees. (Not at
+      // issue time: that would make a deletion due at the end look overdue
+      // since issue.) A revocation before then still wins.
+      const seenAt = this.firstSeenUnreadableEnd(stored.grant.grant_id, now);
+      return stored.revokedAt && stored.revokedAt < seenAt
+        ? { readState: "revoked", endedAt: stored.revokedAt }
+        : { readState: "expired", endedAt: seenAt };
+    }
+    const exp = end.kind === "at" ? end.ms : null;
     if (
       stored.revokedAt &&
       (exp === null || Date.parse(stored.revokedAt) < exp)
@@ -1491,7 +2214,7 @@ export class PdppAuthStore {
     const instruction = this.lifecycle.getInstruction(grantId);
     if (!instruction) return null;
     if (instruction.effectiveAt) return instruction;
-    const stored = this.getGrant(grantId);
+    const stored = this.getGrantForOwner(grantId);
     if (!stored) return instruction;
     const ending = this.endingOf(stored, now);
     if (!ending) return instruction;
@@ -1535,8 +2258,6 @@ export class PdppAuthStore {
     }
     // endGrantInTx already settled an advance election at the ending.
     instruction = this.lifecycle.getInstruction(input.grantId)!;
-    const stored = this.getGrant(input.grantId)!;
-    const _ending = this.endingOf(stored, input.now);
     if (input.receiptReportedAt) {
       this.lifecycle.recordReceipt(
         instruction.instructionId,
@@ -1578,6 +2299,37 @@ export class PdppAuthStore {
    * `invalid_grant`. An expired code fails the same way, and a replayed code
    * never issues a second token.
    */
+  /**
+   * The record `consumeAuthCode` would consume, read without consuming it:
+   * for a refusal that must leave the code redeemable.
+   */
+  peekAuthCode(code: string, now: Date = new Date()): AuthCodeRecord | null {
+    const row = this.db
+      .prepare(
+        "SELECT * FROM pdpp_auth_codes WHERE code_hash = ? AND redeemed_at IS NULL AND expires_at > ?",
+      )
+      .get(hashToken(code), now.toISOString()) as
+      | {
+          grant_id: string;
+          client_id: string;
+          redirect_uri: string;
+          code_challenge: string | null;
+          code_challenge_method: string | null;
+          expires_at: string;
+        }
+      | undefined;
+    return row
+      ? {
+          grantId: row.grant_id,
+          clientId: row.client_id,
+          redirectUri: row.redirect_uri,
+          codeChallenge: row.code_challenge,
+          codeChallengeMethod: row.code_challenge_method,
+          expiresAt: row.expires_at,
+        }
+      : null;
+  }
+
   consumeAuthCode(code: string, now: Date = new Date()): AuthCodeRecord | null {
     const hash = hashToken(code);
     const at = now.toISOString();

@@ -1,0 +1,34 @@
+{
+  "_slot": {
+    "recordId": "AS-27b",
+    "status": "ready",
+    "reason": "The part that requests alone cannot decide.",
+    "evidenceMethod": "exchange",
+    "role": "authorization-server",
+    "level": "normative-statement",
+    "coreLine": 2543,
+    "coreText": "Rejects a `time_range` with no bound, a bound whose type does not match the field's format, an invalid bound, or a `since` not before `until`; the OAuth/RAR binding returns `invalid_authorization_details`.",
+    "sourceDraft": "Product code at the measured commit.",
+    "reviewState": "Each cited file was read at the base and is unchanged in the measured commit.",
+    "candidateDrafts": [],
+    "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
+    "filledBy": {
+      "signer": "sign.mts --signer (Tim's chosen signer name; never preset)",
+      "issuedAt": "sign.mts at signing time",
+      "expiresAt": "sign.mts --days after issuedAt",
+      "subjectSha256": "sign.mts: subjectSha256({party,artifactSha256,configSha256}) from --party-id, --artifact, --config-sha256",
+      "signature": "sign.mts --key: Ed25519 over statementPayload, base64"
+    },
+    "verdict": "DRAFT"
+  },
+  "kind": "self-signed",
+  "requirementIds": [
+    "AS-27b"
+  ],
+  "signer": "<FILLED_BY sign.mts --signer>",
+  "statement": "For the locked https://pdpp.dev/data-access detail type, this Personal Server rejects a time_range with no bound, an invalid RFC 3339 bound, or a since not before until as public invalidity, and the OAuth/RAR binding returns invalid_authorization_details for that failure (packages/core/src/pdpp/public-validation.ts:155-211,310-317; packages/core/src/pdpp-http/pdpp-auth.ts:1339-1350). A bound whose type does not match the consent_time_field's declared format is rejected in declaration-dependent validation; because declaration acceptance is per-owner here, that failure is deferred to authenticated review and reaches the client only as access_denied, not as a declaration-dependent invalid_authorization_details (packages/core/src/pdpp/selection.ts:554-575; packages/core/src/pdpp-http/pdpp-auth.ts:1408-1434,1467-1484).",
+  "issuedAt": "<FILLED_BY sign.mts>",
+  "expiresAt": "<FILLED_BY sign.mts>",
+  "subjectSha256": "<FILLED_BY sign.mts>",
+  "signature": "<FILLED_BY sign.mts>"
+}

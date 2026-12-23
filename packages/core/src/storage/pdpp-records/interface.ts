@@ -125,6 +125,21 @@ export interface PdppRecordStore {
   getBlobBytes(blobId: string): Uint8Array<ArrayBuffer> | undefined;
 
   /**
+   * Bytes `start..endInclusive` of a blob, size-checked but NOT re-hashed.
+   * Only for a caller that already read this blob whole through
+   * `getBlobBytes` in this process and saw it verify: that read is where the
+   * digest is checked, and a blob id is its own content hash, so the bytes
+   * under one id never legitimately change. Returns undefined when the blob
+   * is missing, its stored size differs from its metadata, or the window
+   * falls outside it. Optional: a store without it is read whole.
+   */
+  getBlobRange?(
+    blobId: string,
+    start: number,
+    endInclusive: number,
+  ): Uint8Array<ArrayBuffer> | undefined;
+
+  /**
    * Finds every non-deleted record that references a `blob_id` via
    * `data.blob_ref.blob_id` (spec §4 "Binary data (blob_ref)"). Identical
    * blob bytes can legitimately be referenced by more than one record or

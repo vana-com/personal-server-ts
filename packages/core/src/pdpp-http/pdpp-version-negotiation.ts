@@ -1,6 +1,8 @@
 import type { Context, MiddlewareHandler } from "hono";
 import { assertSupportedPdppVersion } from "../api/index.js";
 import { PdppError } from "../errors/pdpp-catalog.js";
+import { PDPP_VERSION } from "../pdpp-version.js";
+import { noteContractSelection } from "./pdpp-contract-selection-hook.js";
 
 /**
  * `PDPP-Version` negotiation shared by the Core RS routers (records, blobs).
@@ -35,14 +37,27 @@ export function pdppVersionMiddleware(
   // sibling routers mounted later under that prefix.
   return async (c, next) => {
     try {
-      assertSupportedPdppVersion(c.req.header("PDPP-Version"));
+      // The selected contract is also what an opt-in lookup trace reports as
+      // the one contract tried; a refused selector selected none.
+      noteContractSelection(
+        assertSupportedPdppVersion(c.req.header("PDPP-Version")),
+        c.req.header("PDPP-Version"),
+      );
     } catch (error) {
       if (!(error instanceof PdppError)) throw error;
       failures.set(c.req.raw, error);
+      noteContractSelection(null, c.req.header("PDPP-Version"));
     }
     await next();
     const failure = failures.get(c.req.raw);
-    if (!failure) return;
+    if (!failure) {
+      // A contract was selected, so every response for the request names it
+      // (spec-core §8), including one no route produced: a method the Core
+      // path does not define falls through to the app's 404.
+      if (!c.res.headers.has("PDPP-Version"))
+        c.res.headers.set("PDPP-Version", PDPP_VERSION);
+      return;
+    }
     if (c.res.status < 400) {
       // A route served the request without passing through authentication
       // (or ignored the failure). Refuse rather than disclose. The refusal is

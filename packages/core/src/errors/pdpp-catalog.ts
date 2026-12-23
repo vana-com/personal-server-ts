@@ -36,6 +36,7 @@ export type PdppErrorCode =
   | "grant_invalid"
   | "disclosure_unavailable"
   | "blob_not_found"
+  | "range_not_satisfiable"
   | "instance_unavailable"
   | "not_found"
   | "conflict"
@@ -67,6 +68,8 @@ const STATUS_BY_CODE: Record<PdppErrorCode, number> = {
   grant_invalid: 403,
   disclosure_unavailable: 403,
   blob_not_found: 404,
+  // Not in the §8 table: a blob Range no byte of which exists (RFC 9110 §15.5.17).
+  range_not_satisfiable: 416,
   instance_unavailable: 404,
   not_found: 404,
   // Not in the §8 table: a write refused by connection state. An unknown
@@ -103,6 +106,7 @@ const TYPE_BY_CODE: Record<PdppErrorCode, PdppErrorType> = {
   grant_invalid: "permission_error",
   disclosure_unavailable: "permission_error",
   blob_not_found: "not_found_error",
+  range_not_satisfiable: "invalid_request_error",
   instance_unavailable: "not_found_error",
   not_found: "not_found_error",
   conflict: "invalid_request_error",

@@ -18,14 +18,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono, type Context } from "hono";
 import pino from "pino";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  AUTHORIZATION_ATTEMPT_RETENTION_MS,
   AuthorizationSessionStore,
   computeS256Challenge,
   openPdppAuthStore,
   PDPP_DATA_ACCESS_TYPE_V02,
   PDPP_GRANT_VERSION_V02,
   PdppTokenService,
+  REVIEW_SESSION_TTL_SECONDS,
   type DeclarationSnapshot,
   type Grant,
   type InstanceInventory,
@@ -37,6 +39,7 @@ import { pdppAuthRoutes } from "./pdpp-auth.js";
 const logger = pino({ level: "silent" });
 const OWNER = "user_abc123";
 const REDIRECT = "https://app.example.com/callback";
+const MINIMUM_REFUSAL_REDIRECT = `${REDIRECT}?keep=fixture`;
 const VERIFIER = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 const CHALLENGE = computeS256Challenge(VERIFIER);
 const INSTANCE = "account_example";
@@ -79,8 +82,10 @@ let sessions: AuthorizationSessionStore;
 let app: Hono;
 let standingTerms: RecipientTerms | null;
 
+let streamsWithoutInstance = new Set<string>();
 const inventory: InstanceInventory = {
-  eligibleFor: () => [INSTANCE],
+  eligibleFor: (stream) =>
+    streamsWithoutInstance.has(stream) ? [] : [INSTANCE],
 };
 
 function v02Body(streamOverrides: Record<string, unknown> = {}) {
@@ -179,6 +184,7 @@ beforeEach(() => {
   tokens = new PdppTokenService(store);
   sessions = new AuthorizationSessionStore();
   standingTerms = null;
+  streamsWithoutInstance = new Set();
 
   app = new Hono();
   app.route(
@@ -195,7 +201,10 @@ beforeEach(() => {
       currentSubjectId: (_c: Context) => OWNER,
       registeredClient: (clientId) =>
         clientId === "budget_example"
-          ? { client_id: clientId, redirect_uris: [REDIRECT] }
+          ? {
+              client_id: clientId,
+              redirect_uris: [REDIRECT, MINIMUM_REFUSAL_REDIRECT],
+            }
           : null,
       standingTermsFor: () => standingTerms,
     }),
@@ -244,6 +253,8 @@ describe("v0.2 authorize → review", () => {
     expect(created.status).toBe(400);
     const body = (await created.json()) as { error: string };
     expect(body.error).toBe("invalid_authorization_details");
+    expect(body).not.toHaveProperty("redirect_uri");
+    expect(store.listGrantsForSubject(OWNER)).toEqual([]);
   });
 
   // The wire half of the independent review's finding 4. Core's own table
@@ -381,7 +392,292 @@ describe("the owner's narrowing survives the wire", () => {
   });
 });
 
+describe("a final approval below a required minimum", () => {
+  it.each([
+    ["fields", { fields: { transactions: ["date"] } }],
+    [
+      "window",
+      {
+        time_ranges: {
+          transactions: { since: "2025-12-01T00:00:00Z", until: Q4.until },
+        },
+      },
+    ],
+  ] as const)(
+    "returns a terminal OAuth refusal for narrower %s",
+    async (_kind, ownerChoices) => {
+      const state = "original state + preserved";
+      const { sessionId, ownerToken, response } = await review("", {
+        ...v02Body(),
+        redirect_uri: MINIMUM_REFUSAL_REDIRECT,
+        state,
+      });
+      expect(response.status).toBe(200);
+      const { review: reviewBody } = (await response.json()) as {
+        review: { review_digest: string };
+      };
+      const saveGrantAndCode = vi.spyOn(store, "insertGrantWithAuthCode");
+      const approvalPath = `/pdpp/v1/authorize/${sessionId}/approve`;
+
+      const denied = await post(
+        approvalPath,
+        {
+          review_digest: reviewBody.review_digest,
+          owner_choices: ownerChoices,
+        },
+        ownerAuth(ownerToken),
+      );
+      expect(denied.status).toBe(403);
+      expect(denied.headers.get("location")).toBeNull();
+      expect(denied.headers.get("cache-control")).toBe("no-store");
+      const failure = (await denied.json()) as {
+        error: string;
+        redirect_uri: string;
+      };
+      expect(failure).toEqual({
+        error: "access_denied",
+        redirect_uri: expect.any(String),
+      });
+      const callback = new URL(failure.redirect_uri);
+      expect(`${callback.origin}${callback.pathname}`).toBe(REDIRECT);
+      expect([...callback.searchParams]).toEqual([
+        ["keep", "fixture"],
+        ["error", "access_denied"],
+        ["state", state],
+      ]);
+      expect(sessions.get(sessionId)?.status).toBe("denied");
+      expect(sessions.get(sessionId)?.denial_reason).toBeUndefined();
+
+      // The original review would have met the minimum. Even that decision
+      // can no longer approve this terminally denied session.
+      const retry = await post(
+        approvalPath,
+        { review_digest: reviewBody.review_digest },
+        ownerAuth(ownerToken),
+      );
+      expect(retry.status).toBe(400);
+      const retryBody = await retry.json();
+      expect(retryBody).toMatchObject({ error: "access_denied" });
+      expect(retryBody).not.toHaveProperty("redirect_uri");
+      expect(saveGrantAndCode).not.toHaveBeenCalled();
+      expect(store.listGrantsForSubject(OWNER)).toEqual([]);
+    },
+  );
+});
+
+describe("a final approval whose required stream has no eligible instance", () => {
+  it("returns a terminal OAuth refusal and keeps the reason for the owner", async () => {
+    const state = "required stream state";
+    const { sessionId, ownerToken, response } = await review("", {
+      ...v02Body(),
+      redirect_uri: MINIMUM_REFUSAL_REDIRECT,
+      state,
+    });
+    expect(response.status).toBe(200);
+    const { review: reviewBody } = (await response.json()) as {
+      review: { review_digest: string };
+    };
+    const saveGrantAndCode = vi.spyOn(store, "insertGrantWithAuthCode");
+
+    // The required stream's connection is gone by the time the owner
+    // approves; the optional stream keeps its own.
+    streamsWithoutInstance = new Set(["transactions"]);
+    const denied = await post(
+      `/pdpp/v1/authorize/${sessionId}/approve`,
+      { review_digest: reviewBody.review_digest },
+      ownerAuth(ownerToken),
+    );
+    expect(denied.status).toBe(403);
+    expect(denied.headers.get("cache-control")).toBe("no-store");
+    const failure = (await denied.json()) as {
+      error: string;
+      redirect_uri: string;
+    };
+    expect(failure).toEqual({
+      error: "access_denied",
+      redirect_uri: expect.any(String),
+    });
+    const callback = new URL(failure.redirect_uri);
+    expect(`${callback.origin}${callback.pathname}`).toBe(REDIRECT);
+    expect([...callback.searchParams]).toEqual([
+      ["keep", "fixture"],
+      ["error", "access_denied"],
+      ["state", state],
+    ]);
+    expect(sessions.get(sessionId)?.status).toBe("denied");
+    expect(saveGrantAndCode).not.toHaveBeenCalled();
+    expect(store.listGrantsForSubject(OWNER)).toEqual([]);
+  });
+});
+
 describe("the narrowed grant reaches the client", () => {
+  it("links exact ingress after session expiry and reads back only what the final review carried", async () => {
+    const body = v02Body();
+    const narrowing =
+      "?field[transactions]=date&field[transactions]=amount" +
+      `&since[transactions]=${Q4.since}&until[transactions]=${Q4.until}&decline[profile]=1`;
+    async function approve(parameters: typeof body) {
+      const opened = await review(narrowing, parameters);
+      expect(opened.response.status).toBe(200);
+      const reviewed = (await opened.response.json()) as {
+        review: {
+          review_digest: string;
+          data: {
+            streams: {
+              name: string;
+              required_fields?: string[];
+              time_constraint?: { since: string; until: string };
+            }[];
+          };
+        };
+      };
+      const approved = await post(
+        `/pdpp/v1/authorize/${opened.sessionId}/approve`,
+        {
+          review_digest: reviewed.review.review_digest,
+          owner_choices: {
+            fields: { transactions: ["date", "amount"] },
+            time_ranges: { transactions: Q4 },
+            declined_streams: ["profile"],
+          },
+        },
+        ownerAuth(opened.ownerToken),
+      );
+      expect(approved.status).toBe(200);
+      return {
+        ...opened,
+        reviewed: reviewed.review,
+        grantId: ((await approved.json()) as { grant_id: string }).grant_id,
+      };
+    }
+    const original = await approve(body);
+    const pending = sessions.get(original.sessionId);
+    if (!pending) throw new Error("fixture needs its disposable session");
+    pending.expires_at = new Date(0).toISOString();
+    expect(
+      sessions.snapshot(new Date()).map((row) => row.session_id),
+    ).not.toContain(original.sessionId);
+    const consent = (query: string, headers = ownerAuth(original.ownerToken)) =>
+      app.request(`/pdpp/v1/owner/grants/consent?${query}`, { headers });
+    const originalRead = await consent(`grant_id=${original.grantId}`);
+    expect(originalRead.status).toBe(200);
+    const linked = (await originalRead.json()) as { requestDigest: string };
+    expect(linked.requestDigest).toMatch(/^[0-9a-f]{64}$/u);
+    const rendered = original.reviewed.data.streams.find(
+      (stream) => stream.name === "transactions",
+    );
+    expect(rendered?.time_constraint).toMatchObject(Q4);
+    expect(rendered?.time_constraint?.since).not.toBe(YEAR.since);
+    expect(rendered?.required_fields).toBeUndefined();
+    expect(linked).toMatchObject({
+      reviewDigest: original.reviewed.review_digest,
+      // The review carried a window and no required-field list; the list reads back as null, never inferred.
+      approvedMinimum: [
+        { stream: "transactions", requiredFields: null, window: Q4 },
+      ],
+      evidence: { streams: [{ name: "transactions", time_window: Q4 }] },
+    });
+    expect(linked).not.toHaveProperty("attemptId");
+    expect(linked).not.toHaveProperty("session_id");
+    const query = `request_digest=${linked.requestDigest}`;
+    expect(await (await consent(query)).json()).toEqual(linked);
+    const absent = await consent(`request_digest=${"f".repeat(64)}`);
+    expect(absent.status).toBe(404);
+    const absentBody = await absent.json();
+    for (const foreign of [
+      { subjectId: "fictional-other-owner" },
+      {
+        subjectId: OWNER,
+        sourceId: "https://fixture.invalid/unrelated-source",
+      },
+      { subjectId: OWNER, instanceIds: ["fictional-other-instance"] },
+    ]) {
+      const hidden = await consent(
+        query,
+        ownerAuth(tokens.issueOwnerToken(foreign).access_token),
+      );
+      expect(hidden.status).toBe(404);
+      expect(await hidden.json()).toEqual(absentBody);
+    }
+    const reversed = Object.fromEntries(
+      Object.entries(body).reverse(),
+    ) as typeof body;
+    const repeated = await approve(reversed);
+    expect(repeated.grantId).not.toBe(original.grantId);
+    expect(
+      await (await consent(`grant_id=${repeated.grantId}`)).json(),
+    ).toMatchObject({
+      requestDigest: linked.requestDigest,
+    });
+    const ambiguous = await consent(query);
+    expect(ambiguous.status).toBe(200);
+    expect(await ambiguous.json()).toEqual({ ambiguous: true });
+  });
+
+  it("never exposes an approved link for a denied request", async () => {
+    const opened = await review();
+    expect(opened.response.status).toBe(200);
+    const attempt = sessions.get(opened.sessionId)?.authorization_attempt;
+    if (!attempt) throw new Error("fixture needs the isolated ingress attempt");
+    const denied = await post(
+      `/pdpp/v1/authorize/${opened.sessionId}/deny`,
+      {},
+      ownerAuth(opened.ownerToken),
+    );
+    expect(denied.status).toBe(200);
+    const lookup = await app.request(
+      `/pdpp/v1/owner/grants/consent?request_digest=${attempt.requestDigest}`,
+      { headers: ownerAuth(opened.ownerToken) },
+    );
+    expect(lookup.status).toBe(404);
+  });
+
+  it("keeps the ingress link through a snapshot and restore of the pending session", async () => {
+    const opened = await review();
+    expect(opened.response.status).toBe(200);
+    const before = sessions.get(opened.sessionId)?.authorization_attempt;
+    expect(before?.requestDigest).toMatch(/^[0-9a-f]{64}$/u);
+    const restored = new AuthorizationSessionStore(
+      JSON.parse(JSON.stringify(sessions.snapshot(new Date()))),
+    );
+    expect(restored.get(opened.sessionId)?.authorization_attempt).toEqual(
+      before,
+    );
+  });
+
+  it("refuses a second approval of one attempt whole instead of backing two grants with it", async () => {
+    const opened = await review();
+    const reviewed = (await opened.response.json()) as {
+      review: { review_digest: string };
+    };
+    const approve = () =>
+      post(
+        `/pdpp/v1/authorize/${opened.sessionId}/approve`,
+        { review_digest: reviewed.review.review_digest },
+        ownerAuth(opened.ownerToken),
+      );
+    const first = await approve();
+    expect(first.status).toBe(200);
+    // The crash window: the grant committed but the session never left "pending".
+    const session = sessions.get(opened.sessionId);
+    if (!session) throw new Error("fixture needs its session");
+    session.status = "pending";
+    const second = await approve();
+    expect(second.status).toBe(409);
+    const consent = await app.request(
+      `/pdpp/v1/owner/grants/consent?request_digest=${session.authorization_attempt?.requestDigest}`,
+      { headers: ownerAuth(opened.ownerToken) },
+    );
+    expect(consent.status).toBe(200);
+    expect(await consent.json()).not.toHaveProperty("ambiguous");
+  });
+
+  it("holds an unbound attempt longer than any pending session lives", () => {
+    expect(AUTHORIZATION_ATTEMPT_RETENTION_MS).toBeGreaterThan(
+      REVIEW_SESSION_TTL_SECONDS * 1000 * 100,
+    );
+  });
+
   it("issues and returns the complete narrowed grant", async () => {
     const narrowing =
       "?field[transactions]=date&field[transactions]=amount" +
@@ -620,6 +916,84 @@ describe("candidate opt-in survives HTTP review and approval", () => {
       "profile",
       "transactions",
     ]);
+  });
+
+  it("reads the rendered candidate floor and selected window instead of the requested interval", async () => {
+    const body = candidateBody();
+    const detail = body.authorization_details[0];
+    if (!detail) throw new Error("fixture needs its authorization detail");
+    const headers = ownerAuth(scopedOwnerToken());
+    const created = await post(
+      "/pdpp/v1/authorize",
+      {
+        ...body,
+        authorization_details: [
+          {
+            ...detail,
+            streams: [
+              {
+                name: "transactions",
+                necessity: "required",
+                fields: ["date", "amount"],
+                time_range: YEAR,
+              },
+            ],
+          },
+        ],
+      },
+      headers,
+    );
+    expect(created.status).toBe(201);
+    const { session_id: sessionId } = (await created.json()) as {
+      session_id: string;
+    };
+    const shown = await app.request(
+      `/pdpp/v1/authorize/${sessionId}/review?since[transactions]=${Q4.since}&until[transactions]=${Q4.until}`,
+      { headers },
+    );
+    expect(shown.status).toBe(200);
+    const { review: reviewed } = (await shown.json()) as {
+      review: {
+        review_digest: string;
+        data: {
+          streams: {
+            required_fields?: string[];
+            time_constraint?: { since?: string; until?: string };
+          }[];
+        };
+      };
+    };
+    const rendered = reviewed.data.streams[0];
+    expect(rendered?.required_fields).toEqual(["date", "private_note"]);
+    expect(rendered?.time_constraint).toMatchObject(Q4);
+    expect(rendered?.time_constraint?.since).not.toBe(YEAR.since);
+    const approved = await post(
+      `/pdpp/v1/authorize/${sessionId}/approve`,
+      {
+        review_digest: reviewed.review_digest,
+        owner_choices: { time_ranges: { transactions: Q4 } },
+      },
+      headers,
+    );
+    expect(approved.status).toBe(200);
+    const { grant_id: grantId } = (await approved.json()) as {
+      grant_id: string;
+    };
+    const consent = await app.request(
+      `/pdpp/v1/owner/grants/consent?grant_id=${grantId}`,
+      { headers },
+    );
+    expect(consent.status).toBe(200);
+    expect(await consent.json()).toMatchObject({
+      reviewDigest: reviewed.review_digest,
+      approvedMinimum: [
+        {
+          stream: "transactions",
+          requiredFields: ["date", "private_note"],
+          window: Q4,
+        },
+      ],
+    });
   });
 });
 

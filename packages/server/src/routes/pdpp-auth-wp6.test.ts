@@ -35,6 +35,12 @@ const CLIENT = "music_recommendations";
 const REDIRECT = "https://app.example.com/callback";
 const SOURCE_ID = "https://registry.pdpp.dev/connectors/spotify";
 const INSTANCE = "spotify-account-a";
+const SECOND_SOURCE_ID = "https://registry.pdpp.dev/connectors/oura";
+const SECOND_INSTANCE = "oura-ring-a";
+const OTHER_CLIENT = "sleep_coach";
+const OTHER_OWNER = "user_def456";
+/** The test's stand-in for the owner proof: which owner the request comes from. */
+const OWNER_HEADER = "x-test-owner";
 const VERIFIER = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 const CHALLENGE = computeS256Challenge(VERIFIER);
 
@@ -54,12 +60,29 @@ const snapshot: DeclarationSnapshot = {
   ],
 };
 
+const secondSnapshot: DeclarationSnapshot = {
+  source_id: SECOND_SOURCE_ID,
+  source_kind: "connector",
+  version: "2026-08-11",
+  digest: "e".repeat(64),
+  display: { name: "Oura" },
+  streams: [
+    {
+      name: "sleep_sessions",
+      fields: ["id", "score"],
+      required_fields: ["id"],
+      primary_key: ["id"],
+    },
+  ],
+};
+
 let dir: string;
 let dbPath: string;
 let store: PdppAuthStore;
 let tokens: PdppTokenService;
 let app: Hono;
 let queryLimit: number | undefined;
+let clientSecret: string | undefined;
 
 function build() {
   store = openPdppAuthStore(dbPath);
@@ -77,14 +100,34 @@ function build() {
       lifecycle,
       sessions: new AuthorizationSessionStore(),
       issuer: "https://ps.example",
-      resolveDeclaration: (id) => (id === SOURCE_ID ? snapshot : null),
+      resolveDeclaration: (id) =>
+        id === SOURCE_ID
+          ? snapshot
+          : id === SECOND_SOURCE_ID
+            ? secondSnapshot
+            : null,
       inventoryFor: () => ({
-        eligibleFor: (s) => (s === "top_artists" ? [INSTANCE] : []),
+        eligibleFor: (s) =>
+          s === "top_artists"
+            ? [INSTANCE]
+            : s === "sleep_sessions"
+              ? [SECOND_INSTANCE]
+              : [],
       }),
       currentSubjectId: (c: Context) =>
-        c.req.header("authorization") ? OWNER : null,
+        c.req.header("authorization")
+          ? (c.req.header(OWNER_HEADER) ?? OWNER)
+          : null,
       registeredClient: (id) =>
-        id === CLIENT ? { client_id: id, redirect_uris: [REDIRECT] } : null,
+        id === CLIENT || id === OTHER_CLIENT
+          ? {
+              client_id: id,
+              redirect_uris: [REDIRECT],
+              ...(clientSecret !== undefined && {
+                client_secret: clientSecret,
+              }),
+            }
+          : null,
     }),
   );
 }
@@ -93,6 +136,7 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "pdpp-wp6-routes-"));
   dbPath = join(dir, "auth.db");
   queryLimit = undefined;
+  clientSecret = undefined;
   build();
 });
 
@@ -185,6 +229,7 @@ async function issueGrant() {
     client_id: CLIENT,
     redirect_uri: REDIRECT,
     code_verifier: VERIFIER,
+    ...(clientSecret !== undefined && { client_secret: clientSecret }),
   });
   expect(redeemed.status).toBe(200);
   const issued = (await redeemed.json()) as {
@@ -235,14 +280,16 @@ describe("AS item 45 — final review shows what happens to held data", () => {
     );
     expect(text).toMatch(/no retention limit/);
     expect(text).toMatch(
-      /A try is not an answer, and there is no maximum delivery delay/,
+      /A try is not an answer, and there is no maximum delay/,
     );
     expect(text).toMatch(/not running does not check/);
     expect(text).toMatch(
-      /binds the app at once as an instruction, but it is not instant physical deletion/,
+      /binds the app at once\. That is an instruction, not instant physical deletion/,
     );
     expect(held.onward_disclosure).toMatch(/independent recipient/);
-    expect(held.onward_disclosure).toMatch(/cannot technically prevent/);
+    expect(held.onward_disclosure).toMatch(
+      /cannot stop the app from sharing a copy it already holds/,
+    );
   });
 });
 
@@ -326,6 +373,354 @@ describe("AS item 39 — the lifecycle endpoint on the wire", () => {
       read_state: "revoked",
       held_data: "erase",
     });
+  });
+});
+
+describe("AS item 25 — a confidential client revokes with current client authentication", () => {
+  const SECRET = "s3cret-value";
+  const basic = (secret = SECRET) =>
+    `Basic ${Buffer.from(`${CLIENT}:${secret}`).toString("base64")}`;
+
+  /** Rotate once so the issued refresh token is superseded. */
+  async function supersededGrant() {
+    const g = await issueGrant();
+    const rotated = await postForm("/pdpp/v1/token", {
+      grant_type: "refresh_token",
+      refresh_token: g.refresh_token,
+      client_id: CLIENT,
+      client_secret: SECRET,
+    });
+    expect(rotated.status).toBe(200);
+    return g;
+  }
+
+  async function state(grantId: string) {
+    const params = new URLSearchParams();
+    params.append("grant_id", grantId);
+    const res = await postForm("/pdpp/v1/grant-lifecycle", params, {
+      authorization: basic(),
+    });
+    expect(res.status).toBe(200);
+    return ((await res.json()) as { grants: Array<Record<string, unknown>> })
+      .grants[0];
+  }
+
+  it("records delete for a superseded refresh token when the client authenticates with HTTP Basic", async () => {
+    clientSecret = SECRET;
+    const g = await supersededGrant();
+    const revoked = await postForm(
+      "/pdpp/v1/token/revoke",
+      {
+        token: g.refresh_token,
+        token_type_hint: "refresh_token",
+        client_id: CLIENT,
+        pdpp_disposition: "delete",
+      },
+      { authorization: basic() },
+    );
+    expect(revoked.status).toBe(200);
+    expect(await state(g.grantId)).toMatchObject({
+      read_state: "revoked",
+      held_data: "erase",
+    });
+  });
+
+  it("records delete when the secret is sent in the form body", async () => {
+    clientSecret = SECRET;
+    const g = await supersededGrant();
+    const revoked = await postForm("/pdpp/v1/token/revoke", {
+      token: g.refresh_token,
+      client_id: CLIENT,
+      client_secret: SECRET,
+      pdpp_disposition: "delete",
+    });
+    expect(revoked.status).toBe(200);
+    expect(await state(g.grantId)).toMatchObject({ held_data: "erase" });
+  });
+
+  it("accepts HTTP Basic alone as the client's identification", async () => {
+    clientSecret = SECRET;
+    const g = await supersededGrant();
+    const revoked = await postForm(
+      "/pdpp/v1/token/revoke",
+      { token: g.refresh_token, pdpp_disposition: "delete" },
+      { authorization: basic() },
+    );
+    expect(revoked.status).toBe(200);
+    expect(await state(g.grantId)).toMatchObject({ held_data: "erase" });
+  });
+
+  it("a wrong secret is invalid_client and ends nothing", async () => {
+    clientSecret = SECRET;
+    const g = await supersededGrant();
+    const refused = await postForm(
+      "/pdpp/v1/token/revoke",
+      {
+        token: g.refresh_token,
+        client_id: CLIENT,
+        pdpp_disposition: "delete",
+      },
+      { authorization: basic("nope") },
+    );
+    expect(refused.status).toBe(401);
+    expect(((await refused.json()) as { error: string }).error).toBe(
+      "invalid_client",
+    );
+    expect(await state(g.grantId)).toMatchObject({
+      read_state: "active",
+      held_data: "permitted",
+    });
+  });
+
+  it("requires configured client authentication before processing revocation", async () => {
+    clientSecret = SECRET;
+    const answer = await postForm("/pdpp/v1/token/revoke", {
+      token: "unissued-placeholder",
+      client_id: CLIENT,
+    });
+    expect(answer.status).toBe(401);
+    expect(((await answer.json()) as { error: string }).error).toBe(
+      "invalid_client",
+    );
+  });
+});
+
+describe("confidential client — several grants in one lifecycle query", () => {
+  it("accepts client_secret_post with no token and answers in request order", async () => {
+    clientSecret = "s3cret-value";
+    const a = await issueGrant();
+    const b = await issueGrant();
+    const params = new URLSearchParams();
+    params.append("grant_id", b.grantId);
+    params.append("grant_id", "grt_does_not_exist");
+    params.append("grant_id", a.grantId);
+    params.append("grant_id", b.grantId);
+    params.set("client_id", CLIENT);
+    params.set("client_secret", "s3cret-value");
+    const { res, body } = await lifecycleQuery(params);
+    expect(res.status).toBe(200);
+    expect(body.grants!.map((g) => g.grant_id)).toEqual([
+      b.grantId,
+      "grt_does_not_exist",
+      a.grantId,
+      b.grantId,
+    ]);
+    expect(body.grants![1]).toEqual({
+      grant_id: "grt_does_not_exist",
+      error: "invalid_grant",
+    });
+    expect(body.grants![0]).toMatchObject({ read_state: "active" });
+    expect(body.grants![2]).toMatchObject({ read_state: "active" });
+  });
+
+  it("accepts HTTP Basic client authentication with no token", async () => {
+    clientSecret = "s3cret-value";
+    const a = await issueGrant();
+    const b = await issueGrant();
+    const params = new URLSearchParams();
+    params.append("grant_id", a.grantId);
+    params.append("grant_id", b.grantId);
+    const basic = Buffer.from(`${CLIENT}:s3cret-value`).toString("base64");
+    const res = await postForm("/pdpp/v1/grant-lifecycle", params, {
+      authorization: `Basic ${basic}`,
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      grants: Array<Record<string, unknown>>;
+    };
+    expect(body.grants.map((g) => g.grant_id)).toEqual([a.grantId, b.grantId]);
+  });
+
+  it("refuses a missing or wrong secret exactly as the token endpoint does", async () => {
+    clientSecret = "s3cret-value";
+    const a = await issueGrant();
+    const missing = await lifecycleQuery({
+      grant_id: a.grantId,
+      client_id: CLIENT,
+    });
+    expect(missing.res.status).toBe(401);
+    expect(missing.body.error).toBe("invalid_client");
+    const wrong = await lifecycleQuery({
+      grant_id: a.grantId,
+      client_id: CLIENT,
+      client_secret: "nope",
+    });
+    expect(wrong.res.status).toBe(401);
+    expect(wrong.body.error).toBe("invalid_client");
+  });
+
+  it("a write still names exactly one grant", async () => {
+    clientSecret = "s3cret-value";
+    const a = await issueGrant();
+    const b = await issueGrant();
+    const params = new URLSearchParams();
+    params.append("grant_id", a.grantId);
+    params.append("grant_id", b.grantId);
+    params.set("client_id", CLIENT);
+    params.set("client_secret", "s3cret-value");
+    params.set("pdpp_disposition", "delete");
+    const { res, body } = await lifecycleQuery(params);
+    expect(res.status).toBe(400);
+    expect(body.error).toBe("invalid_request");
+  });
+
+  it("public-client behaviour is unchanged: one grant, token required, repeat refused", async () => {
+    const g = await issueGrant();
+    const { res, body } = await lifecycleQuery({
+      grant_id: g.grantId,
+      token: g.access_token,
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(body).toEqual({
+      grants: [
+        {
+          grant_id: g.grantId,
+          assessed_at: expect.any(String),
+          read_state: "active",
+          held_data: "permitted",
+        },
+      ],
+    });
+    const params = new URLSearchParams();
+    params.append("grant_id", g.grantId);
+    params.append("grant_id", g.grantId);
+    params.set("token", g.access_token);
+    const repeated = await lifecycleQuery(params);
+    expect(repeated.res.status).toBe(400);
+    expect(repeated.body).toEqual({
+      error: "invalid_request",
+      error_description: "a public client sends grant_id once",
+    });
+    const noToken = await lifecycleQuery({ grant_id: g.grantId });
+    expect(noToken.res.status).toBe(401);
+    expect(noToken.body).toEqual({
+      error: "invalid_client",
+      error_description: "a public client authenticates with token",
+    });
+  });
+});
+
+describe("grant lifecycle — a token of a confidential client does not stand in for its secret", () => {
+  const SECRET = "s3cret-value";
+  const basic = (id = CLIENT, secret = SECRET) =>
+    `Basic ${Buffer.from(`${id}:${secret}`).toString("base64")}`;
+
+  /** The grant's state, read with the client's own authentication. */
+  async function state(grantId: string) {
+    const res = await postForm(
+      "/pdpp/v1/grant-lifecycle",
+      new URLSearchParams([["grant_id", grantId]]),
+      { authorization: basic() },
+    );
+    expect(res.status).toBe(200);
+    return ((await res.json()) as { grants: Array<Record<string, unknown>> })
+      .grants[0];
+  }
+  const ended = async (grantId: string) =>
+    (await state(grantId))?.held_data === "erase";
+
+  it("(a) a leaked access token alone, with no client_id and no secret, is refused and ends nothing", async () => {
+    clientSecret = SECRET;
+    const g = await issueGrant();
+    const res = await lifecycleQuery({
+      token: g.access_token,
+      grant_id: g.grantId,
+      pdpp_disposition: "delete",
+    });
+    expect(res.res.status).toBe(401);
+    expect(res.body.error).toBe("invalid_client");
+    expect(await ended(g.grantId)).toBe(false);
+    expect(await state(g.grantId)).toMatchObject({ read_state: "active" });
+  });
+
+  it("(a) the same for a refresh token and for a read", async () => {
+    clientSecret = SECRET;
+    const g = await issueGrant();
+    const write = await lifecycleQuery({
+      token: g.refresh_token,
+      token_type_hint: "refresh_token",
+      grant_id: g.grantId,
+      pdpp_disposition: "delete",
+    });
+    expect(write.res.status).toBe(401);
+    const read = await lifecycleQuery({
+      token: g.access_token,
+      grant_id: g.grantId,
+    });
+    expect(read.res.status).toBe(401);
+    expect(read.body.error).toBe("invalid_client");
+    expect(await ended(g.grantId)).toBe(false);
+  });
+
+  it("(b) the token with the right secret works as before: Basic, and the form field", async () => {
+    clientSecret = SECRET;
+    const viaBasic = await issueGrant();
+    const first = await postForm(
+      "/pdpp/v1/grant-lifecycle",
+      {
+        token: viaBasic.access_token,
+        grant_id: viaBasic.grantId,
+        pdpp_disposition: "delete",
+      },
+      { authorization: basic() },
+    );
+    expect(first.status).toBe(200);
+    expect(await ended(viaBasic.grantId)).toBe(true);
+    const viaForm = await issueGrant();
+    const second = await lifecycleQuery({
+      token: viaForm.access_token,
+      grant_id: viaForm.grantId,
+      client_id: CLIENT,
+      client_secret: SECRET,
+      pdpp_disposition: "delete",
+    });
+    expect(second.res.status).toBe(200);
+    expect(await ended(viaForm.grantId)).toBe(true);
+  });
+
+  it("(c) a wrong secret is refused and ends nothing", async () => {
+    clientSecret = SECRET;
+    const g = await issueGrant();
+    const res = await lifecycleQuery({
+      token: g.access_token,
+      grant_id: g.grantId,
+      client_id: CLIENT,
+      client_secret: "nope",
+      pdpp_disposition: "delete",
+    });
+    expect(res.res.status).toBe(401);
+    expect(res.body.error).toBe("invalid_client");
+    expect(await ended(g.grantId)).toBe(false);
+  });
+
+  it("(d) another client's identity, with that client's own secret, cannot use this client's token", async () => {
+    clientSecret = SECRET;
+    const g = await issueGrant();
+    const res = await lifecycleQuery({
+      token: g.access_token,
+      grant_id: g.grantId,
+      client_id: OTHER_CLIENT,
+      client_secret: SECRET,
+      pdpp_disposition: "delete",
+    });
+    expect(res.res.status).toBe(401);
+    expect(await ended(g.grantId)).toBe(false);
+  });
+
+  it("(e) a public client's token with no secret works as before", async () => {
+    const g = await issueGrant();
+    const res = await lifecycleQuery({
+      token: g.access_token,
+      grant_id: g.grantId,
+      pdpp_disposition: "delete",
+    });
+    expect(res.res.status).toBe(200);
+    const read = await lifecycleQuery({
+      token: g.access_token,
+      grant_id: g.grantId,
+    });
+    expect(read.res.status).toBe(200);
   });
 });
 
@@ -576,7 +971,9 @@ describe("AS item 47 / D3 — lifecycle recovery over HTTP", () => {
       auth(ownerToken()),
     );
     const { recovery, redeemed, body } = await recover([g.grantId]);
-    expect(recovery.statement).toMatch(/no access to read your data/);
+    expect(recovery.statement).toMatch(
+      /does not let the app read your data, and it gives the app no permission to process it/,
+    );
     expect(recovery.grants).toHaveLength(1);
     expect(redeemed.status).toBe(200);
     expect(body.refresh_token).toBeUndefined();
@@ -644,6 +1041,150 @@ describe("AS item 47 / D3 — lifecycle recovery over HTTP", () => {
       ((await unknown.json()) as { error: string; error_description: string })
         .error_description,
     ).not.toContain("grt_other");
+  });
+});
+
+describe("AS item 47 / Core 1806 — recovery checks each grant by owner and client", () => {
+  /** A continuous grant issued through the owner's ordinary journey on one source, then revoked. */
+  async function revokedGrantOn(input: {
+    sourceId: string;
+    stream: string;
+    client?: string;
+    owner?: string;
+  }) {
+    const client = input.client ?? CLIENT;
+    const owner = input.owner ?? OWNER;
+    const token = tokens.issueOwnerToken({
+      subjectId: owner,
+      sourceId: input.sourceId,
+    }).access_token;
+    const headers = {
+      "content-type": "application/json",
+      ...auth(token),
+      [OWNER_HEADER]: owner,
+    };
+    const created = await app.request("/pdpp/v1/authorize", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        ...authorizeBody([
+          {
+            ...dataDetail,
+            source: { id: input.sourceId },
+            streams: [{ name: input.stream, fields: ["*"] }],
+          },
+        ]),
+        client_id: client,
+      }),
+    });
+    expect(created.status).toBe(201);
+    const { session_id } = (await created.json()) as { session_id: string };
+    const reviewed = await app.request(
+      `/pdpp/v1/authorize/${session_id}/review`,
+      { headers },
+    );
+    const { review } = (await reviewed.json()) as {
+      review: { review_digest: string };
+    };
+    const approved = await app.request(
+      `/pdpp/v1/authorize/${session_id}/approve`,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ review_digest: review.review_digest }),
+      },
+    );
+    expect(approved.status).toBe(200);
+    const { grant_id } = (await approved.json()) as { grant_id: string };
+    const revoked = await postForm(
+      "/pdpp/v1/revoke",
+      { grant_id, disposition: "delete" },
+      { ...auth(token), [OWNER_HEADER]: owner },
+    );
+    expect(revoked.status).toBeLessThan(300);
+    return grant_id;
+  }
+
+  /** One recovery request from CLIENT, sent with a spotify-only owner token. */
+  async function recoveryRequest(grantIds: string[]) {
+    const res = await postJson(
+      "/pdpp/v1/authorize",
+      authorizeBody([{ type: PDPP_GRANT_LIFECYCLE_TYPE, grant_ids: grantIds }]),
+      ownerToken(),
+    );
+    return {
+      status: res.status,
+      body: (await res.json()) as Record<string, unknown>,
+    };
+  }
+
+  it("opens one session for grants on two sources with a one-source owner token, and the review lists both", async () => {
+    const first = await revokedGrantOn({
+      sourceId: SOURCE_ID,
+      stream: "top_artists",
+    });
+    const second = await revokedGrantOn({
+      sourceId: SECOND_SOURCE_ID,
+      stream: "sleep_sessions",
+    });
+    const token = ownerToken();
+    const created = await postJson(
+      "/pdpp/v1/authorize",
+      authorizeBody([
+        { type: PDPP_GRANT_LIFECYCLE_TYPE, grant_ids: [first, second] },
+      ]),
+      token,
+    );
+    expect(created.status).toBe(201);
+    const { session_id } = (await created.json()) as { session_id: string };
+    const reviewed = await app.request(
+      `/pdpp/v1/authorize/${session_id}/review`,
+      { headers: auth(token) },
+    );
+    expect(reviewed.status).toBe(200);
+    const { recovery } = (await reviewed.json()) as {
+      recovery: { grants: Array<{ grant_id: string }> };
+    };
+    expect(recovery.grants.map(({ grant_id }) => grant_id).sort()).toEqual(
+      [first, second].sort(),
+    );
+  });
+
+  it("refuses at authorize, before any session or screen, a recovery naming another client's grant, with the body of an unknown grant", async () => {
+    const mine = await revokedGrantOn({
+      sourceId: SOURCE_ID,
+      stream: "top_artists",
+    });
+    const otherClient = await revokedGrantOn({
+      sourceId: SOURCE_ID,
+      stream: "top_artists",
+      client: OTHER_CLIENT,
+    });
+    const refused = await recoveryRequest([mine, otherClient]);
+    const unknown = await recoveryRequest([mine, "grt_unknown"]);
+    expect(refused.status).toBe(400);
+    expect(refused.body).not.toHaveProperty("session_id");
+    expect(refused).toEqual(unknown);
+    expect(unknown.body).toMatchObject({
+      error: "invalid_authorization_details",
+    });
+  });
+
+  it("refuses at authorize a recovery naming another owner's grant, with the body of an unknown grant", async () => {
+    const mine = await revokedGrantOn({
+      sourceId: SOURCE_ID,
+      stream: "top_artists",
+    });
+    const otherOwner = await revokedGrantOn({
+      sourceId: SOURCE_ID,
+      stream: "top_artists",
+      owner: OTHER_OWNER,
+    });
+    const refused = await recoveryRequest([mine, otherOwner]);
+    const unknown = await recoveryRequest([mine, "grt_unknown"]);
+    expect(refused.status).toBe(400);
+    expect(refused.body).not.toHaveProperty("session_id");
+    expect(refused).toEqual(unknown);
   });
 });
 
@@ -770,6 +1311,49 @@ describe("AS item 44 / D4 — routes while the history is not current", () => {
       held_data: "permitted",
     });
     expect(tokens.resolveToken(h.access_token).active).toBe(false);
+  });
+});
+
+describe("AS item 44 — durability statement served to the owner", () => {
+  const required = [
+    /history log/,
+    /checkpoint file outside the database/,
+    /one disk/,
+    /cannot notice a rollback/,
+    /bring back access you had revoked/,
+    /single-use approvals that were already used/,
+    /one-time codes that apps had already used to get access, if those codes have not yet expired/,
+    /refresh tokens that were already replaced/,
+    /restored alone from an older copy/,
+  ];
+
+  it("is on GET /owner/lifecycle/history while the history is current, and on each affected grant in the delete review", async () => {
+    const a = await issueGrant();
+    const token = ownerToken();
+    const history = await app.request("/pdpp/v1/owner/lifecycle/history", {
+      headers: auth(token),
+    });
+    expect(history.status).toBe(200);
+    const body = (await history.json()) as {
+      current: boolean;
+      durability_statement: string[];
+    };
+    expect(body.current).toBe(true);
+    const text = body.durability_statement.join(" ");
+    for (const re of required) expect(text).toMatch(re);
+
+    const review = await app.request(
+      `/pdpp/v1/owner/grants/affected?action=revoke&grant_id=${a.grantId}`,
+      { headers: auth(token) },
+    );
+    expect(review.status).toBe(200);
+    const set = (await review.json()) as {
+      grants: Array<{ grant_id: string; durability_statement: string[] }>;
+    };
+    expect(set.grants.map((g) => g.grant_id)).toEqual([a.grantId]);
+    expect(set.grants[0].durability_statement).toEqual(
+      body.durability_statement,
+    );
   });
 });
 

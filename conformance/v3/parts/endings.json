@@ -1,0 +1,117 @@
+{
+  "routes": {
+    "ownerRevoke": {
+      "method": "POST",
+      "url": "{as}/revoke",
+      "as": "owner",
+      "headers": {
+        "content-type": "application/x-www-form-urlencoded"
+      },
+      "body": "grant_id={grantId}&disposition={disposition}"
+    },
+    "ownerRevokeNoChoice": {
+      "method": "POST",
+      "url": "{as}/revoke",
+      "as": "owner",
+      "headers": {
+        "content-type": "application/x-www-form-urlencoded"
+      },
+      "body": "grant_id={grantId}"
+    },
+    "decommissionConfirm": {
+      "method": "POST",
+      "url": "{as}/owner/decommission/confirm",
+      "as": "owner",
+      "body": {
+        "dispositions": "{dispositions}"
+      }
+    },
+    "accountEnd": {
+      "method": "POST",
+      "url": "{app}/api/pdpp-grants/end",
+      "as": "owner",
+      "headers": {
+        "content-type": "application/json",
+        "x-pdpp-owner-token": "{ownerToken}"
+      },
+      "body": {
+        "action": "{action}",
+        "grant_ids": "{grantIds?}",
+        "client_id": "{client.id?}",
+        "action_id": "{actionId}",
+        "dispositions": "{dispositions}"
+      }
+    }
+  },
+  "ownerEndings": {
+    "evidence": {
+      "test": "conformance/test/kit-ending-inventory-1219.test.ts",
+      "name": "every route in the server that can end grants is listed or classified as separate"
+    },
+    "interfaces": [
+      {
+        "id": "ps-owner-grants-end",
+        "kind": "programmatic",
+        "route": "POST /pdpp/v1/owner/grants/end; POST /pdpp/v1/revoke",
+        "source": "packages/core/src/pdpp-http/pdpp-auth.ts",
+        "use": "builtin-programmatic"
+      },
+      {
+        "id": "ps-revoke",
+        "kind": "programmatic",
+        "route": "POST /pdpp/v1/revoke",
+        "source": "packages/core/src/pdpp-http/pdpp-auth.ts",
+        "use": "revoke"
+      },
+      {
+        "id": "ps-decommission-confirm",
+        "kind": "programmatic",
+        "route": "POST /pdpp/v1/owner/decommission/confirm",
+        "source": "packages/core/src/pdpp-http/pdpp-auth.ts",
+        "use": "decommission"
+      },
+      {
+        "id": "ps-owner-review",
+        "kind": "interactive",
+        "route": "GET /pdpp/v1/owner/grants/affected; POST /pdpp/v1/owner/grants/end",
+        "source": "packages/core/src/pdpp-http/pdpp-auth.ts",
+        "use": "builtin-interactive"
+      },
+      {
+        "id": "account-end-grants",
+        "kind": "programmatic",
+        "route": "POST {app}/api/pdpp-grants/end",
+        "source": "apps/account/src/app/api/pdpp-grants/end/route.ts",
+        "use": "account",
+        "component": "account"
+      }
+    ],
+    "separate": [
+      {
+        "route": "POST /pdpp/v1/owner/grants/erasure",
+        "source": "packages/core/src/pdpp-http/pdpp-auth.ts",
+        "why": "The owner's immediate erasure request is itself the delete instruction for the grant it ends."
+      },
+      {
+        "route": "POST /pdpp/v1/token/revoke",
+        "source": "packages/core/src/pdpp-http/pdpp-auth.ts",
+        "why": "The grant's own client revokes its token with no owner present; no erasure instruction is created and the owner is offered the choice afterwards."
+      },
+      {
+        "route": "POST /pdpp/security-endings",
+        "source": "packages/server/src/routes/pdpp-security-endings.ts",
+        "why": "The operator ends grants for a security reason with the operator credential and no owner present; the owner is shown the ending and its reason and offered the choice afterwards (Core 1572)."
+      },
+      {
+        "route": "POST /pdpp/v1/owner/lifecycle/reestablish",
+        "source": "packages/core/src/pdpp-http/pdpp-auth.ts",
+        "why": "Ends grants only while the history is not current; with a current history it ends nothing. Judged by the history-loss cases."
+      },
+      {
+        "route": "POST /pdpp/v1/owner/lifecycle/disable-tokens",
+        "source": "packages/core/src/pdpp-http/pdpp-auth.ts",
+        "why": "Disables tokens; ends no grant and records no disposition."
+      }
+    ]
+  }
+}

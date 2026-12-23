@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createSqliteRecordStore } from "./pdpp-records-sqlite-store.js";
 import { createTestBoundRecordStore } from "../__fixtures__/bound-record-store.js";
-import {} from "@opendatalabs/personal-server-ts-core/storage/pdpp-records";
+import { CursorExpiredError } from "@opendatalabs/personal-server-ts-core/storage/pdpp-records";
 import type { PdppRecordEnvelopeInput } from "@opendatalabs/personal-server-ts-core/storage/pdpp-records";
 
 function messagesSemantics() {
@@ -623,6 +623,41 @@ describe("sqlite record store", () => {
     expect(session2.data[0].deleted).toBe(true);
   });
 
+  it("expires a checkpoint issued after the copy the store was restored from", () => {
+    const row = (name: string) => ({
+      instance: "inst_1",
+      stream: "playlists",
+      key: "pl_1",
+      data: { id: "pl_1", name },
+      emitted_at: "2026-04-01T00:00:00.000Z",
+    });
+    store.ingestBatch([row("v1")], playlistsSemantics, playlistsPk);
+    const copy = db.serialize();
+    store.ingestBatch([row("v2")], playlistsSemantics, playlistsPk);
+    const issued = store.changesSince("playlists", {
+      instanceIds: ["inst_1"],
+      limit: 10,
+    });
+    expect(
+      store.changesSince("playlists", {
+        instanceIds: ["inst_1"],
+        limit: 10,
+        changesSince: issued.nextChangesSince,
+      }).data,
+    ).toHaveLength(0);
+    store.close();
+
+    db = new Database(copy);
+    store = createTestBoundRecordStore(db);
+    expect(() =>
+      store.changesSince("playlists", {
+        instanceIds: ["inst_1"],
+        limit: 10,
+        changesSince: issued.nextChangesSince,
+      }),
+    ).toThrow(CursorExpiredError);
+  });
+
   it("does not surface a record whose only change is outside the field projection", () => {
     store.ingestBatch(
       [
@@ -741,6 +776,31 @@ describe("sqlite record store", () => {
       ]);
     });
 
+    it("finds a record that holds the blob in a field not named blob_ref", () => {
+      store.putBlobMeta({
+        blobId: "blob_hidden",
+        mimeType: "text/plain",
+        sizeBytes: 1,
+        sha256: "00",
+      });
+      store.ingestBatch(
+        [
+          {
+            instance: "inst_1",
+            stream: "media",
+            key: "media_2",
+            data: { id: "media_2", hidden_ref: { blob_id: "blob_hidden" } },
+            emitted_at: "2026-04-01T00:00:00.000Z",
+          },
+        ],
+        () => "append_only",
+        () => ["id"],
+      );
+      expect(store.findBlobReferences("blob_hidden")).toEqual([
+        { instance: "inst_1", stream: "media", recordKey: "media_2" },
+      ]);
+    });
+
     it("returns an empty array when no record references the blob_id", () => {
       expect(store.findBlobReferences("blob_nonexistent")).toEqual([]);
     });
@@ -827,7 +887,7 @@ describe("sqlite record store", () => {
                 instance: "inst_1",
                 stream,
                 key: row,
-                data: null,
+                data: { id: row },
                 emitted_at: at,
                 op: "delete" as const,
               }

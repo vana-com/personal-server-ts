@@ -138,6 +138,21 @@ export function openDeclarationRegistry(
     const parsed = parseDeclaration(document, claimed);
     if (!parsed.ok) return parsed;
 
+    // Core §5: a `provider_native` source id must be the identifier of a
+    // protected resource this server already accepted as such a source. This
+    // server holds connector sources only, so any provider_native claim is a
+    // mismatch, also one that names a connector it does serve.
+    if (parsed.snapshot.source_kind === "provider_native") {
+      return {
+        ok: false,
+        failure: {
+          code: "untrusted_source",
+          message:
+            "this server serves connector sources only, so it accepts no provider_native source",
+        },
+      };
+    }
+
     const connector = connectorNameFor(parsed.snapshot.source_id);
     if (admission === "submitted" && !supported.has(connector)) {
       // `untrusted_source` rather than `invalid_document`: the document may

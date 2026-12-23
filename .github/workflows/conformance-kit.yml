@@ -1,0 +1,54 @@
+name: Conformance kit tests
+
+# The kit's own unit tests and type check (the suite's scripts/kit-test.sh). They need no secret, no browser, no docker and no Vana
+# Account: only the public PDPP suite, fetched at the commit conformance/suite.env pins. This is not a conformance run.
+on:
+  pull_request:
+    branches:
+      [main, develop, feat/stream-sync, integration/pdpp-conformance-fixes]
+    paths:
+      - "conformance/**"
+      - "packages/**"
+      - ".github/workflows/conformance-kit.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: conformance-kit-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  kit-tests:
+    name: Conformance kit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # The suite's engines field asks for Node 24.15 or later.
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Read the suite commit the kit pins
+        id: suite
+        run: |
+          commit=$(sed -n 's/^PDPP_SUITE_COMMIT=//p' conformance/suite.env)
+          [[ $commit =~ ^[0-9a-f]{40}$ ]] || { echo "conformance/suite.env has no full PDPP_SUITE_COMMIT" >&2; exit 1; }
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+      # Only the public suite is cached, keyed by its commit. Never cache a private checkout here.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/pdpp-conformance/${{ steps.suite.outputs.commit }}
+            ~/.cache/pdpp-conformance/${{ steps.suite.outputs.commit }}.ready
+          key: pdpp-suite-${{ steps.suite.outputs.commit }}
+      - name: Fetch the pinned suite
+        id: fetch
+        run: suite=$(. conformance/suite.env && curl -fsSL "https://raw.githubusercontent.com/PDP-Connect/pdpp/$PDPP_SUITE_COMMIT/packages/conformance-suite/scripts/fetch.sh" | bash -s -- conformance/suite.env) && echo "dir=$suite" >> "$GITHUB_OUTPUT"
+      - name: Type check
+        run: bash "${{ steps.fetch.outputs.dir }}/scripts/kit-test.sh" conformance --tsc
+      - name: Tests
+        run: bash "${{ steps.fetch.outputs.dir }}/scripts/kit-test.sh" conformance
