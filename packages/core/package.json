@@ -344,7 +344,7 @@
     "@opendatalabs/personal-server-ts-stream-sync": "*",
     "@opendatalabs/vana-sdk": "4.8.0",
     "ajv2020": "npm:ajv@^8.20.0",
-    "hono": "^4.13.12",
+    "hono": "^4.13.28",
     "minisearch": "^7.2.0",
     "openpgp": "6.3.0",
     "unpdf": "^1.6.2",
