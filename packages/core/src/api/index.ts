@@ -4177,6 +4177,15 @@ async function dispatchDataRequest(
         );
       }
 
+      // Refused here, before the demand below: a read the owner's storage
+      // choice refuses must not start a recompute either.
+      const ownApp = await ownAppReadStatus(deps, authResult);
+      const charge =
+        ownApp instanceof Response
+          ? null
+          : readCharge(deps, scopeResult.scope, authResult, ownApp);
+      if (charge) assertPaidReadsAllowed(deps);
+
       // Demand: this authorized read is what pays for a recompute of a
       // derivative whose sources have moved on. It runs after the gates
       // above (an unauthenticated or refused read must never spend an
@@ -4196,10 +4205,7 @@ async function dispatchDataRequest(
       }
 
       // X402 payment dance for builder reads (see `readCharge`).
-      const ownApp = await ownAppReadStatus(deps, authResult);
       if (ownApp instanceof Response) return ownApp;
-      const charge = readCharge(deps, scopeResult.scope, authResult, ownApp);
-      if (charge) assertPaidReadsAllowed(deps);
       if (charge && latest?.kind === "canonical") {
         return legacyViewRefusalResponse(scopeResult.scope, {
           status: "unavailable",

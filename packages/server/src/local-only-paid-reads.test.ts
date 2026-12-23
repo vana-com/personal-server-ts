@@ -154,7 +154,7 @@ async function start(hostSync: boolean | undefined) {
     });
     expect(response.status).toBe(201);
   };
-  return { read, save, ps };
+  return { read, save, ps, aud };
 }
 
 async function signedPayment() {
@@ -285,6 +285,57 @@ it("keeps serving an AI tool the owner connected", async () => {
   expect(text).toContain("fixture");
   expect(text).not.toContain("CLOUD_STORAGE_OFF");
   expect(payments).toEqual([]);
+});
+
+it("refuses a paid MCP session's read with no challenge and no payment", async () => {
+  const readOverMcp = async ({
+    ps,
+    aud,
+  }: Awaited<ReturnType<typeof start>>) => {
+    const session = await ps.fetch("/mcp/session", {
+      method: "POST",
+      headers: {
+        Authorization: await buildWeb3SignedHeader({
+          wallet: app,
+          aud,
+          method: "POST",
+          uri: "/mcp/session",
+          grantId: GRANT_ID,
+        }),
+      },
+    });
+    const { access_token } = await session.json();
+    const answer = await ps.fetch("/mcp", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+        Authorization: `Bearer ${access_token}`,
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: {
+          name: "read_scope",
+          arguments: { scope: SCOPE, payment: await signedPayment() },
+        },
+      }),
+    });
+    return answer.text();
+  };
+
+  const off = await start(false);
+  await off.save();
+  const refused = await readOverMcp(off);
+  expect(refused).toContain("CLOUD_STORAGE_OFF");
+  expect(refused).not.toContain("payment_required");
+  expect(refused).not.toContain("fixture");
+  expect(payments).toEqual([]);
+
+  // The same session read is a charged one once storage is on.
+  expect(await readOverMcp(await start(true))).toContain("fixture");
+  expect(payments).toHaveLength(1);
 });
 
 it("charges again once the host restarts the server with storage on", async () => {

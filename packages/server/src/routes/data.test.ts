@@ -3534,6 +3534,20 @@ describe("X402 payment on GET /v1/data/:scope", () => {
     expect(gatewayFetch).not.toHaveBeenCalled();
   });
 
+  it("starts no recompute for a paid read refused because storage is off", async () => {
+    let off = false;
+    const onDataRead = vi.fn();
+    const app = createX402App({ cloudStorageOff: () => off, onDataRead });
+    await ingest(app, "instagram.profile", { username: "test" });
+    const read = () => getNoPayment(app, "instagram.profile");
+
+    expect((await read()).status).toBe(402);
+    expect(onDataRead).toHaveBeenCalledOnce();
+    off = true;
+    expect((await read()).status).toBe(403);
+    expect(onDataRead).toHaveBeenCalledOnce();
+  });
+
   it("answers 410 for a deleted scope before issuing any payment challenge", async () => {
     // Deletion is checked ahead of the x402 cycle so a builder is never
     // charged (or even challenged) for data the owner deleted.
