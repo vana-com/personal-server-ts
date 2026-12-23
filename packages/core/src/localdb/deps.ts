@@ -40,6 +40,12 @@ export interface LocalSyncDeps {
   /** Only account passes get this gate. Admit each new phase before any
    * connection slot, and let its own queue turns and recovery finish. */
   readonly admitBackgroundPhase?: SaveWorkAdmission["background"];
+  /**
+   * Removes the copy the host made of this database before an upgrade. Called
+   * by everything that deletes an owner's data, as the copy still holds it. A
+   * host that makes no such copy passes nothing.
+   */
+  readonly dropUpgradeBackup?: () => Promise<void>;
   /** The full server can have a source delete owed across the switch to stream sync. */
   readonly sourceAdmission?: SourceDeleteAdmission;
   readonly resumeSourceDeletes?: () => Promise<void>;

@@ -16,6 +16,7 @@ import {
   appUrlFromOAuthRedirectUri,
   ensureMcpGranteeRegistered,
   READ_ONLY_MCP_PROFILE,
+  vanaWebMcpScopeRequestApprovalUrl,
 } from "@opendatalabs/personal-server-ts-core/mcp";
 import {
   createTeeMcpIngress,
@@ -281,6 +282,9 @@ export async function createFrontDoor(
     }
   }
   const errorCors = createErrorCors(settings);
+  const scopeRequestUrl = vanaWebMcpScopeRequestApprovalUrl({
+    webOrigin: approvalUrl,
+  });
   const ingress = createTeeMcpIngress({
     origin,
     approvalUrl,
@@ -394,6 +398,10 @@ export async function createFrontDoor(
         const result = await answerScopeAccess(message.params.arguments, {
           connection,
           requestScopeAccess: async () => outcome,
+          serverOrigin: origin,
+          // Without the read token: the page loads the request as its owner.
+          scopeRequestApprovalUrl: (id, { serverOrigin }) =>
+            scopeRequestUrl(id, { serverOrigin }),
         });
         await record({
           tool: "request_scope_access",

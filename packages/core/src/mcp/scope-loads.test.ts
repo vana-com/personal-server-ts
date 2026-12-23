@@ -42,6 +42,46 @@ function localCopy() {
 }
 
 describe("withScopeLoads", () => {
+  it("lists each scope by what its load found, without a second look", async () => {
+    const local = localCopy();
+    const collectedAt = "2026-01-21T10:00:00Z";
+    const loads: ScopeLoad[] = [
+      { scope: CHATS, state: "loaded", collectedAt },
+      { scope: "chatgpt.memories", state: "absent" },
+      { scope: PROFILE, state: "loaded", inTurn: true },
+      failedLoad("gmail.messages", "unknown_name"),
+    ];
+    const listing = MCP_TOOLS.find(
+      ({ name }) => name === "list_granted_scopes",
+    )!;
+    const result = await listing.handler({}, {
+      connection: connection(loads.map(({ scope }) => scope)),
+      readClient: withScopeLoads(local, loads),
+    } as never);
+    const { scopes } = JSON.parse(
+      (result.content[0] as { text: string }).text,
+    ) as { scopes: Record<string, string>[] };
+    expect(Object.fromEntries(scopes.map((s) => [s.scope, s]))).toMatchObject({
+      [CHATS]: { dataStatus: "ready", collectedAt },
+      "chatgpt.memories": {
+        dataStatus: "no_data",
+        recommendedAccess: "none",
+        reason: expect.stringContaining("no collected data"),
+      },
+      [PROFILE]: {
+        dataStatus: "unknown",
+        reason: expect.stringContaining("not checked"),
+      },
+      "gmail.messages": {
+        dataStatus: "unavailable",
+        recommendedAccess: "none",
+        reason: expect.stringContaining("no source under this name"),
+      },
+    });
+    expect(local.getScopeMetadata).not.toHaveBeenCalled();
+    expect(local.readScopeBlocks).not.toHaveBeenCalled();
+  });
+
   it.each<[string, ScopeLoad[]]>([
     ["only another scope was loaded", [{ scope: CHATS, state: "loaded" }]],
     ["nothing was loaded", []],

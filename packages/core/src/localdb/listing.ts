@@ -8,6 +8,11 @@ import type { StreamScopeResolver } from "../stream-sync-read/scope-resolution.j
 import type { StreamSyncFiles } from "../stream-sync/ports.js";
 import type { LocalReadDeps } from "./deps.js";
 import { readerOf } from "./driver.js";
+import {
+  EFFECTIVE_LOCAL_HEADS,
+  READABLE_STREAM_STATE,
+  readLocalHeads,
+} from "./local-heads.js";
 import { WINDOW_CLOSED_REASON } from "./import-ledger.js";
 import { SEEN_O } from "./merge.js";
 import { streamDigest } from "./stream-digest.js";
@@ -194,7 +199,8 @@ export function createLocalListing(
       stream: string;
       observed_at: number;
     }>(
-      "SELECT s.connection_id, s.stream, v.observed_at FROM connections c JOIN stream_state s ON s.connection_id = c.connection_id JOIN stream_versions v ON v.connection_id = s.connection_id AND v.stream = s.stream AND v.version = s.head_version AND v.generation = c.generation",
+      `SELECT s.connection_id, s.stream, v.observed_at FROM connections c JOIN stream_state s ON s.connection_id = c.connection_id JOIN stream_versions v ON v.connection_id = s.connection_id AND v.stream = s.stream AND v.version = s.head_version AND v.generation = c.generation
+       UNION ALL SELECT connection_id, stream, observed_at FROM ${EFFECTIVE_LOCAL_HEADS}`,
     );
 
     const streamsOf = new Map<string, Stream[]>();
@@ -414,7 +420,7 @@ export function createLocalListing(
   }
 
   /** The stream rows of one connection, each with its live record count. */
-  const stateSql = `SELECT s.*, (SELECT COUNT(*) FROM records r WHERE r.connection_id = s.connection_id AND r.stream = s.stream) AS records FROM stream_state s`;
+  const stateSql = `SELECT s.*, (SELECT COUNT(*) FROM records r WHERE r.connection_id = s.connection_id AND r.stream = s.stream) AS records FROM ${READABLE_STREAM_STATE} s`;
 
   /**
    * One connection's state and the digests of its complete streams, from one
@@ -515,7 +521,7 @@ export function createLocalListing(
                (SELECT COUNT(*) FROM records r
                 WHERE r.connection_id = s.connection_id AND r.stream = s.stream)
                 AS records
-             FROM connections LEFT JOIN stream_state s
+             FROM connections LEFT JOIN ${READABLE_STREAM_STATE} s
                ON s.connection_id = connections.connection_id
              ORDER BY connections.connector, connections.ns,
                connections.connection_id, s.stream`,
@@ -647,8 +653,16 @@ export function createLocalListing(
       const intents = await reads.db.query(
         "SELECT connector FROM delete_intents ORDER BY connector",
       );
+      const localHeads = await readLocalHeads(reads.db);
       const digest = sha256(
-        new TextEncoder().encode(JSON.stringify([controls, heads, intents])),
+        new TextEncoder().encode(
+          JSON.stringify([
+            controls,
+            heads,
+            intents,
+            ...(localHeads.length > 0 ? [localHeads] : []),
+          ]),
+        ),
       );
       return Array.from(digest, (byte) =>
         byte.toString(16).padStart(2, "0"),

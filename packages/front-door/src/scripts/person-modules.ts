@@ -71,6 +71,7 @@ const ALLOWED = new Set([
   "core/localdb/import-ledger.js",
   "core/localdb/lifetime.js",
   "core/localdb/listing.js",
+  "core/localdb/local-heads.js",
   "core/localdb/log-apply-journal.js",
   "core/localdb/log-apply.js",
   "core/localdb/log-batch.js",

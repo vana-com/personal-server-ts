@@ -164,7 +164,10 @@ export function syncRoutes(deps: SyncRouteDeps): Hono {
     }
     const sync = await local();
     requireStreamMode();
-    await sync.cycle();
+    // A cycle publishes. With cloud sync off the owner's data stays here, so a
+    // trigger only makes what is stored readable.
+    if (sync.localOnly) await sync.commitLocally();
+    else await sync.cycle();
     requireStreamMode();
     return c.json({ status: "started", message: "Sync triggered" }, 202);
   });
@@ -277,7 +280,10 @@ export function syncRoutes(deps: SyncRouteDeps): Hono {
       return c.json({ error: { errorCode: "STREAM_DATA_NOT_FOUND" } }, 404);
     const sync = await local();
     requireStreamMode();
-    const result = await sync.syncConnection(file.connectionId);
+    // Syncing the connection publishes it, which cloud sync off rules out.
+    const result = sync.localOnly
+      ? undefined
+      : await sync.syncConnection(file.connectionId);
     requireStreamMode();
     if (result?.error)
       return c.json(

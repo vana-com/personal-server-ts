@@ -790,7 +790,7 @@ describe("what a hosted server loads", () => {
       }),
       expect.objectContaining({
         scope: "github.*",
-        dataStatus: "needs_refresh",
+        dataStatus: "no_data",
       }),
     ]);
   });

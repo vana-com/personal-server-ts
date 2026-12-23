@@ -206,6 +206,8 @@ export async function purgeConnection(
       WHERE NOT EXISTS (SELECT 1 FROM blob_refs r WHERE r.blob_id = blobs.blob_id)`,
   };
   await deps.queue.run(connectionId, "purge", async () => {
+    // First, so that no crash leaves deleted data in the copy.
+    await deps.dropUpgradeBackup?.();
     const [connection] = deps.deleteEpochs
       ? await deps.db.query<{ connector: string }>(
           "SELECT connector FROM connections WHERE connection_id=?",
@@ -276,6 +278,11 @@ export async function purgeConnection(
         // A first load in progress ends with the connection's rows.
         {
           sql: "DELETE FROM stream_partial WHERE connection_id = ?",
+          params: [connectionId],
+        },
+        // So do the heads this device committed for itself.
+        {
+          sql: "DELETE FROM local_heads WHERE connection_id = ?",
           params: [connectionId],
         },
         // A later lifetime is a connection this device has not joined.

@@ -119,6 +119,10 @@ const dropInterruptedPublicationSchema = [
 ];
 // The blob names each staged row holds, written by run intake.
 const dropRunBlobNamesSchema = [
+  // A later migration made the heads a device with sync off commits.
+  { sql: "DROP TRIGGER IF EXISTS view_local_heads_ai" },
+  { sql: "DROP TRIGGER IF EXISTS view_local_heads_ad" },
+  { sql: "DROP TABLE IF EXISTS local_heads" },
   { sql: "DROP TRIGGER IF EXISTS run_rows_blob_names_ad" },
   { sql: "DROP TABLE IF EXISTS run_blob_names_unindexed" },
   { sql: "DROP TABLE IF EXISTS run_blob_names" },

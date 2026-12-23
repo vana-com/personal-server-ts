@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import {
   includesMcpGrants,
   narrowGrants,
+  withoutUnapprovedScopes,
   type McpConnectionGrant,
   type McpConnectionRecord,
   type RequestMcpScopeAccessOutput,
@@ -94,7 +95,7 @@ export function createReads(options: {
     connection: McpConnectionRecord,
     binding: McpOwnerBinding,
     grants: McpConnectionGrant[],
-    read?: Read,
+    { read, isReplacing }: { read?: Read; isReplacing?: boolean } = {},
   ) {
     const holder = read ?? owner.getStore()!;
     holder.connectionId = connection.id;
@@ -107,6 +108,7 @@ export function createReads(options: {
       connection,
       binding,
       grants,
+      isReplacing,
       onChecked(grant) {
         seen.push(grant);
         const id = key(grant);
@@ -142,7 +144,10 @@ export function createReads(options: {
           if (error instanceof McpOwnerAccessRevokedError) return null;
           throw error;
         }),
-      check(connection, binding, connection.grants, read),
+      check(connection, binding, connection.grants, {
+        read,
+        isReplacing: true,
+      }),
     ]);
     read?.signal.throwIfAborted();
     const current = await signIn.getConnection(connection.id);
@@ -165,12 +170,13 @@ export function createReads(options: {
       await revoke(connection.id, connection.revision ?? 0);
       return [];
     }
-    if (!grants.live.length) throw new GatewayUnavailable();
-    if (!read || !identity) return grants.live;
-    read.checked = { person: identity, grants };
+    const live = withoutUnapprovedScopes(grants.live, connection);
+    if (!live.length) throw new GatewayUnavailable();
+    if (!read || !identity) return live;
+    read.checked = { person: identity, grants: { ...grants, live } };
     read.schedule();
     read.signal.throwIfAborted();
-    return grants.live;
+    return live;
   }
 
   return {

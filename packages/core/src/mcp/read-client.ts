@@ -323,6 +323,10 @@ export interface McpScopeMetadata {
   sizeBytes?: number;
   /** Omitted when availability has not been established without a body read. */
   hasBlocks?: boolean;
+  /** The host looked for this call and holds no data for the scope. */
+  absent?: true;
+  /** The host could not look without loading the scope by itself. */
+  unchecked?: true;
   /** As `McpDataReadBlocksResult.incomplete`. */
   incomplete?: true;
 }

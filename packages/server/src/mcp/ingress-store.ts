@@ -1,7 +1,10 @@
 import {
   approveMcpConnection,
   approveMcpOAuthAuthorization,
+  denyMcpScopeAccessRequest,
   hashConnectionToken,
+  isMcpApprovalOutdated,
+  McpOAuthConflictError,
   requestMcpScopeAccess,
   revokeMcpConnection,
   type McpOAuthTransactions,
@@ -20,6 +23,7 @@ export type IngressStore = Omit<
  * so the caller runs each change inside `state.exclusive`.
  */
 export function durableIngressStore(state: McpDurableState): IngressStore {
+  const alwaysOn = { store: state.connections, isAlwaysOn: true };
   return {
     async approve({ authorizationId, binding, grants }) {
       const authorization = await state.authorizations.getById(authorizationId);
@@ -34,7 +38,19 @@ export function durableIngressStore(state: McpDurableState): IngressStore {
       );
     },
     revoke: (id) => revokeMcpConnection(id, { store: state.connections }),
-    widen: (input) => approveMcpConnection(input, { store: state.connections }),
+    async widen({ approval, ...input }) {
+      const current = await state.connections.getById(input.connectionId);
+      if (
+        current &&
+        isMcpApprovalOutdated(
+          current,
+          { ...approval, grants: input.grants },
+          current.grants,
+        )
+      )
+        throw new McpOAuthConflictError("The connection changed");
+      return approveMcpConnection(input, alwaysOn);
+    },
     async resolve(accessToken) {
       const connection = await state.connections.getByTokenHash(
         await hashConnectionToken(accessToken),
@@ -42,8 +58,9 @@ export function durableIngressStore(state: McpDurableState): IngressStore {
       const binding = connection && (await state.getOwner(connection.id));
       return binding ? { connection, binding } : null;
     },
-    requestAccess: (input) =>
-      requestMcpScopeAccess(input, { store: state.connections }),
+    requestAccess: (input) => requestMcpScopeAccess(input, alwaysOn),
+    denyAccess: (connectionId) =>
+      denyMcpScopeAccessRequest({ connectionId }, alwaysOn),
     getAuthorization: (id) => state.authorizations.getById(id),
     async getConnection(id) {
       const connection = await state.connections.getById(id);
