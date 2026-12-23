@@ -47,4 +47,34 @@ describe("paid stream read refusal before payment", () => {
       if (status === 503) expect(response.headers.get("retry-after")).toBe("5");
     },
   );
+
+  it("names the storage choice, not missing data, for a stream kept only on this computer", async () => {
+    const resolve = vi.fn();
+    const getGrant = vi.fn();
+    const response = await handlePersonalServerDataRequest(
+      new Request("https://server.test/pdpp.fixture.items"),
+      {
+        storage: createMemoryDataStorage(),
+        accountStorageMode: { owner: "fixture", read: () => "switched" },
+        streamSyncRead: { resolve },
+        auth: {
+          authorizeBuilderRead: async () => ({
+            builder: "0x1000000000000000000000000000000000000001",
+            grantId: "grant",
+          }),
+        },
+        paymentEnabled: true,
+        cloudStorageOff: () => true,
+        gateway: { getGrant },
+        gatewayConfig: { chainId: 14800 },
+        gatewayUrl: "https://gateway.test",
+      } as unknown as PersonalServerDataApiDeps,
+    );
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({
+      error: { errorCode: "CLOUD_STORAGE_OFF" },
+    });
+    expect(resolve).not.toHaveBeenCalled();
+    expect(getGrant).not.toHaveBeenCalled();
+  });
 });
