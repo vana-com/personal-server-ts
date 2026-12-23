@@ -52,7 +52,7 @@
     "node-forge": "^1.4.0",
     "openpgp": "6.3.0",
     "viem": "^2.54.2",
-    "zod": "^4.4.3"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/sql.js": "^1.16.1",
