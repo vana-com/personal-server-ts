@@ -15,7 +15,11 @@ afterEach(closeWorldDrivers);
 const PRIVATE = "0xprivate-path/and-value";
 const HEALTHY = "healthy";
 const BROKEN = "broken";
-const ANSWER = { status: "started", message: "Sync triggered" };
+const ANSWER = {
+  status: "started",
+  message: "Sync triggered",
+  pendingSources: [] as string[],
+};
 
 type Device = Awaited<ReturnType<Awaited<ReturnType<typeof world>>["device"]>>;
 
@@ -75,6 +79,7 @@ it.each<[string, () => Error, string]>([
     expect(await trigger(device)).toEqual({
       ...ANSWER,
       failedSources: [{ connector: BROKEN, reason }],
+      pendingSources: [BROKEN],
     });
     broken = false;
     expect(await trigger(device)).toEqual(ANSWER);
@@ -147,5 +152,90 @@ it("a cycle that cannot tell which sources failed still ends and reports", async
     { error: new Error("the read failed") },
     "stream sync: could not tell which sources did not upload",
   );
+  // The source still counts as holding data, although no failure names it.
+  expect(await trigger(device)).toEqual({
+    ...ANSWER,
+    pendingSources: [BROKEN],
+  });
+});
+
+it("a first import held back as deferred is not named as failed and still counts as pending", async () => {
+  const device = await (await world({ streams: 1 })).device("desktop");
+  await save(device, HEALTHY, "one");
+  await device.run(
+    "two",
+    [
+      { stream: "s0", id: "row" },
+      { stream: "s0", id: 7, remove: true },
+    ],
+    { connector: BROKEN, connect: true, full: false },
+  );
+  // The log cannot say this delete, so nothing of the stream is published.
+  await device.db.query(
+    "UPDATE record_changes SET pk_values = NULL WHERE op = 'remove'",
+  );
+  const report = await device.cycle();
+  expect(
+    report.connections
+      .flatMap(({ published }) => published)
+      .map(({ outcome }) => outcome),
+  ).toContain("deferred");
+  expect(report.failedUploads).toBeUndefined();
+  expect(await trigger(device)).toEqual({
+    ...ANSWER,
+    pendingSources: [BROKEN],
+  });
+});
+
+it("an upload in rounds counts as pending until its last round", async () => {
+  const seen: (readonly string[])[] = [];
+  const device = await (
+    await world({ streams: 1, partTargetBytes: 1024 })
+  ).device("desktop", {
+    beforePut: async (key) => {
+      if (key.includes(HEALTHY)) seen.push(await device.sync.pendingSources());
+    },
+  });
+  await device.run(
+    "one",
+    Array.from({ length: 40 }, (_, id) => ({ stream: "s0", id, pad: 200 })),
+    { connector: HEALTHY, connect: true },
+  );
+  expect(await trigger(device)).toEqual(ANSWER);
+  expect(seen.length).toBeGreaterThan(2);
+  expect(seen.every((sources) => sources.includes(HEALTHY))).toBe(true);
+});
+
+it("an answer that cannot say what is left leaves it out", async () => {
+  const device = await (await world({ streams: 1 })).device("desktop");
+  await save(device, HEALTHY, "one");
+  vi.spyOn(device.sync, "pendingSources").mockRejectedValue(new Error(PRIVATE));
+  const { pendingSources: _none, ...answer } = ANSWER;
+  expect(await trigger(device)).toEqual(answer);
+});
+
+it.each([true, false])(
+  "a source whose import stored nothing has nothing pending (cloud sync off: %s)",
+  async (localOnly) => {
+    const device = await (
+      await world({ streams: 1 })
+    ).device("desktop", { localOnly });
+    await device.run("one", [], {
+      connector: HEALTHY,
+      connect: true,
+      covered: [],
+      full: false,
+    });
+    expect(await trigger(device)).toEqual(ANSWER);
+  },
+);
+
+it("with cloud sync off a source is pending until its rows are readable here", async () => {
+  const device = await (
+    await world({ streams: 1 })
+  ).device("desktop", { localOnly: true });
+  await save(device, HEALTHY, "one");
+  await device.db.batch([{ sql: "DELETE FROM local_heads", params: [] }]);
+  expect(await device.sync.pendingSources()).toEqual([HEALTHY]);
   expect(await trigger(device)).toEqual(ANSWER);
 });
