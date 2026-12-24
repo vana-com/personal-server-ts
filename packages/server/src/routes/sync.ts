@@ -5,6 +5,7 @@ import type { OwnedAccountStorageMode } from "@opendatalabs/personal-server-ts-c
  */
 
 import type {
+  CycleReport,
   LocalSync,
   ViewChanges,
 } from "@opendatalabs/personal-server-ts-core/localdb";
@@ -166,10 +167,28 @@ export function syncRoutes(deps: SyncRouteDeps): Hono {
     requireStreamMode();
     // A cycle publishes. With cloud sync off the owner's data stays here, so a
     // trigger only makes what is stored readable.
+    // The cycle reports a source that failed and does not throw, so the answer
+    // names those sources: without them a client reads the 202 as "all is up".
+    let failedSources: CycleReport["failedUploads"];
     if (sync.localOnly) await sync.commitLocally();
-    else await sync.cycle();
+    else failedSources = (await sync.cycle())?.failedUploads;
+    // Not every source with data left has failed: a pass can wait, or go on in
+    // the next cycle. Only this list says that a source missing from it is done,
+    // so it is left out when it cannot be read, never sent as empty.
+    const pendingSources = await sync.pendingSources().catch((err: unknown) => {
+      deps.logger.warn({ err }, "sync trigger: could not read what is left");
+      return undefined;
+    });
     requireStreamMode();
-    return c.json({ status: "started", message: "Sync triggered" }, 202);
+    return c.json(
+      {
+        status: "started",
+        message: "Sync triggered",
+        ...(failedSources?.length ? { failedSources } : {}),
+        ...(pendingSources ? { pendingSources } : {}),
+      },
+      202,
+    );
   });
   const reportsRefusal = () =>
     deps.hosted === true &&
