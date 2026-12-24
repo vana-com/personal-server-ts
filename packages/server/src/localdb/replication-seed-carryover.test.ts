@@ -18,6 +18,7 @@ import {
   decodeCursor,
   encodeCursor,
 } from "../../../core/src/storage/pdpp-records/cursor.js";
+import { CursorExpiredError } from "../../../core/src/storage/pdpp-records/types.js";
 import { pdppRecordsRoutes } from "../../../core/src/pdpp-http/pdpp-records.js";
 import { readAttempt } from "../../../core/src/localdb/log-attempt.js";
 import { legacyCursorBasis } from "../../../core/src/localdb/log-cutover-cursors.js";
@@ -369,6 +370,91 @@ it("expires a grant cursor when genesis also includes work absent from the legac
   ).rejects.toMatchObject({ reason: "lifetime-switched" });
   const restarted = await read("s0", { ...grantPage, limit: 10 });
   expect(restarted.data.map((row) => row.recordKey)).toEqual(["a", "aa", "b"]);
+});
+
+it("never skips or repeats a grant change while a device with unsent edits learns of the switch", async () => {
+  const { writer, peer } = await cutoverFixture();
+  await writer.run(
+    "basis",
+    ["a", "b", "c"].map((id) => ({ stream: "s0", id, v: 1 })),
+  );
+  await writer.cycle();
+  const reader = await peer();
+  await reader.sync.apply();
+  const read = reader.sync.changesFor(grantLink);
+  const first = await read("s0", grantPage);
+  expect(first.data.map((row) => row.recordKey)).toEqual(["a"]);
+  // Unsent on this device: a new record, and an edit of one already delivered.
+  await reader.run(
+    "unsent",
+    [
+      { stream: "s0", id: "a", v: 2 },
+      { stream: "s0", id: "aa", v: 1 },
+    ],
+    { full: false },
+  );
+  expect(
+    await writer.sync.seedReplicationLifetime({ connectionId: CONTROL }),
+  ).toMatchObject({ kind: "activated" });
+
+  // Follows the held cursor to its end. Undefined means it expired by name.
+  const rest = async () => {
+    const seen: string[] = [];
+    let cursor = first.nextCursor;
+    let since: string | undefined;
+    try {
+      while (cursor) {
+        const page = await read("s0", { ...grantPage, cursor });
+        seen.push(...page.data.map((row) => row.recordKey));
+        cursor = page.nextCursor;
+        since = page.nextChangesSince ?? since;
+      }
+    } catch (error) {
+      expect(error).toBeInstanceOf(CursorExpiredError);
+      return undefined;
+    }
+    return { seen, since };
+  };
+  const published = async () =>
+    (
+      await reader.db.query<{ published: number }>(
+        "SELECT published FROM log_cutovers WHERE legacy_id=?",
+        [CONTROL],
+      )
+    )[0]?.published;
+
+  // The unsent edits already moved this device's view, so the cursor expires.
+  expect(await rest()).toBeUndefined();
+  // The switch is staged here and the unsent rows moved, but not yet readable.
+  expect(
+    await reader.sync.seedReplicationLifetime({ connectionId: CONTROL }),
+  ).toMatchObject({ kind: "activated" });
+  expect(await published()).toBe(0);
+  const staged = await rest();
+  expect(staged?.seen).toEqual(["aa", "b", "c"]);
+
+  await reader.sync.apply();
+  expect(await published()).toBe(1);
+  await reader.sync.cycle();
+  await reader.sync.cycle();
+  expect(await rest()).toBeUndefined();
+
+  // An app that finished its pages while the switch was staged is not told
+  // "no changes" afterwards: its cursor expires, and a new read has both edits.
+  await expect(
+    read("s0", {
+      instanceIds: ["handle"],
+      limit: 10,
+      changesSince: staged!.since,
+    }),
+  ).rejects.toBeInstanceOf(CursorExpiredError);
+  const fresh = await read("s0", { instanceIds: ["handle"], limit: 10 });
+  expect(fresh.data.map((row) => [row.recordKey, row.data?.v])).toEqual([
+    ["a", 2],
+    ["aa", 1],
+    ["b", 1],
+    ["c", 1],
+  ]);
 });
 
 it("expires at the signed basis when a legacy seen stamp did not survive the fold", async () => {
