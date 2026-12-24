@@ -882,7 +882,17 @@ export function createLocalSync(
           undefined,
           (outcome) => outcomes.push(outcome),
         );
-        const failed = await failedUploads(accountDeps, cycled);
+        // Only names what the cycle left behind: a failure here must not cost
+        // the caller the report, nor this device its background phase.
+        const failed = await failedUploads(accountDeps, cycled).catch(
+          (error: unknown) => {
+            deps.logger.warn(
+              { error },
+              "stream sync: could not tell which sources did not upload",
+            );
+            return [];
+          },
+        );
         const report: CycleReport =
           failed.length > 0 ? { ...cycled, failedUploads: failed } : cycled;
         // Maintenance stages activity for a later publish. It must not delay

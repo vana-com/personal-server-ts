@@ -1,4 +1,4 @@
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { pino } from "pino";
 import type { GatewayClient } from "@opendatalabs/vana-sdk/node";
 import { failedUploads } from "../../../core/src/localdb/failed-uploads.js";
@@ -119,4 +119,33 @@ it("with cloud sync off a trigger names nothing", async () => {
   await save(device, HEALTHY, "one");
   expect(await trigger(device)).toEqual(ANSWER);
   expect(device.puts).toEqual([]);
+});
+
+it("a cycle that cannot tell which sources failed still ends and reports", async () => {
+  const device = await (
+    await world({ streams: 1 })
+  ).device("desktop", {
+    beforePut: async (key) => {
+      if (key.includes(BROKEN)) throw new Error(PRIVATE);
+    },
+  });
+  await save(device, HEALTHY, "one");
+  await save(device, BROKEN, "two");
+  const warn = vi.spyOn(device.deps.logger, "warn");
+  const query = device.db.query.bind(device.db);
+  vi.spyOn(device.db, "query").mockImplementation((sql, params) =>
+    sql.startsWith("SELECT connector FROM connections WHERE connection_id=?")
+      ? Promise.reject(new Error("the read failed"))
+      : query(sql, params),
+  );
+  const report = await device.sync.cycle();
+  expect(report).not.toHaveProperty("failedUploads");
+  expect(report?.connections.map(({ error }) => error !== null).sort()).toEqual(
+    [false, true],
+  );
+  expect(warn).toHaveBeenCalledWith(
+    { error: new Error("the read failed") },
+    "stream sync: could not tell which sources did not upload",
+  );
+  expect(await trigger(device)).toEqual(ANSWER);
 });
