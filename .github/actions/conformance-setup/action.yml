@@ -64,7 +64,7 @@ runs:
           *) echo 'Unknown conformance setup mode' >&2; exit 64 ;;
         esac
         [[ "$PDPP_SUITE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
-        if ! suite="$(curl -fsSL "https://raw.githubusercontent.com/PDP-Connect/pdpp/$PDPP_SUITE_COMMIT/packages/conformance-suite/scripts/fetch.sh" |
+        if ! suite="$(curl -fsSL --retry 4 --retry-all-errors "https://raw.githubusercontent.com/PDP-Connect/pdpp/$PDPP_SUITE_COMMIT/packages/conformance-suite/scripts/fetch.sh" |
           bash -s -- "$env_file" 2>>"$RUNNER_TEMP/conformance-setup.log")"; then
           echo 'Could not fetch the pinned conformance suite' >&2
           exit 70
@@ -139,7 +139,7 @@ runs:
         # Cloudflare's stable apt repository, with its key restricted to this source.
         {
           sudo install -d -m 0755 /usr/share/keyrings
-          curl -fsSL https://pkg.cloudflare.com/cloudflare-main.gpg | sudo tee /usr/share/keyrings/cloudflare-main.gpg >/dev/null
+          curl -fsSL --retry 4 --retry-all-errors https://pkg.cloudflare.com/cloudflare-main.gpg | sudo tee /usr/share/keyrings/cloudflare-main.gpg >/dev/null
           echo 'deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.cloudflare.com/cloudflared any main' |
             sudo tee /etc/apt/sources.list.d/cloudflared.list >/dev/null
           sudo apt-get update -qq
