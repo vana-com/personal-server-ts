@@ -1,6 +1,7 @@
 import { ProtocolError } from "../errors/catalog.js";
 import { connectionUsesReplication } from "./log-cutover-state.js";
-import { acceptedRevision } from "./log-accepted-read.js";
+import { localAcceptedRevision } from "./log-accepted-read.js";
+import { acceptedRecordMode } from "./local-heads.js";
 import { createRecordQuery } from "./query.js";
 import {
   logScope,
@@ -321,7 +322,7 @@ export function createResolverWith(
   const streams = (
     connectionId: string,
     includeIncomplete = false,
-    view?: "accepted" | "finalized",
+    view?: "accepted" | "finalized" | "local",
   ): Promise<Stream[]> =>
     loadStreams(deps, connectionId, includeIncomplete, view);
 
@@ -522,7 +523,7 @@ export function createResolverWith(
     ))
       ? input.requireRegistered
         ? "finalized"
-        : "accepted"
+        : await acceptedRecordMode(readerOf(deps.db), connection.connection_id)
       : undefined;
     const all = await streams(
       connection.connection_id,
@@ -547,16 +548,29 @@ export function createResolverWith(
       return noData();
     const current = { ...candidate, connection, streams: installed };
     const revision =
-      viewType === "accepted"
-        ? await acceptedRevision(deps, [connection.connection_id])
+      viewType === "accepted" || viewType === "local"
+        ? await localAcceptedRevision(deps, [connection.connection_id])
         : undefined;
+    if (
+      revision !== undefined &&
+      (await acceptedRecordMode(
+        readerOf(deps.db),
+        connection.connection_id,
+      )) !== viewType
+    )
+      return { kind: "cursor_stale" };
     const assertCurrent =
       revision === undefined
         ? undefined
         : async () => {
             if (
-              (await acceptedRevision(deps, [connection.connection_id])) !==
-              revision
+              (await localAcceptedRevision(deps, [
+                connection.connection_id,
+              ])) !== revision ||
+              (await acceptedRecordMode(
+                readerOf(deps.db),
+                connection.connection_id,
+              )) !== viewType
             )
               throw new PartialViewMoved();
           };
@@ -646,7 +660,11 @@ export function createResolverWith(
             dataHash: only.head_data_hash!,
           },
           pin,
-          viewType === "accepted" ? "accepted" : viewType === "finalized",
+          viewType === "local"
+            ? "local"
+            : viewType === "accepted"
+              ? "accepted"
+              : viewType === "finalized",
           assertCurrent,
         ),
       );
@@ -667,7 +685,11 @@ export function createResolverWith(
             viewType
               ? createRecordQuery(
                   readerOf(deps.db),
-                  viewType === "accepted" ? "accepted" : true,
+                  viewType === "local"
+                    ? "local"
+                    : viewType === "accepted"
+                      ? "accepted"
+                      : true,
                 )
               : aliasQuery,
             new Date(deps.now()).toISOString(),
@@ -676,7 +698,11 @@ export function createResolverWith(
               memory: deps.blobs,
               epochs,
               mode:
-                viewType === "accepted" ? "accepted" : viewType === "finalized",
+                viewType === "local"
+                  ? "local"
+                  : viewType === "accepted"
+                    ? "accepted"
+                    : viewType === "finalized",
               assertCurrent,
               signal,
               spool,
@@ -815,7 +841,10 @@ export function createResolverWith(
           (await connectionUsesReplication(deps, connection.connection_id))
             ? input.requireRegistered
               ? "finalized"
-              : "accepted"
+              : await acceptedRecordMode(
+                  readerOf(deps.db),
+                  connection.connection_id,
+                )
             : undefined,
         );
         if (connection.control_state === "active")

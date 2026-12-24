@@ -6,7 +6,10 @@ import {
 } from "./query.js";
 import { pinStream, readMark } from "./complete-read.js";
 import { PartialViewMoved } from "./partial-read.js";
-import { READABLE_STREAM_STATE } from "./local-heads.js";
+import {
+  READABLE_STREAM_STATE,
+  LOCAL_REPLICATION_VISIBLE_HEADS,
+} from "./local-heads.js";
 import {
   effectiveControl,
   type Connection,
@@ -74,11 +77,13 @@ export function aliasViewCheck(
   assertCurrent?: () => Promise<void>,
 ): AliasViewCheck {
   const table =
-    mode === "accepted"
-      ? "log_accepted_heads"
-      : mode
-        ? "log_final_heads"
-        : READABLE_STREAM_STATE;
+    mode === "local"
+      ? LOCAL_REPLICATION_VISIBLE_HEADS
+      : mode === "accepted"
+        ? "log_accepted_heads"
+        : mode
+          ? "log_final_heads"
+          : READABLE_STREAM_STATE;
   const position = mode ? "position" : "head_version";
   const hash = mode ? "data_hash" : "head_data_hash";
   const heads = installed.map(

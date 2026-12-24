@@ -11,6 +11,7 @@ import type { LocalReadDeps } from "./deps.js";
 import { readerOf } from "./driver.js";
 import {
   EFFECTIVE_LOCAL_HEADS,
+  LOCAL_REPLICATION_RECORDS,
   READABLE_STREAM_STATE,
   readLocalHeads,
 } from "./local-heads.js";
@@ -227,12 +228,12 @@ export function createLocalListing(
         reads,
         undefined,
         incomplete,
-        deps.replication ? "accepted" : undefined,
+        deps.replication ? "local" : undefined,
       );
       if (activated.size === 0) return local;
       return [
         ...local.filter((stream) => !activated.has(stream.connection_id)),
-        ...(await loadStreams(reads, undefined, incomplete, "accepted")).filter(
+        ...(await loadStreams(reads, undefined, incomplete, "local")).filter(
           (stream) => activated.has(stream.connection_id),
         ),
       ];
@@ -248,9 +249,9 @@ export function createLocalListing(
       `SELECT connection_id, stream, COUNT(*) AS records, MAX(${SEEN_O}) AS stamped_at FROM ${
         activated.size > 0
           ? `(SELECT connection_id,stream,pk_hash,stamp_o,seen_o FROM records WHERE connection_id NOT IN (SELECT lifetime FROM log_cutovers WHERE lifetime IS NOT NULL AND published=1)
-          UNION ALL SELECT connection_id,stream,pk_hash,stamp_o,seen_o FROM log_accepted_records WHERE connection_id IN (SELECT lifetime FROM log_cutovers WHERE published=1))`
+          UNION ALL SELECT connection_id,stream,pk_hash,stamp_o,seen_o FROM ${LOCAL_REPLICATION_RECORDS} WHERE connection_id IN (SELECT lifetime FROM log_cutovers WHERE published=1))`
           : deps.replication
-            ? "log_accepted_records"
+            ? LOCAL_REPLICATION_RECORDS
             : "records"
       } r
        ${progressive ? "WHERE NOT EXISTS (SELECT 1 FROM partial_hidden h WHERE h.connection_id=r.connection_id AND h.stream=r.stream AND h.pk_hash=r.pk_hash)" : ""}

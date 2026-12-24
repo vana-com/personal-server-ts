@@ -28,6 +28,7 @@ import type { ConnectionLink } from "./connection-link.js";
 import type { SqlReader, SqlValue } from "./driver.js";
 import { SEEN_O, seenStamp } from "./merge.js";
 import { effectiveControl } from "./read-selection.js";
+import { LOCAL_REPLICATION_RECORDS } from "./local-heads.js";
 
 /**
  * One stored record as reads see it. `emittedAt` is when a run last observed
@@ -262,9 +263,20 @@ type OwnerListingView = (
   stream: string,
 ) => Promise<{ cte: string; params: SqlValue[]; revision: string }>;
 
-export type RecordReadMode = boolean | "accepted";
+export type RecordReadMode = boolean | "accepted" | "local";
 
 function recordsView(mode: RecordReadMode) {
+  // A local view is a snapshot over the working fold. Its revision includes
+  // the working high-water mark and accepted suffix; a moved view expires.
+  if (mode === "local")
+    return {
+      rows: LOCAL_REPLICATION_RECORDS,
+      changes: "record_changes",
+      compacted: "COALESCE((SELECT change_floor FROM db_meta WHERE id=1),0)",
+      sequence:
+        "COALESCE((SELECT seq FROM sqlite_sequence WHERE name='record_changes'),0)",
+      floor: "record_changes",
+    };
   if (mode === "accepted")
     return {
       rows: "log_accepted_records",
@@ -287,20 +299,24 @@ function recordsView(mode: RecordReadMode) {
 }
 
 export type ConnectionRecordReadMode =
-  RecordReadMode | ((connectionId: string) => Promise<RecordReadMode>);
+  | RecordReadMode
+  | ((connectionId: string, stream?: string) => Promise<RecordReadMode>);
 
 /** Direct handles pin the physical connection. A successor never revives an
  * older handle, including an iterator already waiting for another page. */
 export function createCutoverRecordQuery(
   db: SqlReader,
-  mode: (id: string) => Promise<RecordReadMode>,
+  mode: (id: string, stream?: string) => Promise<RecordReadMode>,
 ): RecordQuery {
   const current = async (id: string) => !(await isReadRetired(db, id));
-  const select = async (id: string) => createRecordQuery(db, await mode(id));
+  const select = async (id: string, stream: string) =>
+    createRecordQuery(db, await mode(id, stream));
   return {
     async getRecord(input) {
       if (!(await current(input.connectionId))) return null;
-      const row = await (await select(input.connectionId)).getRecord(input);
+      const row = await (
+        await select(input.connectionId, input.stream)
+      ).getRecord(input);
       return (await current(input.connectionId)) ? row : null;
     },
     async listRecords(input) {
@@ -310,17 +326,24 @@ export function createCutoverRecordQuery(
         ...(input.withTotal && { total: 0 }),
       };
       if (!(await current(input.connectionId))) return empty;
-      const page = await (await select(input.connectionId)).listRecords(input);
+      const page = await (
+        await select(input.connectionId, input.stream)
+      ).listRecords(input);
       return (await current(input.connectionId)) ? page : empty;
     },
     async changesSince(input) {
       if (!(await current(input.connectionId))) return "gone";
-      const page = await (await select(input.connectionId)).changesSince(input);
+      const page = await (
+        await select(input.connectionId, input.stream)
+      ).changesSince(input);
       return (await current(input.connectionId)) ? page : "gone";
     },
     async *streamRecords(id, stream) {
       if (!(await current(id))) return;
-      for await (const row of (await select(id)).streamRecords(id, stream)) {
+      for await (const row of (await select(id, stream)).streamRecords(
+        id,
+        stream,
+      )) {
         if (!(await current(id))) return;
         yield row;
       }
@@ -660,11 +683,20 @@ export function createGrantHistory(
         : undefined;
     const modes =
       typeof readMode === "function"
-        ? await Promise.all(connectionIds.map(readMode))
+        ? await Promise.all(connectionIds.map((id) => readMode(id, stream)))
         : [readMode];
-    const finalized = modes[0] ?? false;
+    const finalized =
+      modes.includes("local") &&
+      modes.every((mode) => mode === "local" || mode === "accepted")
+        ? "local"
+        : (modes[0] ?? false);
     const switched = targets.some(({ id, legacyId }) => id !== legacyId);
-    if (modes.some((mode) => mode !== finalized))
+    if (
+      modes.some(
+        (mode) =>
+          mode !== finalized && !(finalized === "local" && mode === "accepted"),
+      )
+    )
       throw new CursorExpiredError(switched ? "lifetime-switched" : undefined);
     const view = recordsView(finalized);
     const revision = await viewRevision?.(connectionIds);
@@ -686,7 +718,7 @@ export function createGrantHistory(
       JSON.stringify([
         meta,
         ...(viewRevision !== undefined
-          ? ["accepted", viewRevision]
+          ? [mode === "local" ? "local" : "accepted", viewRevision]
           : mode
             ? ["finalized"]
             : []),
@@ -720,7 +752,7 @@ export function createGrantHistory(
         ? `CASE WHEN ${at} > ${finalSequence}
           THEN (SELECT cursor_mark FROM log_preview_changes WHERE seq=${at}-${finalSequence})
           ELSE ${finalMark(at)} END`
-        : mode
+        : mode === true
           ? finalMark(at)
           : `COALESCE((SELECT cursor_mark FROM record_changes WHERE seq=${at}),
             CASE WHEN ${at}=local_floor AND local_floor=(SELECT change_floor FROM db_meta WHERE id=1)
@@ -783,6 +815,8 @@ export function createGrantHistory(
           ? switched && payload.query !== signature
           : JSON.stringify(payload.lifetimes) !== lifetimes;
       if (translate) {
+        if (finalized === "local")
+          throw new CursorExpiredError("lifetime-switched");
         const legacy = targets.map(
           ({ instance, legacyId, legacyGeneration }) => ({
             instance,

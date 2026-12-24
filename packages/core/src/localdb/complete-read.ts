@@ -1,7 +1,11 @@
 import type { RecordReadMode } from "./query.js";
 import { readerOf, type SqlDriver, type SqlReader } from "./driver.js";
 import { PartialViewMoved, type PartialHead } from "./partial-read.js";
-import { READABLE_STREAM_STATE } from "./local-heads.js";
+import {
+  READABLE_STREAM_STATE,
+  LOCAL_REPLICATION_VISIBLE_HEADS,
+  LOCAL_REPLICATION_RECORDS,
+} from "./local-heads.js";
 import { effectiveControl } from "./read-selection.js";
 
 /**
@@ -108,19 +112,23 @@ export function completePage(
   finalized: RecordReadMode = false,
 ): { sql: string; params: (string | number)[] } {
   const heads =
-    finalized === "accepted"
-      ? "log_accepted_heads"
-      : finalized
-        ? "log_final_heads"
-        : READABLE_STREAM_STATE;
+    finalized === "local"
+      ? LOCAL_REPLICATION_VISIBLE_HEADS
+      : finalized === "accepted"
+        ? "log_accepted_heads"
+        : finalized
+          ? "log_final_heads"
+          : READABLE_STREAM_STATE;
   const position = finalized ? "position" : "head_version";
   const hash = finalized ? "data_hash" : "head_data_hash";
   const records =
-    finalized === "accepted"
-      ? "log_accepted_records"
-      : finalized
-        ? "log_final_records"
-        : "records";
+    finalized === "local"
+      ? LOCAL_REPLICATION_RECORDS
+      : finalized === "accepted"
+        ? "log_accepted_records"
+        : finalized
+          ? "log_final_records"
+          : "records";
   return {
     sql: `WITH g AS (SELECT (
          EXISTS (SELECT 1 FROM ${heads} s WHERE s.connection_id = ? AND s.stream = ?

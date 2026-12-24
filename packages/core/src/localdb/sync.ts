@@ -6,7 +6,7 @@ import {
 } from "./log-cutover.js";
 import { custodyInventoryIn } from "./log-custody-inventory.js";
 import type { SeedReplicationLifetime } from "./replication-host.js";
-import { acceptedRevision } from "./log-accepted-read.js";
+import { localAcceptedRevision } from "./log-accepted-read.js";
 import { adoptHeldGroup } from "./log-attempt.js";
 import type { StreamLogSlot } from "./log-replication-evidence.js";
 import { publishLog } from "./log-publish.js";
@@ -81,7 +81,11 @@ import {
 } from "./log-erase.js";
 import { readerOf } from "./driver.js";
 import { commitLocalHeads } from "./local-head-commit.js";
-import { READABLE_STREAM_STATE } from "./local-heads.js";
+import {
+  READABLE_STREAM_STATE,
+  acceptedRecordMode,
+  LOCAL_REPLICATION_VISIBLE_HEADS,
+} from "./local-heads.js";
 import { effectiveControl } from "./read-selection.js";
 import { createLocalHistory, type LocalHistory } from "./history.js";
 import { createCollectionResults } from "./collection-results.js";
@@ -436,12 +440,13 @@ export function createLocalSync(
   const finalized = deps.replication !== undefined;
   const query = createRecordQuery(deps.db, finalized);
   const readMode = (id: string) => connectionUsesReplication(deps, id);
-  const grantMode = finalized
-    ? ("accepted" as const)
-    : async (id: string) => {
-        if (!(await readMode(id))) return false;
-        return deps.cutover ? ("accepted" as const) : true;
-      };
+  const grantMode = async (id: string, stream?: string) => {
+    if (finalized) return acceptedRecordMode(readerOf(deps.db), id, stream);
+    if (!(await readMode(id))) return false;
+    return deps.cutover
+      ? acceptedRecordMode(readerOf(deps.db), id, stream)
+      : true;
+  };
   const ownerRecords = createOwnerRecordQuery(
     deps,
     createCutoverRecordQuery(readerOf(deps.db), async () => false),
@@ -894,7 +899,7 @@ export function createLocalSync(
         link,
         grantMode,
         finalized || deps.cutover
-          ? (id) => acceptedRevision(deps, [id])
+          ? (id) => localAcceptedRevision(deps, [id])
           : undefined,
       ),
     ownerRecordsFor: (link) => ({
@@ -917,7 +922,7 @@ export function createLocalSync(
         link,
         grantMode,
         finalized || deps.cutover
-          ? (ids) => acceptedRevision(deps, ids)
+          ? (ids) => localAcceptedRevision(deps, ids)
           : undefined,
       ),
     recordsForSource: (input) =>
@@ -957,7 +962,7 @@ export function createLocalSync(
           : finalized
             ? (
                 await readerOf(deps.db).query<{ stream: string }>(
-                  `SELECT DISTINCT h.stream FROM log_accepted_heads h JOIN connections c
+                  `SELECT DISTINCT h.stream FROM ${LOCAL_REPLICATION_VISIBLE_HEADS} h JOIN connections c
                 ON c.connection_id=h.connection_id AND c.generation=h.generation
                 WHERE c.connector=? AND ${effectiveControl("c")}='active' AND c.deleted_at IS NULL
                 ORDER BY h.stream`,
