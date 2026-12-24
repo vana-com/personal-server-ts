@@ -14,8 +14,11 @@ with a one-second retry delay.
 
 Put the settings in the measured image. They contain
 `gateway` (origin as `url`, numeric `chainId` and all six `contracts` from
-the server configuration) and `storageUrl` (an origin). No owner or keys are
-configured at boot. The first `ready` log means the program has loaded and
+the server configuration) and `storageUrl` (an origin). An optional
+`gatewayReceiptSigner` is the address whose signature the Gateway puts on a
+move to record replication. With it the sandbox follows a source that moved,
+and the front door signs each of those reads by name. Without it a read of a
+moved source fails. No owner or keys are configured at boot. The first `ready` log means the program has loaded and
 asked for its only assignment. The keeper's separate `ready(sessionId)` is
 sent after signature recovery, construction and connection to both sockets.
 Only a version 1 master signature is accepted. Session loss ends the process.

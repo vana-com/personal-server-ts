@@ -17,6 +17,7 @@ import {
 } from "./log-gateway-writer.js";
 import { sameHash } from "./log-replication-evidence.js";
 import type { StreamSyncReplicationHost } from "./replication-host.js";
+import { registeredWriterAuthority } from "./writer-authority.js";
 
 /** Both hosts keep the registered signing account inside Personal Server. */
 export function createGatewayReplicationCutover(input: {
@@ -38,20 +39,7 @@ export function createGatewayReplicationCutover(input: {
   if (!chain) return undefined;
   const origin = new URL(gateway.url).origin;
   const rpc = createPublicClient({ chain, transport: http() });
-  const authority = async (writer: string) => {
-    if (sameHash(writer, owner)) return "current";
-    try {
-      const registration = await input.gatewayClient.getServer(writer);
-      if (!registration) return "unknown";
-      return sameHash(registration.ownerAddress, owner) &&
-        sameHash(registration.serverAddress, writer) &&
-        !registration.revokedAt
-        ? "current"
-        : "revoked";
-    } catch {
-      return "unknown";
-    }
-  };
+  const authority = registeredWriterAuthority(input.gatewayClient, owner);
   const writer = createGatewayStreamLogWriter({
     origin,
     signer: input.signer,

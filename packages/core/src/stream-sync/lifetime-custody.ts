@@ -1,12 +1,10 @@
-import { AdditionsBudget, readBoundedResponse } from "../additions/budget.js";
-import type { RequestSigner } from "../signing/request-signer.js";
 import type { CiphertextReference } from "@opendatalabs/personal-server-ts-stream-sync";
-import { settleFailure } from "../storage/adapters/throttle.js";
 import { assertCustodyCiphertext } from "./ciphertext-reference.js";
 import {
-  lifetimeObjectUri,
-  storageLifetimePath,
-} from "./replication-read-uris.js";
+  createStorageLifetimeReader,
+  lifetimeObjectRequests,
+  type StorageLifetime,
+} from "./lifetime-objects.js";
 
 export type { CiphertextReference } from "@opendatalabs/personal-server-ts-stream-sync";
 
@@ -24,97 +22,22 @@ export interface LifetimeCustodyPort {
   ): Promise<Uint8Array | null>;
 }
 
-export function createStorageLifetimeCustody(input: {
-  readonly endpoint: string;
-  readonly audience?: string;
-  readonly chainId: number;
-  readonly ownerAddress: `0x${string}`;
-  /** Exact Gateway control scope. Its digest is a legal Storage path segment. */
-  readonly lifetime: string;
-  readonly requestSigner: RequestSigner;
-  readonly fetch?: typeof globalThis.fetch;
-}): LifetimeCustodyPort & { readonly storagePath: string } {
-  const origin = new URL(input.endpoint).origin;
-  const prefix = storageLifetimePath(input);
-  async function request(
-    method: "GET" | "PUT",
-    reference: CiphertextReference,
-    signal?: AbortSignal,
-    body?: Uint8Array<ArrayBuffer>,
-  ) {
-    if (
-      !/^0x[0-9a-f]{64}$/.test(reference.cipherSha256) ||
-      !Number.isSafeInteger(reference.sizeBytes) ||
-      reference.sizeBytes < 1
-    )
-      throw new Error("Invalid replication ciphertext reference");
-    const uri = lifetimeObjectUri(prefix, reference.cipherSha256);
-    signal?.throwIfAborted();
-    const authorization = await input.requestSigner.signRequest({
-      aud: input.audience ?? origin,
-      uri,
-      method,
-      ...(body && { body }),
-    });
-    signal?.throwIfAborted();
-    const response = await (input.fetch ?? globalThis.fetch)(
-      new URL(uri, origin),
-      {
-        method,
-        headers: {
-          Authorization: authorization,
-          ...(body && {
-            "Content-Type": "application/octet-stream",
-            "X-Ciphertext-Length": String(reference.sizeBytes),
-          }),
-        },
-        body,
-        signal,
-        redirect: "error",
-      },
-    );
-    const expected =
-      method === "PUT"
-        ? response.status === 201 || response.status === 200
-        : response.status === 200 || response.status === 404;
-    if (!expected) {
-      const retryAfterMs = await settleFailure(response);
-      throw Object.assign(
-        new Error(`Replication Storage ${method} failed (${response.status})`),
-        {
-          status: response.status,
-          ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
-        },
-      );
-    }
-    return response;
-  }
+export function createStorageLifetimeCustody(
+  input: StorageLifetime,
+): LifetimeCustodyPort & { readonly storagePath: string } {
+  const { send } = lifetimeObjectRequests(input);
   return {
-    storagePath: prefix,
+    ...createStorageLifetimeReader(input),
     async create(reference, ciphertext, signal) {
       assertCustodyCiphertext(reference, ciphertext);
-      const response = await request(
+      const response = await send(
         "PUT",
         reference,
+        [200, 201],
         signal,
         Uint8Array.from(ciphertext),
       );
       await response.body?.cancel();
-    },
-    async get(reference, signal) {
-      const response = await request("GET", reference, signal);
-      if (response.status === 404) {
-        await response.body?.cancel();
-        return null;
-      }
-      // Account for the retained chunks and their contiguous copy.
-      const budget = Object.assign(
-        new AdditionsBudget(2 * reference.sizeBytes, undefined, signal),
-        { maxResponseBytes: reference.sizeBytes },
-      );
-      const ciphertext = await readBoundedResponse(response, budget);
-      assertCustodyCiphertext(reference, ciphertext);
-      return ciphertext;
     },
   };
 }

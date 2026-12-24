@@ -2,7 +2,7 @@ import { RegistryUnavailableError } from "../stream-sync/ports.js";
 import type { SqlDriver } from "./driver.js";
 import type { HostedSourcePosition } from "./hosted-reader.js";
 import { installReadSuccessor } from "./log-cutover-install.js";
-import type { StreamLogSuccessor } from "./log-cutover-reads.js";
+import type { StreamLogSuccessor } from "./log-successor-read.js";
 import { LogObservationChanged } from "./log-observation.js";
 import {
   installReconnect,
@@ -281,7 +281,8 @@ export function readingEvidence(
     environment: evidence.environment,
     readSlot: (slot, attemptId, signal) =>
       until(evidence.readSlot(slot, attemptId, signal)),
-    readHead: (scope, signal) => until(evidence.readHead(scope, signal)),
+    // Only a device that writes asks for the head, to settle its own attempt.
+    readHead: async () => ({ kind: "unknown" }),
     verifyReceipt: (receipt) => evidence.verifyReceipt(receipt),
     verifyFinality: (receipt) => until(evidence.verifyFinality(receipt)),
     writerAuthority: (receipt) => until(evidence.writerAuthority(receipt)),

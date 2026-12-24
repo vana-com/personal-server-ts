@@ -1,7 +1,7 @@
 import { parseScope } from "@opendatalabs/personal-server-ts-stream-sync";
 import type { SqlDriver, SqlStatement } from "./driver.js";
 import { pinLegacyCursorHorizon } from "./log-cutover-cursors.js";
-import type { StreamLogSuccessor } from "./log-cutover-reads.js";
+import type { StreamLogSuccessor } from "./log-successor-read.js";
 import { replicationReaderFloor } from "./reader-floor.js";
 import type { SeedReplicationReport } from "./replication-host.js";
 

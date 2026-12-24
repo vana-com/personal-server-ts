@@ -6,6 +6,11 @@ import { isAddress } from "viem";
 export interface PersonSettings {
   readonly gateway: DataPortabilityGatewayConfig & { readonly url: string };
   readonly storageUrl: string;
+  /**
+   * Whose signature makes a move to record replication true. Absent: a source
+   * that moved cannot be read, and the read says so.
+   */
+  readonly gatewayReceiptSigner?: `0x${string}`;
 }
 
 function origin(value: unknown): string {
@@ -22,9 +27,11 @@ function origin(value: unknown): string {
 
 /** Throws unless every setting is there: a default could name another network. */
 export function parsePersonSettings(value: unknown): PersonSettings {
-  const { gateway, storageUrl, testRoot } = (value ?? {}) as {
+  const { gateway, storageUrl, gatewayReceiptSigner, testRoot } = (value ??
+    {}) as {
     gateway?: { url?: unknown; chainId?: unknown; contracts?: unknown };
     storageUrl?: unknown;
+    gatewayReceiptSigner?: unknown;
     testRoot?: unknown;
   };
   if (typeof testRoot === "string") tls.setDefaultCACertificates([testRoot]);
@@ -38,7 +45,14 @@ export function parsePersonSettings(value: unknown): PersonSettings {
       throw new Error("settings: a contract is missing");
     return address;
   };
+  if (
+    gatewayReceiptSigner !== undefined &&
+    (typeof gatewayReceiptSigner !== "string" ||
+      !isAddress(gatewayReceiptSigner))
+  )
+    throw new Error("settings: the Gateway's signer is not an address");
   return {
+    ...(gatewayReceiptSigner !== undefined && { gatewayReceiptSigner }),
     gateway: {
       url: origin(gateway?.url),
       chainId: chainId as number,

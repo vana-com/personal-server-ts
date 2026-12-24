@@ -37,6 +37,10 @@ import {
 } from "@opendatalabs/personal-server-ts-core/api";
 import { sourceDeleteJournal } from "./storage/source-delete-journal.js";
 import { fsyncDirectory, writeFileDurably } from "./storage/fsync.js";
+import {
+  createGatewayHostedMoves,
+  type HostedReplicationReadRequest,
+} from "@opendatalabs/personal-server-ts-core/hosted-moves";
 import { accountStorageModeOf } from "@opendatalabs/personal-server-ts-core/sync/account-mode";
 import { createServerLocalSync } from "./localdb/sync.js";
 import { findLocalFileStream } from "./localdb/local-file-stream.js";
@@ -579,6 +583,14 @@ export interface CreateServerOptions {
    * and before each read. Absent, the mode stays unknown until a host posts it.
    */
   cutoverReadAuthorizer?: CutoverReadAuthorizer;
+  /**
+   * Enclave profile only: signs the reads of a source that moved to record
+   * replication. Absent, or without `gatewayReceiptSigner`, a read of such a
+   * source fails.
+   */
+  replicationReadAuthorizer?: (
+    read: HostedReplicationReadRequest,
+  ) => Promise<string>;
   /**
    * Enclave profile only: read a switched account's stream data into memory
    * when a request needs it. Absent, those reads are refused.
@@ -1506,6 +1518,19 @@ async function bootstrapServer(
                 ...storageReads,
                 fetch: hostedFetch,
               }),
+          ...(options.gatewayReceiptSigner &&
+            options.replicationReadAuthorizer &&
+            config.storage.config.vana && {
+              moves: createGatewayHostedMoves({
+                gateway: config.gateway,
+                gatewayReceiptSigner: options.gatewayReceiptSigner,
+                storage: { url: config.storage.config.vana.apiUrl },
+                owner: serverOwner,
+                gatewayClient,
+                authorize: options.replicationReadAuthorizer,
+                fetch: hostedFetch,
+              }),
+            }),
           logger,
         })
       : undefined;

@@ -1,5 +1,5 @@
 import { parseScope } from "@opendatalabs/personal-server-ts-stream-sync";
-import type { VerifyStreamLogSuccessor } from "./log-cutover-reads.js";
+import type { VerifyStreamLogSuccessor } from "./log-successor-read.js";
 import {
   encodeAbiParameters,
   hashTypedData,

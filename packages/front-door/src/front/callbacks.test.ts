@@ -192,6 +192,12 @@ const inventory = (io: { requestSigner: RequestSigner; fetch: typeof fetch }) =>
     fetch: io.fetch,
   });
 
+const PAGE = {
+  kind: "versions",
+  scope: LOG,
+  after: "100",
+  limit: 100,
+} as const;
 it.each([
   [
     { kind: "successor", scope: "pdpp.github~" },
@@ -205,12 +211,7 @@ it.each([
       }).successor("pdpp.github~"),
   ],
   [
-    { kind: "head", scope: LOG },
-    "https://gateway.example",
-    (io) => inventory(io).signedHead(LOG),
-  ],
-  [
-    { kind: "versions", scope: LOG, after: "100", limit: 100 },
+    PAGE,
     "https://gateway.example",
     (io) => inventory(io).page(LOG, { after: "100", limit: 100 }),
   ],
@@ -240,7 +241,7 @@ it.each([
 );
 
 it.each([
-  ["a source without a grant", { kind: "head", scope: "pdpp.spotify~.~log" }],
+  ["a source without a grant", { kind: "successor", scope: "pdpp.spotify~" }],
   [
     "an object of a source without a grant",
     { kind: "object", lifetime: "pdpp.spotify~", cipherSha256: HASH },
@@ -249,17 +250,15 @@ it.each([
     "this server's own records",
     { kind: "successor", scope: "pdpp.vana-system-x~" },
   ],
-  ["another stream", { kind: "head", scope: "pdpp.github~.profile" }],
+  ["another stream", { ...PAGE, scope: "pdpp.github~.profile" }],
   ["a log as a connection", { kind: "successor", scope: LOG }],
-  ["a connection as a log", { kind: "head", scope: "pdpp.github~" }],
+  ["a connection as a log", { ...PAGE, scope: "pdpp.github~" }],
   ["an unknown kind", { kind: "erase", scope: LOG }],
-  ["an owner", { kind: "head", scope: LOG, owner: OTHER }],
-  ["a uri", { kind: "head", scope: LOG, uri: CONTROL }],
-  ["a larger page", { kind: "versions", scope: LOG, after: "0", limit: 101 }],
-  [
-    "a position that is not a number",
-    { kind: "versions", scope: LOG, after: "0&user=x", limit: 1 },
-  ],
+  ["an owner", { ...PAGE, owner: OTHER }],
+  ["a uri", { ...PAGE, uri: CONTROL }],
+  ["the head of a log", { kind: "head", scope: LOG }],
+  ["a larger page", { ...PAGE, limit: 101 }],
+  ["a position that is not a number", { ...PAGE, after: "0&user=x" }],
   [
     "an object that is not a hash",
     { kind: "object", lifetime: "pdpp.github~", cipherSha256: "0x../.." },
@@ -273,7 +272,7 @@ it.each([
 });
 
 it("keeps a replication signature back when its request ends", async () => {
-  const read = { kind: "head", scope: LOG };
+  const read = { kind: "successor", scope: "pdpp.github~" };
   expect((await signReplication(read)).status).toBe(403);
   const end = callbacks.begin(REQUEST, access("github.profile"));
   deriving = async () => end();

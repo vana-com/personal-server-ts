@@ -16,6 +16,11 @@ export interface LiveRequest {
   positionFailed?: boolean;
   savedSources?: Promise<readonly HostedSourceId[]>;
   readonly releasePositions: Map<string, () => void>;
+  /**
+   * The objects of moved sources that the front door signed for this request.
+   * Their paths hold only hashes, so `access` cannot judge them.
+   */
+  readonly signedObjects: Set<string>;
   access?: HostedReadAccess;
   /** The last load of each scope it asked for. */
   readonly loads: Map<string, ScopeLoad>;
@@ -54,6 +59,7 @@ export function createLiveRequests(): LiveRequests {
         id,
         signal: AbortSignal.any([signal, done.signal]),
         releasePositions: new Map(),
+        signedObjects: new Set(),
         loads: new Map(),
         read: new Set(),
       };

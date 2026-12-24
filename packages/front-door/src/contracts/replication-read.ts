@@ -21,8 +21,6 @@ const log = z.string().refine((scope) => connectorOf(scope, "log") !== null);
 const replicationRead = z.discriminatedUnion("kind", [
   /** Where a source's old connection moved to. */
   z.strictObject({ kind: z.literal("successor"), scope: control }),
-  /** The Gateway's signed statement of a log's newest version. */
-  z.strictObject({ kind: z.literal("head"), scope: log }),
   /** One page of a log's versions. */
   z.strictObject({
     kind: z.literal("versions"),

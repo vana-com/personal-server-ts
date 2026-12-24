@@ -14,22 +14,19 @@ import {
   AmbiguousRegistryReplyError,
   RegistryBatchLockLimitError,
 } from "../../../core/src/stream-sync/ports.js";
+import type { createFakeGateway } from "./fake-gateway.js";
 import { OWNER, tempDbFile, world } from "./log-world.test-utils.js";
 
-// A cutover host over one fake Gateway, shared by the replication tests that
-// need a retained attempt, a lost reply, a head another device moved, or a
-// finality that has not arrived.
-export async function cutoverFixture(
-  writerOptions: Omit<
-    Parameters<Awaited<ReturnType<typeof world>>["device"]>[1] & {},
-    "dbFile" | "cutover"
-  > = {},
-  worldOptions: {
-    readonly partTargetBytes?: number;
-    readonly streams?: number;
-  } = {},
-) {
-  const w = await world({ streams: 1, ...worldOptions });
+/** The moves of one owner's sources, on the rows of a fake Gateway. */
+export function createFakeCutover({
+  gateway,
+  owner,
+  writer = owner,
+}: {
+  readonly gateway: ReturnType<typeof createFakeGateway>;
+  readonly owner: `0x${string}`;
+  readonly writer?: `0x${string}`;
+}) {
   const objects = new Map<string, Uint8Array>();
   const attempts: StreamLogAttempt[] = [];
   const slotKey = (scope: string, position: number) => `${scope}#${position}`;
@@ -74,12 +71,12 @@ export async function cutoverFixture(
   function accept(attempt: StreamLogAttempt) {
     attempts.push(attempt);
     expect(receipts.has(slotKey(attempt.scope, attempt.position))).toBe(false);
-    for (const row of attempt.request.rows) w.gateway.write(row.scope, row);
+    for (const row of attempt.request.rows) gateway.write(row.scope, row);
     const acceptance: StreamLogAcceptance = {
       ...attempt,
       environment: "test",
       acceptedAt: 1000,
-      writer: OWNER,
+      writer,
       signature: "0xface",
       disposition: {
         kind: "finalized",
@@ -110,10 +107,10 @@ export async function cutoverFixture(
     for (const row of loser.request.rows) {
       // The legacy control stays as the winner's claim advanced it.
       if (row.scope === loser.cutover?.control.scope) continue;
-      const rows = w.gateway.versions.get(row.scope);
+      const rows = gateway.versions.get(row.scope);
       const at = rows?.findIndex((v) => v.signature === row.signature) ?? -1;
       if (rows && at >= 0) rows.splice(at, 1);
-      if (rows && !rows.length) w.gateway.versions.delete(row.scope);
+      if (rows && !rows.length) gateway.versions.delete(row.scope);
     }
   }
   const cutover: NonNullable<LocalSyncDeps["cutover"]> = {
@@ -178,7 +175,7 @@ export async function cutoverFixture(
         return {
           kind: "head",
           head: {
-            owner: OWNER,
+            owner,
             scope,
             position: moved ?? top?.position ?? 0,
             dataHash: member?.dataHash ?? zero,
@@ -225,7 +222,7 @@ export async function cutoverFixture(
               ...attempt,
               environment: "test",
               acceptedAt: 1000,
-              writer: OWNER,
+              writer,
               signature: "0xface",
               members: attempt.request.rows.map((row) => ({
                 scope: row.scope,
@@ -254,11 +251,11 @@ export async function cutoverFixture(
     },
     reads: {
       async legacyBasis(scope) {
-        const row = w.gateway.versions.get(scope)?.at(-1);
+        const row = gateway.versions.get(scope)?.at(-1);
         return row
           ? {
               scope,
-              position: w.gateway.rowsOf(scope),
+              position: gateway.rowsOf(scope),
               dataHash: row.dataHash,
               metadataHash: row.metadataHash,
               metadata: null,
@@ -280,18 +277,8 @@ export async function cutoverFixture(
       },
     },
   };
-  const dbFile = tempDbFile();
-  const writer = await w.device("writer", {
-    ...writerOptions,
-    dbFile,
-    cutover,
-  });
-  const peer = (options?: Parameters<typeof w.device>[1]) =>
-    w.device("peer", { ...options, cutover });
   return {
-    w,
-    writer,
-    peer,
+    cutover,
     attempts,
     sends,
     refusals,
@@ -315,6 +302,34 @@ export async function cutoverFixture(
     accept,
     slotKey,
     objects,
-    dbFile,
   };
+}
+
+// A cutover host over one fake Gateway, shared by the replication tests that
+// need a retained attempt, a lost reply, a head another device moved, or a
+// finality that has not arrived.
+export async function cutoverFixture(
+  writerOptions: Omit<
+    Parameters<Awaited<ReturnType<typeof world>>["device"]>[1] & {},
+    "dbFile" | "cutover"
+  > = {},
+  worldOptions: {
+    readonly partTargetBytes?: number;
+    readonly streams?: number;
+  } = {},
+) {
+  const w = await world({ streams: 1, ...worldOptions });
+  const { cutover, ...moves } = createFakeCutover({
+    gateway: w.gateway,
+    owner: OWNER,
+  });
+  const dbFile = tempDbFile();
+  const writer = await w.device("writer", {
+    ...writerOptions,
+    dbFile,
+    cutover,
+  });
+  const peer = (options?: Parameters<typeof w.device>[1]) =>
+    w.device("peer", { ...options, cutover });
+  return { w, writer, peer, dbFile, ...moves };
 }

@@ -20,9 +20,8 @@ import { createFrontDoor } from "./service.js";
 // another checkout, with its own server and native SQLite dependency.
 const root = resolve(process.env.PERSON_TEST_ROOT ?? ".");
 const entry = resolve(root, "packages/front-door/dist/person/run.js");
-it
-  .runIf(!!process.env.PERSON_TEST_ROOT || existsSync(entry))
-  .each(["restart", "drain"])(
+const hasPerson = !!process.env.PERSON_TEST_ROOT || existsSync(entry);
+it.runIf(hasPerson).each(["restart", "drain"])(
   "reads encrypted stream data through the person entry and signed callbacks on %s",
   async (scenario) => {
     const { runPerson } = await import(entry);
@@ -195,6 +194,138 @@ it
     } finally {
       await front.drain(0);
       globalThis.fetch = original;
+      await account.close();
+    }
+  },
+);
+
+it.runIf(hasPerson)(
+  "follows a source that moved, with reads the front door signed",
+  async () => {
+    const { runPerson } = await import(entry);
+    const { createHostedAccount, GATEWAY, STORAGE } = await import(
+      resolve(root, "packages/server/src/localdb/hosted-account.test-utils.ts")
+    );
+    const owner = privateKeyToAccount(`0x${"11".repeat(32)}`);
+    const movesSigner = privateKeyToAccount(`0x${"91".repeat(32)}`);
+    const masterSignature = await signOwnerMasterKey(owner);
+    const { gatewayConfig } = settings;
+    const account = await createHostedAccount({
+      owner,
+      masterSignature,
+      streamRoot: "legacy-v1",
+      drk: `0x${"0d".repeat(32)}`,
+      chainId: gatewayConfig.chainId,
+      dataRegistry: gatewayConfig.contracts.dataRegistry,
+      movesSigner,
+    });
+    account.remote.gatewayOrigin = settings.gatewayUrl;
+    const keys = createFakeKeyDeriver();
+    const gateway = createFakeGateway();
+    const id = await gateway.enrol(keys, owner);
+    gateway.people.get(id)!.envelope = await seal(
+      keys,
+      id,
+      1,
+      hexToBytes(masterSignature),
+    );
+    /** The reads of moved sources that arrived, by what was signed. */
+    const moved: string[] = [];
+    const remote: typeof fetch = async (input, init) => {
+      const { url, headers } = new Request(input, init);
+      const u = new URL(url);
+      if (/^\/v1\/(grants|builders)\//.test(u.pathname))
+        return gateway.fetch(input, init);
+      if (/replication|\/versions$/.test(u.pathname)) {
+        const token = headers.get("authorization")!.replace("Web3Signed ", "");
+        const { aud, uri, method } = JSON.parse(
+          Buffer.from(token.split(".")[0]!, "base64url").toString(),
+        );
+        expect([method, aud, uri]).toEqual([
+          "GET",
+          u.origin,
+          u.pathname + u.search,
+        ]);
+        moved.push(uri);
+      }
+      const endpoint = u.origin === settings.storageUrl ? STORAGE : GATEWAY;
+      return account.fetch(new URL(u.pathname + u.search, endpoint), init);
+    };
+    const host = createFakeHost({
+      capacity: 1,
+      person: (keeper) =>
+        runPerson({
+          keeper,
+          settings: {
+            gateway: { ...gatewayConfig, url: settings.gatewayUrl },
+            storageUrl: settings.storageUrl,
+            gatewayReceiptSigner: movesSigner.address,
+          },
+          log: () => undefined,
+          fetch: remote,
+        }),
+    });
+    const front = await createFrontDoor(
+      { ...settings, spare: 0 },
+      {
+        keeper: createFakeFrontKeeper({ host, keys }),
+        host,
+        positions: createStoredPositions(
+          createMemoryStateTable(),
+          CODEC,
+          KEYS.lookup,
+        ),
+        requestFetch: gateway.fetch,
+        report: createReport(() => undefined),
+      },
+    );
+    try {
+      account.remote.receipt = await account.switchReceipt();
+      const chat = "pdpp.chatgpt.conversations";
+      const music = "pdpp.spotify.saved_tracks";
+      await account.collect("chatgpt", {
+        conversations: [
+          { id: "1", title: "first-title" },
+          { id: "2", title: "deleted-later" },
+        ],
+      });
+      await account.collect("spotify", {
+        saved_tracks: [{ id: "t1", name: "Blue in Green" }],
+      });
+      const signInWith = (scopes: string[]) =>
+        signIn(
+          (input, init) => front.fetch(new Request(input, init)),
+          gateway,
+          owner,
+          scopes,
+        );
+      const client = await signInWith([chat]);
+      expect(await (await client.call(chat)).text()).toContain("first-title");
+      expect(moved).toEqual([]);
+
+      await account.move("chatgpt");
+      await account.collect(
+        "chatgpt",
+        { conversations: [{ id: "1", title: "second-title" }] },
+        { conversations: ["2"] },
+      );
+      const other = await signInWith([music]);
+      expect(await (await other.call(music)).text()).toContain("Blue in Green");
+      expect(moved).toEqual([]);
+
+      const text = await (await client.call(chat)).text();
+      expect(text).toContain("second-title");
+      expect(text).not.toContain("first-title");
+      expect(text).not.toContain("deleted-later");
+      for (const read of [
+        "/v1/replication/successor?",
+        "/versions?",
+        "/replication-v1/",
+      ])
+        expect(moved.some((uri) => uri.includes(read))).toBe(true);
+      expect(account.remote.writes).toEqual([]);
+    } finally {
+      await front.drain(0);
       await account.close();
     }
   },

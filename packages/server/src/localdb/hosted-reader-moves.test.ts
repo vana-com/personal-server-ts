@@ -5,6 +5,7 @@ import {
   openBytes,
 } from "../../../core/src/stream-sync/stream-aead.js";
 import { afterEach, expect, it } from "vitest";
+import { privateKeyToAccount } from "viem/accounts";
 import {
   createHostedStreamReader,
   HostedReadError,
@@ -24,7 +25,13 @@ import {
   createGatewayStreamSyncRegistry,
   type DownloadRoom,
 } from "../../../core/src/stream-sync/index.js";
+import {
+  createGatewayHostedMoves,
+  type HostedReplicationReadRequest,
+} from "../../../core/src/localdb/hosted-moves-gateway.js";
+import { CHAIN_ID, gatewayConfig } from "../mcp/signed-grants.test-utils.js";
 import { openBetterSqlite3 } from "./better-sqlite3-driver.js";
+import { createSignedMoves } from "./signed-moves.test-utils.js";
 import {
   closeWorldDrivers,
   CONNECTOR,
@@ -55,6 +62,48 @@ const ask = {
   isOwnerView: false,
 };
 
+const GATEWAY = "https://gateway.test";
+const STORAGE = "https://storage.test";
+
+/**
+ * What a hosted server knows of moves: it signs each read, and checks the
+ * Gateway's signature on each answer.
+ */
+function overTheWire(fx: Fixture) {
+  const signer = privateKeyToAccount(`0x${"91".repeat(32)}`);
+  const signed = createSignedMoves({
+    moves: fx,
+    cutover: fx.writer.deps.cutover!,
+    gateway: fx.w.gateway,
+    signer,
+    owner: OWNER,
+    origin: () => GATEWAY,
+    chainId: CHAIN_ID,
+    registry: gatewayConfig.contracts.dataRegistry as `0x${string}`,
+  });
+  const sent: HostedReplicationReadRequest["read"][] = [];
+  const moves = createGatewayHostedMoves({
+    gateway: { ...gatewayConfig, url: GATEWAY },
+    gatewayReceiptSigner: signer.address,
+    storage: { url: STORAGE },
+    owner: OWNER,
+    gatewayClient: { getServer: async () => null },
+    async authorize({ read, aud, uri }) {
+      sent.push(read);
+      return `signed ${aud}${uri}`;
+    },
+    fetch: (async (input: URL | string, init?: RequestInit) => {
+      const url = new URL(input);
+      expect(init?.method).toBe("GET");
+      expect(new Headers(init?.headers).get("Authorization")).toBe(
+        `signed ${url.href}`,
+      );
+      return (await signed.answer(url)) ?? new Response(null, { status: 404 });
+    }) as typeof fetch,
+  });
+  return { moves, sent };
+}
+
 async function hosted(
   fx: Fixture,
   options: Partial<HostedStreamReaderOptions> & {
@@ -62,7 +111,7 @@ async function hosted(
   } = {},
 ) {
   const { successor, ...overrides } = options;
-  const { replication, reads } = fx.writer.deps.cutover!;
+  const { moves, sent } = overTheWire(fx);
   const asked: string[] = [];
   const fetched: string[] = [];
   const positions: HostedSourcePosition[] = [];
@@ -96,12 +145,12 @@ async function hosted(
     moves: {
       async successor(scope, signal) {
         asked.push(scope);
-        return (successor ?? reads.successor)(scope, signal);
+        return (successor ?? moves.successor)(scope, signal);
       },
       evidence: {
-        ...replication,
+        ...moves.evidence,
         custody: (lifetime) => {
-          const custody = replication.custody!(lifetime);
+          const custody = moves.evidence.custody!(lifetime);
           return {
             create: () => Promise.reject(new Error("the reader wrote")),
             get(ref, signal) {
@@ -115,7 +164,7 @@ async function hosted(
     ...overrides,
   });
   readers.push(reader);
-  return { reader, asked, fetched, positions };
+  return { reader, asked, fetched, positions, sent };
 }
 
 const sourcesOf = (reader: HostedStreamReader, given = grant(CONNECTOR)) =>

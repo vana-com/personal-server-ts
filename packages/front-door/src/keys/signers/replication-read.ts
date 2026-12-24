@@ -27,7 +27,6 @@ export interface ReplicationReadSignerOptions {
 function uriOf(read: ReplicationRead, { owner, chainId }: ReadSession): string {
   switch (read.kind) {
     case "successor":
-    case "head":
       return replicationScopeUri(read.kind, owner, read.scope);
     case "versions":
       return versionPageUri({
