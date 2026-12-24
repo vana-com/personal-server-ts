@@ -68,6 +68,7 @@ import { commitLocalHeads } from "./local-head-commit.js";
 import { READABLE_STREAM_STATE } from "./local-heads.js";
 import { effectiveControl } from "./read-selection.js";
 import { createLocalHistory, type LocalHistory } from "./history.js";
+import { createCollectionResults } from "./collection-results.js";
 import { createLocalListing, type LocalListing } from "./listing.js";
 import { createRecordQuery, type RecordQuery } from "./query.js";
 import { createLocalResolver } from "./device-resolve.js";
@@ -749,6 +750,7 @@ export function createLocalSync(
     aliasScopes: options.aliasScopes,
     aliasTargets: options.aliasTargets,
     aliasSpool: options.aliasSpool,
+    collectionResults: createCollectionResults(readerOf(deps.db)),
   };
   // Completion belongs to this owner/network database runtime, not a UI read.
   // A local listing (including an empty one) says nothing about remote data.
