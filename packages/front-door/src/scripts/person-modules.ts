@@ -97,6 +97,7 @@ const ALLOWED = new Set([
   "core/localdb/log-replication-apply.js",
   "core/localdb/log-replication-evidence.js",
   "core/localdb/log-scratch.js",
+  "core/localdb/log-slot-lookahead.js",
   "core/localdb/log-spool.js",
   "core/localdb/log-state.js",
   "core/localdb/log-superseded.js",

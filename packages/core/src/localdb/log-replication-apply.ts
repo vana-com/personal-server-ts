@@ -24,7 +24,12 @@ import {
   type WireSnapshotPart,
   type SegmentRef,
 } from "@opendatalabs/personal-server-ts-stream-sync";
-import { ciphertextLogMetadata } from "../stream-sync/log-metadata.js";
+import {
+  ciphertextLogMetadata,
+  streamLogMetadataHash,
+} from "../stream-sync/log-metadata.js";
+import { readCustodyObject } from "./log-custody.js";
+import { createLogSlotLookahead } from "./log-slot-lookahead.js";
 import { scratchDriver } from "./delete-epoch.js";
 import type { LocalReadDeps } from "./deps.js";
 import { submitBatch, type SqlStatement } from "./driver.js";
@@ -57,6 +62,7 @@ import { replicationReaderFloor } from "./reader-floor.js";
 type FetchSegment = (
   member: StreamLogCommitment,
   metadata: unknown,
+  cipher?: Uint8Array,
 ) => Promise<{ segment: WireSegment; bytes: number }>;
 
 type FetchSeedPart = (ref: SnapshotPartRef) => Promise<WireSnapshotPart>;
@@ -297,305 +303,353 @@ async function applySlots(
     connectionId,
     context.generation,
   );
-  for (let position = local.position + 1; position <= maxPosition; position++) {
-    const slot = {
-      scope,
-      position,
-      generation: context.generation,
-      owner: deps.ownerAddress,
-    };
-    const result = await replication.readSlot(slot);
-    if (result.kind !== "receipt") break;
-    const { receipt } = result;
-    const member = logMember(receipt, slot, replication.environment);
-    if (
-      !member ||
-      !sameControl(receipt, control) ||
-      !(await replication.verifyReceipt(receipt))
-    )
-      break;
-
-    const finalized =
-      receipt.disposition !== undefined &&
-      (await replication.verifyFinality(receipt));
-    if (receipt.disposition?.kind === "conflict") {
+  const ahead = createLogSlotLookahead({
+    maxPosition,
+    readSlot: (slot) => replication.readSlot(slot),
+    async prepare(slot, result) {
+      if (!replication.custody) return undefined;
+      const member = logMember(result.receipt, slot, replication.environment);
       if (
-        finalized &&
-        previews.some((preview) => preview.receipt.position >= position)
-      ) {
+        !member ||
+        !sameControl(result.receipt, control) ||
+        !(await replication.verifyReceipt(result.receipt))
+      )
+        return undefined;
+      const locator = ciphertextLogMetadata(result.metadata, scope);
+      if (
+        !locator ||
+        !sameHash(
+          await streamLogMetadataHash(locator, deps.streamCrypto),
+          member.metadataHash,
+        )
+      )
+        return undefined;
+      return {
+        size: locator.sizeBytes,
+        download: () => readCustodyObject(deps, scope, locator),
+      };
+    },
+    segment: fetchSegment,
+  });
+  try {
+    for (
+      let position = local.position + 1;
+      position <= maxPosition;
+      position++
+    ) {
+      const slot = {
+        scope,
+        position,
+        generation: context.generation,
+        owner: deps.ownerAddress,
+      };
+      const result = await ahead.readSlot(slot);
+      if (result.kind !== "receipt") break;
+      const { receipt } = result;
+      const member = logMember(receipt, slot, replication.environment);
+      if (
+        !member ||
+        !sameControl(receipt, control) ||
+        !(await replication.verifyReceipt(receipt))
+      )
+        break;
+
+      const finalized =
+        receipt.disposition !== undefined &&
+        (await replication.verifyFinality(receipt));
+      if (receipt.disposition?.kind === "conflict") {
+        if (
+          finalized &&
+          previews.some((preview) => preview.receipt.position >= position)
+        ) {
+          previews = previews.filter(
+            (preview) => preview.receipt.position < position,
+          );
+          dirty = true;
+        }
+        break;
+      }
+
+      const existing = previews.find(
+        (preview) => preview.receipt.position === position,
+      );
+      const matches =
+        existing?.receipt.attemptId === receipt.attemptId &&
+        existing.receipt.members.every((old, index) => {
+          const next = receipt.members[index];
+          return (
+            next !== undefined &&
+            old.scope === next.scope &&
+            old.position === next.position &&
+            sameHash(old.dataHash, next.dataHash) &&
+            sameHash(old.metadataHash, next.metadataHash)
+          );
+        }) &&
+        existing.receipt.members.length === receipt.members.length;
+      const earlier = previews.find(
+        (preview) => preview.receipt.position === position - 1,
+      );
+      const precedingMember = earlier
+        ? logMember(
+            earlier.receipt,
+            { ...slot, position: position - 1 },
+            replication.environment,
+          )
+        : undefined;
+      const prior = precedingMember ?? local.refs.at(-1);
+      const priorMetadata =
+        precedingMember?.metadataHash ?? boundary?.checked_metadata_hash;
+      if (
+        (receipt.predecessor === null) !== (position === 1) ||
+        (receipt.predecessor !== null &&
+          (receipt.predecessor.position !== position - 1 ||
+            !prior ||
+            !sameHash(prior.dataHash, receipt.predecessor.dataHash) ||
+            (priorMetadata !== undefined &&
+              !sameHash(priorMetadata, receipt.predecessor.metadataHash))))
+      )
+        break;
+
+      if (finalized && position !== local.position + 1) break;
+      if (existing && !matches) {
         previews = previews.filter(
           (preview) => preview.receipt.position < position,
         );
-        dirty = true;
+        // Persist the shortened overlay while the slot evidence is current,
+        // even if the competitor's blob cannot be retrieved or applied.
+        await commit([
+          ...rebuildPreview(deps, connectionId, previews),
+          withdrawSuccessor(connectionId),
+        ]);
+        pending.length = 0;
+        dirty = false;
       }
-      break;
-    }
+      if (
+        !finalized &&
+        (await replication.writerAuthority(receipt)) !== "current"
+      )
+        break;
+      if (!finalized && matches) continue;
 
-    const existing = previews.find(
-      (preview) => preview.receipt.position === position,
-    );
-    const matches =
-      existing?.receipt.attemptId === receipt.attemptId &&
-      existing.receipt.members.every((old, index) => {
-        const next = receipt.members[index];
-        return (
-          next !== undefined &&
-          old.scope === next.scope &&
-          old.position === next.position &&
-          sameHash(old.dataHash, next.dataHash) &&
-          sameHash(old.metadataHash, next.metadataHash)
-        );
-      }) &&
-      existing.receipt.members.length === receipt.members.length;
-    const earlier = previews.find(
-      (preview) => preview.receipt.position === position - 1,
-    );
-    const precedingMember = earlier
-      ? logMember(
-          earlier.receipt,
-          { ...slot, position: position - 1 },
-          replication.environment,
-        )
-      : undefined;
-    const prior = precedingMember ?? local.refs.at(-1);
-    const priorMetadata =
-      precedingMember?.metadataHash ?? boundary?.checked_metadata_hash;
-    if (
-      (receipt.predecessor === null) !== (position === 1) ||
-      (receipt.predecessor !== null &&
-        (receipt.predecessor.position !== position - 1 ||
-          !prior ||
-          !sameHash(prior.dataHash, receipt.predecessor.dataHash) ||
-          (priorMetadata !== undefined &&
-            !sameHash(priorMetadata, receipt.predecessor.metadataHash))))
-    )
-      break;
-
-    if (finalized && position !== local.position + 1) break;
-    if (existing && !matches) {
-      previews = previews.filter(
-        (preview) => preview.receipt.position < position,
+      const { segment, bytes } = await ahead.segment(
+        slot,
+        member,
+        result.metadata,
       );
-      // Persist the shortened overlay while the slot evidence is current,
-      // even if the competitor's blob cannot be retrieved or applied.
+      if (segment.generation !== context.generation || !segment.metadata) break;
+      if (segment.base > position - 1) break;
+      if (
+        position === 1 &&
+        segment.snapshot?.position === 0 &&
+        !receipt.cutover
+      )
+        throw new Error(
+          "apply: seed snapshot lacks a verified cutover binding",
+        );
+      if (
+        receipt.predecessor &&
+        segment.base < position - 1 &&
+        !segment.refs.some(
+          (ref) =>
+            ref.position === position - 1 &&
+            sameHash(ref.dataHash, receipt.predecessor!.dataHash),
+        )
+      )
+        break;
+      // Retained lineage must agree with the installed base as well as the
+      // immediately preceding accepted member.
+      if (
+        local.refs.some(
+          (ref) =>
+            ref.position > segment.base &&
+            !segment.refs.some(
+              (candidate) =>
+                ref.position === candidate.position &&
+                sameHash(ref.dataHash, candidate.dataHash),
+            ),
+        )
+      )
+        break;
+      if (segment.base !== local.base && position !== local.position + 1) break;
+
+      const historyOnly =
+        finalized && receipt.disposition?.kind === "history_only";
+      const stage = {
+        deps: { ...deps, db: evidence.writer(deps.db) },
+        connectionId,
+        scope,
+      };
+      const { operations, streams } = historyOnly
+        ? { operations: [], streams: [] }
+        : await prepareReplicatedBatch(segment, fetchSeedPart, stage);
+      // What a withdrawn genesis held is read back (the segment was fetched and
+      // verified above) and owed again; nothing of it is served as final.
+      const withdrawn =
+        historyOnly && position === 1 && receipt.cutover
+          ? await prepareReplicatedBatch(segment, fetchSeedPart, stage)
+          : { operations: [], streams: [] };
+      appendAll(pending, operations);
+      appendAll(pending, withdrawn.operations);
+      if (!finalized) {
+        const preview = { receipt, operations, streams };
+        if (previewTouches(preview, suppressed)) {
+          const cleanup = releasePrepared(operations);
+          if (cleanup.length) await deps.db.batch(cleanup);
+          break;
+        }
+        if (position === 1 && replication.custody && !result.retryable)
+          await protectReader();
+        previews.push(preview);
+        dirty = true;
+        continue;
+      }
+
+      if (position === 1 && replication.custody && !historyOnly)
+        await protectReader();
+      if (historyOnly || (existing && !matches)) previews = [];
+      else
+        previews = previews.filter(
+          (preview) => preview.receipt.position > position,
+        );
+      const current: SegmentRef = {
+        position,
+        bytes,
+        dataHash: member.dataHash.toLowerCase() as `0x${string}`,
+        removes: segmentRemoves(segment.operations),
+        ...(segment.metadata && { declared: true as const }),
+      };
+      const state: LogState = {
+        position,
+        base: segment.base,
+        snapshot: segment.snapshot,
+        refs: [...segment.refs, current],
+      };
+      const staged = await stageBatch(
+        deps,
+        connectionId,
+        { ...segment, streams },
+        {
+          dataHash: current.dataHash,
+          blobName:
+            ciphertextLogMetadata(result.metadata, scope)?.cipherSha256.slice(
+              2,
+            ) ?? segmentBlobName(current.dataHash),
+        },
+        state,
+        new Map(),
+        operations,
+      );
+      const declared = segment.metadata
+        ? (boundary?.first_position ?? position)
+        : null;
       await commit([
+        ...staged.statements,
+        {
+          sql: "INSERT OR REPLACE INTO log_final_slots VALUES (?,?,?,?,?,?)",
+          params: [
+            connectionId,
+            position,
+            context.generation,
+            current.dataHash,
+            member.metadataHash,
+            JSON.stringify(receipt),
+          ],
+        },
+        ...operationStatements(
+          connectionId,
+          deps.newOp(),
+          operations,
+          new Map(),
+          "final",
+          receipt.acceptedAt,
+        ),
+        ...(position === 1 && !historyOnly
+          ? await publishSuccessor(deps.db, connectionId, receipt, "finalized")
+          : []),
+        ...streams.map((meta) => ({
+          sql: "INSERT OR REPLACE INTO log_final_heads VALUES (?,?,?,?,?,?,?,?,?,?)",
+          params: [
+            connectionId,
+            meta.stream,
+            context.generation,
+            position,
+            current.dataHash,
+            JSON.stringify(meta.primaryKey),
+            meta.profile.key,
+            meta.profile.version,
+            meta.complete ? 1 : 0,
+            segment.observedAt,
+          ],
+        })),
+
+        declarationBoundaryStatement(
+          connectionId,
+          context.generation,
+          declared,
+          position,
+          member.dataHash,
+          member.metadataHash,
+        ),
+        ...(historyOnly ? [] : (segment.runEnds ?? [])).map((proof) => ({
+          sql: "INSERT OR IGNORE INTO log_exact_run_publications VALUES (?,?,?)",
+          params: [connectionId, context.generation, proof],
+        })),
+        ...installLogAttachments(
+          connectionId,
+          context.generation,
+          historyOnly ? [] : (segment.attachments ?? []),
+        ),
+        ...(await settleAttempt(deps.db, connectionId, receipt, !historyOnly)),
+        ...(receipt.cutover
+          ? await settleAttempt(
+              deps.db,
+              receipt.cutover.control.scope,
+              receipt,
+              !historyOnly,
+            )
+          : []),
+        ...completeCarry(connectionId),
         ...rebuildPreview(deps, connectionId, previews),
-        withdrawSuccessor(connectionId),
+        ...(historyOnly && position === 1 && receipt.cutover
+          ? await carryWithdrawnGenesis(
+              deps,
+              connectionId,
+              context.connector,
+              receipt,
+              withdrawn,
+              suppressed,
+            )
+          : []),
       ]);
+      boundary = {
+        first_position: declared,
+        checked_position: position,
+        checked_hash: member.dataHash,
+        checked_metadata_hash: member.metadataHash,
+      };
+      local = state;
+      applied++;
       pending.length = 0;
       dirty = false;
     }
-    if (
-      !finalized &&
-      (await replication.writerAuthority(receipt)) !== "current"
-    )
-      break;
-    if (!finalized && matches) continue;
-
-    const { segment, bytes } = await fetchSegment(member, result.metadata);
-    if (segment.generation !== context.generation || !segment.metadata) break;
-    if (segment.base > position - 1) break;
-    if (position === 1 && segment.snapshot?.position === 0 && !receipt.cutover)
-      throw new Error("apply: seed snapshot lacks a verified cutover binding");
-    if (
-      receipt.predecessor &&
-      segment.base < position - 1 &&
-      !segment.refs.some(
-        (ref) =>
-          ref.position === position - 1 &&
-          sameHash(ref.dataHash, receipt.predecessor!.dataHash),
-      )
-    )
-      break;
-    // Retained lineage must agree with the installed base as well as the
-    // immediately preceding accepted member.
-    if (
-      local.refs.some(
-        (ref) =>
-          ref.position > segment.base &&
-          !segment.refs.some(
-            (candidate) =>
-              ref.position === candidate.position &&
-              sameHash(ref.dataHash, candidate.dataHash),
-          ),
-      )
-    )
-      break;
-    if (segment.base !== local.base && position !== local.position + 1) break;
-
-    const historyOnly =
-      finalized && receipt.disposition?.kind === "history_only";
-    const stage = {
-      deps: { ...deps, db: evidence.writer(deps.db) },
-      connectionId,
-      scope,
-    };
-    const { operations, streams } = historyOnly
-      ? { operations: [], streams: [] }
-      : await prepareReplicatedBatch(segment, fetchSeedPart, stage);
-    // What a withdrawn genesis held is read back (the segment was fetched and
-    // verified above) and owed again; nothing of it is served as final.
-    const withdrawn =
-      historyOnly && position === 1 && receipt.cutover
-        ? await prepareReplicatedBatch(segment, fetchSeedPart, stage)
-        : { operations: [], streams: [] };
-    appendAll(pending, operations);
-    appendAll(pending, withdrawn.operations);
-    if (!finalized) {
-      const preview = { receipt, operations, streams };
-      if (previewTouches(preview, suppressed)) {
-        const cleanup = releasePrepared(operations);
-        if (cleanup.length) await deps.db.batch(cleanup);
-        break;
-      }
-      if (position === 1 && replication.custody && !result.retryable)
-        await protectReader();
-      previews.push(preview);
-      dirty = true;
-      continue;
-    }
-
-    if (position === 1 && replication.custody && !historyOnly)
-      await protectReader();
-    if (historyOnly || (existing && !matches)) previews = [];
-    else
-      previews = previews.filter(
-        (preview) => preview.receipt.position > position,
+    if (dirty) {
+      const genesis = previews.find(
+        (preview) => preview.receipt.position === 1,
       );
-    const current: SegmentRef = {
-      position,
-      bytes,
-      dataHash: member.dataHash.toLowerCase() as `0x${string}`,
-      removes: segmentRemoves(segment.operations),
-      ...(segment.metadata && { declared: true as const }),
-    };
-    const state: LogState = {
-      position,
-      base: segment.base,
-      snapshot: segment.snapshot,
-      refs: [...segment.refs, current],
-    };
-    const staged = await stageBatch(
-      deps,
-      connectionId,
-      { ...segment, streams },
-      {
-        dataHash: current.dataHash,
-        blobName:
-          ciphertextLogMetadata(result.metadata, scope)?.cipherSha256.slice(
-            2,
-          ) ?? segmentBlobName(current.dataHash),
-      },
-      state,
-      new Map(),
-      operations,
-    );
-    const declared = segment.metadata
-      ? (boundary?.first_position ?? position)
-      : null;
-    await commit([
-      ...staged.statements,
-      {
-        sql: "INSERT OR REPLACE INTO log_final_slots VALUES (?,?,?,?,?,?)",
-        params: [
-          connectionId,
-          position,
-          context.generation,
-          current.dataHash,
-          member.metadataHash,
-          JSON.stringify(receipt),
-        ],
-      },
-      ...operationStatements(
-        connectionId,
-        deps.newOp(),
-        operations,
-        new Map(),
-        "final",
-        receipt.acceptedAt,
-      ),
-      ...(position === 1 && !historyOnly
-        ? await publishSuccessor(deps.db, connectionId, receipt, "finalized")
-        : []),
-      ...streams.map((meta) => ({
-        sql: "INSERT OR REPLACE INTO log_final_heads VALUES (?,?,?,?,?,?,?,?,?,?)",
-        params: [
-          connectionId,
-          meta.stream,
-          context.generation,
-          position,
-          current.dataHash,
-          JSON.stringify(meta.primaryKey),
-          meta.profile.key,
-          meta.profile.version,
-          meta.complete ? 1 : 0,
-          segment.observedAt,
-        ],
-      })),
-
-      declarationBoundaryStatement(
-        connectionId,
-        context.generation,
-        declared,
-        position,
-        member.dataHash,
-        member.metadataHash,
-      ),
-      ...(historyOnly ? [] : (segment.runEnds ?? [])).map((proof) => ({
-        sql: "INSERT OR IGNORE INTO log_exact_run_publications VALUES (?,?,?)",
-        params: [connectionId, context.generation, proof],
-      })),
-      ...installLogAttachments(
-        connectionId,
-        context.generation,
-        historyOnly ? [] : (segment.attachments ?? []),
-      ),
-      ...(await settleAttempt(deps.db, connectionId, receipt, !historyOnly)),
-      ...(receipt.cutover
-        ? await settleAttempt(
-            deps.db,
-            receipt.cutover.control.scope,
-            receipt,
-            !historyOnly,
-          )
-        : []),
-      ...completeCarry(connectionId),
-      ...rebuildPreview(deps, connectionId, previews),
-      ...(historyOnly && position === 1 && receipt.cutover
-        ? await carryWithdrawnGenesis(
-            deps,
-            connectionId,
-            context.connector,
-            receipt,
-            withdrawn,
-            suppressed,
-          )
-        : []),
-    ]);
-    boundary = {
-      first_position: declared,
-      checked_position: position,
-      checked_hash: member.dataHash,
-      checked_metadata_hash: member.metadataHash,
-    };
-    local = state;
-    applied++;
-    pending.length = 0;
-    dirty = false;
+      await commit([
+        ...rebuildPreview(deps, connectionId, previews),
+        ...(genesis
+          ? await publishSuccessor(
+              deps.db,
+              connectionId,
+              genesis.receipt,
+              "accepted",
+            )
+          : [withdrawSuccessor(connectionId)]),
+      ]);
+    }
+    return { applied };
+  } finally {
+    await ahead.close();
   }
-  if (dirty) {
-    const genesis = previews.find((preview) => preview.receipt.position === 1);
-    await commit([
-      ...rebuildPreview(deps, connectionId, previews),
-      ...(genesis
-        ? await publishSuccessor(
-            deps.db,
-            connectionId,
-            genesis.receipt,
-            "accepted",
-          )
-        : [withdrawSuccessor(connectionId)]),
-    ]);
-  }
-  return { applied };
 }

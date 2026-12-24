@@ -271,7 +271,7 @@ async function applyLogPlan(
       evidence,
       local,
       read,
-      (member, metadata) =>
+      (member, metadata, cipher) =>
         fetchSegment(
           deps,
           scope,
@@ -282,6 +282,7 @@ async function applyLogPlan(
           member.metadataHash,
           false,
           metadata,
+          cipher,
         ),
       (ref) => fetchSnapshotPart(deps, scope, context, ref, 0),
     ).catch(async (error: unknown) => {
@@ -878,6 +879,7 @@ export async function fetchSegment(
   metadataHash?: string,
   latchDeclaration = true,
   inventoryMetadata?: unknown,
+  prefetchedCipher?: Uint8Array,
 ): Promise<{
   segment: WireSegment & { scope: string };
   bytes: number;
@@ -893,6 +895,7 @@ export async function fetchSegment(
     undefined,
     latchDeclaration,
     inventoryMetadata,
+    prefetchedCipher,
   );
   const operations = deletionsOnly
     ? segment.operations.filter((op) => !isUpsert(op))
@@ -926,6 +929,7 @@ export async function fetchWireSegment(
   signal?: AbortSignal,
   latchDeclaration = true,
   inventoryMetadata?: unknown,
+  prefetchedCipher?: Uint8Array,
 ): Promise<{ segment: WireSegment; bytes: number; cipherBytes: number }> {
   if (
     inventoryMetadata === undefined &&
@@ -980,7 +984,8 @@ export async function fetchWireSegment(
     : segmentBlobName(dataHash);
   const cipher =
     locator && deps.replication?.custody
-      ? await readCustodyObject(deps, scope, locator, signal)
+      ? (prefetchedCipher ??
+        (await readCustodyObject(deps, scope, locator, signal)))
       : await deps.blobs.get(`${scope}/${name}`, signal);
   signal?.throwIfAborted();
   if (cipher === null)
