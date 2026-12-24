@@ -14,11 +14,12 @@ function rememberRetirement(id: string) {
 
 /** Write-fence the legacy connection from the moment its successor is staged.
  * An open older reader stops writing it. The legacy view stays readable until
- * the successor is published (`readState`). */
+ * the successor is published (`readState`). A deleted connection stays deleted:
+ * its delete would otherwise read as a live connection and never be erased. */
 function fenceLegacyConnection(id: string) {
   return [
     {
-      sql: "UPDATE connections SET control_state='foreign' WHERE connection_id=?",
+      sql: "UPDATE connections SET control_state='foreign' WHERE connection_id=? AND control_state<>'deleted'",
       params: [id],
     },
     {
