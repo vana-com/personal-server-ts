@@ -84,6 +84,7 @@ import {
 } from "./log-compact.js";
 import { logPublicationInFlight } from "./log-publish.js";
 import { onConnectionPurged } from "./purge.js";
+import { failedUploads } from "./failed-uploads.js";
 import { ELIGIBLE_CHANGE, PENDING_RUN } from "./publication-work.js";
 import { createRunEndStore } from "./run-end.js";
 import { RUN_OWNS_CONNECTION_LIFETIME } from "./run-generation-guard.js";
@@ -875,12 +876,15 @@ export function createLocalSync(
           );
         });
         const outcomes: ApplyOutcome[] = [];
-        const report = await runCycle(
+        const cycled = await runCycle(
           accountDeps,
           scope,
           undefined,
           (outcome) => outcomes.push(outcome),
         );
+        const failed = await failedUploads(accountDeps, cycled);
+        const report: CycleReport =
+          failed.length > 0 ? { ...cycled, failedUploads: failed } : cycled;
         // Maintenance stages activity for a later publish. It must not delay
         // the early publish between a collection's admitted batch and its end.
         await startBackgroundPhase(

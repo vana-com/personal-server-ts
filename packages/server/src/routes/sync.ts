@@ -5,6 +5,7 @@ import type { OwnedAccountStorageMode } from "@opendatalabs/personal-server-ts-c
  */
 
 import type {
+  CycleReport,
   LocalSync,
   ViewChanges,
 } from "@opendatalabs/personal-server-ts-core/localdb";
@@ -166,10 +167,20 @@ export function syncRoutes(deps: SyncRouteDeps): Hono {
     requireStreamMode();
     // A cycle publishes. With cloud sync off the owner's data stays here, so a
     // trigger only makes what is stored readable.
+    // The cycle reports a source that failed and does not throw, so the answer
+    // names those sources: without them a client reads the 202 as "all is up".
+    let failedSources: CycleReport["failedUploads"];
     if (sync.localOnly) await sync.commitLocally();
-    else await sync.cycle();
+    else failedSources = (await sync.cycle())?.failedUploads;
     requireStreamMode();
-    return c.json({ status: "started", message: "Sync triggered" }, 202);
+    return c.json(
+      {
+        status: "started",
+        message: "Sync triggered",
+        ...(failedSources?.length ? { failedSources } : {}),
+      },
+      202,
+    );
   });
   const reportsRefusal = () =>
     deps.hosted === true &&

@@ -14,6 +14,7 @@ import { leavesUnconfirmed, type PublishResult } from "./publish.js";
 import { startBackgroundPhase } from "./save-work-admission.js";
 import { insideQueue } from "./slot.js";
 import { captureDeleteEpochs } from "./delete-epoch.js";
+import { failureKind, type FailedUpload } from "./failed-uploads.js";
 import { UpdateRequiredError } from "./update-required.js";
 
 export interface CycleReport {
@@ -22,6 +23,8 @@ export interface CycleReport {
     readonly published: readonly PublishResult[];
     /** Set when this connection's pass threw; other connections still ran. */
     readonly error: string | null;
+    /** Set beside an `error` whose kind is known (`failureKind`). */
+    readonly failure?: ReturnType<typeof failureKind>;
     /**
      * Set when the connection's log is in a format this build cannot read:
      * this pass stopped at that refusal. Any acknowledged early publication
@@ -45,6 +48,8 @@ export interface CycleReport {
    * scoped caller whose connections settled in the early publish.
    */
   readonly cycleError?: string;
+  /** Sources whose data this cycle did not upload (`failedUploads`); absent when none. */
+  readonly failedUploads?: readonly FailedUpload[];
 }
 
 /** A stream a load of the connection stopped on, and why (`failureCode`). */
@@ -151,6 +156,7 @@ function failedBootstraps(
 ): CycleReport["connections"] {
   return [...failures].map(([connectionId, cause]) => {
     const error = errorMessage(cause);
+    const failure = failureKind(cause);
     deps.logger.warn(
       { connectionId, error },
       "Stream sync cycle failed for a connection",
@@ -159,6 +165,7 @@ function failedBootstraps(
       connectionId,
       published: early.get(connectionId)?.published ?? [],
       error,
+      ...(failure ? { failure } : {}),
     };
   });
 }
@@ -461,6 +468,7 @@ export async function syncConnection(
 ): Promise<CycleReport["connections"][number]> {
   let published: readonly PublishResult[] = early?.published ?? [];
   let error: string | null = null;
+  let failure: ReturnType<typeof failureKind>;
   let status: "update_required" | "degraded" | undefined;
   let failedStreams: readonly FailedStream[] = [];
   try {
@@ -505,6 +513,7 @@ export async function syncConnection(
     published = [...published, ...through];
   } catch (cause) {
     error = errorMessage(cause);
+    failure = failureKind(cause);
     if (cause instanceof UpdateRequiredError) status = "update_required";
     // The timer and `/sync/trigger` drop the report. A connection whose
     // publish keeps failing would otherwise stay unpublished with no trace:
@@ -522,6 +531,7 @@ export async function syncConnection(
     connectionId,
     published,
     error,
+    ...(failure ? { failure } : {}),
     ...(status ? { status } : {}),
     ...(failedStreams.length > 0 ? { failedStreams } : {}),
   };

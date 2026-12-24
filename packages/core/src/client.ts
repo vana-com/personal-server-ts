@@ -210,6 +210,13 @@ export interface PersonalServerSyncTriggerResult {
   status: "started" | "disabled";
   message?: string;
   fileId?: string;
+  /**
+   * Sources whose data the cycle did not upload. Absent when every source went
+   * through, and from a server or an account mode that does not report it.
+   * `reason`: `unavailable` (no answer; the server tries again), `refused`,
+   * `update_required` or `failed`. Treat an unknown word as `failed`.
+   */
+  failedSources?: readonly { connector: string; reason: string }[];
 }
 
 export interface PersonalServerAuthRequestOptions {

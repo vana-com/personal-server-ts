@@ -57,6 +57,7 @@ export {
   type CycleScope,
   type FailedStream,
 } from "./cycle.js";
+export type { FailedUpload, FailedUploadReason } from "./failed-uploads.js";
 export { UpdateRequiredError } from "./update-required.js";
 export { purgeConnection } from "./purge.js";
 export {
