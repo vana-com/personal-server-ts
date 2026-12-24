@@ -35,13 +35,15 @@ export async function migrate(
   const readerVersion = legacyCompatible
     ? LEGACY_READER_VERSION
     : MIGRATIONS.length;
-  const extension =
-    legacyCompatible && current === LEGACY_READER_VERSION
-      ? await readSchemaExtension(driver)
-      : undefined;
-  const applied = extension ?? current;
-  if (applied > MIGRATIONS.length) {
-    throw new LocalDbTooNew(applied, MIGRATIONS.length);
+  // A rollback may lower `user_version` below the floor and leave the
+  // additive tables. Their own marker says which of them are there.
+  const extension = legacyCompatible
+    ? await readSchemaExtension(driver)
+    : undefined;
+  const applied =
+    current < LEGACY_READER_VERSION ? current : (extension ?? current);
+  if (extension !== undefined && extension > MIGRATIONS.length) {
+    throw new LocalDbTooNew(extension, MIGRATIONS.length);
   }
   if (applied < MIGRATIONS.length) await beforeUpgrade?.(applied);
   const statements = async (index: number) => {
@@ -59,7 +61,7 @@ export async function migrate(
   }
   if (!legacyCompatible) return;
   for (
-    let n = Math.max(applied, readerVersion);
+    let n = Math.max(extension ?? 0, readerVersion);
     n < MIGRATIONS.length;
     n += 1
   ) {
