@@ -10,6 +10,7 @@ import {
   isSystemScope,
 } from "../policy/reserved-scopes.js";
 import {
+  CloudStorageOffError,
   DataDeletedError,
   DeleteTombstoneFailedError,
   GrantRequiredError,
@@ -478,6 +479,13 @@ export interface PersonalServerDataApiDeps {
    * serve. When false (default), reads bypass payment entirely.
    */
   paymentEnabled?: boolean;
+  /**
+   * True while the owner keeps data only on this computer. A read that would
+   * be charged is then refused with 403 CLOUD_STORAGE_OFF before a challenge
+   * and again before settlement; free reads are unaffected. Asked per check,
+   * never cached. Absent = the host has no such setting (Web, hosted).
+   */
+  cloudStorageOff?: () => boolean;
   /** Operator-selected Account authority. Never taken from a read request. */
   ownAppAccountUrl?: string;
   /**
@@ -1346,6 +1354,12 @@ async function ownAppReadStatus(
   }
 }
 
+function assertPaidReadsAllowed(
+  deps: Pick<PersonalServerDataApiDeps, "cloudStorageOff">,
+): void {
+  if (deps.cloudStorageOff?.()) throw new CloudStorageOffError();
+}
+
 /** What a charged builder read pays with; see `readCharge`. */
 interface ReadCharge {
   grantId: string;
@@ -1529,6 +1543,7 @@ export async function handleX402Cycle(
   input: X402CycleInput,
 ): Promise<X402CycleResult> {
   const { deps, gateway, gatewayConfig, gatewayUrl, builder, scope } = input;
+  assertPaidReadsAllowed(deps);
   // The gateway lowercases opId before EIP-712 recovery — we must do the
   // same in the challenge so the builder signs over the canonical form.
   const opIdLower = input.grantId.toLowerCase() as `0x${string}`;
@@ -1655,6 +1670,8 @@ export async function handleX402Cycle(
       body: readAbortedBody(),
     };
   }
+  // The owner may have turned storage off while the checks above ran.
+  assertPaidReadsAllowed(deps);
   let gatewayRes: Response;
   try {
     gatewayRes = await doFetch(
@@ -4002,6 +4019,9 @@ async function dispatchDataRequest(
           ownApp instanceof Response
             ? null
             : readCharge(deps, scopeResult.scope, authResult, ownApp);
+        // Before the body is resolved: data never uploaded has no registered
+        // head, and would otherwise be reported as missing.
+        if (charge) assertPaidReadsAllowed(deps);
         const readInput = {
           scope: scopeResult.scope,
           connection: url.searchParams.get("connection"),
@@ -4157,6 +4177,15 @@ async function dispatchDataRequest(
         );
       }
 
+      // Refused here, before the demand below: a read the owner's storage
+      // choice refuses must not start a recompute either.
+      const ownApp = await ownAppReadStatus(deps, authResult);
+      const charge =
+        ownApp instanceof Response
+          ? null
+          : readCharge(deps, scopeResult.scope, authResult, ownApp);
+      if (charge) assertPaidReadsAllowed(deps);
+
       // Demand: this authorized read is what pays for a recompute of a
       // derivative whose sources have moved on. It runs after the gates
       // above (an unauthenticated or refused read must never spend an
@@ -4176,9 +4205,7 @@ async function dispatchDataRequest(
       }
 
       // X402 payment dance for builder reads (see `readCharge`).
-      const ownApp = await ownAppReadStatus(deps, authResult);
       if (ownApp instanceof Response) return ownApp;
-      const charge = readCharge(deps, scopeResult.scope, authResult, ownApp);
       if (charge && latest?.kind === "canonical") {
         return legacyViewRefusalResponse(scopeResult.scope, {
           status: "unavailable",

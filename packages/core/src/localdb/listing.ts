@@ -1,4 +1,5 @@
 import { sha256 } from "@noble/hashes/sha2";
+import type { CollectionResult } from "../stream-sync/collection-result.js";
 import type { StreamSyncReadStatus } from "../stream-sync-read/service.js";
 import {
   connectorKey,
@@ -34,6 +35,18 @@ import {
 } from "./read-selection.js";
 import type { AliasScopes, AliasTargets } from "./resolve.js";
 
+/** One stream of one connection, and its key in a map of streams. */
+export interface StreamRef {
+  readonly connection_id: string;
+  readonly stream: string;
+}
+export const streamRefKey = (ref: StreamRef): string =>
+  JSON.stringify([ref.connection_id, ref.stream]);
+/** See `createCollectionResults`. */
+export type ReadCollectionResults = (
+  refs: readonly StreamRef[],
+) => Promise<ReadonlyMap<string, CollectionResult>>;
+
 /** Reads of one alias body a listing makes before it calls the alias changing. */
 const ALIAS_LISTING_TRIES = 3;
 
@@ -64,6 +77,21 @@ export interface ListedScope {
    */
   /** `incomplete`: installed and owner-readable, without collection-completeness proof. */
   readonly dataStatus?: "indexing" | "incomplete";
+  /**
+   * Only beside `dataStatus: "incomplete"`: what the last import here said it
+   * left unread (see `CollectionResult`). For labels; reads never use it.
+   * Absent when that cannot be told.
+   */
+  readonly collectionResult?: CollectionResult;
+}
+
+/** One answer for several streams: a miss in any of them, or doubt, stands. */
+function combinedResult(
+  results: readonly (CollectionResult | undefined)[],
+): CollectionResult | undefined {
+  if (results.includes("missed")) return "missed";
+  if (results.includes(undefined)) return undefined;
+  return results.includes("not_recorded") ? "not_recorded" : results[0];
 }
 
 function collectedAt(updatedAt: number | null): { latestCollectedAt?: string } {
@@ -154,11 +182,17 @@ export function createLocalListing(
      * decides as its read does (see `checkAlias`).
      */
     readonly aliasSpool?: StreamSyncFiles;
+    /** From a host that collects. A reader that never does records no runs. */
+    readonly collectionResults?: ReadCollectionResults;
   },
 ): LocalListing {
   // Listing and status only read: they take the read connection, so they do
   // not wait for a long import or publish batch on the writer.
   const reads = { db: readerOf(deps.db) };
+  const collectionResults: ReadCollectionResults =
+    deps.collectionResults ??
+    (async (refs) =>
+      new Map(refs.map((ref) => [streamRefKey(ref), "not_recorded"])));
   const connections = () =>
     reads.db.query<Connection>(
       `SELECT connection_id, connector, ns, generation,
@@ -168,7 +202,7 @@ export function createLocalListing(
 
   /**
    * Everything `listScopes` needs short of `canRead`, read from local state:
-   * five queries however many scopes there are. Nothing here depends on the
+   * a fixed number of queries however many scopes there are. Nothing here depends on the
    * caller's authority, so overlapping callers share one.
    */
   async function readSnapshot(
@@ -274,7 +308,7 @@ export function createLocalListing(
         candidates.add(scope);
     }
 
-    const entries: Entry[] = [];
+    const chosenOf = new Map<string, Candidate | undefined>();
     for (const scope of [...candidates].sort()) {
       const picks: Candidate[] = [];
       let invalidBinding = false;
@@ -296,7 +330,17 @@ export function createLocalListing(
         }
         if (picked.candidate) picks.push(picked.candidate);
       }
-      const chosen = invalidBinding ? undefined : chooseCandidate(picks);
+      chosenOf.set(scope, invalidBinding ? undefined : chooseCandidate(picks));
+    }
+    const incomplete = new Map<string, Stream>();
+    for (const chosen of chosenOf.values())
+      for (const stream of chosen?.streams ?? [])
+        if (chosen?.incompleteStreams?.includes(stream.stream))
+          incomplete.set(streamRefKey(stream), stream);
+    const results = await collectionResults([...incomplete.values()]);
+
+    const entries: Entry[] = [];
+    for (const [scope, chosen] of chosenOf) {
       if (!chosen || chosen.target.streams.length === 0) {
         entries.push({ scope, listed: null, bodyBuilds: async () => false });
         continue;
@@ -312,6 +356,11 @@ export function createLocalListing(
         if (head !== undefined) times.push(head);
       }
       const updatedAt = times.length === 0 ? null : Math.max(...times);
+      const collectionResult = combinedResult(
+        chosen.streams
+          .filter((stream) => chosen.incompleteStreams?.includes(stream.stream))
+          .map((stream) => results.get(streamRefKey(stream))),
+      );
       const storedName = connectorStreamReadName(
         target.connector,
         servedStreamOf(target),
@@ -327,7 +376,10 @@ export function createLocalListing(
           updatedAt,
           ...collectedAt(updatedAt),
           ...(chosen.incompleteStreams?.length
-            ? { dataStatus: "incomplete" as const }
+            ? {
+                dataStatus: "incomplete" as const,
+                ...(collectionResult && { collectionResult }),
+              }
             : {}),
           ...(chosen.partialStreams?.length
             ? { dataStatus: "indexing" as const }
@@ -576,6 +628,17 @@ export function createLocalListing(
             });
         }
       }
+      // For labels only. The audit compares devices, and this is a fact of one.
+      const results = audit
+        ? new Map<string, CollectionResult>()
+        : await collectionResults(
+            rows.flatMap((row) =>
+              (states.get(row.connection_id) ?? []).filter((state) => {
+                const { live, complete } = streamFacts(row, state);
+                return live && !complete;
+              }),
+            ),
+          );
       const result: StreamSyncReadStatus["connections"][number][] = [];
       for (const listed of rows) {
         const audited = audit
@@ -592,10 +655,12 @@ export function createLocalListing(
           states.get(row.connection_id) ??
           []) {
           const { tombstoned, live, complete } = streamFacts(row, state);
+          const collectionResult = results.get(streamRefKey(state));
           streams[state.stream] = {
             tombstoned,
             live,
             complete,
+            ...(collectionResult && { collectionResult }),
             version: live ? state.head_version : null,
             records: live ? state.records : null,
             ...(audited

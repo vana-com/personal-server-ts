@@ -165,6 +165,8 @@ export interface McpRouteDeps {
    * The owner/OAuth connection path is always free regardless of this flag.
    */
   paymentEnabled?: boolean;
+  /** See `PersonalServerDataApiDeps.cloudStorageOff`. Paid sessions only. */
+  cloudStorageOff?: () => boolean;
   ownAppAccountUrl?: string;
   /**
    * Lifetime in seconds of grants this server signs itself for MCP
@@ -1482,6 +1484,7 @@ export function mcpStreamableHttpRoutes(deps: McpRouteDeps): Hono {
           serverSigner: deps.serverSigner,
           serverAddress: deps.serverAddress,
           paymentEnabled: true,
+          cloudStorageOff: deps.cloudStorageOff,
           ownAppAccountUrl: deps.ownAppAccountUrl,
         },
         gateway: deps.gateway,
