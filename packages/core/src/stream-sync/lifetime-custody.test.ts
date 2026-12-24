@@ -140,7 +140,7 @@ it.each([
       audience: origin,
       chainId: 1480,
       ownerAddress,
-      ownerRequestSigner: { signRequest },
+      requestSigner: { signRequest },
       storageEraseSigner: signer.address,
       async fetch(input, init) {
         const url = new URL(String(input));

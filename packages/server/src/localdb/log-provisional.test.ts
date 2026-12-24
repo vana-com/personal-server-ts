@@ -78,14 +78,14 @@ it("erases inventoried replicated PUTs after a signed retry and leaves legacy wr
   let dropReplies = true;
   let removed: string[] | undefined;
   let firstCiphertext: Uint8Array | undefined;
-  const ownerRequestSigner = {
+  const requestSigner = {
     signRequest: vi.fn(async () => "owner-signed"),
   };
   const eraseStorageLifetime = createStorageLifetimeEraser({
     endpoint,
     chainId: 1480,
     ownerAddress: OWNER,
-    ownerRequestSigner,
+    requestSigner,
     storageEraseSigner: signer.address,
     async fetch(input, init) {
       const url = new URL(String(input));

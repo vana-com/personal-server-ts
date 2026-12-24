@@ -65,7 +65,7 @@ export interface StreamSyncReplicationHost {
 export class ReplicationBootError extends Error {
   constructor(
     readonly missing:
-      "gatewayReceiptSigner" | "storageEraseSigner" | "ownerRequestSigner",
+      "gatewayReceiptSigner" | "storageEraseSigner" | "requestSigner",
   ) {
     super(`Stream Sync replication requires ${missing}`);
     this.name = "ReplicationBootError";

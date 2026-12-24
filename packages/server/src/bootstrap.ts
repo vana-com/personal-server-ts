@@ -1202,8 +1202,11 @@ async function bootstrapServer(
         }
       : undefined);
 
-  if (options?.streamSyncReplicationHost && !additionsOwnerSigner)
-    throw new ReplicationBootError("ownerRequestSigner");
+  // Storage takes an erase from the owner or a registered server, as it does
+  // every other delete.
+  const storageEraseRequestSigner = additionsOwnerSigner ?? requestSigner;
+  if (options?.streamSyncReplicationHost && !storageEraseRequestSigner)
+    throw new ReplicationBootError("requestSigner");
 
   // --- Sync engine setup ---
   let syncManager: SyncManager | null = null;
@@ -1802,13 +1805,13 @@ async function bootstrapServer(
         finality: tombstoneFinality,
         objects: deleteData,
         eraseStorageLifetime:
-          options?.storageEraseSigner && additionsOwnerSigner
+          options?.storageEraseSigner && storageEraseRequestSigner
             ? createStorageLifetimeEraser({
                 endpoint: resolveVanaStorageEndpoint(config),
                 audience: options.storageAudience,
                 chainId: config.gateway.chainId,
                 ownerAddress: serverOwner,
-                ownerRequestSigner: additionsOwnerSigner,
+                requestSigner: storageEraseRequestSigner,
                 storageEraseSigner: options.storageEraseSigner,
                 fetch: outboundFetch,
               })

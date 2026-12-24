@@ -59,6 +59,7 @@ async function boot(
   store = createMemoryModeRecordStore(),
   remote?: Awaited<ReturnType<typeof remoteFixture>>,
   serverConfig = config,
+  options: Parameters<typeof createServer>[1] = {},
 ) {
   vi.stubEnv("PS_ACCESS_TOKEN", "node-database-fixture");
   vi.stubEnv("VANA_OWNER_PRIVATE_KEY", "");
@@ -74,10 +75,27 @@ async function boot(
           streamSyncBlobs: remote.storage,
         }
       : {}),
+    ...options,
   });
   contexts.push(context);
   return context;
 }
+it("boots a replication host in Node when the server has only its own key", async () => {
+  const root = await mkdtemp(join(tmpdir(), "ps-replication-host-"));
+  directories.push(root);
+  await expect(
+    boot(root, undefined, undefined, config, {
+      gatewayReceiptSigner: "0x1111111111111111111111111111111111111111",
+      storageEraseSigner: "0x2222222222222222222222222222222222222222",
+      streamSyncReplicationHost: {
+        protocolProof: async () => "0x00",
+        custody() {
+          throw new Error("no connection is synced here");
+        },
+      },
+    }),
+  ).resolves.toBeDefined();
+});
 const signature = () =>
   privateKeyToAccount(`0x${"11".repeat(32)}`).signMessage({
     message: "Disposable Node database fixture",

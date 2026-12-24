@@ -424,7 +424,7 @@ it.each([
     endpoint: storageOrigin,
     chainId: 1480,
     ownerAddress: OWNER,
-    ownerRequestSigner: { signRequest: async () => "owner-signed" },
+    requestSigner: { signRequest: async () => "owner-signed" },
     storageEraseSigner: storageSigner.address,
     async fetch(input, init) {
       if (!allowErasure) return new Response(null, { status: 503 });
