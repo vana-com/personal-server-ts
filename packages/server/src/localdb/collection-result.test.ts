@@ -178,6 +178,102 @@ it("a failed run leaves a miss, and a later clean import clears it", async () =>
   expect(await told(device)).toBe("no_miss_reported");
 });
 
+const failedRun = (code = "stream_collection_failed") => ({
+  covered: [],
+  done: { status: "failed", error: { code } },
+  checkpoints: {},
+  wholeStreamEvidence: [],
+});
+const onWhole = { kind: "stream", stream: WHOLE };
+const collectionFailed = (scope: unknown) =>
+  skip("stream_collection_failed", scope);
+
+it.each<[string, Record<string, unknown>, string, string]>([
+  [
+    "a run that names one failed stream says nothing against the other",
+    { errors: [collectionFailed(onWhole)] },
+    "missed",
+    "no_miss_reported",
+  ],
+  [
+    "the stream it names is the miss, whatever its counts say",
+    { errors: [collectionFailed(onWindow)] },
+    "no_miss_reported",
+    "missed",
+  ],
+  [
+    "a stream with no counts of its own is still a miss",
+    {
+      errors: [collectionFailed(onWhole)],
+      detailCoverage: { [WHOLE]: plain(WHOLE) },
+    },
+    "missed",
+    "missed",
+  ],
+  [
+    "a stream whose counts differ is still a miss",
+    {
+      errors: [collectionFailed(onWhole)],
+      detailCoverage: { [WINDOW]: plain(WINDOW, 5, 4) },
+    },
+    "missed",
+    "missed",
+  ],
+  [
+    "a stream skipped for another reason is still a miss",
+    { errors: [collectionFailed(onWhole), skip("other", onWindow)] },
+    "missed",
+    "missed",
+  ],
+  [
+    "a failure of the whole run is a miss of every stream",
+    { errors: [collectionFailed(onWhole), collectionFailed({ kind: "run" })] },
+    "missed",
+    "missed",
+  ],
+  ["a failure that names no stream", { errors: [] }, "missed", "missed"],
+  [
+    "a run that failed for another reason",
+    { ...failedRun("timeout"), errors: [collectionFailed(onWhole)] },
+    "missed",
+    "missed",
+  ],
+])("failed run: %s", async (_name, end, whole, window) => {
+  const device = await (await world({ streams: 2 })).device("desktop");
+  await collect(device, "failed", { ...failedRun(), ...end });
+  await device.cycle();
+  const { streams: heads } = (await device.sync.listing.status())
+    .connections[0]!;
+  // A label only: the run proves no stream whole and moves no cursor.
+  expect(heads).toMatchObject({
+    [WHOLE]: { complete: false, collectionResult: whole },
+    [WINDOW]: { complete: false, collectionResult: window },
+  });
+  const [connection] = await device.db.query<{ checkpoint: string }>(
+    "SELECT checkpoint FROM connections",
+  );
+  expect(JSON.parse(connection!.checkpoint ?? "{}") ?? {}).toEqual({});
+});
+
+it("a failed run that names another stream drops no row of a stream it read", async () => {
+  const device = await (await world({ streams: 2 })).device("desktop");
+  await collect(device, "first", {}, "old");
+  await device.cycle();
+  await collect(
+    device,
+    "failed",
+    { ...failedRun(), errors: [collectionFailed(onWindow)] },
+    "new",
+  );
+  await device.cycle();
+  expect((await device.records()).map((row) => row.split("=")[0])).toEqual([
+    "s0/new",
+    "s0/old",
+    "s1/new",
+    "s1/old",
+  ]);
+});
+
 it("an interrupted run is a miss", async () => {
   const device = await (await world({ streams: 2 })).device("desktop");
   await collect(device, "first");
