@@ -65,6 +65,7 @@ const ALLOWED = new Set([
   "core/localdb/driver.js",
   "core/localdb/granted-sources.js",
   "core/localdb/history.js",
+  "core/localdb/hosted-moves.js",
   "core/localdb/hosted-reader.js",
   "core/localdb/hosted-reads.js",
   "core/localdb/import-fingerprint.js",

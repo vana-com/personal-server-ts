@@ -1,11 +1,8 @@
 import {
   controlScope,
-  logScope,
   parseScope,
 } from "@opendatalabs/personal-server-ts-stream-sync";
 import { RunIntakeError } from "../stream-sync/intake.js";
-import { ciphertextSha256 } from "../stream-sync/log-metadata.js";
-import { replicationReaderFloor } from "./reader-floor.js";
 import type { LocalSyncDeps } from "./deps.js";
 import {
   assertDeleteEpoch,
@@ -17,77 +14,16 @@ import { submitRetainedAttempt, readAttempt } from "./log-attempt.js";
 import { successorId } from "./log-cutover-state.js";
 import { prepareSeedAttempt, uploadSeedAttempt } from "./log-publish.js";
 import {
-  logMember,
-  type StreamLogAcceptance,
-  type StreamLogSlot,
-  type StreamLogSlotEvidence,
-} from "./log-replication-evidence.js";
+  freshConnection,
+  installReconnect,
+  reconnectScope,
+  verifiedReconnect,
+} from "./log-reconnect-evidence.js";
+import type { StreamLogSlot } from "./log-replication-evidence.js";
 import { insideQueue } from "./slot.js";
 
 function basisUnavailable(): RunIntakeError {
   return new RunIntakeError("control_basis_unavailable");
-}
-
-function reconnectScope(connector: string, previous: string, version: number) {
-  const ns = ciphertextSha256(
-    new TextEncoder().encode(
-      `vana.stream-sync.reconnect.v1:${previous}:${version}`,
-    ),
-  ).slice(2, 18);
-  const lifetime = controlScope(connector, ns);
-  return { ns, lifetime, log: logScope(connector, ns) };
-}
-
-function freshConnection(connector: string, ns: string, lifetime: string) {
-  return {
-    sql: `INSERT OR IGNORE INTO connections
-      (connection_id,connector,ns,generation,control_state,control_version)
-      VALUES (?,?,?,1,'absent',0)`,
-    params: [lifetime, connector, ns],
-  };
-}
-
-async function verifiedReconnect(
-  replication: NonNullable<LocalSyncDeps["replication"]>,
-  slot: StreamLogSlot,
-  lifetime: string,
-  evidence: StreamLogSlotEvidence,
-) {
-  if (evidence.kind !== "receipt" || evidence.retryable) return null;
-  const { receipt } = evidence;
-  if (
-    !logMember(receipt, slot, replication.environment) ||
-    receipt.cutover ||
-    receipt.predecessor ||
-    receipt.control.position !== 0 ||
-    receipt.members.length !== 2 ||
-    !receipt.members.some(
-      (member) => member.scope === lifetime && member.position === 1,
-    ) ||
-    (receipt.disposition && receipt.disposition.kind !== "finalized") ||
-    !(await replication.verifyReceipt(receipt)) ||
-    (await replication.writerAuthority(receipt)) !== "current"
-  )
-    return null;
-  return receipt;
-}
-
-async function installReconnect(
-  deps: LocalSyncDeps,
-  connector: string,
-  ns: string,
-  lifetime: string,
-  previous: string,
-  receipt: StreamLogAcceptance,
-) {
-  await deps.db.batch(await replicationReaderFloor(deps.db));
-  await deps.db.batch([
-    freshConnection(connector, ns, lifetime),
-    {
-      sql: "INSERT INTO log_cutovers (legacy_id,lifetime,acceptance,published) VALUES (?,?,?,1)",
-      params: [previous, lifetime, JSON.stringify(receipt)],
-    },
-  ]);
 }
 
 /** Discover a deterministic reconnect from the latest switched control and a
@@ -129,7 +65,7 @@ export async function discoverReconnectedLifetimes(deps: LocalSyncDeps) {
         if (!receipt) return;
         await withDeletePublicationFence(deps.db, connector, async () => {
           await installReconnect(
-            deps,
+            deps.db,
             connector,
             ns,
             lifetime,
@@ -254,7 +190,7 @@ export async function reconnectErasedLifetime(
         await withDeletePublicationFence(deps.db, connector, async () => {
           await assertLive();
           await installReconnect(
-            deps,
+            deps.db,
             connector,
             ns,
             lifetime,

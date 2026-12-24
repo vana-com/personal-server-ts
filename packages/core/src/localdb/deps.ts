@@ -125,6 +125,7 @@ export interface LocalSyncDeps {
  */
 export type LocalReadDeps = Omit<
   LocalSyncDeps,
+  | "cutover"
   | "registry"
   | "blobs"
   | "keys"
@@ -137,6 +138,7 @@ export type LocalReadDeps = Omit<
   readonly registry: StreamSyncRegistryReader;
   readonly blobs: StreamSyncBlobReader;
   readonly keys: StreamSyncKeyReader;
+  readonly cutover?: Pick<LocalReplicationCutover, "replication">;
 };
 
 /** The one call every commit of local rows makes (run end, import). */

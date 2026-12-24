@@ -8,6 +8,10 @@ import {
   streamLogMetadataHash,
   type StreamLogMetadata,
 } from "../stream-sync/log-metadata.js";
+import {
+  RegistryReadRefusedError,
+  RegistryUnavailableError,
+} from "../stream-sync/ports.js";
 import { replicationScopeUri } from "../stream-sync/replication-read-uris.js";
 import { computeDataPointId } from "../sync/data-point-id.js";
 import {
@@ -80,7 +84,24 @@ export function createGatewayCutoverReads(input: {
   const origin = new URL(input.origin).origin;
   const ownerAddress = getAddress(input.ownerAddress).toLowerCase() as Address;
 
-  async function request(
+  const failed = (status: number) =>
+    `Gateway cutover request failed (${status})`;
+
+  /** No answer is not a wrong answer: a caller may ask again later. */
+  async function request(...given: Parameters<typeof send>) {
+    try {
+      return await send(...given);
+    } catch (error) {
+      given[1]?.throwIfAborted();
+      if (error instanceof RegistryReadRefusedError) throw error;
+      throw new RegistryUnavailableError(
+        error instanceof Error ? error.message : String(error),
+        { cause: error },
+      );
+    }
+  }
+
+  async function send(
     uri: string,
     signal?: AbortSignal,
     payload?: { metadata: StreamLogMetadata },
@@ -113,7 +134,9 @@ export function createGatewayCutoverReads(input: {
     const status = response.status;
     if (status !== 200 && status !== 404) {
       await response.body?.cancel();
-      throw new Error(`Gateway cutover request failed (${status})`);
+      throw status === 401 || status === 403
+        ? new RegistryReadRefusedError(failed(status), status)
+        : new Error(failed(status));
     }
     return {
       status,
@@ -135,7 +158,7 @@ export function createGatewayCutoverReads(input: {
     );
     if (status === 200) return json;
     if (missing.safeParse(json).data?.error === `no-${route}`) return null;
-    throw new Error(`Gateway cutover request failed (${status})`);
+    throw new RegistryUnavailableError(failed(status));
   }
 
   async function readLegacyBasis(
