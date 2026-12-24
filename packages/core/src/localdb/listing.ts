@@ -11,6 +11,7 @@ import type { LocalReadDeps } from "./deps.js";
 import { readerOf } from "./driver.js";
 import {
   EFFECTIVE_LOCAL_HEADS,
+  LOCAL_REPLICATION_RECORDS,
   READABLE_STREAM_STATE,
   readLocalHeads,
 } from "./local-heads.js";
@@ -209,22 +210,50 @@ export function createLocalListing(
     progressive: boolean,
     includeIncomplete: boolean,
   ): Promise<readonly Entry[]> {
-    const rows = await reads.db.query<SelectionConnection>(
+    const rows = await reads.db.query<
+      SelectionConnection & { replicated: number }
+    >(
       `SELECT connection_id, connector, ns, generation,
-       ${effectiveControl("connections")} AS control_state, deleted_at
+       ${effectiveControl("connections")} AS control_state, deleted_at,
+       EXISTS (SELECT 1 FROM log_cutovers WHERE lifetime=connections.connection_id AND published=1) AS replicated
        FROM connections ORDER BY connector, ns, connection_id`,
     );
-    const streams = await loadStreams(reads);
-    const ownerStreams = includeIncomplete
-      ? await loadStreams(reads, undefined, true)
-      : streams;
+    const activated = new Set(
+      rows
+        .filter((row) => row.replicated === 1)
+        .map((row) => row.connection_id),
+    );
+    const load = async (incomplete: boolean) => {
+      const local = await loadStreams(
+        reads,
+        undefined,
+        incomplete,
+        deps.replication ? "local" : undefined,
+      );
+      if (activated.size === 0) return local;
+      return [
+        ...local.filter((stream) => !activated.has(stream.connection_id)),
+        ...(await loadStreams(reads, undefined, incomplete, "local")).filter(
+          (stream) => activated.has(stream.connection_id),
+        ),
+      ];
+    };
+    const streams = await load(false);
+    const ownerStreams = includeIncomplete ? await load(true) : streams;
     const stamps = await reads.db.query<{
       connection_id: string;
       stream: string;
       records: number;
       stamped_at: number | null;
     }>(
-      `SELECT connection_id, stream, COUNT(*) AS records, MAX(${SEEN_O}) AS stamped_at FROM records r
+      `SELECT connection_id, stream, COUNT(*) AS records, MAX(${SEEN_O}) AS stamped_at FROM ${
+        activated.size > 0
+          ? `(SELECT connection_id,stream,pk_hash,stamp_o,seen_o FROM records WHERE connection_id NOT IN (SELECT lifetime FROM log_cutovers WHERE lifetime IS NOT NULL AND published=1)
+          UNION ALL SELECT connection_id,stream,pk_hash,stamp_o,seen_o FROM ${LOCAL_REPLICATION_RECORDS} WHERE connection_id IN (SELECT lifetime FROM log_cutovers WHERE published=1))`
+          : deps.replication
+            ? LOCAL_REPLICATION_RECORDS
+            : "records"
+      } r
        ${progressive ? "WHERE NOT EXISTS (SELECT 1 FROM partial_hidden h WHERE h.connection_id=r.connection_id AND h.stream=r.stream AND h.pk_hash=r.pk_hash)" : ""}
        GROUP BY connection_id, stream`,
     );

@@ -20,6 +20,7 @@ import { sourceStreams } from "@opendatalabs/personal-server-ts-core/stream-sync
 import { STREAM_CUTOVER_POLICY_HASH } from "@opendatalabs/personal-server-ts-core/sync/account-mode";
 import {
   controlHashes,
+  controlScope,
   deriveKeyCheck,
 } from "@opendatalabs/personal-server-ts-stream-sync";
 import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
@@ -27,10 +28,15 @@ import { endRequest } from "../../../core/src/test-utils/run-end.js";
 import { nodeStreamCrypto } from "../stream-sync/node-stream-crypto.js";
 import { openBetterSqlite3 } from "./better-sqlite3-driver.js";
 import { createFakeGateway } from "./fake-gateway.js";
+import { createFakeCutover } from "./replication-cutover-fixture.test-utils.js";
+import { createSignedMoves } from "./signed-moves.test-utils.js";
 import { createServerLocalSync } from "./sync.js";
 
 export const GATEWAY = "https://gateway.test";
 export const STORAGE = "https://storage.test";
+
+/** A device of the owner that the Gateway lists. */
+const DEVICE = `0x${"d0".repeat(20)}` as const;
 
 type Owner = ReturnType<typeof privateKeyToAccount>;
 export type AccountRecord = Record<string, unknown> & { id: string | number };
@@ -43,6 +49,8 @@ export async function createHostedAccount(options: {
   readonly chainId: number;
   readonly dataRegistry: Hex;
   readonly partTargetBytes?: number;
+  /** The Gateway's own key, for an account whose sources can move. */
+  readonly movesSigner?: Owner;
 }) {
   const { owner, chainId, dataRegistry } = options;
   const hex = (value: Hex) =>
@@ -69,11 +77,32 @@ export async function createHostedAccount(options: {
   let clock = Date.UTC(2026, 0, 21, 10);
   let operation = 0;
 
-  const db = await openLocalDb(openBetterSqlite3(":memory:"), {
+  const db = await openLocalDb(
+    openBetterSqlite3(":memory:"),
+    {
+      owner: owner.address,
+      network: "test",
+      deviceId: "desktop",
+    },
+    { durableReplication: options.movesSigner !== undefined },
+  );
+  const { cutover, ...moves } = createFakeCutover({
+    gateway,
     owner: owner.address,
-    network: "test",
-    deviceId: "desktop",
+    writer: DEVICE,
   });
+  const signedMoves =
+    options.movesSigner &&
+    createSignedMoves({
+      moves,
+      cutover,
+      gateway,
+      signer: options.movesSigner,
+      owner: owner.address,
+      origin: () => remote.gatewayOrigin,
+      chainId,
+      registry: dataRegistry,
+    });
   const registry = createGatewayStreamSyncRegistry({
     gatewayUrl: GATEWAY,
     ownerAddress: owner.address,
@@ -82,6 +111,7 @@ export async function createHostedAccount(options: {
   const deps: LocalSyncDeps = {
     db,
     bootstrapFirstLoad: false,
+    ...(signedMoves && { cutover }),
     queue: connectionQueue(),
     registry,
     blobs: {
@@ -212,6 +242,8 @@ export async function createHostedAccount(options: {
     /** Anything but a read. Must stay empty. */
     writes: [] as string[],
     receipt: null as unknown,
+    /** The address the Gateway signs its answers for. */
+    gatewayOrigin: GATEWAY,
     /** Runs before an answer; what it returns is the answer. */
     intercept: undefined as
       | ((url: URL, key: string | null) => Promise<Response | undefined | void>)
@@ -257,7 +289,7 @@ export async function createHostedAccount(options: {
           streamRows: gateway.versions.size > 0 && remote.receipt !== null,
         },
       });
-    return gateway.fetch(url.href, init);
+    return (await signedMoves?.answer(url)) ?? gateway.fetch(url.href, init);
   }) as typeof fetch;
 
   return {
@@ -287,6 +319,16 @@ export async function createHostedAccount(options: {
       await desktop.deleter.requestConnectionDelete(connector);
       const left = await desktop.deleter.resumeDeletes();
       if (left.length > 0) throw new Error("the delete did not finish");
+    },
+    /** Moves a source to record replication; the id of its new connection. */
+    async move(connector: string): Promise<string> {
+      const result = await desktop.seedReplicationLifetime({
+        connectionId: controlScope(connector, ""),
+      });
+      if (result.kind !== "activated")
+        throw new Error(`no move: ${result.kind}`);
+      await desktop.apply();
+      return result.lifetime;
     },
     close: () => desktop.close(),
   };

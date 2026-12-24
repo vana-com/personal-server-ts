@@ -1,3 +1,4 @@
+import { ciphertextSha256 } from "../stream-sync/log-metadata.js";
 import { runOwnsConnectionState } from "./run-generation-guard.js";
 import { normalizeRawEnd } from "../stream-sync/normalize-raw-end.js";
 import { readRawRecordEvidence } from "./raw-end-evidence.js";
@@ -70,7 +71,11 @@ const newerTombstoneParams = (
 
 export interface RunEndStore {
   /** `body` is the host's `EndRequest`; its shape is checked here. */
-  end(runId: string, body: unknown): Promise<RunEndResponse>;
+  end(
+    runId: string,
+    body: unknown,
+    originalBytes?: Uint8Array,
+  ): Promise<RunEndResponse>;
   abort(runId: string, reason: "failed" | "cancelled"): Promise<void>;
   /**
    * The runs of a process that is gone: those `collecting` now. Run bindings
@@ -183,6 +188,7 @@ export function createRunEndStore(deps: LocalSyncDeps): RunEndStore {
     runId: string,
     body: unknown,
     abort?: "failed" | "cancelled",
+    originalBytes?: Uint8Array,
   ): Promise<RunEndResponse> => {
     const [binding] = await db.query<{ connection_id: string }>(
       "SELECT connection_id FROM runs WHERE run_id = ?",
@@ -211,12 +217,18 @@ export function createRunEndStore(deps: LocalSyncDeps): RunEndStore {
             params: [runId],
           },
           {
-            sql: "UPDATE runs SET state = 'ended',end_response=?,raw_end=? WHERE run_id = ?",
+            sql: "UPDATE runs SET state = 'ended',end_response=?,raw_end=?,end_sha256=? WHERE run_id = ?",
             params: [
               JSON.stringify(receipt),
               body !== null && typeof body === "object" && "wireDialect" in body
                 ? JSON.stringify(body)
                 : null,
+              abort
+                ? null
+                : ciphertextSha256(
+                    originalBytes ??
+                      new TextEncoder().encode(JSON.stringify(body)),
+                  ),
               runId,
             ],
           },
@@ -928,7 +940,8 @@ export function createRunEndStore(deps: LocalSyncDeps): RunEndStore {
     );
   };
   return {
-    end: (runId, body) => finish(runId, body),
+    end: (runId, body, originalBytes) =>
+      finish(runId, body, undefined, originalBytes),
     async abort(runId, reason) {
       await finish(runId, undefined, reason);
     },

@@ -1,3 +1,8 @@
+import {
+  connectionUsesReplication,
+  isRetired,
+  replicationForConnection,
+} from "./log-cutover-state.js";
 import { SourceWriteFencedError } from "./source-delete-admission.js";
 import {
   classifyControl,
@@ -38,6 +43,7 @@ import { insideQueue } from "./slot.js";
 import { installControl } from "./lifetime.js";
 import { UpdateRequiredError } from "./update-required.js";
 import { purgeConnection } from "./purge.js";
+import { retireWithdrawnSuccessor } from "./log-withdrawn-retire.js";
 import {
   RegistryUnavailableBeforeWriteError,
   RegistryUnavailableError,
@@ -232,8 +238,17 @@ async function runJob(
     flight.closed = true;
 
     // Purge is a nested operation; this job already holds this connection.
-    const locked = insideQueue({ ...deps, deleteEpochs: epochs }, id);
+    const replication = await replicationForConnection(deps, id);
+    const locked = insideQueue(
+      { ...deps, replication, deleteEpochs: epochs },
+      id,
+    );
     const localOutcome = new ConnectionEvidence(locked, id, id);
+    if (await isRetired(deps.db, id))
+      return localOutcome.settleWithoutRead("retired-connection", {
+        kind: "deferred",
+        reason: "inactive-control",
+      });
     const [connection] = await deps.db.query<Connection>(
       "SELECT connector, ns, generation, apply_partial FROM connections WHERE connection_id = ?",
       [id],
@@ -309,7 +324,9 @@ async function runJob(
             read.version === local.position &&
             local.refs.at(-1)?.dataHash.toLowerCase() ===
               read.dataHash.toLowerCase()
-          )
+          ) &&
+          // A moved source keeps its objects under another name.
+          !(await connectionUsesReplication(deps, id))
         ) {
           const key = `${scope}/${segmentBlobName(read.dataHash)}`;
           prefetched.set(key, await deps.blobs.get(key));
@@ -570,6 +587,7 @@ async function control(
       evidence,
       install,
     );
+    await retireWithdrawnSuccessor(deps, id, state.version);
     return state;
   }
   const previousGeneration = connection.generation;

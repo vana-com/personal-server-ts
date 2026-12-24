@@ -123,9 +123,8 @@ it("a snapshot copy matches both its entries and the declaration authenticated b
       a.deps,
       LOG,
       context,
-      ref.dataHash,
+      ref,
       plan.snapshot.position,
-      snapshotPartDeclaration(ref),
     );
     expect(part.metadata).toMatchObject(snapshotPartDeclaration(ref)!);
     expect(ref.maxRunStamp).toBeGreaterThan(0);
@@ -134,9 +133,12 @@ it("a snapshot copy matches both its entries and the declaration authenticated b
         a.deps,
         LOG,
         context,
-        ref.dataHash,
+        {
+          ...ref,
+          maxRunStamp: 0,
+          runStampsDigest: streamLogRunStampsDigest([]),
+        },
         plan.snapshot.position,
-        { maxRunStamp: 0, runStampsDigest: streamLogRunStampsDigest([]) },
       ),
     ).rejects.toThrow("enclosing declaration");
     const decoded = decodeSnapshotPart(
@@ -163,9 +165,14 @@ it("a snapshot copy matches both its entries and the declaration authenticated b
         a.deps,
         LOG,
         context,
-        forged.dataHash,
+        {
+          ...ref,
+          dataHash: forged.dataHash,
+          bytes: clear.length,
+          maxRunStamp: 0,
+          runStampsDigest: streamLogRunStampsDigest([]),
+        },
         plan.snapshot.position,
-        { maxRunStamp: 0, runStampsDigest: streamLogRunStampsDigest([]) },
       ),
     ).rejects.toThrow("payload stamps");
   } finally {

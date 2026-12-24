@@ -57,10 +57,12 @@ const ownerToken = "desktop-upgrade-owner";
 const grantId = `0x${"11".repeat(32)}`;
 const builder = createTestWallet(0);
 
+// Compare the rows that existed before the upgrade. Cursor identities are
+// new evidence about those rows, and each upgrade seeds them independently.
 function rows(db: Database.Database) {
   const tables = db
     .prepare(
-      "SELECT name FROM sqlite_master WHERE type='table' AND (name NOT LIKE 'sqlite_%' OR name = 'sqlite_sequence') AND name != 'pdpp_schema_version' ORDER BY name",
+      "SELECT name FROM sqlite_master WHERE type='table' AND (name NOT LIKE 'sqlite_%' OR name = 'sqlite_sequence') AND name != 'pdpp_schema_version' AND name NOT LIKE 'pdpp_cursor_%' ORDER BY name",
     )
     .all() as { name: string }[];
   return Object.fromEntries(
@@ -269,7 +271,7 @@ describe("B-written Desktop profile convergence", () => {
         expect(openDb.pragma("user_version", { simple: true })).toBe(17);
         expect(
           openDb.prepare("SELECT version FROM pdpp_schema_version").get(),
-        ).toEqual({ version: 16 });
+        ).toEqual({ version: 17 });
         const index = openDb
           .prepare(
             "SELECT sql FROM sqlite_master WHERE name='idx_pdpp_record_changes_blob_ref'",
@@ -478,7 +480,7 @@ describe("B-written Desktop profile convergence", () => {
     expect(rows(openDb)).toEqual({ ...original, pdpp_strava_transition: [] });
     expect(
       openDb.prepare("SELECT version FROM pdpp_schema_version").get(),
-    ).toEqual({ version: 16 });
+    ).toEqual({ version: 17 });
     store.close();
   });
 });

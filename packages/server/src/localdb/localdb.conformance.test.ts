@@ -3,10 +3,15 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   connectionQueue,
+  MIGRATIONS,
   type SqlDriver,
 } from "@opendatalabs/personal-server-ts-core/localdb";
 import { runDriverConformance } from "@opendatalabs/personal-server-ts-core/localdb/conformance";
 import { openLocalDb } from "../../../core/src/localdb/open.js";
+import {
+  LEGACY_READER_VERSION,
+  readSchemaExtension,
+} from "../../../core/src/localdb/reader-floor.js";
 import { submitBatch } from "../../../core/src/localdb/driver.js";
 import { openBetterSqlite3 } from "./better-sqlite3-driver.js";
 import { openSqlite3Cli } from "./sqlite3-cli-driver.test-utils.js";
@@ -55,6 +60,55 @@ describe.each(rows)("local database on %s", (row, factory) => {
   });
 
   runDriverConformance(makeDriver, { fresh });
+
+  it.each([59, 60])(
+    "matches the fresh schema when upgrading local version %i",
+    async (version) => {
+      const identity = {
+        owner: "0x1234",
+        network: "test",
+        deviceId: "migration",
+      };
+      // #948 shipped through migration 59, and #949 added recovery at 60.
+      const older = await fresh();
+      for (const migration of MIGRATIONS.slice(0, version))
+        await older.batch(migration.map((sql) => ({ sql })));
+      await older.batch([
+        { sql: `PRAGMA user_version = ${version}` },
+        {
+          sql: "INSERT INTO db_meta(id, owner, network, device_id, created_at) VALUES (1, ?, ?, ?, 0)",
+          params: [identity.owner, identity.network, identity.deviceId],
+        },
+        {
+          sql: `INSERT INTO record_changes(connection_id,stream,pk_hash,record_key,op,stamp_o,stamp_r,origin)
+        VALUES ('fixture','items','hash','saved','upsert',1,'run','local')`,
+        },
+      ]);
+      const upgraded = await openLocalDb(older, identity);
+      const current = await openLocalDb(await fresh(), identity);
+      const schema =
+        "SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name <> 'localdb_schema_extension' ORDER BY type,name";
+      expect(await upgraded.query(schema)).toEqual(await current.query(schema));
+      expect(await readSchemaExtension(upgraded)).toBeUndefined();
+      expect(await current.query("PRAGMA user_version")).toEqual([
+        { user_version: LEGACY_READER_VERSION },
+      ]);
+      expect(await readSchemaExtension(current)).toBe(MIGRATIONS.length);
+      expect(await upgraded.query("PRAGMA user_version")).toEqual([
+        { user_version: MIGRATIONS.length },
+      ]);
+      expect(
+        await upgraded.query(
+          "SELECT record_key,cursor_mark FROM record_changes",
+        ),
+      ).toEqual([
+        {
+          record_key: "saved",
+          cursor_mark: expect.stringMatching(/^[a-f0-9]{32}$/),
+        },
+      ]);
+    },
+  );
 
   it("rolls back the cursor and prior records from an overtaken durable apply", async () => {
     const db = await openLocalDb(await fresh(), {

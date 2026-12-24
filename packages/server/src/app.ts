@@ -775,6 +775,17 @@ export function createApp(deps: AppDeps): ServerApp {
         store: traced(deps.pdpp.store, "record"),
         accountStorageMode,
         recordQuery: traced(recordQuery, "record"),
+        ...(localSync &&
+          connectionLink && {
+            ownerRecordList: async (stream, options) =>
+              (await localSync())
+                .ownerRecordsFor(connectionLink)
+                .listRecords(stream, options),
+            ownerRecordGet: async (input) =>
+              (await localSync())
+                .ownerRecordsFor(connectionLink)
+                .getRecord(input),
+          }),
         recordHistory:
           localSync && connectionLink
             ? async (stream, options) =>

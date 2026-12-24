@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  RegistryBatchLockLimitError,
   RegistryBatchRouteMissingError,
   type SignedBatchRow,
   type StreamSyncRegistry,
@@ -58,5 +59,27 @@ describe("commitFences", () => {
       rows: Array.from({ length: 10 }, () => ({})) as SignedBatchRow[],
     });
     expect(maximum).toBeLessThanOrEqual(4);
+  });
+});
+
+describe("commitFences lock budget", () => {
+  it("splits a request the gateway refuses for its lock budget until each half fits", async () => {
+    const sizes: number[] = [];
+    const registry = {
+      batchPolicy: () => ({ rows: 8, requires: 0, bytes: 100 }),
+      postBatch: async (request: { rows: readonly unknown[] }) => {
+        sizes.push(request.rows.length);
+        if (request.rows.length > 2)
+          throw new RegistryBatchLockLimitError(request.rows.length, 2);
+        return { kind: "committed" };
+      },
+    } as unknown as StreamSyncRegistry;
+    const turns = await commitFences({
+      registry,
+      ownerAddress: "owner",
+      rows: Array.from({ length: 8 }, () => ({})) as SignedBatchRow[],
+    });
+    expect(turns).toEqual(Array(8).fill("committed"));
+    expect(sizes).toEqual([8, 4, 2, 2, 4, 2, 2]);
   });
 });

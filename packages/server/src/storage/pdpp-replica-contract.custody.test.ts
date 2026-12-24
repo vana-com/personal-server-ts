@@ -1193,12 +1193,19 @@ function dumpDevice(d: TransportDevice) {
       (d.db.prepare(`SELECT * FROM "${name}"`).all() as object[])
         .map((row) =>
           JSON.stringify(row, (k, v) =>
-            // The store stamps wall-clock time on finalized facts.
-            k === "observed_at"
-              ? "wall-clock"
-              : Buffer.isBuffer(v)
-                ? `hex:${v.toString("hex")}`
-                : v,
+            // Compare cursor horizons and retention floors. SQLite draws
+            // their identity bytes independently in each recreated world.
+            (name === "pdpp_cursor_history_control" && k === "origin") ||
+            ((name === "pdpp_cursor_history_marks" ||
+              name === "pdpp_cursor_scope_marks") &&
+              k === "mark")
+              ? "cursor-identity"
+              : // The store stamps wall-clock time on finalized facts.
+                k === "observed_at"
+                ? "wall-clock"
+                : Buffer.isBuffer(v)
+                  ? `hex:${v.toString("hex")}`
+                  : v,
           ),
         )
         .sort(),

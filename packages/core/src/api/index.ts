@@ -1,6 +1,7 @@
 import { gatewayPaymentReasonCode } from "../payment/x402.js";
 import { decodeBase64UrlUtf8 } from "../encoding/base64url.js";
 import type { LocalListing } from "../localdb/listing.js";
+import { dataReadGrantRevision } from "../policy/data-read.js";
 import type { OnDemandStreamReads } from "./on-demand-reads.js";
 import { isOwnAppRead } from "../payment/own-app.js";
 import type { DurableAdditionsService } from "../additions/durable.js";
@@ -143,6 +144,8 @@ import {
 } from "../contracts/binary.js";
 import {
   buildChallenge,
+  generateRecordId,
+  nextPaymentNonce,
   resolvePaymentTerms,
   parsePaymentHeader,
   verifyPayment,
@@ -179,6 +182,8 @@ export interface PersonalServerReadAuthInput {
 export interface PersonalServerReadAuthResult {
   builder?: `0x${string}` | string;
   grantId?: string;
+  /** Frozen grant authority, independent of payment and settlement status. */
+  grantRevision?: string;
 }
 
 export interface PersonalServerWriteAuthInput {
@@ -441,7 +446,7 @@ export interface PersonalServerDataApiDeps {
    * Errors on non-2xx and loses the gateway's structured error body — we
    * need that body to map gateway 402/409/400 into fresh challenges.
    */
-  gateway?: Pick<GatewayClient, "getGrant">;
+  gateway?: ReadPaymentGateway;
   /**
    * Gateway base URL. Used for the direct-fetch forwarding of validated
    * X-PAYMENTs to POST /v1/escrow/pay so we can inspect the gateway's
@@ -640,6 +645,8 @@ export interface PersonalServerServedRead {
 }
 
 export interface PersonalServerInProcessRead {
+  /** Selections of an in-process bounded read that are absent from its URL. */
+  paymentQuery?: string;
   /** Ask the auth port for a metadata read: grant policy applies, nothing is charged. */
   metadataOnly?: boolean;
   /** Write the grant-gated access-log line. Defaults to true. */
@@ -978,6 +985,7 @@ async function untilAborted<T>(
 function cancelOnAbort(
   body: ReadableStream<Uint8Array>,
   signal: AbortSignal,
+  authorizeDelivery?: () => Promise<void>,
 ): ReadableStream<Uint8Array> {
   const reader = body.getReader();
   const stop = () => {
@@ -985,24 +993,33 @@ function cancelOnAbort(
   };
   if (signal.aborted) stop();
   else signal.addEventListener("abort", stop, { once: true });
-  return new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      try {
-        const next = await reader.read();
-        if (next.done) {
+  return new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        try {
+          const next = await reader.read();
+          if (next.done) {
+            signal.removeEventListener("abort", stop);
+            controller.close();
+          } else {
+            await authorizeDelivery?.();
+            signal.throwIfAborted();
+            controller.enqueue(next.value);
+          }
+        } catch (error) {
           signal.removeEventListener("abort", stop);
-          controller.close();
-        } else controller.enqueue(next.value);
-      } catch (error) {
+          controller.error(error);
+          await reader.cancel(error).catch(() => undefined);
+        }
+      },
+      cancel(reason) {
         signal.removeEventListener("abort", stop);
-        controller.error(error);
-      }
+        return reader.cancel(reason);
+      },
+      // Demand owns release. Do not authorize a queued chunk ahead of a pull.
     },
-    cancel(reason) {
-      signal.removeEventListener("abort", stop);
-      return reader.cancel(reason);
-    },
-  });
+    { highWaterMark: 0 },
+  );
 }
 
 /**
@@ -1020,6 +1037,7 @@ async function serveStreamSyncView(
     >;
     decision: Extract<StreamedReadDecision, { kind: "view" }>;
     paymentResponseHeader: string | undefined;
+    authorizeDelivery?: () => Promise<void>;
     inProcess: PersonalServerInProcessRead | undefined;
   },
 ): Promise<Response> {
@@ -1048,6 +1066,7 @@ async function serveStreamSyncView(
       throw error;
     }
   }
+  await input.authorizeDelivery?.();
   if (authResult?.grantId && authResult.builder) {
     const served = {
       builder: authResult.builder,
@@ -1082,32 +1101,35 @@ async function serveStreamSyncView(
   // also keeps @hono/node-server from reading the body ahead of the status:
   // a failure in that read-ahead would end the response with a
   // content-length of the bytes read so far, as if it were whole.
-  return new Response(cancelOnAbort(decision.body, request.signal), {
-    status: 200,
-    headers: {
-      "Content-Type": "application/json",
-      "Transfer-Encoding": "chunked",
-      "X-Vana-Data-Source": "stream-sync",
-      "X-Stream-Sync-Cursor": decision.cursor,
-      // Owner only: the service attaches this to no other audience.
-      ...(decision.withheld?.length
-        ? { "X-Stream-Sync-Withheld": withheldReasons(decision.withheld) }
-        : {}),
-      // Present only while a first load is still applying parts: the body is
-      // the rows applied so far, `<parts applied>/<parts>`. Owner reads only.
-      ...(decision.complete === false
-        ? { "X-Stream-Sync-Complete": "false" }
-        : {}),
-      ...(decision.partial
-        ? {
-            "X-Stream-Sync-Partial": `${decision.partial.partsApplied}/${decision.partial.partsTotal}`,
-          }
-        : {}),
-      ...(input.paymentResponseHeader
-        ? { "X-PAYMENT-RESPONSE": input.paymentResponseHeader }
-        : {}),
+  return new Response(
+    cancelOnAbort(decision.body, request.signal, input.authorizeDelivery),
+    {
+      status: 200,
+      headers: {
+        "Content-Type": "application/json",
+        "Transfer-Encoding": "chunked",
+        "X-Vana-Data-Source": "stream-sync",
+        "X-Stream-Sync-Cursor": decision.cursor,
+        // Owner only: the service attaches this to no other audience.
+        ...(decision.withheld?.length
+          ? { "X-Stream-Sync-Withheld": withheldReasons(decision.withheld) }
+          : {}),
+        // Present only while a first load is still applying parts: the body is
+        // the rows applied so far, `<parts applied>/<parts>`. Owner reads only.
+        ...(decision.complete === false
+          ? { "X-Stream-Sync-Complete": "false" }
+          : {}),
+        ...(decision.partial
+          ? {
+              "X-Stream-Sync-Partial": `${decision.partial.partsApplied}/${decision.partial.partsTotal}`,
+            }
+          : {}),
+        ...(input.paymentResponseHeader
+          ? { "X-PAYMENT-RESPONSE": input.paymentResponseHeader }
+          : {}),
+      },
     },
-  });
+  );
 }
 
 /** The distinct reasons of the withheld runs, for the response header. */
@@ -1354,6 +1376,9 @@ async function ownAppReadStatus(
   }
 }
 
+type ReadPaymentGateway = Pick<GatewayClient, "getGrant"> &
+  Partial<Pick<GatewayClient, "getServer">>;
+
 function assertPaidReadsAllowed(
   deps: Pick<PersonalServerDataApiDeps, "cloudStorageOff">,
 ): void {
@@ -1364,7 +1389,7 @@ function assertPaidReadsAllowed(
 interface ReadCharge {
   grantId: string;
   builder: `0x${string}`;
-  gateway: Pick<GatewayClient, "getGrant">;
+  gateway: ReadPaymentGateway;
   gatewayConfig: DataPortabilityGatewayConfig;
   gatewayUrl: string;
 }
@@ -1467,8 +1492,15 @@ async function payForRead(
   charge: ReadCharge,
   read: Pick<
     X402CycleInput,
-    "scope" | "fileIdParam" | "atParam" | "servedEntry"
+    | "scope"
+    | "fileIdParam"
+    | "atParam"
+    | "servedEntry"
+    | "authorizeDelivery"
+    | "finalizedView"
+    | "paymentQuery"
   >,
+  inProcess?: PersonalServerInProcessRead,
 ): Promise<
   | { kind: "refused"; response: Response }
   | { kind: "paid"; paymentResponseHeader: string | undefined }
@@ -1482,7 +1514,16 @@ async function payForRead(
   if (x402Result.kind === "challenge") {
     return {
       kind: "refused",
-      response: jsonResponse(x402Result.body, { status: 402 }),
+      response: inProcess
+        ? protocolErrorResponse(
+            new ProtocolError(
+              402,
+              "PAYMENT_REQUIRED",
+              "Payment required for this read",
+              { challenge: x402Result.body },
+            ),
+          )
+        : jsonResponse(x402Result.body, { status: 402 }),
     };
   }
   if (x402Result.kind === "gateway-error") {
@@ -1511,9 +1552,13 @@ export interface X402CycleInput {
    * is not the stored entry of `scope`: a stream view serves a stream head.
    */
   servedEntry?: { scope: string; version: number };
+  authorizeDelivery?: () => Promise<void>;
+  /** A payment for this view must echo the original read and challenge. */
+  finalizedView?: string;
+  paymentQuery?: string;
   grantId: string;
   builder: `0x${string}`;
-  gateway: Pick<GatewayClient, "getGrant">;
+  gateway: ReadPaymentGateway;
   gatewayConfig: DataPortabilityGatewayConfig;
   gatewayUrl: string;
 }
@@ -1552,7 +1597,31 @@ export async function handleX402Cycle(
   // (SDK comment: "clients shouldn't cache"); paymentStatus may have just
   // flipped if a concurrent payer paid the registration fee.
   const grant = await gateway.getGrant(opIdLower);
+  const headerValue = input.request.headers.get("x-payment");
+  const boundView = input.finalizedView;
+  const refusedPayment = (
+    status: number,
+    code: string,
+    message: string,
+  ): X402CycleResult => ({
+    kind: "gateway-error",
+    status,
+    body: { error: { code: status, errorCode: code, message } },
+  });
+  const changedPayment = () =>
+    refusedPayment(
+      409,
+      "PAID_READ_CHANGED",
+      "The payment does not authorize this exact read",
+    );
+  const unknownPayment = () =>
+    refusedPayment(
+      503,
+      "PAYMENT_STATUS_UNKNOWN",
+      "The payment receipt could not be confirmed",
+    );
   if (!grant) {
+    if (boundView && headerValue !== null) return changedPayment();
     return {
       kind: "challenge",
       body: {
@@ -1599,7 +1668,63 @@ export async function handleX402Cycle(
       reason: "A server address is required for payment access records",
     });
   }
+  // The registry signature authenticates recordId against the physical
+  // slot. Gateway can open the logical scope and grant commitment without
+  // knowing this server's finalized view, query, or grant projection.
+  const readBinding = boundView
+    ? {
+        scope,
+        grantVersion: grant.grantVersion,
+        viewDigest: await sha256Hex(
+          canonicalJsonBytes([
+            deps.serverOwner?.toLowerCase() ?? null,
+            gatewayConfig.chainId,
+            builder.toLowerCase(),
+            dataReadGrantRevision(grant),
+            boundView,
+            new URL(input.request.url).search,
+            input.paymentQuery ?? null,
+          ]),
+        ),
+      }
+    : undefined;
+  const paymentRecordId = async (
+    salt: string,
+    asset: string,
+    amount: string,
+    paymentNonce: string,
+    binding: NonNullable<typeof readBinding>,
+  ): Promise<`0x${string}`> => {
+    const digest = await sha256Hex(
+      canonicalJsonBytes([
+        "ps-finalized-paid-read-v1",
+        salt,
+        binding.scope,
+        opIdLower,
+        binding.grantVersion,
+        asset.toLowerCase(),
+        amount,
+        paymentNonce,
+        binding.viewDigest,
+      ]),
+    );
+    return `0x${salt}${digest.slice(2, 34)}`;
+  };
   async function buildFreshChallenge(): Promise<X402Challenge> {
+    const nonce = boundView
+      ? (deps.generatePaymentNonce ?? nextPaymentNonce)()
+      : undefined;
+    const recordId =
+      nonce === undefined || !readBinding
+        ? undefined
+        : await paymentRecordId(
+            (deps.generateRecordId ?? generateRecordId)().slice(2, 34),
+            terms.asset,
+            terms.amount,
+            nonce.toString(),
+            readBinding,
+          );
+    await input.authorizeDelivery?.();
     return buildChallenge({
       builder,
       grantId: opIdLower,
@@ -1607,15 +1732,18 @@ export async function handleX402Cycle(
       network: deps.network ?? `vana:${gatewayConfig.chainId}`,
       gatewayConfig,
       serverSigner: deps.serverSigner,
-      generateNonce: deps.generatePaymentNonce,
-      generateRecordIdFn: deps.generateRecordId,
+      readBinding,
+      generateNonce:
+        nonce === undefined ? deps.generatePaymentNonce : () => nonce,
+      generateRecordIdFn:
+        recordId === undefined ? deps.generateRecordId : () => recordId,
       now: deps.now,
     });
   }
 
-  const headerValue = input.request.headers.get("x-payment");
   const parsed = parsePaymentHeader(headerValue);
   if (!parsed) {
+    if (boundView && headerValue !== null) return changedPayment();
     return { kind: "challenge", body: await buildFreshChallenge() };
   }
 
@@ -1629,15 +1757,50 @@ export async function handleX402Cycle(
     return { kind: "challenge", body: await buildFreshChallenge() };
   }
 
+  let verificationTerms = terms;
+  if (readBinding) {
+    const access = parsed.payload.accessRecord;
+    const { asset, amount, paymentNonce } = parsed.payload.message;
+    if (
+      !access?.readBinding ||
+      !terms.accessRecord ||
+      access.readBinding.scope !== readBinding.scope ||
+      access.readBinding.grantVersion !== readBinding.grantVersion ||
+      access.readBinding.viewDigest !== readBinding.viewDigest ||
+      access.recordId.toLowerCase() !==
+        (await paymentRecordId(
+          access.recordId.slice(2, 34).toLowerCase(),
+          asset,
+          amount,
+          paymentNonce,
+          readBinding,
+        ))
+    )
+      return changedPayment();
+    // The original signed challenge also binds its fee. The Gateway alone
+    // decides whether this exact amount can debit or retrieves its receipt.
+    verificationTerms = { ...terms, asset, amount };
+  }
   const verify = await verifyPayment({
     builder,
     grantId: opIdLower,
-    terms,
+    terms: verificationTerms,
     serverAddress: deps.serverAddress,
     gatewayConfig,
     payment: parsed,
+    ...(readBinding && {
+      isTrustedReceiptIssuer: async (address) => {
+        const issuer = await gateway.getServer?.(address);
+        return (
+          issuer?.revokedAt === null &&
+          issuer.serverAddress.toLowerCase() === address.toLowerCase() &&
+          issuer.ownerAddress.toLowerCase() === deps.serverOwner?.toLowerCase()
+        );
+      },
+    }),
   });
   if (!verify.ok) {
+    if (boundView) return changedPayment();
     deps.logger?.info?.(
       { scope, grantId: opIdLower, reason: verify.reason },
       "X402 payment verification failed; reissuing challenge",
@@ -1661,6 +1824,7 @@ export async function handleX402Cycle(
   if (verify.payment.payload.accessRecord) {
     body["accessRecord"] = verify.payment.payload.accessRecord;
   }
+  await input.authorizeDelivery?.();
   // Own the final cancellation gate here, after every asynchronous read,
   // projection and signature check and immediately before sending payment.
   if (input.request.signal.aborted) {
@@ -1693,8 +1857,9 @@ export async function handleX402Cycle(
         grantId: opIdLower,
         error: (err as Error).message,
       },
-      "X402 gateway forward threw; reissuing challenge",
+      "X402 gateway forward threw",
     );
+    if (boundView) return unknownPayment();
     return { kind: "challenge", body: await buildFreshChallenge() };
   }
 
@@ -1709,6 +1874,7 @@ export async function handleX402Cycle(
     } catch {
       // Body unreadable but status was 2xx — treat as success with no payload.
     }
+    if (boundView && payResponseBody === null) return unknownPayment();
     return { kind: "ok", payResponse: payResponseBody };
   }
 
@@ -1732,7 +1898,7 @@ export async function handleX402Cycle(
   // because the builder needs to fix their escrow, not their signature.
   // 5xx is treated like 402-relayed since the personal server can't
   // distinguish "transient" from "permanent" without more info.
-  if (gatewayRes.status === 409 || gatewayRes.status === 400) {
+  if (!boundView && (gatewayRes.status === 409 || gatewayRes.status === 400)) {
     return {
       kind: "challenge",
       body: {
@@ -3968,6 +4134,25 @@ async function dispatchDataRequest(
       });
       notifyReadGrantee(request, authResult);
       if (mode === "unknown") return accountModeUnknownResponse();
+      // Payments and resumed reads must still hold the same grant after
+      // asynchronous resolution, without re-entering payment settlement.
+      const reauthorize =
+        authResult?.grantId && !isOwnerView(authResult)
+          ? async () => {
+              const live = await deps.auth.authorizeBuilderRead({
+                ...authInput,
+                metadataOnly: true,
+              });
+              if (
+                live?.grantId !== authResult.grantId ||
+                live?.builder !== authResult.builder ||
+                live?.grantRevision !== authResult.grantRevision
+              )
+                throw new GrantRequiredError({
+                  reason: "The read grant changed during delivery",
+                });
+            }
+          : undefined;
       // `served` is the stream head the read decision chose and validated.
       // It is passed through as is: settlement never looks the head up again.
       const settle = async (
@@ -4016,7 +4201,7 @@ async function dispatchDataRequest(
           );
         const ownApp = await ownAppReadStatus(deps, authResult);
         const charge =
-          ownApp instanceof Response
+          ownApp instanceof Response || inProcess?.metadataOnly
             ? null
             : readCharge(deps, scopeResult.scope, authResult, ownApp);
         // Before the body is resolved: data never uploaded has no registered
@@ -4093,43 +4278,65 @@ async function dispatchDataRequest(
           return notRaw();
         }
         if (decision.kind === "view") {
+          const authorizeDelivery =
+            charge ||
+            request.headers.has("x-payment") ||
+            readInput.cursor !== null ||
+            decision.assertCurrent
+              ? async () => {
+                  await reauthorize?.();
+                  await decision.assertCurrent?.();
+                }
+              : undefined;
           if (ownApp instanceof Response) {
             await decision.body.cancel();
             return ownApp;
           }
+          if (
+            !charge &&
+            (!inProcess || deps.paymentEnabled) &&
+            !isOwnerView(authResult) &&
+            request.headers.has("x-payment")
+          ) {
+            await decision.body.cancel();
+            return errorResponse(
+              409,
+              "PAID_READ_CHANGED",
+              "This read no longer accepts the original payment",
+            );
+          }
           notifyDataRead(deps, { scope: scopeResult.scope });
-          // The same charge as a file read; the access record binds the
-          // accepted log position covering the view.
           let paymentResponseHeader: string | undefined;
-          // An owner-only view with no registered head has nothing to
-          // charge against: the service serves it to the owner alone.
-          if (decision.served !== null) {
-            const served = decision.served;
+          // Cancel the selected body on refusal, including a prepared alias
+          // whose bytes are waiting in a file.
+          let checked = decision;
+          try {
+            if (!decision.spooled) {
+              checked = await validateStreamBody(decision, inProcess);
+            }
             if (charge) {
-              let paid: Awaited<ReturnType<typeof payForRead>>;
-              try {
-                paid = await mutations!.payForRead(deps, request, charge, {
-                  scope: scopeResult.scope,
-                  servedEntry: served,
-                });
-              } catch (error) {
-                await decision.body.cancel();
-                throw error;
+              if (!decision.served) {
+                await checked.body.cancel();
+                return streamSyncRefusal({ kind: "read_not_registered" })!;
               }
+              const paid = await mutations!.payForRead(
+                deps,
+                request,
+                charge,
+                {
+                  scope: scopeResult.scope,
+                  servedEntry: decision.served,
+                  authorizeDelivery,
+                  finalizedView: decision.finalizedView,
+                  paymentQuery: inProcess?.paymentQuery,
+                },
+                inProcess,
+              );
               if (paid.kind === "refused") {
-                await decision.body.cancel();
+                await checked.body.cancel();
                 return paid.response;
               }
               paymentResponseHeader = paid.paymentResponseHeader;
-            }
-          }
-          // The body may be a file already written (a spooled alias). Any
-          // failure before it is served cancels it, which removes the file.
-          let checked = decision;
-          try {
-            // A spooled body is never validated whole: only a memory body is.
-            if (!decision.spooled) {
-              checked = await validateStreamBody(decision, inProcess);
             }
             await settle(decision.served);
             return await serveStreamSyncView(deps, request, {
@@ -4138,11 +4345,17 @@ async function dispatchDataRequest(
               authResult,
               decision: checked,
               paymentResponseHeader,
+              authorizeDelivery,
               inProcess,
             });
           } catch (error) {
             // A body already read or locked rejects the cancel: it has ended.
             await checked.body.cancel().catch(() => undefined);
+            if (paymentResponseHeader && error instanceof ProtocolError) {
+              const refused = protocolErrorResponse(error);
+              refused.headers.set("X-PAYMENT-RESPONSE", paymentResponseHeader);
+              return refused;
+            }
             throw error;
           }
         }

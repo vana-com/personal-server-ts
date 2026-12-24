@@ -14,7 +14,9 @@ import type {
 import { REQUEST_ID_HEADER } from "../contracts/index.js";
 import {
   CutoverReadRefused,
+  ReplicationReadRefused,
   signCutoverRead,
+  signReplicationRead,
   signStorageRead,
   StorageReadRefused,
   type KeyDeriver,
@@ -137,6 +139,15 @@ export function createCallbacks(options: CallbacksOptions): Callbacks {
           isLive: session.isLive,
           body: await signCutoverRead({ keys, gatewayUrl }, session),
         };
+      case "POST /v1/replication-reads/sign": {
+        const allowsSource = access.mayReadSource;
+        const signer = { keys, gatewayUrl, storageUrl, allowsSource };
+        return {
+          status: 200,
+          isLive: session.isLive,
+          body: await signReplicationRead(signer, session, body),
+        };
+      }
       case "POST /v1/positions/list": {
         const cursor = (body as { cursor?: unknown } | null)?.cursor;
         if (
@@ -220,7 +231,8 @@ class BadBody extends Error {}
 function statusOf(error: unknown): number {
   if (
     error instanceof StorageReadRefused ||
-    error instanceof CutoverReadRefused
+    error instanceof CutoverReadRefused ||
+    error instanceof ReplicationReadRefused
   )
     return 403;
   if (error instanceof PositionLimit) return 409;

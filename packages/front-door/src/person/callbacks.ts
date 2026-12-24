@@ -109,6 +109,10 @@ export function createCallbacks(
       ),
     signCutoverRead: ({ requestId }, signal) =>
       signed(send("POST", "/v1/cutover-reads/sign", requestId, {}, signal)),
+    signReplicationRead: ({ requestId, read }, signal) =>
+      signed(
+        send("POST", "/v1/replication-reads/sign", requestId, read, signal),
+      ),
     async listPositions({ requestId, cursor }, signal) {
       const { sources, next } = ((await send(
         "POST",

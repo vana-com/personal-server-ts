@@ -1,3 +1,4 @@
+import { isRetired } from "./log-cutover-state.js";
 import {
   ConnectionEvidence,
   knownLogGeneration,
@@ -53,6 +54,22 @@ export async function hashes(deps: LocalReadDeps): Promise<ControlHashes> {
   return controlHashes(streamSyncHashes.keccak256, keyCheck);
 }
 
+/**
+ * A retired connection follows no control row but the one that deletes it: the
+ * rows it still holds must go when any device deletes the source.
+ */
+async function ignoresControl(
+  deps: LocalReadDeps,
+  id: string,
+  read: ControlRead,
+  control: ControlHashes,
+): Promise<boolean> {
+  return (
+    (await isRetired(deps.db, id)) &&
+    classifyControl(read, control).kind !== "deleted"
+  );
+}
+
 export async function saveControl(
   deps: LocalReadDeps,
   connector: string,
@@ -67,6 +84,12 @@ export async function saveControl(
   purge: "always" | "when-held" = "when-held",
 ): Promise<ValidatedOutcome<ConnectionRow>> {
   const id = connectionId(connector, ns);
+  if (await ignoresControl(deps, id, read, control)) {
+    return evidence.settleWithoutRead("retired-connection", {
+      ...(await cachedConnection(deps, id))!,
+      controlState: "foreign" as const,
+    });
+  }
   read = await evidence.control(read);
   const state = classifyControl(read, control);
   const version = read.found ? read.version : 0;
@@ -206,6 +229,7 @@ export async function bootstrapConnections(
   for (const { parsed, read, tombstone } of ordered) {
     const id = connectionId(parsed.connector, parsed.ns);
     try {
+      if (await ignoresControl(deps, id, read, control)) continue;
       await startBackgroundPhase(tombstone ? undefined : admit, () =>
         deps.queue.run(id, "end", async () => {
           const locked = insideQueue(planned, id);

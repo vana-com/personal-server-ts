@@ -5,6 +5,7 @@ import {
   type HostedStreamReads,
 } from "@opendatalabs/personal-server-ts-core/hosted-stream-reads";
 import { HOSTED_SOURCE_NAMES } from "@opendatalabs/personal-server-ts-core/hosted-read-access";
+import type { HostedMovesPort } from "@opendatalabs/personal-server-ts-core/hosted-moves";
 import { createHostedStreamReader } from "@opendatalabs/personal-server-ts-core/hosted-stream-reader";
 import type { BoundedStorageAdapter } from "@opendatalabs/personal-server-ts-core/storage/adapters";
 import {
@@ -72,6 +73,8 @@ export function createServerHostedStreamReads(options: {
   /** An adapter of its own: the deadline of its requests is set here. */
   readonly storage:
     BoundedStorageAdapter | { readonly blobs: BoundedStreamSyncBlobReader };
+  /** Absent: a source that moved to record replication cannot be read. */
+  readonly moves?: HostedMovesPort;
   readonly logger: Logger;
 }): HostedStreamReads {
   const { settings, owner, network, keyring, registry, logger } = options;
@@ -103,6 +106,7 @@ export function createServerHostedStreamReads(options: {
           blobs,
           keys,
           streamCrypto: nodeStreamCrypto,
+          moves: options.moves,
           logger,
           requestSignal: options.requestSignal,
           maxConcurrentLoads: settings.maxConcurrentLoads,

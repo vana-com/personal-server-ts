@@ -94,9 +94,11 @@ function storagePartOf(
             ? blocked("tombstone_rolled_back")
             : outcome.why === "head-unreadable"
               ? blocked("log_unreadable")
-              : // A reconnect replaced the lifetime: its objects share the
-                // log scope with the new one and are not deleted.
-                blocked("re_added")
+              : outcome.why === "storage-refused"
+                ? blocked("storage_refused")
+                : // A reconnect replaced the lifetime: its objects share the
+                  // log scope with the new one and are not deleted.
+                  blocked("re_added")
           : outcome.retained > 0
             ? blocked("body_pieces_retained")
             : outcome.witnessed

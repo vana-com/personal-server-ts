@@ -1,7 +1,6 @@
 import {
   classifyControl,
-  controlScope,
-  IDENTITYLESS_NS,
+  parseScope,
   type ControlRead,
   type ControlState,
 } from "@opendatalabs/personal-server-ts-stream-sync";
@@ -18,6 +17,7 @@ import {
   retryRegistryEvidence,
   type ValidatedOutcome,
 } from "./log-observation.js";
+import { intakeConnection } from "./log-cutover.js";
 import { insideQueue } from "./slot.js";
 import { UpdateRequiredError } from "./update-required.js";
 
@@ -57,8 +57,10 @@ export async function syncBeforeBegin(
   }>
 > {
   // The pinned intake contract has no account identity (R23).
-  const ns = IDENTITYLESS_NS;
-  const id = controlScope(connector, ns);
+  const id = await intakeConnection(deps, connector);
+  const parsed = parseScope(id);
+  if (parsed?.kind !== "control") throw new Error("Invalid intake scope");
+  const { ns } = parsed;
   const planned = {
     ...deps,
     deleteEpochs: deps.deleteEpochs ?? (await captureDeleteEpochs(deps.db)),

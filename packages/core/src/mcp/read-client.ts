@@ -727,7 +727,11 @@ function buildReadClient(
     payment?: string;
     read: Pick<
       PersonalServerInProcessRead,
-      "metadataOnly" | "logAccess" | "validateBody" | "beforeBody"
+      | "metadataOnly"
+      | "logAccess"
+      | "validateBody"
+      | "beforeBody"
+      | "paymentQuery"
     >;
     signal?: AbortSignal;
   }): Promise<WholeScopeRead> {
@@ -1092,6 +1096,11 @@ function buildReadClient(
               signal,
               read: {
                 beforeBody,
+                paymentQuery: JSON.stringify([
+                  cursor ?? null,
+                  maxBytes ?? 16_384,
+                  blockIds ?? null,
+                ]),
                 validateBody: async (body, served) => {
                   version = served.version;
                   const built = await buildDataBlocksAsync({

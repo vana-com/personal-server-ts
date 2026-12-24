@@ -5,7 +5,10 @@
 // position first leaves 0: by its own first write (`log-publish.ts`), or by
 // the first apply that installs another device's log (`log-apply.ts`).
 
-import type { WireEntry } from "@opendatalabs/personal-server-ts-stream-sync";
+import {
+  isKeyPieces,
+  type WireEntry,
+} from "@opendatalabs/personal-server-ts-stream-sync";
 import type { LocalSyncDeps } from "./deps.js";
 import type { SqlStatement, SqlValue } from "./driver.js";
 import {
@@ -91,6 +94,8 @@ export function seedFromHistory(
       throw new Error(
         `seed: no primary key for stream "${entry.stream}" of a deletion`,
       );
+    if (isKeyPieces(entry.key))
+      throw new Error("seed requires a verified record key");
     const recordKey = recordKeyOfKey(primaryKey, entry.key);
     const explicit = entry.kind === "delete";
     const rank = explicit ? EXPLICIT_DELETE_RANK : OMISSION_RANK;

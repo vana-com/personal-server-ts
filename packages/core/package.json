@@ -60,9 +60,17 @@
       "types": "./dist/localdb/hosted-reader.d.ts",
       "import": "./dist/localdb/hosted-reader.js"
     },
+    "./hosted-moves": {
+      "types": "./dist/localdb/hosted-moves-gateway.d.ts",
+      "import": "./dist/localdb/hosted-moves-gateway.js"
+    },
     "./hosted-stream-reads": {
       "types": "./dist/localdb/hosted-reads.d.ts",
       "import": "./dist/localdb/hosted-reads.js"
+    },
+    "./replication-read-uris": {
+      "types": "./dist/stream-sync/replication-read-uris.d.ts",
+      "import": "./dist/stream-sync/replication-read-uris.js"
     },
     "./hosted-read-access": {
       "types": "./dist/policy/hosted-read-access.d.ts",

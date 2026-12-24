@@ -133,6 +133,7 @@ afterEach(async () => {
 async function account(
   streamRoot: "legacy-v1" | "drk" = "legacy-v1",
   partTargetBytes?: number,
+  movesSigner?: typeof owner,
 ) {
   const made = await createHostedAccount({
     owner,
@@ -142,6 +143,7 @@ async function account(
     chainId,
     dataRegistry,
     partTargetBytes,
+    movesSigner,
   });
   accounts.push(made);
   made.remote.receipt = await made.switchReceipt();
@@ -459,6 +461,36 @@ describe("a switched account with reads on", () => {
     expect(connectorsOf(a.remote.gets)).toEqual(new Set(["chatgpt"]));
     // The storage check of this file saw these reads.
     expect(hosted.allowed.length).toBeGreaterThan(0);
+  });
+
+  it("follows a source that moved, once its host signs those reads", async () => {
+    const signer = privateKeyToAccount(`0x${"91".repeat(32)}`);
+    const made = await account("legacy-v1", undefined, signer);
+    await made.collect("chatgpt", chats("before the move"));
+    await made.move("chatgpt");
+    await made.collect("chatgpt", chats("after the move"));
+    const read = { scope: CHAT };
+    const without = await boot([CHAT], {
+      gatewayReceiptSigner: signer.address,
+    });
+    expect((await without.tool("read_scope", read)).isError).toBe(true);
+    const asked: string[] = [];
+    const hosted = await boot([CHAT], {
+      gatewayReceiptSigner: signer.address,
+      replicationReadAuthorizer: async ({ read }) => {
+        asked.push(read.kind);
+        return "Web3Signed replication";
+      },
+    });
+    const { isError, body } = await hosted.tool("read_scope", read);
+    expect([isError, JSON.stringify(body)]).toEqual([
+      false,
+      expect.stringContaining("after the move"),
+    ]);
+    expect(new Set(asked)).toEqual(
+      new Set(["successor", "versions", "object"]),
+    );
+    expect(made.remote.writes).toEqual([]);
   });
 
   it("finds every block that holds a word, though one page holds them all", async () => {

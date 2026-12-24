@@ -30,6 +30,7 @@ export type DeleteBlockReason =
   | "tombstone_rolled_back"
   /** The newest log segment does not open with this device's key. */
   | "log_unreadable"
+  | "storage_refused"
   /**
    * Out-of-line body pieces stay in storage: their names are shared with a
    * later lifetime of the connection, so they are not deleted yet.

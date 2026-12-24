@@ -67,6 +67,39 @@ it("remembers which instance streams were written after restoring the store", ()
   expect(migrated.hasStreamWrites("inst_1", "playlists")).toBe(true);
 });
 
+it("resumes an exact persisted copy but expires a cursor from another history at the same clock", () => {
+  const store = createMemoryRecordStore();
+  const write = (target: typeof store, key: string) =>
+    target.ingestBatch(
+      [
+        {
+          instance: "inst_1",
+          stream: "messages",
+          key,
+          data: { id: key },
+          emitted_at: "2026-04-01T00:00:00.000Z",
+        },
+      ],
+      messagesSemantics,
+      messagesPk,
+    );
+  const options = { instanceIds: ["inst_1"], limit: 1, order: "asc" as const };
+  write(store, "a");
+  write(store, "b");
+  const clone = createMemoryRecordStore(store.snapshot());
+  const initial = store.listRecords("messages", options);
+  expect(
+    clone.listRecords("messages", { ...options, cursor: initial.nextCursor })
+      .data[0]?.recordKey,
+  ).toBe("b");
+  write(store, "c");
+  write(clone, "d");
+  const divergent = store.listRecords("messages", options);
+  expect(() =>
+    clone.listRecords("messages", { ...options, cursor: divergent.nextCursor }),
+  ).toThrow(CursorExpiredError);
+});
+
 describe("memory record store: ingest", () => {
   it("ingests an append_only record and makes it readable", () => {
     const store = createMemoryRecordStore();

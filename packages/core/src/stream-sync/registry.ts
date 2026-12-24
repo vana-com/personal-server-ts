@@ -37,6 +37,8 @@ import {
   ChangeFeedAbsentError,
   RegistryReadRefusedError,
   RegistryRefusedError,
+  RegistryBatchLockLimitError,
+  RegistryScopeRetiredError,
   RegistryStampAheadError,
   RegistryBatchRouteMissingError,
   changeCursorFromWire,
@@ -739,6 +741,11 @@ export function createGatewayStreamSyncRegistry(
     if (res.status === 409) {
       const body = await jsonOf(res);
       const record = asRecord(body);
+      if (
+        record?.error === "scope-retired" &&
+        typeof record.lifetime === "string"
+      )
+        throw new RegistryScopeRetiredError(record.lifetime);
       if (record?.code === "STAMP_AHEAD_OF_REGISTRY") {
         const registryTimeMs = sampleRefusal(res, record);
         throw new RegistryStampAheadError(registryTimeMs);
@@ -858,6 +865,11 @@ export function createGatewayStreamSyncRegistry(
         // the row.
         const body = await jsonOf(res);
         const record = asRecord(body);
+        if (
+          record?.error === "scope-retired" &&
+          typeof record.lifetime === "string"
+        )
+          throw new RegistryScopeRetiredError(record.lifetime);
         if (record?.code === "STAMP_AHEAD_OF_REGISTRY") {
           const registryTimeMs = sampleRefusal(res, record);
           throw new RegistryStampAheadError(registryTimeMs);
@@ -871,6 +883,15 @@ export function createGatewayStreamSyncRegistry(
           kind: "precondition_failed",
           failure: requirementFailure(body),
         };
+      }
+      if (res.status === 422) {
+        const body = asRecord(await jsonOf(res.clone()));
+        if (
+          body?.code === "batch_lock_limit" &&
+          typeof body.lockedScopes === "number" &&
+          typeof body.limit === "number"
+        )
+          throw new RegistryBatchLockLimitError(body.lockedScopes, body.limit);
       }
       if (res.status < 200 || res.status >= 300) {
         throw ambiguousOrRefused(what, res, await res.text().catch(() => ""));

@@ -15,8 +15,14 @@
 // What this file does not know: how a commit is made (sign, send, local write).
 // The caller's `flush` does that, inside the slot, for the entries it is given.
 
+import { countFencedLogScopes } from "@opendatalabs/personal-server-ts-stream-sync";
+import {
+  TOMBSTONE_DATA_HASH,
+  TOMBSTONE_METADATA_HASH,
+} from "../sync/tombstone.js";
 import {
   RegistryBatchRouteMissingError,
+  type SignedBatchRow,
   type RegistryBatchPolicy,
   type RegistryBatchRow,
   type RegistryRequirementFailure,
@@ -55,24 +61,65 @@ export class RegistryBatchPolicyTooSmallError extends Error {
   }
 }
 
-/** Throws when a known policy has no room for a request of this shape. */
+/**
+ * A batch that writes stream rows of a connection fences that connection's log
+ * row, and the gateway locks one entry per row and one per distinct fenced log
+ * row: at most `lockedScopes` of them (`Batch-Policy`). A batch that fences no
+ * log row is limited by `rows` alone.
+ */
+export class RegistryBatchLockBudgetError extends Error {
+  constructor(
+    readonly policy: RegistryBatchPolicy,
+    readonly rows: number,
+    readonly fenced: number,
+  ) {
+    super(
+      `Batch-Policy lockedScopes=${policy.lockedScopes} has no room for ${rows} rows fencing ${fenced} log rows`,
+    );
+    this.name = "RegistryBatchLockBudgetError";
+  }
+}
+
+/** Rows that fence a log row, counted as the gateway counts them. */
+export function lockedScopeCost(rows: readonly SignedBatchRow[]): {
+  readonly fenced: number;
+  readonly locked: number;
+} {
+  const fenced = countFencedLogScopes(
+    rows,
+    (row) =>
+      row.dataHash.toLowerCase() === TOMBSTONE_DATA_HASH &&
+      row.metadataHash.toLowerCase() === TOMBSTONE_METADATA_HASH,
+  );
+  return { fenced, locked: rows.length + fenced };
+}
+
+/** Throws when a known policy has no room for a request of this shape. A
+ * request retained before this check passed could never be sent. */
 export function checkBatchRoom(
   policy: RegistryBatchPolicy | undefined,
   request: {
-    readonly rows: readonly unknown[];
+    readonly rows: readonly SignedBatchRow[];
     readonly requires: readonly unknown[];
   },
 ): void {
+  if (policy === undefined) return;
   if (
-    policy !== undefined &&
-    (request.rows.length > policy.rows ||
-      request.requires.length > policy.requires)
+    request.rows.length > policy.rows ||
+    request.requires.length > policy.requires
   )
     throw new RegistryBatchPolicyTooSmallError(
       policy,
       request.rows.length,
       request.requires.length,
     );
+  const { fenced, locked } = lockedScopeCost(request.rows);
+  if (
+    fenced > 0 &&
+    policy.lockedScopes !== undefined &&
+    locked > policy.lockedScopes
+  )
+    throw new RegistryBatchLockBudgetError(policy, request.rows.length, fenced);
 }
 
 /**

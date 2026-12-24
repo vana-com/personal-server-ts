@@ -119,7 +119,9 @@ const replicaTriggersOnCanonicalTables = (db: Database.Database) =>
   triggersOnDisk(db).filter(
     ({ name, tableName }) =>
       !/^pdpp_replica_|^pdpp_binary_|^pdpp_transport_/.test(tableName) &&
-      !name.startsWith("pdpp_replica_door_"),
+      !name.startsWith("pdpp_replica_door_") &&
+      // Cursor journals are part of the ordinary record store.
+      !name.startsWith("pdpp_cursor_"),
   );
 const door = (db: Database.Database) =>
   db.prepare("SELECT capturing, uncaptured, off FROM pdpp_replica_door").get();

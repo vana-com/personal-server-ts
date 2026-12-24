@@ -57,7 +57,7 @@ function normalizeSqlValue(value: unknown): unknown {
 function storedRows(db: Database.Database) {
   const tables = db
     .prepare(
-      "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT GLOB 'pdpp_cursor_*' ORDER BY name",
     )
     .all() as { name: string }[];
   const names = [
@@ -84,7 +84,7 @@ function expectedUpgradedRows(original: ReturnType<typeof storedRows>) {
   const expected = structuredClone(original) as ReturnType<typeof storedRows>;
   (
     expected.pdpp_schema_version as { id: number; version: number }[]
-  )[0]!.version = 16;
+  )[0]!.version = 17;
   return expected;
 }
 
@@ -137,7 +137,7 @@ describe("Desktop DDE index.db upgrade", () => {
     expect(db.pragma("user_version", { simple: true })).toBe(17);
     expect(db.prepare("SELECT version FROM pdpp_schema_version").get()).toEqual(
       {
-        version: 16,
+        version: 17,
       },
     );
     expect(

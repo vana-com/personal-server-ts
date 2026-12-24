@@ -14,6 +14,7 @@ import {
   drkId,
   encodeFrame,
   encryptWithPassword,
+  FRAME_LENGTH,
   LegacyKeyUnavailableError,
   parseObject,
   scopeKey as sdkScopeKey,
@@ -27,7 +28,7 @@ import {
 import { streamMasterKey } from "../keys/owner-master-key.js";
 import type { StreamSyncKeyPorts } from "./ports.js";
 import { nobleStreamCrypto, type StreamCryptoPort } from "./crypto-port.js";
-import { openBytes, sealBytes } from "./stream-aead.js";
+import { openBytes, sealBytes, StreamAeadError } from "./stream-aead.js";
 
 export const streamSyncHashes: HashPorts = {
   sha256: async (data) => nobleSha256(data),
@@ -139,6 +140,22 @@ export function createStreamSyncKeyPorts(
     }
     return deriveScopeKey(legacyRoot, scope);
   };
+  // A format-2 part is a STREAM blob; a head and a format-1 part are
+  // OpenPGP. A frame names the DRK; no frame means the signature root.
+  const opened = (scope: string, cipher: Uint8Array) => {
+    const parsed = parseObject(cipher);
+    return parsed.kind === "framed"
+      ? {
+          key: sdkScopeKey(keyring, scope, parsed.drkId),
+          stream: parsed.payloadKind === "stream",
+          inner: parsed.inner,
+        }
+      : {
+          key: legacyKey(scope),
+          stream: parsed.kind === "legacy-stream",
+          inner: parsed.inner,
+        };
+  };
   return {
     async namespaceHmac(message) {
       return hmac(nobleSha256, kNs, message);
@@ -151,21 +168,17 @@ export function createStreamSyncKeyPorts(
       const inner = await sealBytes(writeKey(scope), clear, randomBytes, port);
       return framed("stream", inner);
     },
+    partFrameBytes: root.drkId === undefined ? 0 : FRAME_LENGTH,
+    async decryptPart(scope, cipher) {
+      const { key, stream, inner } = opened(scope, cipher);
+      if (!stream) throw new StreamAeadError("not a STREAM part");
+      return openBytes(key, inner, port);
+    },
     async decrypt(scope, cipher) {
-      // A format-2 part is a STREAM blob; a head and a format-1 part are
-      // OpenPGP. A frame names the DRK; no frame means the signature root.
-      const parsed = parseObject(cipher);
-      const key =
-        parsed.kind === "framed"
-          ? sdkScopeKey(keyring, scope, parsed.drkId)
-          : legacyKey(scope);
-      const stream =
-        parsed.kind === "framed"
-          ? parsed.payloadKind === "stream"
-          : parsed.kind === "legacy-stream";
+      const { key, stream, inner } = opened(scope, cipher);
       return stream
-        ? openBytes(key, parsed.inner, port)
-        : decryptWithPassword(parsed.inner, hex(key));
+        ? openBytes(key, inner, port)
+        : decryptWithPassword(inner, hex(key));
     },
   };
 }

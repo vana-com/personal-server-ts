@@ -20,14 +20,14 @@
 // (see `partial_complete_au`) at the first batch.
 
 import type {
-  LogOmitted,
-  LogOperation,
+  WireEntry,
+  WireOperation,
 } from "@opendatalabs/personal-server-ts-stream-sync";
 
 /** What the plan needs of a batch: its place in the pass, and its operations. */
 export interface RemovingBatch {
   readonly index: number;
-  readonly operations: readonly (LogOperation | LogOmitted)[];
+  readonly operations: readonly (WireOperation | WireEntry)[];
 }
 
 /** Stream -> key -> index of the last batch that deletes or omits the key. */
@@ -61,13 +61,16 @@ export function heldKeys(
   removed: Removals,
   stream: string,
   index: number,
-  operations: readonly (LogOperation | LogOmitted)[],
+  operations: readonly (WireOperation | WireEntry)[],
 ): string[] {
   const keys = removed.get(stream);
   if (!keys) return [];
   const held = new Set<string>();
   for (const operation of operations)
-    if (operation.kind === "upsert" && operation.stream === stream) {
+    if (
+      (operation.kind === "upsert" || operation.kind === "upsert-ref") &&
+      operation.stream === stream
+    ) {
       const at = keys.get(operation.pkHash);
       if (at !== undefined && at > index) held.add(operation.pkHash);
     }

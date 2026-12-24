@@ -164,6 +164,11 @@ export async function* openStream(
 }
 
 /** Seal one part (at most 16 MiB) as a single blob, into one allocation. */
+export function streamSealedBytes(clearBytes: number): number {
+  const chunks = Math.max(1, Math.ceil(clearBytes / STREAM_CHUNK_BYTES));
+  return HEADER_BYTES + clearBytes + chunks * TAG_BYTES;
+}
+
 export function sealBytes(
   key: Uint8Array,
   clear: Uint8Array,
@@ -173,7 +178,7 @@ export function sealBytes(
   const nonce = random(NONCE_BYTES);
   const sealKey = payloadKey(key, nonce);
   const chunks = Math.max(1, Math.ceil(clear.length / STREAM_CHUNK_BYTES));
-  const out = new Uint8Array(HEADER_BYTES + clear.length + chunks * TAG_BYTES);
+  const out = new Uint8Array(streamSealedBytes(clear.length));
   out.set(STREAM_MAGIC);
   out.set(nonce, STREAM_MAGIC.length);
   let at = HEADER_BYTES;

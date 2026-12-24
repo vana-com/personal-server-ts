@@ -27,7 +27,12 @@ export function createReadOnlyFetch(options: {
     )
       throw new TypeError("This program only reads");
     const current = requests.current();
-    if (!current || (isStorage && !current.access?.mayReadPath(url.pathname)))
+    if (
+      !current ||
+      (isStorage &&
+        !current.access?.mayReadPath(url.pathname) &&
+        !current.signedObjects.has(url.pathname))
+    )
       throw new Error("No active request for this read");
     const wanted = current.signal;
     wanted.throwIfAborted();

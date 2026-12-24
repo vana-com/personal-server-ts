@@ -14,6 +14,10 @@ import {
   type OnDemandRequestReads,
   type OnDemandStreamReads,
 } from "@opendatalabs/personal-server-ts-core/api";
+import {
+  createGatewayHostedMoves,
+  type HostedReplicationReadRequest,
+} from "@opendatalabs/personal-server-ts-core/hosted-moves";
 import { createHostedReadAccess } from "@opendatalabs/personal-server-ts-core/hosted-read-access";
 import { createOwnerKeyring } from "@opendatalabs/personal-server-ts-core/keys";
 import { READ_ONLY_MCP_PROFILE } from "@opendatalabs/personal-server-ts-core/mcp";
@@ -170,10 +174,12 @@ export function createPersonServer(options: {
       throw error;
     }
   }
-  const lookups: Pick<GatewayClient, "getGrant" | "getBuilder"> = {
-    getGrant: (id) => lookup("grants", id),
-    getBuilder: (address) => lookup("builders", address),
-  };
+  const lookups: Pick<GatewayClient, "getGrant" | "getBuilder" | "getServer"> =
+    {
+      getGrant: (id) => lookup("grants", id),
+      getBuilder: (address) => lookup("builders", address),
+      getServer: (address) => lookup("servers", address),
+    };
   const gatewayClient = lookups as GatewayClient;
 
   async function authorizeRead(read: {
@@ -191,6 +197,20 @@ export function createPersonServer(options: {
         ? AbortSignal.any([request.signal, read.signal])
         : request.signal,
     );
+    return authorization;
+  }
+  /** The front door checks the grants, and signs only the read it is told. */
+  async function authorizeMovedRead({
+    read,
+    uri,
+  }: HostedReplicationReadRequest): Promise<string> {
+    const request = requests.current();
+    if (!request?.access) throw new Error("No active request for this read");
+    const { authorization } = await callbacks.signReplicationRead(
+      { requestId: request.id, read },
+      request.signal,
+    );
+    if (read.kind === "object") request.signedObjects.add(uri);
     return authorization;
   }
   /** Files and streams apart, so one kind does not slow the other down. */
@@ -286,6 +306,17 @@ export function createPersonServer(options: {
       fetch: hostedFetch,
     }),
     storage: storageAdapter(),
+    ...(settings.gatewayReceiptSigner && {
+      moves: createGatewayHostedMoves({
+        gateway,
+        gatewayReceiptSigner: settings.gatewayReceiptSigner,
+        storage: { url: settings.storageUrl },
+        owner,
+        gatewayClient,
+        authorize: authorizeMovedRead,
+        fetch: hostedFetch,
+      }),
+    }),
     logger,
   });
 

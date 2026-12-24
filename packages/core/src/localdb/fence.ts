@@ -18,6 +18,7 @@ END`;
 
 const FENCE_TRIP = `CASE
   WHEN c.control_state = 'deleted'
+    OR EXISTS (SELECT 1 FROM log_cutovers WHERE legacy_id=c.connection_id)
     OR EXISTS (SELECT 1 FROM delete_intents d WHERE d.connector = c.connector)
   THEN 'control_deleted'
   ELSE ${STREAM_FENCE_TRIP}

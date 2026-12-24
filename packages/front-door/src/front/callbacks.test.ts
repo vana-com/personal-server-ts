@@ -3,8 +3,13 @@ import http2 from "node:http2";
 import { createConnection, createServer, type AddressInfo } from "node:net";
 import { parseWeb3SignedHeader } from "@opendatalabs/vana-sdk/node";
 import { createHostedReadAccess } from "@opendatalabs/personal-server-ts-core/hosted-read-access";
+import { createVersionInventoryClient } from "@opendatalabs/personal-server-ts-core/additions";
+import { createGatewayCutoverReads } from "@opendatalabs/personal-server-ts-core/localdb";
+import type { RequestSigner } from "@opendatalabs/personal-server-ts-core/signing";
+import { createStorageLifetimeCustody } from "@opendatalabs/personal-server-ts-core/stream-sync";
 import { recoverMessageAddress } from "viem";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { ReplicationRead } from "../contracts/replication-read.js";
 import { deriveEnclaveIdentity, userPsId } from "../keys/index.js";
 import { createFakeKeyDeriver, FAKE_CHAIN_ID } from "../testing/fake-keys.js";
 import { createMemoryStateTable } from "../state/memory-state-table.js";
@@ -154,6 +159,124 @@ it("signs the switch status, which names only this owner", async () => {
     aud: "https://gateway.example",
     uri: `/v1/data/stream-cutover/status?ownerAddress=${OWNER}`,
   });
+});
+
+const LOG = "pdpp.github~.~log";
+const HASH = `0x${"ab".repeat(32)}`;
+const signReplication = (body: unknown) =>
+  call("POST", "/v1/replication-reads/sign", body);
+
+/** What a device asks for, so the signed text is the text it sends. */
+async function deviceRequest(
+  origin: string,
+  ask: (io: {
+    requestSigner: RequestSigner;
+    fetch: typeof fetch;
+  }) => Promise<unknown>,
+) {
+  const signRequest = vi.fn<RequestSigner["signRequest"]>(async () => "x");
+  const fetch = vi.fn(async () => new Response("{}", { status: 500 }));
+  await expect(
+    ask({ requestSigner: { signRequest }, fetch }),
+  ).rejects.toThrow();
+  const [{ aud, method, uri }] = signRequest.mock.calls[0]!;
+  expect(fetch.mock.calls).toHaveLength(1);
+  expect(aud).toBe(origin);
+  return { aud, method: method ?? "GET", uri };
+}
+const inventory = (io: { requestSigner: RequestSigner; fetch: typeof fetch }) =>
+  createVersionInventoryClient({
+    gatewayUrl: "https://gateway.example",
+    ownerAddress: OWNER,
+    ownerSigner: io.requestSigner,
+    fetch: io.fetch,
+  });
+
+const PAGE = {
+  kind: "versions",
+  scope: LOG,
+  after: "100",
+  limit: 100,
+} as const;
+it.each([
+  [
+    { kind: "successor", scope: "pdpp.github~" },
+    "https://gateway.example",
+    (io) =>
+      createGatewayCutoverReads({
+        origin: "https://gateway.example",
+        ownerAddress: OWNER,
+        verifySuccessor: async () => null as never,
+        ...io,
+      }).successor("pdpp.github~"),
+  ],
+  [
+    PAGE,
+    "https://gateway.example",
+    (io) => inventory(io).page(LOG, { after: "100", limit: 100 }),
+  ],
+  [
+    { kind: "object", lifetime: "pdpp.github~", cipherSha256: HASH },
+    "https://storage.example",
+    (io) =>
+      createStorageLifetimeCustody({
+        endpoint: "https://storage.example",
+        chainId: FAKE_CHAIN_ID,
+        ownerAddress: OWNER,
+        lifetime: "pdpp.github~",
+        ...io,
+      }).get({ cipherSha256: HASH as `0x${string}`, sizeBytes: 1 }),
+  ],
+] satisfies [ReplicationRead, string, Parameters<typeof deviceRequest>[1]][])(
+  "signs exactly the read a device sends: %o",
+  async (read, origin, ask) => {
+    callbacks.begin(REQUEST, access("github.profile"));
+    const { status, text } = await signReplication(read);
+    expect(status).toBe(200);
+    const { payload } = await parseWeb3SignedHeader(
+      JSON.parse(text).authorization,
+    );
+    expect(payload).toMatchObject(await deviceRequest(origin, ask));
+  },
+);
+
+it.each([
+  ["a source without a grant", { kind: "successor", scope: "pdpp.spotify~" }],
+  [
+    "an object of a source without a grant",
+    { kind: "object", lifetime: "pdpp.spotify~", cipherSha256: HASH },
+  ],
+  [
+    "this server's own records",
+    { kind: "successor", scope: "pdpp.vana-system-x~" },
+  ],
+  ["another stream", { ...PAGE, scope: "pdpp.github~.profile" }],
+  ["a log as a connection", { kind: "successor", scope: LOG }],
+  ["a connection as a log", { ...PAGE, scope: "pdpp.github~" }],
+  ["an unknown kind", { kind: "erase", scope: LOG }],
+  ["an owner", { ...PAGE, owner: OTHER }],
+  ["a uri", { ...PAGE, uri: CONTROL }],
+  ["the head of a log", { kind: "head", scope: LOG }],
+  ["a larger page", { ...PAGE, limit: 101 }],
+  ["a position that is not a number", { ...PAGE, after: "0&user=x" }],
+  [
+    "an object that is not a hash",
+    { kind: "object", lifetime: "pdpp.github~", cipherSha256: "0x../.." },
+  ],
+  ["nothing", null],
+])("signs no replication read that names %s", async (_, read) => {
+  callbacks.begin(REQUEST, access("github.profile"));
+  deriving = vi.fn(async () => undefined);
+  expect(await signReplication(read)).toEqual({ status: 403, text: "" });
+  expect(deriving).not.toHaveBeenCalled();
+});
+
+it("keeps a replication signature back when its request ends", async () => {
+  const read = { kind: "successor", scope: "pdpp.github~" };
+  expect((await signReplication(read)).status).toBe(403);
+  const end = callbacks.begin(REQUEST, access("github.profile"));
+  deriving = async () => end();
+  expect(await signReplication(read)).toEqual({ status: 403, text: "" });
 });
 
 // Attack row 19.

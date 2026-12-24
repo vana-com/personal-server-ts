@@ -1,4 +1,3 @@
-import { snapshotPartDeclaration } from "../stream-sync/log-metadata.js";
 // A registry whose log this device cannot continue: it names another segment
 // at a position this device applied (a registry restored from a backup, then
 // written by another device), or it holds none of the segments this device
@@ -29,6 +28,7 @@ import { snapshotPartDeclaration } from "../stream-sync/log-metadata.js";
 
 import {
   logScope,
+  keyPiecesOf,
   type SegmentRef,
 } from "@opendatalabs/personal-server-ts-stream-sync";
 import { cursorsRequeued, foldAppliedCursors } from "./cursor.js";
@@ -39,6 +39,7 @@ import {
   type LogApplyContext,
 } from "./log-apply.js";
 import { openFoldWorkspace } from "./log-fold-workspace.js";
+import { logKeyReader, resolveFoldKey } from "./log-key-pieces.js";
 import { seedFromHistory } from "./log-seed.js";
 import { writeLogState, type LogState } from "./log-state.js";
 
@@ -81,9 +82,8 @@ export async function rebaseOnLog(
           deps,
           scope,
           context,
-          part.dataHash,
+          part,
           snapshot!.position,
-          snapshotPartDeclaration(part),
         ),
       );
     for (const ref of lost)
@@ -112,10 +112,24 @@ export async function rebaseOnLog(
     // with a change pending is left alone, so a crash between a page and the
     // move of the position below only has the next rebase skip what was seeded.
     let keys = 0;
+    const readKey = logKeyReader(deps, scope, streams);
     for await (const page of workspace.pages()) {
       keys += page.length;
-      const seed = seedFromHistory(connectionId, page, primaryKeyOf);
-      if (seed.length > 0) await deps.db.batch(seed);
+      // Locator-bearing pages may stand for many large keys. Keep the
+      // established fold order and stage each of those entries by itself.
+      if (page.some((entry) => keyPiecesOf(entry).length > 0)) {
+        for (const entry of page) {
+          const seed = seedFromHistory(
+            connectionId,
+            [await resolveFoldKey(readKey, entry)],
+            primaryKeyOf,
+          );
+          if (seed.length) await deps.db.batch(seed);
+        }
+      } else {
+        const seed = seedFromHistory(connectionId, page, primaryKeyOf);
+        if (seed.length) await deps.db.batch(seed);
+      }
     }
     deps.logger.warn(
       {

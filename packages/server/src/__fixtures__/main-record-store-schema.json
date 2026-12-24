@@ -1,6 +1,6 @@
 {
-  "source": "createSqliteRecordStore(new Database(':memory:')) on personal-server-ts main 50f529f2 (#475), before replication landed. Regenerate only for a deliberate change to main's record-store schema.",
-  "schemaVersion": 16,
+  "source": "Plain record-store schema after the cursor-history migration. Regenerate only for a deliberate change to the plain schema.",
+  "schemaVersion": 17,
   "objects": [
     {
       "type": "index",
@@ -154,6 +154,24 @@
     },
     {
       "type": "table",
+      "name": "pdpp_cursor_history_control",
+      "tableName": "pdpp_cursor_history_control",
+      "sql": "CREATE TABLE pdpp_cursor_history_control (\n  id INTEGER PRIMARY KEY CHECK (id = 1),\n  origin TEXT NOT NULL,\n  floor INTEGER NOT NULL\n)"
+    },
+    {
+      "type": "table",
+      "name": "pdpp_cursor_history_marks",
+      "tableName": "pdpp_cursor_history_marks",
+      "sql": "CREATE TABLE pdpp_cursor_history_marks (\n  seq INTEGER PRIMARY KEY,\n  mark TEXT NOT NULL\n)"
+    },
+    {
+      "type": "table",
+      "name": "pdpp_cursor_scope_marks",
+      "tableName": "pdpp_cursor_scope_marks",
+      "sql": "CREATE TABLE pdpp_cursor_scope_marks (\n  instance TEXT NOT NULL,\n  stream TEXT NOT NULL,\n  mark TEXT NOT NULL,\n  PRIMARY KEY (instance, stream)\n) WITHOUT ROWID"
+    },
+    {
+      "type": "table",
       "name": "pdpp_instance_binding",
       "tableName": "pdpp_instance_binding",
       "sql": "CREATE TABLE pdpp_instance_binding (\n  instance TEXT PRIMARY KEY,\n  method TEXT,\n  generation INTEGER NOT NULL CHECK (generation > 0),\n  reset_clock INTEGER NOT NULL DEFAULT 0\n, source_id TEXT, label TEXT NOT NULL DEFAULT '', deleted_at TEXT)"
@@ -217,6 +235,42 @@
       "name": "sqlite_sequence",
       "tableName": "sqlite_sequence",
       "sql": "CREATE TABLE sqlite_sequence(name,seq)"
+    },
+    {
+      "type": "trigger",
+      "name": "pdpp_cursor_clock_mark",
+      "tableName": "pdpp_write_clock",
+      "sql": "CREATE TRIGGER pdpp_cursor_clock_mark AFTER UPDATE OF value ON pdpp_write_clock\nWHEN NEW.value != OLD.value BEGIN\n  INSERT OR REPLACE INTO pdpp_cursor_history_marks VALUES(NEW.value, lower(hex(randomblob(16))));\n  UPDATE pdpp_cursor_history_control SET origin = lower(hex(randomblob(16))), floor = NEW.value\n    WHERE id = 1 AND NEW.value < OLD.value;\nEND"
+    },
+    {
+      "type": "trigger",
+      "name": "pdpp_cursor_history_append",
+      "tableName": "pdpp_record_changes",
+      "sql": "CREATE TRIGGER pdpp_cursor_history_append AFTER INSERT ON pdpp_record_changes\nWHEN NEW.written_at = (SELECT value FROM pdpp_write_clock WHERE id = 1) BEGIN\n  UPDATE pdpp_cursor_history_marks SET mark = lower(hex(randomblob(16))) WHERE seq = NEW.written_at;\nEND"
+    },
+    {
+      "type": "trigger",
+      "name": "pdpp_cursor_history_delete",
+      "tableName": "pdpp_record_changes",
+      "sql": "CREATE TRIGGER pdpp_cursor_history_delete AFTER DELETE ON pdpp_record_changes BEGIN\n  INSERT INTO pdpp_cursor_scope_marks VALUES (OLD.instance, OLD.stream, lower(hex(randomblob(16))))\n    ON CONFLICT(instance, stream) DO UPDATE SET mark = excluded.mark;\nEND"
+    },
+    {
+      "type": "trigger",
+      "name": "pdpp_cursor_history_insert_past",
+      "tableName": "pdpp_record_changes",
+      "sql": "CREATE TRIGGER pdpp_cursor_history_insert_past AFTER INSERT ON pdpp_record_changes\nWHEN NEW.written_at < (SELECT value FROM pdpp_write_clock WHERE id = 1) BEGIN\n  INSERT INTO pdpp_cursor_scope_marks VALUES (NEW.instance, NEW.stream, lower(hex(randomblob(16))))\n    ON CONFLICT(instance, stream) DO UPDATE SET mark = excluded.mark;\nEND"
+    },
+    {
+      "type": "trigger",
+      "name": "pdpp_cursor_history_retire",
+      "tableName": "pdpp_cursor_history_control",
+      "sql": "CREATE TRIGGER pdpp_cursor_history_retire AFTER UPDATE OF origin\nON pdpp_cursor_history_control BEGIN\n  DELETE FROM pdpp_cursor_history_marks;\n  INSERT INTO pdpp_cursor_history_marks VALUES(NEW.floor, lower(hex(randomblob(16))));\nEND"
+    },
+    {
+      "type": "trigger",
+      "name": "pdpp_cursor_history_update",
+      "tableName": "pdpp_record_changes",
+      "sql": "CREATE TRIGGER pdpp_cursor_history_update AFTER UPDATE ON pdpp_record_changes BEGIN\n  INSERT INTO pdpp_cursor_scope_marks VALUES (OLD.instance, OLD.stream, lower(hex(randomblob(16))))\n    ON CONFLICT(instance, stream) DO UPDATE SET mark = excluded.mark;\n  INSERT INTO pdpp_cursor_scope_marks SELECT NEW.instance, NEW.stream, lower(hex(randomblob(16)))\n    WHERE NEW.instance != OLD.instance OR NEW.stream != OLD.stream\n    ON CONFLICT(instance, stream) DO UPDATE SET mark = excluded.mark;\nEND"
     }
   ]
 }

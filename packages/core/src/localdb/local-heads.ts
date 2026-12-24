@@ -25,6 +25,7 @@
 // here because the readers are also bundled into a program that may not write.
 
 import type { SqlReader } from "./driver.js";
+import { rankAfter, seenPair } from "./merge.js";
 
 /**
  * Whether local head `l` serves: its connection is of the generation it was
@@ -83,4 +84,69 @@ export function readLocalHeads(
     `SELECT l.* FROM local_heads l WHERE ${connectionId === undefined ? "" : "l.connection_id = ? AND "}${EFFECTIVE}`,
     connectionId === undefined ? [] : [connectionId],
   );
+}
+
+/** Only published successors can expose the device's local working view. */
+export const LOCAL_REPLICATION_HEADS = `(SELECT l.* FROM ${EFFECTIVE_LOCAL_HEADS} l
+  WHERE EXISTS (SELECT 1 FROM log_cutovers co WHERE co.lifetime=l.connection_id
+    AND co.published=1 AND co.erased_at_version IS NULL)
+    AND NOT EXISTS (SELECT 1 FROM delete_intents d JOIN connections c ON c.connector=d.connector
+      WHERE c.connection_id=l.connection_id))`;
+
+const sameRecord = (a: string, b: string) =>
+  `${a}.connection_id=${b}.connection_id AND ${a}.stream=${b}.stream AND ${a}.pk_hash=${b}.pk_hash`;
+const localStream = (a: string) =>
+  `EXISTS (SELECT 1 FROM ${LOCAL_REPLICATION_HEADS} h WHERE h.connection_id=${a}.connection_id AND h.stream=${a}.stream)`;
+const suppressed = (a: string) =>
+  `EXISTS (SELECT 1 FROM log_owner_suppression d WHERE ${sameRecord("d", a)})`;
+const columns = (a: string) =>
+  "connection_id,stream,pk_hash,record_key,stamp_o,stamp_r,body,body_sha256,first_o,seen_o,seen_r,body_bytes,stamp_n"
+    .split(",")
+    .map((name) => `${a}.${name}`)
+    .join(",");
+/** A preview observation uses the working merge's SEEN and equal-stamp order. */
+const previewWins = (p: string, r: string) =>
+  `(CASE WHEN ${p}.body_sha256=${r}.body_sha256 AND ${p}.body=${r}.body
+    THEN ${rankAfter(p + ".", r + ".")}
+    ELSE (${p}.stamp_o,${p}.stamp_r)>${seenPair(r + ".")}
+      OR ((${p}.stamp_o,${p}.stamp_r)=(${r}.stamp_o,${r}.stamp_r)
+        AND (${p}.stamp_o,${p}.stamp_r)=${seenPair(r + ".")}
+        AND ${rankAfter(p + ".", r + ".")}) END)`;
+const deletedBy = (table: string, a: string) =>
+  `EXISTS (SELECT 1 FROM ${table} t WHERE ${sameRecord("t", a)}
+    AND (t.stamp_o,t.stamp_r,t.rank)>(COALESCE(${a}.seen_o,${a}.stamp_o),COALESCE(${a}.seen_r,${a}.stamp_r),1))`;
+
+/** Read-only mixed view: a stream with no serving local head keeps its accepted fold. */
+export const LOCAL_REPLICATION_RECORDS = `(
+  SELECT ${columns("a")} FROM log_accepted_records a WHERE NOT ${localStream("a")}
+  UNION ALL
+  SELECT ${columns("r")} FROM records r WHERE ${localStream("r")}
+    AND NOT ${suppressed("r")} AND NOT ${deletedBy("log_preview_tombstones", "r")}
+    AND NOT EXISTS (SELECT 1 FROM log_preview_records p WHERE ${sameRecord("p", "r")} AND ${previewWins("p", "r")})
+  UNION ALL
+  SELECT ${columns("p")} FROM log_preview_records p WHERE ${localStream("p")}
+    AND NOT ${suppressed("p")} AND NOT ${deletedBy("log_tombstones", "p")}
+    AND NOT ${deletedBy("log_preview_tombstones", "p")}
+    AND NOT EXISTS (SELECT 1 FROM records r WHERE ${sameRecord("r", "p")} AND NOT ${previewWins("p", "r")})
+)`;
+
+export const LOCAL_REPLICATION_VISIBLE_HEADS = `(
+  SELECT a.connection_id,a.stream,a.generation,a.position,a.data_hash,a.primary_key,a.profile_key,a.profile_version,a.complete,a.observed_at
+    FROM log_accepted_heads a WHERE NOT ${localStream("a")}
+  UNION ALL
+  SELECT l.connection_id,l.stream,l.generation,l.version,l.data_hash,s.primary_key,s.profile_key,s.profile_version,l.complete,l.observed_at
+    FROM ${LOCAL_REPLICATION_HEADS} l JOIN stream_state s USING (connection_id,stream)
+)`;
+
+/** Select local only when the accepted reader's stream(s) have local work. */
+export async function acceptedRecordMode(
+  db: SqlReader,
+  id: string,
+  stream?: string,
+): Promise<"accepted" | "local"> {
+  const rows = await db.query(
+    `SELECT 1 FROM ${LOCAL_REPLICATION_HEADS} h WHERE h.connection_id=?${stream === undefined ? "" : " AND h.stream=?"} LIMIT 1`,
+    stream === undefined ? [id] : [id, stream],
+  );
+  return rows.length ? "local" : "accepted";
 }

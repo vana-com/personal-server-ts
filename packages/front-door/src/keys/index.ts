@@ -10,5 +10,6 @@ export * from "./delivery/errors.js";
 export * from "./delivery/seal.js";
 export * from "./delivery/types.js";
 export * from "./signers/cutover-read.js";
+export * from "./signers/replication-read.js";
 export * from "./signers/session.js";
 export * from "./signers/storage-reads.js";

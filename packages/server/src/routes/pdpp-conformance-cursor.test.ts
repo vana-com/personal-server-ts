@@ -58,7 +58,8 @@ const GRANT = {
 };
 
 const clientAuth: PdppAuthorizationService = {
-  async resolveToken() {
+  async resolveToken(token) {
+    if (token !== "t" && token !== "second-session") return { active: false };
     return {
       active: true,
       tokenKind: "client" as const,
@@ -181,7 +182,7 @@ describe("a malformed cursor is 400 invalid_cursor, never 500", () => {
     await expectInvalidCursor(res);
   });
 
-  it("still serves a valid cursor", async () => {
+  it("resumes a copied cursor on a second session of the same grant", async () => {
     // Positive control: the narrowing above must not reject store-minted
     // stream + epoch bound cursors.
     // A store-minted cursor never leaves the RS unsealed (RS item 21), so

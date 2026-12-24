@@ -1,8 +1,15 @@
 import type { SqlDriver, SqlReader } from "./driver.js";
-import { MAX_STATEMENT_PARAMS, type StatementGuard } from "./query.js";
+import {
+  MAX_STATEMENT_PARAMS,
+  type RecordReadMode,
+  type StatementGuard,
+} from "./query.js";
 import { pinStream, readMark } from "./complete-read.js";
 import { PartialViewMoved } from "./partial-read.js";
-import { READABLE_STREAM_STATE } from "./local-heads.js";
+import {
+  READABLE_STREAM_STATE,
+  LOCAL_REPLICATION_VISIBLE_HEADS,
+} from "./local-heads.js";
 import {
   effectiveControl,
   type Connection,
@@ -66,10 +73,22 @@ export function aliasViewCheck(
   connection: Connection,
   installed: readonly Stream[],
   epochs: ReadonlyMap<string, number>,
+  mode: RecordReadMode = false,
+  assertCurrent?: () => Promise<void>,
 ): AliasViewCheck {
+  const table =
+    mode === "local"
+      ? LOCAL_REPLICATION_VISIBLE_HEADS
+      : mode === "accepted"
+        ? "log_accepted_heads"
+        : mode
+          ? "log_final_heads"
+          : READABLE_STREAM_STATE;
+  const position = mode ? "position" : "head_version";
+  const hash = mode ? "data_hash" : "head_data_hash";
   const heads = installed.map(
-    () => `EXISTS (SELECT 1 FROM ${READABLE_STREAM_STATE} s WHERE s.connection_id = ? AND s.stream = ?
-                AND s.head_version = ? AND s.head_data_hash = ?)
+    () => `EXISTS (SELECT 1 FROM ${table} s WHERE s.connection_id = ? AND s.stream = ?
+                AND s.${position} = ? AND s.${hash} = ?)
          AND COALESCE((SELECT m.epoch FROM stream_change_marks m
                         WHERE m.connection_id = ? AND m.stream = ?), 0) = ?`,
   );
@@ -99,7 +118,9 @@ export function aliasViewCheck(
   return Object.assign(
     async () => {
       const [row] = await db.query<{ ok: number }>(sql, params);
-      return row?.ok === 1;
+      if (row?.ok !== 1) return false;
+      await assertCurrent?.();
+      return true;
     },
     { guard: { sql: condition, params } },
   );

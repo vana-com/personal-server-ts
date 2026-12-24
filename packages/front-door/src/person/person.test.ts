@@ -67,7 +67,7 @@ afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close();
 });
 
-async function hostedAccount() {
+async function hostedAccount(movesSigner?: typeof owner) {
   const account = await createHostedAccount({
     owner,
     masterSignature: secret.secret,
@@ -75,6 +75,7 @@ async function hostedAccount() {
     streamRoot: "legacy-v1",
     chainId: CHAIN_ID,
     dataRegistry: gatewayConfig.contracts.dataRegistry as `0x${string}`,
+    movesSigner,
   });
   cleanup.push(() => account.close());
   account.remote.receipt = await account.switchReceipt();
@@ -87,6 +88,7 @@ async function hostedAccount() {
 async function sandbox(
   shared?: Awaited<ReturnType<typeof hostedAccount>>,
   store?: ReturnType<typeof createStoredPositions>,
+  extra: Record<string, unknown> = {},
 ) {
   const root = await mkdtemp(join(tmpdir(), "person-"));
   cleanup.push(() => rm(root, { recursive: true, force: true }));
@@ -157,11 +159,13 @@ async function sandbox(
     return `http://127.0.0.1:${(remote.address() as net.AddressInfo).port}`;
   }
   const settings = join(root, "settings.json");
+  account.remote.gatewayOrigin = await endpoint(GATEWAY);
   await writeFile(
     settings,
     JSON.stringify({
-      gateway: { ...gatewayConfig, url: await endpoint(GATEWAY) },
+      gateway: { ...gatewayConfig, url: account.remote.gatewayOrigin },
       storageUrl: await endpoint(STORAGE),
+      ...extra,
     }),
   );
   const path = join(root, "keeper");
@@ -426,6 +430,41 @@ it("alternates two sandboxes on a single published chain through position nine",
       ).toHaveLength(1);
   }
 }, 20000);
+
+it.each(["the Gateway's key", "another key"])(
+  "reads a source that moved when the settings name %s",
+  async (name) => {
+    const signer = privateKeyToAccount(`0x${"91".repeat(32)}`);
+    const shared = await hostedAccount(signer);
+    const s = await sandbox(shared, undefined, {
+      gatewayReceiptSigner:
+        name === "another key" ? app.address : signer.address,
+    });
+    await s.account.collect("chatgpt", {
+      conversations: [{ id: "1", title: "before" }],
+    });
+    await s.account.move("chatgpt");
+    await s.account.collect("chatgpt", {
+      conversations: [{ id: "1", title: DATA }],
+    });
+    const { call } = await s.assign();
+    const { body } = await call().answer;
+    expect(body).not.toContain("before");
+    if (name === "another key") {
+      expect(body).toContain('"isError":true');
+      expect(body).not.toContain(DATA);
+      return;
+    }
+    expect(body, s.output()).toContain(DATA);
+    const asked = s.callbacks
+      .filter(({ path }) => path === "/v1/replication-reads/sign")
+      .map(({ body }) => (body as { kind: string }).kind);
+    expect(new Set(asked)).toEqual(
+      new Set(["successor", "versions", "object"]),
+    );
+    expect(s.account.remote.writes).toEqual([]);
+  },
+);
 
 it("waits for its owner, serves a signed read and saves its position on the callbacks socket", async () => {
   const s = await sandbox();

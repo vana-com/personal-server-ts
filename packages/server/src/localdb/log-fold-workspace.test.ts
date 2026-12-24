@@ -390,6 +390,48 @@ describe("the disk fold is foldLog", () => {
     ]);
   });
 
+  it("preserves a leading BOM in stream names and run identifiers", async () => {
+    const db = await database();
+    const normal = "s";
+    const marked = "\uFEFFs";
+    const upsert = (
+      stream: string,
+      run: string,
+      value: number,
+    ): LogOperation => ({
+      kind: "upsert",
+      stream,
+      pkHash: "a".repeat(64),
+      stamp: { o: 1, r: run },
+      ordinal: 0,
+      firstSeen: null,
+      value: { id: "key", value },
+    });
+    const segment: Segment<LogOperation> = {
+      format: LOG_FORMAT,
+      ...CONTEXT,
+      position: 1,
+      observedAt: 1,
+      base: 0,
+      snapshot: null,
+      refs: [],
+      streams: [meta(normal), meta(marked)],
+      operations: [
+        upsert(marked, "r", 1),
+        upsert(normal, "\uFEFFr", 2),
+        upsert(normal, "r", 3),
+      ],
+    };
+    const mine = await fold(db, { parts: [], segments: [segment] });
+    expect(mine.entries).toEqual(
+      foldLog({ snapshot: [], segments: [segment] }).entries,
+    );
+    expect(mine.entries).toMatchObject([
+      { stream: normal, stamp: { r: "\uFEFFr" }, value: { value: 2 } },
+      { stream: marked, stamp: { r: "r" }, value: { value: 1 } },
+    ]);
+  });
+
   it("agrees across many pages", async () => {
     const db = await database();
     const h = history(7, { keys: 400, segments: 6, opsPerSegment: 120 });

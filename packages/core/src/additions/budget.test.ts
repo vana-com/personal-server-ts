@@ -131,3 +131,22 @@ it("holds concurrent host allowances and settles actual bytes after cancellation
   owner.charge(450);
   expect(owner.remaining).toBe(0);
 });
+it("cancels a response that exceeds its object limit before charging a contiguous copy", async () => {
+  let cancelled = false;
+  const response = new Response(
+    new ReadableStream({
+      start(controller) {
+        controller.enqueue(new Uint8Array(5));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    }),
+  );
+  const budget = Object.assign(new AdditionsBudget(8), { maxResponseBytes: 4 });
+  await expect(readBoundedResponse(response, budget)).rejects.toThrow(
+    /declared byte limit/,
+  );
+  expect(cancelled).toBe(true);
+  expect(budget.remaining).toBe(8);
+});

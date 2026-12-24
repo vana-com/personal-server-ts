@@ -29,6 +29,7 @@ import type { McpConnectionRecord } from "./types.js";
 import type { ServerAccount } from "../keys/server-account.js";
 import {
   resolveDataListGrantScopes,
+  dataReadGrantRevision,
   verifyDataReadPolicy,
 } from "../policy/data-read.js";
 import type {
@@ -385,6 +386,11 @@ export function createMcpSessionAuthPort(params: {
         },
       );
 
+      const authorized = {
+        builder: params.builderAddress,
+        grantId: grant.id,
+        grantRevision: dataReadGrantRevision(grant),
+      };
       // Paid session: enforce x402 per read (reuses the exact HTTP cycle). The
       // read client forwards the app's `X-PAYMENT` proof on `input.request`.
       // A table-of-contents read carries no values and its tool takes no
@@ -424,7 +430,7 @@ export function createMcpSessionAuthPort(params: {
             );
           }
           if (ownAppRead) {
-            return { builder: params.builderAddress, grantId: grant.id };
+            return authorized;
           }
         }
         const cycle = await handleX402Cycle({
@@ -465,7 +471,7 @@ export function createMcpSessionAuthPort(params: {
         // cycle.kind === "ok" — payment settled; proceed to read.
       }
 
-      return { builder: params.builderAddress, grantId: grant.id };
+      return authorized;
     },
   };
 }

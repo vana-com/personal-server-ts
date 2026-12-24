@@ -8,6 +8,10 @@ import {
 } from "viem";
 import { z } from "zod";
 import type { RequestSigner } from "../signing/request-signer.js";
+import {
+  replicationScopeUri,
+  versionPageUri,
+} from "../stream-sync/replication-read-uris.js";
 
 // Gateway contract: data-gateway/docs/version-inventory.md at 228bbf1cd6893a5b34da248832d8861f245d6d3d.
 const uint256 = z
@@ -34,6 +38,9 @@ const headSchema = commitments.extend({ deletedAt: timestamp.nullable() });
 const versionSchema = commitments.extend({
   addedAt: timestamp,
   isTombstone: z.boolean(),
+  metadata: z.unknown().optional(),
+  acceptanceReceipt: z.unknown().optional(),
+  finalDisposition: z.unknown().optional(),
 });
 const pageSchema = z.object({
   data: z.object({
@@ -66,6 +73,33 @@ const scopesSchema = z.object({
     nextCursor: z.string().min(1).nullable(),
   }),
 });
+const signedHeadSchema = z.object({
+  environment: z.object({
+    origin: z.string(),
+    chainId: uint256,
+    registry: address,
+  }),
+  ownerAddress: address,
+  head: z.object({
+    scope: scopeSchema,
+    version: uint256,
+    dataHash: hash,
+    metadataHash: hash,
+  }),
+  attemptId: hash,
+  acceptanceHash: hash,
+  state: z.enum([
+    "absent",
+    "unreplicated",
+    "accepted",
+    "finalized",
+    "history-only",
+    "conflict",
+  ]),
+  issuedAt: z.number().int().nonnegative(),
+  signature: z.string().regex(/^0x[0-9a-fA-F]{130}$/),
+});
+export type SignedHeadWire = z.infer<typeof signedHeadSchema>;
 const tombstoneData = keccak256(stringToBytes("vana.data-point.tombstone.v1"));
 const tombstoneMetadata = keccak256(
   stringToBytes("vana.data-point.tombstone.metadata.v1"),
@@ -206,7 +240,13 @@ export function createVersionInventoryClient(options: {
       .max(1000)
       .parse(paging.limit ?? 100);
     const id = idFor(scope);
-    const uri = `/v1/data/${id}/versions?${new URLSearchParams({ user: owner, scope, after, limit: String(limit) })}`;
+    const uri = versionPageUri({
+      dataPointId: id,
+      owner,
+      scope,
+      after,
+      limit,
+    });
     const result = pageSchema.parse(
       await read(uri, paging.signal, true, paging.budget),
     );
@@ -357,7 +397,18 @@ export function createVersionInventoryClient(options: {
       : null;
   }
 
-  return { page, list, listScopes, head };
+  /** The Gateway's signed statement of a scope's head. The caller verifies
+   * the signature, environment, owner and freshness. */
+  async function signedHead(
+    scope: string,
+    signal?: AbortSignal,
+  ): Promise<SignedHeadWire> {
+    scopeSchema.parse(scope);
+    const uri = replicationScopeUri("head", owner, scope);
+    return signedHeadSchema.parse(await read(uri, signal));
+  }
+
+  return { page, list, listScopes, head, signedHead };
 }
 export type VersionInventoryClient = ReturnType<
   typeof createVersionInventoryClient

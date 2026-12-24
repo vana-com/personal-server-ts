@@ -8,6 +8,7 @@ import {
   sName,
   world,
 } from "./log-world.test-utils.js";
+import { cutoverFixture } from "./replication-cutover-fixture.test-utils.js";
 
 afterEach(closeWorldDrivers);
 
@@ -101,4 +102,28 @@ it("a stale absent control discards a failed speculative fetch without applying 
   ).rejects.toBeInstanceOf(RegistryUnavailableBeforeWriteError);
   expect(gets).toBe(1);
   expect(await b.rows()).toEqual(before);
+});
+
+it("does not look for a moved source's log at the address of the old one", async () => {
+  const fx = await cutoverFixture();
+  await fx.writer.run("seed", [{ stream: "s0", id: "one" }]);
+  await fx.writer.cycle();
+  const moved = await fx.writer.sync.seedReplicationLifetime({
+    connectionId: CONTROL,
+  });
+  if (moved.kind !== "activated") throw new Error(moved.kind);
+  const peer = await fx.peer();
+  for (const device of [fx.writer, peer]) {
+    await device.cycle();
+    await device.cycle();
+    expect(
+      device.gets.filter((key) => key.startsWith(`${moved.lifetime}.`)),
+    ).toEqual([]);
+  }
+  expect(
+    await peer.db.query(
+      "SELECT record_key FROM records WHERE connection_id=?",
+      [moved.lifetime],
+    ),
+  ).toEqual([{ record_key: "one" }]);
 });

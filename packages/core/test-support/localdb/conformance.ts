@@ -15,6 +15,10 @@ import {
 } from "../../dist/localdb/index.js";
 import { pendingInterruptedRuns } from "../../dist/localdb/log-publish-interrupted.js";
 import { readPublicationStatus } from "../../dist/localdb/run-receipts.js";
+import {
+  LEGACY_READER_VERSION,
+  readSchemaExtension,
+} from "../../dist/localdb/reader-floor.js";
 import { MIGRATIONS } from "../../dist/localdb/schema.js";
 
 const ID = { owner: "0xAbC", network: "moksha", deviceId: "dev-1" };
@@ -143,8 +147,9 @@ export function runDriverConformance(
     it("migrates a new file to the current schema and keeps data on reopen", async () => {
       const { driver, db } = await fresh();
       expect(await db.query("PRAGMA user_version")).toEqual([
-        { user_version: MIGRATIONS.length },
+        { user_version: LEGACY_READER_VERSION },
       ]);
+      expect(await readSchemaExtension(db)).toBe(MIGRATIONS.length);
       await seedConnection(db);
       await driver.close();
       const again = await makeDriver();
@@ -206,8 +211,9 @@ export function runDriverConformance(
       await driver.close();
       const reopened = await openLocalDb(await makeDriver(), ID);
       expect(await reopened.query("PRAGMA user_version")).toEqual([
-        { user_version: MIGRATIONS.length },
+        { user_version: LEGACY_READER_VERSION },
       ]);
+      expect(await readSchemaExtension(reopened)).toBe(MIGRATIONS.length);
       expect(
         await reopened.query(
           `SELECT run_id, publication_state, publication_attempt, publication_attempt_outcome FROM run_streams`,
@@ -239,7 +245,13 @@ export function runDriverConformance(
         async batch(statements) {
           const result = await driver.batch(statements);
           if (
-            statements.some(({ sql }) => /^PRAGMA user_version = /.test(sql))
+            statements.some(
+              ({ sql }) =>
+                /^PRAGMA user_version = /.test(sql) ||
+                sql.startsWith(
+                  "INSERT OR REPLACE INTO localdb_schema_extension",
+                ),
+            )
           ) {
             const [version] = await driver.query<{ user_version: number }>(
               "PRAGMA user_version",
@@ -251,7 +263,8 @@ export function runDriverConformance(
               "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'legacy_erase_intents'",
             );
             steps.push({
-              version: version!.user_version,
+              version:
+                (await readSchemaExtension(driver)) ?? version!.user_version,
               receiptRevision: columns.some(
                 (column) => column.name === "revision",
               ),
@@ -311,13 +324,23 @@ export function runDriverConformance(
         ...TEMP_TABLES.map((sql) => ({ sql })),
       ]);
       await seedConnection(driver);
-      await merge(
-        driver,
-        "local",
-        "m",
-        stage("m", "bb02", "2", 1, "r", '{"v":"b"}'),
-        stage("m", "aa01", "1", 2, "r", '{"v":"a"}'),
-      );
+      // This fixture predates replication suppression. Seed its historical
+      // records directly so the migration starts from that installed schema.
+      await driver.batch([
+        {
+          sql: `INSERT INTO records
+            (connection_id,stream,pk_hash,record_key,stamp_o,stamp_r,body,body_sha256,body_bytes)
+            VALUES ('c1','s','bb02','2',1,'r',?,?,?), ('c1','s','aa01','1',2,'r',?,?,?)`,
+          params: [
+            '{"v":"b"}',
+            'sha-{"v":"b"}',
+            9,
+            '{"v":"a"}',
+            'sha-{"v":"a"}',
+            9,
+          ],
+        },
+      ]);
       const rows = () => driver.query("SELECT * FROM records ORDER BY pk_hash");
       const logged = () => log(driver);
       const objects = () =>
@@ -336,28 +359,28 @@ export function runDriverConformance(
 
       expect(await rows()).toEqual(before.rows);
       expect(await logged()).toEqual(before.log);
-      // The same indexes and triggers, every later migration's records
-      // trigger, and the unique index that replaces the WITHOUT ROWID key.
+      // Preserve the old objects, with replacements only where a later
+      // migration explicitly supplies a new definition for the same trigger.
+      const expected = new Map(
+        before.objects.map((object) => [object.name, object]),
+      );
+      for (const sql of MIGRATIONS.slice(rebuild + 1).flat()) {
+        if (!sql.startsWith("CREATE TRIGGER ") || !/\bON records\b/.test(sql))
+          continue;
+        const name = /^CREATE TRIGGER (\w+)/.exec(sql)![1]!;
+        expected.set(name, {
+          type: "trigger",
+          name,
+          sql: sql.replaceAll("\n", " "),
+        });
+      }
+      expected.set("records_key", {
+        type: "index",
+        name: "records_key",
+        sql: "CREATE UNIQUE INDEX records_key ON records(connection_id, stream, pk_hash)",
+      });
       expect(await objects()).toEqual(
-        [
-          ...before.objects,
-          ...MIGRATIONS.slice(rebuild + 1)
-            .flat()
-            .filter(
-              (sql) =>
-                sql.startsWith("CREATE TRIGGER ") && /\bON records\b/.test(sql),
-            )
-            .map((sql) => ({
-              type: "trigger",
-              name: /^CREATE TRIGGER (\w+)/.exec(sql)![1]!,
-              sql: sql.replaceAll("\n", " "),
-            })),
-          {
-            type: "index",
-            name: "records_key",
-            sql: "CREATE UNIQUE INDEX records_key ON records(connection_id, stream, pk_hash)",
-          },
-        ].sort((a, b) => (a.name < b.name ? -1 : 1)),
+        [...expected.values()].sort((a, b) => (a.name < b.name ? -1 : 1)),
       );
       const [table] = await driver.query<{ sql: string }>(
         "SELECT replace(sql, char(10), ' ') AS sql FROM sqlite_master WHERE type = 'table' AND name = 'records'",

@@ -607,7 +607,11 @@ describe("the fence's cost on a flag-off database", () => {
       schemaDb.close();
     }
     expect(triggerSet(closed)).toEqual(triggerSet(schemaOnly));
-    expect(triggerSet(never)).toEqual([]);
+    expect(triggerSet(never)).toEqual(
+      main.objects
+        .filter((object) => object.type === "trigger")
+        .map(({ name, sql }) => ({ name, sql })),
+    );
     // A build without the door writing to an enabled database: the fence
     // stays, trips on the first row, then costs one point read per row.
     const fenced = enabledDatabase();

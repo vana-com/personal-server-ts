@@ -735,7 +735,6 @@ describe("disk-backed bootstrap swap", () => {
           )
         )[0]?.version ?? 0;
       const initial = await token();
-      expect((await ownerSnapshot(d)).ids).toEqual([]);
       const batch = d.db.batch.bind(d.db);
       let beforeFinish = -1;
       let afterFinish = -1;
@@ -753,6 +752,9 @@ describe("disk-backed bootstrap swap", () => {
         afterFinish = await token();
         return result;
       };
+      // The read starts the load, so it may already see the first settled part.
+      // It never sees a record a later part replaces or deletes.
+      expect(["", "safe"]).toContain((await ownerSnapshot(d)).ids.join());
       await applyConnection(d.deps, CONNECTION_ID);
       expect(sawSwap).toBe(mode === "swap");
       expect(beforeFinish).toBeGreaterThanOrEqual(initial);

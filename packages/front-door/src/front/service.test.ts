@@ -1905,7 +1905,8 @@ it("refunds a gateway failure reported in a completed tool response", async () =
   };
   await (await client.call()).json();
   expect(charges()).toEqual([1, -1]);
-  expect(await activity()).toMatchObject([{ outcome: "failed" }]);
+  // The record is written after the answer ends.
+  await expect.poll(activity).toMatchObject([{ outcome: "failed" }]);
 });
 
 it.each([false, true])(

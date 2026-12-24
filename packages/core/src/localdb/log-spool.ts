@@ -26,6 +26,7 @@ import { deleteSession, newSession, PROCESS, SPOOL } from "./log-scratch.js";
 /** One sealed object waiting for upload, by its blob name in the log scope. */
 export interface SpooledObject {
   readonly name: string;
+  readonly session: string;
   /** The sealed length. */
   readonly bytes: number;
   /** The sealed bytes, read when called. */
@@ -98,6 +99,7 @@ export function openSpool(
       const length = cipher.length;
       added.set(name, {
         name,
+        session,
         bytes: length,
         async read() {
           const whole = new Uint8Array(length);

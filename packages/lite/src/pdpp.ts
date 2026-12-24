@@ -133,7 +133,11 @@ type HostOptions = {
   authorizeOwner(request: Request): Promise<void>;
   accountStorageMode: OwnedAccountStorageMode;
   localSync?: () => Promise<LocalSync>;
-  legacyRecordList?(request: Request, stream: string): Promise<Response>;
+  localOwnerRecords?(
+    request: Request,
+    stream: string,
+    recordKey?: string,
+  ): Promise<Response>;
   /**
    * Where the owner's access feed is kept; app reads are recorded here.
    * Required: a host without one would serve reads that never reach the feed.
@@ -234,6 +238,7 @@ export function createLitePdpp(options: LitePdppOptions, host: HostOptions) {
       exposeHeaders: [
         "PDPP-Version",
         "Request-Id",
+        "PDPP-Refusal-Reason",
         "WWW-Authenticate",
         "Retry-After",
         "Cache-Control",
@@ -267,17 +272,23 @@ export function createLitePdpp(options: LitePdppOptions, host: HostOptions) {
         async (state) => {
           const match =
             c.req.method === "GET" &&
-            /^\/v1\/streams\/([^/]+)\/records$/.exec(c.req.path);
-          const source = new URL(c.req.url).searchParams.get("source");
+            /^\/v1\/streams\/([^/]+)\/records(?:\/([^/]+))?$/.exec(c.req.path);
+          const query = new URL(c.req.url).searchParams;
+          const source =
+            match && match[2] !== undefined
+              ? query.get("instance_id")
+              : query.get("source");
           if (
             match &&
-            host.legacyRecordList &&
+            host.localOwnerRecords &&
+            (match[2] === undefined || source !== null) &&
             !state.hasSource(source) &&
             (await verifyExistingOwner(c.req.raw))
           ) {
-            return host.legacyRecordList(
+            return host.localOwnerRecords(
               c.req.raw,
               decodeURIComponent(match[1]),
+              match[2] === undefined ? undefined : decodeURIComponent(match[2]),
             );
           }
           const response = await state.routes.fetch(c.req.raw);

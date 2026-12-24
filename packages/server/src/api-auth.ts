@@ -13,6 +13,7 @@ import type {
 import {
   resolveDataListGrantScopes,
   verifyDataReadPolicy,
+  dataReadGrantRevision,
 } from "@opendatalabs/personal-server-ts-core/policy";
 import {
   createInMemoryWriteProofReplayStore,
@@ -407,7 +408,11 @@ export function createServerApiAuth(
           runtimeAvailability: deps.runtimeAvailability,
         },
       );
-      return { builder: result.auth.signer, grantId: grant.id };
+      return {
+        builder: result.auth.signer,
+        grantId: grant.id,
+        grantRevision: dataReadGrantRevision(grant),
+      };
     },
   };
 }

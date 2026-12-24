@@ -4,6 +4,7 @@
 // writes. The writer is `publishLog` (log-publish.ts); this module holds the
 // steps its snapshot shares with the run store.
 
+import { hasDeleteIntent } from "./source-delete-admission.js";
 import { keccakOf, type StreamCryptoPort } from "../stream-sync/crypto-port.js";
 import {
   toHex,
@@ -204,18 +205,6 @@ export async function lifetimeHolds(
     [connectionId],
   );
   return row !== undefined && Number(row.generation) === generation;
-}
-
-/** A local delete of the connector is under way: nothing is published. */
-export async function hasDeleteIntent(
-  deps: LocalSyncDeps,
-  connector: string,
-): Promise<boolean> {
-  const rows = await deps.db.query(
-    "SELECT 1 FROM delete_intents WHERE connector=?",
-    [connector],
-  );
-  return rows.length > 0;
 }
 
 /**

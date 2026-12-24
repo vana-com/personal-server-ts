@@ -592,6 +592,18 @@ it.each([
   },
 );
 
+it("preserves the retired lifetime hint on a batch refusal", async () => {
+  const lifetime = "pdpp.x~1234567890abcdef";
+  const { registry } = gatewayAnswering(() =>
+    Response.json({ error: "scope-retired", lifetime }, { status: 409 }),
+  );
+  await expect(registry.postBatch!(batchRequest)).rejects.toMatchObject({
+    name: "RegistryScopeRetiredError",
+    status: 409,
+    lifetime,
+  });
+});
+
 it("a reply that did not say whether the rows landed is ambiguous, a refusal is not", async () => {
   for (const status of [500, 503, 429]) {
     const { registry } = gatewayAnswering(() => new Response("{}", { status }));

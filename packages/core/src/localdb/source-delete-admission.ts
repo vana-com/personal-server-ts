@@ -1,4 +1,5 @@
 import { ProtocolError } from "../errors/catalog.js";
+import type { SqlReader } from "./driver.js";
 
 export interface SourceDeleteIntent {
   readonly id: string;
@@ -88,4 +89,16 @@ export interface SourceDeleteJournal {
   prepare(plan: () => SourceDeleteIntent | null): SourceDeleteIntent | null;
   complete(intent: SourceDeleteIntent, reset: () => void): void;
   run<T>(intent: SourceDeleteIntent, work: () => Promise<T>): Promise<T | null>;
+}
+
+/** A local delete of the connector is under way: nothing is published. */
+export async function hasDeleteIntent(
+  deps: { readonly db: SqlReader },
+  connector: string,
+): Promise<boolean> {
+  const rows = await deps.db.query(
+    "SELECT 1 FROM delete_intents WHERE connector=?",
+    [connector],
+  );
+  return rows.length > 0;
 }
