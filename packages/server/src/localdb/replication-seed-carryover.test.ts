@@ -164,10 +164,10 @@ it.each(["G3", "409"] as const)(
   },
 );
 
-it.each(["present", "missing", "corrupt", "unavailable"] as const)(
+it.each(["present", "missing", "corrupt"] as const)(
   "migrates a %s uncached attachment with a durable seed report",
   async (condition) => {
-    const { w, writer, peer, interrupts } = await cutoverFixture();
+    const { w, writer, interrupts, peer } = await cutoverFixture();
     const bytes = new Uint8Array([3, 1, 4]);
     const blobId = createHash("sha256").update(bytes).digest("hex");
     await writer.run(
@@ -182,13 +182,7 @@ it.each(["present", "missing", "corrupt", "unavailable"] as const)(
     if (condition === "missing") w.innerBlobs.delete(legacyKey);
     if (condition === "corrupt")
       await w.innerBlobs.put(legacyKey, new Uint8Array([1]));
-    const seeder = await peer({
-      dbFile: tempDbFile(),
-      async beforeGet(key) {
-        if (condition === "unavailable" && key === legacyKey)
-          throw new Error("legacy object is unavailable");
-      },
-    });
+    const seeder = await peer({ dbFile: tempDbFile() });
     await seeder.sync.apply();
     expect(await seeder.db.query("SELECT blob_id FROM blobs")).toEqual([]);
     interrupts.add(1);
@@ -216,6 +210,50 @@ it.each(["present", "missing", "corrupt", "unavailable"] as const)(
     expect(await keys(second, activation.lifetime)).toHaveLength(1);
   },
 );
+
+it("waits for an attachment storage cannot serve now instead of losing it", async () => {
+  const { w, writer, peer } = await cutoverFixture();
+  const bytes = new Uint8Array([3, 1, 4]);
+  const blobId = createHash("sha256").update(bytes).digest("hex");
+  await writer.run(
+    "with-attachment",
+    [{ stream: "s0", id: "seed", blobId: `sha256:${blobId}` }],
+    { blob: { hash: blobId, bytes } },
+  );
+  await writer.cycle();
+  const legacyKey = `${CONTROL}.s0/g1-b-${blobId}`;
+  let outage = true;
+  const seeder = await peer({
+    dbFile: tempDbFile(),
+    async beforeGet(key) {
+      if (outage && key === legacyKey)
+        throw new Error("legacy object is unavailable");
+    },
+  });
+  await seeder.sync.apply();
+  await expect(
+    seeder.sync.seedReplicationLifetime({ connectionId: CONTROL }),
+  ).resolves.toMatchObject({ kind: "retry" });
+  expect(await readAttempt(seeder.db, CONTROL)).toBeNull();
+  const shown = await seeder.sync.query.getRecord({
+    connectionId: CONTROL,
+    stream: "s0",
+    recordKey: "seed",
+  });
+  expect(shown).not.toBeNull();
+
+  outage = false;
+  await expect(
+    seeder.sync.seedReplicationLifetime({ connectionId: CONTROL }),
+  ).resolves.toMatchObject({
+    kind: "activated",
+    report: { attachmentLossCount: 0, attachmentLosses: [] },
+  });
+  w.innerBlobs.delete(legacyKey);
+  const second = await w.device("fresh", { cutover: seeder.deps.cutover });
+  await second.sync.apply();
+  expect((await second.sync.blobs.get(blobId))?.bytes).toEqual(bytes);
+});
 
 const grantLink = () => ({ connector: CONNECTOR, namespace: "" });
 const grantPage = { instanceIds: ["handle"], limit: 1 };

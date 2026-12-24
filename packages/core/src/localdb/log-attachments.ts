@@ -115,9 +115,16 @@ export function createSeedAttachmentInventory(
           seen.add(key);
           const oldScope = streamScope(legacy.connector, legacy.ns, stream);
           const scope = streamScope(legacy.connector, successorNs, stream);
+          // `null` says the object does not exist. A failed read says nothing
+          // about it, so it must not be reported as a loss: the successor
+          // never looks in the legacy scope again.
+          let unread: unknown;
           const cipher = await deps.blobs
             .get(`${oldScope}/g${legacy.generation}-b-${blobId}`)
-            .catch(() => null);
+            .catch((error: unknown) => {
+              unread = error ?? new Error("legacy attachment read failed");
+              return null;
+            });
           let bytes: Uint8Array | undefined;
           if (cipher !== null) {
             try {
@@ -147,6 +154,12 @@ export function createSeedAttachmentInventory(
             references.set(
               key,
               await spoolReference(spool, stream, blobId, sealed),
+            );
+          } else if (unread !== undefined) {
+            // The connection stays on its legacy log and the seed is retried.
+            throw new Error(
+              `cutover: legacy attachment ${blobId} could not be read`,
+              { cause: unread },
             );
           } else {
             losses.push({ stream, blobId });
