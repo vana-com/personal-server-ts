@@ -1,3 +1,4 @@
+import { hasDeleteIntent } from "./source-delete-admission.js";
 import {
   streamLogRunStamps,
   streamLogRunStampsDigest,
@@ -71,7 +72,6 @@ import {
 import { openFoldWorkspace } from "./log-fold-workspace.js";
 import { openSpool, type Spool, type SpooledObject } from "./log-spool.js";
 import { connectionLifetime } from "./purge.js";
-import { hasDeleteIntent } from "./publish.js";
 import { holdMemory } from "./transfer-memory.js";
 import { readPartsAhead } from "./part-readahead.js";
 

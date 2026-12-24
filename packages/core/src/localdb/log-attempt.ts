@@ -1,3 +1,4 @@
+import { hasDeleteIntent } from "./source-delete-admission.js";
 import {
   ciphertextLogMetadata,
   ciphertextSha256,
@@ -8,7 +9,6 @@ import type { SeedReplicationReport } from "./replication-host.js";
 import type { LocalSyncDeps } from "./deps.js";
 import { suppressionCount } from "./log-owner-suppression.js";
 import { GatewayPublicationRefusedError } from "./log-gateway-writer.js";
-import { hasDeleteIntent } from "./publish.js";
 import { sha256 } from "@noble/hashes/sha2";
 import { bytesToHex } from "@noble/hashes/utils";
 import type { SqlDriver, SqlStatement } from "./driver.js";

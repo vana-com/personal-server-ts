@@ -1,3 +1,4 @@
+import { hasDeleteIntent } from "./source-delete-admission.js";
 import {
   classifyControl,
   controlHashes,
@@ -19,7 +20,6 @@ import { fetchWireSegment } from "./log-apply.js";
 import { sameControl } from "./log-preview.js";
 import { logMember, sameHash } from "./log-replication-evidence.js";
 import { PENDING_RUN } from "./publication-work.js";
-import { hasDeleteIntent } from "./publish.js";
 
 export interface AttemptRunCoverage {
   readonly runId: string;

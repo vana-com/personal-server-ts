@@ -1,3 +1,4 @@
+import { hasDeleteIntent } from "./source-delete-admission.js";
 import { installLogAttachments } from "./log-attachments.js";
 import { oweEveryRecord, rebaseCutoverPending } from "./log-cutover-pending.js";
 import {
@@ -5,7 +6,6 @@ import {
   publishSuccessor,
   withdrawSuccessor,
 } from "./log-cutover-publish.js";
-import { hasDeleteIntent } from "./publish.js";
 import { assertCertifiedBase } from "./log-finalized-view.js";
 import { previewTouches, suppressedKeys } from "./log-owner-suppression.js";
 import { settleAttempt } from "./log-attempt.js";

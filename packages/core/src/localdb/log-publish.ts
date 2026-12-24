@@ -1,3 +1,4 @@
+import { hasDeleteIntent } from "./source-delete-admission.js";
 import { discoverReplicationSuccessor } from "./log-cutover.js";
 import { completeCarry } from "./log-cutover-publish.js";
 import { GatewayPublicationRefusedError } from "./log-gateway-writer.js";
@@ -238,7 +239,6 @@ import {
   discardFencedRuns,
   discardForeignLifetimeRuns,
   excludeSeedsIfAny,
-  hasDeleteIntent,
   lifetimeHolds,
   planStream,
   submitLogBatch,

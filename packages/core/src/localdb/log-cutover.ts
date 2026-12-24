@@ -1,3 +1,4 @@
+import { hasDeleteIntent } from "./source-delete-admission.js";
 import {
   controlScope,
   parseScope,
@@ -32,7 +33,6 @@ import type {
   StreamLogAcceptance,
   StreamLogCutover,
 } from "./log-replication-evidence.js";
-import { hasDeleteIntent } from "./publish.js";
 import { replicationReaderFloor } from "./reader-floor.js";
 import type {
   SeedReplicationLifetime,
