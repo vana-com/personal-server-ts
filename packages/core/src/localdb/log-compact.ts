@@ -51,7 +51,7 @@ import type { LocalSyncDeps } from "./deps.js";
 import { rootConnectionQueue } from "./slot.js";
 import { onLogSuperseded } from "./log-superseded.js";
 import { keccakOf } from "../stream-sync/crypto-port.js";
-import { ciphertextReference } from "../stream-sync/lifetime-custody.js";
+import { ciphertextReference } from "../stream-sync/ciphertext-reference.js";
 import {
   fetchWireSegment,
   fetchWireSnapshotPart,
@@ -63,12 +63,8 @@ import {
   putBodiesOutOfLine,
   resolveBodies,
 } from "./log-bodies.js";
-import {
-  connectionKeyPieces,
-  logKeyReader,
-  resolveFoldKey,
-  spillLogKeys,
-} from "./log-key-pieces.js";
+import { connectionKeyPieces, spillLogKeys } from "./log-key-piece-writer.js";
+import { logKeyReader, resolveFoldKey } from "./log-key-pieces.js";
 import { openFoldWorkspace } from "./log-fold-workspace.js";
 import { openSpool, type Spool, type SpooledObject } from "./log-spool.js";
 import { connectionLifetime } from "./purge.js";

@@ -1,7 +1,7 @@
 import { hasDeleteIntent } from "./source-delete-admission.js";
 import { discoverReplicationSuccessor } from "./log-cutover.js";
 import { completeCarry, owedCarryStreams } from "./log-cutover-publish.js";
-import { GatewayPublicationRefusedError } from "./log-gateway-writer.js";
+import { GatewayPublicationRefusedError } from "./log-publication-refusal.js";
 import {
   isRetired,
   isSuccessor,
@@ -168,7 +168,7 @@ import {
 import { sameHead, type PlanHead } from "../stream-sync/publish-plan.js";
 import { keccakOf } from "../stream-sync/crypto-port.js";
 import { putBodiesOutOfLine } from "./log-bodies.js";
-import { connectionKeyPieces, spillLogKeys } from "./log-key-pieces.js";
+import { connectionKeyPieces, spillLogKeys } from "./log-key-piece-writer.js";
 import { seedFromRecords } from "./log-seed.js";
 import { applyConnection } from "./device-apply.js";
 import {

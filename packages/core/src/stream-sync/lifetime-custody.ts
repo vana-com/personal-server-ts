@@ -2,6 +2,7 @@ import { AdditionsBudget, readBoundedResponse } from "../additions/budget.js";
 import type { RequestSigner } from "../signing/request-signer.js";
 import type { CiphertextReference } from "@opendatalabs/personal-server-ts-stream-sync";
 import { settleFailure } from "../storage/adapters/throttle.js";
+import { assertCustodyCiphertext } from "./ciphertext-reference.js";
 import { ciphertextSha256 } from "./log-metadata.js";
 
 export type { CiphertextReference } from "@opendatalabs/personal-server-ts-stream-sync";
@@ -18,27 +19,6 @@ export interface LifetimeCustodyPort {
     reference: CiphertextReference,
     signal?: AbortSignal,
   ): Promise<Uint8Array | null>;
-}
-
-export function ciphertextReference(
-  ciphertext: Uint8Array,
-): CiphertextReference {
-  return {
-    cipherSha256: ciphertextSha256(ciphertext),
-    sizeBytes: ciphertext.byteLength,
-  };
-}
-
-export function assertCustodyCiphertext(
-  reference: CiphertextReference,
-  ciphertext: Uint8Array,
-) {
-  if (
-    reference.sizeBytes < 1 ||
-    ciphertext.byteLength !== reference.sizeBytes ||
-    ciphertextSha256(ciphertext) !== reference.cipherSha256
-  )
-    throw new Error("Replication ciphertext differs from its length or digest");
 }
 
 export function storageLifetimePath(input: {

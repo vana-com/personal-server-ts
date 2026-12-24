@@ -93,12 +93,12 @@ export const LOCAL_REPLICATION_HEADS = `(SELECT l.* FROM ${EFFECTIVE_LOCAL_HEADS
     AND NOT EXISTS (SELECT 1 FROM delete_intents d JOIN connections c ON c.connector=d.connector
       WHERE c.connection_id=l.connection_id))`;
 
-const key = (a: string, b: string) =>
+const sameRecord = (a: string, b: string) =>
   `${a}.connection_id=${b}.connection_id AND ${a}.stream=${b}.stream AND ${a}.pk_hash=${b}.pk_hash`;
 const localStream = (a: string) =>
   `EXISTS (SELECT 1 FROM ${LOCAL_REPLICATION_HEADS} h WHERE h.connection_id=${a}.connection_id AND h.stream=${a}.stream)`;
 const suppressed = (a: string) =>
-  `EXISTS (SELECT 1 FROM log_owner_suppression d WHERE ${key("d", a)})`;
+  `EXISTS (SELECT 1 FROM log_owner_suppression d WHERE ${sameRecord("d", a)})`;
 const columns = (a: string) =>
   "connection_id,stream,pk_hash,record_key,stamp_o,stamp_r,body,body_sha256,first_o,seen_o,seen_r,body_bytes,stamp_n"
     .split(",")
@@ -113,7 +113,7 @@ const previewWins = (p: string, r: string) =>
         AND (${p}.stamp_o,${p}.stamp_r)=${seenPair(r + ".")}
         AND ${rankAfter(p + ".", r + ".")}) END)`;
 const deletedBy = (table: string, a: string) =>
-  `EXISTS (SELECT 1 FROM ${table} t WHERE ${key("t", a)}
+  `EXISTS (SELECT 1 FROM ${table} t WHERE ${sameRecord("t", a)}
     AND (t.stamp_o,t.stamp_r,t.rank)>(COALESCE(${a}.seen_o,${a}.stamp_o),COALESCE(${a}.seen_r,${a}.stamp_r),1))`;
 
 /** Read-only mixed view: a stream with no serving local head keeps its accepted fold. */
@@ -122,12 +122,12 @@ export const LOCAL_REPLICATION_RECORDS = `(
   UNION ALL
   SELECT ${columns("r")} FROM records r WHERE ${localStream("r")}
     AND NOT ${suppressed("r")} AND NOT ${deletedBy("log_preview_tombstones", "r")}
-    AND NOT EXISTS (SELECT 1 FROM log_preview_records p WHERE ${key("p", "r")} AND ${previewWins("p", "r")})
+    AND NOT EXISTS (SELECT 1 FROM log_preview_records p WHERE ${sameRecord("p", "r")} AND ${previewWins("p", "r")})
   UNION ALL
   SELECT ${columns("p")} FROM log_preview_records p WHERE ${localStream("p")}
     AND NOT ${suppressed("p")} AND NOT ${deletedBy("log_tombstones", "p")}
     AND NOT ${deletedBy("log_preview_tombstones", "p")}
-    AND NOT EXISTS (SELECT 1 FROM records r WHERE ${key("r", "p")} AND NOT ${previewWins("p", "r")})
+    AND NOT EXISTS (SELECT 1 FROM records r WHERE ${sameRecord("r", "p")} AND NOT ${previewWins("p", "r")})
 )`;
 
 export const LOCAL_REPLICATION_VISIBLE_HEADS = `(

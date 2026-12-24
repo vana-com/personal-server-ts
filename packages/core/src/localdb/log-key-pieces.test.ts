@@ -9,8 +9,8 @@ import type { LocalReadDeps } from "./deps.js";
 import {
   connectionKeyPieces,
   createKeyPieceTransport,
-  phoneKeyPieceBudget,
-} from "./log-key-pieces.js";
+} from "./log-key-piece-writer.js";
+import { phoneKeyPieceBudget } from "./log-key-pieces.js";
 
 const size = 17 * 1024 * 1024;
 const hashKey = (key: readonly (string | number | boolean)[]) =>

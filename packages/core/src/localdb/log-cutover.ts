@@ -22,10 +22,8 @@ import { rebaseCutoverPending } from "./log-cutover-pending.js";
 import { verifyLegacyCutoverBasis } from "./log-cutover-basis.js";
 import { isSuccessor, successorId } from "./log-cutover-state.js";
 import type { StreamLogSuccessor } from "./log-cutover-reads.js";
-import {
-  GatewayCutoverRefusedError,
-  GatewayPublicationRefusedError,
-} from "./log-gateway-writer.js";
+import { GatewayCutoverRefusedError } from "./log-gateway-writer.js";
+import { GatewayPublicationRefusedError } from "./log-publication-refusal.js";
 import { prepareSeedAttempt, uploadSeedAttempt } from "./log-publish.js";
 import { RegistryBatchLockLimitError } from "../stream-sync/ports.js";
 import { suppressionCount } from "./log-owner-suppression.js";

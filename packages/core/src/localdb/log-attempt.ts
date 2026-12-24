@@ -8,7 +8,7 @@ import { segmentBlobName } from "@opendatalabs/personal-server-ts-stream-sync";
 import type { SeedReplicationReport } from "./replication-host.js";
 import type { LocalSyncDeps } from "./deps.js";
 import { suppressionCount } from "./log-owner-suppression.js";
-import { GatewayPublicationRefusedError } from "./log-gateway-writer.js";
+import { GatewayPublicationRefusedError } from "./log-publication-refusal.js";
 import { sha256 } from "@noble/hashes/sha2";
 import { bytesToHex } from "@noble/hashes/utils";
 import type { SqlDriver, SqlStatement } from "./driver.js";

@@ -11,10 +11,9 @@ import {
   type LogStreamMeta,
   type WireEntry,
   type WireKey,
-  type WireOperation,
 } from "@opendatalabs/personal-server-ts-stream-sync";
 import { readCustodyObject } from "./log-custody.js";
-import type { LocalReadDeps, LocalSyncDeps } from "./deps.js";
+import type { LocalReadDeps } from "./deps.js";
 import { SPOOL_CHUNK } from "./log-spool.js";
 import { streamSealedBytes } from "../stream-sync/stream-aead.js";
 
@@ -39,20 +38,22 @@ export const DEFAULT_KEY_PIECE_BUDGET = phoneKeyPieceBudget(
   PHONE_STAGED_REQUEST_BYTES / 2,
 );
 
-interface KeyPieceIO {
+export interface KeyPieceReadIO {
   /** Bytes a sealed piece carries beside the STREAM ciphertext. Default 0. */
   readonly frameBytes?: number;
-  seal(clear: Uint8Array): Promise<Uint8Array>;
   open(sealed: Uint8Array): Promise<Uint8Array>;
   /** The port bounds download bytes at the transport, before buffering. */
   read(name: string, maxBytes: number): Promise<Uint8Array | null>;
 }
 
 const encoder = new TextEncoder();
-const sha256Hex = (bytes: Uint8Array) => bytesToHex(sha256(bytes));
+export const sha256Hex = (bytes: Uint8Array) => bytesToHex(sha256(bytes));
 
 /** Canonical JSON for a tuple of scalars, encoded with bounded string slices. */
-function* keyBytes(key: LogKey, pieceBytes: number): Generator<Uint8Array> {
+export function* keyBytes(
+  key: LogKey,
+  pieceBytes: number,
+): Generator<Uint8Array> {
   // One UTF-16 code unit produces at most six bytes when JSON escapes it.
   // A cut may move by one code unit to keep a surrogate pair together.
   const stringUnits = Math.max(2, Math.floor(pieceBytes / 6) - 1);
@@ -102,91 +103,32 @@ function scalarMatches(value: unknown, expected: KeyFieldType | null): boolean {
   );
 }
 
-export function createKeyPieceTransport(
+/** Clear bytes one piece may hold on a host with this budget. */
+export function clearPieceBytes(
   budget: KeyPieceBudget,
-  io: KeyPieceIO,
-) {
+  frameBytes = 0,
+): number {
   if (
     !Number.isSafeInteger(budget.maxSealedPieceBytes) ||
     !Number.isSafeInteger(budget.maxKeyBytes) ||
     budget.maxKeyBytes <= 0
   )
     throw new RangeError("invalid key piece budget");
-  const frameBytes = io.frameBytes ?? 0;
   const pieceBytes = clearLimit(budget.maxSealedPieceBytes - frameBytes);
   if (pieceBytes <= 0) throw new RangeError("invalid key piece budget");
+  return pieceBytes;
+}
+
+export function createKeyPieceReader(
+  budget: KeyPieceBudget,
+  io: KeyPieceReadIO,
+) {
+  const frameBytes = io.frameBytes ?? 0;
+  const pieceBytes = clearPieceBytes(budget, frameBytes);
   // This also bounds the number of storage requests a locator can claim.
   const maxPieces = Math.ceil(budget.maxKeyBytes / pieceBytes);
 
   return {
-    encodedSize(key: LogKey): number {
-      if (
-        key.reduce<number>(
-          (n, value) =>
-            n + (typeof value === "string" ? 6 * value.length + 3 : 26),
-          2,
-        ) <= pieceBytes
-      )
-        return JSON.stringify(key).length;
-      let bytes = 0;
-      for (const fragment of keyBytes(key, pieceBytes))
-        bytes += fragment.length;
-      if (bytes <= pieceBytes) return bytes;
-      const envelope = JSON.stringify({ bytes, pieceBytes, pieces: [] }).length;
-      const entry = JSON.stringify(["0".repeat(64), pieceBytes]).length;
-      return envelope + Math.ceil(bytes / pieceBytes) * (entry + 1);
-    },
-    needsPieces(key: LogKey): boolean {
-      // Every code unit encodes to at most six bytes. Skip byte counting
-      // for the common small keys and use the same encoder near the limit.
-      if (
-        key.reduce<number>(
-          (n, value) =>
-            n + (typeof value === "string" ? 6 * value.length + 3 : 26),
-          2,
-        ) <= pieceBytes
-      )
-        return false;
-      let bytes = 0;
-      for (const fragment of keyBytes(key, pieceBytes)) {
-        bytes += fragment.length;
-        if (bytes > pieceBytes) return true;
-      }
-      return false;
-    },
-    async write(
-      key: LogKey,
-      put: (name: string, cipher: Uint8Array) => Promise<void>,
-    ): Promise<LogKeyPieces> {
-      const pieces: [string, number][] = [];
-      const clear = new Uint8Array(pieceBytes);
-      let bytes = 0;
-      let used = 0;
-      const flush = async () => {
-        const cipher = await io.seal(clear.subarray(0, used));
-        if (cipher.length > budget.maxSealedPieceBytes)
-          throw new Error("sealed key piece exceeds the host limit");
-        const hash = sha256Hex(cipher);
-        await put(keyPieceName(hash), cipher);
-        pieces.push([hash, used]);
-        used = 0;
-      };
-      for (const fragment of keyBytes(key, pieceBytes)) {
-        bytes += fragment.length;
-        if (bytes > budget.maxKeyBytes)
-          throw new Error("typed key exceeds the host limit");
-        for (let at = 0; at < fragment.length;) {
-          const count = Math.min(pieceBytes - used, fragment.length - at);
-          clear.set(fragment.subarray(at, at + count), used);
-          at += count;
-          used += count;
-          if (used === pieceBytes) await flush();
-        }
-      }
-      if (used > 0) await flush();
-      return { bytes, pieceBytes, pieces };
-    },
-
     async read(
       ref: LogKeyPieces,
       pkHash: string,
@@ -252,58 +194,55 @@ export function createKeyPieceTransport(
   };
 }
 
-/** A reader's ports, and the one that seals when the caller also writes. */
-type KeyPieceDeps = Pick<
+type KeyPieceReadDeps = Pick<
   LocalReadDeps,
-  "blobs" | "keyPieceBudget" | "replication"
-> & {
-  readonly keys: LocalReadDeps["keys"] &
-    Partial<Pick<LocalSyncDeps["keys"], "encryptPart">>;
-};
+  "blobs" | "keys" | "keyPieceBudget" | "replication"
+>;
 
-export function connectionKeyPieces(deps: KeyPieceDeps, scope: string) {
-  if (!deps.keyPieceBudget) return undefined;
+function boundedReads(deps: KeyPieceReadDeps) {
   const { getBounded } = deps.blobs;
   const { decryptPart } = deps.keys;
-  const requireBoundedReads = () => {
-    if ((!getBounded && !deps.replication?.custody) || !decryptPart)
-      throw new Error("key pieces require bounded STREAM object reads");
-    return { getBounded, decryptPart };
-  };
-  return createKeyPieceTransport(deps.keyPieceBudget, {
+  if ((!getBounded && !deps.replication?.custody) || !decryptPart)
+    throw new Error("key pieces require bounded STREAM object reads");
+  return { getBounded, decryptPart };
+}
+
+/** Refuses a host that could not read back the pieces it writes. */
+export function assertBoundedKeyReads(deps: KeyPieceReadDeps): void {
+  boundedReads(deps);
+}
+
+export function connectionKeyReadIO(
+  deps: KeyPieceReadDeps,
+  scope: string,
+): KeyPieceReadIO {
+  return {
     frameBytes: deps.keys.partFrameBytes,
-    seal: (clear) => {
-      requireBoundedReads();
-      if (!deps.keys.encryptPart)
-        throw new Error("this reader cannot write key pieces");
-      return deps.keys.encryptPart(scope, clear);
-    },
     open: (cipher) =>
-      requireBoundedReads().decryptPart.call(deps.keys, scope, cipher),
+      boundedReads(deps).decryptPart.call(deps.keys, scope, cipher),
     read: (name, maxBytes) => {
       if (deps.replication?.custody)
         return readCustodyObject(deps, scope, {
           cipherSha256: `0x${name.slice(2)}`,
           sizeBytes: maxBytes,
         });
-      return requireBoundedReads().getBounded!.call(
+      return boundedReads(deps).getBounded!.call(
         deps.blobs,
         `${scope}/${name}`,
         { limit: () => maxBytes, took: () => undefined },
       );
     },
-  });
+  };
 }
 
 export function logKeyReader(
-  deps: Pick<
-    LocalReadDeps,
-    "blobs" | "keys" | "keyPieceBudget" | "replication"
-  >,
+  deps: KeyPieceReadDeps,
   scope: string,
   streams: readonly LogStreamMeta[],
 ) {
-  const transport = connectionKeyPieces(deps, scope);
+  const pieces =
+    deps.keyPieceBudget &&
+    createKeyPieceReader(deps.keyPieceBudget, connectionKeyReadIO(deps, scope));
   const types = new Map(
     streams.map((meta) => [
       meta.stream,
@@ -316,9 +255,9 @@ export function logKeyReader(
     key: WireKey,
   ): Promise<LogKey> => {
     if (!isKeyPieces(key)) return key;
-    if (!transport)
+    if (!pieces)
       throw new Error("large typed keys are unavailable on this host");
-    return transport.read(key, pkHash, types.get(stream) ?? []);
+    return pieces.read(key, pkHash, types.get(stream) ?? []);
   };
 }
 
@@ -331,51 +270,4 @@ export async function resolveFoldKey(
   if (entry.kind === "upsert-ref" && entry.keyRef)
     await read(entry.stream, entry.pkHash, entry.keyRef);
   return entry;
-}
-
-export function spillLogKeys(
-  deps: Pick<
-    LocalSyncDeps,
-    "blobs" | "keys" | "keyPieceBudget" | "replication"
-  >,
-  scope: string,
-  operations: readonly WireOperation[],
-  put: (name: string, cipher: Uint8Array) => Promise<void>,
-): Promise<WireOperation[]>;
-export function spillLogKeys(
-  deps: Pick<
-    LocalSyncDeps,
-    "blobs" | "keys" | "keyPieceBudget" | "replication"
-  >,
-  scope: string,
-  operations: readonly WireEntry[],
-  put: (name: string, cipher: Uint8Array) => Promise<void>,
-): Promise<WireEntry[]>;
-export async function spillLogKeys(
-  deps: Pick<
-    LocalSyncDeps,
-    "blobs" | "keys" | "keyPieceBudget" | "replication"
-  >,
-  scope: string,
-  operations: readonly (WireOperation | WireEntry)[],
-  put: (name: string, cipher: Uint8Array) => Promise<void>,
-): Promise<(WireOperation | WireEntry)[]> {
-  const transport = connectionKeyPieces(deps, scope);
-  if (!transport) return [...operations];
-  const spill = async (key: WireKey) =>
-    !isKeyPieces(key) && transport.needsPieces(key)
-      ? transport.write(key, put)
-      : key;
-  const result: (WireOperation | WireEntry)[] = [];
-  for (const op of operations) {
-    if (op.kind === "delete" || op.kind === "omitted")
-      result.push({ ...op, key: await spill(op.key) });
-    else if (op.kind === "complete") {
-      const omitted: (typeof op.omitted)[number][] = [];
-      for (const entry of op.omitted)
-        omitted.push({ ...entry, key: await spill(entry.key) });
-      result.push({ ...op, omitted });
-    } else result.push(op);
-  }
-  return result;
 }

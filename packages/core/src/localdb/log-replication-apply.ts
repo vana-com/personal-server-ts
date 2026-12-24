@@ -1,5 +1,5 @@
 import { hasDeleteIntent } from "./source-delete-admission.js";
-import { installLogAttachments } from "./log-attachments.js";
+import { installLogAttachments } from "./log-attachment-refs.js";
 import { oweEveryRecord, rebaseCutoverPending } from "./log-cutover-pending.js";
 import {
   completeCarry,

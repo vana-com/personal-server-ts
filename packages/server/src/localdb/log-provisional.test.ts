@@ -15,10 +15,10 @@ import {
   streamLogMetadataHash,
   streamLogRunStampsDigest,
 } from "../../../core/src/stream-sync/log-metadata.js";
-import { ciphertextReference } from "../../../core/src/stream-sync/lifetime-custody.js";
+import { ciphertextReference } from "../../../core/src/stream-sync/ciphertext-reference.js";
 import { isStreamAead } from "../../../core/src/stream-sync/stream-aead.js";
 import { createStorageLifetimeCustody } from "../../../core/src/stream-sync/lifetime-custody.js";
-import { GatewayPublicationRefusedError } from "../../../core/src/localdb/log-gateway-writer.js";
+import { GatewayPublicationRefusedError } from "../../../core/src/localdb/log-publication-refusal.js";
 import { LEGACY_READER_VERSION } from "../../../core/src/localdb/reader-floor.js";
 import { createHash } from "node:crypto";
 import { join } from "node:path";

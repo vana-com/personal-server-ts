@@ -4,7 +4,7 @@ import {
   type LogEntry,
   type LogAttachmentReference,
 } from "@opendatalabs/personal-server-ts-stream-sync";
-import { ciphertextReference } from "../stream-sync/lifetime-custody.js";
+import { ciphertextReference } from "../stream-sync/ciphertext-reference.js";
 import type { SeedAttachmentLoss } from "./replication-host.js";
 import {
   checkAttachmentBytes,
@@ -12,17 +12,7 @@ import {
   type BlobDescriptor,
 } from "./blobs.js";
 import type { LocalSyncDeps } from "./deps.js";
-import type { SqlStatement } from "./driver.js";
 import type { Spool } from "./log-spool.js";
-
-export const LOG_ATTACHMENTS_SCHEMA = [
-  `CREATE TABLE log_attachment_refs (
-    connection_id TEXT NOT NULL REFERENCES connections(connection_id) ON DELETE CASCADE,
-    generation INTEGER NOT NULL, stream TEXT NOT NULL, blob_id TEXT NOT NULL,
-    cipher_sha256 TEXT NOT NULL, size_bytes INTEGER NOT NULL,
-    PRIMARY KEY(connection_id,generation,stream,blob_id)
-  ) WITHOUT ROWID`,
-];
 
 export async function sealLogAttachments(
   deps: LocalSyncDeps,
@@ -168,17 +158,4 @@ export function createSeedAttachmentInventory(
       }
     },
   };
-}
-
-export function installLogAttachments(
-  connectionId: string,
-  generation: number,
-  refs: readonly LogAttachmentReference[],
-): SqlStatement[] {
-  return refs.map(({ stream, blobId, cipherSha256, sizeBytes }) => ({
-    sql: `INSERT OR REPLACE INTO log_attachment_refs
-      (connection_id,generation,stream,blob_id,cipher_sha256,size_bytes)
-      VALUES (?,?,?,?,?,?)`,
-    params: [connectionId, generation, stream, blobId, cipherSha256, sizeBytes],
-  }));
 }

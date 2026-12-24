@@ -3,7 +3,7 @@ import {
   LOG_CUTOVER_SCHEMA,
   LOG_RECONNECT_SCHEMA,
 } from "./log-cutover-state.js";
-import { LOG_ATTACHMENTS_SCHEMA } from "./log-attachments.js";
+import { LOG_ATTACHMENTS_SCHEMA } from "./log-attachment-refs.js";
 import { LOG_OWNER_SUPPRESSION_SCHEMA } from "./log-owner-suppression.js";
 import { LOG_FINALIZED_SCHEMA } from "./log-finalized-view.js";
 import { LOG_ATTEMPT_SCHEMA } from "./log-attempt.js";

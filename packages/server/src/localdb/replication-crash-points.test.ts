@@ -11,8 +11,8 @@ import {
 import {
   createGatewayStreamLogWriter,
   createReplyLossFault,
-  GatewayPublicationRefusedError,
 } from "../../../core/src/localdb/log-gateway-writer.js";
+import { GatewayPublicationRefusedError } from "../../../core/src/localdb/log-publication-refusal.js";
 import type { StreamLogAttempt } from "../../../core/src/localdb/log-replication-evidence.js";
 import { publishLog } from "../../../core/src/localdb/log-publish.js";
 import {

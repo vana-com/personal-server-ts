@@ -6,6 +6,7 @@ import {
   RegistryBatchLockLimitError,
   type StreamSyncSigner,
 } from "../stream-sync/ports.js";
+import { GatewayPublicationRefusedError } from "./log-publication-refusal.js";
 import type {
   StreamLogAttempt,
   StreamLogCommitment,
@@ -30,22 +31,6 @@ export class GatewayCutoverRefusedError extends Error {
   ) {
     super(code);
     this.name = "GatewayCutoverRefusedError";
-  }
-}
-
-type PermanentPublicationRefusal =
-  | "scope-retired"
-  | "writer-unauthorised"
-  /** HTTP 413: the same bytes can never fit, so resending them loops. */
-  | "request-too-large";
-
-export class GatewayPublicationRefusedError extends Error {
-  constructor(
-    readonly status: number,
-    readonly code: PermanentPublicationRefusal,
-  ) {
-    super(`Stream Sync Gateway refused publication (HTTP ${status})`);
-    this.name = "GatewayPublicationRefusedError";
   }
 }
 

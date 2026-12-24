@@ -6,6 +6,7 @@ import {
   retainedLogAttemptWriter,
 } from "../../core/src/test-utils/retained-log-attempt.js";
 import { testStampClock } from "../../core/src/test-utils/stamp-clock.js";
+import { createOwnerKeyring } from "@opendatalabs/personal-server-ts-core/keys";
 import type { LegacyWriteSeal } from "@opendatalabs/personal-server-ts-core/storage/legacy-write-seal";
 import { createPersistentPsLiteStorage } from "./storage.js";
 import {
@@ -1147,7 +1148,7 @@ describe("startPersonalServer publication receipts", () => {
             await replayedLogHead(
               writer.submitted[0]!,
               options.streamSyncBlobs,
-              ownerSignature,
+              createOwnerKeyring({ legacySignature: ownerSignature }),
             ),
           ).toMatchObject({
             kind: "ok",

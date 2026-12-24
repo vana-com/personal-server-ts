@@ -1,7 +1,5 @@
-import {
-  assertCustodyCiphertext,
-  type CiphertextReference,
-} from "../stream-sync/lifetime-custody.js";
+import type { CiphertextReference } from "@opendatalabs/personal-server-ts-stream-sync";
+import { assertCustodyCiphertext } from "../stream-sync/ciphertext-reference.js";
 import type { LocalReadDeps } from "./deps.js";
 
 export function logCustody(

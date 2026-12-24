@@ -231,8 +231,8 @@ export {
   createGatewayStreamLogWriter,
   createReplyLossFault,
   GatewayCutoverRefusedError,
-  GatewayPublicationRefusedError,
 } from "./log-gateway-writer.js";
+export { GatewayPublicationRefusedError } from "./log-publication-refusal.js";
 export type { GatewayWriterE2eFaults } from "./log-gateway-writer.js";
 export {
   assertReplicationSignerPins,

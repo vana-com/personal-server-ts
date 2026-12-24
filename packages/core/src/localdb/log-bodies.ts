@@ -28,7 +28,7 @@ import {
   type LogUpsertByRef,
 } from "@opendatalabs/personal-server-ts-stream-sync";
 import { keccakOf } from "../stream-sync/crypto-port.js";
-import { ciphertextReference } from "../stream-sync/lifetime-custody.js";
+import { ciphertextReference } from "../stream-sync/ciphertext-reference.js";
 import { PARTS_IN_FLIGHT } from "../stream-sync/storage-retry.js";
 import type { LocalReadDeps, LocalSyncDeps } from "./deps.js";
 import { readCustodyObject } from "./log-custody.js";

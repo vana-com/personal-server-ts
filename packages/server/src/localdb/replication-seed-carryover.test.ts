@@ -432,6 +432,7 @@ it("never skips or repeats a grant change while a device with unsent edits learn
   expect(await published()).toBe(0);
   const staged = await rest();
   expect(staged?.seen).toEqual(["aa", "b", "c"]);
+  expect(staged?.since).toBeDefined();
 
   await reader.sync.apply();
   expect(await published()).toBe(1);

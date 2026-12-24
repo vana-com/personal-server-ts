@@ -242,7 +242,11 @@ it("replays a retained attempt when the Desktop server starts", async () => {
       wireBody: JSON.stringify(writer.prepared[0]!.request),
     });
     expect(
-      await replayedLogHead(writer.submitted[0]!, remote.storage, signature),
+      await replayedLogHead(
+        writer.submitted[0]!,
+        remote.storage,
+        createOwnerKeyring({ legacySignature: signature }),
+      ),
     ).toMatchObject({
       kind: "ok",
       segment: { format: LOG_FORMAT },
