@@ -8,6 +8,7 @@ import {
   streamLogMetadataHash,
   type StreamLogMetadata,
 } from "../stream-sync/log-metadata.js";
+import { replicationScopeUri } from "../stream-sync/replication-read-uris.js";
 import { computeDataPointId } from "../sync/data-point-id.js";
 import {
   sameHash,
@@ -128,9 +129,8 @@ export function createGatewayCutoverReads(input: {
     scope: string,
     signal?: AbortSignal,
   ) {
-    const query = new URLSearchParams({ ownerAddress, scope });
     const { status, json } = await request(
-      `/v1/replication/${route}?${query}`,
+      replicationScopeUri(route, ownerAddress, scope),
       signal,
     );
     if (status === 200) return json;

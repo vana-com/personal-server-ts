@@ -3,7 +3,10 @@ import type { RequestSigner } from "../signing/request-signer.js";
 import type { CiphertextReference } from "@opendatalabs/personal-server-ts-stream-sync";
 import { settleFailure } from "../storage/adapters/throttle.js";
 import { assertCustodyCiphertext } from "./ciphertext-reference.js";
-import { ciphertextSha256 } from "./log-metadata.js";
+import {
+  lifetimeObjectUri,
+  storageLifetimePath,
+} from "./replication-read-uris.js";
 
 export type { CiphertextReference } from "@opendatalabs/personal-server-ts-stream-sync";
 
@@ -19,22 +22,6 @@ export interface LifetimeCustodyPort {
     reference: CiphertextReference,
     signal?: AbortSignal,
   ): Promise<Uint8Array | null>;
-}
-
-export function storageLifetimePath(input: {
-  readonly chainId: number;
-  readonly ownerAddress: `0x${string}`;
-  readonly lifetime: string;
-}): string {
-  if (!/^0x[0-9a-fA-F]{40}$/.test(input.ownerAddress))
-    throw new Error("Invalid replication owner address");
-  if (!Number.isSafeInteger(input.chainId) || input.chainId < 1)
-    throw new Error("Invalid replication chain");
-  if (!input.lifetime) throw new Error("Missing replication lifetime");
-  const lifetimeKey = ciphertextSha256(
-    new TextEncoder().encode(input.lifetime),
-  ).slice(2);
-  return `/v1/chains/${input.chainId}/replication-v1/${input.ownerAddress.toLowerCase()}/${lifetimeKey}`;
 }
 
 export function createStorageLifetimeCustody(input: {
@@ -61,7 +48,7 @@ export function createStorageLifetimeCustody(input: {
       reference.sizeBytes < 1
     )
       throw new Error("Invalid replication ciphertext reference");
-    const uri = `${prefix}/${reference.cipherSha256.slice(2)}`;
+    const uri = lifetimeObjectUri(prefix, reference.cipherSha256);
     signal?.throwIfAborted();
     const authorization = await input.requestSigner.signRequest({
       aud: input.audience ?? origin,

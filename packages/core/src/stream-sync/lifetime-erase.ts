@@ -5,7 +5,7 @@ import { z } from "zod";
 import { AdditionsBudget, readBoundedJson } from "../additions/budget.js";
 import type { RequestSigner } from "../signing/request-signer.js";
 import { retryAfterMsOf } from "../storage/adapters/throttle.js";
-import { storageLifetimePath } from "./lifetime-custody.js";
+import { storageLifetimePath } from "./replication-read-uris.js";
 
 const digest = z.string().regex(/^[0-9a-f]{64}$/);
 const listHash = z.string().regex(/^0x[0-9a-f]{64}$/);

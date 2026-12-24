@@ -6,7 +6,7 @@ import { createPublicClient, http, type Address } from "viem";
 import { createVersionInventoryClient } from "../additions/version-inventory.js";
 import type { ServerConfig } from "../schemas/server-config.js";
 import type { RequestSigner } from "../signing/request-signer.js";
-import { storageLifetimePath } from "../stream-sync/lifetime-custody.js";
+import { storageLifetimePath } from "../stream-sync/replication-read-uris.js";
 import type { StreamSyncSigner } from "../stream-sync/ports.js";
 import { createGatewayCutoverReads } from "./log-cutover-reads.js";
 import type { LocalReplicationCutover } from "./log-cutover-state.js";

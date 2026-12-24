@@ -8,6 +8,10 @@ import {
 } from "viem";
 import { z } from "zod";
 import type { RequestSigner } from "../signing/request-signer.js";
+import {
+  replicationScopeUri,
+  versionPageUri,
+} from "../stream-sync/replication-read-uris.js";
 
 // Gateway contract: data-gateway/docs/version-inventory.md at 228bbf1cd6893a5b34da248832d8861f245d6d3d.
 const uint256 = z
@@ -236,7 +240,13 @@ export function createVersionInventoryClient(options: {
       .max(1000)
       .parse(paging.limit ?? 100);
     const id = idFor(scope);
-    const uri = `/v1/data/${id}/versions?${new URLSearchParams({ user: owner, scope, after, limit: String(limit) })}`;
+    const uri = versionPageUri({
+      dataPointId: id,
+      owner,
+      scope,
+      after,
+      limit,
+    });
     const result = pageSchema.parse(
       await read(uri, paging.signal, true, paging.budget),
     );
@@ -394,7 +404,7 @@ export function createVersionInventoryClient(options: {
     signal?: AbortSignal,
   ): Promise<SignedHeadWire> {
     scopeSchema.parse(scope);
-    const uri = `/v1/replication/head?${new URLSearchParams({ ownerAddress: owner, scope })}`;
+    const uri = replicationScopeUri("head", owner, scope);
     return signedHeadSchema.parse(await read(uri, signal));
   }
 

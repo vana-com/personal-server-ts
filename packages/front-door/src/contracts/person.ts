@@ -6,6 +6,7 @@ import type {
 } from "@opendatalabs/personal-server-ts-core/hosted-stream-reader";
 import type { McpConnectionGrant } from "@opendatalabs/personal-server-ts-core/mcp";
 import type { Address, Hex } from "viem";
+import type { ReplicationRead } from "./replication-read.js";
 
 /**
  * Random per request; also in the front door's own log. On a callback it names
@@ -66,6 +67,10 @@ export interface PersonCallbacks {
     uri: string;
   }): Promise<{ authorization: string }>; // POST /v1/storage-reads/sign
   signCutoverRead(r: { requestId: string }): Promise<{ authorization: string }>; // POST /v1/cutover-reads/sign
+  signReplicationRead(r: {
+    requestId: string;
+    read: ReplicationRead;
+  }): Promise<{ authorization: string }>; // POST /v1/replication-reads/sign
   loadPosition(r: {
     requestId: string;
     source: HostedSourceId;

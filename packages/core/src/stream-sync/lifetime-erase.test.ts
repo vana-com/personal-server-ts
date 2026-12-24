@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { privateKeyToAccount } from "viem/accounts";
 import { expect, it } from "vitest";
 import { createStorageLifetimeEraser } from "./lifetime-erase.js";
-import { storageLifetimePath } from "./lifetime-custody.js";
+import { storageLifetimePath } from "./replication-read-uris.js";
 
 const owner = `0x${"11".repeat(20)}` as const;
 const lifetime = "pdpp.fixture~0123456789abcdef";
