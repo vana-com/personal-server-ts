@@ -47,7 +47,7 @@ jobs:
           key: pdpp-suite-${{ steps.suite.outputs.commit }}
       - name: Fetch the pinned suite
         id: fetch
-        run: suite=$(. conformance/suite.env && curl -fsSL "https://raw.githubusercontent.com/PDP-Connect/pdpp/$PDPP_SUITE_COMMIT/packages/conformance-suite/scripts/fetch.sh" | bash -s -- conformance/suite.env) && echo "dir=$suite" >> "$GITHUB_OUTPUT"
+        run: suite=$(. conformance/suite.env && curl -fsSL --retry 4 --retry-all-errors "https://raw.githubusercontent.com/PDP-Connect/pdpp/$PDPP_SUITE_COMMIT/packages/conformance-suite/scripts/fetch.sh" | bash -s -- conformance/suite.env) && echo "dir=$suite" >> "$GITHUB_OUTPUT"
       - name: Type check
         run: bash "${{ steps.fetch.outputs.dir }}/scripts/kit-test.sh" conformance --tsc
       - name: Tests

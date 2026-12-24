@@ -14,6 +14,9 @@
     },
     "lifecycle-replica": {
       "source": "This kit boots one co-located authorization history and does not enable replication. packages/core/src/schemas/server-config.ts:79-84 defaults replication off; packages/server/src/bootstrap.ts:1947-1969 builds the replica runtime only with the door open. This claim applies only to this kit deployment, not replica-enabled installs or backup/restore."
+    },
+    "provider-native-source": {
+      "source": "repo:packages/server/src/pdpp/declaration-registry.ts#text=this server serves connector sources only, so it accepts no provider_native source"
     }
   },
   "revocationExtension": {
