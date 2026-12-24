@@ -1,4 +1,8 @@
-import { acceptedRevision } from "./log-accepted-read.js";
+import { localAcceptedRevision } from "./log-accepted-read.js";
+import {
+  acceptedRecordMode,
+  LOCAL_REPLICATION_VISIBLE_HEADS,
+} from "./local-heads.js";
 import {
   controlScope,
   parseScope,
@@ -41,13 +45,17 @@ export async function sourceRecordReader(
     const switched = id !== legacyId;
     const mode =
       finalized || (switched && deps.cutover)
-        ? ("accepted" as const)
+        ? await acceptedRecordMode(db, id, stream)
         : switched;
     if (mode) {
       const scope = parseScope(id);
       if (scope?.kind !== "control") return undefined;
       const heads =
-        mode === "accepted" ? "log_accepted_heads" : "log_final_heads";
+        mode === "local"
+          ? LOCAL_REPLICATION_VISIBLE_HEADS
+          : mode === "accepted"
+            ? "log_accepted_heads"
+            : "log_final_heads";
       const [head] = await db.query<{
         generation: number;
         position: number;
@@ -123,8 +131,8 @@ export async function sourceRecordReader(
         return resolved && { ...resolved, namespace: selected.namespace };
       },
       selected.mode,
-      selected.mode === "accepted"
-        ? (id) => acceptedRevision(deps, [id])
+      selected.mode === "accepted" || selected.mode === "local"
+        ? (id) => localAcceptedRevision(deps, [id])
         : undefined,
     ),
     recordHistory: createGrantHistory(
@@ -132,7 +140,7 @@ export async function sourceRecordReader(
       link,
       selected.mode,
       finalized || deps.cutover
-        ? (ids) => acceptedRevision(deps, ids)
+        ? (ids) => localAcceptedRevision(deps, ids)
         : undefined,
     ),
   };
@@ -149,16 +157,17 @@ export async function sourceRecordReader(
       },
     );
     if (!before) throw new CursorExpiredError();
+    if (before.mode !== selected.mode) throw new CursorExpiredError();
     if (before.id !== selected.id)
       throw new CursorExpiredError("lifetime-switched");
     const revision =
-      selected.mode === "accepted"
-        ? await acceptedRevision(deps, [selected.id])
+      selected.mode === "accepted" || selected.mode === "local"
+        ? await localAcceptedRevision(deps, [selected.id])
         : undefined;
     const result = await read(reader);
     if (
       revision !== undefined &&
-      (await acceptedRevision(deps, [selected.id])) !== revision
+      (await localAcceptedRevision(deps, [selected.id])) !== revision
     )
       throw new CursorExpiredError();
     const after = await held(selected.connector);
@@ -166,6 +175,7 @@ export async function sourceRecordReader(
     if (after && after.id !== before.id)
       throw new CursorExpiredError("lifetime-switched");
     if (
+      after?.mode !== before.mode ||
       after?.generation !== before.generation ||
       after.version !== before.version ||
       mark.epoch !== epoch

@@ -115,8 +115,11 @@ export function createLinkedRecordQuery(
       : createRecordQuery(db, finalized);
   const permanent =
     typeof finalized === "function"
-      ? createCutoverRecordQuery(db, async (id) => !!(await finalized(id)))
-      : finalized === "accepted"
+      ? createCutoverRecordQuery(
+          db,
+          async (id, stream) => !!(await finalized(id, stream)),
+        )
+      : finalized === "accepted" || finalized === "local"
         ? createRecordQuery(db, true)
         : query;
   const linked = linkedTarget(db, link, viewRevision);

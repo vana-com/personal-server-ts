@@ -8,7 +8,11 @@ import {
 } from "../stream-sync-read/scope-resolution.js";
 import type { SqlReader } from "./driver.js";
 import { readState } from "./log-cutover-state.js";
-import { hasLocalHead, readLocalHeads } from "./local-heads.js";
+import {
+  hasLocalHead,
+  readLocalHeads,
+  LOCAL_REPLICATION_VISIBLE_HEADS,
+} from "./local-heads.js";
 import type { AliasTargets, LocalAliasTarget } from "./resolve.js";
 
 /**
@@ -260,11 +264,15 @@ export async function loadStreams(
   deps: { readonly db: SqlReader },
   connectionId?: string,
   includeIncomplete = false,
-  replicationView?: "accepted" | "finalized",
+  replicationView?: "accepted" | "finalized" | "local",
 ): Promise<Stream[]> {
   if (replicationView) {
     const table =
-      replicationView === "accepted" ? "log_accepted_heads" : "log_final_heads";
+      replicationView === "local"
+        ? LOCAL_REPLICATION_VISIBLE_HEADS
+        : replicationView === "accepted"
+          ? "log_accepted_heads"
+          : "log_final_heads";
     return deps.db.query<Omit<Stream, "partial">>(
       `SELECT connection_id, position AS installed_version, stream, profile_key, profile_version,
         primary_key, complete, 0 AS last_delete_version, position AS head_version,

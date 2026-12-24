@@ -3,6 +3,7 @@ import { bytesToHex } from "@noble/hashes/utils";
 import type { LocalReadDeps } from "./deps.js";
 import { readerOf } from "./driver.js";
 import { eligibleSuffix } from "./log-preview.js";
+import { LOCAL_REPLICATION_HEADS } from "./local-heads.js";
 import { CursorExpiredError } from "../storage/pdpp-records/types.js";
 
 /** A provisional cursor is tied to the exact authorized suffix, its current
@@ -36,4 +37,36 @@ export async function acceptedRevision(
       result.push([id, suffix, current!.changes, current!.finalized]);
   }
   return bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(result))));
+}
+
+/** Same preview authority, with the device-local head identity added only when
+ * an accepted reader has a local overlay. No unpublished data enters a
+ * registered/finalized revision. */
+export async function localAcceptedRevision(
+  deps: LocalReadDeps,
+  ids: readonly string[],
+): Promise<string> {
+  const accepted = await acceptedRevision(deps, ids);
+  const db = readerOf(deps.db);
+  const heads: unknown[] = [];
+  for (const id of [...new Set(ids)].sort()) {
+    heads.push(
+      ...(await db.query(
+        `SELECT connection_id,stream,data_hash FROM ${LOCAL_REPLICATION_HEADS}
+        WHERE connection_id=? ORDER BY stream`,
+        [id],
+      )),
+    );
+  }
+  if (!heads.length) return accepted;
+  const [working] = await db.query(
+    "SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name='record_changes'),0) AS sequence",
+  );
+  return bytesToHex(
+    sha256(
+      new TextEncoder().encode(
+        JSON.stringify(["local", accepted, heads, working]),
+      ),
+    ),
+  );
 }
