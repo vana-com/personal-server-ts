@@ -89,7 +89,8 @@ export function createStorageLifetimeEraser(input: {
   readonly audience?: string;
   readonly chainId: number;
   readonly ownerAddress: Address;
-  readonly ownerRequestSigner: RequestSigner;
+  /** The owner, or a server registered for the owner. */
+  readonly requestSigner: RequestSigner;
   readonly storageEraseSigner: Address;
   readonly fetch?: typeof globalThis.fetch;
 }): EraseStorageLifetime {
@@ -105,7 +106,7 @@ export function createStorageLifetimeEraser(input: {
       );
     async function request(method: "GET" | "DELETE", query?: URLSearchParams) {
       signal?.throwIfAborted();
-      const authorization = await input.ownerRequestSigner.signRequest({
+      const authorization = await input.requestSigner.signRequest({
         aud: origin,
         method,
         uri: path,

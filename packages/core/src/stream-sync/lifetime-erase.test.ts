@@ -32,7 +32,7 @@ function storage(input: {
     endpoint,
     chainId: 1480,
     ownerAddress: owner,
-    ownerRequestSigner: { signRequest: async () => "owner-signed" },
+    requestSigner: { signRequest: async () => "owner-signed" },
     storageEraseSigner: signer.address,
     async fetch(url, init) {
       const target = new URL(String(url));

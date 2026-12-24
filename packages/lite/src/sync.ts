@@ -31,7 +31,6 @@ import {
   type SeedReplicationLifetime,
   type StreamSyncReplicationHost,
   assertReplicationSignerPins,
-  ReplicationBootError,
   type LocalSyncDeps,
   type LogErasurePorts,
   type SeedIntake,
@@ -458,8 +457,6 @@ export async function createPsLiteSyncManager(
   seedReplicationLifetime: SeedReplicationLifetime;
 }> {
   assertReplicationSignerPins(options);
-  if (options.streamSyncReplicationHost && !options.ownerSyncSigner)
-    throw new ReplicationBootError("ownerRequestSigner");
   if (
     options.gatewayReceiptSigner &&
     options.streamSyncReplicationFixture &&
@@ -536,6 +533,8 @@ export async function createPsLiteSyncManager(
           }),
       }
     : undefined;
+  const requestSigner =
+    ownerRequestSigner ?? createRequestSigner(options.serverAccount);
   const boundedSigner =
     ownerSigner?.signMessageBounded && ownerSigner.signAddDataBounded
       ? {
@@ -633,13 +632,15 @@ export async function createPsLiteSyncManager(
     finality: tombstoneFinality,
     objects: deleteData,
     eraseStorageLifetime:
-      options.storageEraseSigner && ownerRequestSigner
+      options.storageEraseSigner !== undefined
         ? createStorageLifetimeEraser({
             endpoint: resolveVanaStorageEndpoint(options.config),
             audience: options.storageAudience,
             chainId: options.config.gateway.chainId,
             ownerAddress: serverOwner,
-            ownerRequestSigner,
+            // Storage takes an erase from the owner or a registered server, as
+            // it does every other delete.
+            requestSigner,
             storageEraseSigner: options.storageEraseSigner,
           })
         : undefined,
@@ -709,8 +710,7 @@ export async function createPsLiteSyncManager(
     owner: serverOwner,
     writer: syncAccount.address,
     signer,
-    requestSigner:
-      ownerRequestSigner ?? createRequestSigner(options.serverAccount),
+    requestSigner,
     gatewayClient: gateway,
   });
   const stampClock = options.streamSyncStampClock ?? createRegistryStampClock();

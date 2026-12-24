@@ -204,3 +204,18 @@ it.each(["gatewayReceiptSigner", "storageEraseSigner"] as const)(
     ).rejects.toMatchObject({ name: "ReplicationBootError", missing });
   },
 );
+
+it("accepts a replication host when the server has only its own key", async () => {
+  const context = await depsFor({
+    ownerSyncSigner: undefined,
+    gatewayReceiptSigner: "0x1111111111111111111111111111111111111111",
+    storageEraseSigner: "0x2222222222222222222222222222222222222222",
+    streamSyncReplicationHost: {
+      protocolProof: async () => "0x00",
+      custody() {
+        throw new Error("no connection is synced here");
+      },
+    },
+  });
+  expect(context).toBeDefined();
+});
