@@ -506,8 +506,12 @@ async function applyLogPlan(
         `apply: the log names a different segment at position ${lastRef.position} than this device applied`,
       );
   }
+  // A device that owes a read of the whole log (`refused-run.ts`) holds a
+  // position above its own base and no ref for it. The log's base can have
+  // reached that position since; the snapshot there is part of what it owes.
   const missingHead =
-    local.position > head.base &&
+    (local.position > head.base ||
+      (local.position === head.base && local.position > local.base)) &&
     local.position <= head.position &&
     lastRef?.position !== local.position;
   // An older lifetime could leave only a cursor at this position. Replay the

@@ -201,6 +201,7 @@ import {
 import { readPublicationStatuses } from "./run-receipts.js";
 import type { InterruptedPublication } from "./log-publish-interrupted.js";
 import { insideQueue } from "./slot.js";
+import { oweReadForOldRefusals, owesLogRead } from "./refused-run.js";
 import { unwriteRefusedRun } from "./unwrite.js";
 
 /**
@@ -361,6 +362,14 @@ export async function publishLog(
       await deps.registry.refreshStampClock();
     else await deps.registry.read(connectionId);
   }
+
+  // What a refused run took from the log is read back before anything else is
+  // sent, and before the declaration check below, which that read satisfies.
+  const owes = await deps.queue.run(connectionId, "publish", async () => {
+    await oweReadForOldRefusals(deps, connectionId);
+    return owesLogRead(deps.db, connectionId);
+  });
+  if (owes) await applyConnection(deps, connectionId);
 
   const local = await readLogState(deps, connectionId);
   if (local.position > 0) {
@@ -1109,6 +1118,9 @@ async function snapshotRound(
     ).map((row) => [row.stream, row]),
   );
   const inputs = [];
+  // A newer connector usually refuses every stream of a run. All of them go
+  // before the log is read again, so it is read once.
+  let refused = false;
   for (const row of streams) {
     const { stream } = row;
     if (
@@ -1143,8 +1155,8 @@ async function snapshotRound(
         runId: plan.refused.runId,
         reason: plan.refused.reason,
       });
-      await applyConnection(held, connectionId);
-      return { kind: "retry" };
+      refused = true;
+      continue;
     }
     let {
       watermark,
@@ -1171,6 +1183,10 @@ async function snapshotRound(
       );
     }
     inputs.push({ row, plan, watermark, hasChanges, hasUntypedDeletes });
+  }
+  if (refused) {
+    await applyConnection(held, connectionId);
+    return { kind: "retry" };
   }
   const omissionStreams = await streamsWithOmissions(
     held,

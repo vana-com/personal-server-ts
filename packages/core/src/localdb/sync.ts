@@ -30,6 +30,7 @@ import {
   type RunIntake,
 } from "../stream-sync/intake.js";
 import { applyConnection } from "./device-apply.js";
+import { syncBeforeEnd } from "./sync-before-end.js";
 import type { ApplyOutcome } from "./apply.js";
 import {
   LogObservationChanged,
@@ -374,6 +375,11 @@ export function createLocalSync(
         return { ...receipt, stuck: false };
       }
       await checkRun(runId);
+      if (!localOnly) {
+        await syncBeforeEnd(deps, runId);
+        // The owner can change the write lease while that waits.
+        await checkRun(runId);
+      }
       // The store owns the atomic merge/checkpoint rule, including retry_pending.
       const result = await endStore.end(runId, req);
       bindings.delete(runId);

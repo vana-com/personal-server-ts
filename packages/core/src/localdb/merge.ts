@@ -404,3 +404,55 @@ export function dropRunRows(
     },
   ];
 }
+
+/**
+ * The stamp of a row a refused run left behind, until the log's own rows are
+ * back (`refused-run.ts`). It is below every stamp a run or the log can carry,
+ * so whatever the log says about the key wins over the row.
+ */
+export const WITHDRAWN_O = -1;
+
+/**
+ * As `dropRunRows`, for a run whose rows may have taken the place of rows the
+ * log holds: the rows stay readable, at a stamp every other row wins over,
+ * until the log is read again. `settleWithdrawnRows` removes what is left.
+ */
+export function withdrawRunRows(
+  connectionId: string,
+  stream: string,
+  o: number,
+  runId: string,
+): SqlStatement[] {
+  const [, unsee] = dropRunRows(connectionId, stream, o, runId);
+  return [
+    {
+      sql: `UPDATE records SET stamp_o = ?, stamp_n = 0, seen_o = NULL, seen_r = NULL
+ WHERE connection_id = ? AND stream = ? AND stamp_o = ? AND stamp_r = ?`,
+      params: [WITHDRAWN_O, connectionId, stream, o, runId],
+    },
+    unsee!,
+  ];
+}
+
+/**
+ * The log has been read again, so a row still withdrawn is one it does not
+ * have: the row goes. One a later run of this device saw meanwhile is that
+ * run's observation, and becomes a change of it to publish.
+ */
+export function settleWithdrawnRows(connectionId: string): SqlStatement[] {
+  return [
+    ...withOrigin("local", [
+      {
+        sql: `UPDATE records SET stamp_o = seen_o, stamp_r = seen_r, seen_o = NULL, seen_r = NULL
+ WHERE connection_id = ? AND stamp_o < 0 AND seen_o >= 0`,
+        params: [connectionId],
+      },
+    ]),
+    ...withOrigin("purge", [
+      {
+        sql: "DELETE FROM records WHERE connection_id = ? AND stamp_o < 0",
+        params: [connectionId],
+      },
+    ]),
+  ];
+}

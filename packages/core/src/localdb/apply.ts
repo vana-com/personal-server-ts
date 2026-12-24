@@ -37,6 +37,7 @@ import {
 import { insideQueue } from "./slot.js";
 import { installControl } from "./lifetime.js";
 import { UpdateRequiredError } from "./update-required.js";
+import { settleWithdrawnRows } from "./merge.js";
 import { purgeConnection } from "./purge.js";
 import {
   RegistryUnavailableBeforeWriteError,
@@ -68,9 +69,16 @@ async function markPartial(deps: LocalReadDeps, id: string, job: Reuse) {
   ]);
 }
 
-async function clearPartial(deps: LocalReadDeps, id: string, job: Reuse) {
+async function clearPartial(
+  deps: LocalReadDeps,
+  id: string,
+  job: Reuse,
+  /** The mark stood before this job: it may be a refused run's (`refused-run.ts`). */
+  stood: boolean,
+) {
   if (!job.partial) return;
   await deps.db.batch([
+    ...(stood ? settleWithdrawnRows(id) : []),
     {
       sql: "UPDATE connections SET apply_partial=0 WHERE connection_id=?",
       params: [id],
@@ -346,6 +354,7 @@ async function runJob(
           ),
           id,
           reuse,
+          connection.apply_partial === 1,
         );
         // The authoritative tombstone has already purged this connection.
         return evidence.settle({ kind: "applied" });
@@ -398,6 +407,7 @@ async function runJob(
         ),
         id,
         reuse,
+        connection.apply_partial === 1,
       );
       return evidence.settle({ kind: "applied" });
     };
