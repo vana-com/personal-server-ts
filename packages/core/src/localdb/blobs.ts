@@ -1,4 +1,3 @@
-import { readState } from "./log-cutover-state.js";
 import { controlScope } from "@opendatalabs/personal-server-ts-stream-sync";
 import { replicationForConnection } from "./log-cutover-state.js";
 import { readCustodyObject } from "./log-custody.js";
@@ -212,7 +211,7 @@ export function createBlobStore(deps: LocalSyncDeps): BlobStore {
       }>(
         `SELECT r.connection_id,r.stream,r.pk_hash,r.body FROM records r
         JOIN connections c ON c.connection_id=r.connection_id
-        WHERE ${effectiveControl("c")}='active' AND instr(r.body,?)>0`,
+        WHERE ${effectiveControl("c")}='active' AND c.deleted_at IS NULL AND instr(r.body,?)>0`,
         [blobId],
       );
       const refs = candidates.filter((row) => namesBlob(row.body, blobId));
@@ -221,7 +220,7 @@ export function createBlobStore(deps: LocalSyncDeps): BlobStore {
           refs.map((row) => ({
             sql: `INSERT OR IGNORE INTO blob_refs(blob_id,connection_id,stream,pk_hash)
           SELECT ?,connection_id,stream,pk_hash FROM records WHERE connection_id=? AND stream=? AND pk_hash=? AND body=?
-          AND EXISTS(SELECT 1 FROM connections c WHERE c.connection_id=records.connection_id AND ${effectiveControl("c")}='active')`,
+          AND EXISTS(SELECT 1 FROM connections c WHERE c.connection_id=records.connection_id AND ${effectiveControl("c")}='active' AND c.deleted_at IS NULL)`,
             params: [
               blobId,
               row.connection_id,
@@ -248,8 +247,7 @@ export function createBlobStore(deps: LocalSyncDeps): BlobStore {
          LEFT JOIN log_final_slots f ON f.connection_id=r.connection_id AND f.generation=c.generation
          LEFT JOIN log_attachment_refs a ON a.connection_id=r.connection_id
            AND a.generation=c.generation AND a.stream=r.stream AND a.blob_id=r.blob_id
-         WHERE r.blob_id = ? AND ${readState("c")}='active'
-           AND NOT EXISTS (SELECT 1 FROM delete_intents d WHERE d.connector=c.connector)
+         WHERE r.blob_id = ? AND ${effectiveControl("c")}='active' AND c.deleted_at IS NULL
          ORDER BY c.connector, c.ns, r.stream`,
         [local?.generation ?? null, blobId],
       );

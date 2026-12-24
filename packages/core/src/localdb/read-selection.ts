@@ -160,7 +160,7 @@ export const servedStreamOf = (target: Target): string =>
 export const effectiveControl = (connection: string): string =>
   `CASE WHEN EXISTS (SELECT 1 FROM delete_intents d WHERE d.connector = ${connection}.connector)
     THEN 'deleted'
-    WHEN ${connection}.control_state = 'absent' AND ${hasLocalHead(connection)} THEN 'active'
+    WHEN ${readState(connection)} = 'absent' AND ${hasLocalHead(connection)} THEN 'active'
     ELSE ${readState(connection)} END`;
 
 /** Every connection of one connector, by namespace. */
