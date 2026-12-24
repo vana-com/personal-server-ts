@@ -17,7 +17,10 @@ import {
   readSeedReport,
   receiptMatchesAttempt,
 } from "./log-attempt.js";
-import { pinLegacyCursorHorizon } from "./log-cutover-cursors.js";
+import {
+  successorBinding,
+  successorInstallStatements,
+} from "./log-cutover-install.js";
 import { rebaseCutoverPending } from "./log-cutover-pending.js";
 import { verifyLegacyCutoverBasis } from "./log-cutover-basis.js";
 import { isSuccessor, successorId } from "./log-cutover-state.js";
@@ -54,38 +57,13 @@ function activated(
   return { kind: "activated", connectionId, lifetime, report };
 }
 
-function rememberRetirement(id: string) {
-  return {
-    sql: "INSERT OR IGNORE INTO log_cutovers (legacy_id) VALUES (?)",
-    params: [id],
-  };
-}
-
-/** Write-fence the legacy connection from the moment its successor is staged.
- * An open older reader stops writing it. The legacy view stays readable until
- * the successor is published (`readState`). */
-function fenceLegacyConnection(id: string) {
-  return [
-    {
-      sql: "UPDATE connections SET control_state='foreign' WHERE connection_id=?",
-      params: [id],
-    },
-    {
-      sql: "DELETE FROM connection_participation WHERE connection_id=?",
-      params: [id],
-    },
-  ];
-}
-
 async function installSuccessor(
   deps: LocalSyncDeps,
   id: string,
   successor: StreamLogSuccessor,
 ) {
-  const { acceptance, lifetime } = successor;
-  const scope = parseScope(lifetime);
-  if (scope?.kind !== "control" || acceptance.cutover?.control.scope !== id)
-    throw new Error("Invalid successor binding");
+  const binding = successorBinding(id, successor);
+  const { acceptance, lifetime, scope, cutover } = binding;
   const [journal] = await deps.db.query("SELECT 1 FROM log_apply_journal");
   if (journal) throw new Error("Legacy apply recovery is pending");
   await deps.db.batch(await replicationReaderFloor(deps.db));
@@ -100,36 +78,11 @@ async function installSuccessor(
     [id],
   );
   const pending =
-    legacy?.generation === acceptance.cutover.control.position &&
+    legacy?.generation === cutover.control.position &&
     !(await hasDeleteIntent(deps, scope.connector))
       ? rebaseCutoverPending(id, lifetime, ownGenesis?.dataHash)
       : [];
-  await deps.db.batch([
-    {
-      sql: `INSERT OR IGNORE INTO connections
-        (connection_id,connector,ns,generation,control_state,control_version)
-        VALUES (?,?,?,1,'active',1)`,
-      params: [lifetime, scope.connector, scope.ns],
-    },
-    {
-      sql: `INSERT OR IGNORE INTO log_owner_suppression (connection_id,stream,pk_hash)
-        SELECT ?,stream,pk_hash FROM log_owner_suppression WHERE connection_id=?`,
-      params: [lifetime, id],
-    },
-    rememberRetirement(id),
-    pinLegacyCursorHorizon(acceptance.cutover),
-    ...pending,
-    ...fenceLegacyConnection(id),
-    {
-      sql: "UPDATE log_cutovers SET lifetime=?, acceptance=?, seed_report=? WHERE legacy_id=? AND lifetime IS NULL",
-      params: [
-        lifetime,
-        JSON.stringify(acceptance),
-        report ? JSON.stringify(report) : null,
-        id,
-      ],
-    },
-  ]);
+  await deps.db.batch(successorInstallStatements(id, binding, report, pending));
   announceRecordsCommitted(deps);
   return report;
 }
