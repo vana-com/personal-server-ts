@@ -206,6 +206,8 @@ jobs:
           SUITE: ${{ steps.setup.outputs.suite }}
           VANA_ACCOUNT_CHECKOUT: ${{ steps.setup.outputs.account }}
           ACCOUNT_REF: ${{ inputs.account_ref }}
+          # In this repository the server measured is the code of this commit, not the pin a caller from elsewhere uses.
+          VANA_PS_COMMIT: ${{ github.repository == 'vana-com/personal-server-ts' && needs.plan.outputs.kit_sha || '' }}
           INDEX: ${{ matrix.slice }}
           SHOW_TAIL: ${{ inputs.show_log_tail }}
         run: |
@@ -216,8 +218,9 @@ jobs:
           if [ -n "${VANA_CONFORMANCE_READ_PROFILE:-}" ]; then profile_pass+=(--pass-env VANA_CONFORMANCE_READ_PROFILE); fi
           part="$RUNNER_TEMP/conformance-part"
           # A caller's own Account is the one measured, so the report and its signatures must name that commit.
-          account_pin=()
-          if [ -n "$ACCOUNT_REF" ]; then account_pin=(--pin "components.account=$ACCOUNT_REF"); fi
+          pins=()
+          if [ -n "$ACCOUNT_REF" ]; then pins=(--pin "components.account=$ACCOUNT_REF"); fi
+          if [ -n "$VANA_PS_COMMIT" ]; then pins+=(--pin "product=$VANA_PS_COMMIT" --pass-env VANA_PS_COMMIT); fi
           export VANA_CONFORMANCE_STAGE_FILE="$RUNNER_TEMP/conformance-stages"
           # The launcher sets the server's local client admission policy from the document host; it gets no PDPP_ name.
           export VANA_CONFORMANCE_DOCUMENT_HOST="$PDPP_RUN_DOCUMENT_HOST"
@@ -226,7 +229,7 @@ jobs:
             : > "$VANA_CONFORMANCE_STAGE_FILE"
             (cd "$SUITE" && node --import tsx src/cli.ts run --product "$GITHUB_WORKSPACE/kit/conformance/v3" \
               --executor suite --suite-arg=--assessment-public --pass-env VANA_ACCOUNT_CHECKOUT --pass-env VANA_CONFORMANCE_STAGE_FILE --pass-env VANA_CONFORMANCE_DOCUMENT_HOST \
-              "${profile_pass[@]}" "${account_pin[@]}" --group "$plan" --out "$part") >"$RUNNER_TEMP/conformance-run.log" 2>&1 || rc=$?
+              "${profile_pass[@]}" "${pins[@]}" --group "$plan" --out "$part") >"$RUNNER_TEMP/conformance-run.log" 2>&1 || rc=$?
           }
           measure
           # The product did not become ready, and such a run writes no report to compare or lose: one more run, and the
@@ -404,6 +407,7 @@ jobs:
           SUITE: ${{ steps.retry.outputs.suite }}
           VANA_ACCOUNT_CHECKOUT: ${{ steps.retry.outputs.account }}
           ACCOUNT_REF: ${{ inputs.account_ref }}
+          VANA_PS_COMMIT: ${{ github.repository == 'vana-com/personal-server-ts' && needs.plan.outputs.kit_sha || '' }}
         run: |
           set -euo pipefail
           host="$RUNNER_TEMP/conformance-retry-host"
@@ -418,12 +422,13 @@ jobs:
             exit 1
           fi
           # A caller's own Account is the one measured, so the report and its signatures must name that commit.
-          account_pin=()
-          if [ -n "$ACCOUNT_REF" ]; then account_pin=(--pin "components.account=$ACCOUNT_REF"); fi
+          pins=()
+          if [ -n "$ACCOUNT_REF" ]; then pins=(--pin "components.account=$ACCOUNT_REF"); fi
+          if [ -n "$VANA_PS_COMMIT" ]; then pins+=(--pin "product=$VANA_PS_COMMIT" --pass-env VANA_PS_COMMIT); fi
           rc=0
           (cd "$SUITE" && node --import tsx src/cli.ts run --product "$GITHUB_WORKSPACE/kit/conformance/v3" \
             --executor suite --suite-arg=--assessment-public --pass-env VANA_ACCOUNT_CHECKOUT --pass-env VANA_CONFORMANCE_DOCUMENT_HOST \
-            "${account_pin[@]}" --select "$ids" --out "$RUNNER_TEMP/conformance-retry") >"$RUNNER_TEMP/conformance-retry.log" 2>&1 || rc=$?
+            "${pins[@]}" --select "$ids" --out "$RUNNER_TEMP/conformance-retry") >"$RUNNER_TEMP/conformance-retry.log" 2>&1 || rc=$?
           printf 'Retry measurement exit: %s\n' "$rc" | tee -a "$GITHUB_STEP_SUMMARY"
           # As for a slice: only on a refused run, and only the suite's own refusal lines; the rest of the log can carry
           # private Account output.

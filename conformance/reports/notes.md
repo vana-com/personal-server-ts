@@ -1,22 +1,22 @@
 # Reading the Vana result
 
-Result: `run.json` (the run) and `assessment.json` / `assessment.md` (per Core record), from one run of the suite's
-`run --product conformance/v3 --executor suite` on 2026-12-20, split into 32 parts
-by case and joined with `run join`. Signed statements and declarations were screened into the run with
-`--statements-dir` (see MAINTAINING.md, "Who signs").
+`run.json` (the run) and `assessment.json` / `assessment.md` (per Core record) come from one run of the workflow
+`conformance-full-run.yml` on 2026-12-24
+([51529365029](https://github.com/vana-com/personal-server-ts/actions/runs/51529365029)), split by case and joined with `run join`.
+`groups.json` holds the split. CI compares each new run with this result.
 
-Pins: suite `4824ab8decfe714c1b7f06896aaeb69110580346` (PDP-Connect/pdpp), Personal Server product `sha256:8430afea23361f513589309507abae8f32bfcb8c23143fa07117c01f3d17b665` (the digest of the files
-`v3/product-paths` names), Vana Account `af6dbe21e2ac9a0cd82bb3af35ebd34259b8b3d7` (vana-com/unity-surfaces). The private
-exchanges stay with the operator.
+Pins: suite `14c1ff4c62eecbac672202bb3dee13fa403f69e9` (PDP-Connect/pdpp), Personal Server commit
+`5fc19bc33569d8530443e7219426789fac0be276`, Vana Account `ace83063314a3b5f9c13b264d3b267bab02d6b8c` (vana-com/unity-surfaces).
+The workflow's copy of `run.json` hides the Personal Server pin, because the commit is passed to the kit in an environment
+variable. The pin here is the digest of the files `v3/product-paths` names at that commit.
 
-See the [Vana worklist](../WORKLIST.md) for what to do about each result, grouped by who acts.
+Counts, 1530 records: pass 884, fail 0, inconclusive 0, error 0, not run 115, not applicable 531.
 
-PDPP has no reference implementation. A Fail is a result about this product at these pins, not about PDPP.
+- 63 of the records not run need a signed statement. A workflow never signs, so they stay not run here.
+- 52 concern features this product does not offer, or facts a running server cannot show. Their declarations are in
+  `statements/`; they count once a person has signed them.
 
-Counts, 1530 records in the catalogue: pass 745, warning 0, fail 18,
-inconclusive 14, not run 243, error 6. Not applicable
-504 (capability 125, role 379). Run exit 1.
+The suite's exit code is 2, because records without a result remain. The comparison in CI does not read the exit code: it goes
+red when a record that passed no longer does.
 
-Fail: 5.8-2, 5.8-4, 6.12-12, 6.12-13, 6.12-7, 6.12-8, 6.16-10, 6.16-12, 8.12-7, 8.L2109a, AS-29d, AS-31a, AS-3a, AS-3b, AS-51a, AS-51b, AS-7a, RS-14.
-
-Error: 4.4-11, 7.23-16b, 7.23-8, 8.4-4b, RS-20b, S10-token-security-5.
+PDPP has no reference implementation, and this is a self-assessment.
