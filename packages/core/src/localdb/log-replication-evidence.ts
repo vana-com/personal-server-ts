@@ -95,8 +95,10 @@ export interface StreamLogReplicationEvidence {
   /** Authenticate the complete ordered acceptance and any final disposition
    * using the Gateway key for this environment. */
   verifyReceipt(receipt: StreamLogAcceptance): Promise<boolean>;
-  /** Independently verify all members at the cited block and recheck the
-   * finalized block hash. A lagging or unavailable chain answers false. */
+  /** Whether the receipt is final. A device verifies all members at the cited
+   * block itself and rechecks the finalized block hash; a lagging or
+   * unavailable chain answers false. A hosted reader, which cannot reach the
+   * chain, takes the final decision signed by the Gateway key. */
   verifyFinality(receipt: StreamLogAcceptance): Promise<boolean>;
   /** Check this writer's current authority for the receipt's exact lifetime. */
   writerAuthority(

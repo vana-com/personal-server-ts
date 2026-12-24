@@ -68,7 +68,7 @@ export function createGatewayReplicationCutover(input: {
     chainId: gateway.chainId,
     registry: gateway.contracts.dataRegistry as Address,
     gatewayReceiptSigner,
-    rpc,
+    finality: rpc,
     inventory: createVersionInventoryClient({
       gatewayUrl: origin,
       ownerAddress: owner,

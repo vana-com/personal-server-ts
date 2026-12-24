@@ -483,7 +483,13 @@ export function pinGatewayStreamLogEvidence(
 export function createGatewayStreamLogEvidence(
   input: GatewayReceiptDeployment & {
     readonly inventory: Pick<VersionInventoryClient, "page" | "signedHead">;
-    readonly rpc: StreamLogFinalityRpc;
+    /**
+     * What makes a receipt final. A device checks the chain. `gateway-signed`
+     * is for a reader that can reach only the Gateway and keeps nothing: it
+     * takes the final decision the pinned Gateway key signed, and can never
+     * prove that a slot is empty.
+     */
+    readonly finality: StreamLogFinalityRpc | "gateway-signed";
     readonly writerAuthority: StreamLogReplicationEvidence["writerAuthority"];
     readonly writer?: StreamLogReplicationEvidence["writer"];
     readonly custody?: StreamLogReplicationEvidence["custody"];
@@ -494,13 +500,15 @@ export function createGatewayStreamLogEvidence(
 } {
   const { environment, verifyReceipt, verifySuccessor, verifyHead, headOf } =
     createReceiptVerifier(input);
+  const rpc = input.finality === "gateway-signed" ? undefined : input.finality;
   const readCommitment = (
+    rpc: StreamLogFinalityRpc,
     owner: Hex,
     scope: string,
     at: bigint,
     blockNumber: bigint,
   ) =>
-    input.rpc.readContract({
+    rpc.readContract({
       address: input.registry,
       abi,
       functionName: "dataCommitment",
@@ -509,16 +517,17 @@ export function createGatewayStreamLogEvidence(
     });
 
   async function slotAbsent(owner: Hex, scope: string, position: number) {
-    if ((await input.rpc.getChainId()) !== input.chainId) return false;
-    const block = await input.rpc.getBlock({ blockTag: "finalized" });
+    if (!rpc || (await rpc.getChainId()) !== input.chainId) return false;
+    const block = await rpc.getBlock({ blockTag: "finalized" });
     if (block.number === null || !block.hash) return false;
     const value = await readCommitment(
+      rpc,
       owner,
       scope,
       BigInt(position),
       block.number,
     );
-    const recheck = await input.rpc.getBlock({ blockNumber: block.number });
+    const recheck = await rpc.getBlock({ blockNumber: block.number });
     return sameHash(value, zeroHash) && recheck.hash === block.hash;
   }
 
@@ -592,15 +601,17 @@ export function createGatewayStreamLogEvidence(
       }
     },
     async verifyFinality(candidate) {
+      // This also checks the signature of the final decision.
       if (!(await verifyReceipt(candidate))) return false;
+      if (!rpc) return candidate.disposition !== undefined;
       try {
         const receipt = acceptance.parse(candidate.wire?.acceptance);
         const claim = disposition.parse(candidate.wire?.disposition);
-        if ((await input.rpc.getChainId()) !== input.chainId) return false;
+        if ((await rpc.getChainId()) !== input.chainId) return false;
         const blockNumber = BigInt(claim.blockNumber);
-        const head = await input.rpc.getBlock({ blockTag: "finalized" });
+        const head = await rpc.getBlock({ blockTag: "finalized" });
         if (head.number === null || head.number < blockNumber) return false;
-        const block = await input.rpc.getBlock({ blockNumber });
+        const block = await rpc.getBlock({ blockNumber });
         if (
           !block.hash ||
           !sameHash(block.hash, claim.blockHash) ||
@@ -617,6 +628,7 @@ export function createGatewayStreamLogEvidence(
         const commitments = await Promise.all(
           slots.map(async (row) => {
             const actual = await readCommitment(
+              rpc,
               receipt.ownerAddress,
               row.scope,
               BigInt(row.version),
@@ -640,8 +652,7 @@ export function createGatewayStreamLogEvidence(
             ? commitments.includes("conflict")
             : commitments.every((fact) => fact === "match");
         return (
-          confirmed &&
-          (await input.rpc.getBlock({ blockNumber })).hash === block.hash
+          confirmed && (await rpc.getBlock({ blockNumber })).hash === block.hash
         );
       } catch {
         return false;

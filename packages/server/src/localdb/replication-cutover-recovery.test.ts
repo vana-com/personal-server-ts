@@ -130,7 +130,7 @@ it("reopens the exact retained genesis of a successor after acceptance and befor
     registry,
     gatewayReceiptSigner: "0x8fd379246834eac74B8419FfdA202CF8051F7A03",
     inventory: { page: unexpected },
-    rpc: {
+    finality: {
       getChainId: unexpected,
       getBlock: unexpected,
       readContract: unexpected,

@@ -106,7 +106,7 @@ it("authenticates the Gateway fixture, then checks both commitments at the pinne
         };
       },
     },
-    rpc: {
+    finality: {
       async getChainId() {
         return 14800;
       },
@@ -166,6 +166,38 @@ it("authenticates the Gateway fixture, then checks both commitments at the pinne
   wrongCommitment = false;
   changedBlock = true;
   expect(await adapter.verifyFinality(result.receipt)).toBe(false);
+
+  // Without the chain, only a decision the pinned key signed is final.
+  readContract.mockClear();
+  const signedOnly = createGatewayStreamLogEvidence({
+    ...deployment,
+    finality: "gateway-signed",
+  });
+  const { disposition, ...accepted } = result.receipt;
+  const withoutDecision = {
+    ...accepted,
+    wire: { ...(accepted.wire as object), disposition: null },
+  } as typeof result.receipt;
+  const forged = {
+    ...result.receipt,
+    disposition: { ...disposition!, signature: acceptanceReceipt.signature },
+    wire: {
+      acceptance: acceptanceReceipt,
+      disposition: {
+        ...finalDisposition,
+        signature: acceptanceReceipt.signature,
+      },
+    },
+  } as typeof result.receipt;
+  expect(await signedOnly.verifyFinality(result.receipt)).toBe(true);
+  expect(await signedOnly.verifyReceipt(withoutDecision)).toBe(true);
+  expect(await signedOnly.verifyFinality(withoutDecision)).toBe(false);
+  expect(await signedOnly.verifyFinality(forged)).toBe(false);
+  expect(await signedOnly.readSlot({ ...target, position: 2 })).toEqual({
+    kind: "unknown",
+  });
+  expect(readContract).not.toHaveBeenCalled();
+
   signature = `0x${"00".repeat(65)}`;
   expect(await adapter.readSlot(target)).toEqual({ kind: "unknown" });
 });
@@ -238,7 +270,7 @@ it("accepts only a fresh Gateway-signed head from the pinned key", async () => {
       chainId: 14800,
       gatewayReceiptSigner: gateway.address,
       inventory: { page: unexpected, signedHead: async () => wire as never },
-      rpc: {
+      finality: {
         getChainId: unexpected,
         getBlock: unexpected,
         readContract: unexpected,
