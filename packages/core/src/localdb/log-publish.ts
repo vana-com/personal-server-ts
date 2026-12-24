@@ -1,6 +1,6 @@
 import { hasDeleteIntent } from "./source-delete-admission.js";
 import { discoverReplicationSuccessor } from "./log-cutover.js";
-import { completeCarry } from "./log-cutover-publish.js";
+import { completeCarry, owedCarryStreams } from "./log-cutover-publish.js";
 import { GatewayPublicationRefusedError } from "./log-gateway-writer.js";
 import {
   isRetired,
@@ -1852,9 +1852,14 @@ async function snapshotRound(
         );
       // A stream with no head yet (a first collection that publishes while it
       // collects) is described by its local state.
+      // A carried stream is owed as complete even if it holds no record.
+      const owesCompleteness =
+        row.carry_complete === 1 &&
+        plan.steps.length === 0 &&
+        plan.finalHead?.complete !== true;
       const head: PlanHead | null =
         plan.finalHead ??
-        (hasChanges
+        (hasChanges || owesCompleteness
           ? {
               generation: row.head_generation ?? connection.generation,
               primaryKey: JSON.parse(row.primary_key),
@@ -1886,7 +1891,8 @@ async function snapshotRound(
             complete: published.complete === 1,
           }));
       const metaPublishes =
-        metaChanged && plan.steps.some((s) => s.decision.kind === "publish");
+        owesCompleteness ||
+        (metaChanged && plan.steps.some((s) => s.decision.kind === "publish"));
       const hasWork = hasChanges || replace !== null || metaPublishes;
       if (!hasWork || head === null) {
         planned.push({ ...base, runIds: base.runIds });
@@ -3001,7 +3007,8 @@ export async function hasPendingLogPublication(
       )
         return true;
     }
-    return false;
+    const owed = await deps.db.query(owedCarryStreams("?"), [connectionId]);
+    return owed.length > 0;
   });
 }
 

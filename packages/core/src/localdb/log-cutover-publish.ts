@@ -51,11 +51,21 @@ export function withdrawSuccessor(successor: string): SqlStatement {
 }
 
 /**
+ * The complete streams of a carry that the final log does not call complete
+ * yet. A stream with no record owes no change, so this is its only debt.
+ */
+export const owedCarryStreams = (connection: string): string =>
+  `SELECT 1 FROM log_carry_streams k
+    WHERE k.connection_id=${connection} AND k.complete=1 AND NOT EXISTS (
+      SELECT 1 FROM log_final_heads h WHERE h.connection_id=k.connection_id
+        AND h.stream=k.stream AND h.complete=1)`;
+
+/**
  * A cutover successor whose genesis was finalized as history only stands for
  * nothing: the legacy view stays the one complete view until this device's
  * carry of the legacy fold is in the log. That is when the last change it owes
  * (`carry_mark`) is acknowledged, which the apply does as the carrying round
- * is final. Every device carries, so every device has its own signal. Run it
+ * is final, and the log calls every complete stream of the fold complete. Every device carries, so every device has its own signal. Run it
  * after the commit's acknowledgements, in the same batch.
  */
 export function completeCarry(successor: string): SqlStatement[] {
@@ -70,7 +80,8 @@ export function completeCarry(successor: string): SqlStatement[] {
           WHERE record_changes.connection_id=log_cutovers.lifetime
             AND record_changes.seq<=log_cutovers.carry_mark
             AND record_changes.seq>s.publish_watermark
-            AND ${ELIGIBLE_CHANGE})`,
+            AND ${ELIGIBLE_CHANGE})
+        AND NOT EXISTS (${owedCarryStreams("log_cutovers.lifetime")})`,
       params: [successor],
     },
     {

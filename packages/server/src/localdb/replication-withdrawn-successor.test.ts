@@ -452,3 +452,40 @@ it("reads the successor when the last change a carry owes is one with nothing to
   expect(await published(second)).toEqual([{ published: 1 }]);
   expect(await finalKeys(second, lifetime)).toEqual(["a", "b"]);
 });
+
+it.each([
+  ["beside a stream with records", ["a", "b"]],
+  ["when no stream has a record", []],
+])("carries a complete stream that holds no record, %s", async (_, ids) => {
+  const fx = await cutoverFixture({}, { streams: 2 });
+  const { live, lifetime } = await stage(fx, [], ids);
+  const empty = async (device: Device) => {
+    const decision = await device.sync.resolver.resolve({
+      scope: "pdpp.fixture.s1",
+      connection: null,
+      cursor: null,
+      legacyFile: false,
+      isOwnerView: true,
+    });
+    if (decision.kind !== "view") return decision.kind;
+    return JSON.parse(await new Response(decision.body).text()).data.records;
+  };
+  expect(await empty(live)).toEqual([]);
+  revoke(fx, lifetime);
+  await live.sync.apply();
+  // Its completeness is still owed, so the legacy view is the one to read.
+  expect(await published(live)).toEqual([{ published: 0 }]);
+  expect(await empty(live)).toEqual([]);
+
+  await live.sync.cycle();
+  await live.sync.apply();
+  expect(await published(live)).toEqual([{ published: 1 }]);
+  expect(await resolved(live)).toEqual(ids);
+  expect(await empty(live)).toEqual([]);
+
+  const fresh = await fx.peer({ dbFile: tempDbFile() });
+  await fresh.sync.cycle();
+  await fresh.sync.apply();
+  expect(await resolved(fresh)).toEqual(ids);
+  expect(await empty(fresh)).toEqual([]);
+});
