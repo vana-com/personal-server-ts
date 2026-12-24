@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { openBetterSqlite3 } from "./better-sqlite3-driver.js";
 import type * as LegacyConnectionLink from "../../../core/src/localdb/connection-link.js";
+import { LEGACY_READER_VERSION } from "../../../core/src/localdb/reader-floor.js";
 import type * as LegacyQuery from "../../../core/src/localdb/query.js";
 import type { openLocalDb } from "../../../core/src/localdb/open.js";
 import { createHash } from "node:crypto";
@@ -649,9 +650,9 @@ it("uses the same confirmation on legacy owner lists and detail on a cutover hos
   ]);
 });
 
-const publishedCore = process.env.PS_CORE_1_52_1_ROOT;
+const publishedCore = process.env.PS_CORE_PUBLISHED_ROOT;
 it.skipIf(!publishedCore)(
-  "fences an open 1.52.1 reader and its cached grant and refuses reopen after cutover",
+  "fences an open reader of the published package and its cached grant and refuses reopen after cutover",
   async () => {
     const { writer, dbFile } = await cutoverFixture();
     await writer.run("before", [
@@ -698,7 +699,7 @@ it.skipIf(!publishedCore)(
     try {
       await expect(open(reopening, identity)).rejects.toMatchObject({
         name: "LocalDbTooNew",
-        supported: 55,
+        supported: LEGACY_READER_VERSION,
       });
     } finally {
       await reopening.close();

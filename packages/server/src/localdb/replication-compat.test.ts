@@ -4,13 +4,14 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, expect, it } from "vitest";
 import { openLocalDb } from "../../../core/src/localdb/open.js";
+import { LEGACY_READER_VERSION } from "../../../core/src/localdb/reader-floor.js";
 import type { SqlDriver } from "../../../core/src/localdb/driver.js";
 import { DEFAULT_KEY_PIECE_BUDGET } from "../../../core/src/localdb/log-key-pieces.js";
 import { closeWorldDrivers, world } from "./log-world.test-utils.js";
 import { openBetterSqlite3 } from "./better-sqlite3-driver.js";
 
 const identity = { owner: "0xabc", network: "test", deviceId: "compat" };
-const oldCore = process.env.PS_CORE_1_52_1_ROOT;
+const oldCore = process.env.PS_CORE_PUBLISHED_ROOT;
 let root: string | undefined;
 
 async function file() {
@@ -24,7 +25,7 @@ afterEach(async () => {
   if (root) await rm(root, { recursive: true, force: true });
 });
 
-it("keeps the unactivated database at the 1.52.1 reader floor on repeated opens", async () => {
+it("keeps the unactivated database at the reader floor of the published packages on repeated opens", async () => {
   const filename = await file();
   for (let attempt = 0; attempt < 2; attempt++) {
     const db = await openLocalDb(openBetterSqlite3(filename), identity, {
@@ -32,7 +33,7 @@ it("keeps the unactivated database at the 1.52.1 reader floor on repeated opens"
     });
     try {
       expect(await db.query("PRAGMA user_version")).toEqual([
-        { user_version: 55 },
+        { user_version: LEGACY_READER_VERSION },
       ]);
       // The new code can still retain an exact attempt without upgrading the
       // reader floor.
@@ -44,7 +45,7 @@ it("keeps the unactivated database at the 1.52.1 reader floor on repeated opens"
 });
 
 it.skipIf(!oldCore)(
-  "reopens and writes the unactivated store with the published 1.52.1 package",
+  "reopens and writes the unactivated store with the published package",
   async () => {
     const oldOpenUrl = pathToFileURL(
       join(oldCore!, "dist/localdb/open.js"),
@@ -93,7 +94,7 @@ it.skipIf(!oldCore)(
 );
 
 it.skipIf(!oldCore)(
-  "reads a new unswitched publication with the published 1.52.1 log reader",
+  "reads a new unswitched publication with the published log reader",
   async () => {
     const readerUrl = pathToFileURL(
       join(

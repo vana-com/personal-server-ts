@@ -19,6 +19,7 @@ import { ciphertextReference } from "../../../core/src/stream-sync/lifetime-cust
 import { isStreamAead } from "../../../core/src/stream-sync/stream-aead.js";
 import { createStorageLifetimeCustody } from "../../../core/src/stream-sync/lifetime-custody.js";
 import { GatewayPublicationRefusedError } from "../../../core/src/localdb/log-gateway-writer.js";
+import { LEGACY_READER_VERSION } from "../../../core/src/localdb/reader-floor.js";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -249,8 +250,8 @@ it("erases inventoried replicated PUTs after a signed retry and leaves legacy wr
   const [schema] = await reader.db.query<{ user_version: number }>(
     "PRAGMA user_version",
   );
-  expect(schema!.user_version).toBeGreaterThan(55);
-  const oldCore = process.env.PS_CORE_1_52_1_ROOT;
+  expect(schema!.user_version).toBeGreaterThan(LEGACY_READER_VERSION);
+  const oldCore = process.env.PS_CORE_PUBLISHED_ROOT;
   if (oldCore) {
     await reader.db.close();
     const oldOpenUrl = pathToFileURL(
@@ -265,7 +266,10 @@ it("erases inventoried replicated PUTs after a signed retry and leaves legacy wr
           network: "test",
           deviceId: "reader",
         }),
-      ).rejects.toMatchObject({ name: "LocalDbTooNew", supported: 55 });
+      ).rejects.toMatchObject({
+        name: "LocalDbTooNew",
+        supported: LEGACY_READER_VERSION,
+      });
     } finally {
       await raw.close();
     }
