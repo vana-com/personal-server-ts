@@ -84,7 +84,7 @@ measure-kit.sh --kit-repo PS_CLONE --kit-ref SHA --suite-ref SHA --out DIR (--fu
   redirects the owner to `/login`. Account's sign-in (Privy) is the one step it replaces.
 - `docs/vana-personal-server.md` is the assessment plan. `docs/account.md` records why Account is the consent screen
   in front of the AS rather than a target alone.
-- `reports/` holds an earlier run at earlier pins, made with the target module this directory had before `v3/`.
+- `reports/` holds the result CI compares each new run with. `reports/notes.md` names its pins and what is not measured.
 
 ## Sign the operator's statements
 

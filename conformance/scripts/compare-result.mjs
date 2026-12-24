@@ -39,10 +39,12 @@ export function compareResults(base, current, retry) {
   const after = rows(current, "new");
   const repeated = retry === undefined ? new Map() : rows(retry, "retry");
   const same = (a, b) => typeof a === "string" && a.length > 0 && a === b;
-  // A baseline from another suite revision or Core text has another record set: regenerate it with the pin change.
-  if (!same(base.suite?.revision, current.suite?.revision) || !same(base.spec?.sha256, current.spec?.sha256)) {
-    throw new Error("baseline and new assessment come from different suite revisions or Core texts");
+  // Another suite revision or Core text can ask for more. The table then shows what changed, and the comparison stays
+  // red until a person has read it and recorded a new baseline with the pin change.
+  for (const { suite, spec } of [base, current]) {
+    if (!same(suite?.revision, suite?.revision) || !same(spec?.sha256, spec?.sha256)) throw new Error("an assessment names no suite revision or Core text");
   }
+  const moved = base.suite.revision !== current.suite.revision || base.spec.sha256 !== current.spec.sha256;
   if (retry !== undefined) {
     // An unsigned CI assessment has no subjectPinDigest (signing adds it); the subject's id and version name the same pins.
     const pairs = [[current.suite?.revision, retry.suite?.revision], [current.spec?.sha256, retry.spec?.sha256], [current.subject?.id, retry.subject?.id], [current.subject?.version, retry.subject?.version]];
@@ -76,8 +78,8 @@ export function compareResults(base, current, retry) {
     }
     findings.push({ id: record.id, role: record.role ?? "", prior, now, status });
   }
-  const exit = findings.some(({ status }) => ["REGRESSED", "LOST", "NEW FAIL"].includes(status)) ? 1 : 0;
-  return { findings, retryIds: [...retryIds].sort(), retryCases: [...retryCases].sort(), exit };
+  const exit = moved || findings.some(({ status }) => ["REGRESSED", "LOST", "NEW FAIL"].includes(status)) ? 1 : 0;
+  return { findings, retryIds: [...retryIds].sort(), retryCases: [...retryCases].sort(), moved, exit };
 }
 
 /**
@@ -93,9 +95,10 @@ export function retryTests(retryCases, planned) {
   return tests;
 }
 
-function render({ findings }) {
+function render({ findings, moved }) {
   return [
     "\n### Regression comparison\n",
+    ...(moved ? ["The suite or the Core text changed since the baseline. A rule below can be new or stricter, so a failure can be a true gap. Read the table, then record a new baseline in this pull request.\n"] : []),
     "| Record | Role | Baseline | New | Status |",
     "| --- | --- | --- | --- | --- |",
     ...findings.map(({ id, role, prior, now, status }) => `| ${id} | ${role || "-"} | ${prior} | ${now} | ${status} |`),
