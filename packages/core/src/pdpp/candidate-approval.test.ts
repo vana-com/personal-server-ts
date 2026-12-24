@@ -180,3 +180,84 @@ it("reviews an all-optional candidate request before any choice and issues only 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+it.each([true, false])(
+  "retains only the earlier returned text when a candidate optional stream is dropped (shown: %s)",
+  (shown) => {
+    const dir = mkdtempSync(join(tmpdir(), "candidate-earlier-display-"));
+    const store = openPdppAuthStore(join(dir, "auth.db"));
+    try {
+      const tokens = new PdppTokenService(store);
+      const sessions = new AuthorizationSessionStore();
+      const session = sessions.create({
+        subjectId: "owner",
+        request: {
+          type: PDPP_DATA_ACCESS_TYPE_CANDIDATE,
+          source: { id: "s" },
+          purpose_code: "https://pdpp.dev/purpose/analytics",
+          access_mode: "continuous",
+          streams: [
+            { name: "required", necessity: "required", fields: ["id"] },
+            { name: "optional", fields: ["id"] },
+          ],
+        },
+        snapshot: {
+          source_id: "s",
+          source_kind: "connector",
+          version: "1",
+          digest: "d",
+          streams: ["required", "optional"].map((name) => ({
+            name,
+            display: { label: { en: `Review ${name}`, fr: `Examen ${name}` } },
+            fields: ["id"],
+            required_fields: ["id"],
+            primary_key: ["id"],
+          })),
+        },
+        requester: { client_id: "c", display_name: "App", app_approved: false },
+        redirectUri: "https://app.example/callback",
+        languagePriority: ["fr"],
+      });
+      const input = {
+        sessions,
+        tokens,
+        sessionId: session.session_id,
+        ownerToken: tokens.issueOwnerToken({ subjectId: "owner" }).access_token,
+        inventory: { eligibleFor: () => ["i"] },
+      };
+      const expected = {
+        id: "streams[optional].display.label",
+        value: "Examen optional",
+        language: "fr",
+      };
+      if (shown) {
+        const draft = fetchReview({
+          ...input,
+          ownerChoices: { approved_streams: ["optional"] },
+        });
+        if (!draft.ok || !draft.result.review) throw Error("review missing");
+        expect(draft.result.review.display_values).toContainEqual(expected);
+      }
+      const ownerChoices = { declined_streams: ["optional"] };
+      const final = fetchReview({ ...input, ownerChoices });
+      if (!final.ok || !final.result.review) throw Error("review missing");
+      expect(final.result.review.display_values).not.toContainEqual(expected);
+      const approved = approveAuthorization({
+        ...input,
+        ownerChoices,
+        reviewDigest: final.result.review.review_digest,
+      });
+      if (!approved.ok) throw Error(approved.failure.code);
+      expect(approved.grant.streams.map(({ name }) => name)).toEqual([
+        "required",
+      ]);
+      const earlier = approved.consentEvidence.displayed?.display_values.filter(
+        ({ id }) => id === expected.id,
+      );
+      expect(earlier).toEqual(shown ? [expected] : []);
+    } finally {
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);

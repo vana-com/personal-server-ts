@@ -47,6 +47,7 @@ import {
 import { pdppAuthRoutes } from "../routes/pdpp-auth.js";
 import {
   createDesign2ChainGrants,
+  grantExpirySeconds,
   streamSyncScopeBindings,
 } from "./chain-grants.js";
 
@@ -748,6 +749,29 @@ async function ownerRevoke(grantId: string) {
 }
 
 // ─── Tests ────────────────────────────────────────────────────────────────
+
+describe("the end a chain slot signs for one grant", () => {
+  const withEnd = (expires_at?: string) =>
+    ({ ...(expires_at !== undefined && { expires_at }) }) as Grant;
+
+  it("is 0 for no end and the whole seconds, rounded up, for a readable one", () => {
+    expect(grantExpirySeconds(withEnd())).toBe(0n);
+    expect(grantExpirySeconds(withEnd("2030-01-01T00:00:00.500Z"))).toBe(
+      BigInt(Math.ceil(Date.parse("2030-01-01T00:00:00.500Z") / 1000)),
+    );
+  });
+
+  it.each([
+    ["an empty string", ""],
+    ["garbage", "not-a-date"],
+    ["a date without a time", "2099-01-01"],
+  ])(
+    "treats an end that is %s as already ended, never as endless and never throwing",
+    (_label, end) => {
+      expect(grantExpirySeconds(withEnd(end))).toBe(1n);
+    },
+  );
+});
 
 describe("design 2 issuance: every grant gets a chain registration", () => {
   it("registers the salted entry at currentGrantVersion + 1 and stores the binding", async () => {

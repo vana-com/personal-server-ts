@@ -169,7 +169,7 @@ import { keccakOf } from "../stream-sync/crypto-port.js";
 import { putBodiesOutOfLine } from "./log-bodies.js";
 import { connectionKeyPieces, spillLogKeys } from "./log-key-pieces.js";
 import { seedFromRecords } from "./log-seed.js";
-import { applyConnection } from "./apply.js";
+import { applyConnection } from "./device-apply.js";
 import {
   listStreamBlobs,
   streamsWithLocalBlobs,

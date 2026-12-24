@@ -14,7 +14,7 @@ import {
   type WireOperation,
 } from "@opendatalabs/personal-server-ts-stream-sync";
 import { readCustodyObject } from "./log-custody.js";
-import type { LocalSyncDeps } from "./deps.js";
+import type { LocalReadDeps, LocalSyncDeps } from "./deps.js";
 import { SPOOL_CHUNK } from "./log-spool.js";
 import { streamSealedBytes } from "../stream-sync/stream-aead.js";
 
@@ -40,6 +40,8 @@ export const DEFAULT_KEY_PIECE_BUDGET = phoneKeyPieceBudget(
 );
 
 interface KeyPieceIO {
+  /** Bytes a sealed piece carries beside the STREAM ciphertext. Default 0. */
+  readonly frameBytes?: number;
   seal(clear: Uint8Array): Promise<Uint8Array>;
   open(sealed: Uint8Array): Promise<Uint8Array>;
   /** The port bounds download bytes at the transport, before buffering. */
@@ -110,7 +112,8 @@ export function createKeyPieceTransport(
     budget.maxKeyBytes <= 0
   )
     throw new RangeError("invalid key piece budget");
-  const pieceBytes = clearLimit(budget.maxSealedPieceBytes);
+  const frameBytes = io.frameBytes ?? 0;
+  const pieceBytes = clearLimit(budget.maxSealedPieceBytes - frameBytes);
   if (pieceBytes <= 0) throw new RangeError("invalid key piece budget");
   // This also bounds the number of storage requests a locator can claim.
   const maxPieces = Math.ceil(budget.maxKeyBytes / pieceBytes);
@@ -216,15 +219,10 @@ export function createKeyPieceTransport(
           !/^[a-f0-9]{64}$/.test(digest)
         )
           throw new Error("invalid ordered key piece length or digest");
-        const cipher = await io.read(
-          keyPieceName(digest),
-          streamSealedBytes(bytes),
-        );
+        const sealedBytes = frameBytes + streamSealedBytes(bytes);
+        const cipher = await io.read(keyPieceName(digest), sealedBytes);
         if (!cipher) throw new Error("missing typed key piece");
-        if (
-          cipher.length > streamSealedBytes(bytes) ||
-          sha256Hex(cipher) !== digest
-        )
+        if (cipher.length > sealedBytes || sha256Hex(cipher) !== digest)
           throw new Error("invalid typed key piece digest");
         const clear = await io.open(cipher);
         if (clear.length !== bytes)
@@ -254,13 +252,16 @@ export function createKeyPieceTransport(
   };
 }
 
-export function connectionKeyPieces(
-  deps: Pick<
-    LocalSyncDeps,
-    "blobs" | "keys" | "keyPieceBudget" | "replication"
-  >,
-  scope: string,
-) {
+/** A reader's ports, and the one that seals when the caller also writes. */
+type KeyPieceDeps = Pick<
+  LocalReadDeps,
+  "blobs" | "keyPieceBudget" | "replication"
+> & {
+  readonly keys: LocalReadDeps["keys"] &
+    Partial<Pick<LocalSyncDeps["keys"], "encryptPart">>;
+};
+
+export function connectionKeyPieces(deps: KeyPieceDeps, scope: string) {
   if (!deps.keyPieceBudget) return undefined;
   const { getBounded } = deps.blobs;
   const { decryptPart } = deps.keys;
@@ -270,8 +271,11 @@ export function connectionKeyPieces(
     return { getBounded, decryptPart };
   };
   return createKeyPieceTransport(deps.keyPieceBudget, {
+    frameBytes: deps.keys.partFrameBytes,
     seal: (clear) => {
       requireBoundedReads();
+      if (!deps.keys.encryptPart)
+        throw new Error("this reader cannot write key pieces");
       return deps.keys.encryptPart(scope, clear);
     },
     open: (cipher) =>
@@ -285,7 +289,7 @@ export function connectionKeyPieces(
       return requireBoundedReads().getBounded!.call(
         deps.blobs,
         `${scope}/${name}`,
-        maxBytes,
+        { limit: () => maxBytes, took: () => undefined },
       );
     },
   });
@@ -293,7 +297,7 @@ export function connectionKeyPieces(
 
 export function logKeyReader(
   deps: Pick<
-    LocalSyncDeps,
+    LocalReadDeps,
     "blobs" | "keys" | "keyPieceBudget" | "replication"
   >,
   scope: string,

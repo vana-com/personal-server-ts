@@ -1,5 +1,6 @@
-import { readState } from "./log-cutover-state.js";
 import type { SqlReader } from "./driver.js";
+import { READABLE_STREAM_STATE } from "./local-heads.js";
+import { effectiveControl } from "./read-selection.js";
 
 /**
  * The head a partial view was built for. A body of rows is served only while
@@ -59,11 +60,10 @@ export function partialPage(
     sql: `WITH g AS (SELECT (
          (EXISTS (SELECT 1 FROM stream_partial p WHERE p.connection_id = ? AND p.stream = ?
                     AND p.version = ? AND p.generation = ? AND p.data_hash = ?)
-          OR EXISTS (SELECT 1 FROM stream_state s WHERE s.connection_id = ? AND s.stream = ?
+          OR EXISTS (SELECT 1 FROM ${READABLE_STREAM_STATE} s WHERE s.connection_id = ? AND s.stream = ?
                     AND s.complete = 1 AND s.head_version = ? AND s.head_generation = ? AND s.head_data_hash = ?))
          AND EXISTS (SELECT 1 FROM connections c WHERE c.connection_id = ? AND c.generation = ?
-                    AND ${readState("c")} = 'active' AND c.deleted_at IS NULL
-                    AND NOT EXISTS (SELECT 1 FROM delete_intents d WHERE d.connector = c.connector))) AS ok)
+                    AND ${effectiveControl("c")} = 'active' AND c.deleted_at IS NULL)) AS ok)
        SELECT g.ok AS ok, r.pk_hash AS pk_hash, r.body AS body
        FROM g LEFT JOIN (
          SELECT pk_hash, body FROM records r

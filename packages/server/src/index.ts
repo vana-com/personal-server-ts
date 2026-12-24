@@ -2,7 +2,6 @@ import { createRequire } from "node:module";
 import { loadConfig } from "./config/index.js";
 import { createServer } from "./bootstrap.js";
 import { verifyTunnelUrl } from "./tunnel/index.js";
-import { runEnclaveMain } from "./enclave-main.js";
 import { mcpOptionsFromEnv } from "./mcp/env-options.js";
 import { listenHttpServer, type NodeServer } from "./listen.js";
 import { runShutdown } from "./shutdown.js";
@@ -14,11 +13,6 @@ const DRAIN_TIMEOUT_MS = 5_000;
 /** The stores and background work stop, then the outbound pool drains. */
 const CLEANUP_TIMEOUT_MS = 20_000;
 async function main(): Promise<void> {
-  if (process.env.ENCLAVE_MODE === "true") {
-    await runEnclaveMain();
-    return;
-  }
-
   const rootPath = process.env.PERSONAL_SERVER_ROOT_PATH;
   const config = await loadConfig({ rootPath });
   const context = await createServer(config, {

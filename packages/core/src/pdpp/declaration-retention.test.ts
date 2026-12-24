@@ -192,3 +192,34 @@ describe("stream semantics come from the declaration", () => {
     expect(parsed.failure.message).toContain("ledger_only");
   });
 });
+
+describe("stream query and relationships come from the declaration", () => {
+  it("carries query and relationships through parsing", () => {
+    const query = { range_filters: { updated_at: ["gte", "lt"] } };
+    const relationships = [{ name: "owner", stream: "profiles" }];
+    const parsed = parseDeclaration(
+      declarationDocument([
+        {
+          name: "events",
+          fields: ["id"],
+          required_fields: ["id"],
+          primary_key: ["id"],
+          query,
+          relationships,
+        },
+      ]),
+      SOURCE_ID,
+    );
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(parsed.snapshot.streams[0].query).toEqual(query);
+    expect(parsed.snapshot.streams[0].relationships).toEqual(relationships);
+  });
+
+  it("leaves query and relationships absent when a declaration omits them", () => {
+    const parsed = parseDeclaration(declarationDocument(), SOURCE_ID);
+    if (!parsed.ok) return;
+    expect(parsed.snapshot.streams[0].query).toBeUndefined();
+    expect(parsed.snapshot.streams[0].relationships).toBeUndefined();
+  });
+});

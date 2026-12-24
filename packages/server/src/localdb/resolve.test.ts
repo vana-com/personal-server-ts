@@ -28,7 +28,7 @@ import { connectionQueue } from "../../../core/src/localdb/queue.js";
 import { createLocalHistory } from "../../../core/src/localdb/history.js";
 import { createLocalListing } from "../../../core/src/localdb/listing.js";
 import { createStreamScopeResolver } from "../../../core/src/stream-sync-read/scope-resolution.js";
-import { createLocalResolver as createResolver } from "../../../core/src/localdb/resolve.js";
+import { createLocalResolver as createResolver } from "../../../core/src/localdb/device-resolve.js";
 import type { LocalSyncDeps } from "../../../core/src/localdb/deps.js";
 import { readerOf, type SqlDriver } from "../../../core/src/localdb/driver.js";
 import {
@@ -51,7 +51,7 @@ const mocked = vi.hoisted(() => ({
   apply: vi.fn(async () => []),
   project: vi.fn(),
 }));
-vi.mock("../../../core/src/localdb/apply.js", () => ({
+vi.mock("../../../core/src/localdb/device-apply.js", () => ({
   applyConnection: mocked.apply,
 }));
 
@@ -369,11 +369,13 @@ describe("local resolve", () => {
         dataStatus: "incomplete",
       },
     ]);
+    // The caller decides who reads an installed incomplete head: without the
+    // flag a grantee is served complete heads only; with it (the MCP grant
+    // read path) the same installed records.
+    expect(verdict(await f.resolver.resolve(input(undefined)))).toBe("no_data");
     expect(
-      verdict(
-        await f.resolver.resolve(input(undefined, { includeIncomplete: true })),
-      ),
-    ).toBe("no_data");
+      await f.resolver.resolve(input(undefined, { includeIncomplete: true })),
+    ).toMatchObject({ kind: "view", complete: false });
     const read = await f.resolver.resolve(
       input(undefined, { isOwnerView: true, includeIncomplete: true }),
     );

@@ -1,4 +1,4 @@
-import { isReadRetired, readableId, readState } from "./log-cutover-state.js";
+import { isReadRetired, readableId } from "./log-cutover-state.js";
 import {
   legacyCursorBasis,
   type LegacyCursorBasis,
@@ -27,6 +27,7 @@ import type { ConnectionLink } from "./connection-link.js";
 
 import type { SqlReader, SqlValue } from "./driver.js";
 import { SEEN_O, seenStamp } from "./merge.js";
+import { effectiveControl } from "./read-selection.js";
 
 /**
  * One stored record as reads see it. `emittedAt` is when a run last observed
@@ -620,8 +621,7 @@ export function createGrantHistory(
         LEFT JOIN connections legacy ON legacy.connection_id=t.legacy_id
           AND legacy.deleted_at IS NULL
         LEFT JOIN connections c ON c.connection_id=t.connection_id
-          AND ${readState("c")}='active' AND c.deleted_at IS NULL
-          AND NOT EXISTS (SELECT 1 FROM delete_intents WHERE connector=c.connector)`,
+          AND ${effectiveControl("c")}='active' AND c.deleted_at IS NULL`,
         [legacyId, currentId],
       );
       if (
@@ -922,9 +922,7 @@ export function createGrantHistory(
           generation: number;
           control_state: string;
         }>(
-          `SELECT generation,${readState("connections")} AS control_state FROM connections WHERE connection_id=?
-          AND deleted_at IS NULL
-          AND NOT EXISTS (SELECT 1 FROM delete_intents WHERE connector=connections.connector)`,
+          `SELECT generation, ${effectiveControl("connections")} AS control_state FROM connections WHERE connection_id=? AND deleted_at IS NULL`,
           [target.id],
         );
         if (

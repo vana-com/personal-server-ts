@@ -3,9 +3,8 @@ import {
   isReadRetired,
   connectionUsesReplication,
 } from "./log-cutover-state.js";
-import { publishLog } from "./log-publish.js";
 import { ELIGIBLE_CHANGE } from "./publication-work.js";
-import type { LocalSyncDeps } from "./deps.js";
+import type { LocalReadDeps } from "./deps.js";
 
 /**
  * A read on the legacy log may attest acceptance only while none of its
@@ -18,7 +17,7 @@ import type { LocalSyncDeps } from "./deps.js";
  * keeps a later write from leaking into a paged body.
  */
 export async function registeredReadPosition(
-  deps: Pick<LocalSyncDeps, "db" | "replication" | "cutover">,
+  deps: Pick<LocalReadDeps, "db" | "replication" | "cutover">,
   connectionId: string,
   streams: readonly string[],
 ): Promise<number | null> {
@@ -43,7 +42,7 @@ export async function registeredReadPosition(
 
 /** The signed finalized slot and any local erasure that changed its fold. */
 export async function finalizedReadBasis(
-  deps: Pick<LocalSyncDeps, "db">,
+  deps: Pick<LocalReadDeps, "db">,
   connectionId: string,
   streams: readonly string[],
 ) {
@@ -82,47 +81,4 @@ export async function finalizedReadBasis(
       head.suppressed,
     ]),
   };
-}
-
-/** Try the existing publisher once; the caller reselects its body afterwards. */
-export async function ensureRegisteredRead(
-  deps: LocalSyncDeps,
-  connectionId: string,
-  streams: readonly string[],
-  signal?: AbortSignal,
-): Promise<boolean> {
-  if (signal?.aborted) return false;
-  if ((await registeredReadPosition(deps, connectionId, streams)) !== null)
-    return true;
-  try {
-    signal?.throwIfAborted();
-    // publishLog owns its queue slots. A request ending stops its wait, not
-    // the shared publication's registration/reconciliation obligation.
-    const publication = publishLog(deps, connectionId);
-    if (!signal) await publication;
-    else {
-      let abort: () => void = () => {};
-      try {
-        await Promise.race([
-          publication,
-          new Promise<never>((_, reject) => {
-            abort = () => reject(signal.reason);
-            signal.addEventListener("abort", abort, { once: true });
-            if (signal.aborted) abort();
-          }),
-        ]);
-      } finally {
-        signal.removeEventListener("abort", abort);
-      }
-    }
-  } catch (error) {
-    deps.logger.warn(
-      { error: String(error) },
-      "paid read publication did not complete",
-    );
-  }
-  return (
-    !signal?.aborted &&
-    (await registeredReadPosition(deps, connectionId, streams)) !== null
-  );
 }

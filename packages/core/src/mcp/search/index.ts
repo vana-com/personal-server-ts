@@ -22,6 +22,12 @@ export interface SearchQuery {
   query: string;
   scopes?: readonly string[];
   limit?: number;
+  /**
+   * Drop hits below a fraction of the best one. Default true. Off where the
+   * documents are a page the server sized, not the caller: there the floor
+   * would compare blocks that a page of the caller's size keeps apart.
+   */
+  scoreFloor?: boolean;
 }
 
 export interface SearchIndex {
@@ -123,6 +129,13 @@ function processTerm(term: string): string | null {
   return STOPWORDS.has(normalized) ? null : normalized;
 }
 
+const isPrefixExpanded = (term: string): boolean =>
+  term.length >= PREFIX_MIN_TERM_CHARS;
+
+/** Does a query's term find this indexed one? */
+const isMatch = (indexed: string, term: string): boolean =>
+  isPrefixExpanded(term) ? indexed.startsWith(term) : indexed === term;
+
 /**
  * Single source of truth for index + query behaviour. `load()` MUST be given
  * the same options the index was built with, otherwise a deserialized index
@@ -135,12 +148,62 @@ const MINISEARCH_OPTIONS: MiniSearchOptions<SearchDocument> = {
   processTerm,
   searchOptions: {
     boost: { title: 2, preview: 1.2, text: 1 },
-    prefix: (term) => term.length >= PREFIX_MIN_TERM_CHARS,
+    prefix: isPrefixExpanded,
   },
 };
 
-function createMiniSearch(): MiniSearch<SearchDocument> {
-  return new MiniSearch<SearchDocument>(MINISEARCH_OPTIONS);
+/** What MiniSearch splits words at, and the part of it that is ASCII. */
+const SEPARATORS = /[\n\r\p{Z}\p{P}]+/u;
+const ASCII_SEPARATORS = /[\n\r !-#%-*,-/:;?@[-\]_{}]+/;
+const NOT_ASCII = /[^\0-\x7f]/;
+
+/**
+ * MiniSearch's own split, in a fraction of the time: matching by Unicode
+ * property is slow, and few words need it. An empty word stands for the start
+ * or the end of a text with a separator there, and counts in its length.
+ */
+function tokenize(text: string): string[] {
+  const words = text.split(ASCII_SEPARATORS);
+  if (!NOT_ASCII.test(text)) return words;
+  const split = words.flatMap((word) =>
+    NOT_ASCII.test(word) ? word.split(SEPARATORS) : word,
+  );
+  const inner = split.filter((word) => word !== "");
+  if (inner.length === 0) return text.split(SEPARATORS);
+  return [
+    ...(split[0] === "" ? [""] : []),
+    ...inner,
+    ...(split.at(-1) === "" ? [""] : []),
+  ];
+}
+
+function createMiniSearch(
+  options = MINISEARCH_OPTIONS,
+): MiniSearch<SearchDocument> {
+  return new MiniSearch<SearchDocument>(options);
+}
+
+/**
+ * The terms a query is searched by. A document can only match one if its text,
+ * in lower case, contains it.
+ */
+function queryTerms(query: string): string[] {
+  return tokenize(query)
+    .map(processTerm)
+    .filter((term): term is string => term !== null);
+}
+
+/**
+ * The one letter whose lower case depends on its neighbours: a word and the
+ * text around it may spell it differently.
+ */
+const SIGMA = /[σς]/;
+
+function mayMatch(document: SearchDocument, terms: readonly string[]): boolean {
+  return [document.text, document.title, document.preview].some((field) => {
+    const text = field?.toLowerCase();
+    return text !== undefined && terms.some((term) => text.includes(term));
+  });
 }
 
 function toHit(result: SearchResult): SearchHit {
@@ -173,6 +236,39 @@ export class MiniSearchIndex implements SearchIndex {
     return index;
   }
 
+  /**
+   * The hits of `build(documents).search(query)`, for documents searched once.
+   * Only the terms this query can match are indexed. A document's length still
+   * counts all its words, so the scores are the same.
+   */
+  static searchOnce(
+    documents: readonly SearchDocument[],
+    query: SearchQuery,
+  ): SearchHit[] {
+    const terms = queryTerms(query.query);
+    if (
+      !terms.some((term) => SIGMA.test(term)) &&
+      !documents.some((document) => mayMatch(document, terms))
+    )
+      return [];
+    const index = new MiniSearchIndex(
+      createMiniSearch({
+        ...MINISEARCH_OPTIONS,
+        tokenize,
+        processTerm: (word) => {
+          const indexed = processTerm(word);
+          return indexed !== null &&
+            terms.some((term) => isMatch(indexed, term))
+            ? indexed
+            : null;
+        },
+        searchOptions: { ...MINISEARCH_OPTIONS.searchOptions, processTerm },
+      }),
+    );
+    index.add(documents);
+    return index.search(query);
+  }
+
   static load(serialized: string): MiniSearchIndex {
     return new MiniSearchIndex(
       MiniSearch.loadJSON<SearchDocument>(serialized, MINISEARCH_OPTIONS),
@@ -183,16 +279,21 @@ export class MiniSearchIndex implements SearchIndex {
     this.index.addAll(documents);
   }
 
-  search({ query, scopes, limit = 20 }: SearchQuery): SearchHit[] {
+  search({
+    query,
+    scopes,
+    limit = 20,
+    scoreFloor = true,
+  }: SearchQuery): SearchHit[] {
     const allowedScopes = scopes ? new Set(scopes) : null;
     const results = this.index.search(query, {
       filter: allowedScopes
         ? (result) => allowedScopes.has(String(result.scope))
         : undefined,
     });
-    const scoreFloor = (results[0]?.score ?? 0) * SCORE_FLOOR_RATIO;
+    const floor = scoreFloor ? (results[0]?.score ?? 0) * SCORE_FLOOR_RATIO : 0;
     return results
-      .filter((result) => result.score >= scoreFloor)
+      .filter((result) => result.score >= floor)
       .slice(0, limit)
       .map(toHit);
   }

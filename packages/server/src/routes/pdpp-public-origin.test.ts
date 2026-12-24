@@ -1,7 +1,6 @@
 import { fixedOwnedAccountStorageMode as explicitLegacyStorageMode } from "@opendatalabs/personal-server-ts-core/test-utils";
 /**
- * Behind a TLS-terminating proxy or tunnel (Cloudflare tunnel, a dstack
- * gateway, Cloud Run) the Node listener sees `http://127.0.0.1:8080/...` in
+ * Behind a TLS-terminating proxy or tunnel (Cloudflare tunnel, Cloud Run) the Node listener sees `http://127.0.0.1:8080/...` in
  * the request URL while clients reach the server on `https://`. The absolute
  * URLs the resource surface hands out must name the configured public origin,
  * or a client following them lands on a scheme and host it cannot reach:

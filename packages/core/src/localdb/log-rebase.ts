@@ -32,7 +32,7 @@ import {
   type SegmentRef,
 } from "@opendatalabs/personal-server-ts-stream-sync";
 import { cursorsRequeued, foldAppliedCursors } from "./cursor.js";
-import type { LocalSyncDeps } from "./deps.js";
+import type { LocalReadDeps } from "./deps.js";
 import {
   fetchWireSegment,
   fetchWireSnapshotPart,
@@ -50,7 +50,7 @@ import { writeLogState, type LogState } from "./log-state.js";
  * caller applies its log next.
  */
 export async function rebaseOnLog(
-  deps: LocalSyncDeps,
+  deps: LocalReadDeps,
   connectionId: string,
   context: LogApplyContext,
   local: LogState,

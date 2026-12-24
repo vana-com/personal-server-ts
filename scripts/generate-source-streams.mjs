@@ -52,7 +52,7 @@ export const sourceStreams: readonly SourceStreamDeclaration[] =
   ${JSON.stringify(declarations, null, 2)};
 `;
 const output = new URL(
-  "../packages/core/src/stream-sync-read/declarations/source-streams.generated.test-helper.ts",
+  "../packages/core/src/stream-sync-read/declarations/source-streams.generated.ts",
   import.meta.url,
 );
 const formatted = await format(contents, { parser: "typescript" });

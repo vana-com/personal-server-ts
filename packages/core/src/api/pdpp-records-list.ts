@@ -19,8 +19,9 @@ import {
   resolveReadScope,
 } from "../storage/pdpp-records/enforcement.js";
 import {
-  redactResourceRefs,
+  serveResourceRefs,
   withBlobFetchUrls,
+  type ResourceRefResolver,
 } from "../storage/pdpp-records/served-values.js";
 import type {
   ChangesSinceOptions,
@@ -36,7 +37,19 @@ import type {
   StreamDeclaration,
   StreamDeclarationRegistry,
 } from "../storage/pdpp-records/stream-declaration.js";
+import {
+  rangeFilterBinding,
+  resolveOwnerRangeFiltersForInstances,
+  type OwnerRangePredicate,
+} from "./pdpp-owner-range-filter.js";
 import { parseRecordQuery, requestedCountGrade } from "./pdpp-record-query.js";
+import {
+  expandedMember,
+  expansionBinding,
+  recordQueryChildren,
+  type ResolvedExpansion,
+  resolveExpansions,
+} from "./pdpp-records-expand.js";
 
 export type { OwnerRecordConfirmation } from "../storage/pdpp-records/types.js";
 
@@ -94,7 +107,10 @@ function servedData(
   fields: string[] | undefined,
   blobBase: string | undefined,
 ): Record<string, unknown> {
-  const projected = redactResourceRefs(projectFields(row.data ?? {}, fields));
+  const projected = serveResourceRefs(
+    projectFields(row.data ?? {}, fields),
+    row.resolveReference,
+  );
   return blobBase === undefined
     ? projected
     : withBlobFetchUrls(projected, row.instance, blobBase);
@@ -114,6 +130,11 @@ export interface ServedRow {
   readonly ownerConfirmation?: OwnerRecordConfirmation;
   readonly visibility?: string;
   readonly status?: string;
+  /**
+   * The `instance_id` each `resource_ref` resolves to for this reader, or
+   * undefined to serve it redacted (spec-core §4). Absent: all redacted.
+   */
+  readonly resolveReference?: ResourceRefResolver;
 }
 
 /**
@@ -219,6 +240,8 @@ export async function localRecordPage(
   withTotal = false,
   /** Client listing order (spec-core §8 "Stable sort"). */
   sort?: ListSort,
+  /** Owner range filters: a record outside them is not in the list. */
+  ownerFilter?: OwnerRangePredicate,
 ): Promise<{
   data: LocalRecord[];
   hasMore: boolean;
@@ -308,6 +331,12 @@ export async function localRecordPage(
             deleted: false,
           }),
       }),
+      // An owner range filter decides on the same raw snapshot rows, so a
+      // record outside it never consumes a page or escapes in a cursor.
+      ...(owner &&
+        ownerFilter && {
+          isVisible: (row: PdppStoredRecord) => ownerFilter(row),
+        }),
     });
     return {
       data: page.data.map(toLocal),
@@ -317,6 +346,13 @@ export async function localRecordPage(
     };
   }
 
+  // The keyset fallback pages by key and cannot filter a page without
+  // shortening it, so a filtered read needs the snapshot history.
+  if (ownerFilter)
+    throw new PdppError(
+      "STREAM_HISTORY_UNAVAILABLE",
+      "Range filters need the stream snapshot history, which is unavailable",
+    );
   const after = localListCursors(input.cursor, stream, instances);
   const records: { index: number; record: StoredRecord }[] = [];
   let more = false;
@@ -424,6 +460,13 @@ export interface RecordListPlan {
   readonly sort?: ListSort;
   /** This RS's blob endpoint, for `fetch_url`. */
   readonly blobBase?: string;
+  /** Owner `expand[]` relations; every reader serves them (spec-core §8). */
+  readonly expansions: readonly ResolvedExpansion[];
+  /**
+   * Owner range filters (spec-core §8): decides which records the list
+   * contains. Absent when the request carries none.
+   */
+  readonly ownerFilter?: OwnerRangePredicate;
 }
 
 /**
@@ -459,6 +502,12 @@ export interface PdppRecordListPorts {
    * opens every one it receives. Hosts pass one keyed by a persisted secret.
    */
   cursorSeal?: CursorSeal;
+  /**
+   * Called once the request's query, scope, instances and cursors have all
+   * been accepted and before any storage read. A host charges its read
+   * budget here; throwing refuses the read.
+   */
+  admit?(): void;
 }
 
 export interface RecordListResult {
@@ -514,14 +563,51 @@ export async function listPdppRecords(
     stream,
     requested.source,
   );
-  const requestedFields = owner
-    ? (ownerViewFields(
-        typeof declaration === "function" ? declaration() : declaration,
-        requested.view,
-      ) ?? requested.fields)
+  const ownerProjection = owner
+    ? resolveOwnerProjection({
+        instanceIds: ownerInstanceIds,
+        declarationFor: (instance) =>
+          ports.declarations.forInstance(instance, stream),
+        fallback:
+          typeof declaration === "function" ? declaration() : declaration,
+        fields: requested.fields,
+        view: requested.view,
+      })
+    : undefined;
+  const requestedFields = ownerProjection
+    ? ownerProjection.fields
     : requested.fields;
-  const scope = resolveReadScope(context, stream, declaration, requestedFields);
+  const scope = {
+    ...resolveReadScope(context, stream, declaration, requestedFields),
+    ...(ownerProjection && { fieldsFor: ownerProjection.fieldsFor }),
+  };
   const instanceIds = owner ? ownerInstanceIds : scope.instanceIds;
+  // spec-core §8 "Expansion": only an owner token reaches this point with
+  // `expand[]` (a client token was refused by the parser, before any
+  // declaration lookup); an undeclared relation is 400 `invalid_expand`.
+  const expansions = owner
+    ? resolveExpansions(
+        typeof declaration === "function" ? declaration() : declaration,
+        requested,
+        (related) =>
+          (instanceIds[0] !== undefined
+            ? ports.declarations.forInstance(instanceIds[0], related)
+            : undefined) ?? ports.declarations.get(related),
+      )
+    : [];
+  // spec-core §8: an owner range filter is served only for what the stream's
+  // current serving metadata declares; anything else is a 400.
+  // Every owned instance in scope has to declare it (see the resolver).
+  const ownerFilter = owner
+    ? resolveOwnerRangeFiltersForInstances(
+        requested.rangeFilters,
+        ownerInstanceIds.length > 0
+          ? ownerInstanceIds.map((instance) =>
+              ports.declarations.forInstance(instance, stream),
+            )
+          : [typeof declaration === "function" ? declaration() : declaration],
+      )
+    : undefined;
   if (!owner) ports.requireRegisteredConnections?.(instanceIds);
   if (owner && instanceIds.length === 0) {
     throw new PdppError(
@@ -553,6 +639,13 @@ export async function listPdppRecords(
     requestedFields ?? null,
     requested.order,
     requested.source ?? null,
+    // Appended only when expanding, so a plain read binds as it always did.
+    ...(expansions.length > 0 ? [expansionBinding(expansions)] : []),
+    // Likewise only when filtering: a cursor serves the filters it was
+    // issued under and no other set (spec-core §8 "List records").
+    ...(requested.rangeFilters.length > 0
+      ? [["filter", rangeFilterBinding(requested.rangeFilters)]]
+      : []),
   ];
   const pageBinding = [...binding, requested.changesSince ?? null];
   const query = {
@@ -598,6 +691,8 @@ export async function listPdppRecords(
     : scope.streamGrant?.sort_field
       ? { by: "field", field: scope.streamGrant.sort_field }
       : { by: "key" };
+
+  ports.admit?.();
 
   const candidate = grantUsesLockedRules(context.grant);
   const warnings: { code: string; message: string; param?: string }[] = [];
@@ -645,6 +740,7 @@ export async function listPdppRecords(
         owner ? scope.fields : scope.streamGrant?.fields,
         wantsCount && countable,
         sort,
+        ownerFilter,
       ),
     );
     const count =
@@ -660,15 +756,28 @@ export async function listPdppRecords(
         ...(page.nextChangesSince !== undefined && {
           next_changes_since: page.nextChangesSince,
         }),
-        data: page.data.map((row) =>
-          localRecordJson(
-            stream,
-            // AS item 29: a client sees its pairwise handle.
-            { ...row, instance: clientHandleFor(context, row.instance) },
-            scope.fields,
-            owner ? "owner" : "client",
-            input.blobBase,
-          ),
+        data: await Promise.all(
+          page.data.map(async (row) => {
+            const json = localRecordJson(
+              stream,
+              // AS item 29: a client sees its pairwise handle.
+              { ...row, instance: clientHandleFor(context, row.instance) },
+              scope.fieldsFor?.(row.instance) ?? scope.fields,
+              owner ? "owner" : "client",
+              input.blobBase,
+            );
+            return expansions.length > 0 && localQuery && !row.deleted
+              ? {
+                  ...json,
+                  expanded: await expandedMember(
+                    recordQueryChildren(localQuery),
+                    { instance: row.instance, recordKey: row.recordKey },
+                    expansions,
+                    input.blobBase,
+                  ),
+                }
+              : json;
+          }),
         ),
         ...((count || warnings.length > 0) && {
           meta: {
@@ -697,6 +806,8 @@ export async function listPdppRecords(
         instanceIds,
         sort,
         blobBase: input.blobBase,
+        expansions,
+        ownerFilter,
       }),
     ),
   };
@@ -722,6 +833,117 @@ export function ownerViewFields(
   return [
     ...new Set([...found.fields, ...(declaration?.requiredFields ?? [])]),
   ];
+}
+
+/**
+ * What an owner read serves, resolved against the declaration of each instance
+ * the read covers.
+ *
+ * An owner token can cover instances of several sources, and each source
+ * declares the stream itself, so nothing about a row's projection may come from
+ * the first candidate:
+ *
+ * - `fieldsFor(instance)` is the request's `fields` plus the schema-required
+ *   fields of the declaration that governs that instance (spec-core "Effective
+ *   projection": "For an owner token, the effective projection is the read's
+ *   `fields` or resolved `view` projection plus schema-required fields"; 8.L2223e).
+ * - A requested field that no covered declaration declares is `unknown_field`
+ *   (400): "Owner-token current-capability read requests a field absent from
+ *   the current stream schema" (8.L2416a).
+ * - Core is silent on a read over declarations that disagree: one declares a
+ *   requested field or view and another does not, or a view resolves to
+ *   different fields. Answering from either would be a guess, so that read is
+ *   refused with `invalid_request` and a message naming the disagreement; the
+ *   owner narrows it with `source`.
+ *
+ * `fields` is the request-level list that binds cursors and sync tokens.
+ */
+export interface OwnerProjection {
+  readonly fields: string[] | undefined;
+  fieldsFor(instance: string): string[] | undefined;
+}
+
+export function resolveOwnerProjection(input: {
+  readonly instanceIds: readonly string[];
+  readonly declarationFor: (instance: string) => StreamDeclaration | undefined;
+  /** The declaration the read falls back to when no covered instance has one. */
+  readonly fallback?: StreamDeclaration;
+  readonly fields?: string[];
+  readonly view?: string;
+}): OwnerProjection {
+  const covered = [...new Set(input.instanceIds)];
+  const declarations = [
+    ...new Set(
+      covered
+        .map((instance) => input.declarationFor(instance))
+        .filter((d): d is StreamDeclaration => d !== undefined),
+    ),
+  ];
+  const passThrough: OwnerProjection = {
+    fields: input.fields,
+    fieldsFor: () => input.fields,
+  };
+  if (declarations.length === 0) {
+    // No covered instance: the caller refuses the read for that reason. An
+    // unknown view still answers as it always has.
+    if (input.view !== undefined) ownerViewFields(input.fallback, input.view);
+    return passThrough;
+  }
+
+  if (input.view !== undefined) {
+    const resolved = declarations.map((declaration) =>
+      ownerViewFields(declaration, input.view)!,
+    );
+    const first = resolved[0]!;
+    if (
+      resolved.some(
+        (fields) =>
+          fields.length !== first.length ||
+          fields.some((field) => !first.includes(field)),
+      )
+    )
+      throw new PdppError(
+        "invalid_request",
+        `View '${input.view}' resolves to different fields for the sources this read covers; narrow the read with source`,
+        { param: "view" },
+      );
+    return { fields: first, fieldsFor: () => first };
+  }
+
+  const requested = input.fields;
+  if (requested === undefined)
+    return { fields: undefined, fieldsFor: () => undefined };
+
+  const declares = (declaration: StreamDeclaration, field: string) =>
+    declaration.declaredFields === undefined ||
+    declaration.declaredFields.includes(field);
+  const unknown = requested.filter((field) =>
+    declarations.every((declaration) => !declares(declaration, field)),
+  );
+  if (unknown.length > 0)
+    throw new PdppError(
+      "unknown_field",
+      `Unknown field(s) for this stream: ${unknown.join(", ")}`,
+      { param: "fields" },
+    );
+  const split = requested.filter((field) =>
+    declarations.some((declaration) => !declares(declaration, field)),
+  );
+  if (split.length > 0)
+    throw new PdppError(
+      "invalid_request",
+      `Field(s) ${split.join(", ")} are declared by some but not all of the sources this read covers; narrow the read with source`,
+      { param: "fields" },
+    );
+  return {
+    fields: requested,
+    fieldsFor: (instance) => [
+      ...new Set([
+        ...requested,
+        ...(input.declarationFor(instance)?.requiredFields ?? []),
+      ]),
+    ],
+  };
 }
 
 let fallbackSeal: CursorSeal | undefined;

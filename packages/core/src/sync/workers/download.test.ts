@@ -12,7 +12,10 @@ import {
   readScopeFirstSeenLedger,
 } from "../../additions/first-added.js";
 import { ensureScopeLedger } from "../../additions/ledger-store.js";
-import { createDownloadRetryMemory } from "../retry-memory.js";
+import {
+  createDownloadRetryMemory,
+  downloadRetryKey,
+} from "../retry-memory.js";
 import type {
   DataFileEnvelope,
   DataPointRecord,
@@ -35,14 +38,18 @@ import { createInMemoryQuestionStore } from "../../derivatives/store.js";
 
 vi.mock("@opendatalabs/vana-sdk/browser", async (importOriginal) => ({
   ...(await importOriginal()),
-  deriveScopeKey: vi.fn(),
   decryptWithPassword: vi.fn(),
 }));
 
 import {
+  createKeyring,
   decryptWithPassword,
-  deriveScopeKey,
+  LegacyKeyUnavailableError,
+  scopeKey,
+  type Keyring,
 } from "@opendatalabs/vana-sdk/browser";
+import { hexToBytes } from "viem";
+import core from "../../keys/__fixtures__/drk-v1.core.json";
 
 const SCOPE = "instagram.profile";
 const COLLECTED_AT = "2026-01-21T10:00:00Z";
@@ -54,6 +61,8 @@ const EXPECTED_VERSION = "1";
 // (scope, expectedVersion); the adapter maps that key back to a URL.
 const STORAGE_KEY = `${SCOPE}/${EXPECTED_VERSION}`;
 const STORAGE_URL = `https://storage.vana.com/v1/blobs/${OWNER}/${STORAGE_KEY}`;
+
+const KEYRING: Keyring = { legacyMasterSig: new Uint8Array(65).fill(0xaa) };
 
 function makeDataPointRecord(
   overrides?: Partial<DataPointRecord>,
@@ -102,7 +111,9 @@ function makeMockDeps(): DownloadWorkerDeps {
       .mockImplementation(
         (key: string) => `https://storage.vana.com/v1/blobs/${OWNER}/${key}`,
       ),
-    download: vi.fn().mockResolvedValue(new Uint8Array([0xde, 0xad])),
+    // A fresh buffer per read, as real adapters return: the worker zeroes
+    // the ciphertext after decrypting, and the reader sniffs its first byte.
+    download: vi.fn(async () => new Uint8Array([0xde, 0xad])),
   };
 
   const mockGateway: Partial<GatewayClient> = {
@@ -128,15 +139,15 @@ function makeMockDeps(): DownloadWorkerDeps {
     storageAdapter: mockStorageAdapter as StorageAdapter,
     gateway: mockGateway as GatewayClient,
     cursor: mockCursor,
-    masterKey: new Uint8Array(65).fill(0xaa),
+    keyring: KEYRING,
     serverOwner: OWNER,
     logger: mockLogger as Logger,
   };
 }
 
 describe("download worker", () => {
-  const SCOPE_KEY = new Uint8Array(32).fill(0xbb);
-  const SCOPE_KEY_HEX = Buffer.from(SCOPE_KEY).toString("hex");
+  // The legacy scope key of the test signature (unframed objects).
+  const SCOPE_KEY_HEX = Buffer.from(scopeKey(KEYRING, SCOPE)).toString("hex");
   const RELATIVE_PATH = `${SCOPE}/${COLLECTED_AT}.json`;
 
   beforeEach(() => {
@@ -145,7 +156,6 @@ describe("download worker", () => {
     const envelope = makeEnvelope();
     const plaintextBytes = new TextEncoder().encode(JSON.stringify(envelope));
 
-    (deriveScopeKey as ReturnType<typeof vi.fn>).mockReturnValue(SCOPE_KEY);
     (decryptWithPassword as ReturnType<typeof vi.fn>).mockResolvedValue(
       plaintextBytes,
     );
@@ -471,7 +481,10 @@ describe("download worker", () => {
 
       await downloadOne(deps, record);
 
-      expect(deriveScopeKey).toHaveBeenCalledWith(deps.masterKey, SCOPE);
+      expect(decryptWithPassword).toHaveBeenCalledWith(
+        expect.any(Uint8Array),
+        SCOPE_KEY_HEX,
+      );
     });
 
     it("validates envelope against DataFileEnvelopeSchema", async () => {
@@ -499,6 +512,99 @@ describe("download worker", () => {
 
       await expect(downloadOne(deps, record)).rejects.toThrow(
         "Session key decryption failed",
+      );
+    });
+  });
+
+  describe("DRK-framed objects (blob-marker reader rule)", () => {
+    const vector = core.framedOpenpgpVector;
+    const framed = hexToBytes(`0x${vector.bytes}`);
+    const DRK_KEYRING = createKeyring({
+      drk: hexToBytes(`0x${core.inputs.drk}`),
+      legacyMasterSig: new Uint8Array(65).fill(0xaa),
+    });
+
+    it("opens a framed object's inner ciphertext with the DRK scope key", async () => {
+      const deps = { ...makeMockDeps(), keyring: DRK_KEYRING };
+      (
+        deps.storageAdapter.download as ReturnType<typeof vi.fn>
+      ).mockResolvedValue(framed.slice());
+      const decryptMock = vi.mocked(decryptWithPassword);
+      const plaintext = new TextEncoder().encode(
+        JSON.stringify(makeEnvelope()),
+      );
+      let seen: { inner: string; password: string } | undefined;
+      // Capture during the call: the worker zeroes the ciphertext afterwards.
+      decryptMock.mockImplementationOnce(
+        async (inner: Uint8Array, password: string) => {
+          seen = { inner: Buffer.from(inner).toString("hex"), password };
+          return plaintext;
+        },
+      );
+
+      await downloadOne(deps, makeDataPointRecord({ scope: vector.scope }));
+
+      expect(seen).toEqual({
+        inner: vector.inner,
+        password: vector.password,
+      });
+    });
+
+    it("holds an unframed object for retry when the keyring has no capsule signature", async () => {
+      const deps = {
+        ...makeMockDeps(),
+        keyring: createKeyring({ drk: hexToBytes(`0x${core.inputs.drk}`) }),
+      };
+      (
+        deps.gateway.listDataPointsByOwner as ReturnType<typeof vi.fn>
+      ).mockResolvedValue({
+        dataPoints: [makeDataPointRecord()],
+        cursor: "opaque-cursor-2",
+      });
+      const memory = createDownloadRetryMemory({ now: () => 0 });
+
+      await expect(downloadOne(deps, makeDataPointRecord())).rejects.toThrow(
+        LegacyKeyUnavailableError,
+      );
+      for (let cycle = 0; cycle < 3; cycle++) {
+        expect(await downloadAll(deps, { retryMemory: memory })).toEqual([]);
+      }
+      expect(memory.decide(downloadRetryKey(makeDataPointRecord()))).toBe(
+        "attempt",
+      );
+      expect(deps.cursor.write).not.toHaveBeenCalled();
+      expect(deps.logger.warn).not.toHaveBeenCalledWith(
+        expect.anything(),
+        "Quarantined corrupt synced data point",
+      );
+    });
+
+    it("holds a framed object whose DRK the keyring lacks for retry without quarantining it or spending its retry budget", async () => {
+      const deps = makeMockDeps(); // legacy signature only, no DRK
+      (
+        deps.gateway.listDataPointsByOwner as ReturnType<typeof vi.fn>
+      ).mockResolvedValue({
+        dataPoints: [makeDataPointRecord()],
+        cursor: "opaque-cursor-2",
+      });
+      (
+        deps.storageAdapter.download as ReturnType<typeof vi.fn>
+      ).mockImplementation(async () => framed.slice());
+      const memory = createDownloadRetryMemory({
+        now: () => 0,
+        maxTransientAttempts: 2,
+      });
+
+      for (let cycle = 0; cycle < 4; cycle++) {
+        expect(await downloadAll(deps, { retryMemory: memory })).toEqual([]);
+      }
+
+      expect(deps.storageAdapter.download).toHaveBeenCalledTimes(4);
+      expect(decryptWithPassword).not.toHaveBeenCalled();
+      expect(deps.cursor.write).not.toHaveBeenCalled();
+      expect(deps.logger.warn).not.toHaveBeenCalledWith(
+        expect.anything(),
+        "Quarantined corrupt synced data point",
       );
     });
   });
@@ -680,12 +786,16 @@ describe("download worker", () => {
         new TextEncoder().encode(JSON.stringify(envelope)),
       );
 
-      await downloadScopes(deps, [requestedScope]);
+      await expect(downloadScopes(deps, [requestedScope])).resolves.toEqual([
+        { scope: requestedScope, state: "loaded" },
+      ]);
 
-      expect(deps.dataPointFeed.getDataPoint).toHaveBeenCalledWith({
-        ownerAddress: OWNER,
-        scope: requestedScope,
-      });
+      expect(deps.dataPointFeed.getDataPoint).toHaveBeenCalledWith(
+        expect.objectContaining({
+          ownerAddress: OWNER,
+          scope: requestedScope,
+        }),
+      );
       expect(deps.dataPointFeed.listDataPointsByOwner).not.toHaveBeenCalled();
       expect(deps.storageAdapter.download).toHaveBeenCalledTimes(1);
       expect(deps.cursor.read).not.toHaveBeenCalled();
@@ -725,7 +835,9 @@ describe("download worker", () => {
         maxStalenessMs: 0,
       };
 
-      await downloadScopes(deps, [SCOPE]);
+      await expect(downloadScopes(deps, [SCOPE])).resolves.toEqual([
+        { scope: SCOPE, state: "deleted" },
+      ]);
 
       expect(deps.storageAdapter.download).not.toHaveBeenCalled();
       expect(deps.storage.deleteVersion).toHaveBeenCalledWith(
@@ -756,14 +868,72 @@ describe("download worker", () => {
         );
       const retryMemory = createDownloadRetryMemory({ now: () => 0 });
 
-      await expect(
-        downloadScopes(deps, [SCOPE], { retryMemory }),
-      ).resolves.toEqual([]);
+      for (let attempt = 0; attempt < 2; attempt++)
+        await expect(
+          downloadScopes(deps, [SCOPE], { retryMemory }),
+        ).resolves.toEqual([
+          {
+            scope: SCOPE,
+            state: "failed",
+            reason: "object_missing",
+            retryable: false,
+          },
+        ]);
+      expect(deps.storageAdapter.download).toHaveBeenCalledOnce();
 
       expect(deps.logger.warn).toHaveBeenCalledWith(
         expect.objectContaining({ stage: "download", scope: SCOPE }),
         "Quarantined corrupt synced data point",
       );
+    });
+
+    it("gives every scope its own outcome, and a retry after the backoff", async () => {
+      const scopes = [SCOPE, "down.lookup", "no.file"];
+      const deps = makeMockDeps();
+      deps.dataPointFeed = {
+        listDataPointsByOwner: vi.fn(),
+        getDataPoint: vi.fn(async ({ scope }) => {
+          if (scope === "down.lookup") throw new Error("gateway down");
+          return scope === SCOPE ? makeDataPointRecord() : null;
+        }),
+      };
+      const bytes = await deps.storageAdapter.download("any");
+      deps.storageAdapter.download = vi
+        .fn()
+        .mockRejectedValueOnce(
+          Object.assign(new Error("failed: 503 Service Unavailable"), {
+            name: "StorageError",
+          }),
+        )
+        .mockResolvedValue(bytes);
+      let now = 0;
+      const retryMemory = createDownloadRetryMemory({
+        now: () => now,
+        maxTransientAttempts: Infinity,
+        backoffBaseMs: 1_000,
+        backoffMaxMs: 1_000,
+      });
+      const load = () => downloadScopes(deps, scopes, { retryMemory });
+      const failed = (scope: string, reason: string) => ({
+        scope,
+        state: "failed",
+        reason,
+        retryable: true,
+      });
+
+      const during = [
+        failed(SCOPE, "storage_unavailable"),
+        failed("down.lookup", "gateway_unavailable"),
+        { scope: "no.file", state: "absent" },
+      ];
+      await expect(load()).resolves.toEqual(during);
+      await expect(load()).resolves.toEqual(during);
+      expect(deps.storageAdapter.download).toHaveBeenCalledOnce();
+      now = 1_000;
+      await expect(load()).resolves.toContainEqual({
+        scope: SCOPE,
+        state: "loaded",
+      });
     });
   });
 

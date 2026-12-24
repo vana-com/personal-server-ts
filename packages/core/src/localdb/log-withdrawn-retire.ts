@@ -1,4 +1,4 @@
-import type { LocalSyncDeps } from "./deps.js";
+import type { LocalReadDeps } from "./deps.js";
 import {
   sameHash,
   type StreamLogAcceptance,
@@ -16,7 +16,7 @@ import {
  * confirmed by the Storage erase (`confirmErased`).
  */
 export async function retireWithdrawnSuccessor(
-  deps: Pick<LocalSyncDeps, "db" | "replication">,
+  deps: Pick<LocalReadDeps, "db" | "replication">,
   lifetime: string,
   version: number,
 ): Promise<void> {

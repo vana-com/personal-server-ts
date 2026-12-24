@@ -28,11 +28,14 @@ import { sha256Hex } from "./crypto.js";
 import { resolveCommitments, type ResolvedCommitments } from "./commitments.js";
 import { chooseLanguageVersion, type LocalizableValue } from "./language.js";
 import { APPENDIX_A_PURPOSE_CODES } from "./public-validation.js";
+import { declaredTimeType } from "./time.js";
+import { timeFieldAllowsNull } from "./time.js";
 import {
   AI_TRAINING_PURPOSE,
   usesLockedRules,
   type ClientClaims,
   type ClientDisplay,
+  type DeclaredStream,
   type DeclarationSnapshot,
   type OwnerConditions,
   type RecipientTerms,
@@ -40,6 +43,7 @@ import {
   type Retention,
   type SelectionRequest,
   type StreamGrant,
+  type TimeConstraint,
 } from "./types.js";
 
 /** How the AS resolved requester identity, and how much it actually knows. */
@@ -82,7 +86,10 @@ export interface ReviewStream {
   fields: string[];
   time_constraint?: {
     field: string;
-    /** AS item 27/28: the frozen schema format of `field`. Locked rules only. */
+    /**
+     * AS item 27/28: the frozen schema format of `field`, sent on every
+     * time-bounded stream so the surface can say whose day a date value is.
+     */
     type?: "date" | "date-time";
     since?: string;
     until?: string;
@@ -90,18 +97,37 @@ export interface ReviewStream {
      * AS item 28: the field's declared meaning
      * (`streams[].display.fields.<field>.meaning`) in the language the review
      * chose. Absent when the declaration states none; the surface then uses
-     * its own words. Also listed in `display_values` (AS item 34).
+     * its own words. A locked review also lists it in `display_values`
+     * (AS item 34).
      */
     meaning?: string;
+    /**
+     * The language tag of `meaning`, on a v0.2 review. A locked review omits
+     * it: its language is the `display_values` entry for this meaning, which
+     * the digest binds.
+     */
+    meaning_language?: string;
   };
   /**
    * AS item 28 / §5: the declaration's `consent_time_content_may_exceed`
-   * (default false), sent on every time-bounded stream of a locked-rule
-   * review so the surface can disclose that matched records can contain data
-   * from outside the bounds.
+   * (default false), sent on every time-bounded stream so the surface can
+   * disclose that matched records can contain data from outside the bounds.
    */
   consent_time_content_may_exceed?: boolean;
+  /**
+   * §5 (Core 885): `true` when the schema of the time field allows null, so
+   * the surface can say records without a value are not included. Sent only
+   * when true, on time-bounded streams of a locked-rule review.
+   */
+  consent_time_nullable?: boolean;
   resources?: string[];
+  /**
+   * Candidate reviews: the stream's frozen schema-required floor, the exact
+   * set resolution adds back to any narrowing. A surface keeps these fields
+   * selected and cannot offer to drop them. Bound into the review digest
+   * through the resolved stream, and retained in consent evidence.
+   */
+  required_fields?: string[];
   /**
    * v0.2 consent-flow control. `optional` means the owner may remove this
    * stream; the surface must not present it as compulsory.
@@ -274,9 +300,9 @@ export function isRegisteredPurposeCode(code: string): boolean {
 
 /** AS item 31 envelope disclosure text, constant across reviews. */
 export const ENVELOPE_DISCLOSURE_STATEMENT =
-  "Every record this app receives carries its identifiers outside the shared " +
-  "fields: the record key, the stream name and the connection handle. " +
-  "Leaving a key field out of the shared fields does not hide its value.";
+  "Every record the app receives also carries its identifiers: the record " +
+  "key, the stream name and a code for the connected account it came from. If you leave a key " +
+  "field out of what you share, its value still arrives in the record key.";
 
 /**
  * Normalize client claims before binding. §6 requires the *normalized exact*
@@ -419,11 +445,13 @@ export interface BuildReviewInput {
  * chose (spec-core L1077-L1083). A value the declaration did not author is
  * absent rather than an empty string.
  */
-function chooseDisplayValues(
+export function chooseDisplayValues(
   snapshot: DeclarationSnapshot,
   streams: StreamGrant[],
   priority: string[],
   streamDescriptions: Record<string, string> | undefined,
+  /** False for streams the final review no longer shows: the source name belongs to the review, not to a stream. */
+  withSourceName = true,
 ): DisplayValueShown[] {
   const defaultLanguage = snapshot.display?.default_language;
   const shown: DisplayValueShown[] = [];
@@ -433,7 +461,8 @@ function chooseDisplayValues(
     if (!chosen || chosen.value.length === 0) return;
     shown.push({ id, ...chosen });
   };
-  add("display.name", snapshot.display?.name_map ?? snapshot.display?.name);
+  if (withSourceName)
+    add("display.name", snapshot.display?.name_map ?? snapshot.display?.name);
   for (const stream of streams) {
     const name = stream.name;
     const declared = snapshot.streams.find((d) => d.name === name);
@@ -468,6 +497,46 @@ function chooseDisplayValues(
     }
   }
   return shown;
+}
+
+/**
+ * The time-bounded stream's constraint as the review shows it (spec-core
+ * L877 and L879; AS items 27 and 28). Each member added here is read from the
+ * retained snapshot: the frozen format of the consent time field, and the
+ * declared meaning of that field in the language the AS chose. A declaration
+ * that states no meaning adds none, so the surface says the field in its own
+ * words. Nothing is invented.
+ *
+ * A locked review's language is its `display_values` entry, which the digest
+ * binds, and its pinned `time_constraint` shape carries no language member. A
+ * v0.2 review has no `display_values`, so its language is carried here.
+ */
+function reviewTimeConstraint(
+  constraint: TimeConstraint,
+  snapshot: DeclarationSnapshot,
+  declared: DeclaredStream | undefined,
+  languagePriority: string[],
+  locked: boolean,
+): NonNullable<ReviewStream["time_constraint"]> {
+  const type = constraint.type ?? (declared && declaredTimeType(declared));
+  const entry = declared?.display?.fields?.[constraint.field];
+  const meaning = entry?.meaning_map ?? entry?.meaning;
+  const chosen =
+    meaning === undefined
+      ? undefined
+      : chooseLanguageVersion(
+          meaning,
+          languagePriority,
+          snapshot.display?.default_language,
+        );
+  const shown = chosen && chosen.value.length > 0 ? chosen : undefined;
+  return {
+    ...constraint,
+    ...(type !== undefined && { type }),
+    ...(shown && { meaning: shown.value }),
+    ...(!locked &&
+      shown?.language !== undefined && { meaning_language: shown.language }),
+  };
 }
 
 /**
@@ -571,24 +640,22 @@ export function buildConsentReview(
           ...(detail && { display_detail: detail }),
           instance_ids: s.instance_ids,
           fields: s.fields,
+          ...(s.required_fields && { required_fields: s.required_fields }),
           ...(s.time_constraint && {
-            time_constraint: {
-              ...s.time_constraint,
-              ...(locked &&
-                shownValue(
-                  `streams[${s.name}].display.fields.${s.time_constraint.field}.meaning`,
-                ) !== undefined && {
-                  meaning: shownValue(
-                    `streams[${s.name}].display.fields.${s.time_constraint.field}.meaning`,
-                  ),
-                }),
-            },
+            time_constraint: reviewTimeConstraint(
+              s.time_constraint,
+              snapshot,
+              declared,
+              input.languagePriority ?? [],
+              locked,
+            ),
+            consent_time_content_may_exceed:
+              declared?.consent_time_content_may_exceed === true,
           }),
           ...(locked &&
-            s.time_constraint && {
-              consent_time_content_may_exceed:
-                declared?.consent_time_content_may_exceed === true,
-            }),
+            s.time_constraint &&
+            declared &&
+            timeFieldAllowsNull(declared) && { consent_time_nullable: true }),
           ...(s.resources && { resources: s.resources }),
           ...(asked && {
             necessity: asked.necessity,

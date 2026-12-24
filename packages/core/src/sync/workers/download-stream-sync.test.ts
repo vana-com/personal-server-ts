@@ -77,7 +77,7 @@ function deps(rows: DataPointFeedRecord[]) {
       } as unknown as StorageAdapter,
       gateway: {} as GatewayClient,
       cursor,
-      masterKey: new Uint8Array(65).fill(7),
+      keyring: { legacyMasterSig: new Uint8Array(65).fill(7) },
       serverOwner: OWNER,
       logger: logger as unknown as Logger,
       scopeDeletions,
@@ -115,7 +115,12 @@ describe("download worker routing of stream-sync rows", () => {
         t.deps,
         PHYSICAL.map((r) => r.scope),
       ),
-    ).resolves.toEqual([]);
+    ).resolves.toEqual(
+      [...new Set(PHYSICAL.map((r) => r.scope))].map((scope) => ({
+        scope,
+        state: "absent",
+      })),
+    );
     expect(t.download).not.toHaveBeenCalled();
   });
 

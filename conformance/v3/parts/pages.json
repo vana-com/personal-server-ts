@@ -1,0 +1,616 @@
+{
+  "launcher": {
+    "envNames": [
+      "ACCOUNT_SESSION",
+      "OWNER_SIGNER_KEY",
+      "SECOND_OWNER_SIGNER_KEY",
+      "SECOND_OWNER_SESSION"
+    ]
+  },
+  "identities": {
+    "owner": {
+      "pageSession": {
+        "name": "vana_account_session",
+        "credential": "${ACCOUNT_SESSION}",
+        "at": "{app}/apps"
+      },
+      "signerKey": "${OWNER_SIGNER_KEY}"
+    },
+    "secondOwner": {
+      "pageSession": {
+        "name": "vana_account_session",
+        "credential": "${SECOND_OWNER_SESSION}",
+        "at": "{app}/apps"
+      },
+      "signerKey": "${SECOND_OWNER_SIGNER_KEY}"
+    }
+  },
+  "pages": [
+    {
+      "task": "choose-accounts",
+      "match": "{app}/pdpp/authorize*",
+      "commands": [
+        [
+          "each",
+          "decision.pickInstances",
+          "p",
+          [
+            [
+              "wait",
+              "css",
+              "[data-testid=\"pdpp-instance-choice\"], [data-testid=\"pdpp-consent-review\"], [data-testid=\"pdpp-consent-fatal\"], [data-testid=\"pdpp-recovery\"], [data-testid=\"pdpp-source-refusal\"]",
+              60
+            ],
+            [
+              "check",
+              "css",
+              "[data-testid=\"pdpp-instance-{p.stream}-{p.instance}\"]",
+              "if-offered"
+            ]
+          ]
+        ],
+        [
+          "each",
+          "decision.afterPicks",
+          "a",
+          [
+            [
+              "click",
+              "css",
+              "[data-testid=\"pdpp-instance-continue\"]",
+              "if-offered"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "task": "show",
+      "match": "{app}/pdpp/authorize*",
+      "commands": [
+        [
+          "wait",
+          "css",
+          "[data-testid=\"pdpp-consent-review\"], [data-testid=\"pdpp-consent-fatal\"], [data-testid=\"pdpp-recovery\"], [data-testid=\"pdpp-source-refusal\"]",
+          60
+        ],
+        [
+          "capture",
+          "eligibility",
+          "[data-testid=\"pdpp-consent-fatal\"]",
+          "text"
+        ],
+        [
+          "capture",
+          "trustIndicator",
+          "[data-testid=\"pdpp-trust-indicator\"]",
+          "text"
+        ],
+        [
+          "capture",
+          "heldData",
+          "[data-testid=\"pdpp-held-data-statements\"]",
+          "render"
+        ],
+        [
+          "capture",
+          "onwardDisclosure",
+          "[data-testid=\"pdpp-onward-disclosure\"]",
+          "content"
+        ],
+        [
+          "capture",
+          "purposeDescription",
+          "[data-testid=\"pdpp-purpose\"] bdi",
+          "text"
+        ],
+        [
+          "capture",
+          "purposeCode",
+          "[data-testid=\"pdpp-purpose-code\"]",
+          "text"
+        ],
+        [
+          "capture",
+          "accessMode",
+          "[data-slot=\"settings-row-inner\"]:has([data-testid=\"pdpp-row-info-toggle\"]) [data-slot=\"settings-row-description\"]",
+          "text"
+        ],
+        ["capture", "expiresAt", "[data-testid=\"pdpp-expires-at\"]", "text"],
+        ["capture", "retention", "[data-testid=\"pdpp-retention\"]", "text"],
+        [
+          "capture",
+          "requesterLabel",
+          "[data-testid=\"pdpp-requester-name\"]",
+          "text"
+        ],
+        [
+          "capture",
+          "requesterPolicyLink",
+          "[data-testid=\"pdpp-client-policy\"]",
+          "render"
+        ],
+        [
+          "capture",
+          "requesterTermsLink",
+          "[data-testid=\"pdpp-client-terms\"]",
+          "render"
+        ],
+        [
+          "capture",
+          "requesterHomepageLink",
+          "[data-testid=\"pdpp-client-homepage\"]",
+          "render"
+        ],
+        [
+          "capture",
+          "disclosureExplanation",
+          "[data-testid=\"pdpp-held-data-explanation\"]",
+          "text"
+        ],
+        [
+          "capture",
+          "requesterMonogram",
+          "[data-testid=\"pdpp-requester-monogram\"]",
+          "text"
+        ],
+        [
+          "capture",
+          "declarationLabel",
+          "[data-testid=\"pdpp-source-name\"]",
+          "render"
+        ],
+        [
+          "capture",
+          "claimsSection",
+          "[data-category=\"client-claims\"]",
+          "render"
+        ],
+        [
+          "capture",
+          "claimsList",
+          "[data-testid=\"pdpp-claims-list\"]",
+          "render"
+        ],
+        [
+          "capture-render",
+          "consentRender",
+          {
+            "images": "img",
+            "monogram": "[data-testid=\"pdpp-requester-monogram\"]",
+            "sinks": [
+              {
+                "name": "requester-name",
+                "selector": "[data-testid=\"pdpp-requester-name\"]"
+              },
+              {
+                "name": "source-name",
+                "selector": "[data-testid=\"pdpp-source-name\"]"
+              },
+              {
+                "name": "stream-label",
+                "selector": "[data-testid^=\"pdpp-stream-label-\"]",
+                "each": true,
+                "suffixFrom": {
+                  "attribute": "data-testid",
+                  "dropPrefix": "pdpp-stream-label-"
+                }
+              },
+              {
+                "name": "purpose",
+                "selector": "[data-testid=\"pdpp-purpose\"] bdi"
+              },
+              {
+                "name": "claim",
+                "selector": "[data-testid=\"pdpp-claims-list\"] li",
+                "each": true
+              }
+            ]
+          }
+        ],
+        [
+          "capture",
+          "claimsAttribution",
+          "[data-testid=\"pdpp-claims-attribution\"]",
+          "text"
+        ],
+        [
+          "capture",
+          "claimsDisclaimer",
+          "[data-testid=\"pdpp-claims-disclaimer\"]",
+          "text"
+        ],
+        ["capture", "purposeBlock", "[data-testid=\"pdpp-purpose\"]", "render"],
+        [
+          "capture",
+          "fieldsBlock",
+          "[data-testid^=\"pdpp-stream-fields-\"]",
+          "render"
+        ],
+        [
+          "capture",
+          "timeExplanation",
+          "[data-testid^=\"pdpp-stream-time-\"]:not([data-testid^=\"pdpp-stream-time-notice-\"]), p[data-testid^=\"pdpp-stream-time-notice-\"]",
+          "lines"
+        ],
+        [
+          "capture",
+          "stream.{stream}.fields",
+          "[data-testid=\"pdpp-stream-fields-{stream}\"], [data-testid=\"pdpp-resolved-fields-{stream}\"]",
+          "text"
+        ],
+        [
+          "capture",
+          "stream.{stream}.label",
+          "[data-testid=\"pdpp-stream-label-{stream}\"]",
+          "text"
+        ],
+        [
+          "capture",
+          "stream.{stream}.detail",
+          "[data-testid=\"pdpp-stream-detail-{stream}\"]",
+          "text"
+        ],
+        [
+          "capture",
+          "stream.{stream}.description",
+          "[data-testid=\"pdpp-stream-description-{stream}\"]",
+          "text"
+        ],
+        [
+          "capture",
+          "stream.{stream}.necessity",
+          "[data-testid=\"pdpp-stream-necessity-{stream}\"]",
+          "render"
+        ],
+        [
+          "capture",
+          "stream.{stream}.instances",
+          "[data-testid=\"pdpp-stream-instances-{stream}\"]",
+          "text"
+        ],
+        [
+          "capture",
+          "stream.{stream}.requiredFields",
+          "[data-testid=\"pdpp-field-schema-floor-{stream}\"], [data-testid=\"pdpp-field-minimum-{stream}\"]",
+          "text"
+        ],
+        [
+          "capture",
+          "stream.{stream}.resources",
+          "[data-testid=\"pdpp-stream-resources-{stream}\"]",
+          "text"
+        ],
+        [
+          "capture",
+          "envelopeIdentifiers",
+          "[data-testid=\"pdpp-stream-envelope-fixture_items\"]",
+          "text"
+        ],
+        [
+          "capture",
+          "coreConditions",
+          "[data-testid=\"pdpp-core-conditions\"]",
+          "lines"
+        ],
+        [
+          "capture",
+          "requesterLogo",
+          "[data-testid=\"pdpp-requester-logo\"]",
+          "render"
+        ],
+        [
+          "capture",
+          "envelopeStatement",
+          "[data-testid=\"pdpp-envelope-disclosure\"]",
+          "text"
+        ]
+      ]
+    },
+    {
+      "task": "capture-render",
+      "match": "{app}/pdpp/authorize*",
+      "commands": [
+        [
+          "wait",
+          "css",
+          "[data-testid=\"pdpp-consent-review\"], [data-testid=\"pdpp-consent-fatal\"], [data-testid=\"pdpp-recovery\"], [data-testid=\"pdpp-source-refusal\"]",
+          60
+        ],
+        [
+          "capture",
+          "declarationLabel",
+          "[data-testid=\"pdpp-source-name\"]",
+          "render"
+        ],
+        [
+          "capture",
+          "requesterLabel",
+          "[data-testid=\"pdpp-requester-name\"]",
+          "text"
+        ],
+        [
+          "capture",
+          "requesterMonogram",
+          "[data-testid=\"pdpp-requester-monogram\"]",
+          "text"
+        ],
+        [
+          "capture",
+          "purposeDescription",
+          "[data-testid=\"pdpp-purpose\"] bdi",
+          "text"
+        ],
+        [
+          "capture",
+          "claimsList",
+          "[data-testid=\"pdpp-claims-list\"]",
+          "render"
+        ],
+        [
+          "capture",
+          "fieldsBlock",
+          "[data-testid^=\"pdpp-stream-fields-\"]",
+          "render"
+        ],
+        [
+          "capture",
+          "heldData",
+          "[data-testid=\"pdpp-held-data-statements\"]",
+          "render"
+        ],
+        [
+          "capture",
+          "stream.{stream}.label",
+          "[data-testid=\"pdpp-stream-label-{stream}\"]",
+          "render"
+        ]
+      ]
+    },
+    {
+      "task": "approve",
+      "match": "{app}/pdpp/authorize*",
+      "commands": [
+        [
+          "click",
+          "css",
+          "[data-testid=\"pdpp-customize\"]:not([open]) > summary",
+          "if-offered"
+        ],
+        [
+          "check",
+          "css",
+          "[data-testid=\"pdpp-ai-training-consent\"]",
+          "if-offered"
+        ],
+        [
+          "click",
+          "css",
+          "[data-testid=\"pdpp-approve\"], [data-testid=\"pdpp-consent-refusal-return\"]"
+        ]
+      ]
+    },
+    {
+      "task": "deny",
+      "match": "{app}/pdpp/authorize*",
+      "commands": [
+        [
+          "click",
+          "css",
+          "[data-testid=\"pdpp-deny\"], [data-testid=\"pdpp-consent-refusal-return\"], [data-testid=\"pdpp-source-refusal\"] [data-testid=\"pdpp-return-to-app\"]"
+        ]
+      ]
+    },
+    {
+      "task": "narrow",
+      "match": "{app}/pdpp/authorize*",
+      "commands": [
+        ["click", "css", "[data-testid=\"pdpp-customize\"] > summary"],
+        [
+          "each",
+          "decision.dropStreams",
+          "s",
+          [["uncheck", "css", "[data-testid=\"pdpp-stream-keep-{s.stream}\"]"]]
+        ],
+        [
+          "each",
+          "decision.keepFields",
+          "k",
+          [
+            [
+              "check",
+              "css",
+              "[data-testid=\"pdpp-field-{k.stream}-{k.field}\"]"
+            ]
+          ]
+        ],
+        [
+          "each",
+          "decision.dropFields",
+          "d",
+          [
+            [
+              "uncheck",
+              "css",
+              "[data-testid=\"pdpp-field-{d.stream}-{d.field}\"]",
+              "if-offered"
+            ]
+          ]
+        ],
+        [
+          "each",
+          "decision.timeBounds",
+          "t",
+          [
+            [
+              "text",
+              "css",
+              "[data-testid=\"pdpp-time-{t.bound}-{t.stream}\"]",
+              "{t.value}"
+            ]
+          ]
+        ],
+        ["click", "css", "[data-testid=\"pdpp-approve\"]"]
+      ]
+    },
+    {
+      "task": "history",
+      "match": "{app}/apps*",
+      "commands": [
+        [
+          "wait",
+          "css",
+          "[data-testid^=\"pdpp-grants-list-\"][data-testid$=\"/{sourceName}\"], [data-testid^=\"pdpp-grants-show-\"][data-testid$=\"/{sourceName}\"]",
+          60
+        ],
+        [
+          "open",
+          "css",
+          "[data-testid^=\"pdpp-grants-show-\"][data-testid$=\"/{sourceName}\"]",
+          "[data-testid^=\"pdpp-grants-list-\"][data-testid$=\"/{sourceName}\"]"
+        ],
+        [
+          "capture",
+          "durability",
+          "[data-testid^=\"pdpp-grants-durability-\"]:not([data-testid^=\"pdpp-grants-durability-summary-\"])[data-testid$=\"/{sourceName}\"]",
+          "text"
+        ],
+        [
+          "capture",
+          "pending",
+          "[data-testid^=\"pdpp-grants-history-\"]:not([data-testid^=\"pdpp-grants-history-summary-\"])[data-testid$=\"/{sourceName}\"]",
+          "text"
+        ]
+      ]
+    },
+    {
+      "task": "end",
+      "match": "{app}/apps*",
+      "commands": [
+        [
+          "wait",
+          "css",
+          "[data-testid^=\"pdpp-grants-list-\"][data-testid$=\"/{sourceName}\"], [data-testid^=\"pdpp-grants-show-\"][data-testid$=\"/{sourceName}\"]",
+          60
+        ],
+        [
+          "open",
+          "css",
+          "[data-testid^=\"pdpp-grants-show-\"][data-testid$=\"/{sourceName}\"]",
+          "[data-testid^=\"pdpp-grants-list-\"][data-testid$=\"/{sourceName}\"]"
+        ],
+        [
+          "offered",
+          "css",
+          "[data-testid=\"pdpp-grant-end-{decision.grantId}\"], [data-testid=\"pdpp-grant-choose-{decision.grantId}\"]"
+        ],
+        [
+          "open",
+          "css",
+          "[data-testid=\"pdpp-grant-end-{decision.grantId}\"], [data-testid=\"pdpp-grant-choose-{decision.grantId}\"]",
+          "[data-testid=\"pdpp-end-grants-list\"]"
+        ],
+        [
+          "click",
+          "css",
+          "[data-testid=\"disposition-{decision.disposition}-{decision.grantId}\"]"
+        ],
+        ["click", "css", "[data-testid=\"pdpp-end-grants-confirm\"]"],
+        [
+          "wait",
+          "css",
+          "[data-testid=\"pdpp-end-grants-complete\"], [data-testid=\"pdpp-end-grants-pending\"], [data-testid=\"pdpp-end-grants-partial\"], [data-testid=\"pdpp-end-grants-error\"], [data-testid=\"pdpp-end-grants-unconfirmed\"]",
+          60
+        ]
+      ]
+    },
+    {
+      "task": "erase",
+      "match": "{app}/apps*",
+      "commands": [
+        [
+          "wait",
+          "css",
+          "[data-testid^=\"pdpp-grants-list-\"][data-testid$=\"/{sourceName}\"], [data-testid^=\"pdpp-grants-show-\"][data-testid$=\"/{sourceName}\"]",
+          60
+        ],
+        [
+          "open",
+          "css",
+          "[data-testid^=\"pdpp-grants-show-\"][data-testid$=\"/{sourceName}\"]",
+          "[data-testid^=\"pdpp-grants-list-\"][data-testid$=\"/{sourceName}\"]"
+        ],
+        [
+          "offered",
+          "css",
+          "[data-testid=\"pdpp-grant-erase-{decision.grantId}\"]"
+        ],
+        [
+          "click",
+          "css",
+          "[data-testid=\"pdpp-grant-erase-{decision.grantId}\"]"
+        ],
+        [
+          "wait",
+          "css",
+          "[data-testid=\"pdpp-erase-notice-{decision.grantId}\"]",
+          30
+        ],
+        ["click", "css", "[data-testid=\"pdpp-end-grants-confirm\"]"],
+        [
+          "wait",
+          "css",
+          "[data-testid=\"pdpp-end-grants-complete\"], [data-testid=\"pdpp-end-grants-pending\"], [data-testid=\"pdpp-end-grants-partial\"], [data-testid=\"pdpp-end-grants-error\"], [data-testid=\"pdpp-end-grants-unconfirmed\"]",
+          60
+        ]
+      ]
+    }
+  ],
+  "disclosure": {
+    "regions": ["heldData", "onwardDisclosure"],
+    "language": "en",
+    "facets": {
+      "keep-use-for-purpose": [
+        "\\bmay keep using the data it received for the approved purpose, unless you ask for deletion"
+      ],
+      "retention-limit-bounds": [
+        "\\bmay keep each record for at most\\b.*\\bthen must (?:delete|anonymi[sz]e|make it non-identifiable)\\b"
+      ],
+      "no-retention-limit": [
+        "\\bstates no retention limit\\b.*\\bmay keep the data until\\b"
+      ],
+      "owner-can-decline-unlimited": [
+        "\\bcan decline a request that states no retention limit\\b"
+      ],
+      "deletion-any-time": ["\\bask for deletion at any time\\b"],
+      "learns-on-answer": [
+        "\\blearns of a deletion request\\b.*\\bonly when it next gets an answer\\b",
+        "^While it runs, it tries at least once a day\\b",
+        "^After a failed try it retries every hour\\b"
+      ],
+      "attempt-not-answer": ["\\b(?:try|attempt) is not an answer\\b"],
+      "not-running-does-not-check": [
+        "\\bnot running does not check\\b",
+        "^It learns of a deletion request only when it next runs and checks\\b"
+      ],
+      "outage-keeps-indefinitely": [
+        "\\bserver stops answering for good\\b.*\\bmay keep using the data\\b"
+      ],
+      "erasure-scope": [
+        "\\bA deletion covers all data\\b",
+        "^The exceptions are\\b.*\\bthe law requires it to keep\\b"
+      ],
+      "offered-deletion-instruction": [
+        "\\bIf the app offers deletion\\b",
+        "^That is an instruction, not instant physical deletion\\b"
+      ],
+      "independent-recipient-restriction": [
+        "\\bThe app must not give your data to an independent recipient\\b"
+      ],
+      "processor-acting-for-client": [
+        "\\bonly process the data for the (?:app|client)\\b.*\\bnot independent recipients\\b"
+      ]
+    },
+    "explanation": "disclosureExplanation"
+  }
+}

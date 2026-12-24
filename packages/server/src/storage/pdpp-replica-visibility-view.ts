@@ -1799,12 +1799,17 @@ export function createReplicaVisibilityView(deps: {
     reader: ReplicaReader = "owner",
     preview = true,
   ) {
+    type Reference = { instance: string; stream: string; recordKey: string };
     const query = blobReferenceQuery(id, reader, preview, false);
-    return db.prepare(query.sql).all(...query.args) as {
-      instance: string;
-      stream: string;
-      recordKey: string;
-    }[];
+    const indexed = db.prepare(query.sql).all(...query.args) as Reference[];
+    if (indexed.length > 0) return indexed;
+    // The index covers `blob_ref`; another top-level `{ blob_id }` field
+    // (spec-core §8, found by shape) is answered by a scan of live records.
+    return db
+      .prepare(
+        `SELECT r.instance, r.stream, r.record_key AS recordKey FROM pdpp_records r WHERE r.deleted=0 AND json_valid(r.data) AND EXISTS (SELECT 1 FROM json_each(r.data) f WHERE f.type='object' AND json_extract(f.value,'$.blob_id')=?) AND ${unquarantined()} ${preview ? `AND ${notOverlaid()}` : ""} ${hasBindingConflictFacts ? "AND NOT EXISTS (SELECT 1 FROM pdpp_replica_binding_conflicts f WHERE f.instance=r.instance)" : ""}`,
+      )
+      .all(id) as Reference[];
   }
   function hasBlobReference(
     id: string,

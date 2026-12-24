@@ -6,6 +6,7 @@ import {
   streamMasterKey,
 } from "@opendatalabs/personal-server-ts-core/keys";
 import { buildPersonalServerLiteOwnerBindingMessage } from "@opendatalabs/vana-sdk/protocol/personal-server-lite-owner-binding";
+import { createKeyring } from "@opendatalabs/vana-sdk/browser";
 import { hexToBytes } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { resolvePsLiteOwner } from "./owner-binding.js";
@@ -83,6 +84,42 @@ describe("PS Lite owner binding", () => {
         ownerAddress: other.address,
         ownerSignature: signature,
       }),
+    ).rejects.toThrow("PS Lite owner signature does not match ownerAddress");
+  });
+  it("takes ownerAddress as given for a DRK-only keyring, without recovery", async () => {
+    const account = privateKeyToAccount(ACCOUNT_KEY);
+    const keyring = createKeyring({ drk: new Uint8Array(32).fill(7) });
+
+    await expect(
+      resolvePsLiteOwner({
+        ownerAddress: account.address.toLowerCase() as `0x${string}`,
+        keyring,
+      }),
+    ).resolves.toBe(account.address);
+  });
+
+  it("requires ownerAddress for a keyring without the legacy signature", async () => {
+    const keyring = createKeyring({ drk: new Uint8Array(32).fill(7) });
+
+    await expect(resolvePsLiteOwner({ keyring })).rejects.toThrow(
+      "ownerAddress is required",
+    );
+  });
+
+  it("recovers and checks the owner from a keyring's legacy signature", async () => {
+    const account = privateKeyToAccount(ACCOUNT_KEY);
+    const other = privateKeyToAccount(OTHER_KEY);
+    const signature = await signOwnerMasterKey(account);
+    const keyring = createKeyring({
+      drk: new Uint8Array(32).fill(7),
+      legacyMasterSig: signature,
+    });
+
+    await expect(resolvePsLiteOwner({ keyring })).resolves.toBe(
+      account.address,
+    );
+    await expect(
+      resolvePsLiteOwner({ ownerAddress: other.address, keyring }),
     ).rejects.toThrow("PS Lite owner signature does not match ownerAddress");
   });
 });

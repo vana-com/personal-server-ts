@@ -80,6 +80,12 @@ export interface StorageAccessPolicy {
    */
   readonly maxPartsInFlight: number;
   /**
+   * How many requests may be in flight before the first has succeeded.
+   * Default 1. A host that reads several sources at once sets more, so that
+   * one stalled request does not hold back every other source.
+   */
+  readonly initialWindow?: number;
+  /**
    * The largest object the store accepts. It is storage's own limit, not ours:
    * vana-storage refuses a larger body with PAYLOAD_TOO_LARGE
    * (`DEFAULT_MAX_BLOB_SIZE` in vana-storage `src/config.ts`, set to
@@ -396,6 +402,7 @@ export function createStorageAccess(policy: StorageAccessPolicy): SendGovernor {
         Math.floor(policy.maxBytesInFlight / policy.partBytes),
       ),
     ),
+    initialWindow: policy.initialWindow,
     // A published put quota opens the window to the width it needs: the
     // quota's rate times the time one part's PUT takes (`PARTS_IN_FLIGHT`).
     windowForRate: (perSecond) => perSecond * policy.partPutSeconds,

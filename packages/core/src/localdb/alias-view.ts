@@ -1,4 +1,3 @@
-import { readState } from "./log-cutover-state.js";
 import type { SqlDriver, SqlReader } from "./driver.js";
 import {
   MAX_STATEMENT_PARAMS,
@@ -7,7 +6,12 @@ import {
 } from "./query.js";
 import { pinStream, readMark } from "./complete-read.js";
 import { PartialViewMoved } from "./partial-read.js";
-import type { Connection, Stream } from "./read-selection.js";
+import { READABLE_STREAM_STATE } from "./local-heads.js";
+import {
+  effectiveControl,
+  type Connection,
+  type Stream,
+} from "./read-selection.js";
 
 /**
  * The state of a connection's streams a paged alias read is built on. The read
@@ -74,7 +78,7 @@ export function aliasViewCheck(
       ? "log_accepted_heads"
       : mode
         ? "log_final_heads"
-        : "stream_state";
+        : READABLE_STREAM_STATE;
   const position = mode ? "position" : "head_version";
   const hash = mode ? "data_hash" : "head_data_hash";
   const heads = installed.map(
@@ -85,8 +89,7 @@ export function aliasViewCheck(
   );
   const condition = `(
        EXISTS (SELECT 1 FROM connections c WHERE c.connection_id = ? AND c.generation = ?
-                 AND ${readState("c")} = 'active' AND c.deleted_at IS NULL
-                 AND NOT EXISTS (SELECT 1 FROM delete_intents d WHERE d.connector = c.connector))
+                 AND ${effectiveControl("c")} = 'active' AND c.deleted_at IS NULL)
        ${heads.map((h) => `AND ${h}`).join("\n       ")})`;
   const sql = `SELECT ${condition} AS ok`;
   const params = [

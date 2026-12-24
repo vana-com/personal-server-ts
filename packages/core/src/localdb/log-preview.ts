@@ -10,7 +10,7 @@ import {
   type ControlRead,
   type LogStreamMeta,
 } from "@opendatalabs/personal-server-ts-stream-sync";
-import type { LocalSyncDeps } from "./deps.js";
+import type { LocalReadDeps } from "./deps.js";
 import { readerOf, type SqlReader, type SqlStatement } from "./driver.js";
 import { operationStatements, type PreparedOperation } from "./log-batch.js";
 import { releaseUnheldApplyPayloads } from "./log-scratch.js";
@@ -133,7 +133,7 @@ export interface LogPreview {
 }
 
 export async function heldPreviews(
-  deps: Pick<LocalSyncDeps, "db">,
+  deps: Pick<LocalReadDeps, "db">,
   connectionId: string,
 ): Promise<LogPreview[]> {
   const rows = await deps.db.query<{
@@ -155,7 +155,7 @@ export async function heldPreviews(
  * Canonical histories, stream heads, checkpoints and blob links have no
  * triggers on the preview tables. */
 export function rebuildPreview(
-  deps: Pick<LocalSyncDeps, "newOp">,
+  deps: Pick<LocalReadDeps, "newOp">,
   connectionId: string,
   previews: readonly LogPreview[],
 ): SqlStatement[] {
@@ -274,7 +274,7 @@ export function sameControl(
 /** Return the identity of the authorized suffix. The read checks that identity
  * together with live local control and suppression before copying a body. */
 export async function eligibleSuffix(
-  deps: LocalSyncDeps,
+  deps: LocalReadDeps,
   connectionId: string,
   ownerOffline = false,
 ) {
@@ -377,7 +377,7 @@ function ownerRows(
 }
 
 export function createOwnerRecordQuery(
-  deps: LocalSyncDeps,
+  deps: LocalReadDeps,
   canonical: RecordQuery,
 ) {
   const db = readerOf(deps.db);

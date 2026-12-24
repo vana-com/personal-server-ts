@@ -2,10 +2,10 @@ import { resolveGrantForRawScopeResource } from "./resources.js";
 import { alwaysLive } from "../test-utils/live-grants.js";
 import { describe, expect, it, vi } from "vitest";
 import { McpActivityRecorder } from "./activity.js";
+import { MCP_TOOLS } from "./memory-tools.js";
 import {
   connectionDataScopes,
   MAX_MCP_TOOL_TIMEOUT_MS,
-  MCP_TOOLS,
   resolveGrantForScope,
 } from "./tools.js";
 import {
@@ -1450,6 +1450,7 @@ describe("mcp/tools", () => {
     expect(readBlockManifest).toHaveBeenCalledWith({
       scope: "instagram.profile",
       grantId: "grant-1",
+      signal: expect.any(AbortSignal),
     });
     expect(result.isError).not.toBe(true);
     expect(JSON.parse(result.content[0].text)).toMatchObject({
@@ -1487,7 +1488,7 @@ describe("mcp/tools", () => {
     });
   });
 
-  it("search_personal_context returns a per-scope timeout when a read never resolves", async () => {
+  it("search_personal_context stops at a read that never resolves, with a cursor to it", async () => {
     const readClient = createMinimalReadClient({
       readScopeBlocks: vi.fn(
         () =>
@@ -1521,9 +1522,10 @@ describe("mcp/tools", () => {
     expect(payload.errors).toEqual([
       expect.objectContaining({
         scope: "instagram.profile",
-        error: "scope_search_timeout",
+        error: "search_total_timeout",
       }),
     ]);
+    expect(payload.nextSearchCursor).toEqual(expect.any(String));
   });
 
   it("search_personal_context uses an indexed search hit without reading blocks", async () => {

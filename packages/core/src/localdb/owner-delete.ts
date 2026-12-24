@@ -62,6 +62,8 @@ export interface OwnerRecordDeleteDeps {
       record: StoredRecord,
     ): Promise<void>;
   };
+  /** `LocalSyncDeps.dropUpgradeBackup`: the copy still holds the record. */
+  readonly dropUpgradeBackup?: () => Promise<void>;
   /**
    * The digest of a connector artifact this host verified, for `connector`.
    * `version` is the artifact version the connection's runs last used, when
@@ -184,6 +186,7 @@ export function createOwnerRecordDelete(
         invalidDetailCoverageStreams: [],
         wholeStreamEvidence: [],
       };
+      await deps.dropUpgradeBackup?.();
       await deps.intake.end(runId, end);
     } catch (error) {
       if (error instanceof RunIntakeError)

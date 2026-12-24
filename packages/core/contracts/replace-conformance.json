@@ -34,7 +34,7 @@
       "input": {
         "stream": "items",
         "outcome": "succeeded",
-        "collectionMode": "full_refresh",
+        "streamMode": "full_refresh",
         "coveredStreams": ["items"],
         "provenFullStreams": ["items"]
       },
@@ -69,7 +69,7 @@
       "input": {
         "stream": "items",
         "outcome": "partial",
-        "collectionMode": "full_refresh",
+        "streamMode": "full_refresh",
         "coveredStreams": ["items"],
         "provenFullStreams": ["items"]
       },
@@ -104,7 +104,7 @@
       "input": {
         "stream": "items",
         "outcome": "partial",
-        "collectionMode": "full_refresh",
+        "streamMode": "full_refresh",
         "coveredStreams": ["items"],
         "provenFullStreams": []
       },
@@ -139,7 +139,7 @@
       "input": {
         "stream": "items",
         "outcome": "partial",
-        "collectionMode": "full_refresh",
+        "streamMode": "full_refresh",
         "coveredStreams": [],
         "provenFullStreams": []
       },
@@ -174,7 +174,7 @@
       "input": {
         "stream": "items",
         "outcome": "retry_pending",
-        "collectionMode": "full_refresh",
+        "streamMode": "full_refresh",
         "coveredStreams": [],
         "provenFullStreams": ["items"]
       },
@@ -209,7 +209,7 @@
       "input": {
         "stream": "items",
         "outcome": "succeeded",
-        "collectionMode": "incremental",
+        "streamMode": "incremental",
         "coveredStreams": ["items"],
         "provenFullStreams": ["items"]
       },
@@ -244,7 +244,7 @@
       "input": {
         "stream": "items",
         "outcome": "succeeded",
-        "collectionMode": "incremental",
+        "streamMode": "incremental",
         "coveredStreams": ["items"],
         "provenFullStreams": ["items"]
       },
@@ -279,7 +279,7 @@
       "input": {
         "stream": "items",
         "outcome": "succeeded",
-        "collectionMode": "full_refresh",
+        "streamMode": "full_refresh",
         "coveredStreams": ["items"],
         "provenFullStreams": []
       },
@@ -314,7 +314,7 @@
       "input": {
         "stream": "items",
         "outcome": "succeeded",
-        "collectionMode": "full_refresh",
+        "streamMode": "full_refresh",
         "coveredStreams": ["items"],
         "provenFullStreams": []
       },
@@ -349,7 +349,7 @@
       "input": {
         "stream": "items",
         "outcome": "succeeded",
-        "collectionMode": "full_refresh",
+        "streamMode": "full_refresh",
         "coveredStreams": ["items"],
         "provenFullStreams": ["items"]
       },
@@ -384,7 +384,7 @@
       "input": {
         "stream": "items",
         "outcome": "succeeded",
-        "collectionMode": "full_refresh",
+        "streamMode": "full_refresh",
         "coveredStreams": ["items"],
         "provenFullStreams": ["items"]
       },
@@ -419,7 +419,7 @@
       "input": {
         "stream": "items",
         "outcome": "succeeded",
-        "collectionMode": "full_refresh",
+        "streamMode": "full_refresh",
         "coveredStreams": ["items"],
         "provenFullStreams": []
       },
@@ -454,7 +454,7 @@
       "input": {
         "stream": "items",
         "outcome": "succeeded",
-        "collectionMode": "full_refresh",
+        "streamMode": "full_refresh",
         "coveredStreams": ["items"],
         "provenFullStreams": []
       },
@@ -489,7 +489,7 @@
       "input": {
         "stream": "items",
         "outcome": "succeeded",
-        "collectionMode": "full_refresh",
+        "streamMode": "full_refresh",
         "coveredStreams": [],
         "provenFullStreams": []
       },
@@ -524,7 +524,7 @@
       "input": {
         "stream": "items",
         "outcome": "succeeded",
-        "collectionMode": "full_refresh",
+        "streamMode": "full_refresh",
         "coveredStreams": [],
         "provenFullStreams": []
       },
@@ -559,7 +559,7 @@
       "input": {
         "stream": "items",
         "outcome": "succeeded",
-        "collectionMode": "full_refresh",
+        "streamMode": "full_refresh",
         "coveredStreams": [],
         "provenFullStreams": []
       },
@@ -594,7 +594,7 @@
       "input": {
         "stream": "items",
         "outcome": "succeeded",
-        "collectionMode": "full_refresh",
+        "streamMode": "full_refresh",
         "coveredStreams": ["items"],
         "provenFullStreams": []
       },
@@ -629,7 +629,7 @@
       "input": {
         "stream": "items",
         "outcome": "succeeded",
-        "collectionMode": "full_refresh",
+        "streamMode": "full_refresh",
         "coveredStreams": ["items"],
         "provenFullStreams": []
       },
@@ -645,7 +645,7 @@
       "input": {
         "stream": "items",
         "outcome": "succeeded",
-        "collectionMode": "full_refresh",
+        "streamMode": "full_refresh",
         "coveredStreams": ["items"],
         "provenFullStreams": ["items"]
       },
@@ -663,7 +663,7 @@
       "input": {
         "stream": "items",
         "outcome": "succeeded",
-        "collectionMode": "full_refresh",
+        "streamMode": "full_refresh",
         "coveredStreams": [],
         "provenFullStreams": []
       },
@@ -681,7 +681,7 @@
       "input": {
         "stream": "items",
         "outcome": "succeeded",
-        "collectionMode": "full_refresh",
+        "streamMode": "full_refresh",
         "coveredStreams": ["items"],
         "provenFullStreams": ["items"]
       },
@@ -699,7 +699,7 @@
       "input": {
         "stream": "items",
         "outcome": "succeeded",
-        "collectionMode": "full_refresh",
+        "streamMode": "full_refresh",
         "coveredStreams": ["items"],
         "provenFullStreams": ["items"]
       },
@@ -717,7 +717,7 @@
       "input": {
         "stream": "items",
         "outcome": "succeeded",
-        "collectionMode": "full_refresh",
+        "streamMode": "full_refresh",
         "coveredStreams": ["items"],
         "provenFullStreams": ["items"]
       },

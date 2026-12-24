@@ -112,7 +112,7 @@ function hostFor(
       signAddData: vi.fn().mockResolvedValue("0xsig"),
       signLineageAttestation: vi.fn().mockResolvedValue("0xsig"),
     } as unknown as ServerSigner,
-    masterKey: new Uint8Array(65).fill(0xaa),
+    keyring: { legacyMasterSig: new Uint8Array(65).fill(0xaa) },
     serverOwner: OWNER,
     logger: {
       info: vi.fn(),
@@ -166,6 +166,7 @@ describe("attempt deadline closes the request in flight", () => {
         config,
         serverOwner: OWNER,
         serverAccount: account,
+        serverAccountKind: "owner-signer",
       }),
       gateway: withCancellableRegistration(
         createGatewayClient(registry.url),
@@ -208,6 +209,7 @@ describe("attempt deadline closes the request in flight", () => {
         config,
         serverOwner: OWNER,
         serverAccount: account,
+        serverAccountKind: "owner-signer",
       }),
       gateway: withCancellableRegistration(
         createGatewayClient(registry.url),

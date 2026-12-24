@@ -190,7 +190,7 @@ function network(realCrypto = false, cap = 8192) {
   });
   const adapter = createDpv2ReplicaTransport({
     owner,
-    masterKey: new Uint8Array(32).fill(5),
+    keyring: { legacyMasterSig: new Uint8Array(32).fill(5) },
     storage,
     signer: { signAddData },
     gateway: {

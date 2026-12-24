@@ -649,7 +649,14 @@ export function createPdppImporter(deps: PdppImporterDeps): PdppImporter {
       instance,
       stream: meta.stream.name,
       key: components.length === 1 ? components[0] : components,
-      data: meta.record.op === "delete" ? null : payload,
+      // spec-core §4: a delete's `data` carries every primary-key field,
+      // matching `key`, and nothing else is needed.
+      data:
+        meta.record.op === "delete"
+          ? Object.fromEntries(
+              declaredStream.primaryKey.map((f, i) => [f, components[i]]),
+            )
+          : payload,
       emitted_at: envelope.collectedAt,
       op: meta.record.op,
     };

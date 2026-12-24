@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { alwaysLive, liveOnly } from "../test-utils/live-grants.js";
-import { MCP_TOOLS, type McpToolContext } from "./tools.js";
+import { MCP_TOOLS } from "./memory-tools.js";
+import type { McpToolContext } from "./tools.js";
 import {
   handleMcpStreamableHttpRequest,
   MCP_SERVER_INSTRUCTIONS,
@@ -97,6 +98,7 @@ describe("notShared (mcpExposeUnsharedScopes)", () => {
       .fn()
       .mockResolvedValue([
         owned("youtube.history"),
+        { ...owned("chatgpt.conversations"), dataStatus: "incomplete" },
         { ...owned("spotify.library"), dataStatus: "indexing" },
         { ...owned("netflix.views"), dataStatus: undefined },
       ]);
@@ -105,7 +107,13 @@ describe("notShared (mcpExposeUnsharedScopes)", () => {
       exposeUnsharedScopes: true,
       verifyGrantsLive: liveOnly(connection(), ["grant-1"]),
     });
+    // An installed head whose import did not prove the source complete is
+    // readable over MCP, so it is offered, labelled as what it is.
     expect(body.notShared).toEqual([
+      expect.objectContaining({
+        scope: "chatgpt.conversations",
+        dataStatus: "incomplete",
+      }),
       expect.objectContaining({
         scope: "youtube.history",
         dataStatus: "ready",

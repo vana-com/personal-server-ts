@@ -26,7 +26,7 @@ import {
 } from "@opendatalabs/personal-server-ts-stream-sync";
 import { ciphertextLogMetadata } from "../stream-sync/log-metadata.js";
 import { scratchDriver } from "./delete-epoch.js";
-import type { LocalSyncDeps } from "./deps.js";
+import type { LocalReadDeps } from "./deps.js";
 import { submitBatch, type SqlStatement } from "./driver.js";
 import type { LogApplyContext } from "./log-apply.js";
 import {
@@ -100,7 +100,7 @@ async function prepareReplicatedBatch(
 }
 
 export async function applyReplicatedLog(
-  deps: LocalSyncDeps,
+  deps: LocalReadDeps,
   replication: StreamLogReplicationEvidence,
   connectionId: string,
   context: LogApplyContext,
@@ -149,7 +149,7 @@ export async function applyReplicatedLog(
  * so until then the legacy view is the one complete view.
  */
 async function carryWithdrawnGenesis(
-  deps: LocalSyncDeps,
+  deps: LocalReadDeps,
   connectionId: string,
   connector: string,
   receipt: { readonly cutover?: { readonly control: StreamLogCommitment } },
@@ -226,7 +226,7 @@ async function carryWithdrawnGenesis(
 }
 
 async function applySlots(
-  deps: LocalSyncDeps,
+  deps: LocalReadDeps,
   replication: StreamLogReplicationEvidence,
   connectionId: string,
   context: LogApplyContext,

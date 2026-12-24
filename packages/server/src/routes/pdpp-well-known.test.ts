@@ -44,4 +44,23 @@ describe("pdpp well-known protected-resource metadata", () => {
       "https://0xabc.server.vana.org/pdpp/v1",
     ]);
   });
+
+  it("publishes a nonblank resource_name so a consent surface can name the resource (Core 2052)", async () => {
+    const app = pdppWellKnownRoutes({
+      resource: "https://ps.example.com",
+      coreQueryBase: "/v1",
+    });
+    const body = await (await app.request("/oauth-protected-resource")).json();
+    expect(body.resource_name).toBe("Vana Personal Server");
+  });
+
+  it("publishes the deployment's own resource_name when one is set", async () => {
+    const app = pdppWellKnownRoutes({
+      resource: "https://ps.example.com",
+      coreQueryBase: "/v1",
+      resourceName: "Tim's server",
+    });
+    const body = await (await app.request("/oauth-protected-resource")).json();
+    expect(body.resource_name).toBe("Tim's server");
+  });
 });

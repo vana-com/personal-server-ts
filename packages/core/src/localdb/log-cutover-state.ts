@@ -1,4 +1,4 @@
-import type { LocalSyncDeps } from "./deps.js";
+import type { LocalReadDeps } from "./deps.js";
 import type { SqlReader } from "./driver.js";
 import type { StreamSyncReplicationHost } from "./replication-host.js";
 import type {
@@ -114,14 +114,14 @@ export async function isReadRetired(
 
 /** A persisted successor keeps its read rules even if this boot lacks transport. */
 export async function connectionUsesReplication(
-  deps: Pick<LocalSyncDeps, "db" | "replication">,
+  deps: Pick<LocalReadDeps, "db" | "replication">,
   id: string,
 ): Promise<boolean> {
   return deps.replication !== undefined || isSuccessor(deps.db, id);
 }
 
 export async function replicationForConnection(
-  deps: Pick<LocalSyncDeps, "db" | "replication" | "cutover">,
+  deps: Pick<LocalReadDeps, "db" | "replication" | "cutover">,
   id: string,
 ) {
   if (!deps.cutover) return deps.replication;
@@ -131,7 +131,7 @@ export async function replicationForConnection(
 }
 
 export interface LocalReplicationCutover {
-  readonly replication: NonNullable<LocalSyncDeps["replication"]>;
+  readonly replication: NonNullable<LocalReadDeps["replication"]>;
   readonly reads: Pick<
     ReturnType<typeof createGatewayCutoverReads>,
     "legacyBasis" | "repairLegacyBasis"

@@ -32,14 +32,11 @@ import type { Logger } from "../../logger/index.js";
 import type { DataStoragePort } from "../../ports/index.js";
 
 vi.mock("@opendatalabs/vana-sdk/browser", () => ({
-  deriveScopeKey: vi.fn(),
+  scopeKey: vi.fn(),
   encryptWithPassword: vi.fn(),
 }));
 
-import {
-  deriveScopeKey,
-  encryptWithPassword,
-} from "@opendatalabs/vana-sdk/browser";
+import { scopeKey, encryptWithPassword } from "@opendatalabs/vana-sdk/browser";
 
 // Config regressions share this registered check selector.
 describe("portable core config", () => {
@@ -171,7 +168,7 @@ function boot(
       signAddData: vi.fn().mockResolvedValue("0xsig"),
       signLineageAttestation: vi.fn().mockResolvedValue("0xsig"),
     } as unknown as ServerSigner,
-    masterKey: new Uint8Array(65).fill(0xaa),
+    keyring: { legacyMasterSig: new Uint8Array(65).fill(0xaa) },
     serverOwner: OWNER,
     logger: {
       info: vi.fn(),
@@ -194,7 +191,7 @@ const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 beforeEach(() => {
   vi.clearAllMocks();
-  (deriveScopeKey as ReturnType<typeof vi.fn>).mockReturnValue(
+  (scopeKey as ReturnType<typeof vi.fn>).mockReturnValue(
     new Uint8Array(32).fill(0xbb),
   );
   (encryptWithPassword as ReturnType<typeof vi.fn>).mockResolvedValue(

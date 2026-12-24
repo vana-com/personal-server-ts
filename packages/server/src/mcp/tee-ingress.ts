@@ -1,21 +1,23 @@
 import { Hono } from "hono";
 import type { Context } from "hono";
-import { cors } from "hono/cors";
 import { isAddress, type Address } from "viem";
 import type { GatewayClient } from "@opendatalabs/vana-sdk/node";
 import {
-  approveMcpConnection,
-  approveMcpOAuthAuthorization,
+  asksToWrite,
   handleMcpHandshake,
-  hashConnectionToken,
+  includesMcpGrants,
+  isMcpApprovalRepeated,
   isMcpHandshake,
+  McpOAuthConflictError,
+  McpScopeRequestError,
   parseScopeAccessRequestArguments,
-  requestMcpScopeAccess,
-  revokeMcpConnection,
   toMcpConnectionView,
   toMcpOAuthAuthorizationView,
+  type McpCheckedGrants,
   type McpConnectionGrant,
   type McpConnectionRecord,
+  type McpOAuthTransactions,
+  type McpProfile,
 } from "@opendatalabs/personal-server-ts-core/mcp";
 import { authenticateRequest } from "@opendatalabs/personal-server-ts-core/auth";
 import {
@@ -25,6 +27,9 @@ import {
 import { mcpOAuthRoutes } from "../routes/mcp.js";
 import { createBodyLimit } from "../middleware/body-limit.js";
 import type { McpDurableState, McpOwnerBinding } from "./durable-state.js";
+import { isGrantList, McpGrantRejectedError } from "./grants.js";
+import { ingressCors, type IngressCorsSettings } from "./ingress-cors.js";
+import { durableIngressStore, type IngressStore } from "./ingress-store.js";
 
 /** Stable, non-retryable code for a caller whose owner withdrew enclave access
  * (server deregistered, identity epoch bumped, delegation revoked). Retrying
@@ -64,16 +69,27 @@ export class McpOwnerAccessRevokedError extends Error {
   }
 }
 
-export interface TeeMcpIngressDeps {
-  state: McpDurableState;
+/** One writer's durable state, or state shared by several front doors. */
+export type TeeMcpIngressState =
+  | { state: McpDurableState; transactions?: undefined }
+  | { transactions: McpOAuthTransactions; state?: undefined };
+
+export type TeeMcpIngressDeps = TeeMcpIngressHooks & TeeMcpIngressState;
+
+export interface TeeMcpIngressHooks extends IngressCorsSettings {
   origin: string;
-  approvalUrl: string;
   allowedRedirectUris: string[];
+  allowNativeCallbacks?: boolean;
   gateway: GatewayClient;
   registerGrantee(
     connection: McpConnectionRecord,
     redirectUri: string,
   ): Promise<void>;
+  /** Returns only live grants. An indeterminate lookup must throw. */
+  verifyCurrentGrants?(
+    connection: McpConnectionRecord,
+    binding: McpOwnerBinding,
+  ): Promise<McpConnectionGrant[]>;
   verifyGrants(
     connection: McpConnectionRecord,
     binding: McpOwnerBinding,
@@ -84,74 +100,84 @@ export interface TeeMcpIngressDeps {
     connection: McpConnectionRecord,
     binding: McpOwnerBinding,
   ): Promise<Response>;
+  /** What `dispatch` offers: the handshake is answered here. Default: all. */
+  profile?: McpProfile;
+  ownerActivity?(owner: Address): Promise<readonly unknown[]>;
+  /** After grant verification and before either approval commits. */
+  admitApproval?(binding: McpOwnerBinding): Promise<Response | undefined>;
+  /** After grant verification and before a scope request can change state. */
+  admitCall?(
+    binding: McpOwnerBinding,
+    message: unknown,
+    connection: McpConnectionRecord,
+  ): Promise<Response | undefined>;
   ownerReady?(binding: McpOwnerBinding): Promise<boolean>;
-  /** Runs only after signed grants are verified, before durable approval. */
-  beforeOwnerApproval?(binding: McpOwnerBinding): Promise<void>;
 }
 
-/** Public ingress: HTTPS terminates in the same CVM as this process. */
+function hostedRedirects(deps: TeeMcpIngressHooks) {
+  const allowed = new Set(deps.allowedRedirectUris);
+  // Match Claude Code and Codex literally. Normalization would admit aliases,
+  // userinfo or extra paths. Client names are self-asserted.
+  function nativeCallback(uri: string): string | undefined {
+    if (!deps.allowNativeCallbacks) return;
+    const match =
+      /^http:\/\/(localhost|127\.0\.0\.1|\[::1\]):([1-9]\d{0,4})(\/callback(?:\/[A-Za-z0-9_-]{12})?)$/.exec(
+        uri,
+      );
+    if (!match || Number(match[2]) > 65535) return;
+    return match[1] + match[3]!;
+  }
+  return {
+    registration(uris: string[]) {
+      if (uris.length === 1 && nativeCallback(uris[0]!)) return true;
+      return uris.length > 0 && uris.every((uri) => allowed.has(uri));
+    },
+    authorization(uri: string, registered: string[] | undefined) {
+      if (allowed.has(uri)) return !registered || registered.includes(uri);
+      // RFC 8252 §7.3 permits a new listener port. Redemption still checks
+      // the complete URI from this authorization, including that port.
+      const callback = nativeCallback(uri);
+      return (
+        !!callback &&
+        registered?.length === 1 &&
+        nativeCallback(registered[0]!) === callback
+      );
+    },
+  };
+}
+
+/** Public MCP ingress for the hosted front door. */
 export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
   const app = new Hono();
-  const { state } = deps;
-  const redirectUris = new Set(deps.allowedRedirectUris);
+  const store: IngressStore =
+    deps.transactions ?? durableIngressStore(deps.state);
+  // Transactions are safe against each other; only the one-writer state needs
+  // its multi-step updates put one after another.
+  const exclusive = <T>(operation: () => Promise<T>): Promise<T> =>
+    deps.transactions ? operation() : deps.state.exclusive(operation);
   app.use("*", createBodyLimit(256 * 1024));
-  app.use(
-    "*",
-    cors({
-      origin: new URL(deps.approvalUrl).origin,
-      allowMethods: ["GET", "POST", "DELETE", "OPTIONS"],
-      allowHeaders: ["Content-Type", "Authorization", "MCP-Protocol-Version"],
-      exposeHeaders: ["WWW-Authenticate"],
-    }),
-  );
+  app.use("*", ingressCors(deps));
   app.use("*", async (c, next) => {
     c.header("Cache-Control", "no-store");
     c.header("X-Content-Type-Options", "nosniff");
     await next();
   });
   // One ingress writer serializes the core engine's multi-step OAuth updates.
-  app.use("/mcp/oauth/*", (c, next) =>
-    state.exclusive(async () => {
-      if (
-        c.req.path === "/mcp/oauth/authorize" &&
-        !redirectUris.has(c.req.query("redirect_uri") ?? "")
-      ) {
-        return c.json(
-          {
-            error: "invalid_request",
-            error_description: "Unregistered demo redirect URI",
-          },
-          400,
-        );
-      }
-      if (c.req.path === "/mcp/oauth/register") {
-        let body: { redirect_uris?: unknown };
-        try {
-          body = await c.req.raw.clone().json();
-        } catch {
-          return c.json({ error: "invalid_client_metadata" }, 400);
-        }
-        if (
-          !Array.isArray(body.redirect_uris) ||
-          body.redirect_uris.length === 0 ||
-          body.redirect_uris.some(
-            (uri) => typeof uri !== "string" || !redirectUris.has(uri),
-          )
-        ) {
-          return c.json({ error: "invalid_redirect_uri" }, 400);
-        }
-      }
-      await next();
-    }),
-  );
-  // An owner manages its own MCP connections. The PS routes compare the
-  // signer against one configured `serverOwner`; this CVM holds many owners
-  // in one sealed store, so here the signer IS the identity and the durable
-  // owner binding is what scopes the answer.
+  app.use("/mcp/oauth/*", (_, next) => exclusive(next));
+  // The front door serves many owners. Scope each answer to the signer
+  // and the connection's durable owner binding.
+  if (deps.ownerActivity) {
+    const list = deps.ownerActivity;
+    app.get("/v1/mcp/activity", async (c) => {
+      const owner = await authorizeOwner(c, deps.origin);
+      if (owner instanceof Response) return owner;
+      return c.json({ activity: await list(owner) });
+    });
+  }
   app.get("/v1/mcp/connections", async (c) => {
     const owner = await authorizeOwner(c, deps.origin);
     if (owner instanceof Response) return owner;
-    const owned = await state.ownerConnections(owner);
+    const owned = await store.ownerConnections(owner);
     return c.json({
       capabilities: { widen: true },
       connections: owned.map(toMcpConnectionView),
@@ -161,8 +187,13 @@ export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
     const owner = await authorizeOwner(c, deps.origin);
     if (owner instanceof Response) return owner;
 
-    return state.exclusive(async () => {
-      let body: { grants?: unknown };
+    return exclusive(async () => {
+      let body: {
+        grants?: unknown;
+        reviewedScopes?: unknown;
+        requestedAt?: unknown;
+        decidedAt?: unknown;
+      };
       try {
         body = await c.req.json();
       } catch {
@@ -170,27 +201,106 @@ export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
       }
       if (!isGrantList(body.grants))
         return c.json({ error: "Grants required" }, 400);
+      const { reviewedScopes } = body;
+      if (reviewedScopes !== undefined && !isScopeList(reviewedScopes))
+        return c.json({ error: "Invalid reviewed scopes" }, 400);
+      const { requestedAt, decidedAt } = body;
+      if (
+        (requestedAt !== undefined && typeof requestedAt !== "string") ||
+        (decidedAt !== undefined &&
+          decidedAt !== null &&
+          typeof decidedAt !== "string")
+      )
+        return c.json({ error: "Invalid approval" }, 400);
 
       const id = c.req.param("id");
-      const binding = await state.getOwner(id);
-      const connection = await state.connections.getById(id);
+      const { binding, connection } = (await store.getConnection(id)) ?? {};
       if (!binding || !connection || !isSameOwner(binding.owner, owner))
         return c.json({ error: "Connection not found" }, 404);
       if (connection.status !== "approved")
         return c.json({ error: "Connection is not approved" }, 409);
-      if (!includesGrants(body.grants, connection.grants))
-        return c.json({ error: "Existing grants required" }, 400);
-
+      if (
+        isMcpApprovalRepeated(connection, { requestedAt, grants: body.grants })
+      )
+        return c.json(toMcpConnectionView(connection));
+      let grants = body.grants;
+      let checked: McpCheckedGrants | undefined;
       try {
-        await deps.verifyGrants(connection, binding, body.grants);
-      } catch {
-        return c.json({ error: "Owner grant verification failed" }, 403);
+        if (deps.transactions && deps.verifyCurrentGrants) {
+          const live = await deps.verifyCurrentGrants(connection, binding);
+          if (!live.length) return c.json({ error: "Access ended" }, 403);
+          checked = { live, revision: connection.revision ?? 0 };
+          const ended = new Set(
+            connection.grants
+              .filter((g) => !live.some((l) => l.grantId === g.grantId))
+              .map((g) => g.grantId.toLowerCase()),
+          );
+          grants = grants.filter((g) => !ended.has(g.grantId.toLowerCase()));
+        }
+        if (!includesMcpGrants(grants, checked?.live ?? connection.grants))
+          return c.json({ error: "Existing grants required" }, 400);
+        await deps.verifyGrants(connection, binding, grants);
+      } catch (err) {
+        return grantCheckFailed(c, err, "Owner grant verification failed");
       }
-      const approved = await approveMcpConnection(
-        { connectionId: id, grants: body.grants },
-        { store: state.connections },
-      );
-      return c.json(toMcpConnectionView(approved));
+      const refused = await deps.admitApproval?.(binding);
+      if (refused) return refused;
+      try {
+        const approved = await store.widen({
+          connectionId: id,
+          grants,
+          checked,
+          reviewedScopes,
+          approval: { requestedAt, decidedAt },
+        });
+        return c.json(toMcpConnectionView(approved));
+      } catch (err) {
+        if (err instanceof McpOAuthConflictError)
+          return c.json({ error: "Connection changed; load it again" }, 409);
+        throw err;
+      }
+    });
+  });
+  // The owner approves a request with `/approve` and the wider grant; saying no
+  // changes no grant, so it needs only this. It answers as the same route of a
+  // Desktop server does, so one page can call both.
+  app.post("/v1/mcp/connections/:id/scope-request/deny", async (c) => {
+    const owner = await authorizeOwner(c, deps.origin);
+    if (owner instanceof Response) return owner;
+    return exclusive(async () => {
+      const id = c.req.param("id");
+      const binding = (await store.getConnection(id))?.binding;
+      if (!binding || !isSameOwner(binding.owner, owner))
+        return c.json(
+          {
+            error: {
+              code: 404,
+              errorCode: "MCP_CONNECTION_NOT_FOUND",
+              message: "Connection not found",
+            },
+          },
+          404,
+        );
+      try {
+        const connection = toMcpConnectionView(await store.denyAccess(id));
+        return c.json({ connection });
+      } catch (err) {
+        if (
+          err instanceof McpScopeRequestError ||
+          err instanceof McpOAuthConflictError
+        )
+          return c.json(
+            {
+              error: {
+                code: 409,
+                errorCode: "NO_PENDING_REQUEST",
+                message: "No pending request",
+              },
+            },
+            409,
+          );
+        throw err;
+      }
     });
   });
   app.delete("/v1/mcp/connections/:id", async (c) => {
@@ -198,14 +308,12 @@ export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
     if (owner instanceof Response) return owner;
     // Revoking only kills this client's token. The on-chain grant it reads
     // under stands until the owner revokes that separately on the Gateway.
-    return state.exclusive(async () => {
+    return exclusive(async () => {
       const id = c.req.param("id");
-      const binding = await state.getOwner(id);
+      const binding = (await store.getConnection(id))?.binding;
       if (!binding || !isSameOwner(binding.owner, owner))
         return c.json({ error: "Connection not found" }, 404);
-      const revoked = await revokeMcpConnection(id, {
-        store: state.connections,
-      });
+      const revoked = await store.revoke(id);
       return c.json(toMcpConnectionView(revoked));
     });
   });
@@ -221,20 +329,21 @@ export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
     });
   });
   app.get("/v1/mcp/oauth/authorizations/:id", async (c) => {
-    const record = await state.authorizations.getById(c.req.param("id"));
+    const record = await store.getAuthorization(c.req.param("id"));
     if (
       !record ||
       record.status !== "pending" ||
       Date.parse(record.expiresAt) <= Date.now()
     )
       return c.json({ error: "Authorization not found" }, 404);
-    const connection = await state.connections.getById(record.connectionId);
+    const connection = (await store.getConnection(record.connectionId))
+      ?.connection;
     if (!connection) return c.json({ error: "Connection not found" }, 404);
     await deps.registerGrantee(connection, record.redirectUri);
     return c.json(toMcpOAuthAuthorizationView(record));
   });
   app.post("/v1/mcp/oauth/authorizations/:id/approve", (c) =>
-    state.exclusive(async () => {
+    exclusive(async () => {
       let body: {
         owner?: string;
         chainId?: number;
@@ -262,18 +371,15 @@ export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
       ) {
         return c.json({ error: "Owner, chain and grants required" }, 400);
       }
-      const authorization = await state.authorizations.getById(
-        c.req.param("id"),
-      );
+      const authorization = await store.getAuthorization(c.req.param("id"));
       if (
         !authorization ||
         authorization.status !== "pending" ||
         Date.parse(authorization.expiresAt) <= Date.now()
       )
         return c.json({ error: "Authorization unavailable" }, 409);
-      const connection = await state.connections.getById(
-        authorization.connectionId,
-      );
+      const connection = (await store.getConnection(authorization.connectionId))
+        ?.connection;
       if (!connection) return c.json({ error: "Connection unavailable" }, 404);
       const binding: McpOwnerBinding = {
         owner: body.owner,
@@ -281,71 +387,95 @@ export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
       };
       try {
         await deps.verifyGrants(connection, binding, body.grants);
-      } catch {
-        return c.json({ error: "Owner grant verification failed" }, 403);
+      } catch (err) {
+        return grantCheckFailed(c, err, "Owner grant verification failed");
       }
       if (deps.ownerReady && !(await deps.ownerReady(binding)))
         return c.json(
           {
-            error: "OWNER_PREWARM_REQUIRED",
-            message: "Finish owner prewarm before approving MCP",
+            error: "OWNER_NOT_READY",
+            message:
+              "Owner access is unavailable. Try approving MCP again later.",
           },
           503,
         );
+      const refused = await deps.admitApproval?.(binding);
+      if (refused) return refused;
       try {
-        await deps.beforeOwnerApproval?.(binding);
-      } catch {
-        return c.json({ error: "Owner scheduling unavailable" }, 503);
+        const approved = await store.approve({
+          authorizationId: authorization.id,
+          binding,
+          grants: body.grants,
+        });
+        return c.json({ redirectTo: approved.redirectTo });
+      } catch (err) {
+        if (err instanceof McpOAuthConflictError)
+          return c.json({ error: "Authorization unavailable" }, 409);
+        throw err;
       }
-      await state.bindOwner(connection.id, binding);
-      const approved = await approveMcpOAuthAuthorization(
-        { authorizationId: authorization.id, grants: body.grants },
-        {
-          connectionStore: state.connections,
-          authorizationStore: state.authorizations,
-        },
-      );
-      return c.json({ redirectTo: approved.redirectTo });
     }),
   );
   app.all("/mcp", async (c) => {
     const header = c.req.header("authorization");
     const token = header?.startsWith("Bearer ") ? header.slice(7).trim() : "";
-    const connection = token
-      ? await state.connections.getByTokenHash(await hashConnectionToken(token))
-      : null;
-    const binding = connection ? await state.getOwner(connection.id) : null;
-    if (!connection || !binding) {
+    const resolved = token ? await store.resolve(token) : null;
+    if (!resolved) {
       c.header(
         "WWW-Authenticate",
         `Bearer resource_metadata="${deps.origin}/.well-known/oauth-protected-resource/mcp", scope="vana:read"`,
       );
       return c.json({ error: "MCP authorization required" }, 401);
     }
+    const { connection, binding } = resolved;
     if (c.req.method !== "POST") return c.body(null, 405, { Allow: "POST" });
-    // The handshake reads the static tool table, nothing of the owner's, so it
-    // is answered here rather than through grant verification, placement and
-    // two attested peer hops per message — the three messages a fresh client
-    // sends cost ~18 s each on that path.
     let body: unknown;
     try {
       body = await c.req.raw.clone().json();
     } catch {
       body = undefined;
     }
-    if (isMcpHandshake(body)) return handleMcpHandshake(c.req.raw.clone());
+    if (!Array.isArray(body) && isMcpHandshake(body))
+      return handleMcpHandshake(c.req.raw.clone(), deps.profile);
+    let checked: McpCheckedGrants | undefined;
     try {
-      await deps.verifyGrants(connection, binding, connection.grants);
-    } catch {
-      return c.json({ error: "MCP grants are no longer valid" }, 403);
+      if (deps.transactions && deps.verifyCurrentGrants) {
+        checked = {
+          live: await deps.verifyCurrentGrants(connection, binding),
+          revision: connection.revision ?? 0,
+        };
+        if (!checked.live.length)
+          throw new McpGrantRejectedError("Access ended");
+      } else await deps.verifyGrants(connection, binding, connection.grants);
+    } catch (err) {
+      return grantCheckFailed(c, err, "MCP grants are no longer valid");
     }
-    const scopeRequest = parseMcpScopeAccessRequest(body);
+    const refused = await deps.admitCall?.(binding, body, connection);
+    if (refused) return refused;
+    // Never dispatch a batch. Authorization can
+    // change between calls while it buffers earlier reads.
+    if (Array.isArray(body))
+      return c.json(
+        {
+          jsonrpc: "2.0",
+          id: null,
+          error: { code: -32600, message: "JSON-RPC batches are unsupported" },
+        },
+        400,
+      );
+    const asked = parseMcpScopeAccessRequest(body);
+    // `dispatch` refuses a request to save where nothing can be saved, so the
+    // owner must not be asked for it.
+    const scopeRequest =
+      asked && deps.profile?.readOnly && asksToWrite(asked.scopes)
+        ? null
+        : asked;
     const dispatchConnection = scopeRequest
-      ? await state.exclusive(async () => {
-          const outcome = await requestMcpScopeAccess(
-            { connectionId: connection.id, ...scopeRequest },
-            { store: state.connections },
-          );
+      ? await exclusive(async () => {
+          const outcome = await store.requestAccess({
+            connectionId: connection.id,
+            ...scopeRequest,
+            checked,
+          });
           return outcome.connection;
         })
       : connection;
@@ -357,8 +487,14 @@ export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
       gateway: deps.gateway,
       serverOrigin: deps.origin,
       oauthApprovalUrl: deps.approvalUrl,
-      connectionStore: state.connections,
-      oauthAuthorizationStore: state.authorizations,
+      redirectPolicy: hostedRedirects(deps),
+      ...(deps.transactions
+        ? { oauthTransactions: deps.transactions }
+        : {
+            oauthClientStore: deps.state.clients,
+            connectionStore: deps.state.connections,
+            oauthAuthorizationStore: deps.state.authorizations,
+          }),
     }),
   );
   app.onError((error) => {
@@ -401,42 +537,29 @@ async function authorizeOwner(
   }
 }
 
+/** Only a confirmed rejection is final. An outage must not read as one. */
+function grantCheckFailed(c: Context, err: unknown, rejected: string) {
+  if (err instanceof McpGrantRejectedError)
+    return c.json({ error: rejected }, 403);
+  return c.json(
+    {
+      error: "MCP_GRANT_CHECK_UNAVAILABLE",
+      message: "Vana could not check the grants. Try again shortly.",
+      retryable: true,
+    },
+    503,
+    { "cache-control": "no-store" },
+  );
+}
+
+function isScopeList(value: unknown): value is string[] {
+  return (
+    Array.isArray(value) && value.every((scope) => typeof scope === "string")
+  );
+}
+
 function isSameOwner(left: Address, right: Address): boolean {
   return left.toLowerCase() === right.toLowerCase();
-}
-
-function isGrantList(value: unknown): value is McpConnectionGrant[] {
-  return (
-    Array.isArray(value) &&
-    value.length > 0 &&
-    value.every(
-      (grant) =>
-        grant &&
-        typeof grant === "object" &&
-        typeof grant.grantId === "string" &&
-        grant.grantId.length > 0 &&
-        Array.isArray(grant.scopes) &&
-        grant.scopes.length > 0 &&
-        grant.scopes.every(
-          (scope: unknown) => typeof scope === "string" && scope.length > 0,
-        ),
-    )
-  );
-}
-
-/** Widening may append grants or scopes, never silently remove prior access. */
-function includesGrants(
-  next: McpConnectionGrant[],
-  current: McpConnectionGrant[],
-): boolean {
-  return current.every((existing) =>
-    existing.scopes.every((scope) =>
-      next.some(
-        (grant) =>
-          grant.grantId === existing.grantId && grant.scopes.includes(scope),
-      ),
-    ),
-  );
 }
 
 function jsonError(status: number, body: Record<string, string>): Response {

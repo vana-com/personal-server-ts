@@ -8,12 +8,45 @@ import {
   type RateLimitPolicyFeed,
 } from "./rate-limit-policy.js";
 
+/**
+ * The `Authorization` value for one GET or HEAD of `url`, a blob URL inside
+ * the adapter's namespace. Storage binds the claim to the method and path, so
+ * a GET claim never authorizes the HEAD of the same URL, nor another blob.
+ * `signal` cancels the signing; an authorizer that ignores it is raced.
+ */
+export type StorageReadAuthorizer = (request: {
+  method: "GET" | "HEAD";
+  url: string;
+  signal?: AbortSignal;
+}) => Promise<string>;
+
+/** A signer that can stop when the caller gives up (`signMessageBounded`). */
+export type VanaBlobSigner = Pick<ServerAccount, "signMessage"> & {
+  signMessageBounded?(
+    message: string,
+    signal?: AbortSignal,
+  ): Promise<`0x${string}`>;
+};
+
 interface VanaBlobNamespace {
   endpoint: string;
   audience: string;
   chainId: number;
   owner: string;
-  signer: Pick<ServerAccount, "signMessage">;
+  signer: VanaBlobSigner;
+}
+
+/** Rejects with the signal's reason once it aborts; otherwise settles as `work`. */
+export function raceAbort<T>(work: Promise<T>, signal?: AbortSignal) {
+  if (!signal) return work;
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    if (signal.aborted) return abort();
+    signal.addEventListener("abort", abort, { once: true });
+    work
+      .then(resolve, reject)
+      .finally(() => signal.removeEventListener("abort", abort));
+  });
 }
 
 /**
@@ -45,6 +78,28 @@ export function vanaBlobRequests(input: VanaBlobNamespace) {
         body,
         signMessage: (message) => input.signer.signMessage(message),
       }),
+    /**
+     * A read claim with the SDK's default lifetime, the same as this signer's
+     * PUT, GET and DELETE claims, so every request of one adapter tolerates
+     * the same clock skew.
+     */
+    authorizeRead: (async ({ method, url, signal }) => {
+      const uri = validate(url).pathname;
+      signal?.throwIfAborted();
+      const { signMessageBounded } = input.signer;
+      return raceAbort(
+        buildWeb3SignedHeader({
+          aud: input.audience,
+          method,
+          uri,
+          signMessage: (message) =>
+            signMessageBounded
+              ? signMessageBounded.call(input.signer, message, signal)
+              : input.signer.signMessage(message),
+        }),
+        signal,
+      );
+    }) satisfies StorageReadAuthorizer,
   };
 }
 

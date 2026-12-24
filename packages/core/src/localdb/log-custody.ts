@@ -2,10 +2,10 @@ import {
   assertCustodyCiphertext,
   type CiphertextReference,
 } from "../stream-sync/lifetime-custody.js";
-import type { LocalSyncDeps } from "./deps.js";
+import type { LocalReadDeps } from "./deps.js";
 
 export function logCustody(
-  deps: Pick<LocalSyncDeps, "replication">,
+  deps: Pick<LocalReadDeps, "replication">,
   logScope: string,
 ) {
   const custody = deps.replication?.custody;
@@ -21,7 +21,7 @@ export function custodyLifetime(logScope: string): string {
 }
 
 export async function readCustodyObject(
-  deps: Pick<LocalSyncDeps, "replication">,
+  deps: Pick<LocalReadDeps, "replication">,
   scope: string,
   reference: CiphertextReference,
   signal?: AbortSignal,

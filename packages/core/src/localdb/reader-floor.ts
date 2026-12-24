@@ -1,7 +1,7 @@
 import type { SqlReader, SqlStatement } from "./driver.js";
 
-/** The published 1.52.1 package refuses databases above this version. */
-export const LEGACY_READER_VERSION = 55;
+/** The published packages without replication refuse databases above this version. */
+export const LEGACY_READER_VERSION = 57;
 
 export async function readSchemaExtension(
   db: SqlReader,

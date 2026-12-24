@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import { alwaysLive } from "../test-utils/live-grants.js";
 import { handleMcpStreamableHttpRequest } from "./server.js";
 import { McpDataReadError, type McpDataReadClient } from "./read-client.js";
+import { failedLoad, type ScopeLoad } from "../sync/scope-load.js";
+import { withScopeLoads } from "./scope-loads.js";
 import type { McpConnectionRecord } from "./types.js";
 import type { PersonalServerReadFulfillment } from "../api/index.js";
 
@@ -19,6 +21,7 @@ const PAID_GRANT = { grantId: PAID_GRANT_ID, scopes: [PAID] };
 function fixture(
   readScopeBlocksImpl: McpDataReadClient["readScopeBlocks"],
   grants: McpConnectionRecord["grants"] = [NOTES_GRANT],
+  loads?: readonly ScopeLoad[],
 ) {
   const connection: McpConnectionRecord = {
     id: "denial-fixture",
@@ -70,7 +73,7 @@ function fixture(
       }),
       {
         connection,
-        readClient,
+        readClient: loads ? withScopeLoads(readClient, loads) : readClient,
         verifyGrantsLive: alwaysLive(connection),
         reporterDeps: {
           readFulfillmentReporter: { report: vi.fn(), reportDenied },
@@ -140,6 +143,31 @@ describe("MCP tool-call access denials", () => {
     const body = await tool("read_scope", { scope: NOTES });
     expect(body.result.isError).toBe(true);
     expect(reportDenied).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, ScopeLoad, string | null]>([
+    ["a deleted source", { scope: NOTES, state: "deleted" }, "scope_deleted"],
+    ["a failed load", failedLoad(NOTES, "gateway_unavailable"), null],
+  ])("on a server that loads per call, %s", async (_what, load, reason) => {
+    for (const [name, args] of [
+      ["read_scope", { scope: NOTES }],
+      ["list_scope_blocks", { scope: NOTES }],
+      ["get_scope_file", { scope: NOTES }],
+      ["search_personal_context", { query: "x", scopes: [NOTES] }],
+    ] as const) {
+      const { tool, reportDenied } = fixture(served, undefined, [load]);
+      const { result } = await tool(name, args);
+      expect(result.isError).toBe(true);
+      expect(
+        reportDenied.mock.calls.map(([{ denyReason, scope, tool }]) => ({
+          denyReason,
+          scope,
+          tool,
+        })),
+      ).toEqual(
+        reason ? [{ denyReason: reason, scope: NOTES, tool: name }] : [],
+      );
+    }
   });
 
   it("files the denial under the grant that covers the scope", async () => {

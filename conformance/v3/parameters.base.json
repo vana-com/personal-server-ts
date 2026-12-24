@@ -1,0 +1,382 @@
+{
+  "contract": "pdpp-conformance-controls/3",
+  "kind": "parameters",
+  "schemaVersion": 3,
+  "approvalArtifactFormat": "consent-review-model-v1",
+  "clientView": "summary",
+  "subject": {
+    "id": "personal-server",
+    "pins": {
+      "suite": "14c1ff4c62eecbac672202bb3dee13fa403f69e9",
+      "product": "38678b2b9e912054ee08088a3f3bd05696da19c8",
+      "components": {
+        "account": "af6dbe21e2ac9a0cd82bb3af35ebd34259b8b3d7"
+      }
+    }
+  },
+  "instance": {
+    "kind": "throwaway"
+  },
+  "launcher": {
+    "command": [
+      "./launch"
+    ],
+    "verbs": [
+      "prepare",
+      "up",
+      "down",
+      "release",
+      "clock",
+      "fault"
+    ],
+    "envNames": [
+      "PRODUCT_BUILD_COMMIT",
+      "OWNER_TOKEN",
+      "OPERATOR_TOKEN",
+      "CONFIDENTIAL_CLIENT_SECRET",
+      "OWNER_ADDRESS",
+      "SECOND_OWNER_SESSION",
+      "SECOND_OWNER_ADDRESS"
+    ]
+  },
+  "configurations": {
+    "builds": [
+      "durable",
+      "lifetimes",
+      "traceConnects",
+      "secondOwner"
+    ]
+  },
+  "listeners": [
+    "HTTP",
+    "APP",
+    "ACCOUNT_DB",
+    "GATEWAY",
+    "CALLBACK"
+  ],
+  "addresses": {
+    "authorizationServer": "{listener.HTTP}/pdpp/v1",
+    "resourceServer": "{listener.HTTP}",
+    "app": "{listener.APP}",
+    "health": "{rs}/health",
+    "streamRecords": "{rs}/v1/streams/{stream}/records",
+    "consentEntry": "{app}/pdpp/authorize?client_id={clientId}&request_uri={requestUri}"
+  },
+  "peers": {
+    "needs": [
+      "client"
+    ]
+  },
+  "ownerSubjects": "single",
+  "identities": {
+    "owner": {
+      "credential": "${OWNER_TOKEN}",
+      "subject": "${OWNER_ADDRESS}",
+      "presentation": {
+        "kind": "bearer"
+      }
+    },
+    "secondOwner": {
+      "credential": "${SECOND_OWNER_SESSION}",
+      "subject": "${SECOND_OWNER_ADDRESS}",
+      "presentation": {
+        "kind": "cookie",
+        "name": "vana_account_session"
+      }
+    },
+    "operator": {
+      "credential": "${OPERATOR_TOKEN}",
+      "presentation": {
+        "kind": "bearer"
+      }
+    },
+    "ownerNarrow": {
+      "credential": "mint",
+      "presentation": {
+        "kind": "bearer"
+      }
+    },
+    "ownerForeign": {
+      "credential": "mint",
+      "presentation": {
+        "kind": "bearer"
+      }
+    }
+  },
+  "clients": [
+    {
+      "name": "client",
+      "type": "public",
+      "registration": "preregistered",
+      "clientId": "music_recommendations"
+    },
+    {
+      "name": "client2",
+      "type": "public",
+      "registration": "preregistered",
+      "clientId": "music_recommendations_other"
+    },
+    {
+      "name": "expiry",
+      "type": "public",
+      "registration": "preregistered",
+      "clientId": "lifecycle_expiry"
+    },
+    {
+      "name": "confidential",
+      "type": "confidential",
+      "registration": "preregistered",
+      "clientId": "confidential_probe",
+      "secret": "${CONFIDENTIAL_CLIENT_SECRET}"
+    }
+  ],
+  "revocationEndpoint": {
+    "url": "{as}/token/revoke",
+    "source": "The Personal Server advertises revocation_endpoint as the issuer plus /token/revoke (packages/core/src/pdpp-http/pdpp-auth.ts)"
+  },
+  "recipientTerms": {
+    "id": "urn:pdpp:recipient-terms:selection-request",
+    "source": "The Personal Server keeps no standing recipient terms (packages/core/src/pdpp-http/pdpp-auth.ts standingTermsFor is wired by no server), so Core 1274 resolves terms from the request and the server names them with REQUEST_TERMS_ID (packages/core/src/pdpp/commitments.ts)"
+  },
+  "declarationAcceptance": {
+    "scope": "owner",
+    "source": "The Personal Server's declaration registry is per-owner state, and the server checks declaration acceptance in authenticated review, not on the authorization endpoint"
+  },
+  "identityClients": [
+    {
+      "clientId": "music_recommendations",
+      "sources": [],
+      "trusted": false,
+      "redirectUri": "https://app.example.com/callback"
+    },
+    {
+      "clientId": "identity_named",
+      "sources": [
+        "registration"
+      ],
+      "trusted": false,
+      "names": {
+        "registration": "Registered Requester"
+      },
+      "logoUri": "https://logo.example.com/registered-requester.png",
+      "proxiedLogoOrigin": "{app}",
+      "redirectUri": "https://app.example.com/callback"
+    },
+    {
+      "clientId": "identity_approved",
+      "sources": [
+        "registration"
+      ],
+      "trusted": true,
+      "names": {
+        "registration": "Registered Requester"
+      },
+      "logoUri": "https://logo.example.com/registered-requester.png",
+      "proxiedLogoOrigin": "{app}",
+      "redirectUri": "https://app.example.com/callback"
+    }
+  ],
+  "clientOffersDeletion": {
+    "offers": false,
+    "source": "The registered clients make no deletion offer in their registry entries (scripts/vana-target.sh, pdpp.clients) and the final-review wording is conditional ('If the app offers deletion', parts/pages.json disclosure facet offered-deletion-instruction)"
+  },
+  "instanceRemoval": "retires-handle",
+  "syncRetention": "unbounded",
+  "localResourceResolution": {
+    "source": "repo:packages/core/src/pdpp-http/pdpp-records.ts#L1131; the resource server resolves each token in process through the co-located authorization server's resolver, and the owner-authenticated introspection endpoint is in packages/core/src/pdpp-http/pdpp-auth.ts#L2224-L2307."
+  },
+  "envelopeConsent": {
+    "controlStream": "fixture_optional",
+    "controlField": "id",
+    "restrictedStream": "fixture_items",
+    "restrictedField": "id",
+    "identifierPatterns": ["record key", "stream name"],
+    "statementPatterns": [
+      "every record the app receives also carries its identifiers",
+      "leave a key field out of what you share, its value still arrives in the record key"
+    ]
+  },
+  "privacyStatusChannels": {
+    "source": "Route registry of the Personal Server authorization server (packages/core/src/pdpp-http/pdpp-auth.ts): POST /authorize, GET /authorize/:session_id/review, POST /authorize/:session_id/approve and /deny (owner credential only), and the code- or token-keyed token, introspect and revoke routes are the whole authorization surface. Account's pushed-request route (apps/account/src/app/api/pdpp/par/route.ts) answers a push once and is not read again; its session and complete routes need the owner's Account session. No route lets a client read a transaction's status or poll it.",
+    "channels": []
+  },
+  "absentCapabilities": {
+    "packages": {
+      "source": "repo:packages/core/src/pdpp-http/pdpp-auth.ts#L678-L715; discovery advertises no package endpoint, and the authorization route accepts exactly one data detail (same file, lines 1186–1194)."
+    }
+  },
+  "authorizationEntry": {
+    "flow": "pushed-authorization-request",
+    "pkce": true
+  },
+  "routes": {
+    "declarationSubmit": {
+      "method": "POST",
+      "url": "{rs}/pdpp/declarations",
+      "as": "operator",
+      "body": "{declaration}"
+    },
+    "ingest": {
+      "method": "POST",
+      "url": "{rs}/v1/streams/{stream}/records/ingest?method={sourceAlias}&binding_generation=1",
+      "as": "owner",
+      "body": {
+        "$each": "records",
+        "as": "record",
+        "body": {
+          "instance": "{instance}",
+          "key": "{record.key}",
+          "emitted_at": "{record.emittedAt}",
+          "data": "{record.data}"
+        }
+      }
+    },
+    "ingestDelete": {
+      "method": "POST",
+      "url": "{rs}/v1/streams/{stream}/records/ingest?method={sourceAlias}&binding_generation=1",
+      "as": "owner",
+      "body": {
+        "$each": "records",
+        "as": "record",
+        "body": {
+          "instance": "{instance}",
+          "key": "{record.key}",
+          "emitted_at": "{record.emittedAt}",
+          "op": "delete"
+        }
+      }
+    },
+    "ownerGrants": {
+      "method": "GET",
+      "url": "{as}/grants",
+      "as": "owner",
+      "returns": {
+        "grantIds": "$.grants[*].grant_id",
+        "grants": "$.grants[*]"
+      }
+    },
+    "grantEnd": {
+      "method": "POST",
+      "url": "{as}/revoke",
+      "as": "owner",
+      "headers": {
+        "content-type": "application/x-www-form-urlencoded"
+      },
+      "body": "grant_id={grantId}&disposition=keep"
+    },
+    "grantsEnd": {
+      "method": "POST",
+      "url": "{as}/owner/grants/end",
+      "as": "owner",
+      "body": {
+        "action": "revoke",
+        "grant_ids": "{grantIds}",
+        "disposition": "{disposition?}", "dispositions": "{dispositions?}"
+      }
+    },
+    "ownerClientEnd": {
+      "method": "POST",
+      "url": "{as}/owner/grants/end",
+      "as": "owner",
+      "body": {
+        "action": "disconnect_client",
+        "client_id": "{client.id}",
+        "dispositions": "{dispositions}"
+      }
+    },
+    "grantErase": {
+      "method": "POST",
+      "url": "{as}/owner/grants/erasure",
+      "as": "owner",
+      "body": {
+        "grant_id": "{grantId}",
+        "advance": "{advance}"
+      },
+      "returns": {
+        "instructionId": "$.erasure.instruction_id",
+        "instructionAcceptedAt": "$.erasure.requested_at"
+      }
+    },
+    "pushedRequest": {
+      "as": "none",
+      "method": "POST",
+      "url": "{app}/api/pdpp/par",
+      "body": {
+        "client_id": "{clientId}",
+        "redirect_uri": "{redirectUri}",
+        "state": "{state}",
+        "response_type": "{responseType}",
+        "client_display": "{request.client_display?}",
+        "ui_locales": "{uiLocales?}",
+        "requests": [
+          {
+            "source_id": "{authorizationDetails.0.source.id}",
+            "code_challenge": "{codeChallenge}",
+            "code_challenge_method": "{codeChallengeMethod}",
+            "authorization_details": "{authorizationDetails}"
+          }
+        ]
+      }
+    },
+    "ownerTokenMint": {
+      "method": "POST",
+      "url": "{as}/owner/token",
+      "as": "owner",
+      "body": {
+        "source_id": "{sourceAlias}",
+        "instance_id": "{instance?}"
+      },
+      "returns": {
+        "token": "$.access_token"
+      }
+    },
+    "tokenDisable": {
+      "method": "POST",
+      "url": "{as}/owner/lifecycle/disable-tokens",
+      "as": "owner",
+      "body": {
+        "client_id": "{client.id}",
+        "grant_ids": [
+          "{grantId}"
+        ]
+      }
+    },
+    "lifecycleHistory": {
+      "method": "GET",
+      "url": "{as}/owner/lifecycle/history",
+      "as": "owner"
+    },
+    "lifecycleReestablish": {
+      "method": "POST",
+      "url": "{as}/owner/lifecycle/reestablish",
+      "as": "owner",
+      "body": {
+        "disposition": "keep"
+      }
+    },
+    "lookupTrace": {
+      "method": "GET",
+      "url": "{rs}/pdpp/operator/lookup-trace/{requestId}",
+      "as": "operator"
+    }
+  },
+  "timings": {
+    "startSeconds": 900
+  },
+  "persistedGrantVersions": ["0.1.0", "0.1.0-candidate", "0.2.0"],
+  "detectedRestorePaths": [
+    "history-loss",
+    "database-only"
+  ],
+  "ownerTermRefusal": "not covered by the recipient'?s (?:applicable )?authority",
+  "minimumRefusal": {
+    "source": "https://registry.pdpp.dev/connectors/spotify",
+    "record": "r1"
+  },
+  "refusalNotice": "[data-testid=\"pdpp-return-to-app\"], [data-testid=\"pdpp-consent-fatal\"], [data-testid=\"pdpp-consent-error\"]",
+  "refusalCodeAttribute": "data-error-code",
+  "refusalStageAttribute": "data-pdpp-stage",
+  "refusalKindAttribute": "data-pdpp-failure-kind",
+  "refusalStatusAttribute": "data-pdpp-http-status",
+  "sourceLevelViews": true
+}

@@ -7,7 +7,7 @@ import {
   deriveKeyCheck,
 } from "@opendatalabs/personal-server-ts-stream-sync";
 import { afterEach, describe, expect, it } from "vitest";
-import { syncBeforeBegin } from "../../../core/src/localdb/bootstrap.js";
+import { syncBeforeBegin } from "../../../core/src/localdb/sync-before-begin.js";
 import { RunIntakeError } from "../../../core/src/stream-sync/intake.js";
 import {
   CONNECTOR,

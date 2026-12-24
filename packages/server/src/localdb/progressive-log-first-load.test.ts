@@ -26,7 +26,7 @@ import {
 } from "../../../core/src/localdb/index.js";
 import { nextApplied } from "../../../core/src/localdb/apply-progress.js";
 import { createRecordQuery } from "../../../core/src/localdb/query.js";
-import { createLocalResolver } from "../../../core/src/localdb/resolve.js";
+import { createLocalResolver } from "../../../core/src/localdb/device-resolve.js";
 import {
   PartialViewMoved,
   partialBody,

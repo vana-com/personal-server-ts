@@ -95,7 +95,7 @@ import {
   toHex,
   type LogStreamMeta,
 } from "@opendatalabs/personal-server-ts-stream-sync";
-import type { LocalSyncDeps } from "./deps.js";
+import type { LocalReadDeps } from "./deps.js";
 import { scratchDriver } from "./delete-epoch.js";
 import type { SqlStatement, SqlValue } from "./driver.js";
 import { scratchDeletes } from "./log-scratch.js";
@@ -182,7 +182,7 @@ export function keyedBuckets(
  * commits.
  */
 export async function planKeyedLoad(
-  deps: Pick<LocalSyncDeps, "db" | "blobs" | "keyedFirstLoad">,
+  deps: Pick<LocalReadDeps, "db" | "blobs" | "keyedFirstLoad">,
   connectionId: string,
   local: LogState,
   snapshotPresent: boolean,
@@ -279,7 +279,7 @@ export function pendingAdmits(
  * with the marker kept, and ends when the log is whole.
  */
 export function keyedLoadBlocked(
-  deps: Pick<LocalSyncDeps, "keyedFirstLoad">,
+  deps: Pick<LocalReadDeps, "keyedFirstLoad">,
   pending: LogState,
   plan: { readonly snapshotPresent: boolean; readonly target: LogState | null },
 ): string | null {
@@ -321,7 +321,7 @@ export function keyedLoadBlocked(
  * with the watermarks), `record_tombstones` and `record_changes` are not touched.
  */
 export async function rebaselineKeyedLoad(
-  deps: Pick<LocalSyncDeps, "db" | "logger">,
+  deps: Pick<LocalReadDeps, "db" | "logger">,
   connectionId: string,
   why: string,
   marker?: { connector: string | null; epoch: number | null },
@@ -422,7 +422,7 @@ const complexKeys = (table: string) =>
      HAVING COUNT(*) > 1 OR MAX(kind <> 'u')`;
 
 async function dropStages(
-  deps: Pick<LocalSyncDeps, "db">,
+  deps: Pick<LocalReadDeps, "db">,
   tag: string,
 ): Promise<void> {
   const stale = await deps.db.query<{ name: string }>(
@@ -570,7 +570,7 @@ interface HeadInfo {
  * Throws the error that ended the staging, after loading what came before it.
  */
 export async function loadKeyed(
-  deps: LocalSyncDeps,
+  deps: LocalReadDeps,
   connectionId: string,
   sources: readonly KeyedSource[],
   buckets: number,
@@ -702,7 +702,7 @@ const pageParams = (page: ComplexPage): SqlValue[] => [
 ];
 
 async function weighPage(
-  deps: Pick<LocalSyncDeps, "db">,
+  deps: Pick<LocalReadDeps, "db">,
   table: string,
   page: ComplexPage,
 ): Promise<{ n: number; bytes: number }> {
@@ -726,7 +726,7 @@ async function weighPage(
  * is a run of them.
  */
 export async function complexPages(
-  deps: Pick<LocalSyncDeps, "db">,
+  deps: Pick<LocalReadDeps, "db">,
   table: string,
   room: number,
 ): Promise<ComplexPage[]> {
@@ -792,7 +792,7 @@ export async function complexPages(
  * for a page, not for the bucket.
  */
 async function applyBucket(
-  deps: LocalSyncDeps,
+  deps: LocalReadDeps,
   connectionId: string,
   tag: string,
   bucket: number,

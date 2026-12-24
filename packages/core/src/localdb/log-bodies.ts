@@ -30,7 +30,7 @@ import {
 import { keccakOf } from "../stream-sync/crypto-port.js";
 import { ciphertextReference } from "../stream-sync/lifetime-custody.js";
 import { PARTS_IN_FLIGHT } from "../stream-sync/storage-retry.js";
-import type { LocalSyncDeps } from "./deps.js";
+import type { LocalReadDeps, LocalSyncDeps } from "./deps.js";
 import { readCustodyObject } from "./log-custody.js";
 
 /** One piece of an out-of-line body, encrypted, by its blob name in the log scope. */
@@ -118,7 +118,7 @@ const decoder = new TextDecoder("utf-8", { fatal: true });
  * is missing or any check fails: the object that names it is not applied.
  */
 export async function resolveBodies<T extends { readonly kind: string }>(
-  deps: Pick<LocalSyncDeps, "blobs" | "keys" | "streamCrypto" | "replication">,
+  deps: Pick<LocalReadDeps, "blobs" | "keys" | "streamCrypto" | "replication">,
   scope: string,
   ops: readonly T[],
 ): Promise<Exclude<T, LogUpsertByRef>[]> {
@@ -146,7 +146,7 @@ export async function resolveBodies<T extends { readonly kind: string }>(
 
 /** The digest used to compare observations, including historical body encodings. */
 export async function canonicalBodyHash(
-  deps: Pick<LocalSyncDeps, "blobs" | "keys" | "streamCrypto" | "replication">,
+  deps: Pick<LocalReadDeps, "blobs" | "keys" | "streamCrypto" | "replication">,
   scope: string,
   body: LogBodyRef,
   signal?: AbortSignal,
@@ -155,7 +155,7 @@ export async function canonicalBodyHash(
 }
 
 async function fetchBody(
-  deps: Pick<LocalSyncDeps, "blobs" | "keys" | "streamCrypto" | "replication">,
+  deps: Pick<LocalReadDeps, "blobs" | "keys" | "streamCrypto" | "replication">,
   scope: string,
   body: LogBodyRef,
   signal?: AbortSignal,

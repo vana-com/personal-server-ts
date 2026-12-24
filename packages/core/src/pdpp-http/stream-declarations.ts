@@ -35,14 +35,38 @@ export function toStreamDeclarations(
     // owner consented against.
     ...(stream.schema && { schema: stream.schema }),
     ...(stream.selection && { selection: stream.selection }),
-    // §8 owner metadata reports current views. The retained snapshot's
-    // views are source-level field lists; each applies to a stream through
-    // the fields the stream declares, as at issuance (selection.ts).
-    views: (snapshot.views ?? [])
-      .map((view) => ({
-        id: view.name,
-        fields: view.fields.filter((field) => stream.fields.includes(field)),
-      }))
-      .filter((view) => view.fields.length > 0),
+    ...(stream.query && { query: stream.query }),
+    ...(stream.relationships && { relationships: stream.relationships }),
+    views: viewsForStream(stream, snapshot.views ?? []),
   }));
+}
+
+function viewsForStream(
+  stream: DeclarationSnapshot["streams"][number],
+  legacy: NonNullable<DeclarationSnapshot["views"]>,
+): NonNullable<StreamDeclaration["views"]> {
+  // Core stream-local views keep their complete identity, label and fields.
+  // A stale or malformed retained shape must not become a usable partial view.
+  const declared = stream.views ?? [];
+  const localIds = new Set(declared.map((view) => view.id ?? view.name));
+  const local = declared
+    .filter(
+      (view) =>
+        view.fields.length > 0 &&
+        view.fields.every((field) => stream.fields.includes(field)),
+    )
+    .map((view) => ({
+      id: view.id ?? view.name,
+      fields: view.fields,
+      ...(view.label !== undefined && { label: view.label }),
+    }));
+  const sourceWide = legacy
+    .filter((view) => !localIds.has(view.id ?? view.name))
+    .map((view) => ({
+      id: view.id ?? view.name,
+      fields: view.fields.filter((field) => stream.fields.includes(field)),
+      ...(view.label !== undefined && { label: view.label }),
+    }))
+    .filter((view) => view.fields.length > 0);
+  return [...local, ...sourceWide];
 }

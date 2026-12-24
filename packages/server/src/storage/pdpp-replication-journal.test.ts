@@ -363,7 +363,7 @@ describe("own-write log (replication enabled)", () => {
     };
     store.ingestBatch([value], semantics, primaryKey, current);
     store.ingestBatch(
-      [{ ...envelope(), op: "delete", data: null }],
+      [{ ...envelope(), op: "delete", data: { id: "same-key" } }],
       semantics,
       primaryKey,
       current,

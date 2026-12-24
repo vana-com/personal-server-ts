@@ -208,7 +208,7 @@ export async function lifetimeHolds(
 
 /** A local delete of the connector is under way: nothing is published. */
 export async function hasDeleteIntent(
-  deps: LocalSyncDeps,
+  deps: Pick<LocalSyncDeps, "db">,
   connector: string,
 ): Promise<boolean> {
   const rows = await deps.db.query(

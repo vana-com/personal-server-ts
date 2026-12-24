@@ -1,7 +1,7 @@
 import { parseWeb3SignedHeader } from "@opendatalabs/vana-sdk";
 import { ProtocolError } from "../errors/catalog.js";
 
-const MAX_PROOF_LIFETIME_SEC = 15 * 60;
+export const MAX_PROOF_LIFETIME_SEC = 15 * 60;
 const PROOF_CLOCK_SKEW_SEC = 60;
 
 /** A verified proof is identified by its signed bytes, not malleable signature bytes. */

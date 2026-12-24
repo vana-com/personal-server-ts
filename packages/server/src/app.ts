@@ -19,6 +19,9 @@ import {
 } from "./routes/stream-sync-read-status.js";
 import { ownerConnectorsRoutes } from "./routes/owner-connectors.js";
 import { accountModeRoutes } from "./routes/account-mode.js";
+import { drkStanzaRoutes } from "./routes/drk-stanza.js";
+import type { DrkStanzaService } from "./drk/stanza.js";
+import type { DrkStatus } from "./drk/live-owner-keys.js";
 import { randomUUID } from "node:crypto";
 import type { DurableAdditionsService } from "@opendatalabs/personal-server-ts-core/additions";
 import { Hono } from "hono";
@@ -37,7 +40,10 @@ import type {
   DataPortabilityGatewayConfig,
   GatewayClient,
 } from "@opendatalabs/vana-sdk/node";
-import type { ServerConfig } from "@opendatalabs/personal-server-ts-core/schemas";
+import {
+  DEFAULTS,
+  type ServerConfig,
+} from "@opendatalabs/personal-server-ts-core/schemas";
 import type { AccessLogWriter } from "@opendatalabs/personal-server-ts-core/logging/access-log";
 import type { AccessLogReader } from "@opendatalabs/personal-server-ts-core/logging/access-reader";
 import type {
@@ -48,6 +54,7 @@ import type {
 import {
   accountStorageModeFor,
   deleteCanonicalSource,
+  holdReadRecords,
   type CanonicalSourceDeleteDeps,
 } from "@opendatalabs/personal-server-ts-core/api";
 import type { StreamScopeResolver } from "@opendatalabs/personal-server-ts-core/stream-sync-read";
@@ -56,7 +63,9 @@ import {
   type ModeAuthority,
 } from "@opendatalabs/personal-server-ts-core/sync/account-mode";
 import { healthRoute, type HealthDeps } from "./routes/health.js";
+import { createServerApiAuth } from "./api-auth.js";
 import { corsMiddleware } from "./middleware/cors.js";
+import { hostedReads } from "./middleware/hosted-reads.js";
 import {
   arrivedOnLoopbackListener,
   isSameOriginLoopbackRequest,
@@ -75,17 +84,17 @@ import { grantsRoutes } from "./routes/grants.js";
 import { accessLogsRoutes } from "./routes/access-logs.js";
 import { syncRoutes, type SyncRouteDeps } from "./routes/sync.js";
 import {
-  executeMcpConnectionRequest,
   mcpActivityRoutes,
   mcpConnectionsRoutes,
   mcpOAuthRoutes,
   mcpStreamableHttpRoutes,
 } from "./routes/mcp.js";
-import { enclaveMcpRoutes } from "./routes/enclave-mcp.js";
-import { enclaveFleetRoutes } from "./routes/enclave-fleet.js";
+import {
+  createHostedMcpExecutor,
+  type LoadScopes,
+} from "./mcp/hosted-execute.js";
 import {
   McpActivityRecorder,
-  connectionDataScopes,
   createInMemoryMcpConnectionStore,
   createInMemoryMcpOAuthAuthorizationStore,
   type McpConnectionStore,
@@ -106,13 +115,20 @@ import {
   pdppAuthRoutes,
   type PdppAuthRouteDeps,
 } from "./routes/pdpp-auth.js";
-import { pdppDeclarationRoutes } from "./routes/pdpp-declarations.js";
+import {
+  pdppDeclarationRoutes,
+  pdppOwnerDeclarationRoutes,
+} from "./routes/pdpp-declarations.js";
+import { GrantLifecycleService } from "@opendatalabs/personal-server-ts-core/pdpp";
+import { pdppSecurityEndingRoutes } from "./routes/pdpp-security-endings.js";
 import type { MutableDeclarationRegistry } from "./pdpp/declaration-registry.js";
 import type {
   PdppImporter,
   ScopeDeletionTracker,
   SyncManager,
+  ScopeLoad,
 } from "@opendatalabs/personal-server-ts-core/sync";
+import { failedLoad } from "@opendatalabs/personal-server-ts-core/sync";
 import type { ServerSigner } from "@opendatalabs/personal-server-ts-core/signing";
 import type { LineageGatewayPort } from "@opendatalabs/personal-server-ts-core/lineage";
 import type {
@@ -125,9 +141,6 @@ import type {
 } from "@opendatalabs/personal-server-ts-core/ports";
 import type { TokenStore } from "./token-store.js";
 import type { Logger } from "pino";
-import { enclaveJobRoutes } from "./routes/enclave-jobs.js";
-import type { JobRequestEnvelope } from "@opendatalabs/vana-sdk/protocol/jobs";
-import type { JobExecuteResponse } from "./jobs/types.js";
 import {
   pdppRecordsRoutes,
   type PdppChainEnforcementPort,
@@ -138,7 +151,18 @@ import {
   type PdppConnectionRouteDeps,
 } from "./routes/pdpp-connections.js";
 import { pdppBlobsRoutes } from "./routes/pdpp-blobs.js";
+import {
+  pdppAccessLogFor,
+  recordReadGrantLimiter,
+} from "@opendatalabs/personal-server-ts-core/pdpp-http";
 import { pdppWellKnownRoutes } from "./routes/pdpp-well-known.js";
+import type { createPdppLookupRecorder } from "@opendatalabs/personal-server-ts-core/pdpp-http/pdpp-lookup-trace";
+import { traceLookups } from "@opendatalabs/personal-server-ts-core/pdpp-http/pdpp-lookup-trace-context";
+import {
+  pdppLookupTraceMiddleware,
+  pdppLookupTraceRoutes,
+} from "@opendatalabs/personal-server-ts-core/pdpp-http/pdpp-lookup-trace-routes";
+import { pdppProtectedResourceMetadata } from "@opendatalabs/personal-server-ts-core/pdpp-http/pdpp-well-known";
 import type { createSqliteRecordStore } from "./storage/pdpp-records-sqlite-store.js";
 import type { PdppAuthorizationService } from "@opendatalabs/personal-server-ts-core/ports/pdpp-auth";
 import type { LegacyScopeViewPort } from "@opendatalabs/personal-server-ts-core/storage/legacy-scope-view";
@@ -147,6 +171,8 @@ import type {
   PdppReplicaReads,
   StreamDeclarationRegistry,
 } from "@opendatalabs/personal-server-ts-core/storage/pdpp-records";
+
+import type { BuildIdentity } from "./build-identity.js";
 
 export interface IdentityInfo {
   address: `0x${string}`;
@@ -158,6 +184,8 @@ export interface AppDeps {
   additions?: DurableAdditionsService;
   logger: Logger;
   version: string;
+  /** Which build is running (health reply); absent when unknown. */
+  build?: BuildIdentity;
   startedAt: Date;
   indexManager: IndexManager;
   hierarchyOptions: HierarchyManagerOptions;
@@ -168,6 +196,8 @@ export interface AppDeps {
   gateway: GatewayClient;
   gatewayConfig?: DataPortabilityGatewayConfig & { url?: string };
   config?: ServerConfig;
+  /** Monotonic clock override for the per-grant PDPP read budget. */
+  recordReadRateNowMs?: () => number;
   accessLogWriter: AccessLogWriter;
   accessLogReader: AccessLogReader;
   readFulfillmentReporter?: PersonalServerReadFulfillmentReporter;
@@ -184,8 +214,13 @@ export interface AppDeps {
    * signature-free device-login approval.
    */
   serverPort?: number;
+  /** Dev UI only: present when the server holds the raw owner signature. */
   ownerSignature?: `0x${string}`;
   ownerPrivateKey?: `0x${string}`;
+  /** `PUT /v1/owner/drk-stanza`; mounted only when set (spec 4.9). */
+  drkStanza?: DrkStanzaService;
+  /** The DRK this server holds, for `/health`; null on the signature only. */
+  drkStatus?: () => DrkStatus | null;
   accessToken?: string;
   configPath?: string;
   syncManager?: SyncManager | null;
@@ -239,6 +274,8 @@ export interface AppDeps {
    * Off-by-default to keep dev / test setups frictionless.
    */
   paymentEnabled?: boolean;
+  /** See `PersonalServerDataApiDeps.cloudStorageOff`. */
+  cloudStorageOff?: () => boolean;
   ownAppAccountUrl?: string;
   /**
    * Lifetime in seconds of grants the server signs itself for MCP
@@ -273,6 +310,11 @@ export interface AppDeps {
    * legacy write answers a retryable 503.
    */
   accountModeAuthority?: ModeAuthority;
+  /**
+   * An always-on server: establish the mode as of now. Never rejects: a failed
+   * check leaves the mode unknown. Absent = the mode stays unknown.
+   */
+  refreshAccountMode?: () => Promise<void>;
   getTunnelStatus?: HealthDeps["getTunnelStatus"];
   /**
    * Invoked when the /ui/api registration route confirms the server is
@@ -303,6 +345,15 @@ export interface AppDeps {
   /** Connection registry routes can run with canonical record routes off. */
   pdppConnections?: PdppConnectionRouteDeps;
   /**
+   * Opt-in order-of-lookups trace for the PDPP resource surface (boot flag
+   * `PDPP_LOOKUP_TRACE=1`). Absent leaves every route and dependency exactly
+   * as they were. The operator credential reads one request's trace back.
+   */
+  pdppLookupTrace?: {
+    recorder: NonNullable<ReturnType<typeof createPdppLookupRecorder>>;
+    operatorToken: string;
+  };
+  /**
    * Operator-authenticated declaration submission. Absent (or with no
    * operator token) leaves the route unmounted and the declaration set
    * exactly as config made it — the pre-existing behavior.
@@ -324,8 +375,22 @@ export interface AppDeps {
   mcpOwnerAccessEdit?: boolean;
   /** See `CreateServerOptions.mcpRequestableScopes`. */
   mcpRequestableScopes?: string[];
-  mcpActivityRecorder?: McpActivityRecorder;
-  mcpHydrateScopes?: (scopes: string[]) => Promise<void>;
+  /**
+   * Keeps the last MCP calls in memory, with part of the text searched for.
+   * Default: one for this server. `false`: nothing is kept.
+   */
+  mcpActivityRecorder?: McpActivityRecorder | false;
+  /**
+   * An always-on server: load scopes for one request, and say what each came
+   * to. Checks the account mode first, with a check made after the call.
+   * Absent = nothing can be loaded (sync is off).
+   */
+  mcpHydrateScopes?: LoadScopes;
+  /**
+   * The storage of one request on a server whose files are old downloads: only
+   * what `loads` verified. `dataStorage` then answers for no scope at all.
+   */
+  loadedStorage?: (loads: readonly ScopeLoad[]) => DataStoragePort;
   /**
    * Write API session store shared between POST /v1/write/session (which
    * mints tokens) and the ingest endpoint (which redeems them). Defaults to
@@ -337,8 +402,12 @@ export interface AppDeps {
    * in-memory store (api-auth); hosts may supply a shared one.
    */
   writeProofReplayStore?: WriteProofReplayStore;
+  /**
+   * `enclave` is an always-on server: its files are old downloads, so
+   * `middleware/hosted-reads.ts` runs before the routes, every read loads its
+   * scopes first, and every write is refused.
+   */
   profile?: "standard" | "enclave";
-  jobWorker?: (envelope: JobRequestEnvelope) => Promise<JobExecuteResponse>;
   /**
    * PDPP §4/§8 record model + Resource Server query surface. Absent = the
    * PDPP routes are not mounted; existing deployments are unaffected. When
@@ -415,8 +484,37 @@ function streamSyncClosing(): ProtocolError {
   );
 }
 
-export function createApp(deps: AppDeps): Hono {
-  const app = new Hono();
+export type ServerApp = Hono & {
+  /** In-process only. The host supplies a connection it already authenticated. */
+  executeHostedMcp?: ReturnType<typeof createHostedMcpExecutor>;
+};
+
+export function createApp(deps: AppDeps): ServerApp {
+  const app: ServerApp = new Hono();
+  const lookupTrace = deps.pdppLookupTrace;
+  if (lookupTrace) {
+    // The contract digest a request's version selector resolves to is the one
+    // the well-known document serves for this server's own query base.
+    const contractDigests = new Map(
+      pdppProtectedResourceMetadata({
+        resource: "",
+        coreQueryBase: "/v1",
+      }).pdpp_served_contracts.map(
+        (entry) => [entry.version, entry.digest] as const,
+      ),
+    );
+    // Only the PDPP resource routes record lookups, so only they are traced:
+    // the same patterns the PDPP-Version negotiation covers, under the mount
+    // point. A "*" here would also stamp the request id on every other route.
+    // Hono's `/x/*` also matches `/x`, so no pattern here repeats another.
+    const trace = pdppLookupTraceMiddleware(lookupTrace.recorder, (version) =>
+      contractDigests.get(version),
+    );
+    for (const pattern of ["/v1/streams/*", "/v1/records/*", "/v1/blobs/*"]) {
+      app.use(pattern, trace);
+    }
+    app.route("/pdpp", pdppLookupTraceRoutes(lookupTrace));
+  }
   // One mode for every read and legacy write this server serves, derived
   // from the account-mode module and nothing else; with no module, the mode
   // is unknown and legacy writes refuse. Bound to this server's owner once,
@@ -440,6 +538,7 @@ export function createApp(deps: AppDeps): Hono {
           lineage: async (input) => (await localSync()).history.lineage(input),
         }
       : undefined);
+  const onDemand = localSync ? undefined : deps.streamSyncRead?.onDemand;
   // Absence is a missing host capability, not an unresolved connection.
   // Leave the query absent so switched routes use their typed refusal.
   const connectionLink = deps.pdpp?.connectionLink;
@@ -541,6 +640,65 @@ export function createApp(deps: AppDeps): Hono {
       : cors(c, next),
   );
 
+  const loadScopes: LoadScopes =
+    deps.mcpHydrateScopes ??
+    (async (scopes) =>
+      scopes.map((scope) => failedLoad(scope, "gateway_unavailable")));
+  if (deps.profile === "enclave") {
+    app.use(
+      "*",
+      hostedReads({
+        auth: createServerApiAuth({
+          serverOrigin: deps.serverOrigin,
+          serverOwner: deps.serverOwner,
+          gateway: deps.gateway,
+          devToken: deps.devToken,
+          accessToken: deps.accessToken,
+          tokenStore: deps.tokenStore,
+          runtimeAvailability: deps.runtimeAvailability,
+        }),
+        accountStorageMode,
+        refreshAccountMode: deps.refreshAccountMode ?? (async () => {}),
+        deadlineOf: (startedAt) => onDemand?.since(startedAt).deadlineAt,
+        loadScopes: (scopes, { startedAt, ...asked }) =>
+          loadScopes(scopes, {
+            ...asked,
+            checkWithinMs:
+              onDemand && onDemand.since(startedAt).deadlineAt - Date.now(),
+          }),
+        serveData: async (c, loads, startedAt) => {
+          const onDemandReads = onDemand?.since(startedAt);
+          const { take, ...records } = holdReadRecords(dataRouteDeps);
+          const reads = new Hono();
+          reads.route(
+            "/v1/data",
+            dataRoutes({
+              ...dataRouteDeps,
+              ...records,
+              dataStorage: deps.loadedStorage?.(loads) ?? deps.dataStorage,
+              legacyScopeView: undefined,
+              ...(streamSyncRead &&
+                onDemandReads && {
+                  streamSyncRead: {
+                    ...streamSyncRead,
+                    onDemand: onDemandReads,
+                  },
+                }),
+              onDataRead: undefined,
+            }),
+          );
+          reads.onError(onError);
+          return {
+            response: await reads.fetch(c.req.raw, c.env),
+            isNewest: () => onDemandReads?.isNewest() ?? true,
+            againUntil: onDemandReads?.deadlineAt,
+            takeRecords: take,
+          };
+        },
+      }),
+    );
+  }
+
   const legacyScopeView = deps.legacyScopeView;
 
   // Mount health route
@@ -548,6 +706,7 @@ export function createApp(deps: AppDeps): Hono {
     "/",
     healthRoute({
       version: deps.version,
+      ...(deps.build ? { build: deps.build } : {}),
       startedAt: deps.startedAt,
       serverOrigin: deps.serverOrigin,
       serverOwner: deps.serverOwner,
@@ -557,6 +716,7 @@ export function createApp(deps: AppDeps): Hono {
       logger: deps.logger,
       getTunnelStatus: deps.getTunnelStatus,
       runtimeAvailability: deps.runtimeAvailability,
+      drkStatus: deps.drkStatus,
     }),
   );
 
@@ -568,6 +728,21 @@ export function createApp(deps: AppDeps): Hono {
   }
 
   if (deps.pdpp) {
+    const readRatePolicy =
+      deps.config?.pdpp?.recordReadRate ?? DEFAULTS.pdpp.recordReadRate;
+    const readRateLimit = readRatePolicy.enabled
+      ? recordReadGrantLimiter(
+          readRatePolicy,
+          deps.recordReadRateNowMs ?? (() => performance.now()),
+        )
+      : undefined;
+    // With the opt-in lookup trace on, each call into a storage or
+    // authorization-state dependency is one lookup of that kind for the
+    // request being served; off, the dependency is passed through unchanged.
+    const traced = <T>(
+      dependency: T,
+      kind: Parameters<typeof traceLookups>[1],
+    ): T => (lookupTrace ? traceLookups(dependency, kind) : dependency);
     // The absolute URLs the resource surface hands out (401 challenge, blob
     // `fetch_url`) name the public origin, so they stay `https://` behind a
     // TLS-terminating proxy or tunnel where the request URL says `http://`.
@@ -596,9 +771,10 @@ export function createApp(deps: AppDeps): Hono {
     app.route(
       "/v1",
       pdppRecordsRoutes({
-        store: deps.pdpp.store,
+        readRateLimit,
+        store: traced(deps.pdpp.store, "record"),
         accountStorageMode,
-        recordQuery,
+        recordQuery: traced(recordQuery, "record"),
         ...(localSync &&
           connectionLink && {
             ownerRecordList: async (stream, options) =>
@@ -615,9 +791,9 @@ export function createApp(deps: AppDeps): Hono {
             ? async (stream, options) =>
                 (await localSync()).changesFor(connectionLink)(stream, options)
             : undefined,
-        reads: deps.pdpp.reads,
-        auth: deps.pdpp.auth,
-        declarations: deps.pdpp.declarations,
+        reads: traced(deps.pdpp.reads, "replica"),
+        auth: traced(deps.pdpp.auth, "grant"),
+        declarations: traced(deps.pdpp.declarations, "stream"),
         cursorSealKey: deps.pdpp.cursorSealKey,
         chainEnforcement: deps.pdpp.chainEnforcement,
         // spec-core §8 "Delete a record" on a switched account: a run, so the
@@ -644,37 +820,15 @@ export function createApp(deps: AppDeps): Hono {
         // global onError below, because it maps its own errors.
         logger: deps.logger,
         // PDPP reads land in the SAME owner access feed as legacy
-        // `/v1/data/{scope}` reads. Adopting PDPP must not make an owner's
-        // access history less complete than it was before.
-        //
-        // The legacy entry shape is per-scope and per-builder, so the PDPP
-        // fields map on rather than extend it: `grantId` is the PDPP grant,
-        // `builder` is the PDPP client, and `scope` carries the stream. A
-        // denied or failed read is recorded too, which the legacy middleware
-        // cannot do — it only fires on 2xx.
-        accessLog: {
-          record: async (entry) => {
-            await deps.accessLogWriter.write({
-              logId: randomUUID(),
-              grantId: entry.grantId,
-              builder: entry.clientId,
-              action: "read",
-              scope: entry.stream,
-              timestamp: new Date().toISOString(),
-              ipAddress: entry.ipAddress,
-              userAgent: entry.userAgent,
-              ...(entry.outcome !== "completed" && {
-                outcome: entry.outcome,
-              }),
-            } as Parameters<typeof deps.accessLogWriter.write>[0]);
-          },
-        },
+        // `/v1/data/{scope}` reads (see `pdppAccessLogFor`).
+        accessLog: pdppAccessLogFor(deps.accessLogWriter),
       }),
     );
     app.route(
       "/v1/blobs",
       pdppBlobsRoutes({
-        store: deps.pdpp.store,
+        readRateLimit,
+        store: traced(deps.pdpp.store, "blob"),
         prepareReads: async (context, blobId) => {
           const mode = accountStorageMode.read();
           if (mode === "unknown")
@@ -744,16 +898,6 @@ export function createApp(deps: AppDeps): Hono {
     );
   }
 
-  if (deps.profile === "enclave" && deps.jobWorker && deps.accessToken) {
-    app.route(
-      "/enclave/v1/jobs",
-      enclaveJobRoutes({
-        accessToken: deps.accessToken,
-        executeJob: deps.jobWorker,
-      }),
-    );
-  }
-
   app.route(
     "/v1/import/oura-browser",
     ouraRoutes({ ...deps, legacyWriteSeal, accountStorageMode }),
@@ -771,6 +915,21 @@ export function createApp(deps: AppDeps): Hono {
         tokenStore: deps.tokenStore,
         accountModeAuthority: deps.accountModeAuthority,
         serverSigner: deps.serverSigner,
+      }),
+    );
+  }
+
+  if (deps.drkStanza) {
+    app.route(
+      "/v1/owner/drk-stanza",
+      drkStanzaRoutes({
+        serverOrigin: deps.serverOrigin,
+        serverOwner: deps.serverOwner,
+        gateway: deps.gateway,
+        devToken: deps.devToken,
+        accessToken: deps.accessToken,
+        tokenStore: deps.tokenStore,
+        drkStanza: deps.drkStanza,
       }),
     );
   }
@@ -886,75 +1045,74 @@ export function createApp(deps: AppDeps): Hono {
   }
 
   // Mount data routes (ingest + read + delete)
-  app.route(
-    "/v1/data",
-    dataRoutes({
-      additions: deps.additions,
-      indexManager: deps.indexManager,
-      hierarchyOptions: deps.hierarchyOptions,
-      logger: deps.logger,
-      serverOrigin: deps.serverOrigin,
-      serverOwner: deps.serverOwner,
-      gateway: deps.gateway,
-      accessLogWriter: deps.accessLogWriter,
-      readFulfillmentReporter: deps.readFulfillmentReporter,
-      devToken: deps.devToken,
-      accessToken: deps.accessToken,
-      tokenStore: deps.tokenStore,
-      syncManager: deps.syncManager ?? null,
-      scopeDeletions: deps.scopeDeletions,
-      runtimeAvailability: deps.runtimeAvailability,
-      dataStorage: deps.dataStorage,
-      legacyWriteSeal,
-      legacyScopeView,
-      streamSyncRead,
-      history,
-      // The account's storage mode (see the top of createApp).
-      accountStorageMode,
-      // Powers the RECORD_DATA_ACCESS attestation embedded in X402 challenges.
-      serverSigner: deps.serverSigner,
-      serverAddress: deps.identity?.address,
-      // Required for X402: gatewayConfig provides the EIP-712 domain for
-      // payment signature recovery; gatewayUrl is the forward target for
-      // POST /v1/escrow/pay (direct fetch — bypasses the SDK client to
-      // preserve the gateway's structured error bodies).
-      gatewayConfig: deps.gatewayConfig,
-      gatewayUrl:
-        deps.gatewayUrl ?? deps.config?.gateway.url ?? deps.gatewayConfig?.url,
-      paymentEnabled: deps.paymentEnabled,
-      ownAppAccountUrl: deps.ownAppAccountUrl,
-      lineageGateway: deps.lineageGateway,
-      writeSessionStore,
-      writeProofReplayStore,
-      pdppOwnerBearer: deps.pdpp
-        ? {
-            auth: deps.pdpp.auth,
-            configuredMethods: deps.pdpp.configuredMethods,
-            ownerSubjectId: deps.serverOwner,
-            instancesForSubject: deps.pdpp.instancesForSubject,
-            instancesForSource: deps.pdpp.instancesForSource,
-          }
-        : undefined,
-      // A new local version of a scope marks every question that reads it
-      // stale; the recompute waits for a reader.
-      onDataWritten: deps.derivativeCompute
-        ? (event) =>
-            deps.derivativeCompute?.scheduler.markSourceChanged(event.scope, {
-              lineageSources: event.lineageSources,
-            })
-        : undefined,
-      // And an authorized read of a derived scope is that reader.
-      onDataRead: deps.derivativeCompute
-        ? (event) => deps.derivativeCompute?.scheduler.markDemand(event.scope)
-        : undefined,
-      // The same stable importer delegate the sync download worker holds, so
-      // a local owner-authenticated ingest of a `$pdpp` envelope reaches the
-      // record store the resource server reads — see the importer's note in
-      // core's data API. Undefined when the deployment mounted no PDPP.
-      pdppImporter: deps.pdppImporter,
-      mountPath: "/v1/data",
-    }),
-  );
+  const dataRouteDeps: Parameters<typeof dataRoutes>[0] = {
+    additions: deps.additions,
+    indexManager: deps.indexManager,
+    hierarchyOptions: deps.hierarchyOptions,
+    logger: deps.logger,
+    serverOrigin: deps.serverOrigin,
+    serverOwner: deps.serverOwner,
+    gateway: deps.gateway,
+    accessLogWriter: deps.accessLogWriter,
+    readFulfillmentReporter: deps.readFulfillmentReporter,
+    devToken: deps.devToken,
+    accessToken: deps.accessToken,
+    tokenStore: deps.tokenStore,
+    syncManager: deps.syncManager ?? null,
+    scopeDeletions: deps.scopeDeletions,
+    runtimeAvailability: deps.runtimeAvailability,
+    dataStorage: deps.dataStorage,
+    legacyWriteSeal,
+    legacyScopeView,
+    streamSyncRead,
+    history,
+    // The account's storage mode (see the top of createApp).
+    accountStorageMode,
+    // Powers the RECORD_DATA_ACCESS attestation embedded in X402 challenges.
+    serverSigner: deps.serverSigner,
+    serverAddress: deps.identity?.address,
+    // Required for X402: gatewayConfig provides the EIP-712 domain for
+    // payment signature recovery; gatewayUrl is the forward target for
+    // POST /v1/escrow/pay (direct fetch — bypasses the SDK client to
+    // preserve the gateway's structured error bodies).
+    gatewayConfig: deps.gatewayConfig,
+    gatewayUrl:
+      deps.gatewayUrl ?? deps.config?.gateway.url ?? deps.gatewayConfig?.url,
+    paymentEnabled: deps.paymentEnabled,
+    cloudStorageOff: deps.cloudStorageOff,
+    ownAppAccountUrl: deps.ownAppAccountUrl,
+    lineageGateway: deps.lineageGateway,
+    writeSessionStore,
+    writeProofReplayStore,
+    pdppOwnerBearer: deps.pdpp
+      ? {
+          auth: deps.pdpp.auth,
+          configuredMethods: deps.pdpp.configuredMethods,
+          ownerSubjectId: deps.serverOwner,
+          instancesForSubject: deps.pdpp.instancesForSubject,
+          instancesForSource: deps.pdpp.instancesForSource,
+        }
+      : undefined,
+    // A new local version of a scope marks every question that reads it
+    // stale; the recompute waits for a reader.
+    onDataWritten: deps.derivativeCompute
+      ? (event) =>
+          deps.derivativeCompute?.scheduler.markSourceChanged(event.scope, {
+            lineageSources: event.lineageSources,
+          })
+      : undefined,
+    // And an authorized read of a derived scope is that reader.
+    onDataRead: deps.derivativeCompute
+      ? (event) => deps.derivativeCompute?.scheduler.markDemand(event.scope)
+      : undefined,
+    // The same stable importer delegate the sync download worker holds, so
+    // a local owner-authenticated ingest of a `$pdpp` envelope reaches the
+    // record store the resource server reads — see the importer's note in
+    // core's data API. Undefined when the deployment mounted no PDPP.
+    pdppImporter: deps.pdppImporter,
+    mountPath: "/v1/data",
+  };
+  app.route("/v1/data", dataRoutes(dataRouteDeps));
 
   // Derivative compute: question registration + readiness for builders.
   app.route(
@@ -1040,6 +1198,8 @@ export function createApp(deps: AppDeps): Hono {
       ...(deps.viewChanges ? { viewChanges: deps.viewChanges } : {}),
       localFile: deps.localFile,
       accountStorageMode,
+      hosted: deps.profile === "enclave",
+      loadsOnDemand: onDemand !== undefined,
       mountPath: "/v1/sync",
     }),
   );
@@ -1054,7 +1214,9 @@ export function createApp(deps: AppDeps): Hono {
     deps.mcpOAuthAuthorizationStore ??
     createInMemoryMcpOAuthAuthorizationStore();
   const mcpActivityRecorder =
-    deps.mcpActivityRecorder ?? new McpActivityRecorder();
+    deps.mcpActivityRecorder === false
+      ? undefined
+      : (deps.mcpActivityRecorder ?? new McpActivityRecorder());
   const mcpRouteDeps = {
     logger: deps.logger,
     serverOrigin: deps.serverOrigin,
@@ -1066,6 +1228,7 @@ export function createApp(deps: AppDeps): Hono {
       : deps.gateway,
     gatewayConfig: deps.gatewayConfig,
     paymentEnabled: deps.paymentEnabled,
+    cloudStorageOff: deps.cloudStorageOff,
     ownAppAccountUrl: deps.ownAppAccountUrl,
     mcpGrantTtlSeconds: deps.mcpGrantTtlSeconds,
     devToken: deps.devToken,
@@ -1076,10 +1239,12 @@ export function createApp(deps: AppDeps): Hono {
     indexManager: deps.indexManager,
     hierarchyOptions: deps.hierarchyOptions,
     dataStorage: deps.dataStorage,
+    loadedStorage: deps.loadedStorage,
     legacyWriteSeal,
     streamSyncRead,
     history,
     accountStorageMode,
+    refreshAccountMode: deps.refreshAccountMode,
     runtimeAvailability: deps.runtimeAvailability,
     connectionStore: mcpConnectionStore,
     oauthAuthorizationStore: mcpOAuthAuthorizationStore,
@@ -1111,40 +1276,6 @@ export function createApp(deps: AppDeps): Hono {
   app.route("/v1/mcp/connections", mcpConnectionsRoutes(mcpRouteDeps));
   app.route("/v1/mcp/activity", mcpActivityRoutes(mcpRouteDeps));
   app.route("/mcp", mcpStreamableHttpRoutes(mcpRouteDeps));
-  if (deps.profile === "enclave" && deps.accessToken && deps.serverOwner) {
-    app.route(
-      "/enclave/v1/fleet",
-      enclaveFleetRoutes({
-        accessToken: deps.accessToken,
-        hydrate: async (scopes) => {
-          if (!deps.mcpHydrateScopes)
-            throw new Error("Scoped hydration unavailable");
-          await deps.mcpHydrateScopes(scopes);
-        },
-        observe: async (scope) => {
-          const storage = deps.dataStorage;
-          const entry = storage?.findEntry({ scope });
-          const ready =
-            entry && storage?.hasScopeBlocks
-              ? await storage.hasScopeBlocks(scope, entry.collectedAt)
-              : false;
-          return { dataVersion: entry?.version ?? null, ready };
-        },
-      }),
-    );
-    app.route(
-      "/enclave/v1/mcp",
-      enclaveMcpRoutes({
-        accessToken: deps.accessToken,
-        serverOwner: deps.serverOwner,
-        execute: async (request, connection) => {
-          await deps.mcpHydrateScopes?.(connectionDataScopes(connection));
-          return executeMcpConnectionRequest(request, connection, mcpRouteDeps);
-        },
-      }),
-    );
-  }
-
   // Mount login flow v2 routes (self-hosted CLI auth, no auth required)
   if (deps.tokenStore) {
     app.route(
@@ -1182,6 +1313,15 @@ export function createApp(deps: AppDeps): Hono {
   // are byte-for-byte unchanged.
   if (deps.pdppAuth) {
     app.route("/pdpp/v1", pdppAuthRoutes(deps.pdppAuth));
+    if (deps.pdppDeclarations && deps.pdppAuth.ownerAuth) {
+      app.route(
+        "/pdpp/v1",
+        pdppOwnerDeclarationRoutes(
+          deps.pdppDeclarations.registry,
+          deps.pdppAuth.ownerAuth,
+        ),
+      );
+    }
 
     // The RFC 8414 §3 discovery URL for the same document: well-known first,
     // the issuer's `/pdpp/v1` path appended. Mounted here rather than inside
@@ -1196,6 +1336,8 @@ export function createApp(deps: AppDeps): Hono {
       pdppAsMetadataHandler(
         deps.pdppAuth.issuer,
         deps.pdppAuth.protocolProfile,
+        false,
+        deps.pdppAuth.accountUrl,
       ),
     );
 
@@ -1214,6 +1356,32 @@ export function createApp(deps: AppDeps): Hono {
           supportedConnectors: deps.pdppDeclarations.supportedConnectors,
           operatorToken: deps.pdppDeclarations.operatorToken,
         }),
+      );
+
+      // Security endings: the operator ends an app's access (a compromised
+      // or delisted app). Same operator credential and the same
+      // absent-means-unmounted rule as declaration submission.
+      app.route(
+        "/pdpp",
+        pdppSecurityEndingRoutes({
+          logger: deps.logger,
+          lifecycle:
+            deps.pdppAuth.lifecycle ??
+            new GrantLifecycleService(deps.pdppAuth.store, {
+              ...(deps.pdppAuth.tokens.clock && {
+                clock: deps.pdppAuth.tokens.clock,
+              }),
+            }),
+          operatorToken: deps.pdppDeclarations.operatorToken,
+        }),
+      );
+    } else {
+      // Fail closed, but not silently: with no operator credential an
+      // operator cannot end a compromised app's access, and would learn that
+      // only when they needed to.
+      deps.logger.warn(
+        { routes: ["/pdpp/security-endings", "/pdpp/declarations"] },
+        "PDPP operator routes are not mounted: no operator credential is configured",
       );
     }
   }
@@ -1254,7 +1422,9 @@ export function createApp(deps: AppDeps): Hono {
   }
 
   // Global error handler
-  app.onError((err, c) => {
+  app.onError(onError);
+
+  function onError(err: Error, c: Context): Response {
     if (err instanceof ProtocolError) {
       deps.logger.warn({ err }, err.message);
       return c.json(err.toJSON(), err.code as 401 | 403 | 413 | 503);
@@ -1286,7 +1456,7 @@ export function createApp(deps: AppDeps): Hono {
       },
       500,
     );
-  });
+  }
 
   // 404 fallback
   app.notFound((c) => {
@@ -1302,5 +1472,11 @@ export function createApp(deps: AppDeps): Hono {
     );
   });
 
+  if (deps.profile === "enclave" && deps.serverOwner) {
+    app.executeHostedMcp = createHostedMcpExecutor({
+      ...mcpRouteDeps,
+      loadScopes,
+    });
+  }
   return app;
 }

@@ -20,7 +20,9 @@ import { signOwnerMasterKey } from "@opendatalabs/personal-server-ts-core/keys";
 import { privateKeyToAccount } from "viem/accounts";
 import { openBetterSqlite3 } from "../../server/src/localdb/better-sqlite3-driver.js";
 import { testStampClock } from "../../core/src/test-utils/stamp-clock.js";
+import { DEFAULTS } from "../../core/src/schemas/server-config.js";
 import { createIndexedDbPsLiteRuntime } from "./browser-runtime.js";
+import { LITE_DEFAULT_GRANT_LIFETIME_SECONDS } from "./pdpp.js";
 import {
   createBearerTokenPsLiteAuth,
   createPsLiteRuntime,
@@ -1123,4 +1125,190 @@ describe("PDPP Core on PS Lite", () => {
       held_data: "erase",
     });
   }, 30_000);
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  async function approvedFor(
+    lifetime: {
+      defaultGrantLifetimeSeconds?: number | null;
+      recordReadRate?: {
+        enabled?: boolean;
+        burstRequests?: number;
+        requestsPerSecond?: number;
+      };
+    } = {},
+  ) {
+    vi.stubGlobal("indexedDB", new IDBFactory());
+    const ownerSignature = await signOwnerMasterKey(
+      privateKeyToAccount(OWNER.privateKey),
+    );
+    const { runtime } = await createIndexedDbPsLiteRuntime({
+      dbName: "pdpp-grant-lifetime",
+      ownerAddress: OWNER.address,
+      ownerSignature,
+      active: true,
+      runtimeOrigin: LOCAL,
+      configDefaults: { sync: { enabled: false } },
+      pdpp: {
+        sources: SOURCES,
+        clients: [{ client_id: CLIENT, redirect_uris: [REDIRECT] }],
+        ...lifetime,
+      },
+    });
+    const call = direct(runtime);
+    const owner = await ownerToken(call, LOCAL);
+    const { session_id: session } = await json(authorize(call, owner), 201);
+    const fields = ["title"];
+    const query = new URLSearchParams(
+      fields.map((field) => ["field[tracks]", field]),
+    );
+    const { review } = await json(
+      call(`${AS}/authorize/${session}/review?${query}`, {
+        headers: auth(owner),
+      }),
+    );
+    const issued = await json(
+      post(
+        call,
+        `${AS}/authorize/${session}/approve`,
+        {
+          review_digest: review.review_digest,
+          owner_choices: { fields: { tracks: fields } },
+        },
+        owner,
+      ),
+    );
+    const code = new URL(issued.redirect_uri).searchParams.get("code")!;
+    const token = await json(redeem(call, code));
+    return {
+      review,
+      grant: token.authorization_details[0].grant,
+      call,
+      owner,
+      accessToken: token.access_token as string,
+    };
+  }
+
+  describe("how long approved access lasts", () => {
+    it("ends approved access 180 days after approval by default, on the review and on the stored grant", async () => {
+      const before = Date.now();
+      const { review, grant } = await approvedFor();
+      const shown = Date.parse(review.data.expires_at);
+      expect(shown).toBeGreaterThanOrEqual(before + 180 * DAY_MS);
+      expect(shown).toBeLessThanOrEqual(Date.now() + 180 * DAY_MS);
+      expect(grant.expires_at).toBe(review.data.expires_at);
+    });
+
+    it("keeps lite's default equal to the server's default", () => {
+      expect(LITE_DEFAULT_GRANT_LIFETIME_SECONDS).toBe(
+        DEFAULTS.pdpp.defaultGrantLifetimeSeconds,
+      );
+    });
+
+    it.each([
+      ["0", 0],
+      ["NaN", Number.NaN],
+      ["negative", -1],
+      ["fractional", 0.5],
+      ["huge", 1e12],
+      ["a string", "3600" as unknown as number],
+    ])("refuses to start with a lifetime of %s", (_label, value) => {
+      expect(() =>
+        createPsLiteRuntime({
+          accessLogReader: createMemoryPsLiteAccessLogStore(),
+          accessLogWriter: createMemoryPsLiteAccessLogStore(),
+          tokenStore: createMemoryPsLiteTokenStore(),
+          saveConfig: async () => {},
+          active: true,
+          serverOrigin: LOCAL,
+          storage: createMemoryPsLiteStorage(),
+          auth: createBearerTokenPsLiteAuth({ ownerToken: "existing-owner" }),
+          serverOwner: OWNER.address,
+          pdpp: { sources: SOURCES, defaultGrantLifetimeSeconds: value },
+        }),
+      ).toThrow(/Grant lifetime/);
+    });
+
+    it("uses a configured lifetime, and no end date when the lifetime is null", async () => {
+      const before = Date.now();
+      const hour = await approvedFor({ defaultGrantLifetimeSeconds: 3600 });
+      expect(Date.parse(hour.grant.expires_at)).toBeGreaterThanOrEqual(
+        before + 3600_000,
+      );
+      expect(Date.parse(hour.grant.expires_at)).toBeLessThanOrEqual(
+        Date.now() + 3600_000,
+      );
+      const never = await approvedFor({ defaultGrantLifetimeSeconds: null });
+      expect(never.review.data.expires_at).toBeUndefined();
+      expect(never.grant.expires_at).toBeUndefined();
+    });
+  });
+
+  describe("how fast an approved app may read", () => {
+    const readRecords = (
+      access: Awaited<ReturnType<typeof approvedFor>>,
+      token = access.accessToken,
+    ) => access.call(RECORDS, { headers: auth(token) });
+
+    it("limits an app's reads with the server's defaults and answers 429 with a wait", async () => {
+      const access = await approvedFor({
+        recordReadRate: { burstRequests: 2, requestsPerSecond: 1 },
+      });
+      expect((await readRecords(access)).status).toBe(200);
+      expect((await readRecords(access)).status).toBe(200);
+      const refused = await readRecords(access);
+      expect(refused.status).toBe(429);
+      expect(Number(refused.headers.get("Retry-After"))).toBeGreaterThanOrEqual(
+        1,
+      );
+      expect(await refused.json()).toMatchObject({
+        error: { code: "rate_limit_exceeded", type: "rate_limit_error" },
+      });
+      // The owner is never limited.
+      for (let attempt = 0; attempt < 4; attempt++) {
+        expect((await readRecords(access, access.owner)).status).toBe(200);
+      }
+    });
+
+    it("lets an app read freely when the limit is switched off", async () => {
+      const access = await approvedFor({
+        recordReadRate: {
+          enabled: false,
+          burstRequests: 1,
+          requestsPerSecond: 1,
+        },
+      });
+      for (let attempt = 0; attempt < 4; attempt++) {
+        expect((await readRecords(access)).status).toBe(200);
+      }
+    });
+
+    it("records an app's read, and a refused one, in the owner's access feed", async () => {
+      const access = await approvedFor();
+      expect((await readRecords(access)).status).toBe(200);
+      const refused = await access.call("/v1/streams/nope/records", {
+        headers: auth(access.accessToken),
+      });
+      expect(refused.status).toBe(403);
+      const feed = await json(signed(access.call, LOCAL, "/v1/access-logs"));
+      const rows = (feed.logs as Array<Record<string, unknown>>).map((row) => [
+        row.action,
+        row.scope,
+        row.builder,
+        row.outcome,
+      ]);
+      expect(rows).toEqual(
+        expect.arrayContaining([
+          ["read", "tracks", CLIENT, undefined],
+          ["read", "nope", CLIENT, "denied"],
+        ]),
+      );
+    });
+
+    it("uses the server's defaults when nothing is configured", () => {
+      expect(DEFAULTS.pdpp.recordReadRate).toEqual({
+        enabled: true,
+        burstRequests: 1000,
+        requestsPerSecond: 100,
+      });
+    });
+  });
 });

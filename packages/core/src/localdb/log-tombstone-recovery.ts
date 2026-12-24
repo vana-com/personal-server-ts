@@ -23,7 +23,7 @@ import {
   type WireOperation,
   type LogStreamMeta,
 } from "@opendatalabs/personal-server-ts-stream-sync";
-import type { LocalSyncDeps } from "./deps.js";
+import type { LocalReadDeps } from "./deps.js";
 import { scratchDriver } from "./delete-epoch.js";
 import { fetchSegment, fetchSnapshotPart } from "./log-apply.js";
 import {
@@ -41,7 +41,7 @@ import { readLogState } from "./log-state.js";
 const recovered = new WeakMap<object, Set<string>>();
 
 export async function recoverLogTombstones(
-  deps: LocalSyncDeps,
+  deps: LocalReadDeps,
   connectionId: string,
 ): Promise<void> {
   const db = scratchDriver(deps.db);

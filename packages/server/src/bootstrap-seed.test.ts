@@ -1,3 +1,4 @@
+import { createOwnerKeyring } from "@opendatalabs/personal-server-ts-core/keys";
 import { testStampClock } from "../../core/src/test-utils/stamp-clock.js";
 import { createHash } from "node:crypto";
 import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -89,7 +90,9 @@ it("stages and imports an old file through the real switched-owner bootstrap", a
   await writeFile(manifestPath, manifest);
   const digest = createHash("sha256").update(manifest).digest("hex");
   const remote = await remoteFixture(
-    createStreamSyncKeyPorts(await signature()),
+    createStreamSyncKeyPorts(
+      createOwnerKeyring({ legacySignature: await signature() }),
+    ),
   );
   const context = await boot(
     root,

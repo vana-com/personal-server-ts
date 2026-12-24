@@ -9,7 +9,7 @@ import {
   createStreamScopeResolver,
   manifestSourceStreams,
 } from "./scope-resolution.js";
-import { sourceStreams } from "./declarations/source-streams.generated.test-helper.js";
+import { sourceStreams } from "./declarations/source-streams.generated.js";
 
 describe("public source scope conformance", () => {
   const resolver = createStreamScopeResolver(sourceStreams);

@@ -11,6 +11,7 @@ import {
   binaryLength,
   clearMalformedManifest,
   readBinary,
+  readBinaryRange,
   verifyBinary,
   writeCanonicalBinary,
 } from "./pdpp-binary-chunks.js";
@@ -568,6 +569,16 @@ function createReplicaCanonicalPort(
           ? (bytes as Uint8Array<ArrayBuffer>)
           : undefined;
       },
+      // Same source order as readVerified: chunks first, else the legacy row.
+      readRange: (meta, start, endInclusive) =>
+        readBinaryRange(
+          db,
+          "canonical",
+          meta.blobId,
+          meta.sizeBytes,
+          start,
+          endInclusive,
+        ),
       // A malformed manifest vetoes every reader; a blob write repairs it.
       clearMalformed: (blobId) =>
         clearMalformedManifest(db, "canonical", blobId),

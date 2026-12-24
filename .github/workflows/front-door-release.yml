@@ -1,0 +1,137 @@
+name: Front door release image
+
+on:
+  push:
+    tags:
+      - "front-door-check-*"
+      - "front-door-dev-v[0-9]+.[0-9]+.[0-9]+"
+      - "front-door-v[0-9]+.[0-9]+.[0-9]+"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.event.created && !github.event.deleted
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: a, os: ubuntu-24.04, path: . }
+          - { name: b, os: ubuntu-22.04, path: some/other/folder }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: ${{ matrix.path }}
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build from the tagged inputs
+        working-directory: ${{ matrix.path }}/packages/front-door/image
+        run: |
+          python3 release_test.py
+          python3 verify_release_test.py
+          case "$GITHUB_REF_NAME" in
+            front-door-dev-v*) mode=release-dev ;;
+            front-door-v*) mode=release ;;
+            front-door-check-*) mode=review ;;
+            *) exit 2 ;;
+          esac
+          if [[ "$mode" != review ]]; then
+            git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+            source ./inputs.env
+            select_release "$mode"
+            git ls-files --error-unmatch "$settings/keeper.json" "$settings/settings.json" "$approved"
+          fi
+          ./build.sh "$GITHUB_WORKSPACE/out" "$mode"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: build-${{ matrix.name }}
+          path: out
+          if-no-files-found: error
+          retention-days: 7
+
+  compare:
+    needs: build
+    permissions: {}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          pattern: build-*
+      - name: Require identical measurements, manifests and EIF bytes
+        run: |
+          diff build-a/pcr.json build-b/pcr.json
+          diff build-a/manifest.txt build-b/manifest.txt
+          if [[ "$GITHUB_REF_NAME" != front-door-check-* ]]; then
+            cmp build-a/front-door.eif build-b/front-door.eif
+            echo "PCR0 \`$(jq -er .PCR0 build-a/pcr.json)\`" >> "$GITHUB_STEP_SUMMARY"
+          else
+            diff build-a/candidate.files build-b/candidate.files
+            cmp build-a/experimental-not-deployable.eif build-b/experimental-not-deployable.eif
+            echo "Test settings only. Review candidate.files before use." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/front-door-v') || startsWith(github.ref, 'refs/tags/front-door-dev-v')
+    env:
+      SUFFIX: ${{ startsWith(github.ref, 'refs/tags/front-door-dev-v') && '-dev' || '' }}
+    needs: compare
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      attestations: write
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: build-a
+      - name: Name dev assets before signing
+        if: env.SUFFIX == '-dev'
+        run: |
+          mv front-door.eif front-door-dev.eif
+          mv pcr.json pcr-dev.json
+          mv manifest.txt manifest-dev.txt
+      - &check-release-tag
+        name: Require the original tag and an unused release name
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # An annotated tag has a second, peeled entry ending in ^{}.
+          remote="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          refs=$(git ls-remote --exit-code "$remote" "$GITHUB_REF" "$GITHUB_REF^{}")
+          commit=$(awk -v ref="$GITHUB_REF" '
+            $2 == ref { tag = $1 }
+            $2 == ref "^{}" { peeled = $1 }
+            END { if (tag) print (peeled ? peeled : tag) }
+          ' <<<"$refs")
+          if [[ "$commit" != "$GITHUB_SHA" ]]; then
+            echo "Release tag no longer points to the built commit" >&2
+            exit 1
+          fi
+          # Include drafts and fail closed on API errors.
+          tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')
+          if grep -Fxq -- "$GITHUB_REF_NAME" <<<"$tags"; then
+            echo "A release already exists for $GITHUB_REF_NAME" >&2
+            exit 1
+          fi
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        id: attest
+        with:
+          subject-path: |
+            front-door${{ env.SUFFIX }}.eif
+            pcr${{ env.SUFFIX }}.json
+            manifest${{ env.SUFFIX }}.txt
+      - *check-release-tag
+      - name: Publish a separate image release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          cp "$BUNDLE" "provenance$SUFFIX.json"
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --latest=false --title "Front door image $GITHUB_REF_NAME" \
+            --notes "Source commit $GITHUB_SHA. Verify the EIF and provenance before approving PCR0." \
+            "front-door$SUFFIX.eif" "pcr$SUFFIX.json" "manifest$SUFFIX.txt" "provenance$SUFFIX.json"

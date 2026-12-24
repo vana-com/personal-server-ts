@@ -55,7 +55,7 @@ export function retainedLogAttemptWriter() {
 export async function replayedLogHead(
   attempt: StreamLogAttempt,
   blobs: Pick<StreamSyncBlobs, "get">,
-  ownerSignature: string,
+  keyring: Parameters<typeof createStreamSyncKeyPorts>[0],
 ) {
   const row = attempt.request.rows.find(({ scope }) => scope === attempt.scope);
   if (row?.metadata?.v !== 3) throw new Error("missing ciphertext metadata");
@@ -64,6 +64,6 @@ export async function replayedLogHead(
   );
   if (!bytes) throw new Error("missing replayed ciphertext");
   return decodeSegment(
-    await createStreamSyncKeyPorts(ownerSignature).decrypt(row.scope, bytes),
+    await createStreamSyncKeyPorts(keyring).decrypt(row.scope, bytes),
   );
 }

@@ -7,6 +7,7 @@ import {
   createMcpOAuthAuthorization,
   handleMcpStreamableHttpRequest,
   MCP_TOKEN_TTL_MS,
+  READ_ONLY_MCP_PROFILE,
   revokeMcpConnection,
 } from "@opendatalabs/personal-server-ts-core/mcp";
 import {
@@ -18,7 +19,9 @@ import {
   createTeeMcpIngress,
   McpOwnerAccessRevokedError,
   OWNER_ACCESS_REVOKED_CODE,
+  type TeeMcpIngressDeps,
 } from "./tee-ingress.js";
+import { McpGrantRejectedError } from "./grants.js";
 
 const dirs: string[] = [];
 const OWNER = "0x1111111111111111111111111111111111111111";
@@ -28,8 +31,8 @@ afterEach(async () => {
   );
 });
 describe("TEE MCP ingress", () => {
-  it("keeps OAuth unapproved when fleet membership fails and retries before any MCP call", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "tee-membership-"));
+  it("keeps OAuth pending until the owner identity and sealed secret are available", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "tee-ready-"));
     dirs.push(dir);
     const state = await openMcpDurableState({
       path: join(dir, "state"),
@@ -48,9 +51,7 @@ describe("TEE MCP ingress", () => {
         publicOrigin: "https://mcp-dev.vana.org",
       },
     );
-    const beforeOwnerApproval = vi
-      .fn()
-      .mockRejectedValue(new Error("membership unavailable"));
+    const ownerReady = vi.fn().mockResolvedValue(false);
     const app = createTeeMcpIngress({
       state,
       origin: "https://mcp-dev.vana.org",
@@ -60,8 +61,7 @@ describe("TEE MCP ingress", () => {
       verifyGrants: vi.fn(),
       registerGrantee: vi.fn(),
       dispatch: vi.fn(),
-      ownerReady: async () => true,
-      beforeOwnerApproval,
+      ownerReady,
     });
     const approve = () =>
       app.request(
@@ -76,15 +76,20 @@ describe("TEE MCP ingress", () => {
           }),
         },
       );
-    expect((await approve()).status).toBe(503);
+    const unavailable = await approve();
+    expect(unavailable.status).toBe(503);
+    expect(await unavailable.json()).toEqual({
+      error: "OWNER_NOT_READY",
+      message: "Owner access is unavailable. Try approving MCP again later.",
+    });
     const record = await state.authorizations.getById(
       authorization.authorizationId,
     );
     expect(record?.status).toBe("pending");
     expect(await state.getOwner(record!.connectionId)).toBeNull();
-    beforeOwnerApproval.mockResolvedValue(undefined);
+    ownerReady.mockResolvedValue(true);
     expect((await approve()).status).toBe(200);
-    expect(beforeOwnerApproval).toHaveBeenLastCalledWith({
+    expect(ownerReady).toHaveBeenLastCalledWith({
       owner: OWNER,
       chainId: 14800,
     });
@@ -92,137 +97,120 @@ describe("TEE MCP ingress", () => {
       (await state.connections.getById(record!.connectionId))?.status,
     ).toBe("approved");
   });
-  it.each(["restart", "migration"])(
-    "redeems PKCE once and keeps the bearer owner binding after %s",
-    async (mode) => {
-      const dir = await mkdtemp(join(tmpdir(), "tee-oauth-"));
-      dirs.push(dir);
-      const path = join(dir, "state");
-      const key = randomBytes(32);
-      let state = await openMcpDurableState({ path, key });
-      const redirectUri = "https://claude.ai/api/mcp/auth_callback";
-      const verifier = "v".repeat(48);
-      const authorization = await createMcpOAuthAuthorization(
-        {
-          clientId: "claude",
-          redirectUri,
-          codeChallenge: createHash("sha256")
-            .update(verifier)
-            .digest("base64url"),
-          codeChallengeMethod: "S256",
-        },
-        {
-          connectionStore: state.connections,
-          authorizationStore: state.authorizations,
-          publicOrigin: "https://mcp-dev.vana.org",
-        },
+  it("redeems PKCE once and keeps the bearer owner binding after restart", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "tee-oauth-"));
+    dirs.push(dir);
+    const path = join(dir, "state");
+    const key = randomBytes(32);
+    let state = await openMcpDurableState({ path, key });
+    const redirectUri = "https://claude.ai/api/mcp/auth_callback";
+    const verifier = "v".repeat(48);
+    const authorization = await createMcpOAuthAuthorization(
+      {
+        clientId: "claude",
+        redirectUri,
+        codeChallenge: createHash("sha256")
+          .update(verifier)
+          .digest("base64url"),
+        codeChallengeMethod: "S256",
+      },
+      {
+        connectionStore: state.connections,
+        authorizationStore: state.authorizations,
+        publicOrigin: "https://mcp-dev.vana.org",
+      },
+    );
+    const dispatch = vi
+      .fn()
+      .mockResolvedValue(
+        Response.json({ jsonrpc: "2.0", id: 1, result: { tools: [] } }),
       );
-      const dispatch = vi
-        .fn()
-        .mockResolvedValue(
-          Response.json({ jsonrpc: "2.0", id: 1, result: { tools: [] } }),
-        );
-      const verifyGrants = vi.fn().mockResolvedValue(undefined);
-      const create = () =>
-        createTeeMcpIngress({
-          state,
-          origin: "https://mcp-dev.vana.org",
-          approvalUrl: "https://vana.example/mcp",
-          allowedRedirectUris: [redirectUri],
-          gateway: {} as never,
-          verifyGrants,
-          registerGrantee: vi.fn(),
-          dispatch,
-        });
-      let app = create();
-      const approved = await app.request(
-        `/v1/mcp/oauth/authorizations/${authorization.authorizationId}/approve`,
-        {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            owner: OWNER,
-            chainId: 14800,
-            grants: [{ grantId: "0xabc", scopes: ["spotify.profile"] }],
-          }),
-        },
-      );
-      expect(approved.status).toBe(200);
-      const redirect = new URL((await approved.json()).redirectTo);
-      const tokenBody = new URLSearchParams({
-        grant_type: "authorization_code",
-        code: redirect.searchParams.get("code")!,
-        client_id: "claude",
-        redirect_uri: redirectUri,
-        code_verifier: verifier,
+    const verifyGrants = vi.fn().mockResolvedValue(undefined);
+    const create = () =>
+      createTeeMcpIngress({
+        state,
+        origin: "https://mcp-dev.vana.org",
+        approvalUrl: "https://vana.example/mcp",
+        allowedRedirectUris: [redirectUri],
+        gateway: {} as never,
+        verifyGrants,
+        registerGrantee: vi.fn(),
+        dispatch,
       });
-      const tokens = await Promise.all(
-        [0, 1].map(() =>
-          app.request("/mcp/oauth/token", {
-            method: "POST",
-            body: tokenBody.toString(),
-          }),
-        ),
-      );
-      expect(tokens.map((response) => response.status).sort()).toEqual([
-        200, 400,
-      ]);
-      const issued = await tokens
-        .find((response) => response.status === 200)!
-        .json();
-      expect(issued.expires_in).toBe(MCP_TOKEN_TTL_MS / 1000);
-      const token = issued.access_token;
-      if (mode === "migration") {
-        const snapshot = await state.fenceAndExport(
-          "oauth-migration",
-          "new-central-app",
-        );
-        const blocked = await app.request("/mcp", {
-          method: "POST",
-          headers: { authorization: `Bearer ${token}` },
-          body: "{}",
-        });
-        expect(blocked.status).toBe(503);
-        state = await openMcpDurableState({
-          path: join(dir, "central-state"),
-          key: randomBytes(32),
-        });
-        await state.importSnapshot(snapshot, "oauth-migration");
-        snapshot.fill(0);
-      } else {
-        state = await openMcpDurableState({ path, key });
-      }
-      app = create();
-      const response = await app.request("/mcp", {
+    let app = create();
+    const approved = await app.request(
+      `/v1/mcp/oauth/authorizations/${authorization.authorizationId}/approve`,
+      {
         method: "POST",
-        headers: {
-          authorization: `Bearer ${token}`,
-          "content-type": "application/json",
-        },
-        body: JSON.stringify({ jsonrpc: "2.0", method: "tools/call", id: 1 }),
-      });
-      expect(response.status).toBe(200);
-      expect(dispatch.mock.calls[0]?.[2]).toEqual({
-        owner: OWNER,
-        chainId: 14800,
-      });
-      const replay = await app.request("/mcp/oauth/token", {
-        method: "POST",
-        body: tokenBody.toString(),
-      });
-      expect(replay.status).toBe(400);
-      verifyGrants.mockRejectedValue(new Error("revoked"));
-      const revoked = await app.request("/mcp", {
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          owner: OWNER,
+          chainId: 14800,
+          grants: [{ grantId: "0xabc", scopes: ["spotify.profile"] }],
+        }),
+      },
+    );
+    expect(approved.status).toBe(200);
+    const redirect = new URL((await approved.json()).redirectTo);
+    const tokenBody = new URLSearchParams({
+      grant_type: "authorization_code",
+      code: redirect.searchParams.get("code")!,
+      client_id: "claude",
+      redirect_uri: redirectUri,
+      code_verifier: verifier,
+    });
+    const tokens = await Promise.all(
+      [0, 1].map(() =>
+        app.request("/mcp/oauth/token", {
+          method: "POST",
+          body: tokenBody.toString(),
+        }),
+      ),
+    );
+    expect(tokens.map((response) => response.status).sort()).toEqual([
+      200, 400,
+    ]);
+    const issued = await tokens
+      .find((response) => response.status === 200)!
+      .json();
+    expect(issued.expires_in).toBe(MCP_TOKEN_TTL_MS / 1000);
+    const token = issued.access_token;
+    state = await openMcpDurableState({ path, key });
+    app = create();
+    const response = await app.request("/mcp", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", method: "tools/call", id: 1 }),
+    });
+    expect(response.status).toBe(200);
+    expect(dispatch.mock.calls[0]?.[2]).toEqual({
+      owner: OWNER,
+      chainId: 14800,
+    });
+    const replay = await app.request("/mcp/oauth/token", {
+      method: "POST",
+      body: tokenBody.toString(),
+    });
+    expect(replay.status).toBe(400);
+    const callAgain = () =>
+      app.request("/mcp", {
         method: "POST",
         headers: { authorization: `Bearer ${token}` },
         body: "{}",
       });
-      expect(revoked.status).toBe(403);
-      expect(dispatch).toHaveBeenCalledTimes(1);
-    },
-  );
+    verifyGrants.mockRejectedValue(new Error("Gateway error: 503"));
+    const outage = await callAgain();
+    expect(outage.status).toBe(503);
+    expect(await outage.json()).toMatchObject({ retryable: true });
+    verifyGrants.mockRejectedValue(new McpGrantRejectedError("revoked"));
+    expect((await callAgain()).status).toBe(403);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  });
 
-  it("refreshes the bearer on the fleet path and keeps the owner binding", async () => {
+  it("refreshes the bearer at the hosted ingress and keeps the owner binding", async () => {
     const dir = await mkdtemp(join(tmpdir(), "tee-refresh-"));
     dirs.push(dir);
     const state = await openMcpDurableState({
@@ -444,7 +432,6 @@ describe("TEE MCP ingress", () => {
     const legacy = await seed("legacy", undefined);
     expect((await call(legacy)).status).toBe(401);
 
-    // Per-connection revoke is the kill switch the fleet still needs a route for.
     const revocable = await seed(
       "revocable",
       new Date(Date.now() + MCP_TOKEN_TTL_MS).toISOString(),
@@ -476,7 +463,10 @@ describe("TEE MCP ingress", () => {
         publicOrigin: "https://mcp-dev.vana.org",
       },
     );
-    const verifyGrants = vi.fn().mockRejectedValue(new Error("wrong owner"));
+    const verifyGrants = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Gateway error: 503"))
+      .mockRejectedValue(new McpGrantRejectedError("wrong owner"));
     const dispatch = vi.fn();
     const app = createTeeMcpIngress({
       state,
@@ -488,18 +478,23 @@ describe("TEE MCP ingress", () => {
       registerGrantee: vi.fn(),
       dispatch,
     });
-    const response = await app.request(
-      `/v1/mcp/oauth/authorizations/${authorization.authorizationId}/approve`,
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          owner: "0x1111111111111111111111111111111111111111",
-          chainId: 14800,
-          grants: [{ grantId: "0xabc", scopes: ["spotify.profile"] }],
-        }),
-      },
-    );
+    const approve = () =>
+      app.request(
+        `/v1/mcp/oauth/authorizations/${authorization.authorizationId}/approve`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            owner: "0x1111111111111111111111111111111111111111",
+            chainId: 14800,
+            grants: [{ grantId: "0xabc", scopes: ["spotify.profile"] }],
+          }),
+        },
+      );
+    const outage = await approve();
+    expect(outage.status).toBe(503);
+    expect(await outage.json()).toMatchObject({ retryable: true });
+    const response = await approve();
     expect(response.status).toBe(403);
     expect(await state.getOwner(authorization.connectionId)).toBeNull();
     expect(
@@ -532,7 +527,7 @@ describe("TEE MCP ingress", () => {
     await state.bindOwner("connection-1", { owner: OWNER, chainId: 14800 });
     const dispatch = vi.fn().mockResolvedValue(new Response("{}"));
     const verifyGrants = vi.fn().mockResolvedValue(undefined);
-    const app = createTeeMcpIngress({
+    const deps: TeeMcpIngressDeps = {
       state,
       origin: "https://mcp-dev.vana.org",
       approvalUrl: "https://vana.example/mcp",
@@ -541,7 +536,8 @@ describe("TEE MCP ingress", () => {
       verifyGrants,
       registerGrantee: vi.fn(),
       dispatch,
-    });
+    };
+    const app = createTeeMcpIngress(deps);
     const post = (body: unknown, bearer = token) =>
       new Request("https://mcp-dev.vana.org/mcp", {
         method: "POST",
@@ -587,11 +583,27 @@ describe("TEE MCP ingress", () => {
     expect(dispatch).not.toHaveBeenCalled();
     expect(verifyGrants).not.toHaveBeenCalled();
 
-    // A batch qualifies only as a whole, and the bearer still gates everything.
+    const readOnly = createTeeMcpIngress({
+      ...deps,
+      profile: READ_ONLY_MCP_PROFILE,
+    });
+    for (const message of [initialize, list]) {
+      const engine = await handleMcpStreamableHttpRequest(post(message), {
+        profile: READ_ONLY_MCP_PROFILE,
+        connection: {} as never,
+        readClient: {} as never,
+        verifyGrantsLive: async () => [],
+      });
+      expect(await (await readOnly.fetch(post(message))).text()).toBe(
+        await engine.text(),
+      );
+    }
+
+    // Reject batches even when every message is a handshake.
     const ping = { ...list, id: 3, method: "ping" };
-    expect((await app.fetch(post([ping, list]))).status).toBe(200);
+    expect((await app.fetch(post([ping, list]))).status).toBe(400);
     expect(dispatch).not.toHaveBeenCalled();
-    const fellThrough = [ping, { ...list, method: "tools/call" }];
+    const fellThrough = { ...list, method: "tools/call" };
     await app.fetch(post(fellThrough));
     expect(dispatch).toHaveBeenCalledTimes(1);
     // Reading the body to classify it must leave the dispatched one readable.
@@ -640,6 +652,32 @@ describe("TEE MCP ingress", () => {
     expect(
       (await state.connections.getById("connection-1"))?.scopeAccessRequest,
     ).toMatchObject({ scopes: ["chatgpt.history"] });
+
+    // A server that only reads does not ask the owner to let it save. Its
+    // tool says so, and one that does save records the same request.
+    const asking = (id: number, scopes: string[]) => ({
+      ...scopeRequest,
+      id,
+      params: { ...scopeRequest.params, arguments: { scopes } },
+    });
+    const recorded = async () =>
+      (await state.connections.getById("connection-1"))?.scopeAccessRequest
+        ?.scopes;
+    for (const scopes of [
+      ["write:memory.claude"],
+      [" write:memory.claude", "chatgpt.memories"],
+    ]) {
+      const message = asking(6, scopes);
+      await readOnly.fetch(post(message));
+      expect(await recorded()).toEqual(["chatgpt.history"]);
+      const [sent, dispatched] = dispatch.mock.lastCall!;
+      expect(await sent.json()).toEqual(message);
+      expect(dispatched.scopeAccessRequest.scopes).toEqual(["chatgpt.history"]);
+    }
+    await readOnly.fetch(post(asking(7, ["chatgpt.memories"])));
+    expect(await recorded()).toContain("chatgpt.memories");
+    await app.fetch(post(asking(8, ["write:memory.claude"])));
+    expect(await recorded()).toContain("write:memory.claude");
     expect((await app.fetch(post(initialize, "unknown"))).status).toBe(401);
   });
 
@@ -649,7 +687,7 @@ describe("TEE MCP ingress", () => {
     const owner = createTestWallet(1);
     const stranger = createTestWallet(2);
 
-    /** A worker CVM holds every owner's connections in one sealed store. */
+    /** The fixture keeps multiple owners in one sealed store. */
     async function sharedIngress() {
       const dir = await mkdtemp(join(tmpdir(), "tee-connections-"));
       dirs.push(dir);
@@ -761,6 +799,168 @@ describe("TEE MCP ingress", () => {
         { owner: owner.address, chainId: 14800 },
         grants,
       );
+    });
+
+    it.each([
+      ["an outage retryably", new Error("Gateway error: 503"), 503, true],
+      ["a rejection", new McpGrantRejectedError("revoked"), 403, undefined],
+    ])(
+      "keeps the grants and reports %s",
+      async (_what, error, status, retryable) => {
+        const { app, state, verifyGrants } = await sharedIngress();
+        verifyGrants.mockRejectedValue(error);
+        const uri = `${path}/mine-1/approve`;
+        const body = JSON.stringify({
+          grants: [
+            { grantId: "0xabc", scopes: ["spotify.profile"] },
+            { grantId: "0xdef", scopes: ["chatgpt.conversations"] },
+          ],
+        });
+        const authorization = await buildWeb3SignedHeader({
+          wallet: owner,
+          aud: origin,
+          method: "POST",
+          uri,
+          body: new TextEncoder().encode(body),
+        });
+        const response = await app.request(uri, {
+          method: "POST",
+          headers: { authorization, "content-type": "application/json" },
+          body,
+        });
+        expect(response.status).toBe(status);
+        expect((await response.json()).retryable).toBe(retryable);
+        expect((await state.connections.getById("mine-1"))?.grants).toEqual([
+          { grantId: "0xabc", scopes: ["spotify.profile"] },
+        ]);
+      },
+    );
+
+    it("does not let another owner decline a request", async () => {
+      const { app, state } = await sharedIngress();
+      const scopeAccessRequest = {
+        scopes: ["chatgpt.history"],
+        requestedAt: new Date().toISOString(),
+      };
+      for (const id of ["mine-1", "theirs-1"])
+        await state.connections.mutate(id, (record) => ({
+          ...record,
+          scopeAccessRequest,
+        }));
+      const deny = async (id: string) => {
+        const uri = `${path}/${id}/scope-request/deny`;
+        return app.request(uri, {
+          method: "POST",
+          headers: { authorization: await claim("POST", uri) },
+        });
+      };
+      expect((await deny("theirs-1")).status).toBe(404);
+      expect((await deny("unbound-1")).status).toBe(404);
+      expect(
+        (await state.connections.getById("theirs-1"))?.scopeAccessRequest,
+      ).toEqual(scopeAccessRequest);
+      expect((await deny("mine-1")).status).toBe(200);
+      expect((await deny("mine-1")).status).toBe(409);
+    });
+
+    it("records what the owner reviewed and left out as not granted", async () => {
+      const { app, state } = await sharedIngress();
+      await state.connections.mutate("mine-1", (record) => ({
+        ...record,
+        scopeAccessRequest: {
+          scopes: ["github.profile", "reddit.profile"],
+          requestedAt: new Date().toISOString(),
+        },
+      }));
+      const uri = `${path}/mine-1/approve`;
+      const current = (await state.connections.getById("mine-1"))!.grants;
+      const approve = async (reviewedScopes: unknown) => {
+        const body = JSON.stringify({
+          grants: [
+            ...current,
+            { grantId: "0xdef", scopes: ["github.profile"] },
+          ],
+          reviewedScopes,
+        });
+        return app.request(uri, {
+          method: "POST",
+          headers: {
+            authorization: await buildWeb3SignedHeader({
+              wallet: owner,
+              aud: origin,
+              method: "POST",
+              uri,
+              body: new TextEncoder().encode(body),
+            }),
+            "content-type": "application/json",
+          },
+          body,
+        });
+      };
+      expect((await approve("github.profile")).status).toBe(400);
+      const approved = await approve(["github.profile", "reddit.profile"]);
+      expect(approved.status).toBe(200);
+      const connection = await approved.json();
+      expect(connection.scopeAccessRequest).toBeUndefined();
+      expect(connection.scopeAccessDecision).toMatchObject({
+        approvedScopes: ["github.profile"],
+        deniedScopes: ["reddit.profile"],
+      });
+    });
+
+    it("refuses an approval of a request that is no longer the open one", async () => {
+      const { app, state } = await sharedIngress();
+      const grants = [
+        ...(await state.connections.getById("mine-1"))!.grants,
+        { grantId: "0xdef", scopes: ["github.profile"] },
+      ];
+      const requestedAt = "2026-12-22T10:00:00.000Z";
+      const decidedAt = "2026-12-22T10:01:00.000Z";
+      await state.connections.mutate("mine-1", (record) => ({
+        ...record,
+        scopeAccessDecision: {
+          decision: "denied",
+          approvedScopes: [],
+          deniedScopes: ["github.profile"],
+          requestedAt,
+          decidedAt,
+        },
+      }));
+      const uri = `${path}/mine-1/approve`;
+      const approve = async (seen: object) => {
+        const body = JSON.stringify({ grants, ...seen });
+        const authorization = await buildWeb3SignedHeader({
+          wallet: owner,
+          aud: origin,
+          method: "POST",
+          uri,
+          body: new TextEncoder().encode(body),
+        });
+        const headers = { authorization, "content-type": "application/json" };
+        return (await app.request(uri, { method: "POST", headers, body }))
+          .status;
+      };
+      expect(await approve({ requestedAt: 1 })).toBe(400);
+      expect(await approve({ decidedAt: 1 })).toBe(400);
+      expect(await approve({ requestedAt })).toBe(409);
+      expect(await approve({})).toBe(409);
+      expect(await approve({ decidedAt: null })).toBe(409);
+      expect(await approve({ decidedAt })).toBe(200);
+      await state.connections.mutate("mine-1", (record) => ({
+        ...record,
+        scopeAccessRequest: { scopes: ["reddit.profile"], requestedAt },
+      }));
+      const seen = { requestedAt, reviewedScopes: ["reddit.profile"] };
+      grants[1]!.scopes.push("reddit.profile");
+      expect(await approve(seen)).toBe(200);
+      const later = { scopes: ["x.y"], requestedAt: decidedAt };
+      await state.connections.mutate("mine-1", (record) => ({
+        ...record,
+        scopeAccessRequest: later,
+      }));
+      const before = await state.connections.getById("mine-1");
+      expect(await approve({ ...seen, reviewedScopes: ["x.y"] })).toBe(200);
+      expect(await state.connections.getById("mine-1")).toEqual(before);
     });
 
     it("refuses a replacement that drops an existing grant", async () => {

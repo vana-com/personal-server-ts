@@ -1,0 +1,6 @@
+# The Personal Server's own paths: what `npm ci` and the core build read. conformance/ and docs are the kit, not the product.
+packages
+package.json
+package-lock.json
+tsconfig.base.json
+tsconfig.json

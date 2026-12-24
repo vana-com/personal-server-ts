@@ -22,7 +22,7 @@ import {
 } from "@opendatalabs/personal-server-ts-stream-sync";
 import { computeRecordKeyFromData } from "../storage/pdpp-records/record-key.js";
 import { cursorApplied } from "./cursor.js";
-import type { LocalSyncDeps } from "./deps.js";
+import type { LocalReadDeps } from "./deps.js";
 import { scratchDriver } from "./delete-epoch.js";
 import { resolveBodies } from "./log-bodies.js";
 import { logKeyReader } from "./log-key-pieces.js";
@@ -192,7 +192,7 @@ export type PreparedOperation<Text = PreparedText> =
  */
 type PayloadStage = {
   readonly deps: Pick<
-    LocalSyncDeps,
+    LocalReadDeps,
     | "db"
     | "newOp"
     | "blobs"
@@ -816,7 +816,7 @@ export async function stageBatch(
  * of them is committed. A failure writes none of them.
  */
 export async function commitStaged(
-  deps: Pick<LocalSyncDeps, "db" | "logger">,
+  deps: Pick<LocalReadDeps, "db" | "logger">,
   batches: readonly StagedBatch[],
   /** The streams whose load has begun: this commit adds the ones it begins. */
   begun: Set<string> = new Set(),
@@ -863,7 +863,7 @@ export async function commitStaged(
 }
 
 export async function applyBatch(
-  deps: LocalSyncDeps,
+  deps: LocalReadDeps,
   connectionId: string,
   segment: OperationBatch,
   identity: BatchIdentity,
@@ -913,7 +913,7 @@ export interface PassItem {
  * holds the batches before it goes first, and then the error is raised.
  */
 export async function applyInGroups(
-  deps: LocalSyncDeps,
+  deps: LocalReadDeps,
   items: readonly PassItem[],
   options: {
     readonly firstAlone: boolean;

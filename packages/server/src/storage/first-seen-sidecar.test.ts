@@ -25,7 +25,6 @@ import { buildDataFilePath } from "@opendatalabs/personal-server-ts-core/storage
 import { initializeDatabase } from "./index-schema.js";
 import { createIndexManager } from "./index-manager.js";
 import { createNodeDataStorage } from "./node-data-storage.js";
-import { openRedactedEnvelopeStream } from "../jobs/raw-envelope-stream.js";
 import { openLegacyWriteSealForTests } from "@opendatalabs/personal-server-ts-core/test-utils";
 
 const SCOPE = "notes.entries";
@@ -157,15 +156,6 @@ describe("first-seen sidecar on the Node storage", () => {
     expect(text).not.toContain("baseline");
     const manifest = await served.readBlockManifest!(SCOPE, T1);
     expect(JSON.stringify(manifest)).not.toContain(marker);
-
-    // The owner/job raw envelope stream.
-    const stream = await openRedactedEnvelopeStream(() =>
-      served.readEnvelopeStream!(SCOPE, T1),
-    );
-    const streamed = await new Response(stream).text();
-    expect(streamed).not.toContain(marker);
-    expect(streamed).not.toContain("baseline");
-    expect(JSON.parse(streamed).data.items).toHaveLength(40);
   });
 
   it("survives a binary write between two JSON writes", async () => {

@@ -55,6 +55,23 @@ describe("healthRoute", () => {
     });
   });
 
+  it("says which build is running when the build is known", async () => {
+    const build = {
+      commit: "0123456789abcdef0123456789abcdef01234567",
+      dirty: false,
+      source: "git" as const,
+    };
+    const res = await healthRoute({ ...deps, build }).request("/health");
+    const body = await res.json();
+    expect(body.build).toEqual(build);
+  });
+
+  it("carries no build when the build is unknown", async () => {
+    const res = await createApp().request("/health");
+    const body = await res.json();
+    expect("build" in body).toBe(false);
+  });
+
   it("exposes runtime availability when an availability port is configured", async () => {
     const runtimeAvailability: RuntimeAvailabilityPort = {
       isAvailable: vi.fn().mockResolvedValue(false),
@@ -93,6 +110,24 @@ describe("healthRoute", () => {
     const body = await res.json();
 
     expect(body.owner).toBeNull();
+  });
+
+  it("drk is null when the server holds no DRK", async () => {
+    const res = await healthRoute(deps).request("/health");
+    expect((await res.json()).drk).toBeNull();
+  });
+
+  it("reports the DRK the server holds: drkId, active and streamRoot", async () => {
+    let status = {
+      drkId: "ab".repeat(16),
+      active: false,
+      streamRoot: "drk" as const,
+      restartRequired: false,
+    };
+    const app = healthRoute({ ...deps, drkStatus: () => status });
+    expect((await (await app.request("/health")).json()).drk).toEqual(status);
+    status = { ...status, active: true };
+    expect((await (await app.request("/health")).json()).drk).toEqual(status);
   });
 
   it("uptime increases over time", async () => {

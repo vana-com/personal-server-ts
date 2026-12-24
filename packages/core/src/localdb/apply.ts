@@ -16,7 +16,7 @@ import {
 } from "@opendatalabs/personal-server-ts-stream-sync";
 import { keccakOf } from "../stream-sync/crypto-port.js";
 import type { OwnerRows } from "./bootstrap.js";
-import type { ConnectionQueue, LocalSyncDeps } from "./deps.js";
+import type { ConnectionQueue, LocalReadDeps } from "./deps.js";
 import { createApplyMeter } from "./apply-meter.js";
 import { captureDeleteEpochs, fenceApply } from "./delete-epoch.js";
 import { readLogState } from "./log-state.js";
@@ -25,7 +25,8 @@ import {
   submitBatch,
   type CheckedBatch,
 } from "./driver.js";
-import { applyLog } from "./log-apply.js";
+import { applyLogWith } from "./log-apply.js";
+import type { LogRecovery } from "./log-recovery.js";
 import {
   ConnectionEvidence,
   type ValidatedOutcome,
@@ -58,7 +59,7 @@ type Connection = {
  * written, which only asks for a repair. It outlives the job and a restart. An
  * apply of the whole connection that completes clears it.
  */
-async function markPartial(deps: LocalSyncDeps, id: string, job: Reuse) {
+async function markPartial(deps: LocalReadDeps, id: string, job: Reuse) {
   if (job.partial) return;
   job.partial = true;
   await deps.db.batch([
@@ -69,7 +70,7 @@ async function markPartial(deps: LocalSyncDeps, id: string, job: Reuse) {
   ]);
 }
 
-async function clearPartial(deps: LocalSyncDeps, id: string, job: Reuse) {
+async function clearPartial(deps: LocalReadDeps, id: string, job: Reuse) {
   if (!job.partial) return;
   await deps.db.batch([
     {
@@ -108,17 +109,20 @@ type Flight = {
    * listing, or none, joins and clears it: the flight then reads the row.
    */
   listed?: OwnerRows;
+  /** Of the caller that started the flight; callers of one queue share it. */
+  readonly recovery: LogRecovery;
   /** Control read taken by every caller before joining this flight. */
   observedControl?: ControlRead;
 };
 type Slot = { running: Flight; next?: Flight };
 const slots = new WeakMap<ConnectionQueue, Map<string, Slot>>();
 function request(
-  deps: LocalSyncDeps,
+  deps: LocalReadDeps,
   id: string,
   listed: OwnerRows | undefined,
   observedControl: ControlRead | undefined,
   retry: boolean,
+  recovery: LogRecovery,
 ): Promise<ApplyOutcome> {
   let byId = slots.get(deps.queue);
   if (!byId) {
@@ -140,6 +144,7 @@ function request(
       retry,
       listed,
       observedControl,
+      recovery,
       promise: slot.running.promise
         .catch(() => undefined)
         .then(() => launch(deps, id, next, byId, slot)),
@@ -153,6 +158,7 @@ function request(
     retry,
     listed,
     observedControl,
+    recovery,
     promise: Promise.resolve().then(() =>
       launch(deps, id, flight, byId, created),
     ),
@@ -162,7 +168,7 @@ function request(
   return flight.promise;
 }
 function launch(
-  deps: LocalSyncDeps,
+  deps: LocalReadDeps,
   id: string,
   flight: Flight,
   byId: Map<string, Slot>,
@@ -175,7 +181,7 @@ function launch(
     } else if (byId.get(id) === slot) byId.delete(id);
   });
 }
-function runFlight(deps: LocalSyncDeps, id: string, flight: Flight) {
+function runFlight(deps: LocalReadDeps, id: string, flight: Flight) {
   const meter = createApplyMeter();
   const began = performance.now();
   const batch: CheckedBatch = (statements, check) =>
@@ -187,7 +193,7 @@ function runFlight(deps: LocalSyncDeps, id: string, flight: Flight) {
       return typeof member === "function" ? member.bind(target) : member;
     },
   });
-  const measured: LocalSyncDeps = {
+  const measured: LocalReadDeps = {
     ...deps,
     registry: {
       ...deps.registry,
@@ -218,7 +224,7 @@ function runFlight(deps: LocalSyncDeps, id: string, flight: Flight) {
     });
 }
 async function runJob(
-  deps: LocalSyncDeps,
+  deps: LocalReadDeps,
   id: string,
   flight: Flight,
   reuse: Reuse,
@@ -365,7 +371,8 @@ async function runJob(
       // current log's fetch did: check the listing first.
       if (flight.listed) refuseReservedRows(flight.listed, connection, hashes);
       if (logResult.status === "rejected") throw logResult.reason;
-      await applyLog(
+      await applyLogWith(
+        flight.recovery,
         fenceApply(
           {
             ...locked,
@@ -486,8 +493,9 @@ function refuseReservedRows(
  * cycle's); without it the apply reads the connection's log row. A caller
  * already holding the connection slot may pass its control read as well.
  */
-export function applyConnection(
-  deps: LocalSyncDeps,
+export function applyConnectionWith(
+  recovery: LogRecovery,
+  deps: LocalReadDeps,
   connectionId: string,
   listed?: OwnerRows,
   observedControl?: ControlRead,
@@ -499,11 +507,12 @@ export function applyConnection(
     listed,
     observedControl,
     options.retry !== false,
+    recovery,
   );
 }
 
 async function control(
-  deps: LocalSyncDeps,
+  deps: LocalReadDeps,
   id: string,
   connection: Connection,
   hashes: ControlHashes,

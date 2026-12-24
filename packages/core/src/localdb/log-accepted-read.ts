@@ -1,6 +1,6 @@
 import { sha256 } from "@noble/hashes/sha2";
 import { bytesToHex } from "@noble/hashes/utils";
-import type { LocalSyncDeps } from "./deps.js";
+import type { LocalReadDeps } from "./deps.js";
 import { readerOf } from "./driver.js";
 import { eligibleSuffix } from "./log-preview.js";
 import { CursorExpiredError } from "../storage/pdpp-records/types.js";
@@ -9,7 +9,7 @@ import { CursorExpiredError } from "../storage/pdpp-records/types.js";
  * fold and the finalized sequence it extends. A body or cursor from a
  * withdrawn suffix cannot be delivered against a later fold. */
 export async function acceptedRevision(
-  deps: LocalSyncDeps,
+  deps: LocalReadDeps,
   ids: readonly string[],
 ): Promise<string> {
   const db = readerOf(deps.db);

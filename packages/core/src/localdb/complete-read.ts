@@ -1,7 +1,8 @@
-import { readState } from "./log-cutover-state.js";
 import type { RecordReadMode } from "./query.js";
 import { readerOf, type SqlDriver, type SqlReader } from "./driver.js";
 import { PartialViewMoved, type PartialHead } from "./partial-read.js";
+import { READABLE_STREAM_STATE } from "./local-heads.js";
+import { effectiveControl } from "./read-selection.js";
 
 /**
  * Rows per page. A page is one statement on the reader, so the size trades
@@ -111,7 +112,7 @@ export function completePage(
       ? "log_accepted_heads"
       : finalized
         ? "log_final_heads"
-        : "stream_state";
+        : READABLE_STREAM_STATE;
   const position = finalized ? "position" : "head_version";
   const hash = finalized ? "data_hash" : "head_data_hash";
   const records =
@@ -125,8 +126,7 @@ export function completePage(
          EXISTS (SELECT 1 FROM ${heads} s WHERE s.connection_id = ? AND s.stream = ?
                    AND s.${position} = ? AND s.${hash} = ?)
          AND EXISTS (SELECT 1 FROM connections c WHERE c.connection_id = ? AND c.generation = ?
-                   AND ${readState("c")} = 'active' AND c.deleted_at IS NULL
-                   AND NOT EXISTS (SELECT 1 FROM delete_intents d WHERE d.connector = c.connector))
+                   AND ${effectiveControl("c")} = 'active' AND c.deleted_at IS NULL)
          AND COALESCE((SELECT m.epoch FROM stream_change_marks m
                         WHERE m.connection_id = ? AND m.stream = ?), 0) = ?) AS ok)
        SELECT g.ok AS ok, r.pk_hash AS pk_hash, r.body AS body

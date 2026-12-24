@@ -33,6 +33,12 @@ export interface SyncRouteDeps {
   syncManager: SyncManager | null; // null when sync disabled
   localSync?: LocalSync | (() => Promise<LocalSync>);
   accountStorageMode?: OwnedAccountStorageMode;
+  /**
+   * An always-on server: its host polls the status until the server can answer
+   * a read. A mode refusal is such an answer, so the status reports it as
+   * `blocked` instead of failing.
+   */
+  hosted?: boolean;
   /** The recorder the database was opened with; absent when there is none. */
   viewChanges?: ViewChanges;
   /** Resolve a file selector without reading its body until its connection synced. */
@@ -40,6 +46,8 @@ export interface SyncRouteDeps {
     id: string,
   ) => Promise<{ connectionId: string; read: () => Promise<Response> } | null>;
   mountPath?: PersonalServerApiDispatchOptions["basePath"];
+  /** The server loads a switched account's data when a request needs it. */
+  loadsOnDemand?: boolean;
 }
 
 export function syncRoutes(deps: SyncRouteDeps): Hono {
@@ -156,14 +164,31 @@ export function syncRoutes(deps: SyncRouteDeps): Hono {
     }
     const sync = await local();
     requireStreamMode();
-    await sync.cycle();
+    // A cycle publishes. With cloud sync off the owner's data stays here, so a
+    // trigger only makes what is stored readable.
+    if (sync.localOnly) await sync.commitLocally();
+    else await sync.cycle();
     requireStreamMode();
     return c.json({ status: "started", message: "Sync triggered" }, 202);
   });
+  const reportsRefusal = () =>
+    deps.hosted === true &&
+    (!(deps.localSync || deps.loadsOnDemand) ||
+      deps.accountStorageMode?.read() === "unknown");
   app.get("/status", async (c, next) => {
-    if (legacy()) return next();
+    if (legacy() || reportsRefusal()) return next();
     await auth.authorizeOwner(c.req.raw);
     requireStreamMode();
+    // Nothing is synced ahead, and each read says what it cannot load.
+    if (deps.loadsOnDemand)
+      return c.json({
+        syncing: false,
+        lastSync: new Date().toISOString(),
+        pendingFiles: 0,
+        hydratedScopes: [],
+        errors: [],
+        blocked: null,
+      });
     const sync = await local();
     requireStreamMode();
     const status = await sync.listing.status();
@@ -255,7 +280,10 @@ export function syncRoutes(deps: SyncRouteDeps): Hono {
       return c.json({ error: { errorCode: "STREAM_DATA_NOT_FOUND" } }, 404);
     const sync = await local();
     requireStreamMode();
-    const result = await sync.syncConnection(file.connectionId);
+    // Syncing the connection publishes it, which cloud sync off rules out.
+    const result = sync.localOnly
+      ? undefined
+      : await sync.syncConnection(file.connectionId);
     requireStreamMode();
     if (result?.error)
       return c.json(

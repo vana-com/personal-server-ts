@@ -1313,6 +1313,8 @@ export function createPsLiteRuntime(
       authorizeOwner: (request) => auth.authorizeOwner(request),
       accountStorageMode,
       localSync: options.localSync,
+      // Resolved per write: a switched account moves the feed to its database.
+      accessLogWriter: { write: (entry) => accessLogWriter!.write(entry) },
       ...(options.localSync && {
         localOwnerRecords: (
           request: Request,

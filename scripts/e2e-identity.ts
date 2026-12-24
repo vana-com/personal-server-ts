@@ -93,7 +93,7 @@ async function main(): Promise<void> {
     "",
   );
   const chainId = asPositiveInteger(process.env.CHAIN_ID, DEFAULT_CHAIN_ID);
-  const fakeAnchors = fakeGatewayAnchors();
+  const fakeAnchors = fakeGatewayAnchors(chainId);
   const anchors: EnclaveTrustAnchors = {
     kmsRootPubkey: (process.env.ENCLAVE_KMS_ROOT_PUBKEY ??
       fakeAnchors.kmsRootPubkey) as Hex,

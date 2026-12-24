@@ -125,11 +125,17 @@ export interface BeginRequest {
   readonly connector: string;
   readonly artifactDigest: string;
   readonly owner: { readonly address: string; readonly leaseId: string | null };
-  /** True when the run asks for a full collection (a profile mode, not an action). */
+  /**
+   * True when the run asks for a full collection (a profile mode, not an
+   * action). Left out on a `connect`, it counts as true (see `connect`).
+   */
   readonly wantFull?: boolean;
   /**
    * True only for an explicit connect action by the owner. The only thing that
-   * starts a connection the device saw deleted (§2.4 `stopped`).
+   * starts a connection the device saw deleted (§2.4 `stopped`); that new
+   * lifetime is read in full. A connect of a live connection with
+   * `wantFull: false` resumes from its saved cursors like any run; one that
+   * leaves `wantFull` out is read in full, as every connect once was.
    */
   readonly connect?: boolean;
   /**
@@ -281,6 +287,8 @@ export interface EndRequest {
   /** The connector's STATE per stream, as emitted. */
   readonly checkpoints: Readonly<Record<string, JsonValue>>;
   readonly lastBatch: number;
+  /** Raw V1 natural ends, independent of the caller’s whole-read evidence. */
+  readonly finished?: readonly string[];
   /** H: streams the producer proved it read whole. P05 applies the per-stream replacement proof. */
   readonly provenFullStreams?: readonly string[];
 }
@@ -296,6 +304,12 @@ export interface EndResponse {
   readonly outcome: EndOutcome;
   /** Streams that finished collecting. Other streams may have upserts to publish. */
   readonly coveredStreams: readonly string[];
+  /**
+   * Selected streams this run did not cover whose upserts were stored anyway,
+   * as upserts only: no deletes applied, not complete, cursor unchanged.
+   * Absent when there are none, and from servers older than this field.
+   */
+  readonly keptStreams?: readonly string[];
   /** The covered streams this run may replace whole. */
   readonly provenFullStreams: readonly string[];
   /**

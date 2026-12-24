@@ -10,6 +10,7 @@ export {
 export {
   deriveBuilderId,
   verifySignedArtifacts,
+  verifyHistoricalGrantSignatures,
   type SignedArtifactInput,
   type SignedBuilder,
   type SignedGrant,

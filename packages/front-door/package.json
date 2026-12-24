@@ -1,0 +1,59 @@
+{
+  "name": "@opendatalabs/personal-server-ts-front-door",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Front door for hosted Personal Servers: contracts, keys, sealing and test fakes",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/vana-com/personal-server-ts.git",
+    "directory": "packages/front-door"
+  },
+  "homepage": "https://github.com/vana-com/personal-server-ts#readme",
+  "bugs": {
+    "url": "https://github.com/vana-com/personal-server-ts/issues"
+  },
+  "type": "module",
+  "exports": {
+    "./contracts": {
+      "types": "./dist/contracts/index.d.ts",
+      "import": "./dist/contracts/index.js"
+    },
+    "./keys": {
+      "types": "./dist/keys/index.d.ts",
+      "import": "./dist/keys/index.js"
+    },
+    "./keys/*": {
+      "types": "./dist/keys/*.d.ts",
+      "import": "./dist/keys/*.js"
+    },
+    "./testing": {
+      "types": "./dist/testing/index.d.ts",
+      "import": "./dist/testing/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc --build && npm run copy-ui -w @opendatalabs/personal-server-ts-server && node dist/scripts/bundle-person.js"
+  },
+  "dependencies": {
+    "@aws-sdk/client-dynamodb": "^3.1193.0",
+    "@aws-sdk/client-s3": "^3.1193.0",
+    "@hono/node-server": "^2.1.13",
+    "@modelcontextprotocol/sdk": "^1.29.0",
+    "@noble/curves": "^1.9.1",
+    "@opendatalabs/personal-server-ts-core": "*",
+    "@opendatalabs/personal-server-ts-server": "*",
+    "@opendatalabs/personal-server-ts-stream-sync": "*",
+    "@opendatalabs/vana-sdk": "4.8.0",
+    "hono": "^4.13.12",
+    "viem": "^2.54.2",
+    "zod": "^4.4.3"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.1",
+    "undici": "^7.29.1"
+  }
+}

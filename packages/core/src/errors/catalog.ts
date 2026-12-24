@@ -100,6 +100,21 @@ export class FeeRequiredError extends ProtocolError {
   }
 }
 
+/**
+ * The owner chose to keep data only on their computer, so no app may pay to
+ * read it. Not a 402: nothing the app signs or pays changes the answer.
+ */
+export class CloudStorageOffError extends ProtocolError {
+  constructor(details?: Record<string, unknown>) {
+    super(
+      403,
+      "CLOUD_STORAGE_OFF",
+      "The owner keeps this data only on their computer. Paid reads are off until the owner turns on cloud storage.",
+      details,
+    );
+  }
+}
+
 export class PsUnavailableError extends ProtocolError {
   constructor(details?: Record<string, unknown>) {
     super(

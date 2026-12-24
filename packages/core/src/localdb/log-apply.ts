@@ -10,7 +10,7 @@ import {
   observeLogGeneration,
   readCurrentLog,
 } from "./log-observation.js";
-import { invalidateCompaction } from "./log-compact.js";
+import { logSuperseded } from "./log-superseded.js";
 import {
   readDeclarationBoundary,
   observeDeclaration,
@@ -80,11 +80,9 @@ import { keccakOf } from "../stream-sync/crypto-port.js";
 import { PARTS_IN_FLIGHT } from "../stream-sync/storage-retry.js";
 import { openSpool, SpooledObjectGoneError, type Spool } from "./log-spool.js";
 import { resolveBodies } from "./log-bodies.js";
-import { rebaseOnLog } from "./log-rebase.js";
-import { seedFromRecords } from "./log-seed.js";
 import { announceApplied } from "./apply-progress.js";
 import { cursorApplied } from "./cursor.js";
-import type { LocalSyncDeps } from "./deps.js";
+import type { LocalReadDeps } from "./deps.js";
 import { DeleteEpochChanged } from "./delete-epoch.js";
 import type { SqlStatement } from "./driver.js";
 import {
@@ -113,7 +111,7 @@ import {
   writeLogState,
   type LogState,
 } from "./log-state.js";
-import { recommitApplied } from "./log-recommit.js";
+import type { LogRecovery } from "./log-recovery.js";
 import { UpdateRequiredError } from "./update-required.js";
 import {
   failedRowStatement,
@@ -140,7 +138,7 @@ export {
  */
 
 export async function applySegmentOperations(
-  deps: LocalSyncDeps,
+  deps: LocalReadDeps,
   connectionId: string,
   segment: Segment,
   state?: LogState,
@@ -157,7 +155,7 @@ export async function applySegmentOperations(
  * operations of a segment are (in any order, any number of times).
  */
 export async function applySnapshotPart(
-  deps: LocalSyncDeps,
+  deps: LocalReadDeps,
   connectionId: string,
   part: WireSnapshotPart,
   state?: LogState,
@@ -192,8 +190,8 @@ export interface LogApplyContext {
    * The log row from the caller's listing. Refresh a row behind or naming a
    * different head at this device's position before trusting it.
    */
-  readonly read?: Awaited<ReturnType<LocalSyncDeps["registry"]["read"]>>;
-  readonly controlRead?: Awaited<ReturnType<LocalSyncDeps["registry"]["read"]>>;
+  readonly read?: Awaited<ReturnType<LocalReadDeps["registry"]["read"]>>;
+  readonly controlRead?: Awaited<ReturnType<LocalReadDeps["registry"]["read"]>>;
 }
 
 /**
@@ -201,8 +199,9 @@ export interface LogApplyContext {
  * caller holds), one GET for the newest segment, one GET for each older segment
  * this device lacks.
  */
-export async function applyLog(
-  deps: LocalSyncDeps,
+export async function applyLogWith(
+  recovery: LogRecovery,
+  deps: LocalReadDeps,
   connectionId: string,
   context: LogApplyContext,
   evidence = new ConnectionEvidence(
@@ -214,12 +213,13 @@ export async function applyLog(
   if (context.controlRead) await evidence.control(context.controlRead);
   else evidence.requireActiveControl(context.generation, context.hashes);
   return evidence.settle(
-    await applyLogPlan(deps, connectionId, context, evidence),
+    await applyLogPlan(recovery, deps, connectionId, context, evidence),
   );
 }
 
 async function applyLogPlan(
-  deps: LocalSyncDeps,
+  recovery: LogRecovery,
+  deps: LocalReadDeps,
   connectionId: string,
   context: LogApplyContext,
   evidence: ConnectionEvidence,
@@ -235,8 +235,9 @@ async function applyLogPlan(
   const originalDeps = deps;
   const rebase = async (registry: readonly SegmentRef[], why: string) => {
     if (rebased) throw new LogDivergedError(why);
-    await rebaseOnLog(deps, connectionId, context, local, registry);
+    await recovery.rebaseOnLog(deps, connectionId, context, local, registry);
     return applyLogPlan(
+      recovery,
       originalDeps,
       connectionId,
       { ...context, read: undefined },
@@ -296,7 +297,7 @@ async function applyLogPlan(
     read.dataHash.toLowerCase() !== lastRef?.dataHash.toLowerCase()
   ) {
     evidence.checkpoint()();
-    await invalidateCompaction(deps, connectionId);
+    await logSuperseded(deps, connectionId);
   }
   deps = { ...deps, db: evidence.writer(deps.db) };
   const [bootstrap] = await deps.db.query<{ generation: number; base: number }>(
@@ -397,7 +398,14 @@ async function applyLogPlan(
       read.metadataHash,
     );
     try {
-      await recommitApplied(deps, connectionId, context, local, read, evidence);
+      await recovery.recommitApplied(
+        deps,
+        connectionId,
+        context,
+        local,
+        read,
+        evidence,
+      );
       return { applied: 0 };
     } catch (error) {
       if (!(error instanceof LogDivergedError)) throw error;
@@ -495,7 +503,7 @@ async function applyLogPlan(
   // before goes into the log with its next publish (`log-seed.ts`). An
   // unfinished key-ordered load already passed here at its start.
   if (local.position === 0 && pending === null)
-    await seedFromRecords(deps, connectionId);
+    await recovery.seedFromRecords(deps, connectionId);
 
   const verifiedRefs = await validateDeclarationChain(
     deps,
@@ -720,7 +728,7 @@ async function applyLogPlan(
  * already in hand), verified, staged, with the position it carries.
  */
 function segmentItem(
-  deps: LocalSyncDeps,
+  deps: LocalReadDeps,
   connectionId: string,
   scope: string,
   context: Pick<LogApplyContext, "connector" | "ns" | "keyCheck">,
@@ -764,7 +772,7 @@ function segmentItem(
 
 /** One segment of the tail as a source of the keyed load. */
 function segmentSource(
-  deps: LocalSyncDeps,
+  deps: LocalReadDeps,
   scope: string,
   context: Pick<LogApplyContext, "connector" | "ns" | "keyCheck">,
   head: WireSegment,
@@ -807,7 +815,7 @@ function segmentSource(
  * believed. Idempotent.
  */
 function snapshotItems(
-  deps: LocalSyncDeps,
+  deps: LocalReadDeps,
   connectionId: string,
   scope: string,
   context: Pick<LogApplyContext, "connector" | "ns" | "keyCheck">,
@@ -861,7 +869,7 @@ function snapshotItems(
  * are fetched: a reader that wants only what the log removed pays for no body.
  */
 export async function fetchSegment(
-  deps: LocalSyncDeps,
+  deps: LocalReadDeps,
   scope: string,
   context: Pick<LogApplyContext, "connector" | "ns" | "keyCheck">,
   dataHash: string,
@@ -909,7 +917,7 @@ export async function fetchSegment(
  * snapshot) has no use for its bytes, and a record may be megabytes.
  */
 export async function fetchWireSegment(
-  deps: LocalSyncDeps,
+  deps: LocalReadDeps,
   scope: string,
   context: Pick<LogApplyContext, "connector" | "ns" | "keyCheck">,
   dataHash: string,
@@ -1071,7 +1079,7 @@ const isUpsert = (op: { readonly kind: string }) =>
 
 /** One snapshot part, fetched, decrypted and verified (`deletionsOnly`: see `fetchSegment`). */
 export async function fetchSnapshotPart(
-  deps: LocalSyncDeps,
+  deps: LocalReadDeps,
   scope: string,
   context: Pick<LogApplyContext, "connector" | "ns" | "keyCheck">,
   ref: SnapshotPartRef,
@@ -1093,7 +1101,7 @@ export async function fetchSnapshotPart(
 
 /** A snapshot part fetched, decrypted and verified, its bodies still named (see `fetchWireSegment`). */
 export async function fetchWireSnapshotPart(
-  deps: LocalSyncDeps,
+  deps: LocalReadDeps,
   scope: string,
   context: Pick<LogApplyContext, "connector" | "ns" | "keyCheck">,
   ref: SnapshotPartRef,
@@ -1164,7 +1172,7 @@ export async function fetchWireSnapshotPart(
  * these rows (`partial_complete_au`). A load that stops marks them failed.
  */
 async function listKeyedLoad(
-  deps: LocalSyncDeps,
+  deps: LocalReadDeps,
   connectionId: string,
   context: LogApplyContext,
   head: WireSegment,
@@ -1239,7 +1247,7 @@ async function listKeyedLoad(
  * all the streams the pass named, whichever batch named them last.
  */
 async function loadProgressively(
-  deps: LocalSyncDeps,
+  deps: LocalReadDeps,
   connectionId: string,
   scope: string,
   context: LogApplyContext,
@@ -1284,8 +1292,8 @@ async function loadProgressively(
  * once, and falls back to storage for a segment the prepass did not read (or
  * one a purge took).
  */
-function cipherCache(deps: LocalSyncDeps, ciphers: Spool) {
-  const through = (get: LocalSyncDeps["blobs"]["get"]): LocalSyncDeps => ({
+function cipherCache(deps: LocalReadDeps, ciphers: Spool) {
+  const through = (get: LocalReadDeps["blobs"]["get"]): LocalReadDeps => ({
     ...deps,
     blobs: { ...deps.blobs, get },
   });
@@ -1314,7 +1322,7 @@ function cipherCache(deps: LocalSyncDeps, ciphers: Spool) {
 async function loadProgressivelyWith(
   prepassEnds: { stop?: () => Promise<void> },
   ciphers: Spool,
-  deps: LocalSyncDeps,
+  deps: LocalReadDeps,
   connectionId: string,
   scope: string,
   context: LogApplyContext,

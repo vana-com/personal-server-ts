@@ -4,6 +4,7 @@ import {
   retainedLogAttemptWriter,
 } from "../../core/src/test-utils/retained-log-attempt.js";
 import { startPersonalServer } from "./client.js";
+import { createOwnerKeyring } from "@opendatalabs/personal-server-ts-core/keys";
 import { testStampClock } from "../../core/src/test-utils/stamp-clock.js";
 /**
  * A run that ends with rows wakes the sync manager, so publish starts at once
@@ -99,7 +100,11 @@ async function world(
   const signature = await privateKeyToAccount(
     `0x${"11".repeat(32)}`,
   ).signMessage({ message: "Disposable publish wake fixture" });
-  const remote = await remoteFixture(createStreamSyncKeyPorts(signature));
+  const remote = await remoteFixture(
+    createStreamSyncKeyPorts(
+      createOwnerKeyring({ legacySignature: signature }),
+    ),
+  );
   // The publish is one batch commit: count those.
   const post = vi.fn(remote.registry.postBatch!.bind(remote.registry));
   remote.registry.postBatch = post;

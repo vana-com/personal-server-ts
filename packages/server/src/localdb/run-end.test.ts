@@ -217,13 +217,15 @@ describe("run end", () => {
   it("keeps staged upserts even when the run confirms no stream", async () => {
     const { db, store } = await fresh();
     await begin(db, "run", 1, 1);
+    // Rows were stored, so the reply is a partial run, not a failed one.
     expect(await store.end("run", request("skipped", true))).toEqual({
       result: "queued",
       updateRequired: false,
-      outcome: "failed",
+      outcome: "partial",
       coveredStreams: [],
+      keptStreams: ["s"],
       provenFullStreams: [],
-      unconfirmed: true,
+      unconfirmed: false,
     });
     expect(await keys(db)).toEqual(["r1"]);
     expect(await checkpoint(db)).toBeNull();

@@ -7,10 +7,14 @@ import type { RuntimeAvailabilityPort } from "@opendatalabs/personal-server-ts-c
 import type { Logger } from "pino";
 
 import type { IdentityInfo } from "../app.js";
+import type { BuildIdentity } from "../build-identity.js";
 import type { TunnelStatusInfo } from "../tunnel/index.js";
+import type { DrkStatus } from "../drk/live-owner-keys.js";
 
 export interface HealthDeps {
   version: string;
+  /** Which build is running, read once at start-up; absent when unknown. */
+  build?: BuildIdentity;
   startedAt: Date;
   serverOrigin?: string | (() => string);
   serverOwner?: `0x${string}`;
@@ -20,6 +24,8 @@ export interface HealthDeps {
   logger?: Logger;
   getTunnelStatus?: () => TunnelStatusInfo | null;
   runtimeAvailability?: RuntimeAvailabilityPort;
+  /** The DRK this server holds (spec 4.9 status); null on the signature only. */
+  drkStatus?: () => DrkStatus | null;
 }
 
 export function healthRoute(deps: HealthDeps): Hono {
@@ -92,6 +98,15 @@ export function healthRoute(deps: HealthDeps): Hono {
     return c.json({
       status: runtimeAvailable ? "healthy" : "unavailable",
       version: deps.version,
+      ...(deps.build
+        ? {
+            build: {
+              commit: deps.build.commit,
+              dirty: deps.build.dirty,
+              source: deps.build.source,
+            },
+          }
+        : {}),
       uptime: Math.floor(uptimeMs / 1000),
       owner: deps.serverOwner ?? null,
       apiOrigin,
@@ -104,6 +119,7 @@ export function healthRoute(deps: HealthDeps): Hono {
         kind: "ps-node",
         available: runtimeAvailable,
       },
+      drk: deps.drkStatus?.() ?? null,
     });
   });
 

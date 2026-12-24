@@ -1,6 +1,6 @@
 import { CursorExpiredError } from "../storage/pdpp-records/types.js";
 import { controlScope } from "@opendatalabs/personal-server-ts-stream-sync";
-import { isReadRetired, readableId, readState } from "./log-cutover-state.js";
+import { isReadRetired, readableId } from "./log-cutover-state.js";
 import type { SqlReader } from "./driver.js";
 import {
   createCutoverRecordQuery,
@@ -8,6 +8,7 @@ import {
   type RecordQuery,
   type ConnectionRecordReadMode,
 } from "./query.js";
+import { effectiveControl } from "./read-selection.js";
 
 /** Host authority for one registered PDPP connection and declared stream.
  * Null means unknown, deleted or unresolved; the database never infers a link.
@@ -34,8 +35,7 @@ function linkedTarget(
     );
     if (await isReadRetired(db, id)) return null;
     const rows = await db.query<{ generation: number }>(
-      `SELECT generation FROM connections WHERE connection_id=? AND ${readState("connections")}='active'
-       AND NOT EXISTS (SELECT 1 FROM delete_intents WHERE connector=connections.connector)`,
+      `SELECT generation FROM connections WHERE connection_id=? AND ${effectiveControl("connections")}='active'`,
       [id],
     );
     return rows.length > 0
@@ -55,7 +55,7 @@ function linkedTarget(
       generation: number;
       control_state: string;
     }>(
-      `SELECT generation,${readState("connections")} AS control_state FROM connections WHERE connection_id=?`,
+      `SELECT generation, ${effectiveControl("connections")} AS control_state FROM connections WHERE connection_id=?`,
       [target.id],
     );
     const current = link(instance, stream);
