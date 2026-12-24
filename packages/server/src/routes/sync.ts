@@ -172,12 +172,20 @@ export function syncRoutes(deps: SyncRouteDeps): Hono {
     let failedSources: CycleReport["failedUploads"];
     if (sync.localOnly) await sync.commitLocally();
     else failedSources = (await sync.cycle())?.failedUploads;
+    // Not every source with data left has failed: a pass can wait, or go on in
+    // the next cycle. Only this list says that a source missing from it is done,
+    // so it is left out when it cannot be read, never sent as empty.
+    const pendingSources = await sync.pendingSources().catch((err: unknown) => {
+      deps.logger.warn({ err }, "sync trigger: could not read what is left");
+      return undefined;
+    });
     requireStreamMode();
     return c.json(
       {
         status: "started",
         message: "Sync triggered",
         ...(failedSources?.length ? { failedSources } : {}),
+        ...(pendingSources ? { pendingSources } : {}),
       },
       202,
     );

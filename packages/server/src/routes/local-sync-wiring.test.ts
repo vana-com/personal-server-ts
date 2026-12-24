@@ -23,6 +23,7 @@ describe("database route wiring", () => {
       issues: [],
     };
     const localSync = {
+      pendingSources: vi.fn(async () => []),
       cycle: vi.fn(async () => {
         order.push("cycle");
       }),

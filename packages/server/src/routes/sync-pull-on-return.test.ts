@@ -20,6 +20,7 @@ const headers = { authorization: "Bearer test-owner" };
 function build(changeProbeMs: number | undefined) {
   const listing = { listed: 0, connections: [], issues: [] };
   const localSync = {
+    pendingSources: vi.fn(async () => []),
     cycle: vi.fn(async () => undefined),
     listing: { status: vi.fn(async () => listing) },
   } as unknown as LocalSync;
@@ -119,6 +120,7 @@ describe("switched-mode routes re-check the mode after their awaits", () => {
     });
     const syncConnection = vi.fn(async () => undefined);
     const localSync = {
+      pendingSources: vi.fn(async () => []),
       cycle: vi.fn(async () => undefined),
       syncConnection,
       listing: {

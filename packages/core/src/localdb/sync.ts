@@ -53,7 +53,6 @@ import {
   type PendingDelete,
 } from "./delete.js";
 import {
-  INTERRUPTED_PUBLICATION_PENDING,
   pendingInterruptedRuns,
   resolveInterruptedPublication,
 } from "./log-publish-interrupted.js";
@@ -85,7 +84,7 @@ import {
 import { logPublicationInFlight } from "./log-publish.js";
 import { onConnectionPurged } from "./purge.js";
 import { failedUploads } from "./failed-uploads.js";
-import { ELIGIBLE_CHANGE, PENDING_RUN } from "./publication-work.js";
+import { pendingSources, UNPUBLISHED_STREAMS } from "./pending-sources.js";
 import { createRunEndStore } from "./run-end.js";
 import { RUN_OWNS_CONNECTION_LIFETIME } from "./run-generation-guard.js";
 import {
@@ -152,6 +151,8 @@ export interface LocalSync {
    */
   commitLocally(): Promise<void>;
   hasPendingPublication(budget?: BackgroundWaitBudget): Promise<boolean>;
+  /** The sources that still hold data to upload, or with `localOnly` to make readable. */
+  pendingSources(): Promise<readonly string[]>;
   /** `/sync/trigger` and the timer: C.4 order, apply then publish. */
   cycle(
     scope?: CycleScope,
@@ -773,15 +774,10 @@ export function createLocalSync(
     hasPendingPublication: (budget) =>
       background(async () => {
         const rows = await deps.db.query(`SELECT 1 FROM system_stream_outbox
-        UNION ALL SELECT 1 FROM record_changes JOIN stream_state s
-          ON s.connection_id=record_changes.connection_id AND s.stream=record_changes.stream
-          WHERE record_changes.seq>s.publish_watermark AND ${ELIGIBLE_CHANGE}
-        UNION ALL SELECT 1 FROM runs r JOIN run_streams rs ON rs.run_id=r.run_id
-          WHERE ${PENDING_RUN}
-        UNION ALL SELECT 1 FROM run_streams
-          WHERE ${INTERRUPTED_PUBLICATION_PENDING} LIMIT 1`);
+        UNION ALL SELECT 1 FROM (${UNPUBLISHED_STREAMS}) LIMIT 1`);
         return rows.length > 0;
       }, budget),
+    pendingSources: () => pendingSources(readerOf(deps.db), localOnly),
     accessActivity,
     deleter,
     legacyRetirer,
