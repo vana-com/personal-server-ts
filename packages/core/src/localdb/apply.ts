@@ -1,4 +1,8 @@
-import { isRetired, replicationForConnection } from "./log-cutover-state.js";
+import {
+  connectionUsesReplication,
+  isRetired,
+  replicationForConnection,
+} from "./log-cutover-state.js";
 import { SourceWriteFencedError } from "./source-delete-admission.js";
 import {
   classifyControl,
@@ -313,7 +317,6 @@ async function runJob(
         );
         const local = await readLogState(deps, id);
         if (
-          !deps.replication &&
           read.found &&
           classifyStreamRow(read, hashes) === "present" &&
           read.version >= local.position &&
@@ -321,7 +324,9 @@ async function runJob(
             read.version === local.position &&
             local.refs.at(-1)?.dataHash.toLowerCase() ===
               read.dataHash.toLowerCase()
-          )
+          ) &&
+          // A moved source keeps its objects under another name.
+          !(await connectionUsesReplication(deps, id))
         ) {
           const key = `${scope}/${segmentBlobName(read.dataHash)}`;
           prefetched.set(key, await deps.blobs.get(key));

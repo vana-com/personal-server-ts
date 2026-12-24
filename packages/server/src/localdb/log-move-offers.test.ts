@@ -38,3 +38,28 @@ it("moves a source later in the same session when the first offer found the Gate
     ),
   ).toEqual([{ n: 1 }]);
 });
+
+// The Gateway deletes the old lifetime only with, or after, the new one.
+it("deletes a moved source's old and new lifetime in one request, from a device that did not move it", async () => {
+  const fx = await cutoverFixture();
+  await fx.writer.run("seed", [{ stream: "s0", id: "one" }]);
+  await fx.writer.cycle();
+  const moved = await fx.writer.sync.seedReplicationLifetime({
+    connectionId: CONTROL,
+  });
+  if (moved.kind !== "activated") throw new Error(moved.kind);
+  const peer = await fx.peer();
+  await peer.cycle();
+
+  const before = fx.w.gateway.batches().length;
+  const deleted = await peer.sync.deleter.requestConnectionDelete(
+    CONTROL.slice("pdpp.".length, -1),
+  );
+  expect(deleted.fenced).toBe(true);
+  expect(await peer.sync.deleter.resumeDeletes()).toEqual([]);
+  const sent = fx.w.gateway.batches().slice(before);
+  expect(
+    sent.map(({ body }) => body.rows.map(({ scope }) => scope).sort()),
+  ).toEqual([[CONTROL, moved.lifetime].sort()]);
+  expect(await peer.db.query("SELECT 1 FROM records")).toEqual([]);
+});
