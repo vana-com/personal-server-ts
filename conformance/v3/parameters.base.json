@@ -8,9 +8,9 @@
     "id": "personal-server",
     "pins": {
       "suite": "5db8a4f4c35a2210571ae79f611f0dfc11b599e9",
-      "product": "c4dc0df7dca3860a69024bd6c67e7e6bae64e7c8",
+      "product": "36c4e66f59d81f502a21919615bce6ee7a9ac54b",
       "components": {
-        "account": "ace83063314a3b5f9c13b264d3b267bab02d6b8c"
+        "account": "6c8146524d896a4520a04533771a1969b7f600bd"
       }
     }
   },
