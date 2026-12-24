@@ -24,7 +24,10 @@ export async function cutoverFixture(
     Parameters<Awaited<ReturnType<typeof world>>["device"]>[1] & {},
     "dbFile" | "cutover"
   > = {},
-  worldOptions: { readonly partTargetBytes?: number } = {},
+  worldOptions: {
+    readonly partTargetBytes?: number;
+    readonly streams?: number;
+  } = {},
 ) {
   const w = await world({ streams: 1, ...worldOptions });
   const objects = new Map<string, Uint8Array>();

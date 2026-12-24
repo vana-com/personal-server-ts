@@ -221,7 +221,7 @@ async function carryWithdrawnGenesis(
         WHERE lifetime=?`,
       params: [connectionId],
     },
-    completeCarry(connectionId),
+    ...completeCarry(connectionId),
   ];
 }
 
@@ -559,7 +559,7 @@ async function applySlots(
             !historyOnly,
           )
         : []),
-      completeCarry(connectionId),
+      ...completeCarry(connectionId),
       ...rebuildPreview(deps, connectionId, previews),
       ...(historyOnly && position === 1 && receipt.cutover
         ? await carryWithdrawnGenesis(

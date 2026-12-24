@@ -58,9 +58,10 @@ export function withdrawSuccessor(successor: string): SqlStatement {
  * is final. Every device carries, so every device has its own signal. Run it
  * after the commit's acknowledgements, in the same batch.
  */
-export function completeCarry(successor: string): SqlStatement {
-  return {
-    sql: `UPDATE log_cutovers SET published=1
+export function completeCarry(successor: string): SqlStatement[] {
+  return [
+    {
+      sql: `UPDATE log_cutovers SET published=1
       WHERE lifetime=? AND published=0 AND carry_mark IS NOT NULL
         AND NOT EXISTS (
           SELECT 1 FROM record_changes
@@ -70,6 +71,14 @@ export function completeCarry(successor: string): SqlStatement {
             AND record_changes.seq<=log_cutovers.carry_mark
             AND record_changes.seq>s.publish_watermark
             AND ${ELIGIBLE_CHANGE})`,
-    params: [successor],
-  };
+      params: [successor],
+    },
+    {
+      // The carry is over: a carried stream is an ordinary stream from here,
+      // and its completeness is the log's, not the fold's.
+      sql: `DELETE FROM log_carry_streams WHERE connection_id=? AND EXISTS (
+        SELECT 1 FROM log_cutovers WHERE lifetime=? AND published=1 AND carry_mark IS NOT NULL)`,
+      params: [successor, successor],
+    },
+  ];
 }

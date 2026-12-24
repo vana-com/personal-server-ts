@@ -1,4 +1,5 @@
 import { discoverReplicationSuccessor } from "./log-cutover.js";
+import { completeCarry } from "./log-cutover-publish.js";
 import { GatewayPublicationRefusedError } from "./log-gateway-writer.js";
 import {
   isRetired,
@@ -2115,10 +2116,14 @@ async function snapshotRound(
           profile: head.profile as LogStreamMeta["profile"],
           complete:
             // A carried stream goes out over as many rounds as its fold
-            // needs, whatever its earlier rounds said: only the one that
-            // closes it says it is complete, and only if the fold is.
+            // needs. Completeness never goes down because of a round of the
+            // carry, as for any other publish (`planStreamStep`: complete is
+            // full, or the base's, or merged): another carrier's closing round
+            // may already be in the log. Only the round that closes the
+            // stream says it is complete, and only if the fold is.
             row.carry_complete !== null && plan.steps.length === 0
-              ? row.carry_complete === 1 && !rest
+              ? plan.finalHead?.complete === true ||
+                (row.carry_complete === 1 && !rest)
               : replace !== null && !completes
                 ? false
                 : head.complete,
@@ -3300,6 +3305,8 @@ async function commitIdle(
       },
     );
   }
+  // The changes it acknowledges may be the last a carry owes.
+  if (statements.length > 0) statements.push(...completeCarry(connectionId));
   statements.push(...(await compaction(deps, connectionId, planned)));
   if (statements.length > 0)
     await deps.db.batch(withOrigin("refresh", statements));

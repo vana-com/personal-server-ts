@@ -389,3 +389,66 @@ it("keeps a stream complete on a device that switched while another carrier's pa
   expect(await heads()).toEqual([1]);
   expect(await resolved(switched)).toEqual(ids);
 });
+
+// The re-review of c5e009f66, P2s.
+
+it("forgets what the carry said about a stream's completeness once the carry is final", async () => {
+  const fx = await cutoverFixture({}, { partTargetBytes: 3000 });
+  const ids = Array.from(
+    { length: 60 },
+    (_, i) => `r-${String(i).padStart(3, "0")}`,
+  );
+  const { live, lifetime } = await stage(fx, [], ids, 200);
+  revoke(fx, lifetime);
+  await live.sync.apply();
+  const carried = () =>
+    live.db.query<{ stream: string }>(
+      "SELECT stream FROM log_carry_streams WHERE connection_id=?",
+      [lifetime],
+    );
+  expect((await carried()).length).toBeGreaterThan(0);
+  for (let rounds = 0; rounds < 40; rounds++) {
+    if ((await published(live))[0]!.published === 1) break;
+    await publishLog(live.deps, lifetime);
+    await live.sync.apply();
+  }
+  expect(await published(live)).toEqual([{ published: 1 }]);
+  // From here the stream is an ordinary one: nothing of the carry overrides
+  // what a later round says about it.
+  expect(await carried()).toEqual([]);
+  await live.run("later", [{ stream: "s0", id: "later" }], { full: false });
+  await publishLog(live.deps, lifetime);
+  await live.sync.apply();
+  expect(await resolved(live)).toEqual([...ids, "later"].sort());
+});
+
+it("reads the successor when the last change a carry owes is one with nothing to publish", async () => {
+  const fx = await cutoverFixture({}, { streams: 2 });
+  const { lifetime } = await stage(fx);
+  // A device that installed the successor writes a record on the second
+  // stream and removes it again before the writer is revoked: both changes
+  // are owed by the carry, and neither says anything to the log.
+  const second = await fx.peer({ dbFile: tempDbFile() });
+  await second.sync.cycle();
+  await second.sync.apply();
+  await second.run("ghost", [{ stream: "s1", id: "ghost" }], {
+    full: false,
+    selected: ["s1"],
+  });
+  await second.run("gone", [{ stream: "s1", id: "ghost", remove: true }], {
+    full: false,
+    selected: ["s1"],
+  });
+  revoke(fx, lifetime);
+  // Another device carries the fold and its round is final.
+  const first = await fx.peer({ dbFile: tempDbFile() });
+  await first.sync.cycle();
+  await first.sync.apply();
+  await publishLog(first.deps, lifetime);
+  await second.sync.apply();
+
+  await publishLog(second.deps, lifetime);
+  await second.sync.apply();
+  expect(await published(second)).toEqual([{ published: 1 }]);
+  expect(await finalKeys(second, lifetime)).toEqual(["a", "b"]);
+});
