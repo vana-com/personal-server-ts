@@ -76,11 +76,15 @@ test("invalid assessments fail rather than silently supplying an empty baseline"
     () => compareResults(assessment(row("a", "pass")), { ...assessment(row("a", "fail")), subjectPinDigest: "one" }, { ...assessment(row("a", "pass")), subjectPinDigest: "two" }),
     /retry assessment identity/u,
   );
-  assert.throws(
-    () => compareResults(assessment(row("a", "pass")), { ...assessment(row("a", "pass")), suite: { revision: "r2" } }),
-    /different suite revisions/u,
-  );
-  assert.throws(() => compareResults({ records: [row("a", "pass")] }, { records: [row("a", "pass")] }), /different suite revisions/u);
+  assert.throws(() => compareResults({ records: [row("a", "pass")] }, { records: [row("a", "pass")] }), /names no suite revision/u);
+});
+
+test("another suite revision shows the changes and stays red until a new baseline", () => {
+  const next = (...rows) => ({ ...assessment(...rows), suite: { revision: "r2" } });
+  const result = compareResults(assessment(row("a", "pass")), next(row("a", "fail"), row("b", "pass")));
+  assert.equal(result.moved, true);
+  assert.deepEqual(result.findings.map(({ id, status }) => [id, status]), [["a", "REGRESSED"], ["b", "NEW ONLY"]]);
+  assert.equal(compareResults(assessment(row("a", "pass")), next(row("a", "pass"))).exit, 1);
 });
 
 test("a finished shard must match the plan; staging omits private files and transient origins", (t) => {
