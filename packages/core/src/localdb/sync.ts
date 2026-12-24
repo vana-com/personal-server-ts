@@ -4,6 +4,7 @@ import {
   discoverReplicationCutovers,
   resumeSeedAttempts,
 } from "./log-cutover.js";
+import { createMoveOffers } from "./log-move-offers.js";
 import { custodyInventoryIn } from "./log-custody-inventory.js";
 import type { SeedReplicationLifetime } from "./replication-host.js";
 import { localAcceptedRevision } from "./log-accepted-read.js";
@@ -811,6 +812,35 @@ export function createLocalSync(
   const listing = createLocalListing(listingDeps);
   let closing: Promise<void> | undefined;
   const seedReplicationLifetime = createSeedReplicationLifetime(deps);
+  const offer = deps.cutover?.activateConnection;
+  const offerMoves =
+    offer &&
+    createMoveOffers({
+      unmoved: async () =>
+        (
+          await deps.db.query<{ connection_id: string }>(
+            `SELECT connection_id FROM connections c WHERE control_state='active'
+              AND NOT EXISTS (SELECT 1 FROM log_cutovers WHERE lifetime=c.connection_id)`,
+          )
+        ).map((row) => row.connection_id),
+      offer,
+      seed: seedReplicationLifetime,
+      now: deps.now,
+      stopped: () => closed,
+      onError: (connectionId, error) =>
+        deps.logger.warn(
+          { connectionId, error },
+          "Stream Sync cutover offer failed",
+        ),
+    });
+  let offering: Promise<void> | undefined;
+  /** Not awaited by the sync: a move can upload a whole source. */
+  const kickMoves = () => {
+    if (!offerMoves || closed) return;
+    offering = offerMoves().catch((error: unknown) =>
+      deps.logger.warn({ error }, "Stream Sync cutover offers deferred"),
+    );
+  };
   const startup = pendingInterruptedRuns(deps.db)
     .then(
       (pending) => {
@@ -826,16 +856,7 @@ export function createLocalSync(
       if (!deps.cutover || closed) return;
       await resumeSeedAttempts(deps);
       await discoverReplicationCutovers(deps);
-      const offer = deps.cutover.activateConnection;
-      if (!offer || closed) return;
-      const active = await deps.db.query<{ connection_id: string }>(
-        `SELECT connection_id FROM connections c WHERE control_state='active'
-      AND NOT EXISTS (SELECT 1 FROM log_cutovers WHERE lifetime=c.connection_id)`,
-      );
-      for (const { connection_id: connectionId } of active) {
-        if (closed) break;
-        await offer({ connectionId, seedReplicationLifetime });
-      }
+      await offerMoves?.();
     })
     .catch((error: unknown) =>
       deps.logger.warn({ error }, "Stream Sync cutover startup deferred"),
@@ -1048,6 +1069,7 @@ export function createLocalSync(
           report.connections.every((connection) => connection.error === null)
         )
           accountHydrated = true;
+        if (!scope) kickMoves();
         return report;
       }, budget),
     publish: (awaited) =>
@@ -1210,6 +1232,7 @@ export function createLocalSync(
         await compactionClosed;
         await deleteStore?.close();
         await startup;
+        await offering;
         await committingLocally;
         await looping;
         await Promise.allSettled([
