@@ -336,7 +336,6 @@ export function authDeviceRoutes(deps: LoginV2Deps): Hono {
         return noFrameHtml(c, successPage());
       }
 
-      const owner = deps.serverOwner ?? "unknown";
       const localApprovalShortcutEnabled =
         session.localApprovalAllowed === true &&
         usesLocalApprovalChannel(c, deps);
@@ -345,7 +344,9 @@ export function authDeviceRoutes(deps: LoginV2Deps): Hono {
         c,
         approvePage(
           session.requestedServerOrigin,
-          owner,
+          // Anyone can start a sign-in and open this page, so only a browser
+          // on this machine is told whose server it is.
+          localApprovalShortcutEnabled ? deps.serverOwner : undefined,
           sessionId,
           localApprovalShortcutEnabled,
         ),
@@ -487,7 +488,7 @@ const PAGE_ACCENT = "Personal Server";
 
 function approvePage(
   origin: string,
-  owner: string,
+  owner: string | undefined,
   sessionId: string,
   localApprovalShortcutEnabled: boolean,
 ): string {
@@ -500,9 +501,13 @@ function approvePage(
     bodyHtml: `
         <dl class="unity-details">
           <dt>Server</dt>
-          <dd>${escapeHtml(origin)}</dd>
+          <dd>${escapeHtml(origin)}</dd>${
+            owner === undefined
+              ? ""
+              : `
           <dt>Owner</dt>
-          <dd class="unity-mono">${escapeHtml(owner)}</dd>
+          <dd class="unity-mono">${escapeHtml(owner)}</dd>`
+          }
         </dl>
         <p class="unity-status" id="hint"></p>
         <p class="unity-status" id="status" role="status" aria-live="polite"></p>
@@ -511,7 +516,6 @@ function approvePage(
         </div>`,
     script: `
     const SESSION_ID = ${JSON.stringify(sessionId)};
-    const OWNER_ADDRESS = ${JSON.stringify(owner)};
     const LOCAL_APPROVAL_SHORTCUT_ENABLED = ${JSON.stringify(localApprovalShortcutEnabled)};
     const EMPTY_BODY_SHA256 =
       "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
@@ -557,11 +561,6 @@ function approvePage(
       const signer = accounts && accounts[0];
       if (!signer) {
         throw new Error("No wallet account available.");
-      }
-      if (signer.toLowerCase() !== OWNER_ADDRESS.toLowerCase()) {
-        throw new Error(
-          "Connected wallet does not match the Personal Server owner."
-        );
       }
 
       const now = Math.floor(Date.now() / 1000);
@@ -630,7 +629,10 @@ function approvePage(
           showAuthorized();
         } else {
           const data = await res.json();
-          showStatus(data.error?.message || 'Authorization failed', true);
+          const message = data.error?.errorCode === 'NOT_OWNER'
+            ? 'Connected wallet does not match the Personal Server owner.'
+            : data.error?.message;
+          showStatus(message || 'Authorization failed', true);
           btn.disabled = false;
           btn.textContent = 'Approve';
         }

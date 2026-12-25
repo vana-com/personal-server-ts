@@ -251,8 +251,26 @@ describe("GET /auth/device/approve", () => {
     const html = await res.text();
     expect(html).toContain("A CLI tool is requesting access");
     expect(html).toContain(SERVER_ORIGIN);
-    expect(html).toContain(SERVER_OWNER);
     expect(html).toContain("Approve");
+  });
+
+  it("does not tell a remote visitor whose server it is", async () => {
+    const app = createApp({ localApprovalOrigin: "http://127.0.0.1:34127" });
+
+    const initRes = await app.request(
+      new Request("https://ps.alice.com/", { method: "POST" }),
+    );
+    const sessionId = new URL((await initRes.json()).login).searchParams.get(
+      "session",
+    )!;
+    const res = await app.request(
+      new Request(`https://ps.alice.com/approve?session=${sessionId}`),
+    );
+
+    expect(res.status).toBe(200);
+    const html = (await res.text()).toLowerCase();
+    expect(html).toContain("connect wallet and approve");
+    expect(html).not.toContain(SERVER_OWNER.toLowerCase());
   });
 
   it("shows the requested server origin even when approval happens on the loopback channel", async () => {
@@ -276,6 +294,7 @@ describe("GET /auth/device/approve", () => {
     const html = await res.text();
     expect(html).toContain(SERVER_ORIGIN);
     expect(html).not.toContain("127.0.0.1:34127</dd>");
+    expect(html).toContain(SERVER_OWNER);
   });
 
   it("forbids framing of the approval, success and error pages", async () => {
