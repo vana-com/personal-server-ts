@@ -182,7 +182,6 @@ async function writeServerKey(): Promise<void> {
 async function health(context: ServerContext) {
   const response = await context.app.request("/health");
   return (await response.json()) as {
-    owner: string | null;
     drk: {
       drkId: string;
       active: boolean;
@@ -220,8 +219,8 @@ describe("VANA_DRK", () => {
     expect(bytesToHex(upload.keyring.legacyMasterSig!)).toBe(LEGACY_KEY);
     expect(flag(upload.drkActive)).toBe(true);
     expect(download.keyring.drkId).toBe(DRK_ID);
+    expect(context.serverOwner).toBe(OWNER);
     expect(await health(context)).toMatchObject({
-      owner: OWNER,
       drk: { drkId: DRK_ID, active: true, streamRoot: "legacy-v1" },
     });
   });
@@ -350,8 +349,8 @@ describe("stored stanza", () => {
     expect(upload.keyring.drkId).toBe(DRK_ID);
     expect(bytesToHex(upload.keyring.legacyMasterSig!)).toBe(LEGACY_KEY);
     expect(flag(upload.drkActive)).toBe(true);
+    expect(context.serverOwner).toBe(OWNER);
     expect(await health(context)).toMatchObject({
-      owner: OWNER,
       drk: { drkId: DRK_ID, active: true, streamRoot: "legacy-v1" },
     });
   });
@@ -447,7 +446,8 @@ describe("VANA_MASTER_KEY_SIGNATURE", () => {
     expect(upload.keyring.drk).toBeUndefined();
     expect(bytesToHex(upload.keyring.legacyMasterSig!)).toBe(LEGACY_KEY);
     expect(flag(upload.drkActive)).toBe(false);
-    expect(await health(context)).toMatchObject({ owner: OWNER, drk: null });
+    expect(context.serverOwner).toBe(OWNER);
+    expect((await health(context)).drk).toBeNull();
   });
 
   it("refuses OWNER_ADDRESS of another owner", async () => {
@@ -468,7 +468,8 @@ describe("OWNER_ADDRESS only", () => {
     const context = await boot();
 
     expect(vi.mocked(SyncModule.createSyncManager)).not.toHaveBeenCalled();
-    expect(await health(context)).toMatchObject({ owner: OWNER, drk: null });
+    expect(context.serverOwner).toBe(OWNER);
+    expect((await health(context)).drk).toBeNull();
   });
 
   it("answers a stanza with restartRequired, since no service was built", async () => {

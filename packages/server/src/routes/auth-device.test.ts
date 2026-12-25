@@ -278,7 +278,10 @@ describe("GET /auth/device/approve", () => {
       localApprovalOrigin: "http://127.0.0.1:34127",
     });
 
-    const initRes = await request(app, "/", { method: "POST" });
+    const initRes = await request(app, "/", {
+      method: "POST",
+      headers: { [TEST_REMOTE_ADDR_HEADER]: "127.0.0.1" },
+    });
     const initBody = await initRes.json();
     const sessionId = new URL(initBody.login).searchParams.get("session")!;
 

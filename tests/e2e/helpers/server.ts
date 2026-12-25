@@ -13,6 +13,8 @@ import { declareAccountMode } from "../../../packages/server/src/account-mode/un
 
 export interface TestServer {
   url: string;
+  /** `/health` does not name the owner, so tests read it here. */
+  serverOwner?: string;
   devToken?: string;
   cleanup: () => Promise<void>;
 }
@@ -82,6 +84,7 @@ export async function startTestServer(options?: {
 
   return {
     url,
+    serverOwner: context.serverOwner,
     devToken: context.devToken,
     cleanup: async () => {
       await new Promise<void>((resolve, reject) => {
