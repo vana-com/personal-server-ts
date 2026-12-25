@@ -14,7 +14,7 @@ import {
 } from "../stream-sync/index.js";
 import { endRequest } from "../test-utils/run-end.js";
 import { testStampClock } from "../test-utils/stamp-clock.js";
-import type { SqlStatement, SqlValue } from "./driver.js";
+import type { SqlReader, SqlStatement, SqlValue } from "./driver.js";
 import { openLocalDb } from "./open.js";
 import { connectionQueue } from "./queue.js";
 import { createLocalSync } from "./sync.js";
@@ -178,10 +178,7 @@ const twin = (seen: number) => ({
 });
 const allOrders = [order(1), order(2), order(3), order(4)];
 
-async function keys(
-  db: { query<T>(sql: string, params: readonly SqlValue[]): Promise<T[]> },
-  stream: string,
-) {
+async function keys(db: SqlReader, stream: string) {
   const rows = await db.query<{ record_key: string }>(
     "SELECT record_key FROM records WHERE stream = ? ORDER BY record_key",
     [stream],
