@@ -507,18 +507,24 @@ export function createRunEndStore(deps: LocalSyncDeps): RunEndStore {
           )
             needFullRead.add(stream.stream);
           const accepted = decision.kind !== "refused";
+          // A changed key replaces the old rows whatever the stream's coverage.
+          // Publish may need several rounds for that, and after the first the
+          // published key is already the new one: the mark carries it on.
+          const startsOver =
+            decision.kind === "publish" && decision.replacesBase;
           const replace =
             accepted &&
             full &&
-            decideReplace({
-              stream: stream.stream,
-              coverageStrategy: stream.coverage_strategy,
-              semantics: stream.semantics,
-              outcome,
-              streamMode: declarations[stream.stream]!.mode,
-              coveredStreams: plan.covered,
-              provenFullStreams: plan.provenFull,
-            });
+            (startsOver ||
+              decideReplace({
+                stream: stream.stream,
+                coverageStrategy: stream.coverage_strategy,
+                semantics: stream.semantics,
+                outcome,
+                streamMode: declarations[stream.stream]!.mode,
+                coveredStreams: plan.covered,
+                provenFullStreams: plan.provenFull,
+              }));
           statements.push({
             sql: "UPDATE run_streams SET decision = ?, reason = ?, replace = ?, full_read = ?, publication_state = ?, publication_reason = ? WHERE run_id = ? AND stream = ?",
             params: [

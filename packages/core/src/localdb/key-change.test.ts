@@ -53,7 +53,9 @@ const order = (n: number) => ({
 });
 const note = (n: number) => ({ stream: "notes", data: { id: `note-${n}` } });
 
-function world(options: { publishWhileCollecting?: boolean } = {}) {
+type Options = { publishWhileCollecting?: boolean; partTargetBytes?: number };
+
+function world(options: Options = {}) {
   const registry = createMemoryStreamSyncRegistry();
   const blobs = createMemoryStreamSyncBlobs();
   let now = 1_000;
@@ -180,7 +182,7 @@ const newOrders = ["id-1", "id-2", "id-3", "id-4"];
 const allOrders = [order(1), order(2), order(3), order(4)];
 const resumed = { streams: [{ name: "orders", resumed: true }] };
 
-async function saved(options?: { publishWhileCollecting?: boolean }) {
+async function saved(options?: Options) {
   const device = world(options);
   const here = await device("here");
   await here.run("first", [order(1), order(2), order(3), note(1)]);
@@ -295,6 +297,20 @@ describe.each([
     });
   },
 );
+
+it("replaces the old rows of a list too large to publish at once", async () => {
+  const { here, elsewhere } = await saved({ partTargetBytes: 2_048 });
+  here.update();
+  const many = Array.from({ length: 40 }, (_, n) => ({
+    stream: "orders",
+    data: { ...order(n + 1).data, text: "x".repeat(200) },
+  }));
+  await here.run("second", [...many, note(2)]);
+  await here.sync.publish();
+  const keys = many.map(({ data }) => data.id).sort();
+  expect(await here.orders()).toEqual(keys);
+  expect(await elsewhere()).toEqual(keys);
+});
 
 describe("the way out of a refused key change", () => {
   it("reads the parents of the changed list whole too", async () => {
