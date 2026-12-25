@@ -12,8 +12,10 @@ export type StandingRow = {
   readonly published_profile_key: string | null;
   readonly published_profile_version: string | null;
   readonly published_complete: number | null;
-  /** 1 when the stream's own columns describe a run that will not publish. */
-  readonly stale: number;
+  /** 1 when the stream's own key is not the published one. */
+  readonly leftover_key: number;
+  /** 1 when, besides, no run waits that could have raised the floor. */
+  readonly leftover_floor: number;
 };
 
 /** The published head's meta for `stream_state s`. */
@@ -23,36 +25,40 @@ export const STANDING_JOIN = `LEFT JOIN stream_versions v
 /**
  * Earlier builds accepted a run with a changed primary key at its end, which
  * wrote the key, the profile, `complete` and the version floor to the stream,
- * and then refused it at publish, which left them there. They stand only while
- * an accepted run waits to publish: with none waiting, a key that differs from
- * the published head's is such a leftover. The runs are looked up only when it
- * differs.
+ * and then refused it at publish, which left them there. This build accepts no
+ * such run, so a key that differs from the published head's is always such a
+ * leftover, also while that build's run still waits to publish. The floor is
+ * one only when no run waits. The runs are looked up only when the key differs.
  */
 export const STANDING_COLUMNS = `v.primary_key AS published_primary_key,
   v.profile_key AS published_profile_key,
   v.profile_version AS published_profile_version,
   v.complete AS published_complete,
+  COALESCE(v.primary_key <> s.primary_key, 0) AS leftover_key,
   CASE
     WHEN v.primary_key IS NULL OR v.primary_key = s.primary_key THEN 0
     ELSE NOT EXISTS (SELECT 1 FROM runs r JOIN run_streams rs ON rs.run_id = r.run_id
       WHERE r.connection_id = s.connection_id AND rs.stream = s.stream AND ${PENDING_RUN})
-  END AS stale`;
+  END AS leftover_floor`;
 
 /**
- * The key, profile, `complete` and floor the next run of a stream meets: what
- * the runs waiting to publish leave, or, with none, what the log last said.
- * Judged by a refused run's leftovers, a changed key would look unchanged: the
- * run would be accepted at its end and refused at publish again.
+ * The key, profile, `complete` and floor the next run of a stream meets: the
+ * stream's own, or what the log last said where those are leftovers. Judged by a
+ * refused run's leftovers, a changed key would look unchanged: the run would be
+ * accepted at its end and refused at publish again.
  */
 export function standing<T extends StandingRow>(row: T): T {
-  if (row.stale !== 1) return row;
+  if (row.leftover_key !== 1) return row;
   return {
     ...row,
     local_primary_key: row.published_primary_key,
     local_profile_key: row.published_profile_key,
     local_profile_version: row.published_profile_version,
     complete: row.published_complete ?? 0,
-    floor_version: row.published_profile_version ?? row.floor_version,
+    floor_version:
+      row.leftover_floor === 1
+        ? (row.published_profile_version ?? row.floor_version)
+        : row.floor_version,
   };
 }
 

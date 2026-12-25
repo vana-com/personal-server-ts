@@ -329,6 +329,41 @@ it("keeps the old rows on a device where an earlier build accepted the new key a
   expect((await elsewhere(device)).orders).toEqual([...oldOrders, "twin"]);
 });
 
+it("keeps the old rows while a run with the new key, accepted by an earlier build, still waits to publish", async () => {
+  const { here, device } = await saved();
+  await here.run("twin", [twin(1), note(1)]);
+  await here.begin("waiting");
+  await here.send("waiting", [order(5), note(1)]);
+  await here.end("waiting");
+  // What that build's run end wrote for a run with the new key.
+  await here.db.batch([
+    {
+      sql: "UPDATE run_streams SET primary_key = ?, profile_version = '2.0.0' WHERE run_id = 'waiting' AND stream = 'orders'",
+      params: ['["id"]'],
+    },
+    {
+      sql: "UPDATE stream_state SET primary_key = ?, profile_version = '2.0.0', floor_version = '2.0.0' WHERE stream = 'orders'",
+      params: ['["id"]'],
+    },
+  ]);
+  here.update();
+  await here.begin("second");
+  await here.send("second", [twin(2), ...allOrders, note(2)]);
+  expect(await here.end("second")).toMatchObject({
+    outcome: "partial",
+    coveredStreams: ["notes"],
+  });
+  expect(await here.orders()).toEqual([...oldOrders, "product-5", "twin"]);
+
+  // A connector back on the old key is not judged by the waiting run's key.
+  here.update(declared("3.0.0", "product"));
+  const { ended } = await here.run("third", [order(4), note(3)]);
+  expect(ended.outcome).toBe("succeeded");
+  const kept = [...oldOrders, "product-4", "twin"];
+  expect(await here.orders()).toEqual(kept);
+  expect((await elsewhere(device)).orders).toEqual(kept);
+});
+
 describe("a connector update that changes the key of a list that was never published", () => {
   async function unpublished(options?: Options) {
     const device = world(options);
