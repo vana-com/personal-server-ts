@@ -6,7 +6,7 @@ Thank you for your interest in contributing! This guide will help you get starte
 
 ### Prerequisites
 
-- Node.js >= 20
+- Node.js >= 22
 - npm (ships with Node)
 - Git
 
@@ -23,11 +23,14 @@ npm run build
 
 This is an npm workspaces monorepo:
 
-| Package           | Purpose                                            |
-| ----------------- | -------------------------------------------------- |
-| `packages/core`   | Protocol logic — auth, grants, scopes, storage     |
-| `packages/server` | Hono HTTP server — routes, middleware, composition |
-| `packages/cli`    | CLI entry point                                    |
+| Package                | Purpose                                            |
+| ---------------------- | -------------------------------------------------- |
+| `packages/core`        | Protocol logic — auth, grants, scopes, storage     |
+| `packages/server`      | Hono HTTP server — routes, middleware, composition |
+| `packages/cli`         | Facade package for external tools                  |
+| `packages/lite`        | Runtime of the server for a browser or a WebView   |
+| `packages/front-door`  | Front door for hosted Personal Servers             |
+| `packages/stream-sync` | Core of whole-file stream sync                     |
 
 ## Development Workflow
 
@@ -77,7 +80,7 @@ Commits are validated by commitlint via a Git hook.
 ### 5. Open a Pull Request
 
 - Fill out the PR template
-- Ensure CI passes (lint, format, tests on Node 20 + 22)
+- Ensure CI passes (lint, format, tests on Node 22)
 - Keep PRs small — one logical change per PR
 
 ## Testing
