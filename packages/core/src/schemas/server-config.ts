@@ -7,6 +7,10 @@ import { MAX_GRANT_LIFETIME_SECONDS } from "../pdpp/grant-end.js";
  */
 export const UNSET_GATEWAY_URL = "https://gateway.invalid";
 
+/** Why a registration is refused then: it is signed for one network. */
+export const GATEWAY_REQUIRED_MESSAGE =
+  "No Vana Gateway is set. Set gateway.url and gateway.chainId in the server config before registering this server.";
+
 /** The Gateway a server may report: null when none is set. */
 export function reportedGateway<T extends { url?: string }>(
   gateway: T | undefined,

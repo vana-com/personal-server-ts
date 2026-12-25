@@ -157,6 +157,7 @@ async function startTestServer(
 ) {
   const rootPath = await mkdtemp(join(tmpdir(), "ps-client-"));
   const config = ServerConfigSchema.parse({
+    gateway: { url: "https://gateway.test" },
     logging: { level: "fatal", pretty: false },
     devUi: { enabled: false },
     sync: { enabled: false, lastProcessedTimestamp: null },
@@ -380,6 +381,20 @@ describe("startPersonalServer node handle", () => {
       publicKey: info.server?.publicKey,
       serverUrl: `http://localhost:${port}`,
     });
+  });
+
+  it("refuses to prepare a registration when no Gateway is set", async () => {
+    const { ps } = await startTestServer(undefined, true, {
+      config: ServerConfigSchema.parse({
+        logging: { level: "fatal", pretty: false },
+        devUi: { enabled: false },
+        tunnel: { enabled: false },
+      }),
+    });
+
+    await expect(ps.prepareRegistration()).rejects.toThrow(
+      "Set gateway.url and gateway.chainId",
+    );
   });
 
   it("submits registration through the configured gateway", async () => {

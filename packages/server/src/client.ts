@@ -1,6 +1,9 @@
 import { createAdaptorServer } from "@hono/node-server";
 import type { AddressInfo } from "node:net";
-import type { ServerConfig } from "@opendatalabs/personal-server-ts-core/schemas";
+import {
+  GATEWAY_REQUIRED_MESSAGE,
+  type ServerConfig,
+} from "@opendatalabs/personal-server-ts-core/schemas";
 import {
   accessLogsListPath,
   createOwnerSignedPersonalServerRequest,
@@ -251,7 +254,7 @@ export async function startPersonalServer(
       throw new Error("Personal Server identity and URL are required");
     }
     if (!current.gatewayConfig) {
-      throw new Error("Personal Server gateway config is required");
+      throw new Error(GATEWAY_REQUIRED_MESSAGE);
     }
     const request = createPersonalServerRegistrationRequest({
       gatewayConfig: current.gatewayConfig,
