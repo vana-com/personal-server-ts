@@ -290,6 +290,11 @@ describe("#560 five basis/skew traces", () => {
     "keeps a concurrent remote row ($queued/$other, proof=$proof)",
     async (trace) => {
       const { a, b } = await world();
+      // b lists the seeded rows itself, so its later read can drop one.
+      await b.collect("listed", 2000, {
+        rows: { A: ["a", "b"], B: ["x", "y"] },
+      });
+      await a.sync.apply();
       await a.collect(trace.queued, trace.q, {
         rows: { A: ["a"] },
         proven: trace.proof ? ["A"] : [],

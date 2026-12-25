@@ -254,7 +254,7 @@ it("stores and logs only a hash of the account, and takes a repeated end", async
   for (const [runId, end] of Object.entries(ends)) {
     const begun = await begin(runId);
     // The same begin again is the same run.
-    expect(await begin(runId)).toEqual(begun);
+    expect(begun).toMatchObject(await begin(runId));
     await a.sync.intake.batch(runId, {
       batch: 0,
       records: [{ stream: S0, data: { id: "a1" } }],

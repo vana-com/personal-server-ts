@@ -489,6 +489,8 @@ it("replaying a completed import after a real write adds nothing and keeps its r
   const path = join(dir, "db.sqlite");
   const first = await w.device("a", path);
   expect((await first.seed("install-1", ["A", "B"])).kind).toBe("imported");
+  await first.run("listed", ["A", "B"]);
+  await first.publish();
   await first.run("refresh", ["B"]);
   await first.publish();
   const changes = await first.db.query("SELECT * FROM record_changes");
@@ -725,8 +727,10 @@ it("an accepted run that declared a stream but wrote nothing leaves it open to a
   expect(await a.keys()).toEqual([]);
   expect((await a.seed("install-1", ["A"])).kind).toBe("imported");
   expect(await a.keys()).toEqual(["A"]);
-  // A later full refresh that does not list A drops it, as it drops any
-  // record it does not list: the seed is below every real stamp.
+  // Once the account has listed A, a later full refresh that does not list it
+  // drops it: the seed is below every real stamp.
+  await a.run("listed", ["A"]);
+  await a.publish();
   await a.run("real", ["R"]);
   await a.publish();
   expect(await a.keys()).toEqual(["R"]);

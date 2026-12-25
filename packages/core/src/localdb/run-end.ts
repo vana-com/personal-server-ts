@@ -525,11 +525,9 @@ export function createRunEndStore(deps: LocalSyncDeps): RunEndStore {
             (decision.kind === "refused" &&
               decision.reason === "connector_update_required");
           const accepted = decision.kind !== "refused";
-          // Absence says nothing unless it is known whose records were read.
           const replace =
             accepted &&
             full &&
-            account !== null &&
             decideReplace({
               stream: stream.stream,
               coverageStrategy: stream.coverage_strategy,

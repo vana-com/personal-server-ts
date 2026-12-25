@@ -225,8 +225,11 @@ describe("verified empty full inventories", () => {
   it("queues the first empty collection and lists its published zero-record stream", async () => {
     const { lite } = await fixture();
     const intake = lite.streamSyncIntake!;
+    // A host that does not say which account it read: its empty read is still
+    // published.
+    const { source_account: _account, ...unnamed } = request(1000);
     await intake.begin("first-empty", {
-      ...request(1000),
+      ...unnamed,
       selectedStreams: emptyEnd.selectedStreams,
     });
     expect(await intake.end("first-empty", emptyEnd)).toMatchObject({

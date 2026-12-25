@@ -27,6 +27,7 @@ import type { SqlStatement } from "./driver.js";
 import {
   dropRunRows,
   EVERY_ACCOUNT,
+  NO_ACCOUNT,
   withOrigin,
   type Replacement,
 } from "./merge.js";
@@ -449,11 +450,12 @@ export function planStream(
   // registry head's identity. The basis was recorded at begin and is never
   // refreshed; a predicted head has no identity, so replace defers. It reaches
   // the rows of the account it read, so a run that did not say which one
-  // replaces nothing. A changed key's replacement stays: it holds for every
-  // account, and that account's next whole read drops the rest.
-  for (let i = runs.length - 1; i >= 0 && !replaceBelow; i--) {
+  // drops nothing, and gives way to an older run that did. A changed key's
+  // replacement stays: it holds for every account, and that account's next
+  // whole read drops the rest.
+  for (let i = replaceBelow ? -1 : runs.length - 1; i >= 0; i--) {
     const run = runs[i];
-    if (run.replace !== 1 || run.account === null) continue;
+    if (run.replace !== 1 || (replaceBelow && run.account === null)) continue;
     const applies = replaceMayApply(
       {
         basisVersion: run.basis_version,
@@ -464,8 +466,10 @@ export function planStream(
         ? null
         : { version: registryVersion, dataHash: registryDataHash },
     );
-    if (applies)
-      replaceBelow = { o: run.o, r: run.run_id, account: run.account };
+    if (!applies) continue;
+    const account = run.account ?? NO_ACCOUNT;
+    replaceBelow = { o: run.o, r: run.run_id, account };
+    if (run.account !== null) break;
   }
 
   return {

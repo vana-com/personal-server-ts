@@ -777,7 +777,11 @@ describe("disk-backed bootstrap swap", () => {
           const answer = await commit(statements);
           if (
             !finish &&
-            statements.some(({ sql }) => sql === "DELETE FROM bootstrap_load")
+            statements.some(
+              ({ sql }) => sql === "DELETE FROM bootstrap_load",
+            ) &&
+            // A migration throws an unfinished load away with the same words.
+            !statements.some(({ sql }) => sql.startsWith("PRAGMA user_version"))
           ) {
             finish = statements.some(({ sql }) => sql === "DROP TABLE records")
               ? "swap"

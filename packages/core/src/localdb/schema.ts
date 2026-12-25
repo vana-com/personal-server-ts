@@ -873,13 +873,16 @@ END`,
     // nothing but rows of the log, so it goes, and starts again.
     `UPDATE write_ctx SET origin = 'remote' WHERE id = 1`,
     ...rewindBootstrap.map(({ sql }) => sql),
+    `UPDATE write_ctx SET origin = 'local' WHERE id = 1`,
     // `seen_account`: see `merge.ts`. The before-images of the apply journal
     // are filled by `SELECT *`, so each takes the same column.
     `ALTER TABLE records ADD COLUMN seen_account TEXT`,
     `ALTER TABLE log_apply_before_records ADD COLUMN seen_account TEXT`,
     // The account the stream's checkpoint entry was read from, and the account
     // that must read the stream whole before another's cursor is kept
-    // (`run-end.ts`).
+    // (`run-end.ts`). An early build's journal has no before-image of this
+    // table; `recoverLogApply` makes the rest of it.
+    `CREATE TABLE IF NOT EXISTS log_apply_before_stream_state AS SELECT * FROM stream_state WHERE 0`,
     `ALTER TABLE stream_state ADD COLUMN cursor_account TEXT`,
     `ALTER TABLE log_apply_before_stream_state ADD COLUMN cursor_account TEXT`,
     `ALTER TABLE stream_state ADD COLUMN cursor_owed TEXT`,

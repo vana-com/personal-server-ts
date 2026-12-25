@@ -60,6 +60,11 @@ function seenBeforeSql(seekO: string, o: string, r: string): string {
 export const SHARED_ACCOUNT = "*";
 /** A `Replacement.account` that no hash equals: the rows of every account. */
 export const EVERY_ACCOUNT = "every";
+/**
+ * A `Replacement.account` that matches no row: a whole read that did not say
+ * which account it read. It is still published as whole, and drops nothing.
+ */
+export const NO_ACCOUNT = "none";
 
 /**
  * What a full read replaces. A row is dropped for being absent from it only if

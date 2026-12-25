@@ -309,6 +309,9 @@ export function runDriverConformance(
           .flat()
           .map((sql) => ({ sql })),
         { sql: `PRAGMA user_version = ${rebuild}` },
+        // Today's merge writes this column. The rebuild leaves it behind, and a
+        // later migration adds it.
+        { sql: "ALTER TABLE records ADD COLUMN seen_account TEXT" },
         ...TEMP_TABLES.map((sql) => ({ sql })),
       ]);
       await seedConnection(driver);
