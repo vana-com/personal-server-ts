@@ -603,11 +603,8 @@ async function main(): Promise<void> {
     }
     const serverAddress = health.identity.address;
     const serverPublicKey = health.identity.publicKey;
-    const ownerFromHealth = health.owner;
-    if (ownerFromHealth?.toLowerCase() !== userAccount.address.toLowerCase()) {
-      throw new Error(
-        `serverOwner mismatch: health=${ownerFromHealth} expected=${userAccount.address}`,
-      );
+    if ("owner" in health) {
+      throw new Error("Public health must not return the owner address");
     }
     assertEq(
       serverAddress.toLowerCase(),

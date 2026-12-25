@@ -10,6 +10,10 @@ import type { IdentityInfo } from "../app.js";
 import type { BuildIdentity } from "../build-identity.js";
 import type { TunnelStatusInfo } from "../tunnel/index.js";
 import type { DrkStatus } from "../drk/live-owner-keys.js";
+import {
+  arrivedOnLoopbackListener,
+  isSameOriginLoopbackRequest,
+} from "../middleware/local-listener.js";
 
 export interface HealthDeps {
   version: string;
@@ -18,6 +22,8 @@ export interface HealthDeps {
   startedAt: Date;
   serverOrigin?: string | (() => string);
   serverOwner?: `0x${string}`;
+  localApprovalPort?: number;
+  serverPort?: number;
   identity?: IdentityInfo;
   gateway?: GatewayClient;
   gatewayConfig?: DataPortabilityGatewayConfig & { url?: string };
@@ -32,6 +38,14 @@ export function healthRoute(deps: HealthDeps): Hono {
   const app = new Hono();
 
   app.get("/health", async (c) => {
+    // The owner's address is the internal subject id, so only this computer's
+    // own loopback callers get it. A tunneled request looks local by peer
+    // address; the listener it arrived on is what tells them apart.
+    const includeOwner =
+      arrivedOnLoopbackListener(c, {
+        localApprovalPort: deps.localApprovalPort,
+        serverPort: deps.serverPort,
+      }) && isSameOriginLoopbackRequest(c);
     const uptimeMs = Date.now() - deps.startedAt.getTime();
     let serverId = deps.identity?.serverId ?? null;
 
@@ -73,7 +87,7 @@ export function healthRoute(deps: HealthDeps): Hono {
     const registration =
       deps.serverOwner && identity && registrationUrl
         ? {
-            ownerAddress: deps.serverOwner,
+            ...(includeOwner ? { ownerAddress: deps.serverOwner } : {}),
             serverAddress: identity.address,
             publicKey: identity.publicKey,
             serverUrl: registrationUrl,
@@ -108,7 +122,7 @@ export function healthRoute(deps: HealthDeps): Hono {
           }
         : {}),
       uptime: Math.floor(uptimeMs / 1000),
-      owner: deps.serverOwner ?? null,
+      ...(includeOwner ? { owner: deps.serverOwner ?? null } : {}),
       apiOrigin,
       gatewayUrl: deps.gatewayConfig?.url ?? null,
       gatewayConfig: deps.gatewayConfig ?? null,

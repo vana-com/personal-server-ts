@@ -108,6 +108,24 @@ describe("Personal Server client helpers", () => {
     expect(info.urls.registration).toBe("http://localhost:34123");
   });
 
+  it("keeps registration status when owner identity is withheld", () => {
+    const info = createPersonalServerInfoFromHealth({
+      kind: "node",
+      status: "ready",
+      health: {
+        registration: {
+          serverAddress: "0x2222222222222222222222222222222222222222",
+          publicKey: "0x04public",
+          serverUrl: "https://synthetic.example",
+          serverId: "synthetic",
+          registered: true,
+        },
+      },
+    });
+    expect(info.ownerAddress).toBeNull();
+    expect(info.registration).toEqual({ registered: true, candidate: null });
+  });
+
   it("builds server registration typed data from a candidate", () => {
     const request = createPersonalServerRegistrationRequest({
       gatewayConfig,

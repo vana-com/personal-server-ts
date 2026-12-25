@@ -9,6 +9,7 @@ import {
   GrantRequiredError,
   GrantExpiredError,
   GrantRevokedError,
+  GrantOwnerMismatchError,
   ScopeMismatchError,
   FeeRequiredError,
   PsUnavailableError,
@@ -18,6 +19,49 @@ import {
   DerivativeComputeUnavailableError,
 } from "./catalog.js";
 import { PdppError, type PdppErrorCode } from "./pdpp-catalog.js";
+
+describe("refusals that involve the owner", () => {
+  const OWNER = "0x1111111111111111111111111111111111111111";
+  const OTHER = "0x2222222222222222222222222222222222222222";
+
+  it("tells a signer who is not the owner nothing about the owner", () => {
+    const err = new NotOwnerError({ signer: OTHER, expected: OWNER });
+
+    expect(err.toJSON()).toEqual({
+      error: {
+        code: 401,
+        errorCode: "NOT_OWNER",
+        message: "Not the owner",
+        details: { signer: OTHER },
+      },
+    });
+    expect(err.details).toEqual({ signer: OTHER, expected: OWNER });
+  });
+
+  it("names neither owner when a grant came from another owner", () => {
+    const err = new GrantOwnerMismatchError({
+      grantId: "grant-1",
+      expected: OWNER,
+      actual: OTHER,
+    });
+
+    expect(err.toJSON()).toEqual({
+      error: {
+        code: 403,
+        errorCode: "GRANT_OWNER_MISMATCH",
+        message: "Grant was not issued by this server's owner",
+        details: { grantId: "grant-1" },
+      },
+    });
+    expect(err.details).toMatchObject({ expected: OWNER, actual: OTHER });
+  });
+
+  it("omits details when only an owner was recorded", () => {
+    expect(new NotOwnerError({ expected: OWNER }).toJSON()).toEqual(
+      new NotOwnerError().toJSON(),
+    );
+  });
+});
 
 describe("ProtocolError", () => {
   it("has correct code, errorCode, message, and details", () => {

@@ -64,8 +64,7 @@ describe("Write API (e2e)", () => {
       masterKeySignature: KNOWN_SIG,
     });
 
-    const health = await fetch(`${server.url}/health`);
-    owner = (await health.json()).owner as string;
+    owner = server.serverOwner!;
     expect(owner).toMatch(/^0x/);
 
     // The owner has issued the builder a WRITE-grant on the scope. (Grant

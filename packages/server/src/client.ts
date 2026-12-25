@@ -219,7 +219,13 @@ export async function startPersonalServer(
     lastInfo = createPersonalServerInfoFromHealth({
       kind: "node",
       status,
-      health: body,
+      health: {
+        ...body,
+        owner: context.serverOwner ?? null,
+        registration: body.registration
+          ? { ...body.registration, ownerAddress: context.serverOwner }
+          : body.registration,
+      },
       localUrl: localOrigin,
       publicUrl: context.tunnelUrl ?? null,
       loopbackUrl: context.getLocalApprovalOrigin() ?? null,

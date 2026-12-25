@@ -47,10 +47,11 @@ describe("Delegation (e2e)", () => {
       expect(body.identity.serverId).toBeNull();
     });
 
-    it("health shows owner address", async () => {
+    it("health does not name the owner", async () => {
       const res = await fetch(`${server.url}/health`);
-      const body = await res.json();
-      expect(body.owner).toMatch(/^0x[0-9a-fA-F]{40}$/);
+      const body = (await res.text()).toLowerCase();
+      expect(server.serverOwner).toMatch(/^0x[0-9a-fA-F]{40}$/);
+      expect(body).not.toContain(server.serverOwner!.toLowerCase());
     });
   });
 

@@ -395,7 +395,7 @@ export class PersonalServerReadInterrupted extends PersonalServerClientError {
 }
 
 export interface PersonalServerHealthRegistration {
-  ownerAddress: `0x${string}`;
+  ownerAddress?: `0x${string}`;
   serverAddress: `0x${string}`;
   publicKey: `0x${string}`;
   serverUrl: string;
@@ -462,7 +462,7 @@ export function createPersonalServerInfoFromHealth(params: {
       : params.publicUrl;
   const apiOrigin = publicUrl ?? health.apiOrigin ?? params.localUrl ?? null;
   const gatewayConfig = stripGatewayUrl(health.gatewayConfig);
-  const candidate = health.registration
+  const candidate = health.registration?.ownerAddress
     ? {
         ownerAddress: health.registration.ownerAddress,
         serverAddress: health.registration.serverAddress,
