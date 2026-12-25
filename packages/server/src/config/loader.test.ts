@@ -456,7 +456,7 @@ describe("loadConfig", () => {
           for (const value of ["yes", "ture", "2"]) {
             await withEnv({ CLOUD_MODE: "true", [name]: value }, async () => {
               await expect(loadConfig({ configPath })).rejects.toThrow(
-                new RegExp(`${name}.*"true".*"false".*"1".*"0"`),
+                `${name} is set to "${value}", which is not a valid value, so Personal Server did not start. Write ${name}=true (or 1) to turn it on, or ${name}=false (or 0) to turn it off.`,
               );
               // The bad value stops the start before any write-back.
               expect(await readFile(configPath, "utf-8")).toBe(raw);

@@ -11,13 +11,12 @@ function isConfigObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-/**
- * Parse a boolean environment variable strictly.
- *
- * Accepts "true"/"false" in any case and "1"/"0". An empty value keeps
- * its previous meaning (disabled). Anything else is a startup error
- * naming the variable, rather than silently disabling the feature.
- */
+/** A setting that the person has to correct. Its message is the whole answer: no stack trace is needed. */
+export class InvalidSettingError extends Error {
+  override name = "InvalidSettingError";
+}
+
+/** Reads an on/off setting. An empty value means off, as before. */
 function parseBooleanEnv(name: string, value: string): boolean {
   switch (value.toLowerCase()) {
     case "true":
@@ -28,8 +27,8 @@ function parseBooleanEnv(name: string, value: string): boolean {
     case "":
       return false;
     default:
-      throw new Error(
-        `Invalid ${name} value ${JSON.stringify(value)}: expected "true", "false", "1", or "0" (case-insensitive), or an empty value.`,
+      throw new InvalidSettingError(
+        `${name} is set to ${JSON.stringify(value)}, which is not a valid value, so Personal Server did not start. Write ${name}=true (or 1) to turn it on, or ${name}=false (or 0) to turn it off.`,
       );
   }
 }
