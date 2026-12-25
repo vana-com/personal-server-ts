@@ -2,11 +2,11 @@
 
 `run.json` (the run) and `assessment.json` / `assessment.md` (per Core record) come from one run of the workflow
 `conformance-full-run.yml` on 2026-12-24
-([51656191738](https://github.com/vana-com/personal-server-ts/actions/runs/51656191738)), split by case and joined with `run join`.
+([51728661559](https://github.com/vana-com/personal-server-ts/actions/runs/51728661559)), split by case and joined with `run join`.
 `groups.json` holds the split. CI compares each new run with this result.
 
 Pins: suite `5db8a4f4c35a2210571ae79f611f0dfc11b599e9` (PDP-Connect/pdpp), Personal Server commit
-`36c4e66f59d81f502a21919615bce6ee7a9ac54b`, Vana Account `6c8146524d896a4520a04533771a1969b7f600bd` (vana-com/unity-surfaces).
+`84cbce1aeec5d1bba306d2112a229138082175e0`, Vana Account `6c8146524d896a4520a04533771a1969b7f600bd` (vana-com/unity-surfaces).
 The workflow's copy of `run.json` hides the Personal Server pin, because the commit is passed to the kit in an environment
 variable. The pin here is the digest of the files `v3/product-paths` names at that commit.
 

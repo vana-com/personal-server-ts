@@ -10,6 +10,8 @@ permissions:
   contents: write
   pull-requests: write
   actions: write
+  # Without the right to open pull requests, the job opens an issue that names the waiting branch.
+  issues: write
 
 concurrency:
   group: follow-conformance-suite
@@ -20,7 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: PDP-Connect/pdpp/.github/actions/follow-conformance-suite@7c20c4c773318debdd04939d951a2e47a603be7b
+      - uses: PDP-Connect/pdpp/.github/actions/follow-conformance-suite@af8b69360462b2dec6c1fe77fc8b6f4dcb69de82
         with:
           pin-file: conformance/suite.env
           pin-keys: PDPP_SUITE_COMMIT PDPP_SUITE_JOIN_COMMIT
