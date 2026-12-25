@@ -26,7 +26,7 @@ import { dropUnpublishedCursors } from "./cursor.js";
 import type { LocalSyncDeps } from "./deps.js";
 import type { SqlStatement } from "./driver.js";
 import { dropRunRows, withOrigin } from "./merge.js";
-import { PENDING_RUN } from "./publication-work.js";
+import { OWNER_DELETE_RUN, PENDING_RUN } from "./publication-work.js";
 import type { FencedRun } from "./fence.js";
 import { replaceMayApply } from "./replace.js";
 import {
@@ -125,6 +125,7 @@ type RetainedRun = {
   profile_version: string | null;
   full_read: number;
   foreign_checkpoint: number;
+  owner_delete: number;
   seed: "none" | "merged" | "unresolved";
   decision: string;
   replace: number;
@@ -233,6 +234,7 @@ export async function retainedRuns(
     `SELECT rs.stream, r.run_id, r.o, r.generation, r.artifact_version,
             rs.primary_key, rs.profile_key, rs.profile_version,
             rs.full_read, rs.foreign_checkpoint, rs.seed, rs.decision,
+            ${OWNER_DELETE_RUN} AS owner_delete,
             rs.replace, rs.basis_version, rs.basis_generation, rs.basis_data_hash,
             (SELECT COUNT(*) FROM run_rows rr
               WHERE rr.run_id = r.run_id AND rr.stream = rs.stream) AS row_count
@@ -403,8 +405,18 @@ export function planStream(
       foreignCheckpoint: run.foreign_checkpoint === 1,
       empty: run.row_count === 0,
       seed: run.seed,
+      ownerDelete: run.owner_delete === 1,
     };
-    const decision = planStreamStep(state, planRun);
+    // The log takes no other key of a stream today: a run that changes it is
+    // refused above. A delete that names a record by one must never be sent,
+    // since readers reject the whole segment.
+    const decision: StepDecision =
+      planRun.ownerDelete &&
+      state.head &&
+      JSON.stringify(state.head.primaryKey) !==
+        JSON.stringify(planRun.primaryKey)
+        ? { kind: "refused", reason: "connector_update_required" }
+        : planStreamStep(state, planRun);
     if (decision.kind === "refused") {
       return {
         steps,

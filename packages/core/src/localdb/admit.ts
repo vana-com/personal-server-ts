@@ -4,6 +4,7 @@ import {
 } from "../stream-sync/publish-plan.js";
 import type { LocalSyncDeps } from "./deps.js";
 import type { SqlStatement } from "./driver.js";
+import { OWNER_DELETE_RUN } from "./publication-work.js";
 import {
   planInputs,
   standing,
@@ -441,14 +442,19 @@ export async function connectorBlockedStreams(
   );
   if (!connection) return { blocked: new Map(), facts: new Map() };
   const rows = await deps.db.query<
-    StreamPlanRow & StandingRow & { stream: string; local_primary_key: string }
+    StreamPlanRow &
+      StandingRow & {
+        stream: string;
+        local_primary_key: string;
+        owner_delete: number;
+      }
   >(
     `SELECT rs.stream, rs.primary_key, rs.profile_key, rs.profile_version,
             s.primary_key AS local_primary_key, s.profile_key AS local_profile_key,
             s.profile_version AS local_profile_version, s.complete,
             s.head_version, s.head_generation, s.floor_version, s.floor_o,
-            ${STANDING_COLUMNS}
-       FROM run_streams rs JOIN stream_state s
+            ${STANDING_COLUMNS}, ${OWNER_DELETE_RUN} AS owner_delete
+       FROM run_streams rs JOIN runs r ON r.run_id = rs.run_id JOIN stream_state s
          ON s.connection_id = ? AND s.stream = rs.stream
        ${STANDING_JOIN}
       WHERE rs.run_id = ?`,
@@ -485,6 +491,7 @@ export async function connectorBlockedStreams(
         foreignCheckpoint: false,
         empty: false,
         seed: "none",
+        ownerDelete: row.owner_delete === 1,
       },
     );
     if (decision.kind === "refused") blocked.set(row.stream, decision.reason);

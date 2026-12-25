@@ -262,6 +262,7 @@ Paths are relative to packages/core/src unless qualified otherwise.
   18-52 deletes run-stamped rows/head parts and marks refused. R4 models that
   unwrite boundary, NOT the following registry reimport. Consequently TODAY
   assertions are local-phase checks, not final remote-state equivalence.
+  The read of the log after the unwrite is modelled in ../refused-run.
 - localdb/merge.ts:114-124 pending explicit floors are publish-watermark bound;
   :138-160 distinguishes equal-body SEEN from content ownership; :267-311
   orders omission/explicit deletes; :314-337 unwrites content and clears SEEN.

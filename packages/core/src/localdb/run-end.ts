@@ -426,6 +426,10 @@ export function createRunEndStore(deps: LocalSyncDeps): RunEndStore {
         );
         blockUpward(notWhole, stateDependencies);
         blockDownward(notWhole, stateDependencies);
+        const ownerDelete =
+          run.begin_response !== null &&
+          (JSON.parse(run.begin_response) as { ownerDelete?: boolean })
+            .ownerDelete === true;
         const op = deps.newOp();
         const statements: SqlStatement[] = [];
         const zeroDeleteStreams: string[] = [];
@@ -497,6 +501,7 @@ export function createRunEndStore(deps: LocalSyncDeps): RunEndStore {
               foreignCheckpoint: stream.foreign_checkpoint === 1,
               empty: kept === 0,
               seed: stream.seed,
+              ownerDelete,
             },
           );
           updateRequired ||=

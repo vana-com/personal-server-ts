@@ -78,6 +78,12 @@ export interface RunIntakeStore {
     runId: string,
     req: BeginRequest,
     declarations: IntakeDeclarations,
+    /**
+     * `ownerDelete`: the person's own delete of a record, of the one selected
+     * stream. The connector's version does not decide it (`publish-plan.ts`).
+     * Never taken from a host's request.
+     */
+    options?: { readonly ownerDelete?: boolean },
   ): Promise<BeginResponse>;
   batch(runId: string, req: BatchRequest): Promise<BatchResponse>;
   /** The connection's saved cursors (`ConnectionCheckpoint`), or null. */
@@ -245,6 +251,50 @@ const BATCH_CHECK = `CREATE TEMP TRIGGER intake_batch_check BEFORE UPDATE OF las
 END`;
 
 /** Begin and batch stage durable rows; end owns their merge into records. */
+/**
+ * What the person's delete of a record declares: its one stream, with the key
+ * and the version the log has for it (this device's own, before anything is
+ * published). The artifact may be older than the stream's version, may not know
+ * the stream, or may have a key that the log refused.
+ */
+async function ownerDeleteStream(
+  db: LocalSyncDeps["db"],
+  req: BeginRequest,
+  given: IntakeDeclarations,
+): Promise<{ declarations: IntakeDeclarations; version: string }> {
+  const name = req.selectedStreams?.[0];
+  const [held] = await db.query<{
+    primary_key: string;
+    version: string | null;
+    semantics: IntakeDeclarations["streams"][number]["semantics"];
+  }>(
+    `SELECT COALESCE(v.primary_key, s.primary_key) AS primary_key, s.semantics,
+            COALESCE(v.profile_version, s.profile_version, s.floor_version) AS version
+       FROM stream_state s LEFT JOIN stream_versions v
+         ON v.connection_id = s.connection_id AND v.stream = s.stream AND v.version = s.head_version
+      WHERE s.connection_id = ? AND s.stream = ?`,
+    [controlScope(req.connector, ""), name ?? ""],
+  );
+  if (!name || !held) throw invalid("the stream is not held");
+  const declared = given.streams.find((stream) => stream.name === name);
+  return {
+    version: held.version ?? given.version,
+    declarations: {
+      ...given,
+      streams: [
+        {
+          semantics: held.semantics,
+          ...declared,
+          name,
+          primaryKey: JSON.parse(held.primary_key) as string[],
+          // Declared for the artifact's key, which may be another one.
+          keyTypes: undefined,
+        },
+      ],
+    },
+  };
+}
+
 export function createRunIntakeStore(
   deps: LocalSyncDeps,
   systemStream?: SystemStreamDescriptor,
@@ -345,8 +395,12 @@ export function createRunIntakeStore(
 
   return {
     checkpoint: (connector) => readConnectionCheckpoint(deps, connector),
-    begin: (runId, req, declarations) =>
+    begin: (runId, req, given, options) =>
       serial(runId, async () => {
+        const ownerDelete = options?.ownerDelete === true;
+        let declarations = given;
+        if (ownerDelete)
+          ({ declarations } = await ownerDeleteStream(db, req, given));
         if (
           !/^[A-Za-z0-9._-]{1,128}$/.test(runId) ||
           !isPlainObject(req as unknown)
@@ -644,7 +698,7 @@ export function createRunIntakeStore(
         // wrote it, here or on another device. An older connector than that
         // may misread it: refused, before anything is written. A version
         // order that is unknown (either is not semver) reads the stream in full.
-        if (!full) {
+        if (!full && !ownerDelete) {
           const written = await db.query<{
             stream: string;
             cursor_version: string;
@@ -676,6 +730,14 @@ export function createRunIntakeStore(
           );
           if (Object.keys(state).length === 0) state = null;
         }
+        // The sync above may have brought another key or version of the stream.
+        let profileVersion = declarations.version;
+        if (ownerDelete)
+          ({ declarations, version: profileVersion } = await ownerDeleteStream(
+            db,
+            req,
+            given,
+          ));
         let estimate: number;
         try {
           estimate = await deps.stampClock.waitUntil();
@@ -718,7 +780,10 @@ export function createRunIntakeStore(
             collection,
             admittedControlVersion,
             text,
-            JSON.stringify(response),
+            // Only this store writes the mark: a request cannot ask for it.
+            JSON.stringify(
+              ownerDelete ? { ...response, ownerDelete: true } : response,
+            ),
             req.selectedStreams === undefined
               ? null
               : JSON.stringify(req.selectedStreams),
@@ -776,7 +841,7 @@ export function createRunIntakeStore(
                   ? null
                   : (synced.connection?.generation ?? null),
                 JSON.stringify(d.primaryKey),
-                declarations.version,
+                profileVersion,
                 // A full read is what the stream's rows prove, not what the
                 // run's mode asked for: a windowed read, or one resumed from
                 // a cursor handed out before the run, is not one.
@@ -1227,7 +1292,7 @@ async function collectionBasis(
       >(
         `SELECT connection_id AS connectionId, connector, ns, generation,
           control_state AS controlState, control_version AS controlVersion,
-          apply_partial AS partial FROM connections WHERE connection_id=?`,
+          apply_partial & 1 AS partial FROM connections WHERE connection_id=?`,
         [id],
       );
       if (
