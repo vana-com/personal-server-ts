@@ -115,7 +115,10 @@ function takeoverLimit(name: string, fallback: number): number {
   }
   return value;
 }
-import type { ServerConfig } from "@opendatalabs/personal-server-ts-core/schemas";
+import {
+  UNSET_GATEWAY_URL,
+  type ServerConfig,
+} from "@opendatalabs/personal-server-ts-core/schemas";
 import { type PersonalServerReadFulfillmentReporter } from "@opendatalabs/personal-server-ts-core/api";
 import {
   createCutoverReader,
@@ -1007,6 +1010,11 @@ async function bootstrapServer(
     ? loadedStorage([failedLoad("*", "gateway_unavailable")])
     : served(rawDataStorage);
 
+  if (!options?.gatewayClient && config.gateway.url === UNSET_GATEWAY_URL) {
+    logger.error(
+      "No Vana Gateway is set, so this server cannot be registered and apps cannot get access. Set gateway.url and gateway.chainId in config.json: https://dp-rpc.vana.org and 1480 for Mainnet, or https://dp-rpc.moksha.vana.org and 14800 for the Moksha test network.",
+    );
+  }
   const givenGateway =
     options?.gatewayClient ?? createGatewayClient(config.gateway.url);
   const gatewayClient = isEnclave

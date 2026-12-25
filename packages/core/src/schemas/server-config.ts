@@ -1,6 +1,23 @@
 import { z } from "zod";
 import { MAX_GRANT_LIFETIME_SECONDS } from "../pdpp/grant-end.js";
 
+/**
+ * `gateway.url` when nobody set one. The name can never resolve (RFC 2606), so
+ * a call to it fails at once and reaches no one.
+ */
+export const UNSET_GATEWAY_URL = "https://gateway.invalid";
+
+/** The Gateway a server may report: null when none is set. */
+export function reportedGateway<T extends { url?: string }>(
+  gateway: T | undefined,
+): T | null {
+  return gateway && gateway.url !== UNSET_GATEWAY_URL ? gateway : null;
+}
+
+/** The old default. It is deleted, and saved configs still name it. */
+const RETIRED_GATEWAY_URL =
+  "https://data-gateway-env-dev-opendatalabs.vercel.app";
+
 export const DEFAULTS = {
   server: {
     port: 8080,
@@ -19,7 +36,7 @@ export const DEFAULTS = {
     },
   },
   gateway: {
-    url: "https://data-gateway-env-dev-opendatalabs.vercel.app",
+    url: UNSET_GATEWAY_URL,
     chainId: 14800,
     contracts: {
       // DataRegistryV2 — addData, recordDataAccess
@@ -297,7 +314,14 @@ export const ServerConfigSchema = z
       .default(DEFAULTS.storage),
     gateway: z
       .object({
-        url: z.url().default(DEFAULTS.gateway.url),
+        url: z
+          .url()
+          .default(DEFAULTS.gateway.url)
+          .transform((url) =>
+            url.replace(/\/+$/, "") === RETIRED_GATEWAY_URL
+              ? UNSET_GATEWAY_URL
+              : url,
+          ),
         chainId: z.number().int().positive().default(DEFAULTS.gateway.chainId),
         contracts: z
           .object({
