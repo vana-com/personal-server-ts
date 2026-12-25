@@ -20,8 +20,15 @@ import { fixedOwnedAccountStorageMode as explicitLegacyStorageMode } from "@open
  * returned the truncated count as if it were exact (measured 17.5s at 120k).
  */
 
-import { describe, it, expect } from "vitest";
+import { afterEach, describe, it, expect } from "vitest";
 import { Hono } from "hono";
+import {
+  createLinkedRecordQuery,
+  openLocalDb,
+  type SqlDriver,
+} from "@opendatalabs/personal-server-ts-core/localdb";
+import { controlScope } from "@opendatalabs/personal-server-ts-stream-sync";
+import { openBetterSqlite3 } from "../localdb/better-sqlite3-driver.js";
 import {
   createMemoryRecordStore,
   createStreamDeclarationRegistry,
@@ -224,5 +231,116 @@ describe("client stream listing bounds its count", () => {
     // this is not flaky on a loaded machine, but it fails loudly if the walk
     // ever becomes unbounded again.
     expect(elapsedMs).toBeLessThan(5_000);
+  });
+});
+
+describe("a switched account's stream listing", () => {
+  const opened: SqlDriver[] = [];
+  afterEach(async () => {
+    for (const db of opened.splice(0)) await db.close();
+  });
+
+  /**
+   * `count` records in key order, the last one the newest. `created_at` of the
+   * newest `hidden` records is before the grant's window.
+   */
+  async function switched(
+    count: number,
+    { grant = GRANT, hidden = 0 }: { grant?: object; hidden?: number } = {},
+  ) {
+    const db = openBetterSqlite3(":memory:");
+    opened.push(db);
+    await openLocalDb(db, {
+      owner: "0xabc",
+      network: "moksha",
+      deviceId: "test",
+    });
+    const id = controlScope("fixture", "");
+    await db.batch([
+      {
+        sql: "INSERT INTO connections(connection_id,connector,ns,generation,control_state,control_version) VALUES (?, 'fixture', '', 1, 'active', 1)",
+        params: [id],
+      },
+      {
+        sql: `INSERT INTO records(connection_id,stream,pk_hash,record_key,stamp_o,stamp_r,body,body_sha256)
+              WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+              SELECT ?, 's', printf('%06d', i), printf('r%06d', i), i * 1000, 'run',
+                     json_object('id', printf('r%06d', i), 'created_at',
+                       CASE WHEN i > ? THEN '2025-01-01T00:00:00.000Z' ELSE '2026-04-01T00:00:00.000Z' END),
+                     'hash' FROM n`,
+        params: [count, id, count - hidden],
+      },
+    ]);
+    const a = new Hono();
+    a.route(
+      "/v1",
+      pdppRecordsRoutes({
+        accountStorageMode: explicitLegacyStorageMode("switched"),
+        recordQuery: createLinkedRecordQuery(db, () => ({
+          connector: "fixture",
+          namespace: "",
+        })),
+        store: createMemoryRecordStore(),
+        auth: {
+          resolveToken: async () => ({
+            ...(await clientAuth.resolveToken("t")),
+            grant: grant as never,
+          }),
+        } as PdppAuthorizationService,
+        declarations,
+        instancesForSubject: () => [INSTANCE],
+      }),
+    );
+    const res = await a.request("/v1/streams", { headers: AUTH });
+    expect(res.status).toBe(200);
+    return res.json();
+  }
+  const at = (index: number) => new Date(index * 1000).toISOString();
+  const everything = {
+    ...GRANT,
+    streams: [{ name: "s", instance_ids: [INSTANCE], fields: ["id"] }],
+  };
+
+  it("names the newest record's time past the count cap, and says the count is missing", async () => {
+    const body = await switched(CAP + 25);
+    expect(body.data[0]).toMatchObject({
+      record_count: null,
+      last_updated: at(CAP + 25),
+    });
+    expect(body.meta.warnings[0]).toMatchObject({
+      code: "record_count_not_counted",
+      streams: ["s"],
+    });
+  });
+
+  it("never names the time of a record the grant hides", async () => {
+    const body = await switched(CAP + 25, { hidden: 5 });
+    expect(body.data[0].last_updated).toBe(at(CAP + 20));
+  });
+
+  it("still names the newest time past the scan budget when the grant hides nothing", async () => {
+    const body = await switched(10_050, { grant: everything });
+    expect(body.data[0]).toMatchObject({
+      record_count: null,
+      last_updated: at(10_050),
+    });
+  });
+
+  it("names no time past the scan budget when the grant hides records", async () => {
+    const body = await switched(10_050, { hidden: 5 });
+    expect(body.data[0]).toMatchObject({
+      record_count: null,
+      last_updated: null,
+    });
+    expect(body.meta.warnings[0].streams).toEqual(["s"]);
+  });
+
+  it("counts exactly at or below the cap, with no warning", async () => {
+    const body = await switched(50, { hidden: 5 });
+    expect(body.data[0]).toMatchObject({
+      record_count: 45,
+      last_updated: at(45),
+    });
+    expect(body.meta).toBeUndefined();
   });
 });
