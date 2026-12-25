@@ -112,6 +112,12 @@ export interface PlanRun extends CommitStamp {
   /** The run holds no intake record for the stream (exact). */
   readonly empty: boolean;
   readonly seed: PlanSeed;
+  /**
+   * The person deleted a record (`owner-delete.ts`). It names a key and carries
+   * no projection of a connector, so no connector version refuses it, and it
+   * leaves the head's key and profile as they are.
+   */
+  readonly ownerDelete?: boolean;
   /** Present once the writer committed or recorded a no-op for this stream. */
   readonly executed?: ExecutedStep;
   /** The writer persisted a signed request and has not recorded the registry's answer. */
@@ -168,6 +174,7 @@ export function planStreamStep(state: PlanState, run: PlanRun): StepDecision {
   }
   // A known version floor applies even while admission or seed work is pending.
   if (
+    !run.ownerDelete &&
     floor.version !== null &&
     compareConnectorVersions(run.profile.version, floor.version) === "lower"
   ) {
@@ -193,8 +200,16 @@ export function planStreamStep(state: PlanState, run: PlanRun): StepDecision {
   // chooseBase: a head of an older generation is no base (§2.7).
   const base = head && head.generation === run.generation ? head : null;
   const against = higherVersion(floor.version, base?.profile.version ?? null);
+  if (run.ownerDelete && base) {
+    const seed = run.seed === "merged";
+    const next = { ...base, complete: base.complete || seed };
+    const over = higherVersion(against, base.profile.version)!;
+    return run.empty && !seed
+      ? { kind: "noop", head: base, floor: over }
+      : { kind: "publish", head: next, replacesBase: false, seed, floor: over };
+  }
   const versus: VersionOrder =
-    against === null
+    against === null || run.ownerDelete
       ? "equal"
       : compareConnectorVersions(run.profile.version, against);
   // Policy B: a run below the stream's floor is refused whatever it changes,

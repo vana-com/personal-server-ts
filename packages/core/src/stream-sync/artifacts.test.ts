@@ -5,6 +5,7 @@ import {
   documentDigest,
   manifestArtifact,
   manifestArtifactResolver,
+  manifestDigestFinder,
   manifestStreamLister,
 } from "./artifacts.js";
 
@@ -118,6 +119,19 @@ describe("artifactResolver", () => {
     ]);
     expect(await resolve(sha("one"))).not.toBeNull();
     expect(await resolve("one")).toBeNull();
+  });
+});
+
+describe("manifestDigestFinder", () => {
+  it("names the version asked for, else the newest one held", () => {
+    const [newer, newest] = ["0.4.0", "0.10.0"].map((version) =>
+      JSON.stringify({ ...JSON.parse(MANIFEST), version }),
+    ) as [string, string];
+    const find = manifestDigestFinder([MANIFEST, newest, newer]);
+    expect(find("github-browser", "0.4.0")).toBe(documentDigest(newer));
+    expect(find("github-browser", "0.9.0")).toBe(documentDigest(newest));
+    expect(find("github-browser", null)).toBe(documentDigest(newest));
+    expect(find("other", null)).toBeUndefined();
   });
 });
 
