@@ -4,6 +4,10 @@
 import { createHmac } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import { endRequest } from "../../../core/src/test-utils/run-end.js";
+import {
+  withdrawRunRows,
+  withOrigin,
+} from "../../../core/src/localdb/merge.js";
 import type { SqlDriver } from "../../../core/src/localdb/index.js";
 import {
   closeWorldDrivers,
@@ -83,16 +87,34 @@ it("removes nothing when either run does not say which account it read", async (
   await bothHold(a, b, ["a1", "a2", "b1", "x1", "x2"]);
 });
 
-it("keeps a record both accounts hold when one of them loses it", async () => {
-  const { a, b } = await devices();
-  await a.run("r1", listed("a1", "both"), { account: A });
-  await a.cycle();
-  await a.run("r2", listed("b1", "both"), { account: B });
-  await a.cycle();
-  await a.run("r3", listed("a1"), { account: A });
-  await bothHold(a, b, ["a1", "b1", "both"]);
-  await a.run("r4", listed("b1"), { account: B });
-  await bothHold(a, b, ["a1", "b1", "both"]);
+it.each([false, true])(
+  "keeps a record both accounts hold when one of them loses it (publishing while it collects: %s)",
+  async (publishWhileCollecting) => {
+    const { a, b } = await devices({ publishWhileCollecting });
+    await a.run("r1", listed("a1", "both"), { account: A });
+    await a.cycle();
+    await a.run("r2", listed("b1", "both"), { account: B });
+    await a.cycle();
+    await a.run("r3", listed("a1"), { account: A });
+    await bothHold(a, b, ["a1", "b1", "both"]);
+    await a.run("r4", listed("b1"), { account: B });
+    await bothHold(a, b, ["a1", "b1", "both"]);
+  },
+);
+
+it("does not say whose a row is once its run is withdrawn", async () => {
+  const { a } = await devices();
+  await a.run("r1", listed("a1"), { account: A });
+  const [run] = await a.db.query<{ connection_id: string; o: number }>(
+    "SELECT connection_id, o FROM runs WHERE run_id = 'r1'",
+  );
+  const marks = () => a.db.query("SELECT seen_account FROM records");
+  expect(await marks()).not.toEqual([{ seen_account: null }]);
+  await a.db.batch(
+    withOrigin("purge", withdrawRunRows(run!.connection_id, S0, run!.o, "r1")),
+  );
+  // The row is still shown, and no whole read may drop it as that account's.
+  expect(await marks()).toEqual([{ seen_account: null }]);
 });
 
 it("keeps the first account's records that came from another device", async () => {
@@ -214,13 +236,13 @@ it("stores and logs only a hash of the account, and takes a repeated end", async
   const { a } = await devices();
   const info = vi.spyOn(a.deps.logger, "info");
   const warn = vi.spyOn(a.deps.logger, "warn");
-  const begin = (runId: string) =>
+  const begin = (runId: string, selectedStreams?: string[]) =>
     a.sync.intake.begin(runId, {
       connector: CONNECTOR,
       artifactDigest: CONNECTOR,
       wantFull: true,
       join: true,
-      selectedStreams: [S0],
+      ...(selectedStreams && { selectedStreams }),
       source_account: A,
       owner: { address: OWNER, leaseId: null },
     });
@@ -252,9 +274,11 @@ it("stores and logs only a hash of the account, and takes a repeated end", async
     },
   };
   for (const [runId, end] of Object.entries(ends)) {
-    const begun = await begin(runId);
+    // Only the evidence form of the end goes with chosen streams.
+    const chosen = runId === "evidence" ? [S0] : undefined;
+    const begun = await begin(runId, chosen);
     // The same begin again is the same run.
-    expect(begun).toMatchObject(await begin(runId));
+    expect(begun).toMatchObject(await begin(runId, chosen));
     await a.sync.intake.batch(runId, {
       batch: 0,
       records: [{ stream: S0, data: { id: "a1" } }],

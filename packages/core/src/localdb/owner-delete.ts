@@ -12,6 +12,13 @@
  * commit schedules the publication that carries the tombstone to every device,
  * exactly as for a connector's own explicit delete.
  *
+ * No connector version refuses it: begin marks the run as the person's
+ * (run-intake.ts; never a host's request), it takes the key
+ * and version the stream has on this device, and the plan leaves the published
+ * key and version as they are (`publish-plan.ts`). So a delete that another
+ * device's newer connector overtakes is still published, and older clients
+ * read it as any other delete in the log.
+ *
  * The run is not a full read of the stream (`resumed: true`), so it can never
  * replace the stream whole, and it saves no cursor (`checkpoints: {}`), so the
  * connector's own cursor stays as it was.
@@ -20,6 +27,7 @@ import { controlScope } from "@opendatalabs/personal-server-ts-stream-sync";
 import type { RunIntake } from "../stream-sync/intake.js";
 import { RunIntakeError } from "../stream-sync/intake.js";
 import type { RawEndV1 } from "../stream-sync/raw-end.js";
+import { keyMatchesData } from "../storage/pdpp-records/record-key.js";
 import type { ConnectionLink } from "./connection-link.js";
 import { createLinkedRecordQuery } from "./connection-link.js";
 import type { SqlReader } from "./driver.js";
@@ -33,7 +41,7 @@ export type OwnerRecordDeleteResult =
       readonly reason: string;
       /**
        * Machine-readable: `namespaced_connection`, `no_verified_artifact`,
-       * `registry_unreachable`, `delete_not_applied`, or the run intake's
+       * `registry_unreachable`, `import_not_published`, `delete_not_applied`, or the run intake's
        * own error code.
        */
       readonly code: string;
@@ -63,6 +71,19 @@ export interface OwnerRecordDeleteDeps {
     connector: string,
     version: string | null,
   ) => string | undefined;
+}
+
+function hasKey(
+  recordKey: string,
+  data: Record<string, unknown>,
+  primaryKey: string[],
+): boolean {
+  try {
+    return keyMatchesData(recordKey, data, primaryKey);
+  } catch {
+    // The record lacks a field of that key.
+    return false;
+  }
 }
 
 export function createOwnerRecordDelete(
@@ -131,6 +152,42 @@ export function createOwnerRecordDelete(
           retryable: true,
         };
       }
+      // `begin` applied what other devices saved, which can have keyed the
+      // stream again or removed the record.
+      const current = await query.getRecord({
+        connectionId: input.instance,
+        stream: input.stream,
+        recordKey: input.recordKey,
+      });
+      if (!current) {
+        await deps.intake.abort(runId, "cancelled").catch(() => undefined);
+        return { kind: "not_found" };
+      }
+      // An ended import whose connector changed the stream's key has its rows
+      // here already, while the delete goes by the key the log has. Publishing
+      // that import settles which key it is.
+      const [selected] = await deps.db.query<{ primary_key: string }>(
+        "SELECT primary_key FROM run_streams WHERE run_id=? AND stream=?",
+        [runId, input.stream],
+      );
+      const data = JSON.parse(current.body) as Record<string, unknown>;
+      if (
+        selected &&
+        !hasKey(
+          input.recordKey,
+          data,
+          JSON.parse(selected.primary_key) as string[],
+        )
+      ) {
+        await deps.intake.abort(runId, "cancelled").catch(() => undefined);
+        return {
+          kind: "refused",
+          code: "import_not_published",
+          reason:
+            "An import that changes how these records are identified is still being saved; the delete was not made. Try again later; if it persists, disconnect the connection to remove its records.",
+          retryable: true,
+        };
+      }
       await deps.intake.batch(runId, {
         batch: 0,
         records: [
@@ -138,7 +195,7 @@ export function createOwnerRecordDelete(
             stream: input.stream,
             op: "delete",
             key: input.recordKey,
-            data: JSON.parse(record.body),
+            data,
           },
         ],
       });
@@ -169,13 +226,18 @@ export function createOwnerRecordDelete(
         };
       throw error;
     }
-    // The run's end is the commit: the row must be gone now.
+    // The run's end is the commit: the row must be gone now. An end that
+    // refused the delete stored it nowhere, whatever became of the row.
+    const [decided] = await deps.db.query<{ decision: string | null }>(
+      "SELECT decision FROM run_streams WHERE run_id=? AND stream=?",
+      [runId, input.stream],
+    );
     const remains = await query.getRecord({
       connectionId: input.instance,
       stream: input.stream,
       recordKey: input.recordKey,
     });
-    if (remains)
+    if (remains || decided?.decision === "refused")
       return {
         kind: "refused",
         code: "delete_not_applied",

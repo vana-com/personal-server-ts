@@ -31,7 +31,7 @@ import {
   withOrigin,
   type Replacement,
 } from "./merge.js";
-import { PENDING_RUN } from "./publication-work.js";
+import { OWNER_DELETE_RUN, PENDING_RUN } from "./publication-work.js";
 import type { FencedRun } from "./fence.js";
 import { replaceMayApply } from "./replace.js";
 import {
@@ -132,6 +132,7 @@ type RetainedRun = {
   full_read: number;
   upsert_only: number;
   foreign_checkpoint: number;
+  owner_delete: number;
   seed: "none" | "merged" | "unresolved";
   decision: string;
   replace: number;
@@ -244,6 +245,7 @@ export async function retainedRuns(
               SELECT 1 FROM json_each(r.end_response, '$.coveredStreams')
               WHERE value = rs.stream
             ) AS upsert_only,
+            ${OWNER_DELETE_RUN} AS owner_delete,
             rs.replace, rs.basis_version, rs.basis_generation, rs.basis_data_hash,
             (SELECT COUNT(*) FROM run_rows rr
               WHERE rr.run_id = r.run_id AND rr.stream = rs.stream) AS row_count
@@ -415,8 +417,18 @@ export function planStream(
       foreignCheckpoint: run.foreign_checkpoint === 1,
       empty: run.row_count === 0,
       seed: run.seed,
+      ownerDelete: run.owner_delete === 1,
     };
-    const decision = planStreamStep(state, planRun);
+    // The log takes no other key of a stream today: a run that changes it is
+    // refused above. A delete that names a record by one must never be sent,
+    // since readers reject the whole segment.
+    const decision: StepDecision =
+      planRun.ownerDelete &&
+      state.head &&
+      JSON.stringify(state.head.primaryKey) !==
+        JSON.stringify(planRun.primaryKey)
+        ? { kind: "refused", reason: "connector_update_required" }
+        : planStreamStep(state, planRun);
     if (decision.kind === "refused") {
       return {
         steps,

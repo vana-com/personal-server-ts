@@ -62,7 +62,7 @@ async function markPartial(deps: LocalReadDeps, id: string, job: Reuse) {
   job.partial = true;
   await deps.db.batch([
     {
-      sql: "UPDATE connections SET apply_partial=1 WHERE connection_id=?",
+      sql: "UPDATE connections SET apply_partial=apply_partial|1 WHERE connection_id=?",
       params: [id],
     },
   ]);
@@ -72,7 +72,7 @@ async function clearPartial(deps: LocalReadDeps, id: string, job: Reuse) {
   if (!job.partial) return;
   await deps.db.batch([
     {
-      sql: "UPDATE connections SET apply_partial=0 WHERE connection_id=?",
+      sql: "UPDATE connections SET apply_partial=apply_partial&~1 WHERE connection_id=?",
       params: [id],
     },
   ]);
@@ -243,7 +243,9 @@ async function runJob(
         kind: "deferred",
         reason: "missing-connection",
       });
-    reuse.partial = connection.apply_partial === 1;
+    // The other bits are a refused run's debt (`refused-run.ts`), which an apply
+    // neither meets as a half apply nor settles.
+    reuse.partial = (connection.apply_partial & 1) === 1;
     if (
       (
         await deps.db.query("SELECT 1 FROM delete_intents WHERE connector=?", [
