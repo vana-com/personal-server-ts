@@ -122,8 +122,17 @@ export interface PdppTokenContext {
    */
   tokenKind?: PdppTokenKind;
   subjectId?: string;
-  /** Owner tokens only. The RS enforces this persisted scope directly. */
+  /**
+   * Owner tokens only: the token's own fixed limit. The RS enforces this
+   * persisted scope directly. Never the connections that exist right now.
+   */
   instanceIds?: string[];
+  /**
+   * Owner reads without a token (a request signed by the owner's wallet):
+   * every connection that the owner has now, also when no source is named. An
+   * owner token with neither a source nor a limit reads nothing instead.
+   */
+  allConnections?: true;
   /** Owner tokens only. Limits the token to one source's connections. */
   sourceId?: string;
   /** Client tokens only. */

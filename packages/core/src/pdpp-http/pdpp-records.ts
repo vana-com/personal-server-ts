@@ -1262,7 +1262,8 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
   /**
    * The connections an owner token may read. A `source` narrows the read and
    * never widens it: a token scoped to one source refuses any other, and a
-   * token with no source scope reads only the source the request names.
+   * token with no source scope reads only the source the request names. Only a
+   * context that says `allConnections` reads all of them without naming one.
    */
   function ownerInstances(
     context: PdppTokenContext,
@@ -1300,7 +1301,7 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
     }
     const current = deps.instancesForSubject?.(subject);
     if (!current) return [];
-    if (!context.instanceIds) return [];
+    if (!context.instanceIds) return context.allConnections ? current : [];
     return context.instanceIds.filter((instance) => current.includes(instance));
   }
 
