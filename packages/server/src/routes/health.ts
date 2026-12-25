@@ -4,6 +4,7 @@ import type {
   GatewayClient,
 } from "@opendatalabs/vana-sdk/node";
 import type { RuntimeAvailabilityPort } from "@opendatalabs/personal-server-ts-core/ports";
+import { reportedGateway } from "@opendatalabs/personal-server-ts-core/schemas";
 import type { Logger } from "pino";
 
 import type { IdentityInfo } from "../app.js";
@@ -36,6 +37,7 @@ export interface HealthDeps {
 
 export function healthRoute(deps: HealthDeps): Hono {
   const app = new Hono();
+  const gatewayConfig = reportedGateway(deps.gatewayConfig);
 
   app.get("/health", async (c) => {
     // The owner's address is the internal subject id, so only this computer's
@@ -124,8 +126,8 @@ export function healthRoute(deps: HealthDeps): Hono {
       uptime: Math.floor(uptimeMs / 1000),
       ...(includeOwner ? { owner: deps.serverOwner ?? null } : {}),
       apiOrigin,
-      gatewayUrl: deps.gatewayConfig?.url ?? null,
-      gatewayConfig: deps.gatewayConfig ?? null,
+      gatewayUrl: gatewayConfig?.url ?? null,
+      gatewayConfig,
       identity,
       registration,
       tunnel,

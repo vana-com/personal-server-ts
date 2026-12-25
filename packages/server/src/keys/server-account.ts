@@ -3,7 +3,16 @@
  * The key is persisted to disk so the same address survives restarts.
  */
 
-import { readFileSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
+import {
+  closeSync,
+  fsyncSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname } from "node:path";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { hexToBytes, type TypedDataDomain } from "viem";
@@ -37,29 +46,54 @@ interface KeyFileData {
 }
 
 /**
+ * The stored keypair, or null when there is none. An empty file is none: older
+ * servers wrote in place, so a full disk could leave one, and it holds no key
+ * to protect. Any other unreadable file throws, since it may still hold one.
+ */
+function readKeyFile(keyPath: string): KeyFileData | null {
+  let raw: string;
+  try {
+    raw = readFileSync(keyPath, "utf-8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+  return raw === "" ? null : (JSON.parse(raw) as KeyFileData);
+}
+
+/** Puts the whole file in place or nothing, also when the disk is full. */
+function writeKeyFile(keyPath: string, data: KeyFileData): void {
+  mkdirSync(dirname(keyPath), { recursive: true });
+  const temporary = `${keyPath}.${process.pid}.tmp`;
+  try {
+    const file = openSync(temporary, "w", 0o600);
+    try {
+      writeFileSync(file, JSON.stringify(data, null, 2));
+      fsyncSync(file);
+    } finally {
+      closeSync(file);
+    }
+    renameSync(temporary, keyPath);
+  } catch (error) {
+    rmSync(temporary, { force: true });
+    throw error;
+  }
+}
+
+/**
  * Loads an existing server keypair from disk, or generates a new random one
  * and persists it. Returns a ServerAccount suitable for EIP-712 signing.
  */
 export function loadOrCreateServerAccount(keyPath: string): ServerAccount {
   let privateKey: `0x${string}`;
 
-  if (existsSync(keyPath)) {
-    const raw = readFileSync(keyPath, "utf-8");
-    const data: KeyFileData = JSON.parse(raw);
-    privateKey = data.privateKey as `0x${string}`;
+  const stored = readKeyFile(keyPath);
+  if (stored) {
+    privateKey = stored.privateKey as `0x${string}`;
   } else {
     privateKey = generatePrivateKey();
-    const account = privateKeyToAccount(privateKey);
-
-    // Ensure parent directories exist
-    mkdirSync(dirname(keyPath), { recursive: true });
-
-    const data: KeyFileData = {
-      address: account.address,
-      publicKey: account.publicKey,
-      privateKey,
-    };
-    writeFileSync(keyPath, JSON.stringify(data, null, 2), { mode: 0o600 });
+    const { address, publicKey } = privateKeyToAccount(privateKey);
+    writeKeyFile(keyPath, { address, publicKey, privateKey });
   }
 
   const account = privateKeyToAccount(privateKey);
@@ -100,10 +134,10 @@ export async function openDelegateWrapWithKeyFile(
   ct: string,
   expected: { owner: string; drkId: string },
 ): Promise<Uint8Array> {
-  if (!existsSync(keyPath)) {
+  const data = readKeyFile(keyPath);
+  if (!data) {
     throw new WrapError("server key file is missing", "INVALID_INPUT");
   }
-  const data: KeyFileData = JSON.parse(readFileSync(keyPath, "utf-8"));
   const privateKey = data.privateKey as `0x${string}`;
   const publicKey = privateKeyToAccount(privateKey).publicKey;
   if (publicKey.slice(2).toLowerCase() !== wrap.pub.toLowerCase()) {

@@ -16,6 +16,7 @@ import {
   DEFAULTS,
   ServerConfigSchema,
   SUPERSEDED_INFERENCE_MODELS,
+  UNSET_GATEWAY_URL,
 } from "@opendatalabs/personal-server-ts-core/schemas";
 
 describe("parseConfigJson", () => {
@@ -64,9 +65,7 @@ describe("loadConfig", () => {
     });
 
     expect(config.server.port).toBe(8080);
-    expect(config.gateway.url).toBe(
-      "https://data-gateway-env-dev-opendatalabs.vercel.app",
-    );
+    expect(config.gateway.url).toBe(UNSET_GATEWAY_URL);
     expect(config.logging.level).toBe("info");
     expect(config.logging.pretty).toBe(false);
     expect(config.storage.backend).toBe("local");
@@ -109,9 +108,7 @@ describe("loadConfig", () => {
 
       expect(config.server.port).toBe(9090);
       // Defaults fill in the rest
-      expect(config.gateway.url).toBe(
-        "https://data-gateway-env-dev-opendatalabs.vercel.app",
-      );
+      expect(config.gateway.url).toBe(UNSET_GATEWAY_URL);
       expect(config.logging.level).toBe("info");
       expect(config.storage.backend).toBe("local");
     });
@@ -151,9 +148,7 @@ describe("loadConfig", () => {
       await expect(access(configPath)).resolves.toBeUndefined();
       const contents = JSON.parse(await readFile(configPath, "utf-8"));
       expect(contents.server.port).toBe(8080);
-      expect(contents.gateway.url).toBe(
-        "https://data-gateway-env-dev-opendatalabs.vercel.app",
-      );
+      expect(contents.gateway.url).toBe(UNSET_GATEWAY_URL);
     });
   });
 
@@ -168,11 +163,31 @@ describe("loadConfig", () => {
       // User's value preserved
       expect(onDisk.server.port).toBe(9090);
       // Defaults filled in
-      expect(onDisk.gateway.url).toBe(
-        "https://data-gateway-env-dev-opendatalabs.vercel.app",
-      );
+      expect(onDisk.gateway.url).toBe(UNSET_GATEWAY_URL);
       expect(onDisk.logging.level).toBe("info");
       expect(onDisk.storage.backend).toBe("local");
+    });
+  });
+
+  it("treats the deleted old default Gateway in a saved config as not set", async () => {
+    await withTempDir(async (dir) => {
+      const configPath = join(dir, "config.json");
+      await writeFile(
+        configPath,
+        JSON.stringify({
+          gateway: {
+            url: "https://data-gateway-env-dev-opendatalabs.vercel.app",
+            chainId: 1480,
+          },
+        }),
+      );
+
+      const config = await loadConfig({ configPath });
+
+      expect(config.gateway.url).toBe(UNSET_GATEWAY_URL);
+      expect(config.gateway.chainId).toBe(1480);
+      const onDisk = JSON.parse(await readFile(configPath, "utf-8"));
+      expect(onDisk.gateway.url).toBe(UNSET_GATEWAY_URL);
     });
   });
 
@@ -386,6 +401,85 @@ describe("loadConfig", () => {
         );
       });
     });
+
+    it.each(["true", "TRUE", "True", "1"] as const)(
+      "accepts %s as enabled for TUNNEL_ENABLED and DEV_UI_ENABLED",
+      async (value) => {
+        await withTempDir(async (dir) => {
+          const configPath = join(dir, "config.json");
+          await writeFile(
+            configPath,
+            JSON.stringify({
+              tunnel: { enabled: false },
+              devUi: { enabled: false },
+            }),
+          );
+
+          await withEnv(
+            {
+              CLOUD_MODE: "true",
+              TUNNEL_ENABLED: value,
+              DEV_UI_ENABLED: value,
+            },
+            async () => {
+              const config = await loadConfig({ configPath });
+              expect(config.tunnel.enabled).toBe(true);
+              expect(config.devUi.enabled).toBe(true);
+            },
+          );
+        });
+      },
+    );
+
+    it.each(["false", "FALSE", "False", "0", ""] as const)(
+      "accepts %s as disabled for TUNNEL_ENABLED and DEV_UI_ENABLED",
+      async (value) => {
+        await withTempDir(async (dir) => {
+          const configPath = join(dir, "config.json");
+          await writeFile(
+            configPath,
+            JSON.stringify({
+              tunnel: { enabled: true },
+              devUi: { enabled: true },
+            }),
+          );
+
+          await withEnv(
+            {
+              CLOUD_MODE: "true",
+              TUNNEL_ENABLED: value,
+              DEV_UI_ENABLED: value,
+            },
+            async () => {
+              const config = await loadConfig({ configPath });
+              expect(config.tunnel.enabled).toBe(false);
+              expect(config.devUi.enabled).toBe(false);
+            },
+          );
+        });
+      },
+    );
+
+    it.each(["TUNNEL_ENABLED", "DEV_UI_ENABLED"] as const)(
+      "rejects an invalid %s value, naming the variable and allowed values",
+      async (name) => {
+        await withTempDir(async (dir) => {
+          const configPath = join(dir, "config.json");
+          const raw = '{"tunnel":{"enabled":true},"devUi":{"enabled":true}}\n';
+          await writeFile(configPath, raw);
+
+          for (const value of ["yes", "ture", "2"]) {
+            await withEnv({ CLOUD_MODE: "true", [name]: value }, async () => {
+              await expect(loadConfig({ configPath })).rejects.toThrow(
+                `${name} is set to "${value}", which is not a valid value, so Personal Server did not start. Write ${name}=true (or 1) to turn it on, or ${name}=false (or 0) to turn it off.`,
+              );
+              // The bad value stops the start before any write-back.
+              expect(await readFile(configPath, "utf-8")).toBe(raw);
+            });
+          }
+        });
+      },
+    );
 
     it("ignores env vars when CLOUD_MODE is not set", async () => {
       await withTempDir(async (dir) => {

@@ -1,4 +1,13 @@
-import { mkdtemp, rm, readFile } from "node:fs/promises";
+import {
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
@@ -93,6 +102,39 @@ describe("loadOrCreateServerAccount", () => {
     });
     expect(recovered.toLowerCase()).toBe(account.address.toLowerCase());
   });
+
+  it("starts again after a full disk left an empty key file", async () => {
+    const keyPath = join(tempDir, "key.json");
+    await writeFile(keyPath, "");
+
+    const account = loadOrCreateServerAccount(keyPath);
+
+    expect(loadOrCreateServerAccount(keyPath).address).toBe(account.address);
+    expect((await stat(keyPath)).mode & 0o777).toBe(0o600);
+  });
+
+  it("does not replace a damaged key file that may still hold a key", async () => {
+    const keyPath = join(tempDir, "key.json");
+    await writeFile(keyPath, '{"privateKey": "0x12');
+
+    expect(() => loadOrCreateServerAccount(keyPath)).toThrow();
+    expect(await readFile(keyPath, "utf-8")).toBe('{"privateKey": "0x12');
+  });
+
+  it.skipIf(!existsSync("/dev/full"))(
+    "leaves no key file when the disk is full, and starts once there is space",
+    async () => {
+      const keyPath = join(tempDir, "key.json");
+      // Every write to /dev/full fails with ENOSPC.
+      await symlink("/dev/full", `${keyPath}.${process.pid}.tmp`);
+
+      expect(() => loadOrCreateServerAccount(keyPath)).toThrow(/ENOSPC/);
+      expect(await readdir(tempDir)).toEqual([]);
+
+      loadOrCreateServerAccount(keyPath);
+      expect(await readdir(tempDir)).toEqual(["key.json"]);
+    },
+  );
 
   it("creates parent directories if they don't exist", async () => {
     const keyPath = join(tempDir, "deep", "nested", "key.json");

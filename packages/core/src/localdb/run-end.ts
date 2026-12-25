@@ -33,7 +33,13 @@ import {
 import type { SqlStatement } from "./driver.js";
 import { cursorSaved, foldAppliedCursors, stateDescendants } from "./cursor.js";
 import { checkRunFence } from "./fence.js";
-import { planInputs } from "./plan-inputs.js";
+import {
+  planInputs,
+  standing,
+  STANDING_COLUMNS,
+  STANDING_JOIN,
+  type StandingRow,
+} from "./plan-inputs.js";
 import { deleteRunRecords, mergeIncoming, withOrigin } from "./merge.js";
 import { decideReplace } from "./replace.js";
 import { UPSERT_RANK } from "./log-batch.js";
@@ -148,7 +154,7 @@ function answer(
   };
 }
 
-type Stream = {
+type Stream = StandingRow & {
   stream: string;
   primary_key: string | null;
   profile_key: string | null;
@@ -251,7 +257,7 @@ export function createRunEndStore(deps: LocalSyncDeps): RunEndStore {
           return response;
         };
         if (abort) return discard(abort, false);
-        const streams = await db.query<Stream>(
+        const streamRows = await db.query<Stream>(
           `SELECT rs.stream, rs.primary_key, rs.profile_key, rs.profile_version,
                 rs.full_read, rs.coverage_strategy, rs.semantics, rs.foreign_checkpoint, rs.seed,
                 s.primary_key AS local_primary_key, s.profile_key AS local_profile_key,
@@ -261,9 +267,10 @@ export function createRunEndStore(deps: LocalSyncDeps): RunEndStore {
                 EXISTS (SELECT 1 FROM run_rows rr WHERE rr.run_id = rs.run_id AND rr.stream = rs.stream AND rr.op = 'upsert'
                           AND NOT EXISTS (${NEWER_TOMBSTONE})) AS unshadowed_upsert,
                 (SELECT COUNT(*) FROM run_rows rr WHERE rr.run_id = rs.run_id AND rr.stream = rs.stream AND rr.op = 'delete') AS deletes,
-                rs.reason AS marked_reason, rs.unadmitted
+                rs.reason AS marked_reason, rs.unadmitted, ${STANDING_COLUMNS}
            FROM run_streams rs LEFT JOIN stream_state s
              ON s.connection_id = ? AND s.stream = rs.stream
+           ${STANDING_JOIN}
           WHERE rs.run_id = ? ORDER BY rs.stream`,
           [
             ...newerTombstoneParams(run.connection_id, run.o, runId),
@@ -271,6 +278,7 @@ export function createRunEndStore(deps: LocalSyncDeps): RunEndStore {
             runId,
           ],
         );
+        const streams = streamRows.map(standing);
         const raw =
           body !== null && typeof body === "object" && "wireDialect" in body;
         const declarations = declaredStreams(run, streams);
@@ -432,6 +440,7 @@ export function createRunEndStore(deps: LocalSyncDeps): RunEndStore {
         let queued = false;
         let lateAdmission = false;
         let updateRequired = false;
+        const keyChanged = new Set<string>();
         const outcome = plan.outcome;
         const retry = outcome === "retry_pending";
         const observations = Object.values(req.streams);
@@ -478,6 +487,9 @@ export function createRunEndStore(deps: LocalSyncDeps): RunEndStore {
                     ? { observedAt: stream.floor_o, runId: stream.floor_r }
                     : null,
               },
+              // Rows an admitting run showed are kept whatever becomes of it,
+              // so they would be sent.
+              unsent: stream.head_version === 0 && run.admitting !== 1,
             },
             {
               runId,
@@ -486,7 +498,6 @@ export function createRunEndStore(deps: LocalSyncDeps): RunEndStore {
               primaryKey,
               profile,
               full,
-              upsertOnly: !isCovered,
               foreignCheckpoint: stream.foreign_checkpoint === 1,
               empty: kept === 0,
               seed: stream.seed,
@@ -497,6 +508,8 @@ export function createRunEndStore(deps: LocalSyncDeps): RunEndStore {
             stream.marked_reason === "connector_update_required" ||
             (decision.kind === "refused" &&
               decision.reason === "connector_update_required");
+          if (decision.kind === "refused" && decision.reason === "key_changed")
+            keyChanged.add(stream.stream);
           const accepted = decision.kind !== "refused";
           const replace =
             accepted &&
@@ -797,35 +810,41 @@ export function createRunEndStore(deps: LocalSyncDeps): RunEndStore {
               ),
           );
         }
-        const acceptedCovered = raw
-          ? plan.covered.filter((name) => results[name]?.state !== "discarded")
-          : plan.covered;
-        const receiptPlan = raw
-          ? {
-              ...plan,
-              covered: acceptedCovered,
-              unconfirmed:
-                plan.unconfirmed ||
-                (plan.covered.length > 0 && acceptedCovered.length === 0),
-              provenFull: plan.provenFull.filter((name) =>
-                acceptedCovered.includes(name),
-              ),
-              outcome:
-                acceptedCovered.length < plan.covered.length
-                  ? acceptedCovered.length > 0
-                    ? ("partial" as const)
-                    : ("failed" as const)
-                  : plan.outcome,
-              streamStatus: Object.fromEntries(
-                Object.keys(req.streams).map((name) => [
-                  name,
-                  acceptedCovered.includes(name)
-                    ? ("succeeded" as const)
-                    : ("held" as const),
-                ]),
-              ),
-            }
-          : plan;
+        // The older answer names a refused old connector with `updateRequired`
+        // alone. It has no such word for a changed key, so there, too, the
+        // stream is left out of what was covered.
+        const acceptedCovered = plan.covered.filter((name) =>
+          raw ? results[name]?.state !== "discarded" : !keyChanged.has(name),
+        );
+        const receiptPlan =
+          raw || acceptedCovered.length < plan.covered.length
+            ? {
+                ...plan,
+                covered: acceptedCovered,
+                unconfirmed:
+                  plan.unconfirmed ||
+                  (plan.covered.length > 0 && acceptedCovered.length === 0),
+                provenFull: plan.provenFull.filter((name) =>
+                  acceptedCovered.includes(name),
+                ),
+                outcome:
+                  acceptedCovered.length < plan.covered.length
+                    ? acceptedCovered.length > 0
+                      ? ("partial" as const)
+                      : ("failed" as const)
+                    : plan.outcome,
+                ...(raw && {
+                  streamStatus: Object.fromEntries(
+                    Object.keys(req.streams).map((name) => [
+                      name,
+                      acceptedCovered.includes(name)
+                        ? ("succeeded" as const)
+                        : ("held" as const),
+                    ]),
+                  ),
+                }),
+              }
+            : plan;
         // Uncovered streams whose upserts this end merged (refused ones are
         // dropped). A stream whose every upsert a newer delete shadowed saved
         // nothing, so it is not kept.
