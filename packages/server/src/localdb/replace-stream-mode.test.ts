@@ -38,6 +38,7 @@ it("replaces a stream read whole in a run that resumes another stream", async ()
   });
   const reply = await writer.sync.intake.end("second", {
     wireDialect: "connector-end-evidence/1",
+    source_account: { kind: "fixture", id: "one" },
     lastBatch: 0,
     selectedStreams: streams,
     covered: streams,

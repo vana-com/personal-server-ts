@@ -41,6 +41,7 @@ async function collect(
     owner: { address: OWNER, leaseId: null },
     selectedStreams: streams,
     wantFull: true,
+    source_account: { kind: "fixture", id: "one" },
     connect: true,
     join: true,
   });

@@ -57,7 +57,7 @@ export const idHash = (id: string | number) =>
   pkHash(async (b) => sha256(b), { id }, ["id"]);
 
 /** The one account of the source whose records a full run collects by default. */
-const ACCOUNT: SourceAccount = { kind: "fixture", id: "one" };
+export const ACCOUNT: SourceAccount = { kind: "fixture", id: "one" };
 
 /** The blob store a world's devices share. */
 export interface WorldBlobStore {

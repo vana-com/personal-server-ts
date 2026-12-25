@@ -272,6 +272,8 @@ it("a full refresh that omitted a seeded record keeps a later install's seed fro
   const w = await world();
   const a = await w.device("a");
   expect((await a.seed("install-1", ["A", "B"])).kind).toBe("imported");
+  await a.run("listed", ["A", "B"]);
+  await a.publish();
   await a.run("refresh", ["B"]);
   // The drop is made when the replace publishes: until then A is held, and a
   // second install's seed of it changes nothing.
@@ -302,10 +304,21 @@ it("a full refresh that omitted a seeded record keeps a later install's seed fro
   ).toEqual([{ stamp_r: "later" }]);
 });
 
-it("an empty full refresh removes every seeded record, and a later seed does not bring them back", async () => {
+it("a full refresh keeps a seeded record that no run has listed: an import does not say whose it is", async () => {
   const w = await world();
   const a = await w.device("a");
   await a.seed("install-1", ["A", "B"]);
+  await a.run("refresh", ["B"]);
+  await a.publish();
+  expect(await a.keys()).toEqual(["A", "B"]);
+});
+
+it("an empty full refresh removes every seeded record the account listed, and a later seed does not bring them back", async () => {
+  const w = await world();
+  const a = await w.device("a");
+  await a.seed("install-1", ["A", "B"]);
+  await a.run("listed", ["A", "B"]);
+  await a.publish();
   await a.run("empty", []);
   await a.publish();
   expect(await a.keys()).toEqual([]);

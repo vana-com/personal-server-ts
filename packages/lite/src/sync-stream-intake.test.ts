@@ -131,6 +131,7 @@ const request = (observedAt: number) => ({
   artifactDigest: "fixture",
   join: true,
   owner: { address: account.address, leaseId: null },
+  source_account: { kind: "fixture", id: "one" },
   observedAt,
 });
 const emptyEnd: RawEndV1 = {
@@ -387,13 +388,17 @@ describe("Lite database intake", () => {
       isOwnerView: true,
     } as never);
     expect(decision.kind).toBe("view");
+    // Node never listed Lite's record itself, so its read does not drop it.
     expect(
       (
         await (
           await lite.getLocalSync()
         ).query.listRecords({ connectionId: id, stream: "items" })
       ).records.map((r) => JSON.parse(r.body)),
-    ).toEqual([{ id: "from-node", value: 2000 }]);
+    ).toEqual([
+      { id: "from-lite", value: 1000 },
+      { id: "from-node", value: 2000 },
+    ]);
   });
   it("a run that ends wakes the sync manager so publish does not wait for the poll", async () => {
     const { lite } = await fixture();

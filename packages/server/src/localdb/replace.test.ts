@@ -238,6 +238,11 @@ describe("#560 replacement key-set cases", () => {
       proven: [],
     });
     await a.sync.apply();
+    // a lists c itself, so c is known to be of the account it reads.
+    await a.collect("listed", 4000, {
+      rows: { A: ["a", "b", "c"] },
+      proven: ["A"],
+    });
     await a.collect("refresh", 5000, {
       rows: { A: ["a"] },
       proven: ["A"],

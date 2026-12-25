@@ -365,8 +365,9 @@ export function applyDelete(
  * Marks the rows a run listed with the account it read (`null`: it did not
  * say). `listed` selects their `(stream, pk_hash)`. A row another known account
  * was seen in becomes shared, and stays so: absence from either account no
- * longer drops it. Run after the merge. A run whose rows do not stay leaves no
- * mark (`dropRunRows` takes back one it left).
+ * longer drops it. Only held rows are marked, so run end, which marks every row
+ * the run listed, does it after the merge. A run whose rows do not stay leaves
+ * no mark (`dropRunRows` takes back one it left).
  */
 export function markSeenAccount(
   connectionId: string,
@@ -378,13 +379,7 @@ export function markSeenAccount(
    CASE WHEN ? IS NULL OR seen_account IS NULL THEN ? ELSE '${SHARED_ACCOUNT}' END
  WHERE (connection_id, stream, pk_hash) IN (SELECT ?, stream, pk_hash FROM (${listed.sql}))
    AND seen_account IS NOT ? AND seen_account IS NOT '${SHARED_ACCOUNT}'`,
-    params: [
-      account,
-      account,
-      connectionId,
-      ...(listed.params ?? []),
-      account,
-    ],
+    params: [account, account, connectionId, ...(listed.params ?? []), account],
   };
 }
 

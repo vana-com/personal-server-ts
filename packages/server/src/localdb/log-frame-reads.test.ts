@@ -16,6 +16,7 @@ import {
   SQL_FRAME_BYTES,
 } from "./frame-limited-driver.test-utils.js";
 import {
+  ACCOUNT,
   CONNECTION_ID,
   CONNECTOR,
   LOG,
@@ -78,7 +79,11 @@ describe("publish and compaction read held bodies in replies under 4 MiB", () =>
         pad,
         padWith,
       }));
-      await a.run("r1", records, { full: false, observedAt: 2000 });
+      await a.run("r1", records, {
+        full: false,
+        account: ACCOUNT,
+        observedAt: 2000,
+      });
       // The planner reads the bodies to send (batches, operations).
       await publishLog(deps, CONNECTION_ID);
       // A replacing run that keeps the smallest: the pass that names the rest
