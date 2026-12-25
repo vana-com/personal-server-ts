@@ -105,6 +105,9 @@ Predicted witness recipes (not executed TLC traces):
 - Known gap: Batch(1,x,upsert), Batch(2,y,upsert), End(2,success),
   Publish(2), with connector version 2 and changed primary key. Old x remains
   under key profile 1; generation remains 1. No purge is invented to fix this.
+  This is run end's local state, and what stays published unless run 2 read the
+  stream whole. A whole read under the new key replaces the published old rows
+  when it publishes; any other run is refused. The model has neither step.
 
 Host invocation for each named config:
 `java -cp /path/to/tla2tools.jar tlc2.TLC -config R4-m7.cfg BatchVisibilityR4.tla`
@@ -231,8 +234,9 @@ Paths are relative to packages/core/src unless qualified otherwise.
 - localdb/fence.ts:20-43,94-106: control_deleted, generation_moved_by_delete,
   stream_deleted_after_start. Null admission/undefined connection branches are
   real but excluded by this model's initially bound, existing connection.
-- stream-sync/publish-plan.ts:176-186,205-221: out_of_order and
-  connector_update_required are the two planner refusal reasons. Version floor,
+- stream-sync/publish-plan.ts (`planStreamStep`): out_of_order,
+  connector_update_required and full_read_required (a changed key without a
+  whole read, not modelled) are the planner refusal reasons. Version floor,
   head version and key compatibility are independent of whole-connection purge.
 - packages/stream-sync/src/head.ts:486-502: same key uses base; changed key
   requires strictly higher version; otherwise connector_update_required.

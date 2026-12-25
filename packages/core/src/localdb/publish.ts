@@ -14,6 +14,7 @@ import {
   planStreamStep,
   type PlanHead,
   type PlanRun,
+  type RefusedReason,
   type StepDecision,
 } from "../stream-sync/publish-plan.js";
 import {
@@ -123,7 +124,6 @@ type RetainedRun = {
   profile_key: string | null;
   profile_version: string | null;
   full_read: number;
-  upsert_only: number;
   foreign_checkpoint: number;
   seed: "none" | "merged" | "unresolved";
   decision: string;
@@ -233,10 +233,6 @@ export async function retainedRuns(
     `SELECT rs.stream, r.run_id, r.o, r.generation, r.artifact_version,
             rs.primary_key, rs.profile_key, rs.profile_version,
             rs.full_read, rs.foreign_checkpoint, rs.seed, rs.decision,
-            r.end_response IS NOT NULL AND NOT EXISTS (
-              SELECT 1 FROM json_each(r.end_response, '$.coveredStreams')
-              WHERE value = rs.stream
-            ) AS upsert_only,
             rs.replace, rs.basis_version, rs.basis_generation, rs.basis_data_hash,
             (SELECT COUNT(*) FROM run_rows rr
               WHERE rr.run_id = r.run_id AND rr.stream = rs.stream) AS row_count
@@ -339,7 +335,7 @@ export type StreamPlan = {
   readonly deferred: boolean;
   readonly refused: {
     runId: string;
-    reason: "connector_update_required" | "out_of_order";
+    reason: RefusedReason;
   } | null;
   readonly replaceBelow: { o: number; r: string } | undefined;
   readonly newestRunObservedAt: number | null;
@@ -404,7 +400,6 @@ export function planStream(
         version: run.profile_version ?? run.artifact_version,
       },
       full: run.full_read === 1,
-      upsertOnly: run.upsert_only === 1,
       foreignCheckpoint: run.foreign_checkpoint === 1,
       empty: run.row_count === 0,
       seed: run.seed,

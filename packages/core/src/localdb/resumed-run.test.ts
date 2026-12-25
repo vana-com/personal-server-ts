@@ -838,13 +838,14 @@ describe("a run resumed from a cursor read before it began", () => {
     }
   });
 
-  it("hands out no cursor while a stream's head is incomplete: a resumed run over a reset base is followed by a full read, not by the same cursor forever", async () => {
+  it("hands out no cursor after a resumed run met a changed key: the old rows stay, and a full read follows, not the same cursor forever", async () => {
     const here = await open({ streams: ["items"] });
     try {
       await seeded(here);
       // A newer connector changes the stream's primary key. The published head
-      // is no base for it (`empty_base`), so a run that is not a full read
-      // publishes an incomplete head and saves no cursor.
+      // is no base for it (`empty_base`), so a run that is not a full read is
+      // refused: the old rows and their complete head stay, and it saves no
+      // cursor.
       here.resolveArtifact.mockImplementation(() => ({
         connector: "fixture",
         version: "1.3.0",
@@ -858,12 +859,14 @@ describe("a run resumed from a cursor read before it began", () => {
         ],
       }));
       await writeBack(here, "run-2", { resumed: true }, { id: "two", v: 1 });
-      expect(await itemsState(here)).toEqual([{ complete: 0, needs_full: 0 }]);
+      expect(await itemKeys(here)).toEqual(["one"]);
+      expect(await itemsState(here)).toEqual([{ complete: 1, needs_full: 0 }]);
       expect((await storedCheckpoint(here))?.items).toEqual({ cursor: "a" });
-      // The stored cursor is not handed out: a second resumed run would come
-      // out incomplete again, and so on. The next remote run reads in full.
+      // The stored cursor is not handed out: a second resumed run would be
+      // refused again, and so on. The next remote run reads in full.
       expect(await here.sync.intake.checkpoint?.("fixture")).toBeNull();
       await writeBack(here, "run-3", { resumed: false }, { id: "three", v: 1 });
+      expect(await itemKeys(here)).toEqual(['["three","1"]']);
       expect(await itemsState(here)).toEqual([{ complete: 1, needs_full: 0 }]);
       expect(
         (await here.sync.intake.checkpoint?.("fixture"))?.streams.items?.state,

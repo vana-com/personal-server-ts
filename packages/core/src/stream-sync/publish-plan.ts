@@ -17,6 +17,10 @@
  *   profile, or nothing). A changed primary key is accepted only from a
  *   connector newer than that floor, not only newer than the last writer. The
  *   floor never goes down, and the published profile never goes back.
+ * - **Whole read for a changed key.** Rows under the old key cannot be matched
+ *   to rows under the new one, so a changed key starts the stream over. Only a
+ *   run that read the stream whole holds what replaces the old rows; any other
+ *   run is refused (`full_read_required`) and the old rows stay.
  * - **Commit order.** Runs commit in (observedAt, runId) order. A run older
  *   than the newest commit on the stream never commits; an unresolved run
  *   holds back every later run of the stream.
@@ -103,10 +107,11 @@ export interface PlanRun extends CommitStamp {
   readonly generation: number | null;
   readonly primaryKey: readonly string[];
   readonly profile: HeadProfile;
-  /** The run read the stream whole (`full` or a non-incremental stream). */
+  /**
+   * The run read the stream whole (`full` or a non-incremental stream). Only
+   * such a run may replace a head under different record keys.
+   */
   readonly full: boolean;
-  /** An unfinished stream cannot replace a head under different record keys. */
-  readonly upsertOnly?: boolean;
   /** The run resumed from another namespace's checkpoint (§2.12). */
   readonly foreignCheckpoint: boolean;
   /** The run holds no intake record for the stream (exact). */
@@ -118,7 +123,12 @@ export interface PlanRun extends CommitStamp {
   readonly inFlight?: boolean;
 }
 
-export type RefusedReason = "connector_update_required" | "out_of_order";
+export type RefusedReason =
+  /** The run's connector is too old for what the stream holds. */
+  | "connector_update_required"
+  /** The primary key changed and the run did not read the stream whole. */
+  | "full_read_required"
+  | "out_of_order";
 
 export type DeferredReason =
   /** The run is not admitted yet, so whether a seed merges is not known. */
@@ -203,11 +213,11 @@ export function planStreamStep(state: PlanState, run: PlanRun): StepDecision {
     return { kind: "refused", reason: "connector_update_required" };
   }
   const compat = writerCompatibility(base, run.primaryKey, versus);
-  if (
-    compat.kind === "connector_update_required" ||
-    (run.upsertOnly && compat.kind === "empty_base")
-  ) {
+  if (compat.kind === "connector_update_required") {
     return { kind: "refused", reason: "connector_update_required" };
+  }
+  if (compat.kind === "empty_base" && !run.full) {
+    return { kind: "refused", reason: "full_read_required" };
   }
   const used = compat.kind === "empty_base" ? null : base;
   const seedMerged = run.seed === "merged";
