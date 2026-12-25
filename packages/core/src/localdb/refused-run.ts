@@ -1,23 +1,30 @@
 // What a device owes after its own run was accepted at `end` and refused at
 // publish (`unwrite.ts`).
 //
-// The device had already applied the log past the version that refused the run.
-// Where the run's row was the newer one, that apply kept the run's row and
-// skipped the log's, and the position moved on. So taking the run's rows away
-// is not enough: nothing would read the log's rows for those keys again, and
-// the stream would stay empty here while the cloud and every other device hold
-// it. The device therefore reads the log again from its base. Every operation
-// merges per key by stamp, so that read only adds what is missing.
+// The run's rows and deletes had taken the place of rows the log holds: of ones
+// this device had applied before the run, and of ones it applied since, where
+// the run's row was the newer one, so the apply skipped the log's and moved its
+// position on. Taking the run's rows away is therefore not enough: nothing would
+// read the log's rows for those keys again, and the stream would stay empty here
+// while the cloud and every other device hold it. The device reads what it
+// applied of the log once more (`log-reread.ts`). Every operation merges per key
+// by stamp, so that read only adds what is missing.
 //
-// The debt is durable, in columns that already exist:
-// - `log_state`: a position with no refs above its base. No log a device
-//   applied looks like that, and `applyLog` reads such a log from its base.
-// - `connections.apply_partial`: the mark of an apply the next cycle owes.
-// It is written in the batch that withdraws the rows and is settled by the
-// apply that completes. Until then the publisher applies before it publishes.
+// The debt is durable, in `connections.apply_partial`. Its lowest bit is the
+// mark of a half finished apply, as before. The bits above it count: 0 is no
+// debt, 1 a debt nobody tried to settle, and every read that failed adds one,
+// up to `MAX_READS`. The debt is written in the batch that withdraws the rows
+// and settled by `rereadAppliedLog`, which the publisher runs before it chooses
+// what to send. Nothing else waits for it: a device that owes the read applies
+// and collects as any other.
 
 import type { EndResponse } from "../stream-sync/intake.js";
-import { compareConnectorVersions } from "../stream-sync/publish-plan.js";
+import {
+  dropRunRows,
+  HAS_WITHDRAWN_ROWS,
+  settleWithdrawnRows,
+  withOrigin,
+} from "./merge.js";
 import type { SqlReader, SqlStatement } from "./driver.js";
 import type { LocalSyncDeps } from "./deps.js";
 
@@ -81,68 +88,70 @@ export async function refuseInReceipt(
   ];
 }
 
-/**
- * Whether the log holds the run's stream from a newer connector version than
- * the run's. Only then can the run's rows have taken the place of the log's.
- * The planner's other refusal, a changed primary key at a version that is not
- * newer, has rows under other keys, which displace none.
- */
-export async function belowLog(
-  db: SqlReader,
-  runId: string,
-  stream: string,
-): Promise<boolean> {
-  // The version the log last gave the stream (`asPublished` in log-publish.ts):
-  // the stream's own columns can be what this run's end wrote.
-  const [row] = await db.query<{ mine: string; saved: string | null }>(
-    `SELECT COALESCE(rs.profile_version, r.artifact_version) AS mine, v.profile_version AS saved
-       FROM runs r JOIN run_streams rs ON rs.run_id = r.run_id
-       JOIN stream_state s ON s.connection_id = r.connection_id AND s.stream = rs.stream
-       JOIN stream_versions v ON v.connection_id = s.connection_id AND v.stream = s.stream
-        AND v.version = s.head_version
-      WHERE r.run_id = ? AND rs.stream = ?`,
-    [runId, stream],
-  );
-  return (
-    row !== undefined &&
-    row.saved !== null &&
-    compareConnectorVersions(row.mine, row.saved) === "lower"
-  );
+/** How many reads may fail before the debt stops holding back the publish. */
+export const MAX_READS = 3;
+
+const mark = (reads: number) => (reads + 1) * 2;
+
+export function oweLogRead(connectionId: string): SqlStatement {
+  return {
+    sql: "UPDATE connections SET apply_partial = (apply_partial & 1) | ? WHERE connection_id = ?",
+    params: [mark(0), connectionId],
+  };
 }
 
-/** Owe a read of the whole log. A device that applied none has none to repeat. */
-export function oweLogRead(connectionId: string): SqlStatement[] {
-  return [
-    {
-      sql: `UPDATE log_state SET refs = '[]', snapshot = NULL, base = MIN(base, position - 1)
- WHERE connection_id = ? AND position > 0`,
-      params: [connectionId],
-    },
-    {
-      sql: "UPDATE connections SET apply_partial = 1 WHERE connection_id = ?",
-      params: [connectionId],
-    },
-  ];
-}
-
-/**
- * Whether the connection still owes that read, or a row withdrawn for it is
- * not settled yet. The second only matters after a crash between the two, and
- * only then does the mark ask for the row to be looked for.
- */
-export async function owesLogRead(
+/** The debt, with the reads that failed so far; `null` without one. */
+export async function readDebt(
   db: SqlReader,
   connectionId: string,
-): Promise<boolean> {
+): Promise<{ readonly reads: number } | null> {
   const [row] = await db.query<{ owed: number }>(
-    `SELECT EXISTS (SELECT 1 FROM log_state
-        WHERE connection_id = c.connection_id AND refs = '[]' AND position > base)
-      OR (c.apply_partial = 1 AND EXISTS (SELECT 1 FROM records
-        WHERE connection_id = c.connection_id AND stamp_o < 0)) AS owed
-      FROM connections c WHERE c.connection_id = ?`,
+    "SELECT apply_partial / 2 AS owed FROM connections WHERE connection_id = ?",
     [connectionId],
   );
-  return row?.owed === 1;
+  return row && row.owed > 0 ? { reads: row.owed - 1 } : null;
+}
+
+/** Count a read that failed. Returns the count. */
+export async function recordFailedRead(
+  deps: Pick<LocalSyncDeps, "db">,
+  connectionId: string,
+  debt: { readonly reads: number },
+): Promise<number> {
+  const reads = Math.min(debt.reads + 1, MAX_READS);
+  if (reads !== debt.reads)
+    await deps.db.batch([
+      {
+        sql: "UPDATE connections SET apply_partial = (apply_partial & 1) | ? WHERE connection_id = ?",
+        params: [mark(reads), connectionId],
+      },
+    ]);
+  return reads;
+}
+
+/** End the debt, with the rows withdrawn for it (`settleWithdrawnRows`). */
+export async function settleLogRead(
+  deps: Pick<LocalSyncDeps, "db">,
+  connectionId: string,
+  { complete }: { readonly complete: boolean },
+): Promise<void> {
+  await deps.db.batch(
+    withOrigin("purge", [
+      settleWithdrawnRows(connectionId, complete),
+      {
+        // The read put rows under heads that were counted without them.
+        sql: `UPDATE stream_versions SET record_count = (SELECT COUNT(*) FROM records r
+                 WHERE r.connection_id = stream_versions.connection_id AND r.stream = stream_versions.stream)
+               WHERE connection_id = ? AND version = (SELECT s.head_version FROM stream_state s
+                 WHERE s.connection_id = stream_versions.connection_id AND s.stream = stream_versions.stream)`,
+        params: [connectionId],
+      },
+      {
+        sql: "UPDATE connections SET apply_partial = apply_partial & 1 WHERE connection_id = ?",
+        params: [connectionId],
+      },
+    ]),
+  );
 }
 
 const checked = new WeakMap<object, Set<string>>();
@@ -152,8 +161,13 @@ const checked = new WeakMap<object, Set<string>>();
  * so a device can hold a stream that is empty for that reason alone. Such a
  * run is recognised by its two records that disagree: the stream's decision is
  * `refused`, and the stored answer of `end` does not say so. The
- * device then owes the read, once: the answer is corrected with it. Asked once
- * per connection and process, since this build leaves no such run behind.
+ * device then owes the read, once: the answer is corrected with it. What such
+ * a run left pending is forgotten first (`dropRunRows`).
+ *
+ * An older build can also run over a debt of this one, and clears the mark
+ * without the read. The rows it left withdrawn say so.
+ *
+ * Asked once per connection and process, since this build leaves neither behind.
  * Runs inside the caller's connection-queue turn.
  */
 export async function oweReadForOldRefusals(
@@ -165,16 +179,22 @@ export async function oweReadForOldRefusals(
   if (done.has(connectionId)) return;
   const rows = await deps.db.query<{
     run_id: string;
+    o: number;
     stream: string;
     end_response: string;
   }>(
-    `SELECT r.run_id, rs.stream, r.end_response
+    `SELECT r.run_id, r.o, rs.stream, r.end_response
        FROM runs r JOIN run_streams rs ON rs.run_id = r.run_id
       WHERE r.connection_id = ? AND r.state = 'ended' AND r.admitting = 0
         AND rs.decision = 'refused' AND r.end_response IS NOT NULL`,
     [connectionId],
   );
+  if (rows.length === 0) {
+    done.add(connectionId);
+    return;
+  }
   const byRun = new Map<string, string[]>();
+  const forget: SqlStatement[] = [];
   for (const row of rows) {
     const receipt = JSON.parse(row.end_response) as Receipt;
     // `end` says `updateRequired` when it refuses any stream itself, and stores
@@ -189,16 +209,25 @@ export async function oweReadForOldRefusals(
       )
     )
       continue;
-    if (!(await belowLog(deps.db, row.run_id, row.stream))) continue;
+    forget.push(...dropRunRows(connectionId, row.stream, row.o, row.run_id));
     const streams = byRun.get(row.run_id);
     if (streams) streams.push(row.stream);
     else byRun.set(row.run_id, [row.stream]);
   }
-  if (byRun.size > 0) {
+  const [left] = await deps.db.query<{ withdrawn: number }>(
+    `SELECT ${HAS_WITHDRAWN_ROWS} AS withdrawn`,
+    [connectionId],
+  );
+  if (
+    byRun.size > 0 ||
+    (left!.withdrawn === 1 && (await readDebt(deps.db, connectionId)) === null)
+  ) {
     const receipts: SqlStatement[] = [];
     for (const [runId, streams] of byRun)
       receipts.push(...(await refuseInReceipt(deps.db, runId, streams)));
-    await deps.db.batch([...oweLogRead(connectionId), ...receipts]);
+    await deps.db.batch(
+      withOrigin("purge", [...forget, oweLogRead(connectionId), ...receipts]),
+    );
     deps.logger.info(
       { connectionId, runs: byRun.size },
       "stream sync: a refused run had removed rows of the log; reading the log again",

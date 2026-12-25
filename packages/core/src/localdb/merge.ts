@@ -384,6 +384,17 @@ export function deleteRunRecords(
  * A run that was refused or discarded is un-written: delete the rows it
  * changed (they carry its stamp), and forget that it observed the rest. The
  * rows it only observed were there before it, so they stay.
+ *
+ * A row it changed that a later run saw again is that run's observation too.
+ * The later run moved only the SEEN stamp, since the body was already there, so
+ * the row takes that stamp as a local change, which the next publish sends. If
+ * the later run is refused in its turn, its own un-write finds the row.
+ *
+ * Its explicit deletes no longer count: they would keep the log's row for the
+ * key away (`mergeIncoming`) though nothing sends them. A delete of another run
+ * carries that run's stamp and stays.
+ *
+ * Runs in a batch of origin `purge`.
  */
 export function dropRunRows(
   connectionId: string,
@@ -392,15 +403,45 @@ export function dropRunRows(
   runId: string,
 ): SqlStatement[] {
   return [
+    ...forgetRun(connectionId, stream, o, runId),
     {
       sql: `DELETE FROM records WHERE connection_id = ? AND stream = ?
    AND stamp_o = ? AND stamp_r = ?`,
       params: [connectionId, stream, o, runId],
     },
+  ];
+}
+
+function forgetRun(
+  connectionId: string,
+  stream: string,
+  o: number,
+  runId: string,
+): SqlStatement[] {
+  const run = [connectionId, stream, o, runId];
+  return [
+    { sql: "UPDATE write_ctx SET origin = 'local' WHERE id = 1", params: [] },
+    {
+      sql: `UPDATE records SET stamp_o = seen_o, stamp_r = seen_r, stamp_n = 0, seen_o = NULL, seen_r = NULL
+ WHERE connection_id = ? AND stream = ? AND stamp_o = ? AND stamp_r = ?
+   AND (seen_o, seen_r) > (stamp_o, stamp_r)`,
+      params: run,
+    },
+    { sql: "UPDATE write_ctx SET origin = 'purge' WHERE id = 1", params: [] },
     {
       sql: `UPDATE records SET seen_o = NULL, seen_r = NULL
  WHERE connection_id = ? AND stream = ? AND seen_o = ? AND seen_r = ?`,
-      params: [connectionId, stream, o, runId],
+      params: run,
+    },
+    {
+      sql: `UPDATE record_changes SET explicit_delete = 0
+ WHERE connection_id = ? AND stream = ? AND stamp_o = ? AND stamp_r = ? AND explicit_delete = 1`,
+      params: run,
+    },
+    {
+      sql: `DELETE FROM record_tombstones
+ WHERE connection_id = ? AND stream = ? AND stamp_o = ? AND stamp_r = ?`,
+      params: run,
     },
   ];
 }
@@ -410,12 +451,20 @@ export function dropRunRows(
  * back (`refused-run.ts`). It is below every stamp a run or the log can carry,
  * so whatever the log says about the key wins over the row.
  */
-export const WITHDRAWN_O = -1;
+const WITHDRAWN_O = -1;
+/** As `WITHDRAWN_O`, for a row the log could not be asked about for good. */
+const UNSETTLED_O = -2;
 
 /**
  * As `dropRunRows`, for a run whose rows may have taken the place of rows the
  * log holds: the rows stay readable, at a stamp every other row wins over,
- * until the log is read again. `settleWithdrawnRows` removes what is left.
+ * until the log is read again (`settleWithdrawnRows`).
+ *
+ * The row also gives up its body hash. A run that sees the same body would
+ * otherwise only move the row's SEEN stamp, and the row, which the log does not
+ * hold, would never be sent. Without the hash the run's row is a different one
+ * and replaces it as the run's own change. That needs no knowledge of
+ * withdrawn rows, so it also holds on an older build over this database.
  */
 export function withdrawRunRows(
   connectionId: string,
@@ -423,36 +472,35 @@ export function withdrawRunRows(
   o: number,
   runId: string,
 ): SqlStatement[] {
-  const [, unsee] = dropRunRows(connectionId, stream, o, runId);
   return [
+    ...forgetRun(connectionId, stream, o, runId),
     {
-      sql: `UPDATE records SET stamp_o = ?, stamp_n = 0, seen_o = NULL, seen_r = NULL
+      sql: `UPDATE records SET stamp_o = ?, stamp_n = 0, body_sha256 = '', seen_o = NULL, seen_r = NULL
  WHERE connection_id = ? AND stream = ? AND stamp_o = ? AND stamp_r = ?`,
       params: [WITHDRAWN_O, connectionId, stream, o, runId],
     },
-    unsee!,
   ];
 }
 
 /**
- * The log has been read again, so a row still withdrawn is one it does not
- * have: the row goes. One a later run of this device saw meanwhile is that
- * run's observation, and becomes a change of it to publish.
+ * The log has been read again. A row still withdrawn after a `complete` read is
+ * one the log does not have, and goes. After an incomplete one nobody can say,
+ * so it stays readable, and any later row for its key replaces it.
  */
-export function settleWithdrawnRows(connectionId: string): SqlStatement[] {
-  return [
-    ...withOrigin("local", [
-      {
-        sql: `UPDATE records SET stamp_o = seen_o, stamp_r = seen_r, seen_o = NULL, seen_r = NULL
- WHERE connection_id = ? AND stamp_o < 0 AND seen_o >= 0`,
-        params: [connectionId],
-      },
-    ]),
-    ...withOrigin("purge", [
-      {
-        sql: "DELETE FROM records WHERE connection_id = ? AND stamp_o < 0",
-        params: [connectionId],
-      },
-    ]),
-  ];
+export function settleWithdrawnRows(
+  connectionId: string,
+  complete: boolean,
+): SqlStatement {
+  return complete
+    ? {
+        sql: "DELETE FROM records WHERE connection_id = ? AND stamp_o = ?",
+        params: [connectionId, WITHDRAWN_O],
+      }
+    : {
+        sql: "UPDATE records SET stamp_o = ? WHERE connection_id = ? AND stamp_o = ?",
+        params: [UNSETTLED_O, connectionId, WITHDRAWN_O],
+      };
 }
+
+export const HAS_WITHDRAWN_ROWS = `EXISTS (SELECT 1 FROM records
+  WHERE connection_id = ? AND stamp_o = ${WITHDRAWN_O})`;

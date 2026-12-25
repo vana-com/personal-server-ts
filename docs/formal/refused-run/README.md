@@ -1,56 +1,65 @@
 # A run refused after its end
 
-A device's run is accepted at `end` and refused at publish, because another
-device has saved the stream with a newer connector version. `RefusedRun.tla`
-checks what the refusal leaves on the device. `batch-visibility` stops at the
-unwrite itself and leaves out the read of the log that follows; this model is
-about that read.
+A device's run is accepted at `end` and refused at publish, because a newer
+connector version has saved the stream: another device's, or a later run of
+this one. `RefusedRun.tla` checks what the refusal leaves on the device.
+`batch-visibility` stops at the unwrite itself and leaves out the read of the
+log that follows; this model is about that read.
 
 ## The fault it describes
 
-The run's row can be newer than the log's row for the same key. The apply then
-keeps the run's row, skips the log's, and moves the position on. Deleting the
+The run's row stands where a row of the log was, or is newer than one that
+arrives, so the apply skips the log's and moves the position on. Deleting the
 run's rows afterwards leaves the key absent, and no later apply reads the
 skipped segment again. `Before.cfg` is that design.
 
 ## The design
 
-1. A refusal by a newer version marks the run's rows withdrawn: readable, at a
-   stamp every other row wins over (`withdrawRunRows`, merge.ts).
-2. The same batch writes a debt: the whole log must be read again
-   (`oweLogRead`, refused-run.ts), and corrects the stored answer of `end`.
-3. The apply reads the log from its base (`missingHead`, log-apply.ts). The
-   publisher applies before it publishes while the debt stands
-   (`owesLogRead`, log-publish.ts).
-4. When that apply completes, rows still withdrawn go (`settleWithdrawnRows`).
-5. A run an older build refused is recognised by its stored answer, and the
+1. A refusal marks the run's rows withdrawn: readable, at a stamp every other
+   row wins over, and without a body hash, so a run that sees the same body
+   writes the row as its own (`withdrawRunRows`, merge.ts).
+2. A row that a later run saw again before the refusal takes that run's stamp
+   as a local change instead. The refused run's deletes that were not sent stop
+   keeping the log's rows away (`forgetRun`, merge.ts).
+3. The same batch writes a debt: what this device applied of the log must be
+   read again (`oweLogRead`, refused-run.ts), and corrects the stored answer
+   of `end`.
+4. The publisher reads it before it plans (`rereadAppliedLog`, log-reread.ts).
+   Applies and imports do not wait for it, and it moves no position.
+5. When that read completes, rows still withdrawn go (`settleWithdrawnRows`).
+6. A run an older build refused is recognised by its stored answer, and the
    same debt is written once (`oweReadForOldRefusals`).
 
 ## Properties
 
 - `HoldsTheLog`: with the refusal settled, the device holds exactly the fold of
-  the log through its position.
-- `NeverEmpty`: a key the device has applied from the log is never absent. The
-  time between an update and the end of the first read is excluded, for a
-  device an older build had already left without the row.
+  the log through its position, and what the later run saw after it.
+- `NeverEmpty`: a key the device has applied from the log is never absent. Two
+  times are excluded: between an update and the end of the first read, for a
+  device an older build had already left without the row, and for a key the
+  import itself deleted, until that import is refused and settled.
 - `NotReportedSaved`: a refused run's stored answer does not say it is saved.
 
 ## Results
 
-TLC 2 on the author's machine, 2026-12-24, two keys, three segments, one run.
-All searches of a passing config are complete.
+TLC 2 on the author's machine, 2026-12-24, two keys, three segments, one
+refused run and one later run. The searches of the passing configs are
+complete.
 
-| Config                  | Result                  | Distinct states | Depth |
-| ----------------------- | ----------------------- | --------------: | ----: |
-| Good.cfg                | PASS                    |          29,532 |    16 |
-| Upgraded.cfg            | PASS                    |          49,644 |    17 |
-| Before.cfg              | FAIL `HoldsTheLog`      |           4,665 |     7 |
-| MutNoReread.cfg         | FAIL `HoldsTheLog`      |           4,675 |     7 |
-| MutDropFirst.cfg        | FAIL `NeverEmpty`       |           4,137 |     6 |
-| MutDebtInMemory.cfg     | FAIL `HoldsTheLog`      |           7,896 |     8 |
-| MutSettleEarly.cfg      | FAIL `HoldsTheLog`      |           7,814 |     7 |
-| MutOldNotRecognised.cfg | FAIL `HoldsTheLog`      |          12,272 |     7 |
-| MutAnswerKept.cfg       | FAIL `NotReportedSaved` |           4,238 |     7 |
+| Config                   | Result                  | Distinct states | Depth |
+| ------------------------ | ----------------------- | --------------: | ----: |
+| Good.cfg                 | PASS                    |         223,293 |    16 |
+| Upgraded.cfg             | PASS                    |         457,177 |    17 |
+| Before.cfg               | FAIL `HoldsTheLog`      |                 |       |
+| MutNoReread.cfg          | FAIL `HoldsTheLog`      |                 |       |
+| MutDropFirst.cfg         | FAIL `NeverEmpty`       |                 |       |
+| MutDebtInMemory.cfg      | FAIL `HoldsTheLog`      |                 |       |
+| MutSettleEarly.cfg       | FAIL `HoldsTheLog`      |                 |       |
+| MutDeletesStay.cfg       | FAIL `HoldsTheLog`      |                 |       |
+| MutSightingLost.cfg      | FAIL `HoldsTheLog`      |                 |       |
+| MutWithdrawnSeenOnly.cfg | FAIL `HoldsTheLog`      |                 |       |
+| MutOldNotRecognised.cfg  | FAIL `HoldsTheLog`      |                 |       |
+| MutAnswerKept.cfg        | FAIL `NotReportedSaved` |                 |       |
 
 `Upgraded` and `MutOldNotRecognised` start on the older build and update at any
 moment. Run one with
@@ -58,9 +67,9 @@ moment. Run one with
 
 ## Left out
 
-Safety only: that the read completes is not checked. Deletes and omissions,
-snapshots, several streams, a later run over withdrawn rows, publication of
-the device's own rows, a registry on another history and the look at the log
-before `end` are not modelled. `refused-import.test.ts` covers the first four
-and the last on the real code. This is a finite design check, not a proof that
-the code refines it.
+Safety only: that the read completes is not checked. The bounded way out when
+an object of the log stays unreadable, an older build that runs over a debt,
+deletes that other devices or the later run make, snapshots, several streams,
+publication of the device's own rows and the look at the log before `end` are
+not modelled. `refused-import.test.ts` runs those on the real code. This is a
+finite design check, not a proof that the code refines it.

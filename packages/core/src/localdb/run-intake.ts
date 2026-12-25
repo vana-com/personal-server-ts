@@ -1223,7 +1223,7 @@ async function collectionBasis(
       >(
         `SELECT connection_id AS connectionId, connector, ns, generation,
           control_state AS controlState, control_version AS controlVersion,
-          apply_partial AS partial FROM connections WHERE connection_id=?`,
+          apply_partial & 1 AS partial FROM connections WHERE connection_id=?`,
         [id],
       );
       if (

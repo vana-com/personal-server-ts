@@ -8,8 +8,10 @@ import {
   tempDbFile,
   world,
 } from "./log-world.test-utils.js";
+import { publishLog } from "../../../core/src/localdb/log-publish.js";
+import { RegistryUnavailableError } from "../../../core/src/stream-sync/ports.js";
 import { createLocalSync } from "../../../core/src/localdb/index.js";
-import { dropRunRows, withOrigin } from "../../../core/src/localdb/merge.js";
+import { withOrigin } from "../../../core/src/localdb/merge.js";
 
 // A device collects with an older connector while another device, already on a
 // newer one, has saved the same source. The older run is accepted here, because
@@ -29,7 +31,11 @@ async function collect(
   runId: string,
   version: string,
   rows: Rows,
-  options: { whole?: boolean; deletes?: readonly string[] } = {},
+  options: {
+    whole?: boolean;
+    /** Keys the run deletes. `end` applies them only in a covered stream. */
+    deletes?: readonly string[];
+  } = {},
 ) {
   // Runs are observed in the order they begin here, across devices.
   const observedAt = ++observed;
@@ -71,12 +77,13 @@ async function collect(
     ]),
   );
   const whole = options.whole ?? false;
+  const covered = whole || (options.deletes ?? []).length > 0;
   return () =>
     device.sync.intake.end(runId, {
       wireDialect: "connector-end-evidence/1",
       lastBatch: 0,
       selectedStreams: STREAMS,
-      covered: whole ? STREAMS : [],
+      covered: covered ? STREAMS : [],
       done: { status: "succeeded" },
       errors: [],
       checkpoints: {},
@@ -104,6 +111,8 @@ async function shown(device: Device): Promise<readonly string[]> {
       .join(" "),
   );
 }
+/** An object that a log segment names itself by (`segmentBlobName`). */
+const isSegment = (key: string) => key.includes("/s-");
 const both = (value: string) => [value, value];
 
 const OLD = "0.3.36";
@@ -212,6 +221,7 @@ describe("an import that a newer connector version refuses", () => {
       refused: { k: "c", older: "c", extra: "c" },
       deletes: ["removed"],
     });
+    expect(await shown(behind)).toEqual(both("extra=c k=c older=c"));
     await behind.cycle();
     const cloud = both("k=b older=a removed=a");
     expect(await shown(behind)).toEqual(cloud);
@@ -418,6 +428,193 @@ describe("an import that a newer connector version refuses", () => {
   });
 });
 
+describe("what the refused run deleted and what later runs saw", () => {
+  it.each(["one sync later", "after a restart"])(
+    "keeps a delete of the person, not the refused run's (%s)",
+    async (when) => {
+      const dbFile = tempDbFile();
+      const { behind, updated, w } = await overtaken({
+        first: { k: "a", removed: "a", gone: "a" },
+        refused: { k: "c" },
+        deletes: ["removed", "gone"],
+        device: { dbFile },
+      });
+      // Like the owner's delete of one record: a run of its own.
+      await (
+        await collect(behind, "person", NEW, {}, { deletes: ["gone"] })
+      )();
+      let device: Device = behind;
+      if (when === "after a restart") {
+        const next = await behind.restart();
+        device = { ...behind, db: next.db, sync: next.sync } as Device;
+      }
+      await device.sync.cycle();
+      expect(await shown(device)).toEqual(both("k=b removed=a"));
+      await device.sync.cycle();
+      await updated.cycle();
+      expect(await shown(updated)).toEqual(both("k=b removed=a"));
+      const fresh = await w.device("fresh");
+      await fresh.cycle();
+      expect(await shown(fresh)).toEqual(both("k=b removed=a"));
+    },
+  );
+
+  it.each([true, false])(
+    "publishes a row a newer run saw again before the refusal (whole: %s)",
+    async (whole) => {
+      const { behind, updated, w } = await overtaken({
+        refused: { k: "c", extra: "c" },
+      });
+      await (
+        await collect(behind, "newer", NEW, { extra: "c", k: "d" }, { whole })
+      )();
+      await behind.cycle();
+      await behind.cycle();
+      expect(await shown(behind)).toEqual(both("extra=c k=d"));
+      expect((await behind.sync.intake.publicationStatus("newer")).state).toBe(
+        "published",
+      );
+      await updated.cycle();
+      expect(await shown(updated)).toEqual(both("extra=c k=d"));
+      const fresh = await w.device("fresh");
+      await fresh.cycle();
+      expect(await shown(fresh)).toEqual(both("extra=c k=d"));
+    },
+  );
+});
+
+describe("while the log cannot be read again", () => {
+  async function owing(refusesKey: (key: string) => boolean) {
+    const state = { down: false, registryDown: false };
+    const result = await overtaken({
+      first: { k: "a", older: "a" },
+      refused: { k: "c", older: "c", extra: "c" },
+      device: {
+        dbFile: tempDbFile(),
+        beforeGet: async (key: string) => {
+          if (state.down && refusesKey(key)) throw new Error("storage is down");
+        },
+      } as never,
+    });
+    await result.behind.sync.apply();
+    state.down = true;
+    return { ...result, state };
+  }
+
+  it("counts a segment that is missing or damaged, and one that only does not answer", async () => {
+    for (const fault of ["missing", "damaged"] as const) {
+      const { behind, updated } = await owing(() => false);
+      const name = behind.puts.find((key) => isSegment(key))!;
+      const get = behind.deps.blobs.get;
+      behind.deps.blobs.get = async (key: string) =>
+        key !== name
+          ? get(key)
+          : fault === "missing"
+            ? null
+            : new Uint8Array([1, 2, 3]);
+      let failed = 0;
+      for (let i = 0; i < 4; i += 1)
+        await behind.cycle().catch(() => (failed += 1));
+      expect(failed).toBe(2);
+      expect(await shown(behind)).toEqual(both("extra=c k=b older=c"));
+      // The debt ended: nothing is fetched any more.
+      const before = behind.gets.length;
+      await behind.cycle();
+      expect(behind.gets.length).toBe(before);
+      // A later import that sees a kept row saves it as its own.
+      await (
+        await collect(behind, "newer", NEW, { extra: "c" })
+      )();
+      await behind.cycle();
+      await updated.cycle();
+      expect(await shown(updated)).toEqual(both("extra=c k=b older=a"));
+      await closeWorldDrivers();
+    }
+  });
+
+  it("still accepts an import, and publishes it once the log is back", async () => {
+    const { behind, updated, state } = await owing(() => true);
+    await expect(behind.cycle()).rejects.toThrow("storage is down");
+    const online = behind.deps.registry.read;
+    behind.deps.registry.read = async () => {
+      throw new RegistryUnavailableError("offline");
+    };
+    const end = await collect(behind, "newer", NEW, { extra: "c", mine: "d" });
+    await end();
+    behind.deps.registry.read = online;
+    expect(await shown(behind)).toEqual(both("extra=c k=c mine=d older=c"));
+    state.down = false;
+    await behind.cycle();
+    const all = both("extra=c k=b mine=d older=a");
+    expect(await shown(behind)).toEqual(all);
+    await updated.cycle();
+    expect(await shown(updated)).toEqual(all);
+  });
+
+  it("goes on without an old segment that is gone for good, and deletes nothing shown", async () => {
+    let first = "";
+    const { behind, updated, state } = await owing((key) => key === first);
+    first = behind.puts.find((key) => isSegment(key))!;
+    let failed = 0;
+    for (let i = 0; i < 4; i += 1)
+      await behind.cycle().catch(() => (failed += 1));
+    expect(failed).toBeLessThan(3);
+    // The newer segment was read. The rows of the lost one stay as they are.
+    expect(await shown(behind)).toEqual(both("extra=c k=b older=c"));
+    await (
+      await collect(behind, "newer", NEW, { mine: "d" })
+    )();
+    await behind.cycle();
+    await updated.cycle();
+    expect(await shown(updated)).toEqual(both("k=b mine=d older=a"));
+    expect(state.down).toBe(true);
+  });
+
+  it("does not trip a second publish when the read fails once", async () => {
+    const { behind, updated, state } = await owing(() => true);
+    await (
+      await collect(behind, "newer", NEW, { mine: "d" })
+    )();
+    const publish = () => publishLog(behind.deps, CONNECTION_ID);
+    const results = await Promise.allSettled([publish(), publish(), publish()]);
+    // Two reads fail for good reason. After the third the publish goes on.
+    expect(results.map(({ status }) => status)).toEqual([
+      "rejected",
+      "rejected",
+      "fulfilled",
+    ]);
+    for (const result of results)
+      if (result.status === "rejected")
+        expect(String(result.reason)).toContain("storage");
+    state.down = false;
+    await behind.cycle();
+    const all = both("k=b mine=d older=a");
+    expect(await shown(behind)).toEqual(all);
+    await updated.cycle();
+    expect(await shown(updated)).toEqual(all);
+  });
+
+  it("survives an older build in between", async () => {
+    const { behind, updated, state } = await owing(() => true);
+    await expect(behind.cycle()).rejects.toThrow("storage is down");
+    // An older build knows neither the debt nor the withdrawn rows, and clears
+    // the mark with its next complete apply.
+    await behind.db.batch([
+      { sql: "UPDATE connections SET apply_partial = 0", params: [] },
+    ]);
+    state.down = false;
+    await (
+      await collect(behind, "newer", NEW, { extra: "c" })
+    )();
+    const next = await behind.restart();
+    await next.sync.cycle();
+    const all = both("extra=c k=b older=a");
+    expect(await shown({ ...behind, db: next.db })).toEqual(all);
+    await updated.cycle();
+    expect(await shown(updated)).toEqual(all);
+  });
+});
+
 /** What a build before this one did with a refused run: its rows go, the rest stays. */
 async function removeAsOlderBuildsDid(device: Device, runId: string) {
   const [run] = await device.db.query<{ o: number }>(
@@ -428,7 +625,14 @@ async function removeAsOlderBuildsDid(device: Device, runId: string) {
     withOrigin(
       "purge",
       STREAMS.flatMap((stream) => [
-        ...dropRunRows(CONNECTION_ID, stream, run!.o, runId),
+        {
+          sql: "DELETE FROM records WHERE connection_id = ? AND stream = ? AND stamp_o = ? AND stamp_r = ?",
+          params: [CONNECTION_ID, stream, run!.o, runId],
+        },
+        {
+          sql: "UPDATE records SET seen_o = NULL, seen_r = NULL WHERE connection_id = ? AND stream = ? AND seen_o = ? AND seen_r = ?",
+          params: [CONNECTION_ID, stream, run!.o, runId],
+        },
         {
           sql: `UPDATE run_streams SET decision = 'refused', reason = 'connector_update_required',
                   publication_state = 'superseded', publication_reason = 'connector_update_required'
@@ -443,6 +647,8 @@ async function removeAsOlderBuildsDid(device: Device, runId: string) {
 describe("a device that an older build left with an empty source", () => {
   it("gets its rows back on a sync, with no import and nothing new in the cloud", async () => {
     const { behind, updated } = await overtaken({
+      first: { k: "a", removed: "a" },
+      deletes: ["removed"],
       device: { dbFile: tempDbFile() },
     });
     await behind.sync.apply();
@@ -452,7 +658,7 @@ describe("a device that an older build left with an empty source", () => {
     const next = await behind.restart();
     const device = { ...behind, db: next.db };
     await next.sync.cycle();
-    expect(await shown(device)).toEqual(both("k=b"));
+    expect(await shown(device)).toEqual(both("k=b removed=a"));
     expect(await next.sync.intake.end("refused", {} as never)).toMatchObject({
       updateRequired: true,
       coveredStreams: [],
@@ -464,7 +670,7 @@ describe("a device that an older build left with an empty source", () => {
     await later.sync.cycle();
     expect(behind.gets.length).toBe(before);
     await updated.cycle();
-    expect(await shown(updated)).toEqual(both("k=b"));
+    expect(await shown(updated)).toEqual(both("k=b removed=a"));
   });
 
   it("gets them back when only a delta with nothing in it arrives", async () => {

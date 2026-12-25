@@ -201,7 +201,8 @@ import {
 import { readPublicationStatuses } from "./run-receipts.js";
 import type { InterruptedPublication } from "./log-publish-interrupted.js";
 import { insideQueue } from "./slot.js";
-import { oweReadForOldRefusals, owesLogRead } from "./refused-run.js";
+import { rereadAppliedLog } from "./log-reread.js";
+import { oweReadForOldRefusals } from "./refused-run.js";
 import { unwriteRefusedRun } from "./unwrite.js";
 
 /**
@@ -362,14 +363,6 @@ export async function publishLog(
       await deps.registry.refreshStampClock();
     else await deps.registry.read(connectionId);
   }
-
-  // What a refused run took from the log is read back before anything else is
-  // sent, and before the declaration check below, which that read satisfies.
-  const owes = await deps.queue.run(connectionId, "publish", async () => {
-    await oweReadForOldRefusals(deps, connectionId);
-    return owesLogRead(deps.db, connectionId);
-  });
-  if (owes) await applyConnection(deps, connectionId);
 
   const local = await readLogState(deps, connectionId);
   if (local.position > 0) {
@@ -726,6 +719,7 @@ async function publishRounds(
   const record = (list: readonly PublishResult[]) =>
     recordBlocked(deps, connectionId, list);
   let attempts = 0;
+  const reread = { done: false };
   const pending = pendingOf(deps.db);
   for (;;) {
     if (!(await publicationClockReady(deps, connectionId))) {
@@ -773,7 +767,7 @@ async function publishRounds(
           deps.queue.run(connectionId, "publish", async () => {
             if (assertLive) await assertLive();
             const held = insideQueue(deps, connectionId);
-            return snapshotRound(held, connectionId, clock);
+            return snapshotRound(held, connectionId, clock, reread);
           }),
         );
     if (turn.kind === "done") {
@@ -1020,6 +1014,8 @@ async function snapshotRound(
   held: LocalSyncDeps,
   connectionId: string,
   clock: PhaseClock,
+  /** Whether this publish has read a refused run's log again (`log-reread.ts`). */
+  reread: { done: boolean },
 ): Promise<Snapshot> {
   const [connection] = await held.db.query<
     ConnectionRow & { control_state: string }
@@ -1073,6 +1069,14 @@ async function snapshotRound(
   ) {
     await applyConnection(held, connectionId);
     return { kind: "retry" };
+  }
+  // What a refused run took from the log comes back before the plan reads what
+  // this device holds. Once per publish: a read that failed is not repeated in
+  // its next round.
+  if (!reread.done) {
+    await oweReadForOldRefusals(held, connectionId);
+    await rereadAppliedLog(held, connectionId, connection);
+    reread.done = true;
   }
   await held.db.batch([
     ...(createControl ? [] : [markControlActive(connectionId, connection)]),
@@ -1186,6 +1190,8 @@ async function snapshotRound(
   }
   if (refused) {
     await applyConnection(held, connectionId);
+    // The refusal is a new debt, which the next round settles.
+    reread.done = false;
     return { kind: "retry" };
   }
   const omissionStreams = await streamsWithOmissions(

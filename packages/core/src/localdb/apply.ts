@@ -37,7 +37,6 @@ import {
 import { insideQueue } from "./slot.js";
 import { installControl } from "./lifetime.js";
 import { UpdateRequiredError } from "./update-required.js";
-import { settleWithdrawnRows } from "./merge.js";
 import { purgeConnection } from "./purge.js";
 import {
   RegistryUnavailableBeforeWriteError,
@@ -63,24 +62,17 @@ async function markPartial(deps: LocalReadDeps, id: string, job: Reuse) {
   job.partial = true;
   await deps.db.batch([
     {
-      sql: "UPDATE connections SET apply_partial=1 WHERE connection_id=?",
+      sql: "UPDATE connections SET apply_partial=apply_partial|1 WHERE connection_id=?",
       params: [id],
     },
   ]);
 }
 
-async function clearPartial(
-  deps: LocalReadDeps,
-  id: string,
-  job: Reuse,
-  /** The mark stood before this job: it may be a refused run's (`refused-run.ts`). */
-  stood: boolean,
-) {
+async function clearPartial(deps: LocalReadDeps, id: string, job: Reuse) {
   if (!job.partial) return;
   await deps.db.batch([
-    ...(stood ? settleWithdrawnRows(id) : []),
     {
-      sql: "UPDATE connections SET apply_partial=0 WHERE connection_id=?",
+      sql: "UPDATE connections SET apply_partial=apply_partial&~1 WHERE connection_id=?",
       params: [id],
     },
   ]);
@@ -251,7 +243,9 @@ async function runJob(
         kind: "deferred",
         reason: "missing-connection",
       });
-    reuse.partial = connection.apply_partial === 1;
+    // The other bits are a refused run's debt (`refused-run.ts`), which an apply
+    // neither meets as a half apply nor settles.
+    reuse.partial = (connection.apply_partial & 1) === 1;
     if (
       (
         await deps.db.query("SELECT 1 FROM delete_intents WHERE connector=?", [
@@ -354,7 +348,6 @@ async function runJob(
           ),
           id,
           reuse,
-          connection.apply_partial === 1,
         );
         // The authoritative tombstone has already purged this connection.
         return evidence.settle({ kind: "applied" });
@@ -407,7 +400,6 @@ async function runJob(
         ),
         id,
         reuse,
-        connection.apply_partial === 1,
       );
       return evidence.settle({ kind: "applied" });
     };
