@@ -53,6 +53,40 @@ export function cursorSaved(
 }
 
 /**
+ * The stream's checkpoint entry is now one the run read from `account`, and no
+ * account waits for a whole read of the stream any more.
+ */
+export function cursorOwned(
+  connectionId: string,
+  stream: string,
+  account: string | null,
+): SqlStatement {
+  return {
+    sql: "UPDATE stream_state SET cursor_account = ?, cursor_owed = NULL WHERE connection_id = ? AND stream = ?",
+    params: [account, connectionId, stream],
+  };
+}
+
+/**
+ * The stream's checkpoint entry goes (the caller drops it from the checkpoint),
+ * so the next run reads the stream whole. `owed` is an account that read from
+ * another's cursor and so lacks what came before it. It stays owed, and no
+ * other account's cursor is kept, until it has read the stream whole.
+ */
+export function cursorDropped(
+  connectionId: string,
+  stream: string,
+  owed: string | null,
+): SqlStatement {
+  return {
+    sql: `UPDATE stream_state SET cursor_unpublished = NULL, cursor_seq = NULL, cursor_children = NULL,
+      cursor_version = NULL, cursor_applied = NULL, cursor_account = NULL,
+      cursor_owed = COALESCE(cursor_owed, ?) WHERE connection_id = ? AND stream = ?`,
+    params: [owed, connectionId, stream],
+  };
+}
+
+/**
  * Each stream's state descendants: the streams that name it as a state
  * parent, and theirs, and so on. A parent's cursor claims their rows too
  * (they are read through it), so it travels only once they are published.
@@ -96,7 +130,8 @@ export function dropUnpublishedCursors(connectionId: string): SqlStatement {
 /**
  * A segment that carried `cursor` for `stream` is applied (or was published by
  * this device): written in the batch of the rows the cursor covers. The
- * stream's checkpoint entry takes it at the next fold.
+ * stream's checkpoint entry takes it at the next fold. The log does not say
+ * which account it was read from.
  */
 export function cursorApplied(
   connectionId: string,
@@ -104,7 +139,7 @@ export function cursorApplied(
   cursor: LogCursor,
 ): SqlStatement {
   return {
-    sql: "UPDATE stream_state SET cursor_applied = ? WHERE connection_id = ? AND stream = ?",
+    sql: "UPDATE stream_state SET cursor_applied = ?, cursor_account = NULL WHERE connection_id = ? AND stream = ?",
     params: [JSON.stringify(cursor), connectionId, stream],
   };
 }

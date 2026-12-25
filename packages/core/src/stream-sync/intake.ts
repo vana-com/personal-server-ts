@@ -119,7 +119,20 @@ export type ResolveArtifact = (
   digest: string,
 ) => IntakeDeclarations | null | Promise<IntakeDeclarations | null>;
 
+/** An account of a source (`BeginRequest.source_account`). */
+export interface SourceAccount {
+  readonly kind: string;
+  readonly id: string;
+}
+
 export interface BeginRequest {
+  /**
+   * The signed-in account at the source, as the source identifies it: `id` is
+   * stable and compared exactly, `kind` says what it is (two kinds never
+   * match). Optional here and at end; without it, or if the two differ, the run
+   * drops no record for being absent. Only a keyed hash is stored.
+   */
+  readonly source_account?: SourceAccount;
   /** Explicit selection for raw-end V1; absence preserves legacy admission. */
   readonly selectedStreams?: readonly string[];
   readonly connector: string;
@@ -281,6 +294,13 @@ export interface StreamObservation {
 }
 
 export interface EndRequest {
+  /**
+   * The signed-in account at the source, as the source identifies it: `id` is
+   * stable and compared exactly, `kind` says what it is (two kinds never
+   * match). Optional here and at begin; without it, or if the two differ, the run
+   * drops no record for being absent. Only a keyed hash is stored.
+   */
+  readonly source_account?: SourceAccount;
   readonly finish: RunFinish;
   /** Every stream the run selected, and only those. */
   readonly streams: Readonly<Record<string, StreamObservation>>;

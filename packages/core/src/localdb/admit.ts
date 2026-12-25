@@ -3,11 +3,13 @@ import type { LocalSyncDeps } from "./deps.js";
 import type { SqlStatement } from "./driver.js";
 import { planInputs, type StreamPlanRow } from "./plan-inputs.js";
 import {
+  DROPPED_BY,
+  droppedByParams,
+  markSeenAccount,
   mergeIncoming,
   rankAfter,
-  SEEN_BEFORE,
-  seenBeforeParams,
   type KeyRange,
+  type Replacement,
 } from "./merge.js";
 
 /**
@@ -108,6 +110,8 @@ export function admitUpserts(input: {
   readonly connectionId: string;
   readonly runId: string;
   readonly o: number;
+  /** The account the run said at begin that it reads (`runs.account`). */
+  readonly account: string | null;
   /** The run's intake batch index: the order between two bodies of a key at the run's stamp. */
   readonly batch: number;
   readonly rows: readonly AdmitRow[];
@@ -118,6 +122,7 @@ export function admitUpserts(input: {
   };
 }): SqlStatement[] {
   const { op, connectionId, runId, o, batch, rows, facts, guard } = input;
+  const { account } = input;
   const guardParams = guard.params ?? [];
   const statements: SqlStatement[] = [
     // The logging triggers read the origin; run end writes under `local` too.
@@ -162,6 +167,16 @@ export function admitUpserts(input: {
   }
   statements.push(
     replaceOwnRunRows(op, connectionId, runId, o),
+    // Another account's run can end while this one collects, so a held row
+    // this batch lists is marked now; run end marks the rows it adds.
+    ...(account === null
+      ? []
+      : [
+          markSeenAccount(connectionId, account, {
+            sql: "SELECT stream, pk_hash FROM incoming WHERE op = ?",
+            params: [op],
+          }),
+        ]),
     ...mergeIncoming(op, connectionId),
   );
   return statements;
@@ -259,15 +274,15 @@ export function tombstoneRunDeletes(
 export function tombstoneOmissions(
   connectionId: string,
   stream: string,
-  stampO: number,
-  stampR: string,
+  replacement: Replacement,
   flagOn: boolean,
   keys?: KeyRange,
 ): SqlStatement {
+  const { o: stampO, r: stampR } = replacement;
   return {
     sql: `INSERT OR REPLACE INTO record_tombstones (connection_id, stream, pk_hash, stamp_o, stamp_r)
       SELECT connection_id, stream, pk_hash, ?, ? FROM records
-       WHERE connection_id = ? AND stream = ? AND ${SEEN_BEFORE}${keys ? " AND pk_hash >= ? AND pk_hash <= ?" : ""}
+       WHERE connection_id = ? AND stream = ? AND ${DROPPED_BY}${keys ? " AND pk_hash >= ? AND pk_hash <= ?" : ""}
          AND (? = 1 OR ${OLDER_ADMITTING_RUN})
          AND NOT EXISTS (SELECT 1 FROM record_tombstones t
            WHERE t.connection_id = records.connection_id AND t.stream = records.stream
@@ -277,7 +292,7 @@ export function tombstoneOmissions(
       stampR,
       connectionId,
       stream,
-      ...seenBeforeParams(stampO, stampR),
+      ...droppedByParams(replacement),
       ...(keys ? [keys.from, keys.to] : []),
       flagOn ? 1 : 0,
       connectionId,

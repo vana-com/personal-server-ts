@@ -166,11 +166,12 @@ import {
   tombstoneStatements,
 } from "./log-batch.js";
 import {
+  DROPPED_BY,
+  droppedByParams,
+  droppedBySql,
   replaceDelete,
-  seenBeforeParams,
-  seenBeforeSql,
-  SEEN_BEFORE,
   type KeyRange,
+  type Replacement,
   withOrigin,
 } from "./merge.js";
 import {
@@ -263,13 +264,13 @@ type Planned = {
   readonly meta: LogStreamMeta | null;
   readonly runIds: readonly string[];
   /** The replace this round completes: its rows below the cutoff go. */
-  readonly replace: { readonly o: number; readonly r: string } | null;
+  readonly replace: Replacement | null;
   /**
    * A replace whose rows this round carries but whose completion waits for a
    * later round. Its basis moves to the segment this round commits, which is
    * this device's own and so not a write the replace must yield to.
    */
-  readonly replacing: { readonly o: number; readonly r: string } | null;
+  readonly replacing: Replacement | null;
   /**
    * The keys of `replacing` that this round's piece of its completion names.
    * The commit drops them here as the last piece's commit drops the rest, so
@@ -1177,7 +1178,7 @@ async function snapshotRound(
     connectionId,
     inputs.flatMap(({ row, plan }) =>
       plan.replaceBelow && !plan.deferred
-        ? [{ stream: row.stream, cutoff: plan.replaceBelow }]
+        ? [{ stream: row.stream, replacement: plan.replaceBelow }]
         : [],
     ),
   );
@@ -2095,7 +2096,7 @@ async function bodyText(
 
 type OmissionWindow = {
   stream: string;
-  cutoff: { o: number; r: string };
+  replacement: Replacement;
   keys?: KeyRange;
 };
 
@@ -2106,20 +2107,21 @@ async function streamsWithOmissions(
   windows: readonly OmissionWindow[],
 ): Promise<ReadonlySet<string>> {
   const found = new Set<string>();
-  for (const group of chunked(windows, rowsPerStatement(5, 1))) {
+  for (const group of chunked(windows, rowsPerStatement(6, 1))) {
     const rows = await deps.db.query<{ stream: string }>(
-      `WITH windows(stream, cutoff_o, cutoff_r, first_key, last_key) AS
-        (VALUES ${group.map(() => "(?,?,?,?,?)").join(",")})
+      `WITH windows(stream, cutoff_o, cutoff_r, account, first_key, last_key) AS
+        (VALUES ${group.map(() => "(?,?,?,?,?,?)").join(",")})
        SELECT w.stream FROM windows w
        WHERE EXISTS (SELECT 1 FROM records
          WHERE connection_id=? AND stream=w.stream
-           AND ${seenBeforeSql("w.cutoff_o", "w.cutoff_o", "w.cutoff_r")}
+           AND ${droppedBySql("w.cutoff_o", "w.cutoff_o", "w.cutoff_r", "w.account")}
            AND (w.first_key IS NULL OR pk_hash BETWEEN w.first_key AND w.last_key))`,
       [
-        ...group.flatMap(({ stream, cutoff, keys }) => [
+        ...group.flatMap(({ stream, replacement, keys }) => [
           stream,
-          cutoff.o,
-          cutoff.r,
+          replacement.o,
+          replacement.r,
+          replacement.account,
           keys?.from ?? null,
           keys?.to ?? null,
         ]),
@@ -2132,7 +2134,7 @@ async function streamsWithOmissions(
 }
 
 /**
- * The keys a replacing run dropped: held rows last observed before it. Each
+ * The keys a replacing run dropped (`DROPPED_BY`). Each
  * names its typed primary-key values from the row it drops, which is held until
  * the run deletes it: the row's data holds them with their types, and a
  * deletion's key is exactly what its hash was computed from.
@@ -2147,14 +2149,10 @@ async function omittedBy(
   connectionId: string,
   stream: string,
   primaryKey: readonly string[],
-  replace: { o: number; r: string },
+  replace: Replacement,
 ): Promise<LogOmission[]> {
-  const scope = `connection_id = ? AND stream = ? AND ${SEEN_BEFORE}`;
-  const scopeParams = [
-    connectionId,
-    stream,
-    ...seenBeforeParams(replace.o, replace.r),
-  ];
+  const scope = `connection_id = ? AND stream = ? AND ${DROPPED_BY}`;
+  const scopeParams = [connectionId, stream, ...droppedByParams(replace)];
   const omitted: LogOmission[] = [];
   let after: string | undefined;
   for (;;) {
@@ -2197,7 +2195,7 @@ async function omittedDigest(
   deps: LocalSyncDeps,
   connectionId: string,
   stream: string,
-  replace: { o: number; r: string },
+  replace: Replacement,
   keys?: KeyRange,
 ): Promise<string> {
   const hash = sha256.create();
@@ -2207,14 +2205,14 @@ async function omittedDigest(
   for (;;) {
     const rows = await deps.db.query<{ pk_hash: string }>(
       `SELECT pk_hash FROM records WHERE connection_id = ? AND stream = ?
-          AND ${SEEN_BEFORE}${keys ? " AND pk_hash >= ? AND pk_hash <= ?" : ""}${
+          AND ${DROPPED_BY}${keys ? " AND pk_hash >= ? AND pk_hash <= ?" : ""}${
             after === undefined ? "" : " AND pk_hash > ?"
           }
         ORDER BY pk_hash LIMIT ${DIGEST_PAGE}`,
       [
         connectionId,
         stream,
-        ...seenBeforeParams(replace.o, replace.r),
+        ...droppedByParams(replace),
         ...(keys ? [keys.from, keys.to] : []),
         ...(after === undefined ? [] : [after]),
       ],
@@ -2518,12 +2516,16 @@ async function basisOf(
   const omissionWindows = new Map(
     planned.flatMap((p): [string, OmissionWindow][] =>
       p.replace
-        ? [[p.stream, { stream: p.stream, cutoff: p.replace }]]
+        ? [[p.stream, { stream: p.stream, replacement: p.replace }]]
         : p.replacing && p.omitting
           ? [
               [
                 p.stream,
-                { stream: p.stream, cutoff: p.replacing, keys: p.omitting },
+                {
+                  stream: p.stream,
+                  replacement: p.replacing,
+                  keys: p.omitting,
+                },
               ],
             ]
           : [],
@@ -2545,7 +2547,7 @@ async function basisOf(
             deps,
             connectionId,
             p.stream,
-            omission.cutoff,
+            omission.replacement,
             omission.keys,
           )
         : EMPTY_OMISSION_DIGEST);
@@ -2837,29 +2839,21 @@ async function commitRound(
         tombstoneOmissions(
           connectionId,
           p.stream,
-          p.replace.o,
-          p.replace.r,
+          p.replace,
           held.publishWhileCollecting === true,
         ),
-        replaceDelete(connectionId, p.stream, p.replace.o, p.replace.r),
+        replaceDelete(connectionId, p.stream, p.replace),
       );
     else if (p.replacing && p.omitting)
       statements.push(
         tombstoneOmissions(
           connectionId,
           p.stream,
-          p.replacing.o,
-          p.replacing.r,
+          p.replacing,
           held.publishWhileCollecting === true,
           p.omitting,
         ),
-        replaceDelete(
-          connectionId,
-          p.stream,
-          p.replacing.o,
-          p.replacing.r,
-          p.omitting,
-        ),
+        replaceDelete(connectionId, p.stream, p.replacing, p.omitting),
       );
   }
   for (const p of touched) {

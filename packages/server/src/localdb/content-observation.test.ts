@@ -106,6 +106,9 @@ async function world() {
         join: true,
         owner: { address: owner, leaseId: null },
         wantFull: options.full !== false,
+        ...(options.full !== false && {
+          source_account: { kind: "fixture", id: "one" },
+        }),
         observedAt: at,
       });
       await options.during?.();

@@ -2310,6 +2310,7 @@ describe("log protocol: a run emits a key again after an interim publish", () =>
       connector: CONNECTOR,
       artifactDigest: CONNECTOR,
       wantFull: true,
+      source_account: { kind: "fixture", id: "one" },
       observedAt: 1500,
       owner: { address: OWNER, leaseId: null },
     });

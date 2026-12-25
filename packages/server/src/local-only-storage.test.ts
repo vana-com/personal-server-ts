@@ -287,6 +287,14 @@ it("backs the database up before an upgrade, and drops the copy with a deleted s
   const old = new Database(join(directory, file!));
   old.exec(`BEGIN; DROP TRIGGER view_local_heads_ai;
     DROP TRIGGER view_local_heads_ad; DROP TABLE local_heads;
+    DROP INDEX records_by_observation;
+    ALTER TABLE records DROP COLUMN seen_account;
+    ALTER TABLE log_apply_before_records DROP COLUMN seen_account;
+    ALTER TABLE stream_state DROP COLUMN cursor_account;
+    ALTER TABLE stream_state DROP COLUMN cursor_owed;
+    ALTER TABLE log_apply_before_stream_state DROP COLUMN cursor_account;
+    ALTER TABLE log_apply_before_stream_state DROP COLUMN cursor_owed;
+    ALTER TABLE runs DROP COLUMN account;
     PRAGMA user_version=56; COMMIT;`);
   old.close();
 

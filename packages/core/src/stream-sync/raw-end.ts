@@ -1,6 +1,6 @@
 /** Versioned, neutral connector evidence. Hosts collect facts; core owns policy. */
 import type { JsonValue } from "@opendatalabs/personal-server-ts-stream-sync";
-import { RunIntakeError } from "./intake.js";
+import { RunIntakeError, type SourceAccount } from "./intake.js";
 
 export type RawEndScope =
   | { readonly kind: "run" }
@@ -28,6 +28,8 @@ export interface RawEndError {
 }
 export interface RawEndV1 {
   readonly wireDialect: "connector-end-evidence/1";
+  /** See `EndRequest.source_account`. */
+  readonly source_account?: SourceAccount;
   readonly lastBatch: number;
   readonly selectedStreams: readonly string[];
   readonly covered?: readonly string[];

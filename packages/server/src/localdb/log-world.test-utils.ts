@@ -20,6 +20,7 @@ import {
   logScope,
   pkHash,
   type JsonValue,
+  type NamespaceHmac,
   type WireSegment,
   type WireSnapshotPart,
 } from "@opendatalabs/personal-server-ts-stream-sync";
@@ -32,6 +33,7 @@ import {
   type LogErasurePorts,
   type SqlDriver,
 } from "../../../core/src/localdb/index.js";
+import type { SourceAccount } from "../../../core/src/stream-sync/intake.js";
 import {
   createGatewayStreamSyncRegistry,
   createMemoryStreamSyncBlobs,
@@ -53,6 +55,9 @@ export const LOG = logScope(CONNECTOR, "");
 export const sName = (i: number) => `s${i}`;
 export const idHash = (id: string | number) =>
   pkHash(async (b) => sha256(b), { id }, ["id"]);
+
+/** The one account of the source whose records a full run collects by default. */
+const ACCOUNT: SourceAccount = { kind: "fixture", id: "one" };
 
 /** The blob store a world's devices share. */
 export interface WorldBlobStore {
@@ -120,8 +125,12 @@ export async function world(options: {
    * an earlier process wrote gives each process its own, so ids do not repeat.
    */
   opSalt?: string;
+  /** The keyed hash the devices share (default: one value for every message). */
+  namespaceHmac?: NamespaceHmac;
 }) {
-  const keyCheck = await deriveKeyCheck(async () => new Uint8Array(32));
+  const namespaceHmac =
+    options.namespaceHmac ?? (async () => new Uint8Array(32));
+  const keyCheck = await deriveKeyCheck(namespaceHmac);
   const hashes = await controlHashes(async (b) => keccak_256(b), keyCheck);
   const gateway = createFakeGateway({
     owner: OWNER,
@@ -287,7 +296,7 @@ export async function world(options: {
       },
       ownerAddress: OWNER,
       keys: {
-        namespaceHmac: async () => new Uint8Array(32),
+        namespaceHmac,
         encrypt: async (_s, b) => b,
         encryptPart: async (_s, b) => b,
         decrypt: async (_s, b) => b,
@@ -389,9 +398,17 @@ export async function world(options: {
         connector?: string;
         version?: string;
         join?: boolean;
+        /**
+         * The account the run says at begin that it reads. A full run reads
+         * `ACCOUNT` by default; `null` is a run that does not say.
+         */
+        account?: SourceAccount | null;
       } = {},
     ) => {
       clock++;
+      const full = opts.full ?? true;
+      const account =
+        opts.account === undefined ? (full ? ACCOUNT : null) : opts.account;
       // This fixture's explicit observation times describe its authority timeline.
       // Clock-boundary regressions inject the production clock separately.
       deps.stampClock.refresh(Math.max(clock, opts.observedAt ?? 0));
@@ -402,7 +419,8 @@ export async function world(options: {
           opts.version === undefined
             ? connector
             : `${connector}@${opts.version}`,
-        wantFull: opts.full ?? true,
+        wantFull: full,
+        ...(account ? { source_account: account } : {}),
         ...(opts.connect ? { connect: true } : {}),
         ...(opts.join === false ? {} : { join: true as const }),
         observedAt: opts.observedAt,
@@ -443,6 +461,10 @@ export async function world(options: {
          * user has not asked to continue the connection.
          */
         join?: boolean;
+        /** The account the run says at begin that it reads (see `begin`). */
+        account?: SourceAccount | null;
+        /** The account the run says at end that it read (default: it does not). */
+        endAccount?: SourceAccount;
         /** The connector cursor the run ends with, per stream. */
         checkpoints?: Readonly<Record<string, JsonValue>>;
         /** What the run observed per stream (for example a retryable skip). */
@@ -481,9 +503,8 @@ export async function world(options: {
       await opts.during?.();
       const selected = opts.selected ?? names;
       const covered = opts.covered ?? selected;
-      await live.sync.intake.end(
-        runId,
-        endRequest({
+      await live.sync.intake.end(runId, {
+        ...endRequest({
           lastBatch: 0,
           streams: selected,
           live: records
@@ -497,7 +518,8 @@ export async function world(options: {
           ...(opts.checkpoints ? { checkpoints: opts.checkpoints } : {}),
           ...(opts.observe ? { observe: opts.observe } : {}),
         }),
-      );
+        ...(opts.endAccount ? { source_account: opts.endAccount } : {}),
+      });
       return begun;
     };
     const cycle = async () => {

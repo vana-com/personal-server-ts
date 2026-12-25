@@ -89,6 +89,9 @@ async function world(seed = true) {
         join: true,
         owner: { address: owner, leaseId: null },
         wantFull: input.full ?? true,
+        ...((input.full ?? true) && {
+          source_account: { kind: "fixture", id: "one" },
+        }),
         observedAt: at,
       });
       const records = Object.entries(input.rows).flatMap(([stream, ids]) =>

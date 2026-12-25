@@ -1,4 +1,6 @@
 import { stageBlobNames } from "./blob-names.js";
+import { takeSourceAccount } from "./source-account.js";
+import { blockDownward, blockUpward } from "../stream-sync/run-finish-plan.js";
 import { ConnectionEvidence } from "./log-observation.js";
 import { nextRegistryObservation } from "../stream-sync/registry-observation.js";
 import { SourceWriteFencedError } from "./source-delete-admission.js";
@@ -200,6 +202,7 @@ type Run = {
   artifact_version: string;
   admitting: number;
   selected_streams: string | null;
+  account: string | null;
 };
 const invalid = (message: string) =>
   new RunIntakeError("invalid_request", message);
@@ -442,7 +445,13 @@ export function createRunIntakeStore(
         )
           throw invalid("invalid selected streams");
         const id = controlScope(req.connector, "");
-        const text = canonicalJson(JSON.parse(JSON.stringify(req)));
+        // From here on the request holds the account's hash, not the account.
+        const { request: kept, account } = await takeSourceAccount(
+          deps,
+          req.connector,
+          req,
+        );
+        const text = canonicalJson(JSON.parse(JSON.stringify(kept)));
         // End is a separate owner. Reap its completed begin responses without
         // evicting live collectors (which must still replay idempotently).
         if (active.size >= 128) {
@@ -667,6 +676,28 @@ export function createRunIntakeStore(
             if (order === null) modes.set(stream, "full_refresh");
           }
         }
+        // A cursor says how far one account was read. A run that reads another,
+        // or cannot tell whose cursor it is, reads the stream whole, with the
+        // streams whose cursors share state with it.
+        if (!full && account !== null) {
+          const others = new Set(
+            (
+              await db.query<{ stream: string }>(
+                "SELECT stream FROM stream_state WHERE connection_id=? AND cursor_account IS NOT ?",
+                [id, account],
+              )
+            )
+              .map(({ stream }) => stream)
+              .filter((stream) => modes.get(stream) === "incremental"),
+          );
+          const dependencies = declarations.streams.map(
+            (d) => [d.name, d.stateParents ?? []] as const,
+          );
+          blockUpward(others, dependencies);
+          blockDownward(others, dependencies);
+          for (const stream of others)
+            if (modes.has(stream)) modes.set(stream, "full_refresh");
+        }
         let state: JsonValue | null = stored as JsonValue | null;
         if (isPlainObject(state)) {
           state = Object.fromEntries(
@@ -708,7 +739,7 @@ export function createRunIntakeStore(
           })),
         };
         const insertRunAt = (at: number): SqlStatement => ({
-          sql: "INSERT INTO runs(run_id,connection_id,o,generation,artifact_version,collection_mode,state,begin_control_version,begin_request,begin_response,selected_streams,delete_connector,delete_epoch) VALUES (?,?,?,?,?,?,'collecting',?,?,?,?,?,?)",
+          sql: "INSERT INTO runs(run_id,connection_id,o,generation,artifact_version,collection_mode,state,begin_control_version,begin_request,begin_response,selected_streams,delete_connector,delete_epoch,account) VALUES (?,?,?,?,?,?,'collecting',?,?,?,?,?,?,?)",
           params: [
             runId,
             id,
@@ -724,6 +755,7 @@ export function createRunIntakeStore(
               : JSON.stringify(req.selectedStreams),
             req.connector,
             beginEpoch,
+            account,
           ],
         });
         const statements: SqlStatement[] = [
@@ -1086,6 +1118,7 @@ export function createRunIntakeStore(
                 connectionId: run.connection_id,
                 runId,
                 o: run.o,
+                account: run.account,
                 batch: req.batch,
                 rows: admitted,
                 facts,

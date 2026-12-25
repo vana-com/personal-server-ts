@@ -698,6 +698,7 @@ it("an accepted run that declared a stream but wrote nothing leaves it open to a
     join: true,
     streams: [{ name: "items" }],
     wantFull: true,
+    source_account: { kind: "fixture", id: "one" },
     owner: { address: owner, leaseId: null },
   });
   await a.sync.intake.batch("empty", { batch: 0, records: [] });

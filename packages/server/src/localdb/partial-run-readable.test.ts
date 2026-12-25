@@ -123,6 +123,7 @@ async function world() {
         join: true,
         owner: { address: context.serverOwner!, leaseId: null },
         wantFull: true,
+        source_account: { kind: "fixture", id: "one" },
         observedAt,
       });
       expect(begin.status).toBe(200);

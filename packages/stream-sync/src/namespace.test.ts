@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { InvalidArgumentError } from "./errors.js";
-import { controlHashes, deriveKeyCheck, deriveNs } from "./namespace.js";
+import {
+  controlHashes,
+  deriveKeyCheck,
+  deriveNs,
+  deriveSourceAccountMark,
+} from "./namespace.js";
 import { keccak256, nodePorts, testHmac } from "./test-support/ports.js";
 
 describe("namespace", () => {
@@ -27,6 +32,18 @@ describe("namespace", () => {
     expect(await deriveNs(other, "c", "u")).not.toBe(
       await deriveNs(testHmac, "c", "u"),
     );
+  });
+
+  it("marks a source account by its connector, its kind and its id", async () => {
+    const mark = (connector: string, kind: string, id: string) =>
+      deriveSourceAccountMark(testHmac, connector, { kind, id });
+    const one = await mark("chatgpt", "email", "u1");
+    expect(one).toMatch(/^[0-9a-f]{16}$/);
+    expect(await mark("chatgpt", "email", "u1")).toBe(one);
+    expect(await mark("chatgpt", "email", "u2")).not.toBe(one);
+    expect(await mark("chatgpt", "handle", "u1")).not.toBe(one);
+    expect(await mark("spotify", "email", "u1")).not.toBe(one);
+    expect(await deriveNs(testHmac, "chatgpt", "u1")).not.toBe(one);
   });
 
   it("binds ACTIVE_DATA to the key check", async () => {

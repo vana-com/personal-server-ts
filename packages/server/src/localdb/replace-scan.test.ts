@@ -67,7 +67,11 @@ const plan = async (db: LocalSyncDeps["db"], sql: string, params: unknown[]) =>
 describe("the scan for rows a full refresh drops", () => {
   it("seeks by observation age: no whole-stream scan for the delete", async () => {
     const db = await streamOf(2000, 2000);
-    const statement = replaceDelete("c1", "s", 5, "r5");
+    const statement = replaceDelete("c1", "s", {
+      o: 5,
+      r: "r5",
+      account: "one",
+    });
     const details = await plan(db, statement.sql, [
       ...(statement.params ?? []),
     ]);

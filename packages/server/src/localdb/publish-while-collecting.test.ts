@@ -111,6 +111,9 @@ async function world(
         artifactDigest: options.digest ?? "fixture",
         join: true,
         wantFull: options.wantFull ?? true,
+        ...((options.wantFull ?? true) && {
+          source_account: { kind: "fixture", id: "one" },
+        }),
         observedAt: options.observedAt,
         owner: { address: owner, leaseId: null },
       });

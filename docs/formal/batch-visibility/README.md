@@ -306,6 +306,10 @@ Nothing was reconstructed for it.
 - replace.ts:20-28 requires full_inventory, mutable_state, successful stream,
   full_refresh, coverage and producer proof. The model assumes mutable_state and
   full_refresh and makes successful proof an explicit Prove action.
+  Since these runs, run-end.ts also requires the run to say which account of the
+  source it read, and a replacement drops only the rows last seen in that account
+  (merge.ts `droppedBySql`). The model has one account, so it covers a run that
+  says it and rows of that account; it does not cover two accounts.
 - merge.ts:18-42 distinguishes effective SEEN observation from published content
   stamp; :97-128 documents ordering and pending explicit-delete protection.
 - merge.ts:267-281 preserves observations at/after the replacement cutoff.

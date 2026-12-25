@@ -171,8 +171,8 @@ async function collect(
   const statements = [
     {
       sql: `INSERT INTO runs (run_id, connection_id, o, generation, artifact_version, collection_mode,
-              state, last_batch, begin_request, begin_response, delete_connector, delete_epoch)
-            VALUES (?, ?, ?, 1, '1.0.0', 'incremental', 'collecting', 0, ?, ?, ?, 0)`,
+              state, last_batch, begin_request, begin_response, delete_connector, delete_epoch, account)
+            VALUES (?, ?, ?, 1, '1.0.0', 'incremental', 'collecting', 0, ?, ?, ?, 0, 'one')`,
       params: [
         runId,
         CONNECTION_ID,

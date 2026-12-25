@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   applyDelete,
+  EVERY_ACCOUNT,
   LocalDbIdentityMismatch,
   LocalDbTooNew,
   localDatabaseName,
@@ -334,13 +335,24 @@ export function runDriverConformance(
 
       await openLocalDb(driver, ID);
 
-      expect(await rows()).toEqual(before.rows);
+      // Which account a row came from is unknown for a row from before the mark.
+      expect(await rows()).toEqual(
+        before.rows.map((row) => ({ ...row, seen_account: null })),
+      );
       expect(await logged()).toEqual(before.log);
+      // A later migration made this index again, with the account in it.
+      const observationIndex = MIGRATIONS.flat()
+        .filter((sql) => sql.startsWith("CREATE INDEX records_by_observation "))
+        .at(-1)!;
       // The same indexes and triggers, every later migration's records
       // trigger, and the unique index that replaces the WITHOUT ROWID key.
       expect(await objects()).toEqual(
         [
-          ...before.objects,
+          ...before.objects.map((object) =>
+            object.name === "records_by_observation"
+              ? { ...object, sql: observationIndex }
+              : object,
+          ),
           ...MIGRATIONS.slice(rebuild + 1)
             .flat()
             .filter(
@@ -661,7 +673,11 @@ export function runDriverConformance(
         stage("m", "dd04", "4", 6000, "run-f"),
       );
       await write(db, "refresh", {
-        ...replaceDelete("c1", "s", 5000, "run-e"),
+        ...replaceDelete("c1", "s", {
+          o: 5000,
+          r: "run-e",
+          account: EVERY_ACCOUNT,
+        }),
       });
       expect(await keys(db)).toEqual(["cc03", "dd04"]);
       expect(

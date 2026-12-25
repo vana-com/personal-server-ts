@@ -104,6 +104,7 @@ async function world(
           artifactDigest: options.connector ?? "fixture",
           join: true,
           wantFull: true,
+          source_account: { kind: "fixture", id: "one" },
           observedAt: options.observedAt,
           owner: { address: owner, leaseId: null },
           ...(options.restricted

@@ -85,6 +85,7 @@ async function world() {
     connector: "fixture",
     artifactDigest: "fixture",
     wantFull: true,
+    source_account: { kind: "fixture", id: "one" },
     owner: { address: owner, leaseId: null },
     ...extra,
   });
