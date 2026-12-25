@@ -1,6 +1,7 @@
 import type { GatewayClient } from "@opendatalabs/vana-sdk/node";
 import type { RuntimeAvailabilityPort } from "@opendatalabs/personal-server-ts-core/ports";
 import { describe, it, expect, vi } from "vitest";
+import { DEFAULTS } from "@opendatalabs/personal-server-ts-core/schemas";
 import { healthRoute } from "./health.js";
 
 describe("healthRoute", () => {
@@ -52,6 +53,25 @@ describe("healthRoute", () => {
     expect(body.runtime).toEqual({
       kind: "ps-node",
       available: true,
+    });
+  });
+
+  it("names the Gateway that is set, and none when none is set", async () => {
+    const health = async (url: string) => {
+      const app = healthRoute({
+        ...deps,
+        gatewayConfig: { ...DEFAULTS.gateway, url },
+      });
+      return (await app.request("/health")).json();
+    };
+
+    expect(await health("https://dp-rpc.vana.org")).toMatchObject({
+      gatewayUrl: "https://dp-rpc.vana.org",
+      gatewayConfig: { url: "https://dp-rpc.vana.org" },
+    });
+    expect(await health(DEFAULTS.gateway.url)).toMatchObject({
+      gatewayUrl: null,
+      gatewayConfig: null,
     });
   });
 
