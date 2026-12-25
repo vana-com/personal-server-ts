@@ -387,6 +387,85 @@ describe("loadConfig", () => {
       });
     });
 
+    it.each(["true", "TRUE", "True", "1"] as const)(
+      "accepts %s as enabled for TUNNEL_ENABLED and DEV_UI_ENABLED",
+      async (value) => {
+        await withTempDir(async (dir) => {
+          const configPath = join(dir, "config.json");
+          await writeFile(
+            configPath,
+            JSON.stringify({
+              tunnel: { enabled: false },
+              devUi: { enabled: false },
+            }),
+          );
+
+          await withEnv(
+            {
+              CLOUD_MODE: "true",
+              TUNNEL_ENABLED: value,
+              DEV_UI_ENABLED: value,
+            },
+            async () => {
+              const config = await loadConfig({ configPath });
+              expect(config.tunnel.enabled).toBe(true);
+              expect(config.devUi.enabled).toBe(true);
+            },
+          );
+        });
+      },
+    );
+
+    it.each(["false", "FALSE", "False", "0", ""] as const)(
+      "accepts %s as disabled for TUNNEL_ENABLED and DEV_UI_ENABLED",
+      async (value) => {
+        await withTempDir(async (dir) => {
+          const configPath = join(dir, "config.json");
+          await writeFile(
+            configPath,
+            JSON.stringify({
+              tunnel: { enabled: true },
+              devUi: { enabled: true },
+            }),
+          );
+
+          await withEnv(
+            {
+              CLOUD_MODE: "true",
+              TUNNEL_ENABLED: value,
+              DEV_UI_ENABLED: value,
+            },
+            async () => {
+              const config = await loadConfig({ configPath });
+              expect(config.tunnel.enabled).toBe(false);
+              expect(config.devUi.enabled).toBe(false);
+            },
+          );
+        });
+      },
+    );
+
+    it.each(["TUNNEL_ENABLED", "DEV_UI_ENABLED"] as const)(
+      "rejects an invalid %s value, naming the variable and allowed values",
+      async (name) => {
+        await withTempDir(async (dir) => {
+          const configPath = join(dir, "config.json");
+          const raw = '{"tunnel":{"enabled":true},"devUi":{"enabled":true}}\n';
+          await writeFile(configPath, raw);
+
+          for (const value of ["yes", "ture", "2"]) {
+            await withEnv({ CLOUD_MODE: "true", [name]: value }, async () => {
+              await expect(loadConfig({ configPath })).rejects.toThrow(
+                new RegExp(`${name}.*"true".*"false".*"1".*"0"`),
+              );
+              // The bad value stops the start before any write-back.
+              expect(await readFile(configPath, "utf-8")).toBe(raw);
+            });
+          }
+        });
+      },
+    );
+
     it("ignores env vars when CLOUD_MODE is not set", async () => {
       await withTempDir(async (dir) => {
         const configPath = join(dir, "config.json");
