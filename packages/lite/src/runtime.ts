@@ -381,6 +381,8 @@ export interface PsLiteRuntime extends RuntimeAvailabilityPort {
   /** Descriptor-first streamed snapshot intake, admitted by Account mode. */
   readonly streamSyncSeed?: SeedIntake | null;
   readonly storage: PsLiteStorageAdapter | DataStoragePort;
+  /** Owner configured on this in-process runtime; never sent by fetch. */
+  getOwnerAddress?(): `0x${string}` | null;
   activate(): void;
   deactivate(): void;
   fetch(request: Request): Promise<Response>;
@@ -1327,6 +1329,7 @@ export function createPsLiteRuntime(
     ...(pdpp && { pdpp: pdpp.handle }),
     streamSyncSeed: options.streamSyncSeed ?? null,
     storage: options.storage,
+    getOwnerAddress: () => options.serverOwner ?? null,
     activate() {
       active = true;
       stopPullSignals?.();
@@ -1417,7 +1420,6 @@ export function createPsLiteRuntime(
           const registration =
             options.serverOwner && identity
               ? {
-                  ownerAddress: options.serverOwner,
                   serverAddress: identity.address,
                   publicKey: identity.publicKey,
                   serverUrl: apiOrigin,
@@ -1449,7 +1451,8 @@ export function createPsLiteRuntime(
             storage: options.storage.kind,
             capabilities: capabilities ?? null,
             stateCapabilities,
-            owner: options.serverOwner ?? null,
+            // No owner here: relay requests reach this fetch too. In-process
+            // callers use getOwnerAddress.
             apiOrigin,
             gatewayUrl: options.config?.gateway?.url ?? null,
             gatewayConfig: options.config?.gateway ?? null,

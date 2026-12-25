@@ -36,7 +36,7 @@ describe("healthRoute", () => {
     expect(res.status).toBe(200);
   });
 
-  it("body has status, version, uptime, owner, and identity", async () => {
+  it("body has status, version, uptime and identity without owner", async () => {
     const app = createApp();
     const res = await app.request("/health");
     const body = await res.json();
@@ -45,7 +45,7 @@ describe("healthRoute", () => {
     expect(body.version).toBe("0.0.1");
     expect(typeof body.uptime).toBe("number");
     expect(body.uptime).toBeGreaterThanOrEqual(0);
-    expect(body.owner).toBeNull();
+    expect(body).not.toHaveProperty("owner");
     expect(body.apiOrigin).toBeNull();
     expect(body.identity).toBeNull();
     expect(body.registration).toBeNull();
@@ -92,7 +92,7 @@ describe("healthRoute", () => {
     });
   });
 
-  it("includes owner when serverOwner is set", async () => {
+  it("omits owner from requests without verified listener context", async () => {
     const app = healthRoute({
       version: "0.0.1",
       startedAt: new Date(),
@@ -101,15 +101,111 @@ describe("healthRoute", () => {
     const res = await app.request("/health");
     const body = await res.json();
 
-    expect(body.owner).toBe("0x1234567890abcdef1234567890abcdef12345678");
+    expect(body).not.toHaveProperty("owner");
   });
 
-  it("owner is null when serverOwner is not set", async () => {
+  it("omits owner without verified listener context even when unconfigured", async () => {
     const app = healthRoute({ version: "0.0.1", startedAt: new Date() });
     const res = await app.request("/health");
     const body = await res.json();
 
-    expect(body.owner).toBeNull();
+    expect(body).not.toHaveProperty("owner");
+  });
+
+  describe("owner address", () => {
+    const owner = "0x1111111111111111111111111111111111111111";
+    const LOOPBACK_PORT = 41001;
+    const MAIN_PORT = 41002;
+    const local = `http://localhost:${LOOPBACK_PORT}/health`;
+
+    async function health(
+      url: string,
+      options: {
+        arrivedOn?: number;
+        headers?: Record<string, string>;
+        serverPort?: number;
+        serverOwner?: `0x${string}`;
+      } = {},
+    ) {
+      const app = healthRoute({
+        version: "0.0.1",
+        startedAt: new Date(),
+        serverOwner: "serverOwner" in options ? options.serverOwner : owner,
+        serverOrigin: "https://ps.example",
+        localApprovalPort: LOOPBACK_PORT,
+        serverPort: options.serverPort ?? MAIN_PORT,
+        identity: {
+          address: "0xServerAddr",
+          publicKey: "0x04PubKey",
+          serverId: null,
+        },
+      });
+      const response = await app.request(
+        url,
+        { headers: options.headers ?? {} },
+        {
+          incoming: {
+            socket: {
+              localAddress: "127.0.0.1",
+              localPort: options.arrivedOn ?? LOOPBACK_PORT,
+            },
+          },
+        },
+      );
+      const text = await response.text();
+      return { text, body: JSON.parse(text) };
+    }
+
+    it("is given to a same-origin caller on the loopback listener", async () => {
+      const { body } = await health(local);
+      expect(body.owner).toBe(owner);
+      expect(body.registration.ownerAddress).toBe(owner);
+    });
+
+    it("is null there when no owner is configured", async () => {
+      const { body } = await health(local, { serverOwner: undefined });
+      expect(body.owner).toBeNull();
+    });
+
+    const withheld: Array<[string, string, Parameters<typeof health>[1]]> = [
+      [
+        "a public request on the main port",
+        "https://ps.example/health",
+        { arrivedOn: MAIN_PORT },
+      ],
+      [
+        "a main-port request with a loopback Host",
+        `http://localhost:${MAIN_PORT}/health`,
+        {
+          arrivedOn: MAIN_PORT,
+          headers: {
+            host: `localhost:${MAIN_PORT}`,
+            "x-forwarded-for": "127.0.0.1",
+          },
+        },
+      ],
+      [
+        "another web page that calls the loopback listener",
+        local,
+        { headers: { origin: "https://attacker.example" } },
+      ],
+      [
+        "a public name that points at the loopback listener",
+        `http://attacker.example:${LOOPBACK_PORT}/health`,
+        {},
+      ],
+      [
+        "a server whose two ports are the same",
+        local,
+        { serverPort: LOOPBACK_PORT },
+      ],
+    ];
+    it.each(withheld)("is withheld from %s", async (_name, url, options) => {
+      const { text, body } = await health(url, options);
+      expect(body.registration.serverAddress).toBe("0xServerAddr");
+      expect(text.toLowerCase()).not.toContain(owner);
+      expect(body).not.toHaveProperty("owner");
+    });
   });
 
   it("drk is null when the server holds no DRK", async () => {
@@ -194,7 +290,6 @@ describe("healthRoute", () => {
 
     expect(body.apiOrigin).toBe("https://0xserveraddr.server.vana.org");
     expect(body.registration).toEqual({
-      ownerAddress: "0x1234567890abcdef1234567890abcdef12345678",
       serverAddress: "0xServerAddr",
       publicKey: "0x04PubKey",
       serverUrl: "https://0xserveraddr.server.vana.org",

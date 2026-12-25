@@ -710,6 +710,8 @@ export function createApp(deps: AppDeps): ServerApp {
       startedAt: deps.startedAt,
       serverOrigin: deps.serverOrigin,
       serverOwner: deps.serverOwner,
+      localApprovalPort: deps.localApprovalPort,
+      serverPort: deps.serverPort,
       identity: deps.identity,
       gateway: deps.gateway,
       gatewayConfig: deps.gatewayConfig,

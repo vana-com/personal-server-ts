@@ -359,6 +359,20 @@ describe("startPersonalServer node handle", () => {
     expect(info.server?.address).toMatch(/^0x[0-9a-fA-F]{40}$/);
     expect(info.server?.publicKey).toMatch(/^0x04/);
 
+    // The main port is what the tunnel forwards, so a request there gets no
+    // owner, also when it claims to be local.
+    for (const headers of [{}, { "x-forwarded-for": "127.0.0.1" }]) {
+      const response = await fetch(`${info.urls.local}/health`, { headers });
+      const health = await response.text();
+      expect(JSON.parse(health).registration).toMatchObject({
+        serverAddress: info.server?.address,
+        registered: false,
+      });
+      expect(health.toLowerCase()).not.toContain(
+        ownerWallet.address.toLowerCase(),
+      );
+    }
+
     const registration = await ps.prepareRegistration();
     expect(registration.candidate).toMatchObject({
       ownerAddress: ownerWallet.address,
