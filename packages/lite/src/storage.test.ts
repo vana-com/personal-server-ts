@@ -368,6 +368,52 @@ describe("createOpenPersistentPsLiteStorage", () => {
     });
   });
 
+  it("keeps files saved before the browser had a file store", async () => {
+    const persistence = createMemoryPsLitePersistence();
+    const save = async (
+      storage: Awaited<ReturnType<typeof createOpenPersistentPsLiteStorage>>,
+      scope: string,
+    ) => {
+      const envelope = createDataFileEnvelope(scope, "2026-05-08T00:00:00Z", {
+        from: scope,
+      });
+      const write = await storage.writeEnvelope(envelope);
+      await storage.insertEntry({
+        fileId: null,
+        path: write.relativePath,
+        scope,
+        collectedAt: envelope.collectedAt,
+        sizeBytes: write.sizeBytes,
+      });
+    };
+    await save(
+      await createOpenPersistentPsLiteStorage(
+        { kind: "indexeddb" },
+        persistence,
+      ),
+      "notes.old",
+    );
+
+    // The browser now has a file store. Any save rewrites the stored state.
+    const fileStore = createMemoryPsLiteDataFileStore("opfs");
+    const reopen = () =>
+      createOpenPersistentPsLiteStorage(
+        { kind: "indexeddb" },
+        persistence,
+        fileStore,
+      );
+    await save(await reopen(), "notes.new");
+
+    const reloaded = await reopen();
+    await expect(
+      reloaded.readEnvelope("notes.old", "2026-05-08T00:00:00Z"),
+    ).resolves.toMatchObject({ data: { from: "notes.old" } });
+
+    // Deleting it removes the stored bytes too.
+    await reloaded.deleteScope("notes.old");
+    expect((await persistence.read()).envelopes).toEqual([]);
+  });
+
   it("persists sync index updates", async () => {
     const persistence = createMemoryPsLitePersistence();
     const storage = await createOpenPersistentPsLiteStorage(
