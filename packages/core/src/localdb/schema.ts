@@ -1,6 +1,9 @@
 import { runRowsEvidenceTrigger } from "./run-record-evidence.js";
 import { checkpointClearedTrigger } from "./cursor.js";
-import { LOG_APPLY_JOURNAL_SCHEMA } from "./log-apply-journal.js";
+import {
+  LOG_APPLY_JOURNAL_SCHEMA,
+  rewindBootstrap,
+} from "./log-apply-journal.js";
 /** The statement every view trigger runs: add one to the connection's counter. */
 const bumpView = (row: "NEW" | "OLD") =>
   `INSERT OR REPLACE INTO view_versions(connection_id, version) VALUES (${row}.connection_id, COALESCE((SELECT version FROM view_versions WHERE connection_id = ${row}.connection_id), 0) + 1);`;
@@ -859,6 +862,36 @@ END`,
     `CREATE TRIGGER view_local_heads_ad AFTER DELETE ON local_heads BEGIN
   ${bumpView("OLD")}
 END`,
+  ],
+  [
+    // Which account of the source a record, a cursor and a run belong to, as a
+    // keyed hash (`source-account.ts`). Local only, and NULL is unknown: so is
+    // everything from before this migration.
+    //
+    // A first load left unfinished built its copy of `records` without the new
+    // column, and its last step would index a column the copy lacks. It holds
+    // nothing but rows of the log, so it goes, and starts again.
+    `UPDATE write_ctx SET origin = 'remote' WHERE id = 1`,
+    ...rewindBootstrap.map(({ sql }) => sql),
+    `UPDATE write_ctx SET origin = 'local' WHERE id = 1`,
+    // `seen_account`: see `merge.ts`. The before-images of the apply journal
+    // are filled by `SELECT *`, so each takes the same column.
+    `ALTER TABLE records ADD COLUMN seen_account TEXT`,
+    `ALTER TABLE log_apply_before_records ADD COLUMN seen_account TEXT`,
+    // The account the stream's checkpoint entry was read from, and the account
+    // that must read the stream whole before another's cursor is kept
+    // (`run-end.ts`). An early build's journal has no before-image of this
+    // table; `recoverLogApply` makes the rest of it.
+    `CREATE TABLE IF NOT EXISTS log_apply_before_stream_state AS SELECT * FROM stream_state WHERE 0`,
+    `ALTER TABLE stream_state ADD COLUMN cursor_account TEXT`,
+    `ALTER TABLE log_apply_before_stream_state ADD COLUMN cursor_account TEXT`,
+    `ALTER TABLE stream_state ADD COLUMN cursor_owed TEXT`,
+    `ALTER TABLE log_apply_before_stream_state ADD COLUMN cursor_owed TEXT`,
+    `ALTER TABLE runs ADD COLUMN account TEXT`,
+    // The account is in the index so that a replacement passes over another
+    // account's rows without reading them.
+    `DROP INDEX IF EXISTS records_by_observation`,
+    `CREATE INDEX records_by_observation ON records(connection_id, stream, COALESCE(seen_o, stamp_o), COALESCE(seen_r, stamp_r), seen_account)`,
   ],
 ];
 

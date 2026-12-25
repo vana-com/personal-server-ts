@@ -11,6 +11,7 @@ export { LocalDbTooNew, migrate } from "./migrate.js";
 export { MIGRATIONS } from "./schema.js";
 export {
   applyDelete,
+  EVERY_ACCOUNT,
   mergeIncoming,
   replaceDelete,
   TEMP_TABLES,

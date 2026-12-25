@@ -105,7 +105,8 @@ export const LOG_APPLY_JOURNAL_SCHEMA = [
 const clear = { sql: `DELETE FROM ${marker}` };
 
 const swapTables = ["records", "blob_refs"];
-const rewindBootstrap: readonly SqlStatement[] = [
+/** Throws away an unfinished first load; the next sync starts it again. */
+export const rewindBootstrap: readonly SqlStatement[] = [
   {
     sql: "DELETE FROM records WHERE (connection_id,stream,pk_hash) IN (SELECT connection_id,stream,pk_hash FROM bootstrap_preview)",
   },

@@ -29,6 +29,7 @@ async function firstRun(
     owner: { address: OWNER, leaseId: null },
     selectedStreams: streams,
     wantFull: true,
+    source_account: { kind: "fixture", id: "one" },
     connect: true,
   });
   await writer.sync.intake.batch("first", {

@@ -119,6 +119,12 @@ const dropInterruptedPublicationSchema = [
 ];
 // The blob names each staged row holds, written by run intake.
 const dropRunBlobNamesSchema = [
+  // A later migration recorded which account a row, a cursor and a run are of.
+  { sql: "DROP INDEX IF EXISTS records_by_observation" },
+  { sql: "ALTER TABLE records DROP COLUMN seen_account" },
+  { sql: "ALTER TABLE stream_state DROP COLUMN cursor_account" },
+  { sql: "ALTER TABLE stream_state DROP COLUMN cursor_owed" },
+  { sql: "ALTER TABLE runs DROP COLUMN account" },
   // A later migration made the heads a device with sync off commits.
   { sql: "DROP TRIGGER IF EXISTS view_local_heads_ai" },
   { sql: "DROP TRIGGER IF EXISTS view_local_heads_ad" },
@@ -229,6 +235,7 @@ async function collect(
     artifactDigest: connector,
     join: true,
     wantFull: true,
+    source_account: { kind: "fixture", id: "one" },
     owner: { address: OWNER, leaseId: null },
   });
   await sync.intake.batch(runId, {
@@ -397,6 +404,7 @@ describe("view changes", () => {
         artifactDigest: "c0",
         join: true,
         wantFull: true,
+        source_account: { kind: "fixture", id: "one" },
         owner: { address: OWNER, leaseId: null },
       }),
     ).rejects.toThrow();

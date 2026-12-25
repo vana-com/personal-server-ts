@@ -44,16 +44,61 @@ export const SEEN_PAIR = seenPair();
 /**
  * "Last observed before run (o, r)", written so the index seeks. SQLite
  * ranges an index on a lone leading term, not on a row value, so the first term
- * is the seek and the row value is the exact test. Bind `seenBeforeParams`.
+ * is the seek and the row value is the exact test.
  */
-export function seenBeforeSql(seekO: string, o: string, r: string): string {
+function seenBeforeSql(seekO: string, o: string, r: string): string {
   return `${SEEN.o} <= ${seekO} AND ${SEEN_PAIR} < (${o}, ${r})`;
 }
-export const SEEN_BEFORE = seenBeforeSql("?", "?", "?");
-export const seenBeforeParams = (
-  o: number,
+
+/**
+ * `records.seen_account`: the source account whose run last listed the row, as
+ * a keyed hash (`source-account.ts`). NULL is unknown: a row that came from the
+ * log, from an import, from a run that did not say which account it read, or
+ * from before the column. `SHARED_ACCOUNT` is a row that two accounts listed.
+ * Local only: it never travels in the log.
+ */
+export const SHARED_ACCOUNT = "*";
+/** A `Replacement.account` that no hash equals: the rows of every account. */
+export const EVERY_ACCOUNT = "every";
+/**
+ * A `Replacement.account` that matches no row: a whole read that did not say
+ * which account it read. It is still published as whole, and drops nothing.
+ */
+export const NO_ACCOUNT = "none";
+
+/**
+ * What a full read replaces. A row is dropped for being absent from it only if
+ * the row was last seen before the run (o, r) AND the run read the account the
+ * row was last seen in: absence from one account says nothing of another's
+ * records. A changed primary key replaces `EVERY_ACCOUNT`, since one list
+ * cannot hold rows under two keys.
+ */
+export interface Replacement {
+  readonly o: number;
+  readonly r: string;
+  readonly account: string;
+}
+
+/**
+ * The one test of "this replacement drops this row". Every place that decides,
+ * names, remembers or deletes the dropped rows uses it, so what this device
+ * deletes is what it names to the others. An unknown or shared row never
+ * matches an account. Bind `droppedByParams`.
+ */
+export function droppedBySql(
+  seekO: string,
+  o: string,
   r: string,
-): [number, number, string] => [o, o, r];
+  account: string,
+): string {
+  return `${seenBeforeSql(seekO, o, r)} AND ${account} IN (seen_account, '${EVERY_ACCOUNT}')`;
+}
+export const DROPPED_BY = droppedBySql("?", "?", "?", "?");
+export const droppedByParams = ({
+  o,
+  r,
+  account,
+}: Replacement): [number, number, string, string] => [o, o, r, account];
 /** `SEEN.o` as a column name for reads that show when a record was last collected. */
 export const SEEN_O = SEEN.o;
 
@@ -188,9 +233,14 @@ export function mergeIncoming(
     },
     {
       // A seen stamp newer than the incoming one survives; an older one is
-      // the incoming row's own observation.
+      // the incoming row's own observation. A write from elsewhere does not say
+      // which account it read, so the row's account is unknown after it. A
+      // run's own write leaves the mark to `markSeenAccount`, which needs the
+      // account that saw the row before.
       sql: `UPDATE records SET ${[...FIELDS, ...(options.firstSeenOfWinner ? ["first_o"] : [])].map((f) => `${f} = ${pick(f)}`).join(", ")},
    body_bytes = (SELECT ${STORED_BYTES} FROM incoming i WHERE i.op = ? AND i.stream = records.stream AND i.pk_hash = records.pk_hash),
+   seen_account = CASE WHEN seen_account = '${SHARED_ACCOUNT}'
+     OR (SELECT origin FROM write_ctx WHERE id = 1) = 'local' THEN seen_account END,
    seen_o = CASE WHEN (seen_o, seen_r) > (${pick("stamp_o")}, ${pick("stamp_r")}) THEN seen_o END,
    seen_r = CASE WHEN (seen_o, seen_r) > (${pick("stamp_o")}, ${pick("stamp_r")}) THEN seen_r END
  WHERE ${incomingKeys}
@@ -317,24 +367,44 @@ export function applyDelete(
 }
 
 /**
+ * Marks the rows a run listed with the account it read (`null`: it did not
+ * say). `listed` selects their `(stream, pk_hash)`. A row another known account
+ * was seen in becomes shared, and stays so: absence from either account no
+ * longer drops it. Only held rows are marked, so run end, which marks every row
+ * the run listed, does it after the merge. A run whose rows do not stay leaves
+ * no mark (`dropRunRows` takes back one it left).
+ */
+export function markSeenAccount(
+  connectionId: string,
+  account: string | null,
+  listed: SqlStatement,
+): SqlStatement {
+  return {
+    sql: `UPDATE records SET seen_account =
+   CASE WHEN ? IS NULL OR seen_account IS NULL THEN ? ELSE '${SHARED_ACCOUNT}' END
+ WHERE (connection_id, stream, pk_hash) IN (SELECT ?, stream, pk_hash FROM (${listed.sql}))
+   AND seen_account IS NOT ? AND seen_account IS NOT '${SHARED_ACCOUNT}'`,
+    params: [account, account, connectionId, ...(listed.params ?? []), account],
+  };
+}
+
+/**
  * After a full-refresh replace passed the registry CAS (origin `refresh`):
- * drops the stream's rows no run at or above the run's stamp (o, then run id)
- * has observed.
+ * drops the rows the replacement does not hold (`DROPPED_BY`).
  */
 export function replaceDelete(
   connectionId: string,
   stream: string,
-  stampO: number,
-  stampR: string,
+  replacement: Replacement,
   keys?: KeyRange,
 ): SqlStatement {
   return {
     sql: `DELETE FROM records WHERE connection_id = ? AND stream = ?
-   AND ${SEEN_BEFORE}${keys ? " AND pk_hash >= ? AND pk_hash <= ?" : ""}`,
+   AND ${DROPPED_BY}${keys ? " AND pk_hash >= ? AND pk_hash <= ?" : ""}`,
     params: [
       connectionId,
       stream,
-      ...seenBeforeParams(stampO, stampR),
+      ...droppedByParams(replacement),
       ...(keys ? [keys.from, keys.to] : []),
     ],
   };
@@ -383,7 +453,8 @@ export function deleteRunRecords(
 /**
  * A run that was refused or discarded is un-written: delete the rows it
  * changed (they carry its stamp), and forget that it observed the rest. The
- * rows it only observed were there before it, so they stay.
+ * rows it only observed were there before it, so they stay. Whose they are is
+ * unknown then: the run may have marked them, and it no longer counts.
  *
  * A row it changed that a later run saw again is that run's observation too.
  * The later run moved only the SEEN stamp, since the body was already there, so
@@ -429,7 +500,8 @@ function forgetRun(
     },
     { sql: "UPDATE write_ctx SET origin = 'purge' WHERE id = 1", params: [] },
     {
-      sql: `UPDATE records SET seen_o = NULL, seen_r = NULL
+      sql: `UPDATE records SET seen_o = NULL, seen_r = NULL,
+   seen_account = CASE WHEN seen_account = '${SHARED_ACCOUNT}' THEN seen_account END
  WHERE connection_id = ? AND stream = ? AND seen_o = ? AND seen_r = ?`,
       params: run,
     },
@@ -476,7 +548,8 @@ export function withdrawRunRows(
   return [
     ...forgetRun(connectionId, stream, o, runId),
     {
-      sql: `UPDATE records SET stamp_o = ?, stamp_n = 0, body_sha256 = '', seen_o = NULL, seen_r = NULL
+      sql: `UPDATE records SET stamp_o = ?, stamp_n = 0, body_sha256 = '', seen_o = NULL, seen_r = NULL,
+   seen_account = CASE WHEN seen_account = '${SHARED_ACCOUNT}' THEN seen_account END
  WHERE connection_id = ? AND stream = ? AND stamp_o = ? AND stamp_r = ?`,
       params: [WITHDRAWN_O, connectionId, stream, o, runId],
     },

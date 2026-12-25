@@ -29,6 +29,7 @@ import { bootstrapSchema } from "../../../core/src/localdb/bootstrap-swap.js";
 import { copyBootstrapRecords } from "../../../core/src/localdb/bootstrap-copy.js";
 import { firstOwnerRow } from "./bench/owner-row.test-utils.js";
 import {
+  ACCOUNT,
   CONNECTION_ID,
   CONNECTOR,
   LOG,
@@ -166,7 +167,7 @@ async function history(w: World) {
         id,
         ...(remove ? { remove: true } : {}),
       })),
-      { full: id === "one", observedAt: o },
+      { full: id === "one", account: ACCOUNT, observedAt: o },
     );
     await p.cycle();
   };
@@ -776,7 +777,11 @@ describe("disk-backed bootstrap swap", () => {
           const answer = await commit(statements);
           if (
             !finish &&
-            statements.some(({ sql }) => sql === "DELETE FROM bootstrap_load")
+            statements.some(
+              ({ sql }) => sql === "DELETE FROM bootstrap_load",
+            ) &&
+            // A migration throws an unfinished load away with the same words.
+            !statements.some(({ sql }) => sql.startsWith("PRAGMA user_version"))
           ) {
             finish = statements.some(({ sql }) => sql === "DROP TABLE records")
               ? "swap"
@@ -1126,6 +1131,7 @@ describe("disk-backed bootstrap swap", () => {
         p = await history(w);
       await p.run("change", [{ stream: sName(0), id: "safe", v: 2 }], {
         full: false,
+        account: ACCOUNT,
         observedAt: 60,
       });
       await p.cycle();
@@ -1140,7 +1146,7 @@ describe("disk-backed bootstrap swap", () => {
           { stream: sName(0), id: "victim", v: 99 },
           { stream: sName(0), id: "omitted" },
         ],
-        { full: false, observedAt: 80 },
+        { full: false, account: ACCOUNT, observedAt: 80 },
       );
       await p.cycle();
       await p.run(

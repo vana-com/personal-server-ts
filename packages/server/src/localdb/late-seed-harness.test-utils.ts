@@ -103,6 +103,9 @@ export async function openDevice(
         join: true,
         streams: [{ name: stream }],
         wantFull: !options.remove,
+        ...(!options.remove && {
+          source_account: { kind: "fixture", id: "one" },
+        }),
         observedAt: options.observedAt,
         owner: { address: owner, leaseId: null },
       });

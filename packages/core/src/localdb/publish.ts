@@ -24,7 +24,13 @@ import {
 import { dropUnpublishedCursors } from "./cursor.js";
 import type { LocalSyncDeps } from "./deps.js";
 import type { SqlStatement } from "./driver.js";
-import { dropRunRows, withOrigin } from "./merge.js";
+import {
+  dropRunRows,
+  EVERY_ACCOUNT,
+  NO_ACCOUNT,
+  withOrigin,
+  type Replacement,
+} from "./merge.js";
 import { OWNER_DELETE_RUN, PENDING_RUN } from "./publication-work.js";
 import type { FencedRun } from "./fence.js";
 import { replaceMayApply } from "./replace.js";
@@ -117,6 +123,7 @@ type RetainedRun = {
   stream: string;
   run_id: string;
   o: number;
+  account: string | null;
   generation: number | null;
   artifact_version: string;
   primary_key: string | null;
@@ -231,7 +238,7 @@ export async function retainedRuns(
   stream?: string,
 ): Promise<RetainedRun[]> {
   return deps.db.query<RetainedRun>(
-    `SELECT rs.stream, r.run_id, r.o, r.generation, r.artifact_version,
+    `SELECT rs.stream, r.run_id, r.o, r.account, r.generation, r.artifact_version,
             rs.primary_key, rs.profile_key, rs.profile_version,
             rs.full_read, rs.foreign_checkpoint, rs.seed, rs.decision,
             r.end_response IS NOT NULL AND NOT EXISTS (
@@ -343,7 +350,7 @@ export type StreamPlan = {
     runId: string;
     reason: "connector_update_required" | "out_of_order";
   } | null;
-  readonly replaceBelow: { o: number; r: string } | undefined;
+  readonly replaceBelow: Replacement | undefined;
   readonly newestRunObservedAt: number | null;
 };
 
@@ -392,7 +399,7 @@ export function planStream(
     floor: { version: local.floor_version, committed: null },
   };
   const steps: { runId: string; decision: StepDecision }[] = [];
-  let replaceBelow: { o: number; r: string } | undefined;
+  let replaceBelow: Replacement | undefined;
   for (const run of runs) {
     const planRun: PlanRun = {
       runId: run.run_id,
@@ -444,7 +451,7 @@ export function planStream(
     }
     steps.push({ runId: run.run_id, decision });
     if (decision.kind === "publish" && decision.replacesBase)
-      replaceBelow = { o: run.o, r: run.run_id };
+      replaceBelow = { o: run.o, r: run.run_id, account: EVERY_ACCOUNT };
     state = {
       head: decision.head,
       floor: { version: decision.floor, committed: null },
@@ -453,10 +460,14 @@ export function planStream(
 
   // Replace (H): the newest retained replacing run whose basis matches the
   // registry head's identity. The basis was recorded at begin and is never
-  // refreshed; a predicted head has no identity, so replace defers.
-  for (let i = runs.length - 1; i >= 0; i--) {
+  // refreshed; a predicted head has no identity, so replace defers. It reaches
+  // the rows of the account it read, so a run that did not say which one
+  // drops nothing, and gives way to an older run that did. A changed key's
+  // replacement stays: it holds for every account, and that account's next
+  // whole read drops the rest.
+  for (let i = replaceBelow ? -1 : runs.length - 1; i >= 0; i--) {
     const run = runs[i];
-    if (run.replace !== 1) continue;
+    if (run.replace !== 1 || (replaceBelow && run.account === null)) continue;
     const applies = replaceMayApply(
       {
         basisVersion: run.basis_version,
@@ -467,15 +478,10 @@ export function planStream(
         ? null
         : { version: registryVersion, dataHash: registryDataHash },
     );
-    if (
-      applies &&
-      (!replaceBelow ||
-        run.o > replaceBelow.o ||
-        (run.o === replaceBelow.o && run.run_id > replaceBelow.r))
-    ) {
-      replaceBelow = { o: run.o, r: run.run_id };
-      break;
-    }
+    if (!applies) continue;
+    const account = run.account ?? NO_ACCOUNT;
+    replaceBelow = { o: run.o, r: run.run_id, account };
+    if (run.account !== null) break;
   }
 
   return {
@@ -528,7 +534,7 @@ export type RunEvidence = {
   generation: number;
   dataHash: `0x${string}`;
   watermark: number | null;
-  replaceBelow: { o: number; r: string } | undefined;
+  replaceBelow: Replacement | undefined;
   /** The plan's accepted runs for this stream: the runs this publication covers. */
   runIds: readonly string[];
 };
@@ -573,13 +579,15 @@ export function runPublicationStatements(
   }
   if (input.replaceBelow) {
     // The replacement dropped older rows: older runs were saved, then replaced.
-    const { o, r } = input.replaceBelow;
+    // Another account's run still has its rows.
+    const { o, r, account } = input.replaceBelow;
     statements.push({
       sql: `UPDATE run_streams SET publication_state = 'superseded', publication_reason = ?
             WHERE stream = ? AND publication_state = 'published'
               AND run_id IN (SELECT run_id FROM runs
-                              WHERE connection_id = ? AND (o < ? OR (o = ? AND run_id < ?)))`,
-      params: [`replaced_by:${r}`, stream, connectionId, o, o, r],
+                              WHERE connection_id = ? AND (o < ? OR (o = ? AND run_id < ?))
+                                AND ? IN (account, '${EVERY_ACCOUNT}'))`,
+      params: [`replaced_by:${r}`, stream, connectionId, o, o, r, account],
     });
   }
   return statements;

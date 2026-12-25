@@ -89,6 +89,9 @@ async function world(seed = true) {
         join: true,
         owner: { address: owner, leaseId: null },
         wantFull: input.full ?? true,
+        ...((input.full ?? true) && {
+          source_account: { kind: "fixture", id: "one" },
+        }),
         observedAt: at,
       });
       const records = Object.entries(input.rows).flatMap(([stream, ids]) =>
@@ -235,6 +238,11 @@ describe("#560 replacement key-set cases", () => {
       proven: [],
     });
     await a.sync.apply();
+    // a lists c itself, so c is known to be of the account it reads.
+    await a.collect("listed", 4000, {
+      rows: { A: ["a", "b", "c"] },
+      proven: ["A"],
+    });
     await a.collect("refresh", 5000, {
       rows: { A: ["a"] },
       proven: ["A"],
@@ -282,6 +290,11 @@ describe("#560 five basis/skew traces", () => {
     "keeps a concurrent remote row ($queued/$other, proof=$proof)",
     async (trace) => {
       const { a, b } = await world();
+      // b lists the seeded rows itself, so its later read can drop one.
+      await b.collect("listed", 2000, {
+        rows: { A: ["a", "b"], B: ["x", "y"] },
+      });
+      await a.sync.apply();
       await a.collect(trace.queued, trace.q, {
         rows: { A: ["a"] },
         proven: trace.proof ? ["A"] : [],

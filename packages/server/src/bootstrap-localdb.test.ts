@@ -330,15 +330,14 @@ describe("Node database composition", () => {
     });
     expect(
       (
-        await send(
-          "/v1/stream-sync/runs/resumed/end",
-          "POST",
-          endRequest({
+        await send("/v1/stream-sync/runs/resumed/end", "POST", {
+          ...endRequest({
             lastBatch: 0,
             live: ["items"],
             provenFullStreams: ["items"],
           }),
-        )
+          source_account: { kind: "fixture", id: "one" },
+        })
       ).status,
     ).toBe(200);
     expect(
@@ -363,15 +362,14 @@ describe("Node database composition", () => {
     ).toBe(200);
     expect(
       (
-        await send(
-          "/v1/stream-sync/runs/zz-full/end",
-          "POST",
-          endRequest({
+        await send("/v1/stream-sync/runs/zz-full/end", "POST", {
+          ...endRequest({
             lastBatch: 0,
             live: ["items"],
             provenFullStreams: ["items"],
           }),
-        )
+          source_account: { kind: "fixture", id: "one" },
+        })
       ).status,
     ).toBe(200);
     const report = await (await context.getLocalSync!()).cycle();

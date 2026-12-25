@@ -1077,7 +1077,7 @@ describe("while the log cannot be read again", () => {
     expect(await shown(updated)).toEqual(both("k=b mine=d older=a"));
   });
 
-  it("a row that an import no longer lists can return, until the next full import", async () => {
+  it("a row that an import no longer lists can return, and stays while no import says which account it read", async () => {
     // The refused run deleted `gone`. The log still holds it, and the next
     // import cannot drop what this device does not have.
     const state = { down: false };
@@ -1110,8 +1110,10 @@ describe("while the log cannot be read again", () => {
     )();
     await behind.cycle();
     await updated.cycle();
-    expect(await shown(behind)).toEqual(both("k=d"));
-    expect(await shown(updated)).toEqual(both("k=d"));
+    // Whose the row is is not known, so its absence from a full import does
+    // not remove it (`Replacement`).
+    expect(await shown(behind)).toEqual(both("gone=a k=d"));
+    expect(await shown(updated)).toEqual(both("gone=a k=d"));
   });
 
   it("survives an older build in between", async () => {

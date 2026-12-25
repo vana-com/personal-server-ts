@@ -4,6 +4,7 @@ import { readRawRecordEvidence } from "./raw-end-evidence.js";
 import { readEndReceipt } from "./run-receipts.js";
 import {
   checkpointDecision,
+  parseScope,
   type StreamRunResult,
 } from "@opendatalabs/personal-server-ts-stream-sync";
 import {
@@ -31,10 +32,22 @@ import {
   tombstoneRunDeletes,
 } from "./admit.js";
 import type { SqlStatement } from "./driver.js";
-import { cursorSaved, foldAppliedCursors, stateDescendants } from "./cursor.js";
+import {
+  cursorDropped,
+  cursorOwned,
+  cursorSaved,
+  foldAppliedCursors,
+  stateDescendants,
+} from "./cursor.js";
+import { accountOfRun, takeSourceAccount } from "./source-account.js";
 import { checkRunFence } from "./fence.js";
 import { planInputs } from "./plan-inputs.js";
-import { deleteRunRecords, mergeIncoming, withOrigin } from "./merge.js";
+import {
+  deleteRunRecords,
+  markSeenAccount,
+  mergeIncoming,
+  withOrigin,
+} from "./merge.js";
 import { decideReplace } from "./replace.js";
 import { UPSERT_RANK } from "./log-batch.js";
 
@@ -98,6 +111,8 @@ type Run = {
   admitting: number;
   begin_response: string | null;
   selected_streams: string | null;
+  /** The account its begin said it reads, until end; then `accountOfRun`. */
+  account: string | null;
 };
 
 /** The run's START per declared stream. Runs stored no response before it existed. */
@@ -174,6 +189,8 @@ type Stream = {
   /** Set by batch admission: the connector is below the head's version or key. */
   marked_reason: string | null;
   unadmitted: number;
+  cursor_account: string | null;
+  cursor_owed: string | null;
 };
 
 export function createRunEndStore(deps: LocalSyncDeps): RunEndStore {
@@ -181,7 +198,7 @@ export function createRunEndStore(deps: LocalSyncDeps): RunEndStore {
   /** `abort`: end the run as failed or cancelled, whatever the host saw. */
   const finish = async (
     runId: string,
-    body: unknown,
+    sent: unknown,
     abort?: "failed" | "cancelled",
   ): Promise<RunEndResponse> => {
     const [binding] = await db.query<{ connection_id: string }>(
@@ -189,6 +206,11 @@ export function createRunEndStore(deps: LocalSyncDeps): RunEndStore {
       [runId],
     );
     if (!binding) throw new RunIntakeError("gone");
+    const { request: body, account: endAccount } = await takeSourceAccount(
+      deps,
+      parseScope(binding.connection_id)?.connector ?? "",
+      sent,
+    );
     return queue.run(
       binding.connection_id,
       "end",
@@ -204,19 +226,29 @@ export function createRunEndStore(deps: LocalSyncDeps): RunEndStore {
           if (receipt) return receipt;
           throw new RunIntakeError("gone");
         }
+        const { account, conflict } = accountOfRun(run.account, endAccount);
         const cleanup = (receipt: RunEndResponse): SqlStatement[] => [
+          // Not the rows of a stream this end refused or discarded, unless they
+          // were admitted as they arrived: those stay whatever the run's end.
+          markSeenAccount(run.connection_id, account, {
+            sql: `SELECT stream, pk_hash FROM run_rows WHERE run_id = ? AND op = 'upsert'
+              AND stream NOT IN (SELECT stream FROM run_streams WHERE run_id = ?
+                AND decision IN ('refused','discarded') AND (? <> 1 OR unadmitted = 1))`,
+            params: [runId, runId, run.admitting],
+          }),
           { sql: "DELETE FROM run_rows WHERE run_id = ?", params: [runId] },
           {
             sql: "DELETE FROM run_record_evidence WHERE run_id = ?",
             params: [runId],
           },
           {
-            sql: "UPDATE runs SET state = 'ended',end_response=?,raw_end=? WHERE run_id = ?",
+            sql: "UPDATE runs SET state = 'ended',end_response=?,raw_end=?,account=? WHERE run_id = ?",
             params: [
               JSON.stringify(receipt),
               body !== null && typeof body === "object" && "wireDialect" in body
                 ? JSON.stringify(body)
                 : null,
+              account,
               runId,
             ],
           },
@@ -261,7 +293,7 @@ export function createRunEndStore(deps: LocalSyncDeps): RunEndStore {
                 EXISTS (SELECT 1 FROM run_rows rr WHERE rr.run_id = rs.run_id AND rr.stream = rs.stream AND rr.op = 'upsert'
                           AND NOT EXISTS (${NEWER_TOMBSTONE})) AS unshadowed_upsert,
                 (SELECT COUNT(*) FROM run_rows rr WHERE rr.run_id = rs.run_id AND rr.stream = rs.stream AND rr.op = 'delete') AS deletes,
-                rs.reason AS marked_reason, rs.unadmitted
+                rs.reason AS marked_reason, rs.unadmitted, s.cursor_account, s.cursor_owed
            FROM run_streams rs LEFT JOIN stream_state s
              ON s.connection_id = ? AND s.stream = rs.stream
           WHERE rs.run_id = ? ORDER BY rs.stream`,
@@ -682,10 +714,58 @@ export function createRunEndStore(deps: LocalSyncDeps): RunEndStore {
         const refused = Object.keys(results).filter(
           (stream) => results[stream]!.state === "discarded",
         );
-        const stored =
+        let stored =
           connection.checkpoint === null
             ? null
             : (JSON.parse(connection.checkpoint) as Record<string, unknown>);
+        // A cursor says how far one account was read. A host may learn the
+        // account only as the run ends, so the run can have started from
+        // another account's cursor, or from one of unknown account. Its records
+        // are kept, but the cursor it came to would hide what this account had
+        // before it: the entry goes, the next run reads whole, and the account
+        // is owed a whole read. Until it has one, another account's whole read
+        // keeps no cursor either, or two accounts in turn would each time leave
+        // this one to start from the other's.
+        const notOurs = new Set(
+          streams
+            .filter((stream) => {
+              if (conflict) return true;
+              if (stream.full_read !== 1)
+                return (
+                  account !== null &&
+                  stored !== null &&
+                  Object.hasOwn(stored, stream.stream) &&
+                  stream.cursor_account !== account
+                );
+              return (
+                run.account === null &&
+                stream.cursor_owed !== null &&
+                stream.cursor_owed !== account
+              );
+            })
+            .map((stream) => stream.stream),
+        );
+        if (notOurs.size > 0) {
+          // A parent's cursor claims its children's rows, and a child is read
+          // through its parents: they go together.
+          blockUpward(notOurs, stateDependencies);
+          blockDownward(notOurs, stateDependencies);
+          const keep = <T>(entries: Record<string, T>): Record<string, T> =>
+            Object.fromEntries(
+              Object.entries(entries).filter(([name]) => !notOurs.has(name)),
+            );
+          candidate = keep(candidate);
+          if (stored !== null) {
+            stored = keep(stored);
+            statements.push({
+              sql: "UPDATE connections SET checkpoint = ? WHERE connection_id = ?",
+              params: [JSON.stringify(stored), run.connection_id],
+            });
+          }
+          const owed = conflict ? endAccount : account;
+          for (const name of notOurs)
+            statements.push(cursorDropped(run.connection_id, name, owed));
+        }
         // Partial retries save the same dependency-safe candidate as an
         // all-pending retry, including finished streams' committed progress.
         const retryCheckpoint =
@@ -777,6 +857,9 @@ export function createRunEndStore(deps: LocalSyncDeps): RunEndStore {
             ),
           );
           statements.push(
+            ...Object.keys(candidate).map((name) =>
+              cursorOwned(run.connection_id, name, account),
+            ),
             ...Object.entries(candidate)
               .filter(
                 ([name, state]) =>

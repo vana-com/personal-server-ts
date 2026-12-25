@@ -131,6 +131,7 @@ const request = (observedAt: number) => ({
   artifactDigest: "fixture",
   join: true,
   owner: { address: account.address, leaseId: null },
+  source_account: { kind: "fixture", id: "one" },
   observedAt,
 });
 const emptyEnd: RawEndV1 = {
@@ -224,8 +225,11 @@ describe("verified empty full inventories", () => {
   it("queues the first empty collection and lists its published zero-record stream", async () => {
     const { lite } = await fixture();
     const intake = lite.streamSyncIntake!;
+    // A host that does not say which account it read: its empty read is still
+    // published.
+    const { source_account: _account, ...unnamed } = request(1000);
     await intake.begin("first-empty", {
-      ...request(1000),
+      ...unnamed,
       selectedStreams: emptyEnd.selectedStreams,
     });
     expect(await intake.end("first-empty", emptyEnd)).toMatchObject({
@@ -351,7 +355,12 @@ describe("verified empty full inventories", () => {
 
     const end = await intake.end("stale-empty", emptyEnd);
     await lite.syncManager.trigger();
-    expect(await readRecords(lite)).toEqual([{ id: "peer-item", value: 2000 }]);
+    // The stale empty read drops nothing, and Node never listed Lite's record
+    // itself, so its read does not drop that one either.
+    expect(await readRecords(lite)).toEqual([
+      { id: "old-item", value: 1000 },
+      { id: "peer-item", value: 2000 },
+    ]);
     expect(end).toMatchObject({
       result: "queued",
       provenFullStreams: ["items"],
@@ -387,13 +396,17 @@ describe("Lite database intake", () => {
       isOwnerView: true,
     } as never);
     expect(decision.kind).toBe("view");
+    // Node never listed Lite's record itself, so its read does not drop it.
     expect(
       (
         await (
           await lite.getLocalSync()
         ).query.listRecords({ connectionId: id, stream: "items" })
       ).records.map((r) => JSON.parse(r.body)),
-    ).toEqual([{ id: "from-node", value: 2000 }]);
+    ).toEqual([
+      { id: "from-lite", value: 1000 },
+      { id: "from-node", value: 2000 },
+    ]);
   });
   it("a run that ends wakes the sync manager so publish does not wait for the poll", async () => {
     const { lite } = await fixture();

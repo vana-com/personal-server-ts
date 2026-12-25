@@ -4,6 +4,7 @@
  *   K_ns     = deriveScopeKey(masterKey, NAMESPACE_KEY_LABEL)   (host)
  *   ns       = hex(first 8 bytes of HMAC-SHA256(K_ns, utf8(canonicalJson([c, accountId]))))
  *   keyCheck = hex(first 8 bytes of HMAC-SHA256(K_ns, utf8("key-check")))
+ *   account  = hex(first 8 bytes of HMAC-SHA256(K_ns, utf8(canonicalJson(["source-account/v1", c, kind, id]))))
  *
  * The host derives K_ns and passes an HMAC port bound to it.
  */
@@ -26,6 +27,7 @@ export const NAMESPACE_KEY_LABEL = "pdpp-stream-sync/namespace/v1";
 export const IDENTITYLESS_NS = "";
 
 export const KEY_CHECK_MESSAGE = "key-check";
+export const SOURCE_ACCOUNT_LABEL = "source-account/v1";
 export const ACTIVE_DATA_PREFIX = "pdpp.stream-sync.connection.active.v1:";
 export const ACTIVE_METADATA_LABEL =
   "pdpp.stream-sync.connection.active.metadata.v1";
@@ -57,6 +59,30 @@ export async function deriveNs(
     );
   }
   return first8Hex(hmac, utf8(canonicalJson([connector, accountId])));
+}
+
+/**
+ * Which account of a source a run read, as a local mark: the same HMAC as
+ * `ns` over a message no `ns` and no key check can equal (four elements, the
+ * first a fixed label). Two ids of different kinds never match. The account's
+ * own identifier is never stored.
+ */
+export async function deriveSourceAccountMark(
+  hmac: NamespaceHmac,
+  connector: string,
+  account: { readonly kind: string; readonly id: string },
+): Promise<string> {
+  return first8Hex(
+    hmac,
+    utf8(
+      canonicalJson([
+        SOURCE_ACCOUNT_LABEL,
+        connector,
+        account.kind,
+        account.id,
+      ]),
+    ),
+  );
 }
 
 export async function deriveKeyCheck(hmac: NamespaceHmac): Promise<string> {

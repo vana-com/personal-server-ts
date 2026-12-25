@@ -28,6 +28,7 @@ it("publishes only upserts from an unfinished stream next to a finished inventor
   await reader.cycle();
   await writer.sync.intake.begin("partial", {
     connector: CONNECTOR,
+    source_account: { kind: "fixture", id: "one" },
     artifactDigest: CONNECTOR,
     owner: { address: OWNER, leaseId: null },
     selectedStreams: streams,

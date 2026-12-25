@@ -29,6 +29,7 @@ import { createLocalListing } from "../../../core/src/localdb/listing.js";
 import { withOrigin } from "../../../core/src/localdb/merge.js";
 import { endRequest } from "../../../core/src/test-utils/run-end.js";
 import {
+  ACCOUNT,
   CONNECTION_ID,
   OWNER,
   closeWorldDrivers,
@@ -66,6 +67,7 @@ async function step(
 ) {
   await d.run(`run-${n}`, records, {
     full: opts.full ?? false,
+    account: ACCOUNT,
     covered: [S0, S1],
     observedAt: 1000 + n,
   });

@@ -85,6 +85,7 @@ async function world(
           connector: options.connector ?? "fixture",
           artifactDigest: options.connector ?? "fixture",
           wantFull: true,
+          source_account: { kind: "fixture", id: "one" },
           owner: { address: owner, leaseId: null },
           ...(options.restricted
             ? {

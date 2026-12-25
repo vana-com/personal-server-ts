@@ -106,6 +106,9 @@ async function world() {
         join: true,
         owner: { address: owner, leaseId: null },
         wantFull: options.full !== false,
+        ...(options.full !== false && {
+          source_account: { kind: "fixture", id: "one" },
+        }),
         observedAt: at,
       });
       await options.during?.();
@@ -294,6 +297,8 @@ describe("a refresh that omits a record is an observation of its absence", () =>
     const w = await world();
     await w.desktop.refresh("r1", 1000, both); // both devices hold k@t1
     await w.web.sync.apply();
+    // Web lists k itself, so that its own later omission of k counts.
+    await w.web.refresh("w1", 1500, both);
     // Desktop's run begins (it has pulled everything so far). While it collects,
     // Web's full refresh omits k at t2. The source still lists k at t3.
     await w.desktop.refresh("r3", 3000, both, {
@@ -310,6 +315,8 @@ describe("a refresh that omits a record is an observation of its absence", () =>
     const w = await world();
     await w.desktop.refresh("r1", 1000, both);
     await w.web.sync.apply();
+    // Web lists k itself, so that its own later omission of k counts.
+    await w.web.refresh("w1", 1500, both);
     await w.desktop.refresh("r2", 2000, both, {
       during: async () => {
         await w.web.refresh("w3", 3000, without);
@@ -324,6 +331,8 @@ describe("a refresh that omits a record is an observation of its absence", () =>
     const w = await world();
     await w.desktop.refresh("r1", 1000, both);
     await w.web.sync.apply();
+    // Web lists k itself, so that its own later omission of k counts.
+    await w.web.refresh("w1", 1500, both);
     // Desktop's run has begun. While it collects, Web holds a full refresh that
     // omits k at t2 and a later partial run at t4, and publishes them as ONE
     // head whose observedAt is t4. The source still lists k at t3, newer than
@@ -347,6 +356,8 @@ describe("a refresh that omits a record is an observation of its absence", () =>
     const w = await world();
     await w.desktop.refresh("r1", 1000, both);
     await w.web.sync.apply();
+    // Web lists k itself, so that its own later omission of k counts.
+    await w.web.refresh("w1", 1500, both);
     await w.web.refresh("w2", 2000, without, { cycle: false });
     await w.web.refresh("w4", 4000, [{ id: "p", v: "1" }], { full: false });
     await w.desktop.sync.apply();
@@ -358,6 +369,8 @@ describe("a refresh that omits a record is an observation of its absence", () =>
     await w.desktop.refresh("r1", 1000, both); // all three hold k@t1
     await w.web.sync.apply();
     await w.phone.sync.apply();
+    // Web lists k itself, so that its own later omission of k counts.
+    await w.web.refresh("w1", 1500, both);
     // Phone saw k again at t2.5 and has not published or pulled since.
     await w.phone.refresh("p2", 2500, both, { cycle: false });
     // Web's full refresh omits k at t3.

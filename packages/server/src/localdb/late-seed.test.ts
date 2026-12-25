@@ -272,6 +272,8 @@ it("a full refresh that omitted a seeded record keeps a later install's seed fro
   const w = await world();
   const a = await w.device("a");
   expect((await a.seed("install-1", ["A", "B"])).kind).toBe("imported");
+  await a.run("listed", ["A", "B"]);
+  await a.publish();
   await a.run("refresh", ["B"]);
   // The drop is made when the replace publishes: until then A is held, and a
   // second install's seed of it changes nothing.
@@ -302,10 +304,21 @@ it("a full refresh that omitted a seeded record keeps a later install's seed fro
   ).toEqual([{ stamp_r: "later" }]);
 });
 
-it("an empty full refresh removes every seeded record, and a later seed does not bring them back", async () => {
+it("a full refresh keeps a seeded record that no run has listed: an import does not say whose it is", async () => {
   const w = await world();
   const a = await w.device("a");
   await a.seed("install-1", ["A", "B"]);
+  await a.run("refresh", ["B"]);
+  await a.publish();
+  expect(await a.keys()).toEqual(["A", "B"]);
+});
+
+it("an empty full refresh removes every seeded record the account listed, and a later seed does not bring them back", async () => {
+  const w = await world();
+  const a = await w.device("a");
+  await a.seed("install-1", ["A", "B"]);
+  await a.run("listed", ["A", "B"]);
+  await a.publish();
   await a.run("empty", []);
   await a.publish();
   expect(await a.keys()).toEqual([]);
@@ -476,6 +489,8 @@ it("replaying a completed import after a real write adds nothing and keeps its r
   const path = join(dir, "db.sqlite");
   const first = await w.device("a", path);
   expect((await first.seed("install-1", ["A", "B"])).kind).toBe("imported");
+  await first.run("listed", ["A", "B"]);
+  await first.publish();
   await first.run("refresh", ["B"]);
   await first.publish();
   const changes = await first.db.query("SELECT * FROM record_changes");
@@ -698,6 +713,7 @@ it("an accepted run that declared a stream but wrote nothing leaves it open to a
     join: true,
     streams: [{ name: "items" }],
     wantFull: true,
+    source_account: { kind: "fixture", id: "one" },
     owner: { address: owner, leaseId: null },
   });
   await a.sync.intake.batch("empty", { batch: 0, records: [] });
@@ -711,8 +727,10 @@ it("an accepted run that declared a stream but wrote nothing leaves it open to a
   expect(await a.keys()).toEqual([]);
   expect((await a.seed("install-1", ["A"])).kind).toBe("imported");
   expect(await a.keys()).toEqual(["A"]);
-  // A later full refresh that does not list A drops it, as it drops any
-  // record it does not list: the seed is below every real stamp.
+  // Once the account has listed A, a later full refresh that does not list it
+  // drops it: the seed is below every real stamp.
+  await a.run("listed", ["A"]);
+  await a.publish();
   await a.run("real", ["R"]);
   await a.publish();
   expect(await a.keys()).toEqual(["R"]);
