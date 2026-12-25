@@ -328,11 +328,20 @@ export async function startPersonalServer(
       new Request(`${localOrigin}/health${lookup ? "" : "?registration=skip"}`),
     );
     const body = await response.json();
+    // `/health` withholds the owner. A supplied runtime without the getter
+    // keeps what its own answer says.
+    const ownerAddress = runtime.getOwnerAddress
+      ? runtime.getOwnerAddress()
+      : (body.owner ?? body.registration?.ownerAddress ?? null);
     lastInfo = createPersonalServerInfoFromHealth({
       kind: "lite",
       status,
       health: {
         ...(body as Record<string, unknown>),
+        owner: ownerAddress,
+        registration: body.registration
+          ? { ...body.registration, ownerAddress: ownerAddress ?? undefined }
+          : body.registration,
         relay: { status: relayStatus, publicUrl },
       },
       localUrl: localOrigin,
